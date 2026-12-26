@@ -12,7 +12,6 @@ import {
 import { Popover } from "@base-ui/react/popover";
 import { ChevronDown } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 import type { Sent } from "../../client/a2a.ts";
 import type { Agent } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
@@ -30,6 +29,7 @@ import { byName } from "../../ui/lists.ts";
 import { Bird } from "../../ui/Bird.tsx";
 import { Caption } from "../../ui/Caption.tsx";
 import { Confirm } from "../../ui/Confirm.tsx";
+import { fly } from "../../ui/fly.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import sheet from "../../ui/sheet.module.css";
 import { dayAndTime } from "../../ui/when.ts";
@@ -253,17 +253,6 @@ function Start({
       </div>
     </section>
   );
-}
-
-// Lets what the page shows change its place in one move, where the browser
-// can and the person does not mind.
-function fly(change: () => void) {
-  if (
-    !document.startViewTransition ||
-    matchMedia("(prefers-reduced-motion: reduce)").matches
-  )
-    return change();
-  document.startViewTransition(() => flushSync(change));
 }
 
 // What the first message runs on, as the agent is configured.

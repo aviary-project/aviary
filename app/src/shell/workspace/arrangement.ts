@@ -7,15 +7,28 @@ import {
 } from "react";
 import { type Layout, shown } from "./layout.ts";
 
+// Where a panel that shares its pane has what is in its head otherwise: its
+// count in its tab, and its tools at the end of the tabs.
+export interface Shared {
+  count: HTMLElement;
+  tools: HTMLElement;
+}
+
 // How the panels of a surface are arranged, with the titles that name
 // them, and what arranges them as a panel moves or opens, closes a panel
-// and opens it again, and drags a panel as the pointer presses its head.
+// and opens it again, and drags a panel, or all of a pane, as the pointer
+// presses its head. moves tells whether there is another place for it, apart
+// where a panel goes that leaves the others of its pane, and differs whether
+// the window would show the panels otherwise.
 export interface Arrangement {
   layout: Layout;
   titles: Record<string, string>;
   main: string;
   icons: Record<string, LucideIcon>;
   visible: string[];
+  // Whether one pane has all the workspace, and whether it is because the
+  // window has room for no more.
+  single: boolean;
   compact: boolean;
   narrow: boolean;
   maximized?: string;
@@ -25,7 +38,11 @@ export interface Arrangement {
   arrange: (layout: Layout, moved: string) => void;
   close: (name: string) => void;
   open: (name: string) => void;
-  drag: (name: string, press: PointerEvent<HTMLElement>) => void;
+  moves: (moved: string) => boolean;
+  drag: (moved: string, press: PointerEvent<HTMLElement>) => void;
+  apart: (name: string) => Layout | undefined;
+  differs: (layout: Layout) => boolean;
+  shared: (name: string) => Shared | undefined;
 }
 
 export const ArrangementContext = createContext<Arrangement | null>(null);
@@ -42,17 +59,17 @@ const bare = ({ target, currentTarget }: MouseEvent) =>
   currentTarget.contains(target as Element) &&
   !(target as Element).closest("button, a, input, [role=tab]");
 
-// What the head of a panel takes: it is dragged to move the panel, and
-// pressed twice to give the panel the whole workspace, and back.
-export function useHead(name?: string) {
+// What the head of a panel takes: it is dragged to move the panel, or all of
+// the pane that it is the head of, and pressed twice to give the panel the
+// whole workspace, and back.
+export function useHead(name?: string, moved = name) {
   const arrangement = useContext(ArrangementContext);
-  if (!arrangement || name === undefined) return {};
-  const { layout, compact, maximized, drag, maximize } = arrangement;
+  if (!arrangement || name === undefined || moved === undefined) return {};
+  const { moves, drag, maximize } = arrangement;
   return {
-    "data-moves":
-      (shown(layout).length > 1 && !compact && !maximized) || undefined,
+    "data-moves": moves(moved) || undefined,
     onPointerDown: (event: PointerEvent<HTMLElement>) => {
-      if (bare(event)) drag(name, event);
+      if (bare(event)) drag(moved, event);
     },
     onDoubleClick: (event: MouseEvent) => {
       if (bare(event)) maximize(name);

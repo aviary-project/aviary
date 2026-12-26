@@ -44,7 +44,8 @@
     outline: 0;
   }
 
-  &[data-highlighted] {
+  &[data-highlighted],
+  &[data-popup-open] {
     background: var(--fill-2);
   }
 
@@ -75,6 +76,14 @@
   padding-left: 16px;
   color: var(--ink-3);
   font: var(--text-small);
+}
+
+/* That an item opens a menu of its own. */
+.more {
+  display: grid;
+  margin: 0 -3px 0 auto;
+  padding-left: 16px;
+  color: var(--ink-3);
 }
 
 .check {

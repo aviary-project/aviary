@@ -38,19 +38,23 @@ export interface Settings {
   // order that they were pinned in, for each space by its name.
   pinned: Record<string, string[]>;
   // How the person arranged the panels of a conversation: what is side by
-  // side and what is one under another, as in "chat|session,files" and
-  // "chat,(terminal|changes)". Empty until they arrange them.
+  // side, what is one under another and what shares a pane as tabs, as in
+  // "chat|session,files" and "chat,(terminal|changes)|session~files". Empty
+  // until they arrange them.
   panels: string;
   // With automatic placement, the saved layout only determines which
   // panels are open. A move pins their positions across window sizes.
   autoPanels: boolean;
+  // The panels, the one last visited first, which tells the tab that shows
+  // of those of a pane.
+  recent: string[];
   // The sizes of the parts of the arrangement, in pixels: the width of a
-  // part of a row, or the height of a part of a column, by the panels in
-  // it, as "w:session" and "h:session+files".
+  // part of a row, or the height of a part of a column, by the panes in it,
+  // as "w:session" and "h:session~changes+files".
   sizes: Record<string, number>;
   // Where the panels that are closed were: each by its name, with the side
   // of its neighbor that it was on and the panels of that neighbor, as
-  // "bottom chat".
+  // "bottom chat", or the tabs that it was among, as "tab session files".
   closed: Record<string, string>;
   // The sections of a panel that are folded, by their names.
   folded: string[];
@@ -72,6 +76,7 @@ const defaults: Settings = {
   pinned: {},
   panels: "",
   autoPanels: true,
+  recent: [],
   sizes: {},
   closed: {},
   folded: [],
@@ -122,7 +127,7 @@ export function readSettings(platform: Platform): Settings {
       ? (kept[key] as Settings[Key])
       : defaults[key];
   };
-  const { agents, pinned, panels, sizes, closed, folded } = kept;
+  const { agents, pinned, panels, recent, sizes, closed, folded } = kept;
   // What the device keeps of the kind, by name.
   const record = <Kind>(
     kept: unknown,
@@ -139,6 +144,8 @@ export function readSettings(platform: Platform): Settings {
       (ids): ids is string[] =>
         Array.isArray(ids) && ids.every((id) => typeof id === "string"),
     );
+  const names = (kept: unknown): string[] =>
+    Array.isArray(kept) ? kept.filter((name) => typeof name === "string") : [];
   return {
     sidebar: setting("sidebar"),
     period: setting("period"),
@@ -156,11 +163,10 @@ export function readSettings(platform: Platform): Settings {
     panels: typeof panels === "string" ? panels : defaults.panels,
     // Keep the positions of layouts saved before automatic placement.
     autoPanels: !panels || kept.autoPanels === true,
+    recent: names(recent),
     sizes: record(sizes, (size): size is number => Number.isFinite(size)),
     closed: record(closed, (name) => typeof name === "string"),
-    folded: Array.isArray(folded)
-      ? folded.filter((name) => typeof name === "string")
-      : defaults.folded,
+    folded: names(folded),
   };
 }
 

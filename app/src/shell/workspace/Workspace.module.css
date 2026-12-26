@@ -48,7 +48,8 @@
   --r-sheet: 0;
   --shadow-sheet: none;
 }
-.group:has(> .tabs) {
+/* The head of a panel that has one of its own under the tabs. */
+.group:has(> header) {
   --panel-head-height: 52px;
 }
 /* The panel that is dragged, where it was. */
@@ -116,84 +117,46 @@
 .workspace[data-compact] {
   flex-direction: column;
 }
-.tabs {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 3px;
-  height: 46px;
-  padding: 0 10px;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--line);
-  scrollbar-width: none;
+.workspace[data-dragging] {
+  cursor: grabbing;
+}
 
-  button {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: 7px;
-    height: 32px;
-    padding: 0 11px;
-    border: 0;
-    border-radius: 9px;
-    background: none;
-    color: var(--ink-3);
-    font: var(--text-row);
-    font-weight: 500;
-    transition:
-      background var(--fast) var(--ease),
-      color var(--fast) var(--ease);
+/* As panels move, each pane goes from where it was to where it is, a sheet as
+   large as it is on the way. What it shows is there at once, laid out for where
+   it goes: drawn as it was and as it is, one over the other, its text would
+   blur. */
+::view-transition-group(*.flies) {
+  animation-duration: 280ms;
+  animation-timing-function: var(--ease);
+}
+::view-transition-group(*.front) {
+  z-index: 1;
+}
+::view-transition-new(*.flies) {
+  overflow: clip;
+  height: 100%;
+  border-radius: var(--r-sheet);
+  background: var(--sheet);
+  box-shadow: var(--shadow-sheet);
+  object-fit: none;
+  object-position: 0 0;
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-old(*.flies) {
+  display: none;
+}
+/* One that was behind another tab comes in, and one that goes behind goes. */
+::view-transition-new(*.flies):only-child {
+  animation: comes 160ms var(--ease);
+}
+::view-transition-old(*.flies):only-child {
+  display: block;
+  animation: comes 160ms var(--ease) reverse both;
+}
 
-    &:hover {
-      color: var(--ink-1);
-    }
-
-    &[aria-pressed="true"] {
-      background: var(--fill-2);
-      color: var(--ink-1);
-    }
+@keyframes comes {
+  from {
+    opacity: 0;
   }
-}
-/* Shorten the inactive tabs first so the entire group stays reachable. */
-@container pane (width < 590px) {
-  .tabs[data-count="6"] {
-    --inactive: none;
-  }
-}
-@container pane (width < 500px) {
-  .tabs[data-count="5"] {
-    --inactive: none;
-  }
-}
-@container pane (width < 408px) {
-  .tabs[data-count="4"] {
-    --inactive: none;
-  }
-}
-@container pane (width < 310px) {
-  .tabs[data-count="3"] {
-    --inactive: none;
-  }
-  .tabs {
-    gap: 2px;
-    padding: 0 5px;
-  }
-  .tabs button {
-    padding: 0 7px;
-  }
-}
-.tabs button[aria-pressed="false"] span {
-  display: var(--inactive, inline);
-}
-.tabs button[aria-pressed="true"] {
-  flex: 0 1 auto;
-  min-width: 0;
-}
-.tabs button span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tabs button svg {
-  flex: none;
 }

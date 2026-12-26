@@ -285,8 +285,3 @@
   animation-duration: 420ms;
   animation-timing-function: cubic-bezier(0.3, 0.9, 0.25, 1);
 }
-
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 160ms;
-}
