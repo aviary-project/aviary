@@ -5,7 +5,7 @@ import type { Session } from "../../../client/api.ts";
 import { happened } from "../../../example/events.ts";
 import { exampleFetch } from "../../../example/fetch.ts";
 import { sessions } from "../../../example/sessions.ts";
-import styles from "../../../shell/workspace/Workspace.module.css";
+import { choose, viewport } from "../../../shell/workspace/testing.ts";
 import { device, hold, open, sidebar } from "../../../testing.tsx";
 import { screens } from "./__mocks__/screen.ts";
 
@@ -496,34 +496,6 @@ test("keeps a session's shell while another session shows, where no terminal ope
   expect(sockets[0]!.socket.readyState).toBe(3);
 });
 
-// happy-dom doesn't size the workspace. Simulate the area remaining after
-// the sidebar, without changing the sizes of the individual split panes.
-function viewport(width: number, height: number) {
-  let resize: (width: number, height: number) => void;
-  vi.stubGlobal(
-    "ResizeObserver",
-    class extends ResizeObserver {
-      private readonly notify: ResizeObserverCallback;
-      constructor(callback: ResizeObserverCallback) {
-        super(callback);
-        this.notify = callback;
-      }
-      override observe(target: Element) {
-        if (!target.classList.contains(styles.workspace!)) return;
-        resize = (width, height) => {
-          const entry = {
-            target,
-            contentRect: new DOMRect(0, 0, width, height),
-          } as ResizeObserverEntry;
-          this.notify([entry], this);
-        };
-        resize(width, height);
-      }
-    },
-  );
-  return (width: number, height: number) => act(() => resize(width, height));
-}
-
 test("reflows open panels across desktops until the person chooses a position", async () => {
   const resize = viewport(1628, 1080);
   const user = userEvent.setup();
@@ -551,9 +523,7 @@ test("reflows open panels across desktops until the person chooses a position", 
   expect(on.settings.read("aviary.settings")).toBe(saved);
   const terminal = within(screen.getByRole("region", { name: "Terminal" }));
   await user.click(terminal.getByRole("button", { name: "Panel options" }));
-  await user.click(
-    await screen.findByRole("menuitem", { name: "Move under Session" }),
-  );
+  await choose(user, "Move under", "Session");
   expect(JSON.parse(on.settings.read("aviary.settings")!)).toMatchObject({
     autoPanels: false,
     panels: "chat|changes|session,terminal",

@@ -40,6 +40,17 @@ body {
   scrollbar-color: var(--fill-3) transparent;
 }
 
+/* As something changes its place in one move, what is around it changes at
+   once, and the page takes the pointer all the while. See fly.ts. */
+::view-transition {
+  pointer-events: none;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 160ms;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

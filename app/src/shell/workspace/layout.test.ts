@@ -1,16 +1,18 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
 import {
-  after,
   arranged,
   beside,
+  carried,
   closed,
   fitted,
+  joined,
   type Layout,
   pathOf,
   placed,
   putBack,
   type Side,
+  grown,
   under,
   whereIs,
   written,
@@ -26,6 +28,9 @@ test("reads an arrangement of the panels that there are", () => {
     // A row in a column is in parentheses.
     "chat,(terminal|changes)|session,files",
     "(chat|session),terminal",
+    // Panels that share a pane as tabs.
+    "chat|changes~terminal,session~files",
+    "chat~changes~session",
   ]) {
     expect(written(read(text))).toBe(text);
   }
@@ -34,6 +39,9 @@ test("reads an arrangement of the panels that there are", () => {
   // What is not a panel, or is there twice, is left out, and the main
   // panel is never missing.
   expect(written(read("session,widgets|session||"))).toBe("chat|session");
+  expect(written(read("session~widgets~session|~files~session,~"))).toBe(
+    "chat|session|files",
+  );
   expect(written(read("terminal,files"))).toBe("chat|terminal,files");
   expect(written(read("((session"))).toBe("chat|session");
   expect(written(read(""))).toBe("chat");
@@ -45,13 +53,6 @@ test("closes and moves panels", () => {
   expect(written(under(layout, "session", "chat"))).toBe("chat,session");
   expect(written(beside(under(layout, "session", "chat"), "session"))).toBe(
     "chat|session",
-  );
-  // Next after the part of a row that the other is in.
-  expect(written(after(layout, "terminal", "chat"))).toBe(
-    "chat|terminal|session",
-  );
-  expect(written(after(read("chat,files|session"), "terminal", "chat"))).toBe(
-    "chat,files|terminal|session",
   );
   // A panel that opens goes where it is put.
   expect(written(beside(closed(layout, "session"), "terminal"))).toBe(
@@ -104,6 +105,48 @@ test("puts a panel beside a panel, between parts, or at an edge", () => {
   expect(put("files", [9], "left")).toBe(written(layout));
 });
 
+test("puts panels in one pane as tabs, and takes them out again", () => {
+  const join = (text: string, moved: string, other: string, before = false) =>
+    written(joined(read(text), moved, other, before));
+  const one = "chat|changes|session,files";
+  expect(join(one, "changes", "session")).toBe("chat|session~changes,files");
+  expect(join(one, "changes", "session", true)).toBe(
+    "chat|changes~session,files",
+  );
+  // The main panel shares a pane as any other does.
+  expect(join("chat|session", "session", "chat")).toBe("chat~session");
+
+  const group = "chat|changes~session~files|terminal";
+  // Among the tabs of its own pane, to the place of another.
+  expect(join(group, "files", "changes", true)).toBe(
+    "chat|files~changes~session|terminal",
+  );
+  expect(join(group, "terminal", "changes")).toBe(
+    "chat|changes~terminal~session~files",
+  );
+  // All the panels of a pane, among the tabs of another or by themselves.
+  expect(join(group, "changes~session~files", "terminal")).toBe(
+    "chat|terminal~changes~session~files",
+  );
+  const put = (moved: string, path: number[], side: Side) =>
+    written(placed(read(group), moved, path, side));
+  expect(put("changes~session~files", [], "left")).toBe(
+    "changes~session~files|chat|terminal",
+  );
+  // One leaves the others for a place of its own, beside its pane too.
+  expect(put("session", [1], "bottom")).toBe(
+    "chat|changes~files,session|terminal",
+  );
+  expect(put("session", [2], "right")).toBe(
+    "chat|changes~files|terminal|session",
+  );
+  expect(written(closed(read(group), "session"))).toBe(
+    "chat|changes~files|terminal",
+  );
+  // Nothing comes of joining a panel with itself.
+  expect(join(group, "session", "session")).toBe(group);
+});
+
 test("puts a panel that was closed back beside what it was beside", () => {
   const layout = read("chat,(terminal|changes)|session,files");
   expect(whereIs(layout, "files")).toBe("bottom session");
@@ -122,13 +165,55 @@ test("puts a panel that was closed back beside what it was beside", () => {
       putBack(closed(under, "terminal"), "terminal", "bottom chat session")!,
     ),
   ).toBe("(chat|session),terminal");
-  // What an older app kept: the panel that it was under.
-  expect(written(putBack(read("chat|session"), "files", "session")!)).toBe(
-    "chat|session,files",
-  );
+  // Among the tabs that it was among: next to the nearest one that is there.
+  const tabs = read("chat|changes~session~files~terminal");
+  expect(whereIs(tabs, "session")).toBe("tab changes session files terminal");
+  for (const name of ["changes", "session", "files", "terminal"]) {
+    const back = putBack(closed(tabs, name), name, whereIs(tabs, name));
+    expect(written(back!)).toBe(written(tabs));
+  }
+  expect(
+    written(
+      putBack(read("chat|terminal"), "session", whereIs(tabs, "session"))!,
+    ),
+  ).toBe("chat|session~terminal");
   // None of them is there.
   expect(putBack(read("chat"), "files", "bottom session")).toBeUndefined();
   expect(putBack(read("chat"), "files", "")).toBeUndefined();
+  expect(putBack(read("chat"), "files", "tab files terminal")).toBeUndefined();
+});
+
+test("keeps a pane and a column as large as they are while panels in them come and go", () => {
+  const layout = read("chat|changes~session,files");
+  const sizes = {
+    "w:changes~session+files": 500,
+    "h:files": 300,
+    "h:changes~session": 700,
+  };
+  const without = carried(sizes, layout, "session", false);
+  expect(without).toEqual({
+    ...sizes,
+    "w:changes+files": 500,
+    "h:changes": 700,
+  });
+  expect(
+    carried(
+      { "w:changes+files": 420, "h:changes": 610 },
+      layout,
+      "session",
+      true,
+    ),
+  ).toEqual({
+    "w:changes+files": 420,
+    "h:changes": 610,
+    "w:changes~session+files": 420,
+    "h:changes~session": 610,
+  });
+  // One that was alone leaves a size of its own behind.
+  expect(carried(sizes, layout, "files", false)).toEqual({
+    ...sizes,
+    "w:changes~session": 500,
+  });
 });
 
 // How small a part gets, as the workspace has it.
@@ -236,4 +321,62 @@ test("keeps the sizes of the others as a panel moves, which takes along the room
     "w:chat": 1220,
     "w:session": 372,
   });
+});
+
+test("keeps a pane as it was when it takes a panel as a tab, or as large as the panel was next to it", () => {
+  const view = read("chat|changes|session,files");
+  const boxes = {
+    chat: { left: 0, top: 0, width: 580, height: 1000 },
+    changes: { left: 588, top: 0, width: 632, height: 1000 },
+    session: { left: 1228, top: 0, width: 372, height: 600 },
+    files: { left: 1228, top: 608, width: 372, height: 392 },
+  };
+  const fit = (moved: string, pane: string) => {
+    const next = joined(view, moved, pane);
+    const group = `${pane}~${moved}`;
+    const {
+      [moved]: _,
+      [pane]: __,
+      ...was
+    } = boxes as Record<string, (typeof boxes)["chat"]>;
+    return fitted(next, 1600, 1000, {
+      was: { ...was, [group]: grown(view, boxes, pane, moved) },
+      moved: { name: group },
+      least,
+      main: "chat",
+      gap: 8,
+    });
+  };
+  // The main panel has the room that the panel leaves in their row, whichever
+  // of the two takes in the other.
+  expect(fit("session", "changes")).toEqual({
+    "w:chat": 588 - 8,
+    "w:changes~session": 632,
+    "w:files": 372,
+  });
+  expect(fit("changes", "session")).toEqual({
+    "w:chat": 1220 - 632 + 372,
+    "w:session~changes+files": 632,
+    "h:session~changes": 600,
+    "h:files": 392,
+  });
+  // In a column without the main panel, the pane has it.
+  expect(fit("files", "session")).toEqual({
+    "w:chat": 580,
+    "w:changes": 632,
+    "w:session~files": 372,
+  });
+  // A panel from elsewhere leaves nothing there: the pane stays as it was.
+  expect(
+    grown(
+      read("chat,terminal|session"),
+      {
+        chat: { left: 0, top: 0, width: 1220, height: 692 },
+        terminal: { left: 0, top: 700, width: 1220, height: 300 },
+        session: { left: 1228, top: 0, width: 372, height: 1000 },
+      },
+      "session",
+      "terminal",
+    ),
+  ).toEqual({ left: 1228, top: 0, width: 372, height: 1000 });
 });

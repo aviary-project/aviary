@@ -14,7 +14,7 @@ const boxes = {
   files: { left: 1228, top: 608, width: 372, height: 392 },
 };
 const at = (name: string, x: number, y: number) =>
-  targetAt(layout, boxes, name, x, y);
+  targetAt(layout, { boxes, tabs: {} }, name, x, y);
 const box = (left: number, top: number, width: number, height: number) => ({
   left,
   top,
@@ -70,23 +70,94 @@ test("drops a panel nowhere where it would stay as it is", () => {
   // On itself.
   expect(at("files", 1400, 800)).toBeUndefined();
   // Where it is already.
-  expect(at("session", 1400, 650)).toBeUndefined();
+  expect(at("session", 1400, 700)).toBeUndefined();
   expect(at("session", 1400, 604)).toBeUndefined();
   expect(at("chat", 4, 500)).toBeUndefined();
   // Out of its column, at the edge beside it.
   expect(at("session", 1590, 300)).toMatchObject({ at: [], side: "right" });
 });
 
-test("lets a member leave a group at the edge where the group already sits", () => {
-  const group = "session~files";
-  const view = { row: true, parts: ["chat", group] };
-  const seen = {
-    chat: boxes.chat,
-    [group]: { ...boxes.session, height: 1000 },
-  };
-  expect(targetAt(view, seen, "files", 1590, 300)).toMatchObject({
-    at: [],
-    side: "right",
+// A pane that three panels share, beside the conversation.
+const group = "session~files~terminal";
+const shared = { row: true, parts: ["chat", group] };
+const seen = {
+  boxes: { chat: boxes.chat, [group]: { ...boxes.session, height: 1000 } },
+  tabs: {
+    session: box(1238, 14, 90, 32),
+    files: box(1331, 14, 70, 32),
+    terminal: box(1404, 14, 100, 32),
+  },
+};
+const on = (name: string, x: number, y: number) =>
+  targetAt(shared, seen, name, x, y);
+const all = seen.boxes[group]!;
+
+test("drops a panel among the tabs of a pane, on its head: before the tab whose middle comes next", () => {
+  const whole = { box: all };
+  expect(on("chat", 1250, 30)).toEqual({
+    ...whole,
+    tab: "session",
+    before: true,
   });
-  expect(targetAt(view, seen, group, 1590, 300)).toBeUndefined();
+  // Past the middle of a tab it goes before the next.
+  expect(on("chat", 1300, 30)).toEqual({
+    ...whole,
+    tab: "files",
+    before: true,
+  });
+  expect(on("chat", 1580, 30)).toEqual({
+    ...whole,
+    tab: "terminal",
+    before: false,
+  });
+  // One that is alone has its title for a tab, or nothing where it has a head
+  // of another kind.
+  expect(at("files", 600, 30)).toEqual({
+    box: boxes.chat,
+    tab: "chat",
+    before: false,
+  });
+});
+
+test("drops a panel in the middle of a pane as its last tab, and at the sides beside it", () => {
+  expect(on("chat", 1414, 500)).toEqual({
+    box: all,
+    tab: "terminal",
+    before: false,
+  });
+  expect(on("chat", 1414, 720)).toMatchObject({ at: [1], side: "bottom" });
+  expect(at("files", 600, 500)).toMatchObject({ tab: "chat" });
+  expect(at("files", 600, 720)).toMatchObject({ at: [0], side: "bottom" });
+});
+
+test("moves a tab along its pane, and out of it to any side", () => {
+  // To the place of another, but not to where it is.
+  expect(on("session", 1480, 30)).toMatchObject({
+    tab: "terminal",
+    before: false,
+  });
+  expect(on("terminal", 1250, 30)).toMatchObject({
+    tab: "session",
+    before: true,
+  });
+  for (const x of [1250, 1300, 1340])
+    expect(on("session", x, 30)).toBeUndefined();
+  expect(on("terminal", 1580, 30)).toBeUndefined();
+  expect(on("files", 1414, 500)).toBeUndefined();
+  // Beside the others of its pane, which it leaves.
+  expect(on("files", 1414, 900)).toEqual({
+    at: [1],
+    side: "bottom",
+    shares: group,
+    box: box(1228, 500, 372, 500),
+  });
+  expect(on("files", 1590, 300)).toMatchObject({ at: [], side: "right" });
+});
+
+test("moves all the panels of a pane together", () => {
+  expect(on(group, 1590, 300)).toBeUndefined();
+  expect(on(group, 1414, 900)).toBeUndefined();
+  expect(on(group, 1580, 30)).toBeUndefined();
+  expect(on(group, 600, 30)).toMatchObject({ tab: "chat", before: false });
+  expect(on(group, 5, 500)).toMatchObject({ at: [], side: "left" });
 });

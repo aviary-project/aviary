@@ -1,78 +1,127 @@
-import { useLayoutEffect, useState } from "react";
+import { useEffectEvent, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { type Target, targetAt } from "./drop.ts";
+import { Icon } from "../../ui/Icon.tsx";
+import { useArrangement } from "./arrangement.ts";
+import { type Seen, type Target, targetAt } from "./drop.ts";
 import styles from "./Dropping.module.css";
-import type { Box, Layout } from "./layout.ts";
+import { type Box, type Layout, members, paneOf } from "./layout.ts";
 
-// What the pointer drags, and where it goes if it is let go there.
+// How wide the place is that tabs make for one that comes among them, with
+// the gap to the next.
+const slot = 39;
+
+// What the pointer drags, and where it goes if it is let go there. The panel
+// flies from that place by the name of flies.
 export function Dropping({
   layout,
-  name,
-  boxes,
+  moved,
+  seen,
   x,
   y,
-  title,
   pointerId,
+  flies,
   forecast,
   onEnd,
 }: {
   layout: Layout;
-  name: string;
-  boxes: Record<string, Box>;
+  moved: string;
+  seen: Seen;
   x: number;
   y: number;
-  title: string;
   pointerId: number;
-  // tabs is where the panels are whose tab the dragged one becomes.
+  flies: string;
+  // box is where it goes, and joins whether others are there, whose pane it
+  // shares.
   forecast: (
     target: Target,
-  ) => { tabs: Box | undefined; apply: () => void } | undefined;
+  ) => { box: Box; joins: boolean; apply: () => void } | undefined;
   onEnd: () => void;
 }) {
+  const { icons, titles } = useArrangement();
   const [at, setAt] = useState({ x, y });
-  const found = targetAt(layout, boxes, name, at.x, at.y);
+  const found = targetAt(layout, seen, moved, at.x, at.y);
   const preview = found && forecast(found);
+
+  // The tab next to which it goes, and those from there on, which make room.
+  // One that stays in its pane is told by its place among them alone.
+  const tab = found && preview && "tab" in found ? found : undefined;
+  const next = tab?.before ? tab.tab : undefined;
+  const beside = tab && seen.tabs[tab.tab];
+  const pane = tab && paneOf(layout, tab.tab)!;
+  const stays = !!pane && members(pane).includes(moved);
   useLayoutEffect(() => {
-    const moved = (event: globalThis.PointerEvent) => {
+    if (!next) return;
+    const names = members(paneOf(layout, next)!);
+    const tabs = names
+      .slice(names.indexOf(next))
+      .map((name) =>
+        document.querySelector<HTMLElement>(`[data-tab="${name}"]`),
+      );
+    for (const tab of tabs) tab?.style.setProperty("translate", `${slot}px`);
+    return () => {
+      for (const tab of tabs) tab?.style.removeProperty("translate");
+    };
+  }, [layout, next]);
+
+  const drop = useEffectEvent((x: number, y: number) => {
+    const found = targetAt(layout, seen, moved, x, y);
+    const plan = found && forecast(found);
+    if (plan) plan.apply();
+    else onEnd();
+  });
+  const end = useEffectEvent(onEnd);
+  useLayoutEffect(() => {
+    const dragging = new AbortController();
+    const { signal } = dragging;
+    const follow = (event: globalThis.PointerEvent) => {
       if (event.pointerId === pointerId)
         setAt({ x: event.clientX, y: event.clientY });
     };
     const up = (event: globalThis.PointerEvent) => {
       if (event.pointerId !== pointerId) return;
-      const found = targetAt(layout, boxes, name, event.clientX, event.clientY);
-      const plan = found && forecast(found);
-      if (plan) plan.apply();
-      else onEnd();
+      // What it was let go on stays as it was seen until the panel is there.
+      dragging.abort();
+      drop(event.clientX, event.clientY);
     };
+    const stop = () => end();
     const pressed = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      onEnd();
+      end();
     };
-    addEventListener("pointermove", moved);
-    addEventListener("pointerup", up);
-    addEventListener("pointercancel", onEnd);
-    addEventListener("blur", onEnd);
-    addEventListener("resize", onEnd);
-    addEventListener("keydown", pressed, true);
-    return () => {
-      removeEventListener("pointermove", moved);
-      removeEventListener("pointerup", up);
-      removeEventListener("pointercancel", onEnd);
-      removeEventListener("blur", onEnd);
-      removeEventListener("resize", onEnd);
-      removeEventListener("keydown", pressed, true);
-    };
-  }, [layout, name, boxes, pointerId, forecast, onEnd]);
+    addEventListener("pointermove", follow, { signal });
+    addEventListener("pointerup", up, { signal });
+    addEventListener("pointercancel", stop, { signal });
+    addEventListener("blur", stop, { signal });
+    addEventListener("resize", stop, { signal });
+    addEventListener("keydown", pressed, { signal, capture: true });
+    return () => dragging.abort();
+  }, [pointerId]);
+
+  const names = members(moved);
   return createPortal(
     <div className={styles.dropping} aria-hidden>
-      {found && preview && (
+      {preview && (
         <div
-          key={`${found.at.join(".")} ${found.side}`}
           className={styles.place}
-          style={preview.tabs ?? found.box}
+          data-stays={stays || undefined}
+          style={{ ...preview.box, viewTransitionName: flies }}
         />
+      )}
+      {beside && (
+        <div
+          className={styles.slot}
+          style={{
+            // Tabs have room around their names, and a title alone has none.
+            left:
+              beside.left +
+              (next ? 0 : beside.width + (pane === tab.tab ? 10 : 3)),
+            top: beside.top + beside.height / 2,
+          }}
+        >
+          <Icon glyph={icons[names[0]!]!} size={14} />
+        </div>
       )}
       <div
         className={styles.dragged}
@@ -81,10 +130,13 @@ export function Dropping({
           translate: `min(${at.x + 12}px, 100vw - 100% - 8px) min(${at.y + 12}px, 100vh - 100% - 8px)`,
         }}
       >
-        {title}
-        {found && preview && (
+        {names.map((name) => (
+          <Icon key={name} glyph={icons[name]!} />
+        ))}
+        {names.map((name) => titles[name]).join(", ")}
+        {found && preview && !stays && (
           <span>
-            {preview.tabs
+            {preview.joins || "tab" in found
               ? "Group as tabs"
               : { left: "Left", right: "Right", top: "Above", bottom: "Below" }[
                   found.side

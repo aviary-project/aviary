@@ -3,7 +3,6 @@ import {
   Fragment,
   type PointerEvent,
   type ReactNode,
-  type RefObject,
   useLayoutEffect,
   useEffectEvent,
   useRef,
@@ -16,17 +15,17 @@ import {
   Panel as Pane,
   Separator,
 } from "react-resizable-panels";
+import { fly } from "../../ui/fly.ts";
 import { type Settings, useSettings } from "../settings.ts";
-import { ArrangementContext } from "./arrangement.ts";
-import type { Target } from "./drop.ts";
+import { ArrangementContext, type Shared } from "./arrangement.ts";
+import type { Seen, Target } from "./drop.ts";
 import {
   gap,
   type Minimum,
-  members,
   minimum,
-  panes,
   proportions,
   responsive,
+  roomy,
   selected,
 } from "./responsive.ts";
 import { PanelTabs } from "./PanelTabs.tsx";
@@ -36,19 +35,28 @@ import {
   around,
   beside,
   type Box,
+  carried,
   closed,
   fitted,
+  joined,
   type Layout,
+  members,
+  paneOf,
+  panes,
   partAt,
   pathOf,
   placed,
   putBack,
   shown,
+  type Side,
   sizeOf,
   stepFrom,
+  grown,
   whereIs,
+  without,
   written,
 } from "./layout.ts";
+import { Slot } from "./Slot.tsx";
 import styles from "./Workspace.module.css";
 
 // A panel's preferred size in a split, before anyone sizes it.
@@ -64,21 +72,24 @@ export interface Shown extends Minimum {
 // The shadow of a sheet falls into the gaps around it.
 const visible = { overflow: "visible" };
 
-// Where the panels are on the screen, and how large the workspace that they
+// The name that a pane flies by as panels move.
+const flight = (name: string) => `panel-${name}`;
+
+// Where the panes are on the screen, and how large the workspace that they
 // are in is.
-interface Seen {
+interface Measured extends Seen {
   width: number;
   height: number;
-  boxes: Record<string, Box>;
 }
 
 // The panels of a surface, as the person arranged them: side by side in a
 // row, and one under another in a column, any of them panels arranged the
-// other way. The main panel is always there, and takes the room that the
-// others leave. The gaps between panels resize them, and a panel is dragged
-// by its head to the side of another, which it shares the room of, or
-// between panels or to an edge of the window, where it pushes the others
-// aside. The device keeps the arrangement and the sizes.
+// other way, or as tabs of one pane. The main panel is always there, and takes
+// the room that the others leave. The gaps between panes resize them, and a
+// panel is dragged by its head, or by its tab: to the side of another, which it
+// shares the room of, to the head of another or the middle of it, where it
+// becomes a tab, or between panes or to an edge of the window, where it pushes
+// the others aside. The device keeps the arrangement and the sizes.
 export function Workspace({
   main,
   panels,
@@ -109,7 +120,7 @@ export function Workspace({
   const opens = (part: Layout, row: boolean) => {
     if (!row) return 320;
     const wanted = Math.max(
-      ...panes(part).map((name) => panels[name]?.width ?? 280),
+      ...shown(part).map((name) => panels[name]?.width ?? 280),
     );
     return typeof part === "string" && members(part).length > 1
       ? Math.min(wanted, Math.round(width * 0.45))
@@ -117,28 +128,50 @@ export function Workspace({
   };
 
   const area = useRef<HTMLDivElement>(null);
-  const [recent, visit] = useState([main]);
+  // The panels, the one last visited first: which tab of a pane shows. It is
+  // as the device kept it, but one comes to the main panel first.
+  const [recent, visit] = useState(() => [
+    main,
+    ...settings.recent.filter((name) => name !== main),
+  ]);
   const [zoom, setZoom] = useState<string>();
+  // The panel that is dragged, or all of a pane, with where the panes were
+  // and where the pointer was as it began.
+  const [dragged, setDragged] = useState<
+    | { moved: string; seen: Measured; x: number; y: number; pointerId: number }
+    | undefined
+  >();
   const names = shown(layout);
   const project = (next: Layout) =>
     responsive(next, main, width, height, smallest);
   const view = project(layout);
-  const compact = typeof view === "string" && names.length > 1;
+  const single = typeof view === "string";
+  // The window has room for one pane alone, or the person made one of them
+  // all, which come apart again.
+  const compact =
+    single &&
+    names.length > 1 &&
+    (view !== layout || (width > 0 && !roomy(main, width, smallest)));
   const maximized =
     zoom && names.includes(zoom) && names.length > 1 ? zoom : undefined;
-  const display = maximized ?? view;
-  const visibleNames = shown(display).map((pane) => selected(pane, recent));
+  // One that has the whole workspace has it with the others of its pane.
+  const display = maximized ? paneOf(layout, maximized)! : view;
+  const visibleNames = panes(display).map((pane) => selected(pane, recent));
   const pending = useRef<string>(undefined);
   const fields = useRef(new Map<string, HTMLElement>());
-  const remember = (name: string) =>
-    visit((previous) => [name, ...previous.filter((other) => other !== name)]);
+  const remember = (name: string) => {
+    if (recent[0] === name) return;
+    const next = [name, ...recent.filter((other) => other !== name)];
+    visit(next);
+    change({ recent: next });
+  };
   const focusPanel = (name: string) => {
     pending.current = name;
     remember(name);
     if (maximized) setZoom(name);
   };
   const maximize = (name: string) => {
-    if (names.length === 1 || (compact && !maximized)) return;
+    if (single && !maximized) return;
     pending.current = name;
     remember(name);
     setZoom(maximized ? undefined : name);
@@ -152,27 +185,30 @@ export function Workspace({
     observer.observe(area.current!);
     return () => observer.disconnect();
   }, []);
-  // Where the panels are, and how large the workspace is. Nothing where the
-  // window does not lay them out.
-  const measure = (): Seen | undefined => {
+  // Where the panes and their tabs are, and how large the workspace is.
+  // Nothing where the window does not lay them out.
+  const measure = (): Measured | undefined => {
     const workspace = area.current;
     const { width = 0, height = 0 } = workspace?.getBoundingClientRect() ?? {};
     if (!workspace || !width || !height || maximized || compact)
       return undefined;
-    const boxes: Record<string, Box> = {};
-    for (const name of shown(view)) {
-      const slot = workspace.querySelector(`[data-pane="${name}"]`);
-      if (!slot) continue;
-      const { left, top, width, height } = slot.getBoundingClientRect();
-      boxes[name] = { left, top, width, height };
-    }
-    return { width, height, boxes };
+    const boxesOf = (kind: "pane" | "tab") => {
+      const found = workspace.querySelectorAll<HTMLElement>(`[data-${kind}]`);
+      return Object.fromEntries(
+        Array.from(found, (element): [string, Box] => {
+          const { left, top, width, height } = element.getBoundingClientRect();
+          return [element.dataset[kind]!, { left, top, width, height }];
+        }),
+      );
+    };
+    return { width, height, boxes: boxesOf("pane"), tabs: boxesOf("tab") };
   };
 
   // Each arrangement is laid out as its sizes say, not as the one before it
   // was: the panes of each are new to the panel library.
   const [arrangement, setArrangement] = useState(0);
-  // When stacks change, take dimensions from the old pane of each survivor.
+  // A pane is as large as the one that had its panels before, but for what
+  // moved.
   const plan = (
     next: Layout,
     moved: string,
@@ -182,19 +218,23 @@ export function Workspace({
     const manual = { panels: written(next), autoPanels: false };
     const projected = project(next);
     if (!seen || typeof projected === "string") return manual;
-    const destinations = shown(projected);
-    const paneOf = (name: string) =>
-      destinations.find((pane) => members(pane).includes(name))!;
-    const moving = paneOf(moved);
-    const was: Record<string, Box> = {};
-    for (const pane of destinations) {
-      const source = Object.keys(seen.boxes).find((key) =>
-        members(pane).some(
-          (name) => name !== moved && members(key).includes(name),
+    const { boxes } = seen;
+    const gone = members(moved);
+    const before = (pane: string) =>
+      Object.keys(boxes).find((other) =>
+        members(other).some(
+          (name) => !gone.includes(name) && members(pane).includes(name),
         ),
       );
-      if (source) was[pane] = seen.boxes[source]!;
+    const was: Record<string, Box> = {};
+    for (const pane of panes(projected)) {
+      const source = before(pane);
+      if (source) was[pane] = boxes[source]!;
     }
+    // Others are there where what moved became a tab.
+    const moving = paneOf(projected, gone[0]!)!;
+    const taker = before(moving);
+    if (taker) was[moving] = grown(view, boxes, taker, moved);
     return {
       ...manual,
       sizes: {
@@ -203,12 +243,14 @@ export function Workspace({
           was,
           moved: {
             name: moving,
-            wants: (row) =>
-              settings.sizes[sizeOf(moving, row)] ?? opens(moving, row),
-            shares: shares && paneOf(shares),
+            wants: taker
+              ? undefined
+              : (row) =>
+                  settings.sizes[sizeOf(moving, row)] ?? opens(moving, row),
+            shares: shares && paneOf(projected, shares),
           },
           least: smallest,
-          main,
+          main: paneOf(projected, main)!,
           gap,
         }),
       },
@@ -219,15 +261,52 @@ export function Workspace({
     setArrangement((count) => count + 1);
     change(next);
   };
-  const arrange = (next: Layout, moved: string) => {
-    remember(moved);
-    apply(plan(next, moved));
-  };
-  const reset = () => {
-    setZoom(undefined);
-    pending.current = main;
-    visit([main]);
-    apply({ panels: "", autoPanels: true, closed: {}, sizes: {} });
+  // The panels move to where they go, and the one that moved is in front.
+  const settle = (next: Partial<Settings>, moved: string) =>
+    fly(() => {
+      pending.current = moved;
+      remember(moved);
+      setDragged(undefined);
+      apply(next);
+    });
+  const arrange = (next: Layout, moved: string) =>
+    settle(plan(next, moved), moved);
+  const reset = () =>
+    fly(() => {
+      setZoom(undefined);
+      pending.current = main;
+      visit([main]);
+      apply({
+        panels: "",
+        autoPanels: true,
+        closed: {},
+        sizes: {},
+        recent: [],
+      });
+    });
+  const moves = (moved: string) =>
+    !compact && !maximized && members(moved).length < names.length;
+  // In a window without room for all, many arrangements look the same. The
+  // order of the tabs is no other look.
+  const look = (one: Layout) =>
+    written(project(one)).replace(/[^|,()]+/g, (pane) =>
+      members(pane).toSorted().join("~"),
+    );
+  const differs = (next: Layout) => look(next) !== look(layout);
+  // Tools go under those that they leave, but beside the main panel, which
+  // stays before them. Where the window has no room there, the other way.
+  const apart = (name: string) => {
+    const pane = paneOf(layout, name)!;
+    if (pane === name) return undefined;
+    const sides: Side[] =
+      name === main
+        ? ["left", "top"]
+        : members(pane).includes(main)
+          ? ["right", "bottom"]
+          : ["bottom", "right"];
+    return sides
+      .map((side) => placed(layout, name, pathOf(layout, name)!, side))
+      .find((next) => panes(project(next)).includes(name));
   };
   const close = (name: string) => {
     if (name === main) return;
@@ -238,8 +317,7 @@ export function Workspace({
           names.filter((other) => other !== name),
         )
       : closed(layout, name);
-    const stack = shown(view).find((pane) => members(pane).includes(name));
-    const other = stack ? members(stack).filter((panel) => panel !== name) : [];
+    const other = members(paneOf(view, name)!).filter((one) => one !== name);
     const back =
       recent.find((panel) => other.includes(panel)) ?? other[0] ?? main;
     setZoom(undefined);
@@ -247,6 +325,7 @@ export function Workspace({
     remember(back);
     apply({
       panels: written(next),
+      sizes: carried(settings.sizes, layout, name, false),
       closed: settings.autoPanels
         ? settings.closed
         : { ...settings.closed, [name]: whereIs(layout, name) },
@@ -261,65 +340,77 @@ export function Workspace({
     remember(name);
     if (maximized) setZoom(name);
     // Opening and closing tools should not freeze automatic proportions.
-    apply({ panels: written(next) });
+    apply({
+      panels: written(next),
+      sizes: carried(settings.sizes, next, name, true),
+    });
   };
 
-  // The panel that is dragged, with where the panels were and where the
-  // pointer was as it began.
-  const [dragged, setDragged] = useState<
-    | { name: string; seen: Seen; x: number; y: number; pointerId: number }
-    | undefined
-  >();
-  // A panel is dragged once the pointer that pressed its head has gone a
+  // It is dragged once the pointer that pressed its head or its tab has gone a
   // little way.
-  const drag = (name: string, press: PointerEvent<HTMLElement>) => {
-    if (press.button !== 0 || compact || maximized || names.length < 2) return;
-    const head = press.currentTarget;
-    head.setPointerCapture(press.pointerId);
-    const moved = ({ clientX: x, clientY: y }: globalThis.PointerEvent) => {
-      if (Math.hypot(x - press.clientX, y - press.clientY) < 4) return;
-      done();
+  const drag = (moved: string, press: PointerEvent<HTMLElement>) => {
+    if (press.button !== 0 || !moves(moved)) return;
+    const { clientX, clientY, pointerId } = press;
+    const pressed = new AbortController();
+    const { signal } = pressed;
+    const follow = (event: globalThis.PointerEvent) => {
+      const { clientX: x, clientY: y } = event;
+      if (event.pointerId !== pointerId) return;
+      if (Math.hypot(x - clientX, y - clientY) < 4) return;
+      pressed.abort();
       const seen = measure();
-      if (seen) setDragged({ name, seen, x, y, pointerId: press.pointerId });
+      if (!seen) return;
+      // The workspace holds the pointer, wherever it goes: what was pressed is
+      // not clicked as it is let go.
+      area.current!.setPointerCapture(pointerId);
+      setDragged({ moved, seen, x, y, pointerId });
     };
-    const done = () => {
-      head.removeEventListener("pointermove", moved);
-      head.removeEventListener("pointerup", done);
-      head.removeEventListener("pointercancel", done);
-    };
-    head.addEventListener("pointermove", moved);
-    head.addEventListener("pointerup", done);
-    head.addEventListener("pointercancel", done);
+    const done = () => pressed.abort();
+    addEventListener("pointermove", follow, { signal });
+    addEventListener("pointerup", done, { signal });
+    addEventListener("pointercancel", done, { signal });
+    // A long press of a finger opens the menu.
+    addEventListener("contextmenu", done, { signal });
   };
-  // What a drop at the target does, unless it leaves the panel where it is.
-  const forecast = ({ at, side, shares }: Target) => {
+  // What a drop at the target does, unless nothing that shows changes.
+  const forecast = (target: Target) => {
     if (!dragged) return;
-    const { name, seen } = dragged;
-    // A drop on a stack goes beside its visible member. Edges of the
-    // whole workspace stay edges even when the projection has changed.
-    const anchor = partAt(view, at);
-    const neighbor = anchor && selected(shown(anchor).at(-1)!, recent);
-    if (shares && neighbor === name) return;
-    const path =
-      at.length && view !== layout && neighbor ? pathOf(layout, neighbor)! : at;
-    const next = placed(layout, name, path, side);
-    if (written(next) === written(layout)) return;
-    // Where the window has no room for it there, it becomes a tab of others.
-    const tabs = shown(project(next))
-      .map(members)
-      .find((pane) => pane.includes(name))!
-      .filter((other) => other !== name);
-    const joined = shown(view).filter((pane) =>
-      members(pane).some((one) => tabs.includes(one)),
+    const { moved, seen } = dragged;
+    let next: Layout;
+    let shares: string | undefined;
+    if ("tab" in target) {
+      next = joined(layout, moved, target.tab, target.before);
+    } else {
+      // Where the window made panes of several, a drop goes beside the panel
+      // of theirs that shows. Edges of the whole workspace stay edges.
+      const { at, side } = target;
+      const rest = closed(partAt(view, at)!, moved);
+      const neighbor = selected(panes(rest).at(-1)!, recent);
+      const path =
+        at.length && view !== layout ? pathOf(layout, neighbor)! : at;
+      next = placed(layout, moved, path, side);
+      shares = target.shares && neighbor;
+    }
+    const after = project(next);
+    if (
+      !differs(next) &&
+      !("tab" in target && written(after) !== written(view))
+    )
+      return;
+    // It becomes a tab of the others that are in its pane then, as where the
+    // window has no room for it.
+    const others = without(paneOf(after, members(moved)[0]!)!, moved);
+    const takers = panes(view).filter(
+      (pane) =>
+        others && members(pane).some((name) => members(others).includes(name)),
     );
     return {
-      tabs: joined.length
-        ? around(joined.map((pane) => seen.boxes[pane]!))
-        : undefined,
+      joins: takers.length > 0,
+      box: takers.length
+        ? around(takers.map((pane) => seen.boxes[pane]!))
+        : target.box,
       apply: () => {
-        remember(name);
-        apply(plan(next, name, shares && selected(shares, recent), seen));
-        setDragged(undefined);
+        settle(plan(next, moved, shares, seen), selected(moved, recent));
       },
     };
   };
@@ -343,17 +434,28 @@ export function Workspace({
   };
 
   // Where what each panel shows is drawn, which goes with the panel to
-  // wherever it is in the arrangement, and waits in the park between.
-  const [homes] = useState(() => new Map<string, HTMLDivElement>());
-  const home = (name: string) => {
-    let element = homes.get(name);
-    if (!element) {
-      element = document.createElement("div");
-      homes.set(name, element);
+  // wherever it is in the arrangement, and waits in the park between. What is
+  // in its head goes to the head of its pane where others share that.
+  const [hosts] = useState(
+    () => new Map<string, { home: HTMLElement } & Shared>(),
+  );
+  const host = (name: string) => {
+    let its = hosts.get(name);
+    if (!its) {
+      its = {
+        home: document.createElement("div"),
+        count: document.createElement("span"),
+        tools: document.createElement("span"),
+      };
+      hosts.set(name, its);
     }
     // These portal hosts survive a development reload of the CSS module.
-    if (element.className !== styles.home) element.className = styles.home!;
-    return element;
+    if (its.home.className !== styles.home) its.home.className = styles.home!;
+    return its;
+  };
+  const shared = (name: string) => {
+    const pane = paneOf(display, name);
+    return pane && pane !== name ? host(name) : undefined;
   };
   const park = useRef<HTMLDivElement>(null);
 
@@ -385,10 +487,11 @@ export function Workspace({
     const element = event.target;
     if (!(element instanceof Element) || !area.current?.contains(element))
       return;
-    const name =
-      element.closest<HTMLElement>("[data-slot]")?.dataset.slot ??
-      visibleNames.find((panel) => recent[0] === panel) ??
-      visibleNames[0]!;
+    // The panel that shows in the pane, in its head too.
+    const pane = element.closest<HTMLElement>("[data-pane]")?.dataset.pane;
+    const name = pane
+      ? selected(pane, recent)
+      : (visibleNames.find((panel) => recent[0] === panel) ?? visibleNames[0]!);
     if (names.length < 2) return;
     if (event.key === "ArrowRight" || event.key === "ArrowLeft")
       focusPanel(stepFrom(layout, name, event.key === "ArrowRight" ? 1 : -1));
@@ -403,26 +506,26 @@ export function Workspace({
     event.preventDefault();
     event.stopPropagation();
   });
+  // Remember the last editing surface rather than a transient menu
+  // button. Moving a portal may otherwise return focus to the page.
+  const focused = useEffectEvent(({ target }: FocusEvent) => {
+    if (
+      !(target instanceof HTMLElement) ||
+      !target.matches("textarea, input, [contenteditable=true], [role=textbox]")
+    )
+      return;
+    const name = target.closest<HTMLElement>("[data-slot]")?.dataset.slot;
+    if (name) {
+      fields.current.set(name, target);
+      remember(name);
+    }
+  });
   useLayoutEffect(() => {
     const root = area.current!;
     // Capture inside this workspace so the terminal cannot receive a
     // handled shortcut and menus and dialogs outside it keep their keys.
     const key = (event: KeyboardEvent) => shortcut(event);
-    // Remember the last editing surface rather than a transient menu
-    // button. Moving a portal may otherwise return focus to the page.
-    const focus = (event: FocusEvent) => {
-      const el = event.target;
-      if (
-        !(el instanceof HTMLElement) ||
-        !el.matches("textarea, input, [contenteditable=true], [role=textbox]")
-      )
-        return;
-      const name = el.closest<HTMLElement>("[data-slot]")?.dataset.slot;
-      if (name) {
-        fields.current.set(name, el);
-        remember(name);
-      }
-    };
+    const focus = (event: FocusEvent) => focused(event);
     root.addEventListener("keydown", key, true);
     root.addEventListener("focusin", focus);
     return () => {
@@ -431,23 +534,39 @@ export function Workspace({
     };
   }, []);
 
-  // A part of the arrangement: a panel, or parts in panes side by side or
-  // one under another. The main panel takes the remaining space. Only
-  // explicit sizes and reference columns stay fixed as the window changes.
+  // A part of the arrangement: a pane with a panel, or with several as tabs,
+  // or parts in panes side by side or one under another. The main panel takes
+  // the remaining space. Only explicit sizes and reference columns stay fixed
+  // as the window changes.
   const part = (node: Layout): ReactNode => {
     if (typeof node === "string") {
-      const tabs = members(node);
       const active = selected(node, recent);
+      const moved = dragged?.moved;
+      const rest = moved ? without(node, moved) : node;
       return (
-        <div className={styles.group} data-pane={node}>
-          {tabs.length > 1 && (
-            <PanelTabs names={tabs} active={active} onSelect={remember} />
+        <div
+          className={styles.group}
+          data-pane={node}
+          // As panels move, a pane flies by the name of the one that shows in
+          // it. What is dragged flies from where it is dropped.
+          style={{
+            viewTransitionName: rest ? flight(selected(rest, recent)) : "none",
+            viewTransitionClass: `${styles.flies} ${members(node).includes(recent[0]!) ? styles.front : ""}`,
+          }}
+        >
+          {node !== active && (
+            <PanelTabs
+              pane={node}
+              active={active}
+              moving={moved}
+              onSelect={remember}
+            />
           )}
           <Slot
             name={active}
-            home={home(active)}
+            home={host(active).home}
             park={park}
-            moving={dragged?.name === active}
+            moving={!!moved && members(moved).includes(active)}
           />
         </div>
       );
@@ -507,12 +626,17 @@ export function Workspace({
         main,
         icons,
         visible: visibleNames,
+        single,
         compact,
         narrow: width > 0 && width < 480,
         maximized,
         maximize,
         focusPanel,
         reset,
+        moves,
+        apart,
+        differs,
+        shared,
       }}
     >
       <div
@@ -520,70 +644,24 @@ export function Workspace({
         className={styles.workspace}
         data-compact={compact || undefined}
         data-maximized={maximized}
+        data-dragging={!!dragged || undefined}
       >
         {/* Before the panels, so that it is there when their slots are. */}
         <div ref={park} inert aria-hidden className={styles.park} />
         {part(display)}
       </div>
-      {names.map((name) => createPortal(panels[name]!.panel, home(name), name))}
+      {names.map((name) =>
+        createPortal(panels[name]!.panel, host(name).home, name),
+      )}
       {dragged && (
         <Dropping
+          {...dragged}
           layout={view}
-          name={dragged.name}
-          pointerId={dragged.pointerId}
-          boxes={dragged.seen.boxes}
-          x={dragged.x}
-          y={dragged.y}
-          title={titles[dragged.name]!}
+          flies={flight(selected(dragged.moved, recent))}
           forecast={forecast}
           onEnd={() => setDragged(undefined)}
         />
       )}
     </ArrangementContext>
   );
-}
-
-// Where a panel is in the arrangement. What the panel shows is drawn in its
-// home, which the slot takes from where it was, and leaves in the park as
-// it goes.
-function Slot({
-  name,
-  home,
-  park,
-  moving,
-}: {
-  name: string;
-  home: HTMLElement;
-  park: RefObject<HTMLElement | null>;
-  moving: boolean;
-}) {
-  const slot = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const parked = park.current;
-    move(home, slot.current!);
-    return () => {
-      if (parked) move(home, parked);
-    };
-  }, [home, park]);
-  return (
-    <div
-      ref={slot}
-      className={styles.slot}
-      data-slot={name}
-      tabIndex={-1}
-      data-moving={moving || undefined}
-    />
-  );
-}
-
-// Puts the element in another: where the browser can, without taking it
-// from the page on the way, so that it keeps its focus, where it is
-// scrolled to, and what plays in it.
-function move(element: Element, into: Element) {
-  if (element.parentNode === into) return;
-  if (element.isConnected && into.isConnected && "moveBefore" in into) {
-    into.moveBefore(element, null);
-  } else {
-    into.append(element);
-  }
 }

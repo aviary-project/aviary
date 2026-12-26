@@ -1,6 +1,8 @@
-import { type Layout, shown, type Split } from "./layout.ts";
+import { type Layout, members, panes, shown, type Split } from "./layout.ts";
 
 export const gap = 8;
+// How much further down a pane of several panels begins what it shows, where
+// that has a head of its own under the tabs, or its tools are there.
 const tabHeight = 40;
 
 export interface Minimum {
@@ -8,12 +10,10 @@ export interface Minimum {
   minHeight?: number;
 }
 
-// A stack is one pane in the resizable view. Its id and its size are
-// independent of which of its tabs is active. It is never serialized
-// into the user's layout.
-export const members = (pane: string) => pane.split("~");
-export const panes = (layout: Layout) => shown(layout).flatMap(members);
-const stack = (parts: Layout[]) => parts.flatMap(panes).join("~");
+// What has no room of its own shares a pane as tabs, as the panes that the
+// person groups do. Which panes a window makes so is not kept: they part
+// again where there is room.
+const stack = (parts: Layout[]) => parts.flatMap(shown).join("~");
 
 export function minimum(main: string, panels: Record<string, Minimum>) {
   const least = (part: Layout, row: boolean): number => {
@@ -37,6 +37,13 @@ export function minimum(main: string, panels: Record<string, Minimum>) {
   return least;
 }
 
+// Whether a workspace so wide shows the main panel and another beside it.
+export const roomy = (
+  main: string,
+  width: number,
+  least: ReturnType<typeof minimum>,
+) => width >= least(main, true) + gap + 280;
+
 // Preserve the requested splits wherever they fit. In an overflowing
 // split combine adjacent tools from the far end, keeping the main panel
 // separate. Reproject from the original tree on every resize.
@@ -48,8 +55,7 @@ export function responsive(
   least: ReturnType<typeof minimum>,
 ): Layout {
   if (typeof layout === "string" || !width || !height) return layout;
-  const all = shown(layout);
-  if (width < least(main, true) + gap + 280) return stack([layout]);
+  if (!roomy(main, width, least)) return stack([layout]);
   const fits = (node: Layout) =>
     least(node, true) <= width && least(node, false) <= height;
   if (fits(layout)) return layout;
@@ -67,8 +73,10 @@ export function responsive(
   const folded = fold(layout);
   if (fits(folded)) return folded;
   // A short window can still show the conversation next to its tools.
-  const tools = all.filter((name) => name !== main);
-  const beside = { row: true, parts: [main, stack(tools)] };
+  const all = panes(layout);
+  const first = all.find((pane) => members(pane).includes(main))!;
+  const tools = all.filter((pane) => pane !== first);
+  const beside = { row: true, parts: [first, stack(tools)] };
   return least(beside, true) <= width ? beside : stack([layout]);
 }
 
@@ -90,12 +98,12 @@ export function proportions(
   >,
 ) {
   const groups = split.parts.map((part) =>
-    panes(part).map((name) => panels[name]!),
+    shown(part).map((name) => panels[name]!),
   );
   if (split.row) {
     const flexible = split.parts.map(
       (part, i) =>
-        panes(part).includes(main) ||
+        shown(part).includes(main) ||
         groups[i]!.some((panel) => panel.flexible),
     );
     const count = flexible.filter(Boolean).length;
@@ -115,7 +123,7 @@ export function proportions(
   const available = split.parts.length > 2 ? 52 : 100;
   const fill = Math.max(
     0,
-    split.parts.findIndex((part) => panes(part).includes(main)),
+    split.parts.findIndex((part) => shown(part).includes(main)),
   );
   const total = preferred.reduce(
     (sum, value, i) => (i === fill ? sum : sum + value),

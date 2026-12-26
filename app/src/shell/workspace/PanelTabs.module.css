@@ -1,0 +1,134 @@
+/* The head of a pane that panels share. Its tabs stay where they are,
+   whether or not the tools of the one that shows have room beside them: tools
+   that do not are under them. */
+.head {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  padding: 8px 12px 7px 0;
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+
+  &[data-moves] {
+    cursor: grab;
+    touch-action: none;
+  }
+
+  &[data-compact] {
+    padding-block: 1px 0;
+  }
+}
+
+/* The tabs have what the tools leave: at least the icons of all, and a part of
+   the name of the one that shows. */
+.tabs {
+  display: flex;
+  flex: 999 1 calc(var(--count) * 35px + 60px);
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  height: 44px;
+  padding: 0 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+
+  & button {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 7px;
+    height: 32px;
+    padding: 0 11px;
+    border: 0;
+    border-radius: 9px;
+    background: none;
+    color: var(--ink-3);
+    font: var(--text-row);
+    font-weight: 500;
+    transition:
+      background var(--fast) var(--ease),
+      color var(--fast) var(--ease),
+      opacity var(--fast) var(--ease),
+      translate 160ms var(--ease);
+
+    &:hover {
+      color: var(--ink-1);
+    }
+
+    &[aria-pressed="true"] {
+      background: var(--fill-2);
+      color: var(--ink-1);
+    }
+
+    &[data-moves] {
+      touch-action: none;
+    }
+
+    &[data-moving] {
+      opacity: 0.4;
+    }
+
+    & > span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  &[data-tight] button {
+    padding: 0 9px;
+
+    &[aria-pressed="true"] {
+      flex: 0 1 auto;
+      min-width: 0;
+    }
+
+    &[aria-pressed="false"] > span:not(.count) {
+      display: none;
+    }
+  }
+}
+
+.tabs .count {
+  flex: none;
+  margin-left: -1px;
+  color: var(--ink-3);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+
+  &:not(:has(> :not(:empty))) {
+    display: none;
+  }
+}
+
+/* What the panel that shows has in a head of its own otherwise: its tools,
+   after how what it shows is, if it tells that. Under the tabs they have a line
+   from side to side. */
+.tools {
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  height: 44px;
+  transition: opacity var(--fast) var(--ease);
+
+  &[data-moving] {
+    opacity: 0.5;
+  }
+
+  & > span {
+    display: contents;
+
+    & > :first-child:not(:last-child) {
+      margin: 0 auto 0 21px;
+    }
+  }
+}
+
+/* A narrow pane has room for the dot of the state, without its words. */
+@container pane (width < 560px) {
+  .tools > span > :first-child:not(:last-child) {
+    width: 8px;
+  }
+}

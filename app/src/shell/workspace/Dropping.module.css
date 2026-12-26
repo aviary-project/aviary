@@ -7,18 +7,39 @@
   user-select: none;
 }
 
+/* Where the panel goes, which moves on from place to place with the
+   pointer. */
 .place {
   position: fixed;
-  pointer-events: none;
+  border: 1.5px solid var(--focus);
+  border-radius: var(--r-sheet);
+  background: color-mix(in srgb, var(--focus) 8%, transparent);
   animation: shows var(--fast) var(--ease);
-  &::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: var(--r-sheet);
-    background: color-mix(in srgb, var(--focus) 12%, transparent);
-    border: 1.5px solid var(--focus);
+  transition-duration: 160ms;
+  transition-property: left, top, width, height;
+  transition-timing-function: var(--ease);
+
+  &[data-stays] {
+    border-color: transparent;
+    background: none;
   }
+}
+
+/* Where it comes among the tabs, as wide as a tab that shows its icon
+   alone. */
+.slot {
+  position: fixed;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 32px;
+  border: 1.5px solid var(--focus);
+  border-radius: 9px;
+  background: var(--sheet);
+  color: var(--ink-1);
+  translate: 0 -50%;
+  animation: shows var(--fast) var(--ease);
+  transition: left 160ms var(--ease);
 }
 
 @keyframes shows {
@@ -27,7 +48,7 @@
   }
 }
 
-/* The title of the panel that is dragged, at the pointer. */
+/* The title of what is dragged, at the pointer. */
 .dragged {
   position: fixed;
   top: 0;
@@ -35,25 +56,25 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 32px;
+  height: 34px;
   padding: 0 12px;
   border-radius: var(--r-control);
   background: var(--raised);
   box-shadow: var(--shadow-popover);
   color: var(--ink-1);
-  font: var(--text);
+  font: var(--text-row);
   font-weight: 500;
   white-space: nowrap;
-  pointer-events: none;
+
+  & > svg {
+    margin-right: -1px;
+    color: var(--ink-3);
+  }
 
   & span {
+    padding-left: 9px;
+    border-left: 1px solid var(--line-2);
     color: var(--ink-3);
-    font: var(--text-row);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .place {
-    animation: none;
+    font-weight: 400;
   }
 }

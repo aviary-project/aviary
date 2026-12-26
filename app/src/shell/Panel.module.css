@@ -19,18 +19,26 @@
     touch-action: none;
   }
 
-  /* What the panel is of, as what opens it shows. */
-  & > svg {
-    margin-right: -1px;
-    color: var(--ink-3);
-  }
-
   & h1,
   & h2 {
     margin: 0;
     font: var(--subheading);
     letter-spacing: -0.012em;
     white-space: nowrap;
+  }
+}
+
+.title {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  transition: translate 160ms var(--ease);
+
+  /* What the panel is of, as what opens it shows. */
+  & > svg {
+    margin-right: -1px;
+    color: var(--ink-3);
   }
 }
 
