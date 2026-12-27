@@ -23,6 +23,7 @@ import (
 // Count both calls into the reader's callback and completed sends. A full
 // stream can hold one more parsed event, but cannot read the following one.
 func TestStreamReadAhead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, kind   string
 		size, queued int
@@ -113,6 +114,7 @@ func (l blockedPublication) Publish(context.Context, uuid.UUID, uuid.UUID, event
 }
 
 func TestStreamBackpressureDuringPublication(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var parsed int
 		c := connection{recording: &turnRecorder{
@@ -152,6 +154,7 @@ func TestStreamBackpressureDuringPublication(t *testing.T) {
 }
 
 func TestStreamQueuedBeforeClose(t *testing.T) {
+	t.Parallel()
 	for _, end := range []error{nil, sandbox.ErrInvalidEvent} {
 		synctest.Test(t, func(t *testing.T) {
 			c := connection{stream: readStream(t.Context(), func(_ context.Context, send func(sandbox.Event) error) error {
@@ -183,6 +186,7 @@ func TestStreamQueuedBeforeClose(t *testing.T) {
 }
 
 func TestStreamAnswerBeforeNextBatch(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		c := connection{stream: readStream(t.Context(), func(_ context.Context, send func(sandbox.Event) error) error {
 			for seq := uint64(1); seq <= 100; seq++ {

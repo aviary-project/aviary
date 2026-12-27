@@ -25,7 +25,6 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/coder/websocket"
 	corev1 "k8s.io/api/core/v1"
-	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -37,15 +36,7 @@ import (
 // where callers do not sign in. The tests under "turns" run in parallel, each
 // with its own sessions.
 func TestAviary(t *testing.T) {
-	if signingIn {
-		t.Skip("callers sign in: TestSignIn tests this installation")
-	}
-	if !t.Run("the installation runs turns", installation) {
-		t.Fatal("the installation runs no turns; not running the other tests")
-	}
-	if os.Getenv("AVIARY_E2E_HANDOFF") == "1" {
-		t.Run("a turn outlives its Supervisor", handoff)
-	}
+	ready(t)
 	t.Run("turns", func(t *testing.T) {
 		// Start the long waits first, so the other sessions can run during them.
 		for _, harness := range harnesses {
@@ -55,12 +46,16 @@ func TestAviary(t *testing.T) {
 			})
 			t.Run(harness+" agent draws surfaces and waits on one", func(t *testing.T) {
 				t.Parallel()
-				surfaces(t, harness)
+				surfaces(t, harness, 0)
 			})
 		}
 		t.Run("a terminal wakes a sleeping sandbox", func(t *testing.T) {
 			t.Parallel()
 			terminal(t)
+		})
+		t.Run("a sandbox wakes from the object storage", func(t *testing.T) {
+			t.Parallel()
+			stored(t)
 		})
 		for _, harness := range harnesses {
 			for name, test := range map[string]func(*testing.T, string){
@@ -69,7 +64,6 @@ func TestAviary(t *testing.T) {
 				"%s agent uses MCP servers":               mcpServers,
 				"%s agent calls an agent":                 agentCalls,
 				"%s session turns MCP servers on and off": sessionMcpServers,
-				"%s harness that hangs is ended alone":    hung,
 			} {
 				t.Run(fmt.Sprintf(name, harness), func(t *testing.T) {
 					t.Parallel()
@@ -80,7 +74,6 @@ func TestAviary(t *testing.T) {
 		for name, test := range map[string]func(*testing.T){
 			"a sandbox reaches only the hosts that it may": egress,
 			"a turn is cancelled":                          cancel,
-			"a sandbox that runs out of memory says so":    outOfMemory,
 			"a failed turn says why":                       failure,
 			"a session is ended":                           ended,
 			"a client follows a turn again":                resubscribes,
@@ -102,6 +95,18 @@ func TestAviary(t *testing.T) {
 	})
 }
 
+// ready skips the test where callers sign in, and ends it unless the
+// installation runs turns.
+func ready(t *testing.T) {
+	t.Helper()
+	if signingIn {
+		t.Skip("callers sign in: TestSignIn tests this installation")
+	}
+	if !t.Run("the installation runs turns", installation) {
+		t.Fatal("the installation runs no turns; not running the other tests")
+	}
+}
+
 // unique returns prefix with a random suffix.
 func unique(prefix string) string {
 	return prefix + "-" + strings.ToLower(rand.Text())[:8]
@@ -112,7 +117,7 @@ func unique(prefix string) string {
 // harness completes.
 func installation(t *testing.T) {
 	if count := len(pods(t, system, "app.kubernetes.io/name=aviary,app.kubernetes.io/component=supervisor")); count != 2 {
-		t.Fatalf("the installation runs %d Supervisors, want 2; run `make e2e` to install Aviary", count)
+		t.Fatalf("the installation runs %d Supervisors, want 2; run `make e2e-up` to install Aviary", count)
 	}
 	for _, harness := range harnesses {
 		t.Run(harness, func(t *testing.T) {
@@ -140,105 +145,6 @@ func installation(t *testing.T) {
 				t.Error("no awake sandbox reported")
 			}
 		})
-	}
-}
-
-// Run alone so the followed turn identifies exactly one pod.
-func handoff(t *testing.T) {
-	const supervisors = "app.kubernetes.io/name=aviary,app.kubernetes.io/component=supervisor"
-	eventually(t, soon, "expected a budget for one Supervisor eviction", func() bool {
-		budget, err := cluster.PolicyV1().PodDisruptionBudgets(system).Get(ctx, "aviary-supervisor", metav1.GetOptions{})
-		return err == nil && budget.Status.CurrentHealthy == 2 && budget.Status.DisruptionsAllowed == 1
-	})
-	// Background work outlives the Supervisor too, where a harness reports it.
-	var c *conversation
-	var children []v1.Work
-	word := unique("child")
-	for _, harness := range harnesses {
-		c = talk(t, agentOf(t, harness))
-		// A harness can make an additional model request to name a new session.
-		c.run("say ready")
-		if tracked := workOf(t, c.session, false).Tracked; tracked != nil && *tracked {
-			children = twoSubagents(t, c, word)
-			break
-		}
-	}
-	words := unique("start") + strings.Repeat(" word", 24) + " " + unique("end")
-	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("drawl "+words))
-	task := c.tell(message)
-	eventually(t, patience, "no partial output before handoff", func() bool {
-		read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task.ID})
-		return err == nil && read.Status.State == a2a.TaskStateWorking && len(read.Artifacts) > 0
-	})
-
-	var owner *corev1.Pod
-	for _, pod := range pods(t, system, supervisors) {
-		count := total(podMetrics(t, pod.Name), "aviary_turns_followed{")
-		if count == 0 {
-			continue
-		}
-		if count != 1 || owner != nil {
-			t.Fatal("cannot identify a single follower")
-		}
-		owner = &pod
-	}
-	if owner == nil {
-		t.Fatal("no Supervisor follows the running turn")
-	}
-	start := time.Now()
-	t.Logf("replacing %s while it follows %s", owner.Name, task.ID)
-	if err := cluster.CoreV1().Pods(system).EvictV1(ctx, &policyv1.Eviction{
-		ObjectMeta:    metav1.ObjectMeta{Name: owner.Name, Namespace: system},
-		DeleteOptions: &metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &owner.UID}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, patience, "the replacement Supervisors did not become ready", func() bool {
-		ready := 0
-		for _, pod := range pods(t, system, supervisors) {
-			if pod.UID == owner.UID {
-				return false
-			}
-			for _, condition := range pod.Status.Conditions {
-				if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
-					ready++
-				}
-			}
-		}
-		return ready == 2
-	})
-	// A sender that missed the first reply retries against a surviving replica.
-	if retry := c.tell(message); retry.ID != task.ID || retry.ContextID != task.ContextID {
-		t.Fatalf("retry after replacement returned %s in %s, want %s in %s", retry.ID, retry.ContextID, task.ID, task.ContextID)
-	}
-	end := c.end(task.ID)
-	if end.State != "completed" || end.Incomplete || strings.Join(strings.Fields(end.said()), " ") != words {
-		t.Fatalf("after replacement: %s %v, said %q", end.State, end.Failure, end.said())
-	}
-	eventually(t, soon, "no surviving Supervisor recorded the end of the turn", func() bool {
-		for _, line := range supervisorLog(t) {
-			if line["msg"] == "turn ended" && line["turn"] == end.ID {
-				return true
-			}
-		}
-		return false
-	})
-	calls := 0
-	for _, line := range logOf(t, "aviary-e2e", "app.kubernetes.io/name=mock-llm", "mock-llm") {
-		if line["msg"] == "answered" && line["text"] == words {
-			calls++
-		}
-	}
-	if calls != 1 {
-		t.Fatalf("the model received %d requests for %q, want 1", calls, words)
-	}
-	t.Logf("completed %s after %s with one model call", task.ID, time.Since(start))
-	if children != nil {
-		stopFirst(t, c, children)
-		finishSecond(t, c, children, word)
-	}
-	if next := c.run("say next"); next.Seq != end.Seq+1 || strings.TrimSpace(next.said()) != "next" {
-		t.Fatalf("unexpected next turn: %+v", next)
 	}
 }
 
@@ -640,6 +546,24 @@ func sleeps(t *testing.T, harness string) {
 	}
 }
 
+// A sandbox that has slept for longer than its snapshot stays on the node
+// wakes from the object storage, with its files and a clock that is right.
+func stored(t *testing.T) {
+	c := talk(t, agentOf(t, harnesses[0]))
+	content := unique("content")
+	c.run("run printf " + content + " > note.txt")
+	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
+		return sessionOf(t, c.session).Sandbox == "asleep"
+	})
+	// The detachDelay of values.yaml, and what it takes to delete the snapshot.
+	time.Sleep(40 * time.Second)
+	read := c.run("run cat note.txt")
+	if !strings.Contains(read.said(), content) {
+		t.Errorf("the turn after the sandbox woke did not read the file from before: said %q", read.said())
+	}
+	checkTimes(t, read)
+}
+
 // An agent uses the tools of an MCP server over HTTP, whose requests carry
 // the server's headers, and of one over stdio, which the harness runs in the
 // sandbox. The sandbox holds neither the provider's key nor the values of
@@ -838,48 +762,6 @@ func cancel(t *testing.T) {
 	if next := c.run("say next"); !strings.Contains(next.said(), "next") {
 		t.Errorf("the turn after the cancelled one said %q", next.said())
 	}
-}
-
-// A harness that does not hear of a cancellation is ended with what it runs,
-// and only that: the session goes on with its files and its conversation.
-func hung(t *testing.T, harness string) {
-	c := talk(t, agentOf(t, harness))
-	c.run("run echo kept > kept.txt")
-	// The command stops every process of the harness but itself.
-	task := c.send("run kill -STOP -1; while sleep 0.2; do echo tick >> ticks.txt; done")
-	eventually(t, patience, "the command did not run", func() bool {
-		output, _ := execute(t, c.session, false, "ls")
-		return strings.Contains(output, "ticks.txt")
-	})
-	cancelled, err := c.remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: task.ID})
-	if err != nil || cancelled.Status.State != a2a.TaskStateCanceled {
-		t.Fatalf("cancel: %v, %v", cancelled, err)
-	}
-	if output, status := execute(t, c.session, false, "cat", "kept.txt"); output != "kept\n" {
-		t.Errorf("the file of the turn before is %q, %s", output, status)
-	}
-	const quiet = `before=$(wc -l < ticks.txt); sleep 1; test "$before" = "$(wc -l < ticks.txt)" && echo quiet`
-	if output, status := execute(t, c.session, false, "sh", "-c", quiet); output != "quiet\n" {
-		t.Errorf("what the harness ran goes on: %q, %s", output, status)
-	}
-	if next := c.run("recall"); !strings.Contains(next.said(), "kept.txt") {
-		t.Errorf("the next harness recalls %q", next.said())
-	}
-}
-
-// Only Substrate's words tell that a sandbox crashed at its memory limit.
-func outOfMemory(t *testing.T) {
-	const series = `aviary_sandboxes_crashed_total{reason="out_of_memory"}`
-	c := talk(t, agentOf(t, harnesses[0]))
-	before := total(metrics(t, "supervisor"), series)
-	failed := c.end(c.send(`run python3 -c "import time; held = b'x' * (3 << 30); time.sleep(600)"`).ID)
-	if failed.State != "failed" || failed.Failure["reason"] != "out_of_memory" {
-		t.Errorf("the turn ended as %s %v, want failed with out_of_memory", failed.State, failed.Failure)
-	}
-	if after := total(metrics(t, "supervisor"), series); after <= before {
-		t.Errorf("%s = %v, and %v before the crash", series, after, before)
-	}
-	c.run("say again")
 }
 
 // A turn whose model refuses fails with the harness's error, and the session
@@ -1349,9 +1231,6 @@ func secretStore(t *testing.T) {
 	}
 }
 
-// Some harnesses time out a tool call after a minute of awake time.
-const awake = 65 * time.Second
-
 // showing returns a message of the text whose sender shows the surfaces that
 // agents draw.
 func showing(text string, parts ...*a2a.Part) *a2a.Message {
@@ -1410,7 +1289,7 @@ func (c *conversation) waitsOn(message *a2a.Message) *a2a.Task {
 // on has its sandbox sleep for as long as the person takes, and the answer
 // wakes the sandbox and is the result of the call. A turn that is stopped
 // while it waits ends.
-func surfaces(t *testing.T, harness string) {
+func surfaces(t *testing.T, harness string, takes time.Duration) {
 	c := talk(t, agentOf(t, harness, func(agent *v1.Agent) { agent.A2UI = true }))
 	figures := `{"ui": "<a2ui>\nsurface(\"figures\")\nroot = Stat(\"Trials\", 42)\n</a2ui>"}`
 	task := c.tell(showing("use aviary show " + figures))
@@ -1444,7 +1323,7 @@ func surfaces(t *testing.T, harness string) {
 
 	draft := `{"waits": "mail", "ui": "<a2ui>\nsurface(\"mail\")\n$/body = \"Hi Kim\"\nroot = Column([TextField(\"Body\", $/body), Button(Text(\"Send\"), action=Event(\"send_now\"))])\n</a2ui>"}`
 	asked := c.waitsOn(showing("use aviary show " + draft))
-	time.Sleep(awake)
+	time.Sleep(takes)
 	waiting, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: asked.ID})
 	if err != nil || waiting.Status.State != a2a.TaskStateInputRequired || waiting.Status.Message == nil {
 		t.Fatalf("lost the question while asleep: %v, %v", waiting, err)
@@ -1474,7 +1353,7 @@ func surfaces(t *testing.T, harness string) {
 	if answers := itemsOf(t, answered, "answer"); len(answers) != 1 || answers[0]["surface"] != "mail" || answers[0]["text"] != "Send it now" {
 		t.Errorf("answers of the turn = %v", answers)
 	}
-	// The sandbox woke from the object storage, with a clock that is right.
+	// The sandbox woke with a clock that is right.
 	checkTimes(t, c.end(c.tell(showing("run true")).ID))
 
 	stopped := c.waitsOn(showing("use aviary show " + draft))

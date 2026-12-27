@@ -38,9 +38,10 @@ func (s *stalledLookup) Sandbox(ctx context.Context, _ string) (sandbox.Sandbox,
 }
 
 func TestStartupDeadlinePreservesLastFailure(t *testing.T) {
+	t.Parallel()
 	i, d, session := runningSandbox(t)
 	d.sandboxes = &stalledLookup{Sandboxes: i.service}
-	d.config.MaxStartup = 300 * time.Millisecond
+	d.config.MaxStartup = time.Second
 	d.config.Sweep = time.Second
 	turn := i.send(d, &session, "start")
 	d.dispatch(t.Context())
@@ -75,6 +76,7 @@ func TestLostSandboxStaysAttachedUntilDeleted(t *testing.T) {
 }
 
 func TestLeaseLostDuringPreparation(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	first := i.driverWithLog(i.log)
 	turn := i.send(first, i.session(store.Agent{}), "run once")
@@ -137,6 +139,7 @@ func (i *installation) grant(d *Driver, r *run) store.Grant {
 }
 
 func TestHandoffAfterAuthorizationBeforeStart(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	first := i.driverWithLog(i.log)
 	turn := i.send(first, i.session(store.Agent{}), "do not resend")
@@ -164,6 +167,7 @@ func TestHandoffAfterAuthorizationBeforeStart(t *testing.T) {
 }
 
 func TestRunnerLostBeforeFirstEvent(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	first, leave := i.supervisor()
 	turn := i.send(first, i.session(store.Agent{}), "run once")
@@ -195,6 +199,7 @@ func (s startService) Runner(string) *sandbox.Runner {
 }
 
 func TestRunnerActivationReplyLost(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	var attempts, inspections, prepares atomic.Int32
 	target := i.service.Runners.Runner("actor")
@@ -244,6 +249,7 @@ func TestRunnerActivationReplyLost(t *testing.T) {
 }
 
 func TestRunnerStartNeedsACommit(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	storetest.Exec(t, i.database, "alter table turns add constraint refuse_start check (state <> 'running')")
 	d := i.driverWithLog(i.log)
@@ -265,6 +271,7 @@ func TestRunnerStartNeedsACommit(t *testing.T) {
 }
 
 func TestWriterHandoffIgnoresLateTimeout(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	first := i.driverWithLog(i.log)
 	turn := i.send(first, i.session(store.Agent{}), "continue")
@@ -301,6 +308,7 @@ func TestWriterHandoffIgnoresLateTimeout(t *testing.T) {
 // Drop the result of GrantTurn. Only the original caller still holds the
 // pre-grant checkpoint and knows it has never attempted activation.
 func TestLostGrantReply(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"committed", "cancelled", "slept", "lease lost", "wrong execution"} {
 		t.Run(tc, func(t *testing.T) {
 			i := install(t, func(c *Config) { c.Sweep = time.Minute })
@@ -343,6 +351,7 @@ func TestLostGrantReply(t *testing.T) {
 }
 
 func TestReplacementCannotReceiveGrantedCommands(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	d := i.driverWithLog(i.log)
 	session := i.session(store.Agent{})
@@ -394,6 +403,7 @@ func TestReplacementCannotReceiveGrantedCommands(t *testing.T) {
 }
 
 func TestQueuedTurnNeverWakesAReplacement(t *testing.T) {
+	t.Parallel()
 	i, d, session := runningSandbox(t)
 	i.service.Lose(session.Sandbox)
 	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {

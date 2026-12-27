@@ -17,6 +17,7 @@ import (
 )
 
 func TestSubmissionBusy(t *testing.T) {
+	t.Parallel()
 	ctx, st, _, _ := newRecordedTurn(t)
 	ctx = fromPerson(ctx, store.Person{Issuer: "test", Subject: "alice"})
 	h := answerHandler(st, memory.New())
@@ -46,6 +47,7 @@ func TestSubmissionBusy(t *testing.T) {
 }
 
 func TestTitleOf(t *testing.T) {
+	t.Parallel()
 	file := &a2a.Part{Content: a2a.URL("https://example.com/plan.pdf"), Filename: "plan.pdf"}
 	long := strings.Repeat("가", maxTitle)
 	for _, test := range []struct {
@@ -71,6 +73,7 @@ func TestTitleOf(t *testing.T) {
 }
 
 func TestSubmissionFiles(t *testing.T) {
+	t.Parallel()
 	ctx, st, _, _ := newRecordedTurn(t)
 	h := answerHandler(st, memory.New())
 	agent := agentOf(ctx)
@@ -102,6 +105,7 @@ func TestSubmissionFiles(t *testing.T) {
 }
 
 func TestSubmissionLifetime(t *testing.T) {
+	t.Parallel()
 	ctx, st, _, _ := newRecordedTurn(t)
 	h := answerHandler(st, memory.New())
 	submit := func(session string) store.Turn {
@@ -139,6 +143,7 @@ func TestSubmissionLifetime(t *testing.T) {
 }
 
 func TestSubmissionRefused(t *testing.T) {
+	t.Parallel()
 	ctx, st, _, _ := newRecordedTurn(t)
 	h := answerHandler(st, memory.New())
 	h.driver = driver.New(driver.Config{MaxQueuedTurns: 1}, nil, st, h.events, metrics.New(nil))
@@ -171,6 +176,7 @@ func TestSubmissionRefused(t *testing.T) {
 }
 
 func TestSubmissionAtStorageLimit(t *testing.T) {
+	t.Parallel()
 	ctx, st, _, _ := newRecordedTurn(t)
 	ctx = fromPerson(ctx, store.Person{Issuer: "example", Subject: "alice"})
 	h := answerHandler(st, memory.New())

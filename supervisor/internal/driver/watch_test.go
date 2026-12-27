@@ -16,6 +16,7 @@ import (
 )
 
 func TestTurnClockBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name   string
 		setup  func(*store.TurnClock, time.Time)
@@ -75,6 +76,7 @@ func TestTurnClockBoundaries(t *testing.T) {
 
 // Without the limits, only a runner that owes something ends a turn.
 func TestTurnClockWithoutLimits(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	config := Config{CancelGrace: time.Second, Recovery: time.Minute}
 	for _, test := range []struct {
@@ -123,6 +125,7 @@ func TestTurnClockWithoutLimits(t *testing.T) {
 }
 
 func TestCommandEndsWithoutLimits(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		d := New(Config{}, nil, nil, nil, nil)
 		start := time.Now()
@@ -137,6 +140,7 @@ func TestCommandEndsWithoutLimits(t *testing.T) {
 }
 
 func TestCommandJoinsInterruptedWork(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		d := New(Config{MaxTurn: time.Hour}, nil, nil, nil, nil)
 		r := &run{follower: &follower{stop: make(chan struct{}, 1)}}
@@ -156,6 +160,7 @@ func TestCommandJoinsInterruptedWork(t *testing.T) {
 }
 
 func TestLeaseSafetyDeadline(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		log := onRenew{nil, func(ctx context.Context, turn, id uuid.UUID, lease time.Duration) (bool, error) {
 			time.Sleep(lease + time.Nanosecond)
@@ -189,6 +194,7 @@ func TestLeaseSafetyDeadline(t *testing.T) {
 }
 
 func TestInputPriority(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	past := now.Add(-time.Minute)
 	cfg := Config{MaxTurn: time.Minute, CancelGrace: time.Minute}

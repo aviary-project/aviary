@@ -88,6 +88,7 @@ func answerHandler(st *store.Store, log events.Log) a2aHandler {
 }
 
 func TestSurfaceAnswerTarget(t *testing.T) {
+	t.Parallel()
 	requests := []turnrecord.Request{{ID: "1"}, {ID: "3", Surface: "mail"}}
 	choice, err := structuredinput.NewResponsePart("1", map[string]string{"option": "once"})
 	if err != nil {
@@ -133,6 +134,7 @@ func TestSurfaceAnswerTarget(t *testing.T) {
 }
 
 func TestRecordedAnswer(t *testing.T) {
+	t.Parallel()
 	ctx, st, turn, cp := newRecordedTurn(t)
 	writer := cp.WriterID
 	record := turnrecord.New()
@@ -249,6 +251,7 @@ func TestRecordedAnswer(t *testing.T) {
 }
 
 func TestPendingRequestBudget(t *testing.T) {
+	t.Parallel()
 	ctx, st, turn, cp := newRecordedTurn(t)
 	record := turnrecord.New()
 	delta, err := record.Add(1, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`)

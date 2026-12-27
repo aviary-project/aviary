@@ -73,6 +73,7 @@ func (i *installation) leftWaking(d *Driver, session *store.Session, name string
 }
 
 func TestATurnGoesOnAfterItsSandboxWasLeftInBetween(t *testing.T) {
+	t.Parallel()
 	t.Run("waking for it", func(t *testing.T) {
 		t.Parallel()
 		i := install(t)
@@ -138,6 +139,7 @@ func TestATurnGoesOnAfterItsSandboxWasLeftInBetween(t *testing.T) {
 // The place of a sandbox that nobody asks for again is free after a while, or
 // as soon as another session needs it, whatever was recorded of it last.
 func TestASandboxLeftInBetweenGivesItsPlaceBack(t *testing.T) {
+	t.Parallel()
 	record := func(i *installation, session *store.Session, name, state string, since int64) {
 		i.t.Helper()
 		seen, err := i.service.Sandbox(ctx, name)
@@ -232,7 +234,7 @@ func TestFinishingAWakeUpHoldsNothingUp(t *testing.T) {
 	i.start(driver)
 	select {
 	case <-s.reached:
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("nobody finishes the wake-up")
 	}
 	i.service.Drain(other)
@@ -243,6 +245,7 @@ func TestFinishingAWakeUpHoldsNothingUp(t *testing.T) {
 
 // Sandboxes are listed a while before anything is done about one of them.
 func TestOnlyAWakeUpThatStillGoesOnIsFinished(t *testing.T) {
+	t.Parallel()
 	i, driver, session := runningSandbox(t)
 	name := session.Sandbox
 	i.leftWaking(driver, &session, name)
@@ -352,6 +355,7 @@ func TestASandboxLeftInBetweenIsNotWokenForWorkThatHasEnded(t *testing.T) {
 // The harness of a turn that is given up does not go on in a sandbox that was
 // left in between.
 func TestATurnWhoseSandboxWasLeftInBetweenCanBeGivenUp(t *testing.T) {
+	t.Parallel()
 	// The time to stop is over before anybody looks.
 	giveUp := func(i *installation, turn store.Turn) store.Turn {
 		i.t.Helper()
@@ -425,6 +429,7 @@ func TestAStoppedTurnEndsAlsoIfNobodyNeedsItsSandbox(t *testing.T) {
 // A restore that is cut short begins again, so nothing that wakes a sandbox up
 // cuts it short after the time that it gives everything else.
 func TestSandboxesHaveTimeToWakeUp(t *testing.T) {
+	t.Parallel()
 	uncut := func(i *installation, name string) {
 		i.t.Helper()
 		if n := i.service.Cut(name); n != 0 {
@@ -491,6 +496,7 @@ func (unanswered) Sandbox(ctx context.Context, _ string) (sandbox.Sandbox, error
 // What waits for a sandbox to wake up can take long, so to look at the sandbox
 // has a limit of its own.
 func TestLookingAtASandboxEnds(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		_, err := New(Config{}, unanswered{}, nil, nil, nil).lookupActor(t.Context(), "sandbox", "uid")

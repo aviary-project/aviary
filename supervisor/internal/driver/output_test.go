@@ -18,6 +18,7 @@ import (
 // Expiry while waiting leaves the question in PostgreSQL. A new follower
 // verifies the saved range and publishes only the suffix.
 func TestRecordingOutputExpiry(t *testing.T) {
+	t.Parallel()
 	for _, backend := range []string{"memory", "redis", "valkey"} {
 		t.Run(backend, func(t *testing.T) {
 			t.Parallel()
@@ -137,6 +138,7 @@ func (l *missedOutput) Publish(ctx context.Context, id, writer uuid.UUID, out ev
 }
 
 func TestMissedOutputUsesNormalCheckpoints(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	log := &missedOutput{Log: i.log}

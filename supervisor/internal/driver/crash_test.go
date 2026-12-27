@@ -87,6 +87,7 @@ func (c workerConfig) start(t *testing.T) func() {
 }
 
 func TestSupervisorCrash(t *testing.T) {
+	t.Parallel()
 	if data := os.Getenv(crashWorker); data != "" {
 		var c workerConfig
 		if err := json.Unmarshal([]byte(data), &c); err != nil {
@@ -102,7 +103,10 @@ func TestSupervisorCrash(t *testing.T) {
 		"waiting", "answer accepted", "answer sent", "answer confirmed", "finished", "committed",
 		"lost", "cancelled and lost",
 	} {
-		t.Run(point, func(t *testing.T) { crashAt(t, point) })
+		t.Run(point, func(t *testing.T) {
+			t.Parallel()
+			crashAt(t, point)
+		})
 	}
 }
 

@@ -30,6 +30,10 @@ import (
 
 var ctx = context.Background()
 
+// patience is how long a test waits for what should happen. Only a test that
+// fails waits for so long, so it leaves room for a busy computer.
+const patience = 30 * time.Second
+
 type installation struct {
 	t        *testing.T
 	database string
@@ -62,7 +66,9 @@ func testConfig() Config {
 		Hosts:      []sandbox.Host{{TLS: true, Name: "*", Port: 443}},
 		MaxStartup: time.Minute,
 		MaxTurn:    time.Hour,
-		Sweep:      50 * time.Millisecond,
+		// Short, so that a test does not wait for a sweep. A lease lasts for
+		// three, though, and has to outlast the pauses of a busy computer.
+		Sweep: 200 * time.Millisecond,
 
 		MaxActiveSessionsPerSender: 10,
 	}
@@ -202,7 +208,7 @@ func (i *installation) told(turn uuid.UUID) []string {
 // events.
 func (i *installation) toldAll(turn uuid.UUID) []string {
 	i.t.Helper()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(patience); ; time.Sleep(5 * time.Millisecond) {
 		told := i.told(turn)
 		if (len(told) > 0 && events.IsLast(told[len(told)-1])) || time.Now().After(end) {
 			return told
@@ -213,7 +219,7 @@ func (i *installation) toldAll(turn uuid.UUID) []string {
 // ended waits for the turn to end and returns it.
 func (i *installation) ended(id uuid.UUID) store.Turn {
 	i.t.Helper()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(patience); ; time.Sleep(5 * time.Millisecond) {
 		if turn := i.turn(id); turn.EndedAt != nil {
 			return turn
 		}
@@ -226,7 +232,7 @@ func (i *installation) ended(id uuid.UUID) store.Turn {
 // eventually waits until holds returns true.
 func (i *installation) eventually(what string, holds func() bool) {
 	i.t.Helper()
-	for end := time.Now().Add(5 * time.Second); !holds(); time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(patience); !holds(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
 			i.t.Fatalf("timed out waiting until %s", what)
 		}
@@ -243,6 +249,7 @@ var (
 )
 
 func TestATurnRunsInTheSandboxOfItsSession(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(config *Config) { config.Batch = 40 * time.Millisecond })
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{Instructions: "be kind"})
@@ -319,6 +326,7 @@ func TestATurnRunsInTheSandboxOfItsSession(t *testing.T) {
 // runs wait in the queue, and leave it one by one, in the order in which they
 // came, once the turn before each has ended.
 func TestTheTurnsOfASessionRunOneAfterAnother(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -351,6 +359,7 @@ func TestTheTurnsOfASessionRunOneAfterAnother(t *testing.T) {
 }
 
 func TestASessionWhoseSandboxIsGoneGetsANewOne(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -375,6 +384,7 @@ func TestASessionWhoseSandboxIsGoneGetsANewOne(t *testing.T) {
 }
 
 func TestATurnWhoseSandboxIsLostFails(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver, _ := i.supervisor()
 	// The sandbox is gone, or is being deleted.
@@ -407,6 +417,7 @@ func TestATurnWhoseSandboxIsLostFails(t *testing.T) {
 }
 
 func TestAReadingThatIsCutOffGoesOn(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver, _ := i.supervisor()
 	turn := i.send(driver, i.session(store.Agent{}), "hello")
@@ -428,6 +439,7 @@ func TestAReadingThatIsCutOffGoesOn(t *testing.T) {
 }
 
 func TestATurnThatDoesNotStartInTimeIsGivenUp(t *testing.T) {
+	t.Parallel()
 	// The agent's harness is not configured.
 	i := install(t, func(config *Config) {
 		config.MaxStartup = 300 * time.Millisecond
@@ -447,8 +459,8 @@ func TestATurnThatDoesNotStartInTimeIsGivenUp(t *testing.T) {
 	// A harness that never starts the turn is ended, and its sandbox has the
 	// next one.
 	i = install(t, func(config *Config) {
-		config.MaxStartup = 300 * time.Millisecond
-		config.CancelGrace = 400 * time.Millisecond
+		config.MaxStartup = time.Second
+		config.CancelGrace = time.Second
 	})
 	driver, _ = i.supervisor()
 	session = i.session(store.Agent{})
@@ -470,8 +482,8 @@ func TestATurnThatDoesNotStartInTimeIsGivenUp(t *testing.T) {
 
 	// What held up the sandbox is not why the harness did not start.
 	i = install(t, func(config *Config) {
-		config.MaxStartup = 600 * time.Millisecond
-		config.CancelGrace = 400 * time.Millisecond
+		config.MaxStartup = 1500 * time.Millisecond
+		config.CancelGrace = time.Second
 	})
 	i.service.Slow(true)
 	driver, _ = i.supervisor()
@@ -486,6 +498,7 @@ func TestATurnThatDoesNotStartInTimeIsGivenUp(t *testing.T) {
 }
 
 func TestATurnTellsWhyItsRunnerDidNotPrepareIt(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(config *Config) { config.MaxStartup = 500 * time.Millisecond })
 	session := i.idle()
 	way := i.cutOff(session)
@@ -501,9 +514,10 @@ func TestATurnTellsWhyItsRunnerDidNotPrepareIt(t *testing.T) {
 // A turn at its limit is told to stop as a person would tell it. Its sandbox
 // lives on with the agent's files, and its record is whole.
 func TestATurnThatRunsForTooLongIsStopped(t *testing.T) {
+	t.Parallel()
 	limited := func(t *testing.T) (*installation, *store.Session, store.Turn, *runnertest.Turn, func()) {
 		i := install(t, func(config *Config) {
-			config.MaxTurn = 300 * time.Millisecond
+			config.MaxTurn = time.Second
 			config.CancelGrace = time.Second
 		})
 		driver, leave := i.supervisor()
@@ -516,7 +530,7 @@ func TestATurnThatRunsForTooLongIsStopped(t *testing.T) {
 	check := func(t *testing.T, i *installation, session *store.Session, turn store.Turn, given *runnertest.Turn, items string) {
 		t.Helper()
 		ended := i.ended(turn.ID)
-		if !failed(ended, store.FailureTimedOut) || !strings.Contains(ended.Failure.Message, "300ms") ||
+		if !failed(ended, store.FailureTimedOut) || !strings.Contains(ended.Failure.Message, "1s") ||
 			ended.OutcomeUnknown || ended.RecordIncomplete || ended.StopReason != nil {
 			t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 		}
@@ -528,6 +542,7 @@ func TestATurnThatRunsForTooLongIsStopped(t *testing.T) {
 		}
 	}
 	t.Run("the harness stops", func(t *testing.T) {
+		t.Parallel()
 		i, session, turn, given, _ := limited(t)
 		given.Stopped(t)
 		given.Tell("message.delta", map[string]string{"text": "saved my work"})
@@ -538,10 +553,12 @@ func TestATurnThatRunsForTooLongIsStopped(t *testing.T) {
 		}
 	})
 	t.Run("the harness does not stop", func(t *testing.T) {
+		t.Parallel()
 		i, session, turn, given, _ := limited(t)
 		check(t, i, session, turn, given, `[]`)
 	})
 	t.Run("another Supervisor sees it stop", func(t *testing.T) {
+		t.Parallel()
 		i, session, turn, given, leave := limited(t)
 		given.Stopped(t)
 		leave()
@@ -550,6 +567,7 @@ func TestATurnThatRunsForTooLongIsStopped(t *testing.T) {
 		check(t, i, session, turn, given, `[]`)
 	})
 	t.Run("the harness is done first", func(t *testing.T) {
+		t.Parallel()
 		i, _, turn, given, _ := limited(t)
 		given.Stopped(t)
 		given.Tell("finished", finished)
@@ -562,6 +580,7 @@ func TestATurnThatRunsForTooLongIsStopped(t *testing.T) {
 // No number of events or bytes is too much for a turn, also where another
 // Supervisor goes on with it.
 func TestATurnThatTellsVeryMuch(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	first, leave := i.supervisor()
 	session := i.session(store.Agent{})
@@ -588,6 +607,7 @@ func TestATurnThatTellsVeryMuch(t *testing.T) {
 }
 
 func TestATurnWithAnEventTooLargeIsGivenUp(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(config *Config) { config.CancelGrace = 400 * time.Millisecond })
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -621,6 +641,7 @@ func (i *installation) cancel(turn uuid.UUID, announce bool) {
 }
 
 func TestATurnIsToldToStop(t *testing.T) {
+	t.Parallel()
 	// The cancellation is announced, or found by a sweep.
 	for _, announce := range []bool{true, false} {
 		i := install(t)
@@ -643,7 +664,8 @@ func TestATurnIsToldToStop(t *testing.T) {
 // The runner ends a harness that does not stop. The sandbox and the record
 // are whole.
 func TestAHarnessThatDoesNotStopIsEnded(t *testing.T) {
-	i := install(t, func(config *Config) { config.CancelGrace = 200 * time.Millisecond })
+	t.Parallel()
+	i := install(t, func(config *Config) { config.CancelGrace = time.Second })
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
 	turn := i.send(driver, session, "hello")
@@ -666,6 +688,7 @@ func TestAHarnessThatDoesNotStopIsEnded(t *testing.T) {
 }
 
 func TestATurnThatIsAskedToStopBeforeItsRunnerHasItIsNotRun(t *testing.T) {
+	t.Parallel()
 	// The sandbox stays starting.
 	i := install(t)
 	i.service.Slow(true)
@@ -682,6 +705,7 @@ func TestATurnThatIsAskedToStopBeforeItsRunnerHasItIsNotRun(t *testing.T) {
 }
 
 func TestAnotherSupervisorTakesUpATurn(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	first, leave := i.supervisor()
 	session := i.session(store.Agent{})
@@ -719,6 +743,7 @@ func TestAnotherSupervisorTakesUpATurn(t *testing.T) {
 }
 
 func TestAnotherSupervisorRetriesTheEndOfATurn(t *testing.T) {
+	t.Parallel()
 	for _, last := range []string{"finished", "failed"} {
 		t.Run(last, func(t *testing.T) {
 			i := install(t)
@@ -773,6 +798,7 @@ func TestAnotherSupervisorRetriesTheEndOfATurn(t *testing.T) {
 }
 
 func TestATurnThatItsRunnerHasLostIsNotRunAgain(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	first, leave := i.supervisor()
 	session := i.session(store.Agent{})
@@ -796,6 +822,7 @@ func TestATurnThatItsRunnerHasLostIsNotRunAgain(t *testing.T) {
 }
 
 func TestCheckpointSurvivesStreamLoss(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	i.events = events.New(i.log, 400*time.Millisecond)
 	driver, _ := i.supervisor()
@@ -828,6 +855,7 @@ func TestCheckpointSurvivesStreamLoss(t *testing.T) {
 }
 
 func TestFinishAfterStreamLoss(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	i.events = events.New(i.log, 400*time.Millisecond)
 	driver, _ := i.supervisor()
@@ -848,6 +876,7 @@ func TestFinishAfterStreamLoss(t *testing.T) {
 }
 
 func TestRunnerAndStreamLossKeepCommittedPrefix(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	i.events = events.New(i.log, 400*time.Millisecond)
 	first, leave := i.supervisor()
@@ -868,6 +897,7 @@ func TestRunnerAndStreamLossKeepCommittedPrefix(t *testing.T) {
 }
 
 func TestBusyOnlyStopsAnEarlierEndedTurn(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	original, leave := i.supervisor()
 	session := i.session(store.Agent{})
@@ -903,6 +933,7 @@ func TestBusyOnlyStopsAnEarlierEndedTurn(t *testing.T) {
 }
 
 func TestTwoSupervisorsMakeOneSandboxForASession(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.session(store.Agent{})
@@ -930,6 +961,7 @@ func TestTwoSupervisorsMakeOneSandboxForASession(t *testing.T) {
 }
 
 func TestWhatARunnerTellsIsNotTakenAtItsWord(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -957,6 +989,7 @@ func TestWhatARunnerTellsIsNotTakenAtItsWord(t *testing.T) {
 }
 
 func TestASessionThatSleepsIsWokenForItsNextTurn(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver, stop := i.supervisor()
 	session := i.session(store.Agent{})
@@ -986,6 +1019,7 @@ func TestASessionThatSleepsIsWokenForItsNextTurn(t *testing.T) {
 }
 
 func TestASandboxThatIsNotWokenInTimeStaysWithItsSession(t *testing.T) {
+	t.Parallel()
 	t.Run("woken for dispatch", func(t *testing.T) { checkNotWokenInTime(t, true) })
 	t.Run("woken by its follower", func(t *testing.T) { checkNotWokenInTime(t, false) })
 }
@@ -1027,6 +1061,7 @@ func checkNotWokenInTime(t *testing.T, recorded bool) {
 }
 
 func TestASessionThatIsNotAtWorkIsPutToSleep(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(config *Config) {
 		config.Idle = 300 * time.Millisecond
 		config.Sweep = 20 * time.Millisecond
@@ -1080,6 +1115,7 @@ func (e sandboxListing) WalkSandboxes(_ context.Context, _ []string, visit func(
 // A session records whether its sandbox is awake or asleep: what a Supervisor
 // does to the sandbox, and what it finds that something else has done.
 func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(config *Config) { config.CancelGrace = 400 * time.Millisecond })
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.idle()
@@ -1189,6 +1225,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 // A session whose sandbox is gone records that it is lost, unless the session
 // has a turn that has not ended.
 func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.idle()
@@ -1282,6 +1319,7 @@ func (stuck) Delete(context.Context, string, string) error {
 }
 
 func TestTheSandboxOfASessionThatHasEndedIsDeleted(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	// housed returns a new session with a sandbox.
@@ -1390,6 +1428,7 @@ func (i *installation) answer(id uuid.UUID, request string, reply json.RawMessag
 }
 
 func TestATurnThatWaitsForAPersonGoesOnWhenItIsToldSomething(t *testing.T) {
+	t.Parallel()
 	// The request is answered, or the turn is cancelled.
 	for _, answered := range []bool{true, false} {
 		i := install(t)
@@ -1447,6 +1486,7 @@ func TestAStraySandboxThatCannotBeDeleted(t *testing.T) {
 }
 
 func TestASandboxThatItsSessionDoesNotHaveIsDeleted(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	// Before a Supervisor can give them sandboxes of their own.
 	old, recent := i.idle(), i.idle()
@@ -1491,6 +1531,7 @@ func TestASandboxThatItsSessionDoesNotHaveIsDeleted(t *testing.T) {
 }
 
 func TestATurnWhoseSandboxIsPutToSleepFails(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -1527,6 +1568,7 @@ func (i *installation) ageSession(id uuid.UUID, by time.Duration, turns ...uuid.
 // A message arrives and its turn ends between listing sessions and
 // comparing them with their sandboxes.
 func TestRetentionAfterANewMessage(t *testing.T) {
+	t.Parallel()
 	i, driver, session := runningSandbox(t)
 	driver.config.Retention = 24 * time.Hour
 	i.ageSession(session.ID, 25*time.Hour)
@@ -1555,6 +1597,7 @@ func TestRetentionAfterANewMessage(t *testing.T) {
 }
 
 func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(config *Config) {
 		config.Retention = time.Hour
 		config.Sweep = 20 * time.Millisecond
@@ -1595,6 +1638,7 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 // A message that comes after Retention, to a session whose sandbox is gone,
 // fails and ends the session if no look has ended it yet.
 func TestAMessageAfterRetentionEndsASessionWhoseSandboxIsGone(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(config *Config) {
 		config.Retention = time.Hour
 		// No look at the sandboxes ends the session first.
@@ -1625,6 +1669,7 @@ func TestAMessageAfterRetentionEndsASessionWhoseSandboxIsGone(t *testing.T) {
 // A session ends at the first look at the sandboxes after Retention, whether
 // its sandbox is there or lost.
 func TestASessionEndsAfterRetention(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(config *Config) { config.Retention = time.Hour })
 	// ran returns a session that has run a turn, with the turn and the name of
 	// the sandbox.
@@ -1676,6 +1721,7 @@ func TestASessionEndsAfterRetention(t *testing.T) {
 // A sandbox that crashed while no turn ran is reverted to its last snapshot,
 // and the session's next turn wakes it.
 func TestACrashedSandboxIsRevertedAndItsSessionGoesOn(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(config *Config) { config.Sweep = 20 * time.Millisecond })
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -1702,6 +1748,7 @@ const atMemoryLimit = "killed for exceeding its memory limit"
 // A turn whose sandbox crashes fails, and the sandbox is reverted for the
 // session's next turn.
 func TestATurnWhoseSandboxCrashesFails(t *testing.T) {
+	t.Parallel()
 	t.Run("at its memory limit", func(t *testing.T) {
 		turnOfACrashedSandbox(t, atMemoryLimit, store.FailureOutOfMemory, "ran out of its 2Gi of memory")
 	})
@@ -1742,6 +1789,7 @@ func turnOfACrashedSandbox(t *testing.T, crash, reason, message string) {
 // A sandbox whose worker goes away is put to sleep durably, so that its
 // session goes on on another worker.
 func TestASandboxWhoseWorkerGoesAwayIsPutToSleep(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.session(store.Agent{})
@@ -1760,6 +1808,7 @@ func TestASandboxWhoseWorkerGoesAwayIsPutToSleep(t *testing.T) {
 }
 
 func TestAHarnessThatAnInstallationHas(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	if !driver.HasHarness("opencode") || driver.HasHarness("codex") {
@@ -1774,6 +1823,7 @@ func TestAHarnessThatAnInstallationHas(t *testing.T) {
 // host is left out. A server that the harness runs itself gets its command as
 // it is.
 func TestTheMcpServersOfATurn(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver, _ := i.supervisor()
 	provider, err := i.store.CreateProvider(ctx, store.Provider{
@@ -1850,6 +1900,7 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 // of a turn whose names come out the same, or as that of the runner's own
 // server, are numbered, in the order in which they were registered.
 func TestTheMcpServersOfASession(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver, _ := i.supervisor()
 	var servers []uuid.UUID
@@ -1891,6 +1942,7 @@ func TestTheMcpServersOfASession(t *testing.T) {
 // egress stays as its session turns servers on and off. A server that is
 // registered in the space joins the egress with the session's next turn.
 func TestTheEgressOfASandboxHasTheServersOfItsSpace(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver, _ := i.supervisor()
 	web, err := i.store.CreateMcpServer(ctx, store.McpServer{Name: "web", Transport: store.TransportHTTP, URL: "https://web.example.com/mcp"})
@@ -1936,6 +1988,7 @@ func TestTheEgressOfASandboxHasTheServersOfItsSpace(t *testing.T) {
 }
 
 func TestTheMessageOfATurnIsKeptInTheStore(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	// No worker has room, so the second turn waits in the queue.
 	i.service.Room(1)
@@ -1954,6 +2007,7 @@ func TestTheMessageOfATurnIsKeptInTheStore(t *testing.T) {
 // A turn whose message the store does not have fails before its runner has
 // it, so that its sender sends the message again.
 func TestATurnWithoutItsMessageFails(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	// No worker has room, so the turn waits in the queue.
 	i.service.Room(1)
@@ -1978,6 +2032,7 @@ func TestATurnWithoutItsMessageFails(t *testing.T) {
 // texts as they are, a file's bytes as a picture, a sound or a resource by
 // its media type, a file's URL elsewhere as a link, and data as its JSON.
 func TestThePromptOfAMessage(t *testing.T) {
+	t.Parallel()
 	message := json.RawMessage(`{"messageId": "m-1", "role": "ROLE_USER", "parts": [
 		{"text": "look at these"},
 		{"text": ""},
@@ -2038,6 +2093,7 @@ func (i *installation) items(id uuid.UUID) string {
 // When a turn ends, its record is written to the store: what the agent said
 // and did in it.
 func TestTheRecordOfATurnIsWritten(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver, _ := i.supervisor()
 	turn := i.send(driver, i.session(store.Agent{}), "hello")
@@ -2069,6 +2125,7 @@ func TestTheRecordOfATurnIsWritten(t *testing.T) {
 // is forgotten after the approval request. A runner that tells no turn, as
 // in a new sandbox, remembers none.
 func TestTheTurnsThatTheAgentForgotAreMarked(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -2128,9 +2185,10 @@ func TestTheTurnsThatTheAgentForgotAreMarked(t *testing.T) {
 // time that it waits does not count toward the time that a turn may run. An
 // answer wakes the sandbox, and the turn goes on.
 func TestATurnThatWaitsForAPersonSleeps(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(config *Config) {
 		config.Idle = 100 * time.Millisecond
-		config.MaxTurn = time.Second
+		config.MaxTurn = 3 * time.Second
 	})
 	// The snapshot keeps the turn.
 	i.service.KeepProcesses()
@@ -2146,7 +2204,7 @@ func TestATurnThatWaitsForAPersonSleeps(t *testing.T) {
 	})
 
 	// Longer than a turn may run.
-	time.Sleep(1500 * time.Millisecond)
+	time.Sleep(3500 * time.Millisecond)
 	if waiting := i.turn(turn.ID); waiting.EndedAt != nil {
 		t.Fatalf("the turn ended while it waited: %+v, failure = %+v", waiting, waiting.Failure)
 	}
@@ -2162,8 +2220,8 @@ func TestATurnThatWaitsForAPersonSleeps(t *testing.T) {
 		return i.service.State(given.Sandbox) == sandbox.Running && i.sessionOf(session.ID).SandboxState == store.SandboxAwake
 	})
 	i.eventually("the turn no longer waits", func() bool { return i.turn(turn.ID).WaitingSince == nil })
-	if waited, err := i.store.Waited(ctx, turn.ID); err != nil || waited < time.Second {
-		t.Errorf("the turn waited %s, %v, want more than a second", waited, err)
+	if waited, err := i.store.Waited(ctx, turn.ID); err != nil || waited < 3*time.Second {
+		t.Errorf("the turn waited %s, %v, want more than 3 seconds", waited, err)
 	}
 	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
 	given.Tell("finished", finished)
@@ -2175,6 +2233,7 @@ func TestATurnThatWaitsForAPersonSleeps(t *testing.T) {
 // The title that a harness gives the conversation, in a turn or outside of
 // one, goes to the session's stream. The session does not take it.
 func TestTheTitleGoesToTheSession(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	output := i.holdSessionEvents()
 	driver, _ := i.supervisor()
@@ -2216,6 +2275,7 @@ func TestTheTitleGoesToTheSession(t *testing.T) {
 // stream rather than to the turn's. An event that does not tell it is
 // dropped, and the turn goes on.
 func TestTheContextGoesToTheSession(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -2261,6 +2321,7 @@ func TestTheContextGoesToTheSession(t *testing.T) {
 // runner tells it, goes to the session's stream too. An event that does not
 // tell it is dropped, and the turn goes on.
 func TestTheResourcesGoToTheSession(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -2295,6 +2356,7 @@ func TestTheResourcesGoToTheSession(t *testing.T) {
 // Where the harness told no context in a turn, the turn's end tells it, from
 // the usage of the turn, with no size.
 func TestTheContextOfATurnsEnd(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -2305,15 +2367,17 @@ func TestTheContextOfATurnsEnd(t *testing.T) {
 	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
 		t.Errorf("ended turn = %+v", ended)
 	}
-	held, err := i.events.ReadSession(ctx, session.ID, events.Start, 0)
-	if err != nil || held[len(held)-1].Type != events.SessionContext || held[len(held)-1].Data != `{"used":18}` {
-		t.Errorf("the session's last event = %+v, %v, want the context", held[len(held)-1], err)
-	}
+	// It is told once the end is recorded.
+	i.eventually("the session's last event is the context", func() bool {
+		held, err := i.events.ReadSession(ctx, session.ID, events.Start, 0)
+		return err == nil && held[len(held)-1].Type == events.SessionContext && held[len(held)-1].Data == `{"used":18}`
+	})
 }
 
 // Cancel ends a queued turn at once, and tells its readers so. It asks a
 // turn that runs to stop.
 func TestCancel(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	i.service.Room(1)
 	driver, _ := i.supervisor()

@@ -26,7 +26,7 @@ func nextOutput(t *testing.T, c *connection) {
 	if c.next.Seq == 0 && len(c.outputs) == 0 {
 		timer := time.NewTimer(time.Hour)
 		defer timer.Stop()
-		if err := c.wait(t.Context(), c.recording.owner.follower, timer, time.Now().Add(3*time.Second)); err != nil {
+		if err := c.wait(t.Context(), c.recording.owner.follower, timer, time.Now().Add(patience)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -41,6 +41,7 @@ func applyNext(t *testing.T, d *Driver, c *connection) {
 }
 
 func TestToolBatchCheckpoint(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
@@ -98,6 +99,7 @@ func TestToolBatchCheckpoint(t *testing.T) {
 }
 
 func TestToolBatchByteLimit(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
@@ -123,6 +125,7 @@ func TestToolBatchByteLimit(t *testing.T) {
 }
 
 func TestToolBatchStreamOrder(t *testing.T) {
+	t.Parallel()
 	i, d, r, _ := recordingTurn(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -149,12 +152,13 @@ func TestToolBatchStreamOrder(t *testing.T) {
 	}
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
-	if err := c.wait(t.Context(), r.follower, timer, time.Now().Add(time.Second)); !errors.Is(err, errDisconnected) {
+	if err := c.wait(t.Context(), r.follower, timer, time.Now().Add(patience)); !errors.Is(err, errDisconnected) {
 		t.Fatal("expected EOF after the last tool", err)
 	}
 }
 
 func TestToolBatchHandoff(t *testing.T) {
+	t.Parallel()
 	t.Run("after save", func(t *testing.T) { toolBatchHandoff(t, false) })
 	t.Run("after first publication", func(t *testing.T) { toolBatchHandoff(t, true) })
 }
@@ -229,6 +233,7 @@ func toolBatchHandoff(t *testing.T, publish bool) {
 }
 
 func TestToolBatchRace(t *testing.T) {
+	t.Parallel()
 	for _, race := range []string{"answer", "writer", "save failed", "invalid update"} {
 		t.Run(race, func(t *testing.T) {
 			i, d, r, runner := recordingTurn(t)
@@ -304,6 +309,7 @@ func TestToolBatchRace(t *testing.T) {
 }
 
 func TestToolBatchMixedBoundaries(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
@@ -369,6 +375,7 @@ func tellTool(given *runnertest.Turn, kind, id, output string) {
 
 // Whoever reads the event can read the body right away.
 func TestBodiesBeforeTheirEvent(t *testing.T) {
+	t.Parallel()
 	for _, test := range []string{"answer", "writer", "save failed"} {
 		t.Run(test, func(t *testing.T) {
 			i, d, r, runner := recordingTurn(t)
@@ -426,6 +433,7 @@ func TestBodiesBeforeTheirEvent(t *testing.T) {
 
 // Tools that came together share a checkpoint, also with their bodies.
 func TestToolBatchWithBodies(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)

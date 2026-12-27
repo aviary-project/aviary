@@ -20,6 +20,7 @@ import (
 )
 
 func TestTaskQuarantineCommit(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"early", "commit", "rollback"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
@@ -225,6 +226,7 @@ func checkSessionExecution(t *testing.T, ctx context.Context, h a2aHandler, turn
 }
 
 func TestTaskQuarantineTime(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"immediate", "deadline"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()

@@ -76,6 +76,7 @@ func (i *installation) cutOff(session *store.Session) *cutOff {
 }
 
 func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
+	t.Parallel()
 	t.Run("cancel", func(t *testing.T) { checkQuarantine(t, false) })
 	t.Run("given up", func(t *testing.T) { checkQuarantine(t, true) })
 }
@@ -288,6 +289,7 @@ func (i *installation) asleep(d *Driver, calls ...map[string]string) (*store.Ses
 // A turn can be stopped while no worker has room to wake its sandbox, in which
 // nothing runs. If it only waited for a person, its record is all that it did.
 func TestStoppingATurnThatSleeps(t *testing.T) {
+	t.Parallel()
 	asked := map[string]string{"id": "asked", "status": "pending"}
 	for _, test := range []struct {
 		name  string
@@ -321,6 +323,7 @@ func TestStoppingATurnThatSleeps(t *testing.T) {
 // What the snapshot kept of a turn that was stopped while it slept ends before
 // anything else uses the sandbox, whatever wakes it.
 func TestWakingAfterAStoppedTurn(t *testing.T) {
+	t.Parallel()
 	stopped := func(t *testing.T) (*installation, *Driver, *store.Session, store.Turn, *runnertest.Turn) {
 		i := install(t, func(c *Config) { c.CancelGrace = time.Minute })
 		driver := i.driverWithLog(i.log)
@@ -411,6 +414,7 @@ func (s *egressHeld) SetEgress(ctx context.Context, name string, egress sandbox.
 // A Supervisor can stop between taking a crashed sandbox back to its snapshot
 // and ending the turn that it had.
 func TestHandoffAfterARevert(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.CancelGrace = 400 * time.Millisecond })
 	d, r := i.follow(i.log)
 	if err := d.reconcile(ctx, r); err != nil {
@@ -435,6 +439,7 @@ func TestHandoffAfterARevert(t *testing.T) {
 }
 
 func TestSleepingTakeoverWaitsForInput(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	i.service.KeepProcesses()
 	first, leave := i.supervisor()
@@ -476,11 +481,13 @@ func TestSleepingTakeoverWaitsForInput(t *testing.T) {
 }
 
 func TestUnconfirmedAnswerAcrossHandoff(t *testing.T) {
+	t.Parallel()
 	t.Run("first send fails", func(t *testing.T) { testAnswerHandoff(t, true) })
 	t.Run("every send accepted", func(t *testing.T) { testAnswerHandoff(t, false) })
 }
 
 func TestSurfaceInputWithLostReplies(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
@@ -635,6 +642,7 @@ func testAnswerHandoff(t *testing.T, failFirst bool) {
 }
 
 func TestUnconfirmedAnswerOnHealthyStream(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.CancelGrace, c.Recovery = 500*time.Millisecond, 500*time.Millisecond })
 	target := i.service.Runners.Runner("actor")
 	var streams, keepalives, answers atomic.Int32
@@ -707,6 +715,7 @@ func TestUnconfirmedAnswerOnHealthyStream(t *testing.T) {
 }
 
 func TestUnconfirmedAnswerWithOverlappingRequests(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Recovery = time.Second })
 	driver, _ := i.supervisor()
 	turn := i.send(driver, i.session(store.Agent{}), "questions")
@@ -760,6 +769,7 @@ func TestUnconfirmedAnswerWithOverlappingRequests(t *testing.T) {
 }
 
 func TestStreamBackpressureAndShutdown(t *testing.T) {
+	t.Parallel()
 	t.Run("waiting for SSE", func(t *testing.T) { checkStreamShutdown(t, 1) })
 	t.Run("consumer blocked", func(t *testing.T) { checkStreamShutdown(t, 3) })
 }
@@ -791,7 +801,7 @@ func checkStreamShutdown(t *testing.T, count int) {
 		if count == 1 {
 			s.release(event)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("no first event")
 	}
 	// Leave subsequent events unread, as while a database write is blocked.
@@ -803,12 +813,12 @@ func checkStreamShutdown(t *testing.T, count int) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("reader: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("reader did not join")
 	}
 	select {
 	case <-disconnected:
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("server still serving a retired follower")
 	}
 }
@@ -837,6 +847,7 @@ func (s *delayedResume) SetEgress(ctx context.Context, name string, egress sandb
 }
 
 func TestLeaseLossDuringResume(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	s := &delayedResume{Service: i.service, resumed: make(chan struct{}), cancelled: make(chan struct{}), reply: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(s.reply) })
@@ -850,7 +861,7 @@ func TestLeaseLossDuringResume(t *testing.T) {
 	first.sweep(t.Context())
 	select {
 	case <-s.resumed:
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("resume did not start")
 	}
 	seen, err := i.store.FollowTurn(ctx, turn.ID)
@@ -863,7 +874,7 @@ func TestLeaseLossDuringResume(t *testing.T) {
 	first.renew(t.Context())
 	select {
 	case <-s.cancelled:
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("resume was not cancelled")
 	}
 	first.mu.Lock()

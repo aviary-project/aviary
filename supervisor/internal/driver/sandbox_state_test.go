@@ -47,6 +47,7 @@ func runningSandboxAs(t *testing.T, owner store.Person) (*installation, *Driver,
 }
 
 func TestWorkspaceOrdersSandboxChanges(t *testing.T) {
+	t.Parallel()
 	for _, late := range []bool{false, true} {
 		name := "sleep recorded during wake"
 		if late {
@@ -90,6 +91,7 @@ func TestWorkspaceOrdersSandboxChanges(t *testing.T) {
 }
 
 func TestWorkspacePreventsStaleIdleSleep(t *testing.T) {
+	t.Parallel()
 	i, d, session := runningSandbox(t)
 	idle, err := i.store.IdleSandboxes(ctx, 1)
 	if err != nil || len(idle) != 1 {
@@ -110,6 +112,7 @@ func TestWorkspacePreventsStaleIdleSleep(t *testing.T) {
 }
 
 func TestSandboxLateWakeCannotUndoRevert(t *testing.T) {
+	t.Parallel()
 	i, d, session := runningSandbox(t)
 	if err := d.suspend(ctx, session.ID, session.Sandbox, session.SandboxUID); err != nil {
 		t.Fatal(err)
@@ -146,6 +149,7 @@ func (s oldAssignments) Draining(context.Context, []string) ([]sandbox.Assignmen
 }
 
 func TestSandboxStaleMaintenance(t *testing.T) {
+	t.Parallel()
 	i, d, session := runningSandbox(t)
 	name := session.Sandbox
 	i.service.Crash(name, "crashed")
@@ -182,6 +186,7 @@ func TestSandboxStaleMaintenance(t *testing.T) {
 }
 
 func TestWorkspaceAfterFailedSandboxSleep(t *testing.T) {
+	t.Parallel()
 	i, d, session := runningSandbox(t)
 	i.service.Operate(session.Sandbox, 1)
 	if err := d.suspend(ctx, session.ID, session.Sandbox, session.SandboxUID); !errors.Is(err, sandbox.ErrOperating) {
@@ -199,6 +204,7 @@ func TestWorkspaceAfterFailedSandboxSleep(t *testing.T) {
 
 // A queued cancellation can finish a later turn before the current one.
 func TestSandboxMaintenanceLeavesUnfinishedTurnToItsWriter(t *testing.T) {
+	t.Parallel()
 	for _, state := range []sandbox.State{sandbox.Crashed, sandbox.Lost} {
 		t.Run(string(state), func(t *testing.T) {
 			i, d, session := runningSandbox(t)
@@ -227,6 +233,7 @@ func TestSandboxMaintenanceLeavesUnfinishedTurnToItsWriter(t *testing.T) {
 }
 
 func TestSandboxMaintenanceRequiresCompleteListing(t *testing.T) {
+	t.Parallel()
 	i, d, changed := runningSandbox(t)
 	asleep, err := i.service.Suspend(ctx, changed.Sandbox, false)
 	if err != nil {
@@ -265,6 +272,7 @@ func TestSandboxMaintenanceRequiresCompleteListing(t *testing.T) {
 }
 
 func TestDispatchDuringSandboxSleep(t *testing.T) {
+	t.Parallel()
 	i, sleeping, session := runningSandbox(t)
 	other := i.driverWithLog(i.log)
 	var turn store.Turn

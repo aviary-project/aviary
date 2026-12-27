@@ -45,6 +45,7 @@ func pageHeld(t *testing.T, q *taskResponses) bool {
 }
 
 func TestTaskPageQueue(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		closing, stop := context.WithCancel(t.Context())
 		defer stop()
@@ -100,6 +101,7 @@ func (w blockedTaskWriter) SetWriteDeadline(at time.Time) error { return w.conn.
 func (w blockedTaskWriter) Write(b []byte) (int, error)         { return w.conn.Write(b) }
 
 func TestLargeTaskBlockedWrite(t *testing.T) {
+	t.Parallel()
 	for _, stop := range []string{"slow client", "cancel", "shutdown"} {
 		t.Run(stop, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -214,6 +216,7 @@ func (w bufferedStream) FlushError() error           { return w.body.Flush() }
 func (w bufferedStream) Flush()                      { _ = w.FlushError() }
 
 func TestTaskStreamWriteDeadline(t *testing.T) {
+	t.Parallel()
 	for _, binding := range []string{"rest", "rpc"} {
 		for _, stop := range []string{"initial keepalive", "read timeout", "blocked error", "update", "keepalive", "cancel", "shutdown"} {
 			t.Run(binding+"/"+stop, func(t *testing.T) {
@@ -356,6 +359,7 @@ func (c waitingCall) SendMessage(ctx context.Context, _ *a2a.SendMessageRequest)
 // A call that waits sends a blank line now and then. From the first one on, it
 // answers with the task or not at all. What passes by does not end it.
 func TestWaitingCall(t *testing.T) {
+	t.Parallel()
 	busy, gone := busyTask(uuid.New()), store.ErrNotFound
 	for _, test := range []struct {
 		name string
@@ -451,6 +455,7 @@ func TestWaitingCall(t *testing.T) {
 
 // A client that went away does not keep a call waiting.
 func TestWaitingCallWithoutClient(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		server, client := net.Pipe()
 		defer server.Close()
@@ -469,6 +474,7 @@ func TestWaitingCallWithoutClient(t *testing.T) {
 // A call that waits looks for its task again if it could not read it, and
 // keeps no room until then: the turn may go on for hours before it is due.
 func TestDueTask(t *testing.T) {
+	t.Parallel()
 	database := storetest.New(t)
 	ctx, st, turn, cp := recordedTurnIn(t, database)
 	db, err := pgx.Connect(ctx, database)
@@ -530,6 +536,7 @@ func (w admittedWriter) SetWriteDeadline(time.Time) error {
 }
 
 func TestLargeTaskBindings(t *testing.T) {
+	t.Parallel()
 	ctx, st, turn, cp := newRecordedTurn(t)
 	progress := messageProgress(1, "", strings.Repeat("x", historyBytes))
 	if _, err := st.FinishTurnRecord(ctx, cp.WriterID, cp, &progress, store.Outcome{StopReason: "end_turn"}); err != nil {
@@ -596,6 +603,7 @@ func TestLargeTaskBindings(t *testing.T) {
 }
 
 func TestTaskContent(t *testing.T) {
+	t.Parallel()
 	turn := store.Turn{ID: uuid.New(), State: store.TurnCompleted}
 	v := &turnView{turn: turn, items: []turnrecord.Item{
 		{Seq: 1, Item: json.RawMessage(`{"type":"message","text":"first"}`)},
@@ -628,6 +636,7 @@ func (w *snapshotWriter) SetWriteDeadline(at time.Time) error {
 }
 
 func TestLargeTaskSubscription(t *testing.T) {
+	t.Parallel()
 	ctx, st, turn, cp := newRecordedTurn(t)
 	h := answerHandler(st, memory.New())
 	if ok, err := h.events.Follow(ctx, turn.ID, cp.WriterID, time.Minute); err != nil || !ok {
@@ -670,6 +679,7 @@ func TestLargeTaskSubscription(t *testing.T) {
 }
 
 func TestLargeTaskKeepalive(t *testing.T) {
+	t.Parallel()
 	q := newTaskResponses(t.Context())
 	w := httptest.NewRecorder()
 	serve := q.wrap(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -709,6 +719,7 @@ func (l stopOnCancel) Announce(ctx context.Context, channel string, id uuid.UUID
 }
 
 func TestLargeTaskCancelWhileBusy(t *testing.T) {
+	t.Parallel()
 	ctx, st, turn, cp := newRecordedTurn(t)
 	q := newTaskResponses(t.Context())
 	free, err := q.pages.Acquire(ctx, store.Person{}, 2*historyBytes, 0)
@@ -756,6 +767,7 @@ func TestLargeTaskCancelWhileBusy(t *testing.T) {
 // Whoever reads the task of an operation that has taken effect is told which
 // one it is, even if others keep it from the database for too long.
 func TestTaskBehindOthers(t *testing.T) {
+	t.Parallel()
 	database := storetest.New(t)
 	ctx, _, turn, _ := recordedTurnIn(t, database)
 	st := storetest.Open(t, database+"?pool_max_conns=1")
@@ -788,6 +800,7 @@ func TestTaskBehindOthers(t *testing.T) {
 }
 
 func TestShortSessionUsesSelectedTurns(t *testing.T) {
+	t.Parallel()
 	ctx, st, turn, _ := newRecordedTurn(t)
 	h := answerHandler(st, memory.New())
 	q := h.responses
@@ -821,6 +834,7 @@ func TestShortSessionUsesSelectedTurns(t *testing.T) {
 // Small responses also compete for memory. One caller reaching its share
 // must leave a page for someone else, across both protocols.
 func TestSharedHistoryBudget(t *testing.T) {
+	t.Parallel()
 	ctx, st, turn, cp := newRecordedTurn(t)
 	progress := messageProgress(1, "", "done")
 	if _, err := st.FinishTurnRecord(ctx, cp.WriterID, cp, &progress, store.Outcome{StopReason: "end_turn"}); err != nil {
@@ -867,6 +881,7 @@ func TestSharedHistoryBudget(t *testing.T) {
 // The turns take what the responses after them fill, and are listed without
 // their events when there is no room for those.
 func TestFollowUpsWithoutRoom(t *testing.T) {
+	t.Parallel()
 	database := storetest.New(t)
 	ctx, st, turn, _ := recordedTurnIn(t, database)
 	stream := uuid.New()

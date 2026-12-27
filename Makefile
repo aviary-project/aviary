@@ -35,7 +35,7 @@ DATA ?=
 E2E_CLUSTER ?= aviary-e2e
 E2E_OUT := .out/e2e/$(E2E_CLUSTER)
 E2E_KUBECONFIG := $(CURDIR)/$(E2E_OUT)/host.kubeconfig
-E2E := $(filter e2e e2e-up e2e-run e2e-restore e2e-down,$(MAKECMDGOALS))
+E2E := $(filter e2e e2e-up e2e-run e2e-signin e2e-reliability e2e-restore e2e-down,$(MAKECMDGOALS))
 ifneq ($(E2E),)
 CLUSTER := $(E2E_CLUSTER)
 KIND_CONFIG := hack/kind/e2e-cluster.yaml
@@ -124,7 +124,7 @@ NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^ ]*\/\(nginxinc[^ ]*\).*/\1
 APP_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/app/compose.yaml --project-name aviary-test-app-$(CHECKOUT)
 AMONG_APP_SERVERS := --network aviary-test-app-$(CHECKOUT)_default --env AVIARY_TEST_APP=1 --network-alias api.test
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app app-dev app-lint app-test app-test-server cli chart cluster-up cluster-stop cluster-start cluster-down build images deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-restore e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app app-dev app-lint app-test app-test-server cli chart cluster-up cluster-stop cluster-start cluster-down build images deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-signin e2e-reliability e2e-restore e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -417,12 +417,18 @@ ENCRYPTION_KEY = $(if $(KEPT),{ [ -s '$(KEPT)/encryption.key' ] || openssl rand 
 ENCRYPTION = $(KUBECTL) --namespace aviary-system get secret aviary-encryption > /dev/null 2>&1 || \
 	$(KUBECTL) --namespace aviary-system create secret generic aviary-encryption --from-literal=k1="$$($(ENCRYPTION_KEY))"
 
+# Installs the chart. The image ID annotation restarts the pods that run the
+# Supervisor image when the image changes.
+INSTALL = image=$$(docker image inspect --format '{{.Id}}' $(SUPERVISOR_IMAGE)) && \
+	$(HELM) upgrade --install aviary $(CHART) --namespace aviary-system --wait --timeout 10m \
+		--set-string 'supervisor.podAnnotations.aviary\.io/image-id='$$image \
+		--set-string 'stateMetrics.podAnnotations.aviary\.io/image-id='$$image
+
 # Installs Aviary with Agent Substrate, after make images, and runs make
-# gvisor. The image ID annotation restarts the pods that run the Supervisor
-# image when the image changes. The Service host.aviary-system has the
-# address Docker gives containers for their host, and hack/kind/values.yaml
-# makes it the sandboxes' localhost, so a model provider at localhost reaches
-# a model server on this machine. VALUES adds values files, for example
+# gvisor. The Service host.aviary-system has the address Docker gives
+# containers for their host, and hack/kind/values.yaml makes it the
+# sandboxes' localhost, so a model provider at localhost reaches a model
+# server on this machine. VALUES adds values files, for example
 # make deploy VALUES=my-values.yaml
 deploy: $(CHART_SUBSTRATE)
 	$(KUBECTL) create namespace aviary-system --dry-run=client --output yaml | $(KUBECTL) apply -f -
@@ -431,13 +437,7 @@ deploy: $(CHART_SUBSTRATE)
 	[ -n "$$host" ] && \
 	printf 'apiVersion: v1\nkind: Service\nmetadata: {name: host, namespace: aviary-system}\nspec: {clusterIP: None}\n---\napiVersion: discovery.k8s.io/v1\nkind: EndpointSlice\nmetadata:\n  name: host\n  namespace: aviary-system\n  labels: {kubernetes.io/service-name: host}\naddressType: IPv4\nendpoints:\n  - addresses: ["%s"]\n' "$$host" | \
 		$(KUBECTL) apply -f -
-	image=$$(docker image inspect --format '{{.Id}}' $(SUPERVISOR_IMAGE)) && \
-	$(HELM) upgrade --install aviary $(CHART) --namespace aviary-system \
-		--values hack/kind/values.yaml $(addprefix --values ,$(wildcard $(HARNESS_VALUES))) \
-		--set-string 'supervisor.podAnnotations.aviary\.io/image-id='$$image \
-		--set-string 'stateMetrics.podAnnotations.aviary\.io/image-id='$$image \
-		$(addprefix --values ,$(VALUES)) \
-		--wait --timeout 10m
+	$(INSTALL) --values hack/kind/values.yaml $(addprefix --values ,$(wildcard $(HARNESS_VALUES)) $(VALUES))
 	$(KUBECTL) apply --filename hack/kind/api.yaml
 	$(MAKE) gvisor
 	@echo "The API is at http://localhost:8080"
@@ -538,47 +538,60 @@ grafana:
 # depend on a harness.
 E2E_HARNESSES ?= $(HARNESSES)
 
-# Run the e2e in a fresh cluster, first without sign-in and then with it.
+# Run the e2e in a new cluster, first without sign-in and then with it.
 # Each run tests what fits the installation and skips the rest.
 # The cluster is deleted if the tests pass.
 # After a failure it is kept, with its logs and kubeconfig in
 # .out/e2e/<cluster>:
 # KUBECONFIG=.out/e2e/aviary-e2e/host.kubeconfig kubectl get pods --all-namespaces
-# make e2e-run runs the tests again, and make e2e-down deletes the cluster.
-e2e: e2e-up
+# make e2e-up e2e-run installs a change there and runs the tests again, and
+# make e2e-down deletes the cluster.
+e2e:
+	$(MAKE) e2e-down e2e-up
 	# Bring up the issuer while the first run still uses anonymous access.
 	$(START_KEYCLOAK)
-	$(MAKE) e2e-run E2E_HANDOFF=1
-	$(ENABLE_SIGN_IN)
-	$(MAKE) e2e-run
-	$(MAKE) e2e-down
+	$(MAKE) e2e-run e2e-signin e2e-down
 
-# Installs Aviary in a new cluster for the e2e, with the mock model server
-# and OpenBao.
+# The migrations, as a number.
+SCHEMA = $$(cat supervisor/internal/store/migrations/*.sql | cksum | cut -d ' ' -f 1)
+
+# Installs Aviary for the e2e, without sign-in and with the mock model server
+# and OpenBao, in its cluster, which is made unless it exists. The database of
+# a cluster that exists has run its migrations: once they have changed, only a
+# new cluster will do.
 e2e-up: $(CHART_SUBSTRATE)
 	mkdir -p $(E2E_OUT)
-	$(MAKE) cluster-down cluster-up images CLUSTER=$(CLUSTER) KIND_CONFIG=$(KIND_CONFIG) DATA=
-	$(KUBECTL) apply --filename test/e2e/mock-llm.yaml
-	$(MAKE) openbao CLUSTER=$(CLUSTER)
+	$(MAKE) cluster-up CLUSTER=$(CLUSTER) KIND_CONFIG=$(KIND_CONFIG) DATA=
 	$(KUBECTL) create namespace aviary-system --dry-run=client --output yaml | $(KUBECTL) apply -f -
+	schema=$(SCHEMA) && \
+	had=$$($(KUBECTL) get namespace aviary-system --output jsonpath='{.metadata.annotations.aviary\.io/schema}') && \
+	if [ "$${had:-$$schema}" != "$$schema" ]; then \
+		echo "The migrations have changed since the cluster $(CLUSTER) was made: run make e2e-down first." >&2; exit 1; \
+	fi && \
+	$(KUBECTL) annotate --overwrite namespace aviary-system aviary.io/schema=$$schema
+	$(MAKE) images CLUSTER=$(CLUSTER) DATA=
+	$(KUBECTL) apply --filename test/e2e/mock-llm.yaml
+	$(KUBECTL) --namespace aviary-e2e rollout restart deployment/mock-llm
+	$(MAKE) openbao CLUSTER=$(CLUSTER)
 	$(ENCRYPTION)
 	$(KUBECTL) apply --filename hack/kind/api.yaml
-	$(HELM) upgrade --install aviary $(CHART) --namespace aviary-system \
-		--values test/e2e/values.yaml --values $(HARNESS_VALUES) --wait --timeout 10m
+	$(INSTALL) --values test/e2e/values.yaml --values $(HARNESS_VALUES)
 	$(MAKE) gvisor CLUSTER=$(CLUSTER) DATA=
 	$(KUBECTL) --namespace aviary-e2e rollout status deployment/mock-llm --timeout 120s
 
-# E2E_HANDOFF=1 replaces the Supervisor pod following a running turn.
+# Run the tests in the cluster from e2e-up: e2e-run those of everyday use, and
+# e2e-reliability those that break something on purpose or wait for long.
 # The tests run on the kind network and reach the API at the node port that
 # hack/kind/api.yaml opens, as a client would, and Keycloak at its own.
-e2e-run:
+e2e-run: E2E_TESTS := -skip '^TestReliability$$'
+e2e-reliability: E2E_TESTS := -run '^TestReliability$$'
+e2e-run e2e-reliability:
 	mkdir -p $(E2E_OUT)
 	kind get kubeconfig --internal --name $(CLUSTER) > $(E2E_OUT)/kubeconfig
 	$(call GO,--network kind --env AVIARY_E2E_KUBECONFIG=/src/$(E2E_OUT)/kubeconfig \
-		--env AVIARY_E2E_HANDOFF=$(E2E_HANDOFF) \
 		--env AVIARY_E2E_API=http://$(CLUSTER)-control-plane:30080 \
 		--env AVIARY_E2E_KEYCLOAK=http://$(CLUSTER)-control-plane:30081 \
-		--env AVIARY_E2E_HARNESSES="$(E2E_HARNESSES)") test -count=1 -timeout 30m -v ./test/e2e/... $(TESTS); \
+		--env AVIARY_E2E_HARNESSES="$(E2E_HARNESSES)") test -count=1 -timeout 30m -v ./test/e2e/... $(E2E_TESTS) $(TESTS); \
 		status=$$?; [ $$status = 0 ] || { \
 			for part in supervisor state-metrics; do \
 				$(KUBECTL) --namespace aviary-system logs --selector app.kubernetes.io/component=$$part \
@@ -594,6 +607,13 @@ e2e-run:
 			$(KUBECTL) get events --all-namespaces --sort-by .lastTimestamp > $(E2E_OUT)/events.txt 2>&1; \
 			echo "e2e failed: the cluster $(CLUSTER) is kept, and its logs are in $(E2E_OUT)"; \
 		}; exit $$status
+
+# Has the callers of the installation from e2e-up sign in, until the next
+# e2e-up, and runs the tests of that.
+e2e-signin:
+	$(START_KEYCLOAK)
+	$(ENABLE_SIGN_IN)
+	$(MAKE) e2e-run
 
 # Run the control client in the isolated two-worker cluster from e2e-up.
 e2e-restore:

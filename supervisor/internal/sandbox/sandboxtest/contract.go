@@ -58,7 +58,7 @@ func Contract(t *testing.T, sandboxes Sandboxes, slow func(bool)) {
 				t.Helper()
 				var seen sandbox.Sandbox
 				var err error
-				for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+				for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
 					if seen, err = sandboxes.Sandbox(ctx, name); err == nil && seen.State == want {
 						return
 					}

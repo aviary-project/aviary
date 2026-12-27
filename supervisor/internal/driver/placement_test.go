@@ -30,6 +30,7 @@ func (p *mixedPool) WorkerPlaces(ctx context.Context, harness string) (int, erro
 }
 
 func TestWorkerRoomForDifferentHarnesses(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Harnesses["large"] = c.Harnesses["opencode"] })
 	i.service.Room(4)
 	small, err := i.store.Agent(ctx, i.session(store.Agent{}).AgentID)
@@ -80,6 +81,7 @@ func TestWorkerRoomForDifferentHarnesses(t *testing.T) {
 }
 
 func TestWorkerRoomAcrossSupervisors(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	i.service.Room(4)
 	agent := i.session(store.Agent{}).AgentID
@@ -103,7 +105,7 @@ func TestWorkerRoomAcrossSupervisors(t *testing.T) {
 		send(second, "alice")
 	}
 	other := send(second, "bob")
-	for until := time.Now().Add(3 * time.Second); i.turn(other.ID).State == store.TurnQueued; {
+	for until := time.Now().Add(patience); i.turn(other.ID).State == store.TurnQueued; {
 		if i.turn(extra.ID).State != store.TurnQueued {
 			t.Fatal("Alice took all four workers while Bob waited")
 		}
@@ -121,6 +123,7 @@ func TestWorkerRoomAcrossSupervisors(t *testing.T) {
 }
 
 func TestWorkspaceAndResumeShareWorkerPlaces(t *testing.T) {
+	t.Parallel()
 	i, d, session := runningSandbox(t)
 	i.service.Room(2)
 	other := New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
@@ -164,6 +167,7 @@ func (i *installation) sendAs(d *Driver, agent uuid.UUID, sender store.Person) s
 }
 
 func TestSleepingTurnReclaimsSenderPlace(t *testing.T) {
+	t.Parallel()
 	t.Run("same supervisor", func(t *testing.T) { reclaimSenderPlace(t, false) })
 	t.Run("handoff", func(t *testing.T) { reclaimSenderPlace(t, true) })
 }
@@ -223,6 +227,7 @@ func reclaimSenderPlace(t *testing.T, handoff bool) {
 }
 
 func TestSleepingTurnReacquiresWorkerOnHandoff(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	i.service.Room(2)
 	i.service.KeepProcesses()
@@ -285,6 +290,7 @@ func TestSleepingTurnReacquiresWorkerOnHandoff(t *testing.T) {
 // What a turn waits for follows from the places that its sender has left,
 // also between the attempts to place it.
 func TestWaitsForSenderOrWorker(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.MaxActiveSessionsPerSender = 2 })
 	i.service.Room(4)
 	// Nothing dispatches by itself.
@@ -314,6 +320,7 @@ func TestWaitsForSenderOrWorker(t *testing.T) {
 }
 
 func TestPlacementDoesNotHoldLocksAcrossCreate(t *testing.T) {
+	t.Parallel()
 	bob := store.Person{Issuer: "test", Subject: "bob"}
 	i, first, awake := runningSandboxAs(t, bob)
 	i.service.Room(2)
@@ -328,7 +335,7 @@ func TestPlacementDoesNotHoldLocksAcrossCreate(t *testing.T) {
 	i.start(first)
 	select {
 	case <-blocked.called:
-	case <-time.After(3 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("create did not start")
 	}
 	defer close(blocked.resume)
@@ -354,6 +361,7 @@ func TestPlacementDoesNotHoldLocksAcrossCreate(t *testing.T) {
 }
 
 func TestClosedWorkspacesLeaveRoomAcrossSupervisors(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = Sweep })
 	i.service.Room(4)
 	a := i.driverWithLog(i.log)
@@ -402,6 +410,7 @@ func TestClosedWorkspacesLeaveRoomAcrossSupervisors(t *testing.T) {
 // Whoever used a sandbox for a request keeps it, and gives it back at once,
 // while that person's other requests wait for the database.
 func TestReservationDuringBlockedRead(t *testing.T) {
+	t.Parallel()
 	i, d, session := runningSandbox(t)
 	d.store = storetest.Open(t, i.database+"?pool_max_conns=4")
 	alice := store.Person{Issuer: "test", Subject: "alice"}
@@ -447,6 +456,7 @@ func TestReservationDuringBlockedRead(t *testing.T) {
 // from its owner no longer than that takes. The database being busy with that
 // person's other requests is no reason to.
 func TestReclaimDuringBlockedRead(t *testing.T) {
+	t.Parallel()
 	i, d, session := runningSandbox(t)
 	d.store = storetest.Open(t, i.database+"?pool_max_conns=4")
 	s := blockedSleep{i.service, make(chan string, 1), make(chan struct{})}

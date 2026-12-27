@@ -47,6 +47,7 @@ func (i *installation) saved(stream uuid.UUID, seq int64) string {
 }
 
 func TestSessionActivityHandoff(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	i.service.KeepProcesses()
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
@@ -96,7 +97,7 @@ func TestSessionActivityHandoff(t *testing.T) {
 	}
 	next := func(min int64, match func(sessionCommand) bool) sessionCommand {
 		t.Helper()
-		timeout := time.After(5 * time.Second)
+		timeout := time.After(patience)
 		for {
 			select {
 			case c := <-calls:
@@ -177,6 +178,7 @@ func TestSessionActivityHandoff(t *testing.T) {
 // The runner would keep the events that nobody receives any more, and in the
 // end hold up the turn on the same harness.
 func TestTheRunnerHearsThatItsSessionEventsAreGivenUp(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New(), Through: 9}
 	var tries atomic.Int32
@@ -212,7 +214,7 @@ func TestTheRunnerHearsThatItsSessionEventsAreGivenUp(t *testing.T) {
 		if want := (sandbox.SessionWriter{SessionID: session.ID, StreamID: pos.ID, ControlSeq: 1}); writer != want {
 			t.Fatalf("left as %+v, want %+v", writer, want)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("the runner was not told")
 	}
 	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
@@ -223,6 +225,7 @@ func TestTheRunnerHearsThatItsSessionEventsAreGivenUp(t *testing.T) {
 
 // No turn goes on in a sandbox that sleeps, so nobody waits for its runner.
 func TestNobodyTellsAnAsleepRunner(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.CancelGrace = 5 * time.Second })
 	d := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.idle()
@@ -263,6 +266,7 @@ func (i *installation) holdSessionEvents() chan<- string {
 }
 
 func TestShortPromptDuringSessionFollowUp(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	output := i.holdSessionEvents()
 	d, _ := i.supervisor()
@@ -302,6 +306,7 @@ func TestShortPromptDuringSessionFollowUp(t *testing.T) {
 }
 
 func TestSetupChangeDuringActivityHandoff(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	output := i.holdSessionEvents()
 	d, stop := i.supervisor()
@@ -428,6 +433,7 @@ func (l *sessionLog) serve(w http.ResponseWriter, req *http.Request, op string, 
 // still followed. Its events can come before its start is saved, or after.
 // Neither may fail the turn or hold up its end until the next scan.
 func TestTurnOnAnotherHarnessThanTheOneFollowed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                string
 		runner, start, late bool
@@ -530,6 +536,7 @@ func TestTurnOnAnotherHarnessThanTheOneFollowed(t *testing.T) {
 }
 
 func TestMissingSessionPrefix(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.CancelGrace = 300 * time.Millisecond })
 	i.holdSessionEvents()
 	d, _ := i.supervisor()
@@ -569,6 +576,7 @@ func TestMissingSessionPrefix(t *testing.T) {
 // The snapshot that a crashed sandbox goes back to has a stream that ends
 // before what the Supervisor saved of it.
 func TestWorkEndsWithTheCrashOfItsSandbox(t *testing.T) {
+	t.Parallel()
 	// The next look at all sandboxes is half a minute away.
 	i := install(t, func(c *Config) { c.Sweep = 5 * time.Second })
 	output := i.holdSessionEvents()
@@ -602,6 +610,7 @@ func TestWorkEndsWithTheCrashOfItsSandbox(t *testing.T) {
 }
 
 func TestSessionPrefixAfterItsTurnIsGivenUp(t *testing.T) {
+	t.Parallel()
 	t.Run("delayed", func(t *testing.T) { givenUpParent(t, true) })
 	t.Run("missing", func(t *testing.T) { givenUpParent(t, false) })
 }
@@ -712,6 +721,7 @@ func givenUpParent(t *testing.T, delayed bool) {
 }
 
 func TestSessionReceiverDuringSleep(t *testing.T) {
+	t.Parallel()
 	t.Run("approval after suspend reply", func(t *testing.T) { sleepingReceiver(t, false) })
 	t.Run("surface before suspend reply", func(t *testing.T) { sleepingReceiver(t, true) })
 }
@@ -860,6 +870,7 @@ func TestDispatchReusesBackgroundPlace(t *testing.T) {
 }
 
 func TestTerminalStopAndParentFollowUp(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	events := i.holdSessionEvents()
 	serve := i.service.SessionControl
@@ -934,6 +945,7 @@ func TestTerminalStopAndParentFollowUp(t *testing.T) {
 }
 
 func TestModelResponseAfterTerminal(t *testing.T) {
+	t.Parallel()
 	t.Run("evacuation", func(t *testing.T) { delayedParent(t, false) })
 	t.Run("other child", func(t *testing.T) { delayedParent(t, true) })
 }
@@ -1096,6 +1108,7 @@ func (b *background) settled() {
 // Whether the stream closes before or after the sleep is recorded, a model
 // wait outlives the recovery window and ends at its own deadline.
 func TestEvacuationWithoutWorkers(t *testing.T) {
+	t.Parallel()
 	t.Run("stream closes first", func(t *testing.T) { evacuatedWait(t, true, true) })
 	t.Run("sleep recorded first", func(t *testing.T) { evacuatedWait(t, false, true) })
 	t.Run("no worker in time", func(t *testing.T) { evacuatedWait(t, true, false) })
@@ -1159,6 +1172,7 @@ func evacuatedWait(t *testing.T, cutFirst, inTime bool) {
 // Background work wakes the sandbox without anyone asking. What its snapshot
 // kept of a turn that was stopped meanwhile must not go on with it.
 func TestBackgroundWorkAfterAStoppedTurn(t *testing.T) {
+	t.Parallel()
 	b := install(t, func(c *Config) { c.CancelGrace = time.Minute }).background()
 	d, _ := b.supervisor()
 	b.prompt(d, func() { b.emit(1, "terminal.update", `{"terminalId":"job"}`) })
@@ -1190,6 +1204,7 @@ func TestBackgroundWorkAfterAStoppedTurn(t *testing.T) {
 }
 
 func TestTakeoverAfterRecoveryDeadline(t *testing.T) {
+	t.Parallel()
 	b := install(t).background()
 	d, stop := b.supervisor()
 	b.prompt(d, func() { b.emit(1, "terminal.update", `{"terminalId":"job"}`) })

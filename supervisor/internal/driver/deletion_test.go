@@ -101,6 +101,7 @@ func TestDeleteAgentWaitsForBusySandbox(t *testing.T) {
 }
 
 func TestSessionDeletionLeavesAReplacementAlone(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	session := i.idle()
 	req := sandbox.Request{Session: session.ID}
@@ -183,7 +184,7 @@ func TestSandboxCreatedAfterSessionDeletion(t *testing.T) {
 	}()
 	select {
 	case <-block.called:
-	case <-time.After(3 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("placement never reached Create")
 	}
 

@@ -6,6 +6,7 @@ import "testing"
 // APIs of models, gateways and MCP servers give it, or the first line of its
 // text, but not HTML.
 func TestRefusals(t *testing.T) {
+	t.Parallel()
 	for refusal, said := range map[string]string{
 		`{"error": {"message": "invalid key", "type": "invalid_request_error"}}`:                           "invalid key",
 		`{"type": "error", "error": {"type": "authentication_error", "message": "x-api-key is required"}}`: "x-api-key is required",

@@ -13,9 +13,14 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	v1 "aviary/api/v1"
 )
+
+// patience is how long a test waits for what should happen. It leaves room for
+// a busy computer.
+const patience = 30 * time.Second
 
 // gone is the connection of a client that went away.
 type gone struct{ http.ResponseWriter }
@@ -26,6 +31,7 @@ func (gone) Write([]byte) (int, error) {
 
 // The characters of markup and code take a byte each.
 func TestResponseKeepsCode(t *testing.T) {
+	t.Parallel()
 	w := httptest.NewRecorder()
 	code := `if a < b && b > c {}`
 	respond(w, http.StatusOK, v1.WorkEvent{Type: code, Data: json.RawMessage(`{"text":"` + code + `"}`)})

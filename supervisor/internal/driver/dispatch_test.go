@@ -39,6 +39,7 @@ func (s blockedCreation) Create(ctx context.Context, request sandbox.Request) (s
 }
 
 func TestDispatchDuringPlacement(t *testing.T) {
+	t.Parallel()
 	i, d, awake := runningSandbox(t)
 	s := blockedCreation{i.service, make(chan uuid.UUID, 4), make(chan struct{})}
 	d.sandboxes = s
@@ -53,7 +54,7 @@ func TestDispatchDuringPlacement(t *testing.T) {
 			if got != want {
 				t.Fatalf("creating sandbox for %s, want %s", got, want)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(patience):
 			t.Fatal("no placement for", want)
 		}
 	}
@@ -147,6 +148,7 @@ func (s *stalledPlacement) Resume(ctx context.Context, name string) (sandbox.San
 }
 
 func TestDispatchAfterStalledPlacement(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"create", "lookup", "poll"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
@@ -164,7 +166,7 @@ func TestDispatchAfterStalledPlacement(t *testing.T) {
 			i.start(d)
 			select {
 			case <-s.waiting:
-			case <-time.After(3 * time.Second):
+			case <-time.After(patience):
 				t.Fatal("did not reach", step)
 			}
 			uid := i.service.UID(name)
@@ -225,6 +227,7 @@ func (s *stalledPoll) Resume(ctx context.Context, _ string) (sandbox.Sandbox, er
 }
 
 func TestWakeUpDuringStalledPoll(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		for _, full := range []bool{true, false} {
 			s := &stalledPoll{polling: make(chan struct{}), full: full}
@@ -243,6 +246,7 @@ func TestWakeUpDuringStalledPoll(t *testing.T) {
 }
 
 func TestDispatchWithNoRoom(t *testing.T) {
+	t.Parallel()
 	i, d, awake := runningSandbox(t)
 	i.service.Room(1)
 	first := i.session(store.Agent{})
@@ -320,6 +324,7 @@ func (s blockedSleep) expect(t *testing.T, name string) {
 }
 
 func TestDispatchWakeDuringFailedPlacement(t *testing.T) {
+	t.Parallel()
 	i, d, busy := runningSandbox(t)
 	s := blockedSleep{i.service, make(chan string, 3), make(chan struct{})}
 	d.sandboxes = s
@@ -350,6 +355,7 @@ func TestDispatchWakeDuringFailedPlacement(t *testing.T) {
 }
 
 func TestDispatchWaitsForAnotherWake(t *testing.T) {
+	t.Parallel()
 	i, d, session := runningSandbox(t)
 	s := blockedSleep{i.service, make(chan string, 1), make(chan struct{})}
 	d.sandboxes = s
@@ -378,6 +384,7 @@ func TestDispatchWaitsForAnotherWake(t *testing.T) {
 }
 
 func TestDispatchRecordsQueueTime(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	d := i.driverWithLog(i.log)
 	turn := i.send(d, i.session(store.Agent{}), "hello")
@@ -422,10 +429,14 @@ func (s hungSleep) Suspend(ctx context.Context, name string, durable bool) (sand
 // needs room, nor the others that go to sleep because they are idle or because
 // their worker goes away.
 func TestSandboxThatDoesNotGoToSleep(t *testing.T) {
+	t.Parallel()
 	for _, why := range []string{"room is needed", "it is idle", "its worker goes away"} {
 		t.Run(why, func(t *testing.T) {
 			t.Parallel()
 			i, d, oldest := runningSandbox(t)
+			if why != "room is needed" {
+				d.config.Idle = time.Nanosecond
+			}
 			var others []string
 			for range 2 {
 				session := i.idle()
@@ -452,7 +463,6 @@ func TestSandboxThatDoesNotGoToSleep(t *testing.T) {
 				i.service.Drain(others[0])
 				fallthrough
 			default:
-				d.config.Idle = time.Nanosecond
 				d.look(t.Context())
 			}
 			for _, name := range others {
@@ -468,6 +478,7 @@ func TestSandboxThatDoesNotGoToSleep(t *testing.T) {
 }
 
 func TestDispatchSkipsBusyIdleSandbox(t *testing.T) {
+	t.Parallel()
 	i, d, oldest := runningSandbox(t)
 	other := i.idle()
 	name, uid, err := d.create(ctx, other.ID, "", "opencode", sandbox.Egress{})

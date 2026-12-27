@@ -14,7 +14,7 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-const stall = 500 * time.Millisecond
+const stall = time.Second
 
 func stalls(config *Config) {
 	config.MaxTurn, config.MaxStall, config.CancelGrace = 0, stall, time.Second
@@ -23,7 +23,7 @@ func stalls(config *Config) {
 func (i *installation) checkStalled(turn store.Turn) {
 	i.t.Helper()
 	ended := i.ended(turn.ID)
-	if !failed(ended, store.FailureStalled) || ended.Failure.Message != "the turn made no progress for 500ms" || ended.OutcomeUnknown || ended.RecordIncomplete {
+	if !failed(ended, store.FailureStalled) || ended.Failure.Message != "the turn made no progress for 1s" || ended.OutcomeUnknown || ended.RecordIncomplete {
 		i.t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 	}
 }
@@ -31,6 +31,7 @@ func (i *installation) checkStalled(turn store.Turn) {
 // A turn without progress is told to stop as a person would tell it. Its
 // sandbox lives on with the agent's files, and its record is whole.
 func TestATurnWithoutProgressIsStopped(t *testing.T) {
+	t.Parallel()
 	begin := func(t *testing.T) (*installation, store.Turn, *runnertest.Turn, func()) {
 		t.Parallel()
 		i := install(t, stalls)
@@ -124,6 +125,7 @@ func TestATurnWithProgressThatNobodyIsToldOfGoesOn(t *testing.T) {
 }
 
 func TestTheTimeThatAPersonTakesIsNotWithoutProgress(t *testing.T) {
+	t.Parallel()
 	for _, sleeps := range []bool{false, true} {
 		t.Run(map[bool]string{false: "awake", true: "asleep"}[sleeps], func(t *testing.T) {
 			t.Parallel()
@@ -161,6 +163,7 @@ func TestTheTimeThatAPersonTakesIsNotWithoutProgress(t *testing.T) {
 // Zero limits neither how long a turn takes to start, nor how long it runs,
 // nor how long it goes without progress.
 func TestATurnWithoutLimits(t *testing.T) {
+	t.Parallel()
 	unlimited := func(c *Config) { c.MaxStartup, c.MaxTurn, c.MaxStall, c.CancelGrace = 0, 0, 0, time.Second }
 	t.Run("runs", func(t *testing.T) {
 		t.Parallel()
@@ -239,6 +242,7 @@ func (i *installation) given(turn store.Turn) *runnertest.Turn {
 }
 
 func TestATurnThatWaitsForAnotherGoesOn(t *testing.T) {
+	t.Parallel()
 	t.Run("while that one works", func(t *testing.T) {
 		t.Parallel()
 		i := install(t, stalls)
@@ -290,6 +294,7 @@ func TestATurnThatWaitsForAnotherGoesOn(t *testing.T) {
 
 // Turns that wait for each other never end by themselves.
 func TestTurnsThatWaitForEachOtherEnd(t *testing.T) {
+	t.Parallel()
 	// A calls B, which calls the session of A and waits behind A.
 	t.Run("a call back", func(t *testing.T) {
 		t.Parallel()
@@ -336,7 +341,7 @@ func TestTurnsThatWaitForEachOtherEnd(t *testing.T) {
 	})
 	t.Run("a turn whose stop is unconfirmed", func(t *testing.T) {
 		t.Parallel()
-		i := install(t, stalls, func(c *Config) { c.CancelGrace = 300 * time.Millisecond })
+		i := install(t, stalls)
 		target := i.idle()
 		way := i.cutOff(target)
 		driver := i.driverWithLog(i.log)
@@ -353,6 +358,7 @@ func TestTurnsThatWaitForEachOtherEnd(t *testing.T) {
 
 // A busy turn is asked about no more often than it could stall.
 func TestProgressIsCheckedOnceItCanHaveStalled(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	d.config.MaxTurn, d.config.MaxStall = 0, time.Hour
 	c := openRecording(t, d, r, runner, time.Minute)

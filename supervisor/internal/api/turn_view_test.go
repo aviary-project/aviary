@@ -64,6 +64,7 @@ func (l *observedLog) Read(ctx context.Context, id uuid.UUID, after string, wait
 }
 
 func TestTurnReadCheckpointInFlight(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
 		log := memory.New()
@@ -118,9 +119,14 @@ func sourceOf(turn store.Turn, end int) v1.Excerpt {
 }
 
 func TestTurnReadBounded(t *testing.T) {
-	t.Run("memory", func(t *testing.T) { checkTurnRead(t, memory.New()) })
+	t.Parallel()
+	t.Run("memory", func(t *testing.T) {
+		t.Parallel()
+		checkTurnRead(t, memory.New())
+	})
 	for _, scheme := range []string{"redis", "valkey"} {
 		t.Run(scheme, func(t *testing.T) {
+			t.Parallel()
 			log, err := resp.Open(eventstest.URL(t, scheme))
 			if err != nil {
 				t.Fatal(err)
@@ -134,7 +140,8 @@ func TestTurnReadBounded(t *testing.T) {
 func checkTurnRead(t *testing.T, backend events.Log) {
 	ctx, st, turn, cp := newRecordedTurn(t)
 	log := &observedLog{Log: backend}
-	h := a2aHandler{&api{store: st, events: events.New(log, time.Second)}}
+	// The output is read while it is there, and again once it has expired.
+	h := a2aHandler{&api{store: st, events: events.New(log, 3*time.Second)}}
 	writer := cp.WriterID
 	if ok, err := h.events.Follow(ctx, turn.ID, writer, time.Minute); err != nil || !ok {
 		t.Fatal(ok, err)
@@ -207,6 +214,7 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 // A tool that comes with a long value while a page is read is on the page, and
 // so is where the value is.
 func TestBodiesDuringHistoryRead(t *testing.T) {
+	t.Parallel()
 	ctx, st, turn, cp := newRecordedTurn(t)
 	log := &observedLog{Log: memory.New()}
 	h := api{store: st, events: events.New(log, time.Minute)}
@@ -250,11 +258,12 @@ func TestBodiesDuringHistoryRead(t *testing.T) {
 }
 
 func TestTurnReadSubscription(t *testing.T) {
+	t.Parallel()
 	const missing, behind = "missing suffix", "log without what comes next"
 	for _, tc := range []string{"missed final notice", missing, behind} {
 		t.Run(tc, func(t *testing.T) {
 			ctx, st, turn, cp := newRecordedTurn(t)
-			ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			ctx, cancel := context.WithTimeout(ctx, patience)
 			defer cancel()
 			h := a2aHandler{&api{store: st, events: events.New(memory.New(), time.Minute), watching: newWatching()}}
 			writer := cp.WriterID
@@ -328,6 +337,7 @@ func TestTurnReadSubscription(t *testing.T) {
 // The next page of the longest waiting goes on from the time by which this one
 // placed its last session, even if an answer has just ended the wait.
 func TestListedWaitingSince(t *testing.T) {
+	t.Parallel()
 	ctx, st, turn, _ := newRecordedTurn(t)
 	session, err := st.Session(ctx, turn.SessionID)
 	if err != nil {
@@ -341,6 +351,7 @@ func TestListedWaitingSince(t *testing.T) {
 }
 
 func TestTurnReadStop(t *testing.T) {
+	t.Parallel()
 	ctx, st, turn, cp := newRecordedTurn(t)
 	h := a2aHandler{&api{store: st, events: events.New(memory.New(), time.Minute), watching: newWatching()}}
 	r := turnrecord.New()
@@ -408,6 +419,7 @@ func TestTurnReadStop(t *testing.T) {
 }
 
 func TestTurnReadOutcome(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	for _, tc := range []struct {
 		state             string
@@ -442,6 +454,7 @@ func TestTurnReadOutcome(t *testing.T) {
 }
 
 func TestListTasksLivePage(t *testing.T) {
+	t.Parallel()
 	ctx, st, a, ac := newRecordedTurn(t)
 	b, bc := runningTurn(t, ctx, st)
 	backend, err := resp.Open(eventstest.URL(t, "valkey"))
@@ -518,10 +531,12 @@ func TestListTasksLivePage(t *testing.T) {
 }
 
 func TestListTasksAnswerDuringRead(t *testing.T) {
+	t.Parallel()
 	testAnswerDuringRead(t, false)
 }
 
 func TestTurnPageAnswerDuringRead(t *testing.T) {
+	t.Parallel()
 	testAnswerDuringRead(t, true)
 }
 
@@ -585,6 +600,7 @@ func testAnswerDuringRead(t *testing.T, session bool) {
 }
 
 func TestListTasksFinishDuringRead(t *testing.T) {
+	t.Parallel()
 	ctx, st, turn, cp := newRecordedTurn(t)
 	other, _ := runningTurn(t, ctx, st)
 	log := &observedLog{Log: memory.New()}
@@ -617,6 +633,7 @@ func TestListTasksFinishDuringRead(t *testing.T) {
 }
 
 func TestTurnReadAnswerWhileStreaming(t *testing.T) {
+	t.Parallel()
 	ctx, st, turn, cp := newRecordedTurn(t)
 	h := answerHandler(st, memory.New())
 	task, view, err := h.snapshot(ctx, turn, nil)
@@ -676,7 +693,7 @@ func TestTurnReadAnswerWhileStreaming(t *testing.T) {
 		}
 		return true
 	}}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
 	// Answer while sending the prefix, after reading its original waiting state.
 	if done, err := stream.reconcile(ctx); err != nil || !done {
@@ -688,6 +705,7 @@ func TestTurnReadAnswerWhileStreaming(t *testing.T) {
 }
 
 func TestTurnReadSilentEnd(t *testing.T) {
+	t.Parallel()
 	ctx, st, turn, cp := newRecordedTurn(t)
 	h := a2aHandler{&api{store: st, events: events.New(memory.New(), time.Hour)}}
 	task, view, err := h.snapshot(ctx, turn, nil)
@@ -702,7 +720,7 @@ func TestTurnReadSilentEnd(t *testing.T) {
 		last = event.(*a2a.TaskStatusUpdateEvent)
 		return true
 	}}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
 	if err := stream.follow(ctx, nil, time.Millisecond); err != nil {
 		t.Fatal(err)
@@ -713,6 +731,7 @@ func TestTurnReadSilentEnd(t *testing.T) {
 }
 
 func TestSessionSnapshotBound(t *testing.T) {
+	t.Parallel()
 	log := &observedLog{Log: memory.New()}
 	streams := events.New(log, time.Minute)
 	ctx, id := t.Context(), uuid.New()

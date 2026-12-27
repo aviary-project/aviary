@@ -85,6 +85,7 @@ func checkQuietWait(t *testing.T, d *Driver, r *run, c *connection) {
 }
 
 func TestOutputLimitBeforeCancellation(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	given := i.service.Turn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
@@ -102,6 +103,7 @@ func TestOutputLimitBeforeCancellation(t *testing.T) {
 }
 
 func TestOutputLimitWhileAnswering(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	given := i.service.Turn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
@@ -129,6 +131,7 @@ func TestOutputLimitWhileAnswering(t *testing.T) {
 }
 
 func TestOutputLimitBeforeSurfaceSleep(t *testing.T) {
+	t.Parallel()
 	t.Run("awake", func(t *testing.T) { stoppingSurface(t, false) })
 	t.Run("evacuated", func(t *testing.T) { stoppingSurface(t, true) })
 }
@@ -219,6 +222,7 @@ func checkStopWait(t *testing.T, d *Driver, r *run, c *connection, until time.Ti
 // A harness that tells much always has more to read. An answer does not wait
 // for that.
 func TestAnswerDuringAFlood(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	d, _ := i.supervisor()
 	turn := i.send(d, i.session(store.Agent{}), "ask, and tell much")
@@ -245,6 +249,7 @@ func TestAnswerDuringAFlood(t *testing.T) {
 
 // Only what the runner still waits for gets one.
 func TestAnswerWhileMoreIsTold(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	given := i.service.Turn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
@@ -289,6 +294,7 @@ func TestAnswerWhileMoreIsTold(t *testing.T) {
 // The runner can come back from a snapshot with another history, in which the
 // request with the same ID asks for something else.
 func TestAnswerInAnotherHistory(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	given := i.service.Turn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
@@ -308,6 +314,7 @@ func TestAnswerInAnotherHistory(t *testing.T) {
 }
 
 func TestOutputLimitDuringApprovalReplay(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	given := i.service.Turn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
@@ -355,6 +362,7 @@ func TestOutputLimitDuringApprovalReplay(t *testing.T) {
 }
 
 func TestStoppingAtFirstQuestion(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	given := i.service.Turn(t)
 	given.Tell("started", started)
@@ -375,6 +383,7 @@ func TestStoppingAtFirstQuestion(t *testing.T) {
 }
 
 func TestRecordReplayAnswerRace(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	given := i.service.Turn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
@@ -425,6 +434,7 @@ func TestRecordReplayAnswerRace(t *testing.T) {
 }
 
 func TestRecordReplayAnswerFences(t *testing.T) {
+	t.Parallel()
 	for _, why := range []string{"cancel", "writer", "stop", "expired", "target"} {
 		t.Run(why, func(t *testing.T) {
 			i, d, r, runner := recordingTurn(t)
@@ -458,7 +468,7 @@ func TestRecordReplayAnswerFences(t *testing.T) {
 			}
 			timer := time.NewTimer(time.Hour)
 			defer timer.Stop()
-			if err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second)); err != nil {
+			if err := c.wait(t.Context(), r.follower, timer, time.Now().Add(patience)); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := d.apply(ctx, c); err != nil || !c.recording.caughtUp() {
@@ -488,6 +498,7 @@ func TestRecordReplayAnswerFences(t *testing.T) {
 }
 
 func TestRecordedInputSweep(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
@@ -571,6 +582,7 @@ func TestRecordedInputSweep(t *testing.T) {
 }
 
 func TestRecordedInputSleepingHandoff(t *testing.T) {
+	t.Parallel()
 	t.Run("restored", func(t *testing.T) { sleepingHandoff(t, true) })
 	t.Run("missing", func(t *testing.T) { sleepingHandoff(t, false) })
 }
@@ -656,6 +668,7 @@ func sleepingHandoff(t *testing.T, keep bool) {
 }
 
 func TestRecordedInputSleepReservation(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	if _, err := d.attempt(ctx, r); err != nil {
 		t.Fatal(err)
@@ -817,6 +830,7 @@ func (l *sleepNotifications) Announce(ctx context.Context, channel string, id uu
 }
 
 func TestRecordedInputDuringSleep(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name      string
 		pressure  bool
@@ -924,6 +938,7 @@ func TestRecordedInputDuringSleep(t *testing.T) {
 }
 
 func TestRecordedInputGuards(t *testing.T) {
+	t.Parallel()
 	for _, why := range []string{"cancel", "quarantine", "different question", "different waiting ID"} {
 		t.Run(why, func(t *testing.T) {
 			i, d, r, runner := recordingTurn(t)

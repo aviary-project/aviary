@@ -73,6 +73,7 @@ func applyPacket(t *testing.T, c *connection, e sandbox.Event) recordChange {
 }
 
 func TestRecordingBoundaries(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	if c.recording.interval != 2*time.Second {
@@ -113,6 +114,7 @@ func TestRecordingBoundaries(t *testing.T) {
 }
 
 func TestRecordingGeneration(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
@@ -140,6 +142,7 @@ func TestRecordingGeneration(t *testing.T) {
 }
 
 func TestRecordingSurfaceWait(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	applyPacket(t, c, packet(1, "started", "{}"))
@@ -166,6 +169,7 @@ func TestRecordingSurfaceWait(t *testing.T) {
 }
 
 func TestRecordingSilence(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, 400*time.Millisecond)
 	first := time.Now()
@@ -179,7 +183,7 @@ func TestRecordingSilence(t *testing.T) {
 	if step != waitForInput || !wake.Equal(want) {
 		t.Fatalf("wake = %v, %v, want %v", step, wake, want)
 	}
-	timeout, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	timeout, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
@@ -206,6 +210,7 @@ func TestRecordingSilence(t *testing.T) {
 }
 
 func TestRecordingAnswerRace(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingAs(t, store.Person{Issuer: "issuer", Subject: "ada"})
 	c := openRecording(t, d, r, runner, time.Minute)
 	applyPacket(t, c, packet(1, "started", "{}"))
@@ -238,6 +243,7 @@ func TestRecordingAnswerRace(t *testing.T) {
 }
 
 func TestRecordingMergesAnswersDuringFlush(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	applyPacket(t, c, packet(1, "started", "{}"))
@@ -274,6 +280,7 @@ func TestRecordingMergesAnswersDuringFlush(t *testing.T) {
 }
 
 func TestRecordingRejectsUnexplainedRevision(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	applyPacket(t, c, packet(1, "started", "{}"))
@@ -291,6 +298,7 @@ func TestRecordingRejectsUnexplainedRevision(t *testing.T) {
 }
 
 func TestRecordingLostWriter(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	applyPacket(t, c, packet(1, "started", "{}"))
@@ -311,6 +319,7 @@ func TestRecordingLostWriter(t *testing.T) {
 }
 
 func TestRecordingFinishRacesCancellation(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	applyPacket(t, c, packet(1, "started", "{}"))
@@ -328,6 +337,7 @@ func TestRecordingFinishRacesCancellation(t *testing.T) {
 }
 
 func TestRecordingConflictingAnswer(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	applyPacket(t, c, packet(1, "started", "{}"))

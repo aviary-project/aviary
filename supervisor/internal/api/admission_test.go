@@ -73,6 +73,7 @@ func sending(t *testing.T, a *api, who store.Person, method string, size int64, 
 // answer then leaves the reserve, however long it takes, and once the request
 // is over nothing can take a place for it.
 func TestControlReplyAdmission(t *testing.T) {
+	t.Parallel()
 	for _, waits := range []bool{true, false} {
 		h := a2aHandler{admissionAPI(1 << 20)}
 		working := hold(t, h.calls, alice, 32)
@@ -135,6 +136,7 @@ func TestControlReplyAdmission(t *testing.T) {
 // read in the reserve meanwhile, and gives that back once it turns out to be
 // no cancellation or answer.
 func TestWaitingInLine(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		a := admissionAPI(8 << 20)
 		for _, test := range []struct {
@@ -177,6 +179,7 @@ func TestWaitingInLine(t *testing.T) {
 // Whoever waits for a sandbox takes no place at work, and goes back to work in
 // its turn once it has it. One that had nothing left to do there stays away.
 func TestWaitingAside(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		a := admissionAPI(1 << 20)
 		waiting := func() {
@@ -236,6 +239,7 @@ func TestWaitingAside(t *testing.T) {
 // A request is in line for the database since it began to work, or to be read
 // in the reserve. One that only waits is in line anew each time that it looks.
 func TestTurnForTheDatabase(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		a := admissionAPI(1 << 20)
 		since := func(ctx context.Context, want time.Time) {
@@ -284,6 +288,7 @@ func TestTurnForTheDatabase(t *testing.T) {
 // One caller's long bodies wait for each other unread. They take no place
 // meanwhile, and leave room for someone else and for short messages.
 func TestBodyAdmission(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		const size = 8 << 20
 		a := admissionAPI(size)
@@ -323,6 +328,7 @@ func TestBodyAdmission(t *testing.T) {
 }
 
 func TestDownloadAdmission(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		a := admissionAPI(1 << 20)
 		// However slowly a file is read, it takes no place at work.

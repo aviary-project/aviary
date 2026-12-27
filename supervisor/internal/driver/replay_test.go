@@ -29,7 +29,7 @@ func readRecording(t *testing.T, c *connection, r *run) recordChange {
 	t.Helper()
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
-	if err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second)); err != nil {
+	if err := c.wait(t.Context(), r.follower, timer, time.Now().Add(patience)); err != nil {
 		t.Fatal(err)
 	}
 	event := c.next
@@ -39,6 +39,7 @@ func readRecording(t *testing.T, c *connection, r *run) recordChange {
 }
 
 func TestRecordReplayHandoff(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
@@ -123,6 +124,7 @@ var longPiece = strings.Repeat("가", 24_000)
 // The runner drops what is saved, a part at a time. Whoever takes the turn
 // over is told only the rest again, and goes on from the database.
 func TestTakeoverAfterConfirmation(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
@@ -195,6 +197,7 @@ func TestTakeoverAfterConfirmation(t *testing.T) {
 // A runner keeps what it was not told is saved. However often writers stop
 // before they tell it, the next one does.
 func TestConfirmationAfterTakeovers(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	given := i.service.Turn(t)
 	given.Tell("started", started)
@@ -212,6 +215,7 @@ func TestConfirmationAfterTakeovers(t *testing.T) {
 
 // Many small events fill a runner too, long before their bytes are many.
 func TestConfirmationOfSmallEvents(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"message.delta", "tool.call"} {
 		t.Run(kind, func(t *testing.T) {
 			i, d, r, runner := recordingTurn(t)
@@ -235,6 +239,7 @@ func TestConfirmationOfSmallEvents(t *testing.T) {
 // The log keeps the last outputs of a long turn. Whoever needs more reads
 // the record.
 func TestLogOfALongTurn(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
@@ -258,6 +263,7 @@ func TestLogOfALongTurn(t *testing.T) {
 // lost confirmation counts as a lost runner. The next connection tells it
 // again. The lost one can still arrive, even while that opens.
 func TestLostConfirmation(t *testing.T) {
+	t.Parallel()
 	t.Run("never arrives", func(t *testing.T) { loseConfirmation(t, false) })
 	t.Run("arrives late", func(t *testing.T) { loseConfirmation(t, true) })
 }
@@ -308,6 +314,7 @@ func loseConfirmation(t *testing.T, arrives bool) {
 }
 
 func TestRecordReplayRange(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	applyPacket(t, c, packet(1, "started", "{}"))
@@ -337,6 +344,7 @@ func TestRecordReplayRange(t *testing.T) {
 }
 
 func TestRecordReplayDiscontinuity(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	given := i.service.Turn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
@@ -385,6 +393,7 @@ func TestRecordReplayDiscontinuity(t *testing.T) {
 }
 
 func TestRecordReplayAfterRollback(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
@@ -412,6 +421,7 @@ func TestRecordReplayAfterRollback(t *testing.T) {
 }
 
 func TestRecordReplayWireGap(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	applyPacket(t, c, packet(1, "started", "{}"))
@@ -438,7 +448,7 @@ func TestRecordReplayWireGap(t *testing.T) {
 	}
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
-	err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second))
+	err := c.wait(t.Context(), r.follower, timer, time.Now().Add(patience))
 	if !errors.Is(err, sandbox.ErrInvalidEvent) || !errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatal(err)
 	}
@@ -449,6 +459,7 @@ func TestRecordReplayWireGap(t *testing.T) {
 }
 
 func TestRecordReplayRequests(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingAs(t, store.Person{Issuer: "i", Subject: "ada"})
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
@@ -513,6 +524,7 @@ func TestRecordReplayRequests(t *testing.T) {
 }
 
 func TestRecordReplayDeadlineAcrossDisconnects(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	applyPacket(t, c, packet(1, "started", "{}"))
@@ -571,7 +583,7 @@ data: {"id":"1","options":[{"id":"once"}]}
 				t.Fatalf("attempt %d still waiting at original limit, next wake %v later", attempt, at.Sub(first))
 			}
 		}
-		err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second))
+		err := c.wait(t.Context(), r.follower, timer, time.Now().Add(patience))
 		if !errors.Is(err, errDisconnected) {
 			t.Fatal(err)
 		}
@@ -601,6 +613,7 @@ data: {"id":"1","options":[{"id":"once"}]}
 }
 
 func TestRecordReplayFinishBeforeCatchUp(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
@@ -630,6 +643,7 @@ func TestRecordReplayFinishBeforeCatchUp(t *testing.T) {
 }
 
 func TestRecordReplayWaitStartsDuringCatchUp(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	given := i.service.Turn(t)
 	given.Tell("started", started)
@@ -694,6 +708,7 @@ func TestRecordReplayWaitStartsDuringCatchUp(t *testing.T) {
 
 // A long replay goes on for as long as it gets nearer to its end.
 func TestALongReplayMakesProgress(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	given := i.service.Turn(t)
 	given.Tell("started", started)
@@ -714,6 +729,7 @@ func TestALongReplayMakesProgress(t *testing.T) {
 }
 
 func TestRecoveryDoesNotExtendAnAnswer(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
@@ -756,6 +772,7 @@ func TestRecoveryDoesNotExtendAnAnswer(t *testing.T) {
 }
 
 func TestRecordReplayShorterRangeOnHandoff(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	given := i.service.Turn(t)
 	given.Tell("started", started)
@@ -788,6 +805,7 @@ func TestRecordReplayShorterRangeOnHandoff(t *testing.T) {
 // The first reader disconnects before seeing the advertised last event.
 // Inject a different observation for the same execution after a restore.
 func TestRecordReplayTerminalState(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name        string
 		first, next sandbox.ExecutionState
@@ -854,6 +872,7 @@ func TestRecordReplayTerminalState(t *testing.T) {
 
 // A text whose saved bytes are gone cannot go on.
 func TestRecordReplayMissingLastPart(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)

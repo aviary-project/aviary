@@ -44,26 +44,61 @@ func Server(t testing.TB) string {
 // dropped when the test ends.
 func Empty(t testing.TB) string {
 	t.Helper()
-	server := Server(t)
-	address, err := url.Parse(server)
-	if err != nil {
-		t.Fatalf("parse database server URL: %v", err)
-	}
-	name := "test_" + strings.ToLower(rand.Text())
-	Exec(t, server, "create database "+name)
-	t.Cleanup(func() { Exec(t, server, "drop database "+name+" with (force)") })
-	address.Path = "/" + name
-	return address.String()
+	return copyOf(t, "template1")
 }
 
 // New is like Empty, with the schema of this build.
 func New(t testing.TB) string {
 	t.Helper()
-	database := Empty(t)
-	if err := store.Migrate(context.Background(), database); err != nil {
-		t.Fatal(err)
+	return copyOf(t, migrated(t))
+}
+
+// copyOf creates a database for the test as a copy of the template, and
+// returns its URL.
+func copyOf(t testing.TB, template string) string {
+	t.Helper()
+	name, address := create(t, template)
+	t.Cleanup(func() { Exec(t, Server(t), "drop database "+name+" with (force)") })
+	return address
+}
+
+var (
+	migrating sync.Mutex
+	// schema is the name of a database with the schema of this build.
+	schema string
+)
+
+// migrated returns the name of a database with the schema of this build. The
+// first test of a package that needs one runs the migrations, and the others
+// wait for it: running them for each test takes most of the server's time. The
+// database stays until `make test-supervisor` removes the server.
+func migrated(t testing.TB) string {
+	t.Helper()
+	migrating.Lock()
+	defer migrating.Unlock()
+	if schema == "" {
+		name, address := create(t, "template1")
+		if err := store.Migrate(context.Background(), address); err != nil {
+			t.Fatal(err)
+		}
+		schema = name
 	}
-	return database
+	return schema
+}
+
+// create creates a database as a copy of the template, and returns its name
+// and its URL.
+func create(t testing.TB, template string) (name, address string) {
+	t.Helper()
+	server := Server(t)
+	parsed, err := url.Parse(server)
+	if err != nil {
+		t.Fatalf("parse database server URL: %v", err)
+	}
+	name = "test_" + strings.ToLower(rand.Text())
+	Exec(t, server, "create database "+name+" template "+template)
+	parsed.Path = "/" + name
+	return name, parsed.String()
 }
 
 // Open opens a Store on the database. Each call stands for one more

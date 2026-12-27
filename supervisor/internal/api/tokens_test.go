@@ -11,6 +11,7 @@ import (
 // A token is kept once, however many requests bring it or an older one. It is
 // kept again after a while, since the event log can lose it.
 func TestKeptTokens(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var kept keptTokens
 		began := time.Now()
@@ -50,6 +51,7 @@ func TestKeptTokens(t *testing.T) {
 
 // Of tokens that do not tell when they were issued, the last one counts.
 func TestKeptTokensWithoutTheirTimes(t *testing.T) {
+	t.Parallel()
 	var kept keptTokens
 	first := auth.Caller{Issuer: "test", Subject: "alice", Expiry: time.Now().Add(time.Hour)}
 	second, telling := first, first

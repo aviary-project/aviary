@@ -21,8 +21,9 @@ import (
 	v1 "aviary/api/v1"
 )
 
-// patience is how long the wait helpers wait before they fail the test.
-const patience = 5 * time.Second
+// patience is how long the wait helpers wait before they fail the test. It
+// leaves room for a busy computer.
+const patience = 30 * time.Second
 
 // Runners is a set of fake runners. It records the turns given to them.
 type Runners struct {

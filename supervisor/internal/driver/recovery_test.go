@@ -35,6 +35,7 @@ func (i *installation) deadline(turn uuid.UUID) *time.Time {
 // A runner can be out of reach for a while, for which nobody has to do
 // anything, also without a limit on how long a turn runs.
 func TestATurnWhoseRunnerIsOutOfReach(t *testing.T) {
+	t.Parallel()
 	begin := func(t *testing.T, recovery time.Duration) (*installation, *cutOff, store.Turn, *runnertest.Turn, func()) {
 		t.Parallel()
 		i := install(t, func(c *Config) { c.MaxTurn, c.CancelGrace, c.Recovery = 0, 300*time.Millisecond, recovery })
@@ -112,6 +113,7 @@ func TestATurnWhoseRunnerIsOutOfReach(t *testing.T) {
 
 // A runner that is back but has lost the turn cannot be waited for.
 func TestATurnThatItsRunnerLostEndsAtOnce(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.MaxTurn = 0 })
 	driver, _ := i.supervisor()
 	turn := i.send(driver, i.session(store.Agent{}), "hello")
@@ -127,6 +129,7 @@ func TestATurnThatItsRunnerLostEndsAtOnce(t *testing.T) {
 // Its worker went away, and no other has room for the sandbox: it sleeps with
 // the agent's files, so nothing is left to confirm.
 func TestATurnThatCannotWakeEnds(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.MaxTurn, c.Recovery = 0, 700*time.Millisecond })
 	i.service.KeepProcesses()
 	driver, _ := i.supervisor()
@@ -158,6 +161,7 @@ func TestATurnThatCannotWakeEnds(t *testing.T) {
 // A connection can stay open and bring nothing, as when the network drops
 // what is large.
 func TestAReplayThatStallsIsTriedAgain(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.MaxTurn, c.CancelGrace = 0, 300*time.Millisecond })
 	target := i.service.Runners.Runner("actor")
 	var silent atomic.Bool
@@ -208,6 +212,7 @@ func TestAReplayThatStallsIsTriedAgain(t *testing.T) {
 }
 
 func TestBackgroundWorkWhoseRunnerIsOutOfReach(t *testing.T) {
+	t.Parallel()
 	// refusal answers whoever wants to follow the work, unless it is nil.
 	type refusal func(http.ResponseWriter)
 	away := refusal(func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
@@ -329,6 +334,7 @@ func TestBackgroundWorkWhoseRunnerIsOutOfReach(t *testing.T) {
 
 // Answers can come one after the other, faster than the driver acts on them.
 func TestAnswersDuringTheEndOfARecovery(t *testing.T) {
+	t.Parallel()
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)

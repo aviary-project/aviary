@@ -2,7 +2,9 @@
 // them in a cluster. `make e2e` makes a kind cluster, installs Aviary with the
 // values in this directory and the mock model server, and runs the tests:
 // those of an installation without sign-in, and after `make keycloak` those
-// of one where callers sign in. It deletes the cluster if they pass.
+// of one where callers sign in. It deletes the cluster if they pass. The tests
+// that break something on purpose or wait for long are in TestReliability,
+// which `make e2e-reliability` runs.
 //
 // The model endpoint is mock-llm, which follows a script: each message to a
 // session is an instruction. See test/mock-llm/main.go.

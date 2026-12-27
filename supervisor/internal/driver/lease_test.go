@@ -19,6 +19,7 @@ import (
 )
 
 func TestReadinessNeedsEachLoop(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		d := New(Config{}, nil, nil, nil, nil)
 		if d.Ready() {
@@ -72,6 +73,7 @@ func (i *installation) left(d *Driver, id uuid.UUID) {
 }
 
 func TestDispatchAndSweepClaimATurnOnce(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	claiming, resume := make(chan struct{}), make(chan struct{})
 	var claims atomic.Int32
@@ -90,7 +92,7 @@ func TestDispatchAndSweepClaimATurnOnce(t *testing.T) {
 	go d.dispatch(t.Context())
 	select {
 	case <-claiming:
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("dispatch did not try to claim the turn")
 	}
 
@@ -104,7 +106,7 @@ func TestDispatchAndSweepClaimATurnOnce(t *testing.T) {
 	}()
 	select {
 	case <-swept:
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("the pending claim blocked the sweep")
 	}
 	close(resume)
@@ -147,6 +149,7 @@ func (l delayedLeave) Leave(ctx context.Context, turn, follower uuid.UUID) error
 }
 
 func TestALateLeaveCannotReleaseTheNextLease(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	log := delayedLeave{i.log, make(chan uuid.UUID), make(chan struct{})}
 	d := i.driverWithLog(log)
@@ -160,7 +163,7 @@ func TestALateLeaveCannotReleaseTheNextLease(t *testing.T) {
 	var previous uuid.UUID
 	select {
 	case previous = <-log.left:
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("the follower did not release the turn")
 	}
 
@@ -194,6 +197,7 @@ func TestALateLeaveCannotReleaseTheNextLease(t *testing.T) {
 }
 
 func TestAClaimWithALostReplyCanBeRetried(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	d := i.driverWithLog(onClaim{i.log, func(ctx context.Context, turn, follower uuid.UUID, lease time.Duration) (bool, error) {
 		if _, err := i.log.Follow(ctx, turn, follower, lease); err != nil {
@@ -210,6 +214,7 @@ func TestAClaimWithALostReplyCanBeRetried(t *testing.T) {
 }
 
 func TestARefusedOrCancelledClaimCanBeRetried(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	claiming, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -252,6 +257,7 @@ func (l onRenew) Renew(ctx context.Context, turn, follower uuid.UUID, lease time
 }
 
 func TestALateRenewalCannotReclaimAReleasedTurn(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	entered, resume := make(chan struct{}), make(chan struct{})
 	var delay atomic.Bool
@@ -278,7 +284,7 @@ func TestALateRenewalCannotReclaimAReleasedTurn(t *testing.T) {
 	}()
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("renewal did not start")
 	}
 	given.Tell("finished", finished)
@@ -295,6 +301,7 @@ func TestALateRenewalCannotReclaimAReleasedTurn(t *testing.T) {
 }
 
 func TestWriterHandoffRechecksTheLease(t *testing.T) {
+	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	renewed, resume := make(chan uuid.UUID, 1), make(chan struct{})
 	var checks atomic.Int32
@@ -318,7 +325,7 @@ func TestWriterHandoffRechecksTheLease(t *testing.T) {
 		if err := i.log.Leave(ctx, turn.ID, id); err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("no renewal before claiming the writer")
 	}
 	second := i.driverWithLog(i.log)
@@ -354,6 +361,7 @@ func (s *slowMaintenance) Draining(ctx context.Context, _ []string) ([]sandbox.A
 }
 
 func TestSlowMaintenanceDoesNotHoldUpRenewalsOrRecovery(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	slow := &slowMaintenance{Service: i.service}
 	d := New(i.config, slow, i.store, i.events, metrics.New(nil))
@@ -382,6 +390,7 @@ func TestSlowMaintenanceDoesNotHoldUpRenewalsOrRecovery(t *testing.T) {
 }
 
 func TestSlowRecoveryDoesNotHoldUpRenewals(t *testing.T) {
+	t.Parallel()
 	i := install(t)
 	// A dispatched turn whose Supervisor is gone will be claimed in a sweep.
 	other := i.send(i.driverWithLog(i.log), i.session(store.Agent{}), "other")
@@ -428,10 +437,12 @@ func (l *slowRenewal) Renew(ctx context.Context, turn, follower uuid.UUID, lease
 }
 
 func TestSlowRenewalDoesNotHoldUpOtherTurns(t *testing.T) {
+	t.Parallel()
 	testRenewals(t, 1, 100)
 }
 
 func TestRenewalsAreBoundedWhenTheLogStalls(t *testing.T) {
+	t.Parallel()
 	testRenewals(t, 100, renewalWorkers)
 }
 
