@@ -293,8 +293,7 @@ function version(value?: object) {
 // Whether changes of the call may go on in the long value: one that is all of
 // its content or is in a change, or that has the lines at which they begin.
 function goesOn(tool: Item | undefined, ref: Excerpt): boolean {
-  if (tool?.type !== "tool_call" || tool.status !== "completed" || ref.dropped)
-    return false;
+  if (tool?.type !== "tool_call" || tool.status !== "completed") return false;
   const [field, nth] = stepsOf(ref);
   if (field === "content")
     return nth === undefined || tool.content?.[Number(nth)]?.type === "diff";

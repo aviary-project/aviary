@@ -43,6 +43,7 @@ type command struct {
 	ConfirmSession        *sessionCommit  `json:"confirm_session,omitempty"`
 	AnswerSessionApproval *sessionAnswer  `json:"answer_session_approval,omitempty"`
 	StopWork              *workStop       `json:"stop_work,omitempty"`
+	LeaveSession          *sessionLeave   `json:"leave_session,omitempty"`
 	Prepare               *preparation    `json:"prepare,omitempty"`
 	Activate              *Execution      `json:"activate,omitempty"`
 	Inspect               *Execution      `json:"inspect,omitempty"`
@@ -104,19 +105,6 @@ const (
 	Aborted  ExecutionState = "aborted"
 )
 
-// Generation counts serialized event names and JSON through the observed
-// position. The two peaks can occur in different one-second intervals.
-type Generation struct {
-	Bytes      int64 `json:"bytes"`
-	LastSecond Rate  `json:"last_second"`
-	Peak       Rate  `json:"peak"`
-}
-
-type Rate struct {
-	Events uint64 `json:"events"`
-	Bytes  uint64 `json:"bytes"`
-}
-
 // ExecutionStatus describes a single observation. Events in (After, Through]
 // are available for replay. Digest is that of the events through After.
 // Stalled is how long an active execution has gone without progress, not
@@ -127,7 +115,6 @@ type ExecutionStatus struct {
 	State          ExecutionState
 	After, Through int64
 	Digest         Digest
-	Generation     Generation
 	Stalled        time.Duration
 	Waiting        []string
 }
@@ -165,27 +152,24 @@ var errInvalidControl = errors.New("invalid runner control response")
 // another writer, even if the runner reports the expected turn.
 func readStatus(body []byte, want Execution) (ExecutionStatus, error) {
 	var reply struct {
-		Execution  Execution      `json:"execution"`
-		State      ExecutionState `json:"state"`
-		After      *int64         `json:"after"`
-		Through    *int64         `json:"through"`
-		Digest     *Digest        `json:"digest"`
-		Generation *Generation    `json:"generation"`
-		Stalled    *int64         `json:"stalled_milliseconds"`
-		Waiting    []string       `json:"waiting"`
+		Execution Execution      `json:"execution"`
+		State     ExecutionState `json:"state"`
+		After     *int64         `json:"after"`
+		Through   *int64         `json:"through"`
+		Digest    *Digest        `json:"digest"`
+		Stalled   *int64         `json:"stalled_milliseconds"`
+		Waiting   []string       `json:"waiting"`
 	}
 	if err := jsonv2.Unmarshal(body, &reply, jsonv2.RejectUnknownMembers(true)); err != nil ||
 		!reply.Execution.valid() || reply.Execution.Owner != want.Owner ||
 		(want.ExecutionID != uuid.Nil && reply.Execution.ExecutionID != want.ExecutionID) ||
 		reply.After == nil || reply.Through == nil || *reply.After < 0 || *reply.After > *reply.Through ||
-		reply.Digest == nil || (*reply.Digest == Digest{}) != (*reply.After == 0) ||
-		reply.Generation == nil || reply.Generation.Bytes < *reply.Through ||
-		*reply.Through == 0 && reply.Generation.Bytes != 0 || reply.Waiting == nil ||
+		reply.Digest == nil || (*reply.Digest == Digest{}) != (*reply.After == 0) || reply.Waiting == nil ||
 		reply.Stalled == nil || *reply.Stalled < 0 || *reply.Stalled > math.MaxInt64/int64(time.Millisecond) {
 		return ExecutionStatus{}, errInvalidControl
 	}
 	s := ExecutionStatus{
-		reply.Execution, reply.State, *reply.After, *reply.Through, *reply.Digest, *reply.Generation,
+		reply.Execution, reply.State, *reply.After, *reply.Through, *reply.Digest,
 		time.Duration(*reply.Stalled) * time.Millisecond, reply.Waiting,
 	}
 	switch s.State {

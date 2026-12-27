@@ -29,6 +29,7 @@ Each Supervisor also serves Go runtime and process metrics.
 | `aviary_turn_run_duration_seconds` | Histogram | `harness`, `state` | Time from a turn's harness being ready until the turn ended. |
 | `aviary_turn_recorded_events` | Histogram | `harness`, `state` | Runner events per ended turn with at least one recorded event. Includes hidden reports and repeated updates. Replays count once. |
 | `aviary_turn_generated_bytes` | Histogram | `harness`, `state` | UTF-8 bytes in the names and JSON payloads of those events. Incomplete records cover only the saved portion. |
+| `aviary_output_held_seconds_total` | Counter | | Time for which turns and background work had more output than their [pace](./configuration.md#output) lets through. See [Heavy use](../operate/observability.md#heavy-use). |
 | `aviary_turn_tokens_total` | Counter | `harness`, `kind` | Tokens that turns used, as their harnesses report them: `input`, `output`, `thought`, `cached_read`, `cached_write`. Harnesses differ in what they count. |
 | `aviary_approval_wait_seconds` | Histogram | `harness`, `outcome` | Seconds waiting for answers. Overlapping requests count once. The last request determines the option kind, `cancelled` or `other`. Surface answers count as `other`. |
 | `aviary_sandboxes_crashed_total` | Counter | `reason` | Crashed sandboxes that went back to their last snapshot, with or without a turn running: [`out_of_memory`](../operate/troubleshooting.md#turns-fail-with-out_of_memory) or `other`. |

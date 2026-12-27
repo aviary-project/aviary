@@ -729,14 +729,6 @@ where caller.session_id = @target_id::uuid or exists (select from active) or exi
 -- Counts what has not ended of all that a request led to.
 select count(*) from turns where root_turn_id = @root_id::uuid and ended_at is null;
 
--- name: RootGeneration :one
-select count(*) as executions,
-       coalesce(sum(recorded_seq + coalesce(g.events, 0)), 0)::bigint as events,
-       coalesce(sum(generated_bytes + coalesce(g.bytes, 0)), 0)::bigint as bytes
-from turns left join session_generation g on turns.id = g.turn_id
-where execution_id is not null
-  and ((id = @root::uuid and root_turn_id is null) or root_turn_id = @root);
-
 -- name: SubmittedTurn :one
 select turn_id from turn_messages where submission_key = @key::bytea;
 

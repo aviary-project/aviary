@@ -38,8 +38,6 @@ type Work struct {
 	// "unknown" if it withdrew the state or work was lost with its sandbox.
 	State, StopReason string
 	Cancellable       bool
-	// OutputTruncated reports that later output of a command was not kept.
-	OutputTruncated bool
 	// Continues reports that a response goes on with its turn: the work that
 	// ended right before it, which is what a harness wakes for, was started by
 	// that turn or by a response to it. What ended before the last response is
@@ -59,15 +57,15 @@ const selectWork = `select w.session_id, w.stream_id, w.start_seq, w.id,
 	case when w.parent is not null then 'response' when w.child is not null then 'subagent' else 'terminal' end,
 	left(coalesce(w.title, ''), 300), left(coalesce(w.description, ''), 300), coalesce(w.child, ''), coalesce(w.terminal_id, ''),
 	coalesce(t.id, '00000000-0000-0000-0000-000000000000'), coalesce(t.seq, 0), w.state, coalesce(w.stop_reason, ''),
-	w.cancellable, w.output_truncated, w.started_at, w.ended_at, coalesce(w.cancel_issuer, ''), coalesce(w.cancel_subject, ''), w.cancel_at, w.confirm_by,
-	case when w.parent is not null then coalesce((select bool_and(e.charged_to = w.charged_to) from session_work e
+	w.cancellable, w.started_at, w.ended_at, coalesce(w.cancel_issuer, ''), coalesce(w.cancel_subject, ''), w.cancel_at, w.confirm_by,
+	case when w.parent is not null then coalesce((select bool_and(e.origin_id = w.origin_id) from session_work e
 		where e.session_id = w.session_id and e.parent is null and e.ended_at <= w.started_at
 		and e.ended_at > greatest(w.started_at - interval '1 minute', (select p.started_at from session_work p
 			where p.session_id = w.session_id and p.stream_id = w.stream_id and p.start_seq < w.start_seq and p.parent is not null
 			order by p.start_seq desc limit 1))), false) else false end,
 	w.total_tokens, coalesce(w.input_tokens, 0), coalesce(w.output_tokens, 0), w.thought_tokens, w.cached_read_tokens, w.cached_write_tokens
 	from session_work w
-	left join turns t on t.id = case when w.parent is not null then w.charged_to else w.turn_id end
+	left join turns t on t.id = case when w.parent is not null then w.origin_id else w.turn_id end
 	where w.session_id = $1 and `
 
 func scanWork(row pgx.CollectableRow) (Work, error) {
@@ -75,7 +73,7 @@ func scanWork(row pgx.CollectableRow) (Work, error) {
 	var total *int64
 	var used Usage
 	err := row.Scan(&w.Session, &w.Stream, &w.Seq, &w.ID, &w.Kind, &w.Title, &w.Description, &w.Child, &w.Terminal, &w.Turn, &w.TurnSeq,
-		&w.State, &w.StopReason, &w.Cancellable, &w.OutputTruncated, &w.StartedAt, &w.EndedAt, &w.CancelledBy.Issuer, &w.CancelledBy.Subject, &w.CancelAt, &w.ConfirmBy,
+		&w.State, &w.StopReason, &w.Cancellable, &w.StartedAt, &w.EndedAt, &w.CancelledBy.Issuer, &w.CancelledBy.Subject, &w.CancelAt, &w.ConfirmBy,
 		&w.Continues, &total, &used.InputTokens, &used.OutputTokens, &used.ThoughtTokens, &used.CachedReadTokens, &used.CachedWriteTokens)
 	if total != nil {
 		used.TotalTokens, w.Usage = *total, &used
@@ -130,7 +128,7 @@ func (s *Store) Responses(ctx context.Context, session uuid.UUID, turns []uuid.U
 	return s.work(ctx, `w.id = any(array(
 		select last.id from unnest($2::uuid[]) as listed(id) cross join lateral (
 			select r.id from session_work r
-			where r.session_id = $1 and r.parent is not null and r.charged_to = listed.id and r.id < $3
+			where r.session_id = $1 and r.parent is not null and r.origin_id = listed.id and r.id < $3
 			order by r.id desc limit $4) last)) order by w.id`, session, turns, before, limit)
 }
 
@@ -138,7 +136,7 @@ func (s *Store) Responses(ctx context.Context, session uuid.UUID, turns []uuid.U
 // the turn that started last. There is none before it began one.
 func (s *Store) LastResponse(ctx context.Context, session uuid.UUID) (Work, error) {
 	found, err := s.work(ctx, `w.id = (select r.id from session_receivers c
-		join session_work r on r.session_id = c.session_id and r.charged_to = c.turn_id and r.parent is not null
+		join session_work r on r.session_id = c.session_id and r.origin_id = c.turn_id and r.parent is not null
 		where c.session_id = $1 order by r.id desc limit 1)`, session)
 	if err == nil && len(found) == 0 {
 		err = ErrNotFound

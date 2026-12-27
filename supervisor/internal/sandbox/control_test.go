@@ -85,6 +85,7 @@ func TestControlCommands(t *testing.T) {
 		{ConfirmSession: &sessionCommit{writer, 12}},
 		{AnswerSessionApproval: &sessionAnswer{writer, "11", "once"}},
 		{StopWork: &workStop{writer, 9, 1798102805000000}},
+		{LeaveSession: &sessionLeave{writer}},
 	}
 	if len(commands) != len(cases.Commands) || len(sessionCommands) != len(cases.SessionCommands) {
 		t.Fatal("command examples are incomplete")
@@ -124,11 +125,11 @@ func TestControlStatus(t *testing.T) {
 	// The digest of three events stands for that of any.
 	some := cases.History[2].Digest
 	want := []ExecutionStatus{
-		{first, Prepared, 0, 0, Digest{}, Generation{}, 0, []string{}},
-		{next, Active, 4, 21, some, Generation{Bytes: 672, Peak: Rate{21, 672}}, 4200 * time.Millisecond, []string{"2", "10"}},
-		{next, Stopping, 4, 23, some, Generation{Bytes: 736, Peak: Rate{23, 736}}, 0, []string{}},
-		{next, Finished, 4, 24, some, Generation{Bytes: 768, Peak: Rate{24, 768}}, 0, []string{}},
-		{first, Aborted, 0, 0, Digest{}, Generation{}, 0, []string{}},
+		{first, Prepared, 0, 0, Digest{}, 0, []string{}},
+		{next, Active, 4, 21, some, 4200 * time.Millisecond, []string{"2", "10"}},
+		{next, Stopping, 4, 23, some, 0, []string{}},
+		{next, Finished, 4, 24, some, 0, []string{}},
+		{first, Aborted, 0, 0, Digest{}, 0, []string{}},
 	}
 	if len(want) != len(cases.Statuses) {
 		t.Fatal("status examples are incomplete")
@@ -183,7 +184,6 @@ func TestControlRejectsInconsistentStatus(t *testing.T) {
 	for _, change := range [][2]string{
 		{"state", `"future"`}, {"state", `"prepared"`}, {"state", `"finished"`},
 		{"extra", "true"}, {"after", ""}, {"after", "null"}, {"after", "-1"},
-		{"generation", ""}, {"generation", `{"bytes":-1}`}, {"generation", `{"bytes":0}`},
 		{"through", "3"}, {"through", "9223372036854775808"},
 		{"digest", ""}, {"digest", "null"}, {"digest", `"00"`}, {"digest", `"` + strings.Repeat("0", 64) + `"`}, {"digest", `"` + strings.Repeat("x", 64) + `"`},
 		{"waiting", `["2","2"]`}, {"waiting", `["2","1"]`}, {"waiting", `["01"]`},

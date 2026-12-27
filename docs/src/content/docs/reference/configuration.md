@@ -79,29 +79,23 @@ Each sender can use a [part of it](#per-sender-limits).
 | `limits.maxQueuedTurnsPerSender` | `100` | Queued turns of [one signed-in sender](#per-sender-limits). `0`: no limit. |
 | `limits.maxQueueWaitSeconds` | `3600` | Seconds a turn may wait in the queue before it expires, from its message or from when the turns before it in its session ended. `0`: no limit. |
 | `limits.maxStartupSeconds` | `120` | Seconds a turn may take, after it leaves the queue, to reach its harness, including waking its sandbox and pulling the harness image. Waking the sandbox later, such as for an approval, may take as long, and at least 30 seconds. `0`: no limit. |
-| `limits.maxTurnSeconds` | `1800` | Seconds from dispatch, including startup and excluding time waiting for a person. Overlapping waits count once. The turn is then [stopped](./api/sessions.md#how-a-turn-stops) and fails with `timed_out`. `0`: no limit. |
+| `limits.maxTurnSeconds` | `0` | Seconds from dispatch, including startup and excluding time waiting for a person. Overlapping waits count once. The turn is then [stopped](./api/sessions.md#how-a-turn-stops) and fails with `timed_out`. `0`: no limit. |
 | `limits.maxStallSeconds` | `3600` | Seconds a turn may go [without progress](./api/sessions.md#turns-without-progress). The turn is then stopped and fails with `stalled`. `0`: no limit. |
 | `limits.maxMessageBytes` | `8388608` | Bytes of a request that sends an agent a message, with the files and pictures in it. |
 | `limits.maxFileBytes` | `536870912` | Bytes of a file that a client uploads for a message to name. |
 | `limits.unnamedFileSeconds` | `86400` | Seconds that a file that no message names is kept. |
 | `limits.maxAgentDepth` | `3` | Agents that a chain of agents calling each other over A2A may hold below the session that a client opened. `0`: no agent opens a session. |
 
-### Turn output
+### Output
 
-A turn can generate up to 32,768 events or 32 MiB, whichever it reaches
-first. This includes event names, JSON data and room to close open requests
-and report the outcome. Sustained bursts slow down. If the output does
-not fit, or the harness sends more than 64 MiB in one message, the turn fails
-with `output_limit`. Check the recorded work before asking the agent to
-continue.
+A turn can report any amount of output. One that goes on reporting more
+than 2 MiB a second is slowed down to that, after a burst of 32 MiB. The
+[background work](./api/sessions.md#background-work) of a session has a pace
+of its own, which is the same.
 
-What [background work](./api/sessions.md#background-work) reports counts
-toward a second allowance of the same size for the turn that started it.
-What commands print and long results of tools, such as images, can take
-three quarters of it. The work then goes on, but later output and long
-results are not kept. Have the agent send long logs to a file, and ask it
-again for an image that is missing. Once the rest is used up too, the
-session loses its background work.
+One message of the harness can have up to 64 MiB. A larger one ends the
+harness: the turn fails with `output_limit`, and the session loses its
+background work. Have the agent write such results to files.
 
 ### Calls between agents
 

@@ -559,42 +559,31 @@ func TestATurnThatRunsForTooLongIsStopped(t *testing.T) {
 	})
 }
 
-func TestOutputLimitOnHandoff(t *testing.T) {
+// No number of events or bytes is too much for a turn, also where another
+// Supervisor goes on with it.
+func TestATurnThatTellsVeryMuch(t *testing.T) {
 	i := install(t)
 	first, leave := i.supervisor()
 	session := i.session(store.Agent{})
 	turn := i.send(first, session, "hello")
 	given := i.service.Turn(t)
-	if limit := given.OutputLimit; limit.Events != store.MaxTurnEvents || limit.Bytes != store.MaxTurnBytes {
-		t.Fatal("wrong execution grant", limit)
-	}
 	given.Tell("started", started)
 	given.Tell("message.delta", map[string]string{"text": "saved"})
 	i.eventually("saved prefix", func() bool { return i.turn(turn.ID).RecordedSeq == 2 })
 	leave()
-	// An out-of-contract Runner continues even after spending its last
-	// event. The new Supervisor must keep the unsaved suffix only once.
-	for range store.MaxTurnEvents - 4 {
+	const events = 34_000
+	for range events {
 		given.Tell("hidden", nil)
 	}
 	given.Tell("message.delta", map[string]string{"text": " suffix"})
-	given.Tell("message.delta", map[string]string{"text": " overflow"})
 	given.Tell("finished", finished)
-	second, _ := i.supervisor()
+	i.supervisor()
 	got := i.ended(turn.ID)
-	if !failed(got, store.FailureOutputLimit) || !got.OutcomeUnknown || !got.RecordIncomplete || got.RecordedSeq != store.MaxTurnEvents-1 {
+	if got.State != store.TurnCompleted || got.RecordedSeq != events+4 {
 		t.Fatalf("end = %+v, failure = %+v", got, got.Failure)
 	}
 	if got := i.items(turn.ID); got != `[{"text":"saved suffix","type":"message"}]` {
 		t.Fatal(got)
-	}
-	next := i.send(second, session, "next")
-	later := i.service.TurnWith(t, next.ID.String())
-	later.Tell("started", started)
-	later.Tell("failed", store.Failure{Reason: store.FailureOutputLimit, Message: "output limit"})
-	known := i.ended(next.ID)
-	if !failed(known, store.FailureOutputLimit) || known.RecordIncomplete || known.OutcomeUnknown || known.RecordedSeq != 2 {
-		t.Fatalf("known failure: %+v", known)
 	}
 }
 

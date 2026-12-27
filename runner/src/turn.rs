@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
 use uuid::NonNilUuid;
 
 use crate::control::{Execution, Input, Rejection, SessionWriter};
@@ -36,15 +37,19 @@ mod activity;
 pub use activity::OUTPUT_LIMIT;
 mod cut;
 mod execution;
-mod generation;
 mod log;
+mod pace;
 pub use execution::Outcome;
 use execution::{Blocked, Reservation};
 use log::Log;
+use pace::Pace;
 
 /// How much of what the harness said may wait for the Supervisor to save it.
 /// Past that the runner reads nothing more from the harness, which then waits.
 const UNSAVED: usize = 8 << 20;
+
+/// How long the pace holds events back before a stream tells of it.
+const TELLS: Duration = Duration::from_secs(1);
 
 // The events that start and end a turn.
 pub const STARTED: &str = "started";
@@ -82,8 +87,6 @@ pub struct Start {
     /// The Supervisor is ready to consume the session stream.
     #[serde(default)]
     pub session_events: bool,
-    #[serde(default)]
-    pub(crate) output_limit: generation::Limit,
     /// The agent's instructions, written to the instructions file before
     /// every turn.
     #[serde(default)]
@@ -149,7 +152,8 @@ pub struct Before {
 /// Why the runner ends the harness of a turn that has not ended.
 #[derive(Clone, Copy)]
 pub enum Cut {
-    OutputLimit,
+    /// It told a value that is too long to pass on.
+    TooLong,
     /// It was told to stop, and did not in time.
     Unstopped,
 }
@@ -169,9 +173,15 @@ pub struct Event {
     pub data: Arc<str>,
 }
 
+/// What an event counts beside its name and data, since a small one takes
+/// work and room too. The Supervisor counts the same.
+const OVERHEAD: usize = 1 << 10;
+
 impl Event {
-    fn size(&self) -> usize {
-        self.name.len() + self.data.len()
+    /// What the event counts towards what waits to be saved, and towards how
+    /// much the session sends.
+    fn weight(&self) -> usize {
+        self.name.len() + self.data.len() + OVERHEAD
     }
 
     /// Returns the digest of a history through this event, its number `seq`,
@@ -206,6 +216,10 @@ struct Session {
     // A reservation leaves the previous execution available for replay.
     pending: Option<Reservation>,
     blocked: Option<Blocked>,
+    /// How fast the events of the turns go, and those of the work beside
+    /// them. Neither holds up the other.
+    pace: Pace,
+    beside: Pace,
 }
 
 struct Turn {
@@ -216,9 +230,9 @@ struct Turn {
     /// The digest of the events that the log has dropped.
     digest: [u8; 32],
     items: cut::Items,
-    generated: generation::Meter,
-    limit: generation::Limit,
-    exhausted: bool,
+    /// The harness told a value that is too long to pass on. The turn takes
+    /// nothing more, and fails.
+    too_long: bool,
     scratch: String,
     phase: Phase,
     /// Sends cancellations and answers to the harness loop in order.
@@ -229,8 +243,6 @@ struct Turn {
     batch: Duration,
     /// The text that is gathered, until it is reported.
     gathered: Option<Gathered>,
-    /// How many texts the turn has gathered.
-    texts: u64,
     /// Whether the agent draws surfaces in the turn.
     draws: bool,
     session_events: bool,
@@ -313,7 +325,6 @@ impl Approval {
 struct Waiting {
     request: u64,
     surface: String,
-    cancel_bytes: u64,
     answer: oneshot::Sender<Reply>,
 }
 
@@ -357,8 +368,27 @@ struct Gathered {
     text: String,
     /// The message that the pieces are of, if the harness tells.
     message: Option<Value>,
-    /// Its number among the texts that the turn gathered.
-    nth: u64,
+}
+
+impl Gathered {
+    fn new(name: &'static str, text: &str, message: Option<&Value>) -> Self {
+        Self {
+            name,
+            text: text.to_owned(),
+            message: message.cloned(),
+        }
+    }
+
+    /// Adds a piece, unless it is of something else or there is no room.
+    fn join(&mut self, name: &'static str, text: &str, message: Option<&Value>) -> bool {
+        let joins = self.name == name
+            && self.message.as_ref() == message
+            && self.text.len() + text.len() <= cut::SAID;
+        if joins {
+            self.text.push_str(text);
+        }
+        joins
+    }
 }
 
 impl Session {
@@ -366,9 +396,35 @@ impl Session {
     /// has ended says no more, so it takes none.
     fn has_room(&self) -> bool {
         let turn = self.current.as_ref().filter(|t| t.phase != Phase::Ended);
-        let unsaved = turn.map_or(0, |turn| turn.log.room())
+        let unsaved = turn.map_or(0, |turn| turn.log.weight())
             + self.activity.as_ref().map_or(0, |a| a.unsaved());
         unsaved < UNSAVED
+    }
+
+    /// Returns the event of the source that follows a position, if there is
+    /// one yet, and whether it goes at full speed: once the turn is told to
+    /// stop, all that comes before its end has a deadline. Returns `None` once
+    /// the source has no more.
+    fn next(&self, source: &Source, after: usize) -> Option<(Option<Event>, bool)> {
+        let turn = self.current.as_ref();
+        let stopping = turn.is_some_and(|turn| turn.phase == Phase::Stopping);
+        match *source {
+            Source::Turn(execution) => {
+                let turn = turn.filter(|turn| turn.execution == execution)?;
+                let next = turn.log.next(after).ok()?;
+                let ended = turn.phase == Phase::Ended;
+                if next.is_none() && ended {
+                    return None;
+                }
+                Some((next.cloned(), stopping || ended || turn.log.hurries(after)))
+            }
+            Source::Session(writer) => {
+                let activity = self.activity.as_ref()?;
+                activity.authorize(writer).ok()?;
+                let next = activity.next(after).ok()?;
+                Some((next.cloned(), stopping || activity.log.hurries(after)))
+            }
+        }
     }
 
     fn progressed(&mut self) {
@@ -389,47 +445,63 @@ impl cut::Ahead for Turn {
 }
 
 impl Turn {
-    // Keep one cancellation per open request and a final failure in
-    // reserve. Closing a request releases its reservation before writing.
-    fn stage(&mut self, name: &'static str, data: &Value) -> bool {
-        if self.exhausted {
+    fn new(
+        execution: Execution,
+        fingerprint: [u8; 32],
+        start: &Start,
+        tell: mpsc::UnboundedSender<Told>,
+    ) -> Self {
+        Self {
+            id: execution.owner.turn_id.to_string(),
+            execution,
+            fingerprint,
+            log: Log::default(),
+            digest: [0; 32],
+            items: cut::Items::new(),
+            too_long: false,
+            scratch: String::new(),
+            phase: Phase::Starting,
+            tell,
+            left: None,
+            batch: Duration::from_millis(start.batch_milliseconds),
+            gathered: None,
+            draws: start.surfaces,
+            session_events: start.session_events,
+            shown: mcp::ShowCalls::default(),
+            requests: 0,
+            approvals: BTreeMap::new(),
+            waiting: None,
+            stalled: Duration::ZERO,
+        }
+    }
+
+    fn stage(&mut self, data: &Value) -> bool {
+        if self.too_long {
             return false;
         }
         self.encode(data);
-        let pending = self.approvals.len() + usize::from(self.waiting.is_some());
-        let reserved = 128 * self.approvals.len() as u64
-            + self.waiting.as_ref().map_or(0, |call| call.cancel_bytes);
-        let running = self.phase != Phase::Ended;
-        let tail = if running {
-            generation::FAILURE_BYTES
-        } else {
-            0
-        };
-        let bytes = (name.len() + self.scratch.len()) as u64;
-        if self.scratch.len() > cut::EVENT
-            || self.log.through() + 1 + pending + usize::from(running) > self.limit.events
-            || self.generated.bytes + bytes + reserved + tail > self.limit.bytes
-        {
-            self.exhaust();
+        if self.scratch.len() > cut::EVENT {
+            self.overflow();
             return false;
         }
         true
     }
 
-    fn exhaust(&mut self) {
-        if self.exhausted {
+    /// Ends the harness, since it told a value that is too long to pass on.
+    fn overflow(&mut self) {
+        if self.too_long {
             return;
         }
-        self.exhausted = true;
+        self.too_long = true;
         self.scratch = String::new();
         if self.phase != Phase::Ended {
             self.phase = Phase::Stopping;
-            let _ = self.tell.unbounded_send(Told::End(Cut::OutputLimit));
+            let _ = self.tell.unbounded_send(Told::End(Cut::TooLong));
         }
     }
 
     fn push(&mut self, name: &'static str, data: &Value) -> bool {
-        if !self.stage(name, data) {
+        if !self.stage(data) {
             return false;
         }
         self.publish(name);
@@ -451,7 +523,7 @@ impl Turn {
         let bodies = cut::cut(name, &mut data, &mut items, self);
         self.items = items;
         let Some(mut bodies) = bodies else {
-            self.exhaust();
+            self.overflow();
             return false;
         };
         bodies.extend(sent);
@@ -464,7 +536,7 @@ impl Turn {
     /// Appends what the agent says or thinks, in as many events as it takes.
     fn say(&mut self, name: &'static str, text: &str, message: Option<&Value>) -> bool {
         if message.is_some_and(cut::too_long) {
-            self.exhaust();
+            self.overflow();
         }
         cut::said(text, message).all(|data| self.push(name, &data))
     }
@@ -483,10 +555,6 @@ impl Turn {
         // Keep the serializer's spare capacity once per turn. A large event
         // can grow the buffer, but must not pin it for the rest of the turn.
         const MAX_REUSE: usize = 64 * 1024;
-        self.generated.add(name.len() + self.scratch.len());
-        debug_assert!(
-            self.generated.bytes <= self.limit.bytes && self.log.through() < self.limit.events
-        );
         self.log.push(Event {
             name,
             data: Arc::from(self.scratch.as_str()),
@@ -601,7 +669,6 @@ impl Runner {
         execution: Execution,
         input: Input,
     ) -> &'a Turn {
-        let id = execution.owner.turn_id.to_string();
         let before = match session.current.take() {
             Some(turn) => Some(turn.before()),
             None => kept(),
@@ -612,6 +679,7 @@ impl Runner {
         } = input;
         start.session_events &=
             crate::harness::uses_v2() || env::var("AVIARY_ACP_SUBAGENTS").as_deref() == Ok("1");
+        let id = execution.owner.turn_id.to_string();
         keep(&Before {
             turn: id.clone(),
             left: true,
@@ -619,34 +687,12 @@ impl Runner {
         });
         if start.sample_milliseconds > 0 {
             let every = Duration::from_millis(start.sample_milliseconds);
-            tokio::spawn(resources::sample(Arc::clone(self), id.clone(), every));
+            tokio::spawn(resources::sample(Arc::clone(self), id, every));
         }
         let (tell, told) = mpsc::unbounded();
-        let turn = session.current.insert(Turn {
-            id,
-            execution,
-            fingerprint,
-            log: Log::default(),
-            digest: [0; 32],
-            items: cut::Items::new(),
-            generated: generation::Meter::new(),
-            limit: start.output_limit,
-            exhausted: false,
-            scratch: String::new(),
-            phase: Phase::Starting,
-            tell,
-            left: None,
-            batch: Duration::from_millis(start.batch_milliseconds),
-            gathered: None,
-            texts: 0,
-            draws: start.surfaces,
-            session_events: start.session_events,
-            shown: mcp::ShowCalls::default(),
-            requests: 0,
-            approvals: BTreeMap::new(),
-            waiting: None,
-            stalled: Duration::ZERO,
-        });
+        let turn = session
+            .current
+            .insert(Turn::new(execution, fingerprint, &start, tell));
         let _ = self.orders.unbounded_send(Order {
             start,
             told,
@@ -677,7 +723,7 @@ impl Runner {
         let Some(turn) = session
             .current
             .as_mut()
-            .filter(|turn| turn.phase != Phase::Ended && !turn.exhausted)
+            .filter(|turn| turn.phase != Phase::Ended && !turn.too_long)
         else {
             return;
         };
@@ -685,12 +731,6 @@ impl Runner {
             turn.report();
             turn.record(name, data);
             self.changed.send_replace(());
-        } else if !turn.shown.fits(turn.limit.events, turn.limit.bytes) {
-            // Unfinished show calls are held outside the replay log.
-            turn.report();
-            if !turn.exhausted {
-                turn.exhaust();
-            }
         }
     }
 
@@ -704,7 +744,7 @@ impl Runner {
             current, activity, ..
         } = &mut *session;
         if let Some(turn) = current.as_mut().filter(|turn| turn.phase != Phase::Ended) {
-            if turn.exhausted && !matches!(name, FINISHED | FAILED) {
+            if turn.too_long && !matches!(name, FINISHED | FAILED) {
                 return;
             }
             if turn.session_events
@@ -714,28 +754,13 @@ impl Runner {
                 data["session_stream"] = activity.position();
             }
             if let Some((text, message)) = piece(name, &data).filter(|_| !turn.batch.is_zero()) {
-                if let Some(gathered) = turn.gathered.as_mut().filter(|gathered| {
-                    gathered.name == name
-                        && gathered.message.as_ref() == message
-                        && gathered.text.len() + text.len() <= cut::SAID
-                }) {
-                    gathered.text.push_str(text);
+                let gathered = turn.gathered.as_mut();
+                if gathered.is_some_and(|gathered| gathered.join(name, text, message)) {
                     return;
                 }
                 let reported = turn.report();
-                turn.texts += 1;
-                turn.gathered = Some(Gathered {
-                    name,
-                    text: text.to_owned(),
-                    message: message.cloned(),
-                    nth: turn.texts,
-                });
-                let (runner, id, nth, batch) =
-                    (Arc::clone(self), turn.id.clone(), turn.texts, turn.batch);
-                tokio::spawn(async move {
-                    tokio::time::sleep(batch).await;
-                    runner.report(&id, nth);
-                });
+                turn.gathered = Some(Gathered::new(name, text, message));
+                self.report_after(turn.batch);
                 if reported {
                     self.changed.send_replace(());
                 }
@@ -757,7 +782,7 @@ impl Runner {
             if matches!(name, SAID | THOUGHT | PLAN) {
                 turn.record(name, data);
             } else if !turn.push(name, &data) && turn.phase == Phase::Ended {
-                let mut failure = crate::harness::Failure::limit().to_json();
+                let mut failure = crate::harness::Failure::too_long().to_json();
                 if let Some(position) = data.get_mut("session_stream") {
                     failure["session_stream"] = position.take();
                 }
@@ -770,22 +795,18 @@ impl Runner {
 
     /// Counts the time since the last sample as time without progress, unless
     /// a person is asked or the harness is not read. Whoever samples tells how
-    /// often it does, so that the time that the sandbox slept is left out.
-    ///
-    /// Sampling must not exhaust a turn while its clock waits for a person.
-    /// Check the turn and publish under one lock so a late sample cannot
-    /// spend the next turn's allowance.
+    /// often it does, so that the time that the sandbox slept is left out. A
+    /// turn that waits for a person can do so for long, and reports nothing.
     pub fn sample(&self, id: &str, since: Duration, resources: Option<Value>) -> bool {
         let mut session = self.session.lock().expect("session lock poisoned");
         let read = session.has_room();
         let Session {
             current, activity, ..
         } = &mut *session;
-        let Some(turn) = current.as_mut().filter(|turn| {
-            turn.id == id
-                && matches!(turn.phase, Phase::Starting | Phase::Running)
-                && !turn.exhausted
-        }) else {
+        let Some(turn) = current
+            .as_mut()
+            .filter(|turn| turn.id == id && matches!(turn.phase, Phase::Starting | Phase::Running))
+        else {
             return false;
         };
         let asks = !turn.approvals.is_empty() || turn.waiting.is_some();
@@ -892,8 +913,7 @@ impl Runner {
             return Ok(());
         }
         let approval = entry.remove();
-        let selected =
-            !approval.withdrawn() && turn.stage(RESOLVED, &event::resolved(request, Some(option)));
+        let selected = !approval.withdrawn() && turn.stage(&event::resolved(request, Some(option)));
         let outcome = if selected {
             RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(choice))
         } else {
@@ -936,8 +956,8 @@ impl Runner {
         else {
             return Err("No turn is running.".to_owned());
         };
-        if turn.exhausted {
-            return Err("The turn exceeded its output limit.".to_owned());
+        if turn.too_long {
+            return Err("The turn is ending.".to_owned());
         }
         if !turn.draws {
             return Err("The agent draws no surfaces in this turn.".to_owned());
@@ -953,15 +973,8 @@ impl Runner {
         }
         let drawn = surfaces::take(&turn.id, &show)?;
         turn.report();
-        // Publish the complete drawing and its wait together, or neither.
-        let before = turn.generated.clone();
-        let start = turn.log.through();
         for (surface, message) in drawn {
-            if !turn.push(SURFACE_UPDATE, &json!({"id": surface, "message": message})) {
-                turn.generated = before;
-                turn.log.truncate(start);
-                return Err("The turn exceeded its output limit.".to_owned());
-            }
+            turn.push(SURFACE_UPDATE, &json!({"id": surface, "message": message}));
         }
         let shown = match show.waits {
             None => Shown::Now,
@@ -973,15 +986,9 @@ impl Runner {
                 turn.waiting = Some(Waiting {
                     request,
                     surface,
-                    cancel_bytes: (SURFACE_CANCELLED.len() + data.to_string().len()) as u64,
                     answer,
                 });
-                if !turn.push(SURFACE_WAITING, &data) {
-                    turn.waiting = None;
-                    turn.generated = before;
-                    turn.log.truncate(start);
-                    return Err("The turn exceeded its output limit.".to_owned());
-                }
+                turn.push(SURFACE_WAITING, &data);
                 keep(&turn.before());
                 Shown::Waiting {
                     turn: turn.id.clone(),
@@ -1028,7 +1035,7 @@ impl Runner {
             let _ = waited.answer.send(Reply::Text(told.to_string()));
         } else {
             turn.waiting = Some(waited);
-            turn.cancel_surface("The turn exceeded its output limit.");
+            turn.cancel_surface("The answer is too long.");
         }
         keep(&turn.before());
         self.changed.send_replace(());
@@ -1096,20 +1103,22 @@ impl Runner {
         sent
     }
 
-    /// Reports the text that turn `id` gathers, if it is still its text
-    /// number `nth`.
-    fn report(&self, id: &str, nth: u64) {
-        let mut session = self.session.lock().expect("session lock poisoned");
-        let reported = session
-            .current
-            .as_mut()
-            .filter(|turn| turn.id == id)
-            .filter(|turn| turn.gathered.as_ref().is_some_and(|text| text.nth == nth))
-            .is_some_and(Turn::report);
-        drop(session);
-        if reported {
-            self.changed.send_replace(());
-        }
+    /// Reports the texts that are gathered by then. Some of them can have
+    /// begun later, which only makes for smaller events.
+    fn report_after(self: &Arc<Self>, batch: Duration) {
+        let runner = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(batch).await;
+            let mut session = runner.session.lock().expect("session lock poisoned");
+            if let Some(activity) = &mut session.activity {
+                activity.report();
+            }
+            let reported = session.current.as_mut().is_some_and(Turn::report);
+            drop(session);
+            if reported {
+                runner.changed.send_replace(());
+            }
+        });
     }
 
     /// Is ready while there is room for more of what the harness says.
@@ -1128,6 +1137,7 @@ impl Runner {
             source: Source::Turn(turn.execution),
             changed: self.changed.subscribe(),
             after,
+            held: Duration::ZERO,
         }
     }
 }
@@ -1144,38 +1154,56 @@ pub struct Events {
     source: Source,
     changed: watch::Receiver<()>,
     after: usize,
+    /// How long the pace has held events back, since the stream last told.
+    held: Duration,
+}
+
+/// What a stream has next.
+pub enum Next {
+    Event(usize, Event),
+    /// The stream has used up what it had saved, and its pace has held events
+    /// back for so long.
+    Held(Duration),
 }
 
 impl Events {
-    pub async fn next(&mut self) -> Option<(usize, Event)> {
+    pub async fn next(&mut self) -> Option<Next> {
         loop {
-            self.changed.borrow_and_update();
-            {
-                let session = self.runner.session.lock().expect("session lock poisoned");
-                let event = match self.source {
-                    Source::Turn(execution) => {
-                        let turn = session
-                            .current
-                            .as_ref()
-                            .filter(|turn| turn.execution == execution)?;
-                        let next = turn.log.next(self.after).ok()?;
-                        if next.is_none() && turn.phase == Phase::Ended {
-                            return None;
-                        }
-                        next
-                    }
-                    Source::Session(writer) => {
-                        let activity = session.activity.as_ref()?;
-                        activity.authorize(writer).ok()?;
-                        activity.next(self.after).ok()?
-                    }
-                };
-                if let Some(event) = event {
-                    self.after += 1;
-                    return Some((self.after, event.clone()));
-                }
+            if self.held >= TELLS {
+                return Some(Next::Held(std::mem::take(&mut self.held)));
             }
-            self.changed.changed().await.ok()?;
+            self.changed.borrow_and_update();
+            let due = {
+                let mut session = self.runner.session.lock().expect("session lock poisoned");
+                let (event, hurries) = session.next(&self.source, self.after)?;
+                match event {
+                    None => None,
+                    Some(event) => {
+                        let pace = match self.source {
+                            Source::Turn(_) => &mut session.pace,
+                            Source::Session(_) => &mut session.beside,
+                        };
+                        let due = pace.due(hurries);
+                        if due.at <= Instant::now() {
+                            pace.sent(event.weight(), hurries);
+                            self.after += 1;
+                            return Some(Next::Event(self.after, event));
+                        }
+                        Some(due)
+                    }
+                }
+            };
+            let Some(due) = due else {
+                self.changed.changed().await.ok()?;
+                continue;
+            };
+            // That is a second at most, after the largest event. One that comes
+            // to hurry meanwhile is still soon enough.
+            let since = Instant::now();
+            tokio::time::sleep_until(due.at).await;
+            if due.used_up {
+                self.held += since.elapsed();
+            }
         }
     }
 }
@@ -1235,6 +1263,9 @@ fn keep(last: &Before) {
         eprintln!("keep the last turn: {error}");
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 #[test]
 fn a_history_has_the_digest_that_the_supervisor_computes() {

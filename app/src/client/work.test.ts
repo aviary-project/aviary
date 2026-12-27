@@ -223,8 +223,7 @@ test("gives each file of an event the address that it is read from", () => {
         },
         {
           bodies: [
-            // There is nothing to read of what was not kept.
-            { at: "/content/1/data", body: "1", end: 8, dropped: true },
+            { at: "/content/1/data", body: "1", end: 8 },
             { at: "/content/2/data", body: "2", end: 8, sha256: "abc" },
             { at: "/content/3/uri", body: "3", end: 8, appends: true },
             { at: "/content/4/resource/blob", body: "4", end: 8 },
@@ -251,7 +250,7 @@ test("gives each file of an event the address that it is read from", () => {
     {
       content: [
         { text: "Saved" },
-        { ...image, size: 6, dropped: true },
+        { ...image, size: 6, url: file(1) },
         { ...image, size: 6, digest: "abc", url: file(2) },
         { type: "image", mimeType: "image/webp", url: file(3) },
         { resource: { uri: "file:///b.pdf" }, size: 6, url: file(4) },

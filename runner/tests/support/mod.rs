@@ -251,20 +251,25 @@ impl Session {
         assert_eq!(answer.status(), StatusCode::NO_CONTENT);
     }
 
-    /// Waits until the turn has so many bytes of events, then for the harness
-    /// to say more, and returns the status.
-    pub async fn stuck(&self, execution: &Value, bytes: u64) -> Value {
-        let inspect = json!({"inspect":execution});
-        let deadline = time::Instant::now() + PATIENCE;
-        while status(self, inspect.clone()).await["generation"]["bytes"].as_u64() < Some(bytes) {
-            assert!(
-                time::Instant::now() < deadline,
-                "the harness says too little"
-            );
-            time::sleep(Duration::from_millis(10)).await;
+    /// Reads the events of the turn until as much of them waits unsaved as
+    /// may, then waits for the harness to say more. Returns the events with
+    /// the status.
+    pub async fn stuck(&self, execution: &Value) -> (Vec<Event>, Value) {
+        const MOST: usize = 8 << 20;
+        let mut stream = self.replay(execution, 0).await;
+        let mut events = Vec::new();
+        let mut unsaved = 0;
+        while unsaved < MOST {
+            let event = stream.next().await.expect("more that the harness says");
+            unsaved += event.name.len() + event.data.to_string().len() + 1024;
+            events.push(event);
         }
         time::sleep(Duration::from_millis(500)).await;
-        status(self, inspect).await
+        let seen = status(self, json!({"inspect":execution})).await;
+        for _ in events.len()..seen["through"].as_u64().unwrap() as usize {
+            events.push(stream.next().await.unwrap());
+        }
+        (events, seen)
     }
 
     /// Returns how long the turn has gone without progress, in milliseconds.
@@ -502,7 +507,6 @@ pub async fn reserve(runner: &Session, command: Value) -> Value {
         json!({
             "execution":execution, "state":"prepared", "after":0, "digest":"0".repeat(64), "through":0, "waiting":[],
             "stalled_milliseconds":0,
-            "generation":{"bytes":0,"last_second":{"events":0,"bytes":0},"peak":{"events":0,"bytes":0}},
         })
     );
     assert_eq!(
@@ -520,6 +524,8 @@ pub struct Following {
     read: String,
     /// The beginning of a character whose rest is on its way.
     begun: Vec<u8>,
+    /// How long its pace has held the stream back, as far as it told.
+    pub held: Duration,
 }
 
 impl Following {
@@ -532,6 +538,7 @@ impl Following {
             ),
             read: String::new(),
             begun: Vec::new(),
+            held: Duration::ZERO,
         }
     }
 
@@ -550,14 +557,18 @@ impl Following {
                         .find_map(|line| line.strip_prefix(name))
                         .map(|value| value.trim_start().to_owned())
                 };
-                if let (Some(seq), Some(name), Some(data)) =
-                    (field("id:"), field("event:"), field("data:"))
-                {
-                    return Some(Event {
-                        seq: seq.parse().unwrap(),
-                        name,
-                        data: serde_json::from_str(&data).unwrap(),
-                    });
+                match (field("id:"), field("event:"), field("data:")) {
+                    (Some(seq), Some(name), Some(data)) => {
+                        return Some(Event {
+                            seq: seq.parse().unwrap(),
+                            name,
+                            data: serde_json::from_str(&data).unwrap(),
+                        });
+                    }
+                    (None, Some(name), Some(data)) if name == "held" => {
+                        self.held += Duration::from_millis(data.parse().unwrap());
+                    }
+                    _ => {}
                 }
             }
             let bytes = time::timeout_at(deadline, self.bytes.next())

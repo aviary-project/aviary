@@ -46,6 +46,11 @@ pub enum Command {
         writer: SessionWriter,
         through: usize,
     },
+    /// Tells that nobody receives the session's events any more, and lets go
+    /// of them. A turn on the same harness goes on.
+    LeaveSession {
+        writer: SessionWriter,
+    },
     StopWork {
         writer: SessionWriter,
         work: usize,
@@ -119,6 +124,7 @@ impl Command {
             Self::StopWork { writer, .. }
             | Self::SessionEvents { writer, .. }
             | Self::ConfirmSession { writer, .. }
+            | Self::LeaveSession { writer }
             | Self::AnswerSessionApproval { writer, .. } => {
                 return if writer.control_seq > 0 {
                     Ok(command)
@@ -193,11 +199,6 @@ impl<'de> Deserialize<'de> for Input {
         let raw = <&RawValue>::deserialize(deserializer)?.get();
         // Start drops unknown fields. They still count when comparing retries.
         let start: Start = serde_json::from_str(raw).map_err(serde::de::Error::custom)?;
-        if !start.output_limit.valid() {
-            return Err(serde::de::Error::custom(
-                "output limit leaves no room for termination",
-            ));
-        }
         Ok(Self {
             start,
             fingerprint: Sha256::digest(raw.as_bytes()).into(),
@@ -215,19 +216,6 @@ pub enum State {
     Aborted,
 }
 
-#[derive(Clone, Copy, Default, Serialize)]
-pub struct Rate {
-    pub events: u64,
-    pub bytes: u64,
-}
-
-#[derive(Default, Serialize)]
-pub struct Generation {
-    pub bytes: u64,
-    pub last_second: Rate,
-    pub peak: Rate,
-}
-
 #[derive(Serialize)]
 pub struct Status {
     pub execution: Execution,
@@ -238,7 +226,6 @@ pub struct Status {
     #[serde(serialize_with = "hexadecimal")]
     pub digest: [u8; 32],
     pub through: i64,
-    pub generation: Generation,
     /// How long an active turn has gone without progress, not counting the
     /// time that a person was asked or that the sandbox slept.
     pub stalled_milliseconds: u64,

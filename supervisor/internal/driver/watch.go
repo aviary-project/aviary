@@ -260,6 +260,7 @@ const (
 // before waking a sleeping execution, including on the first takeover.
 func (c *connection) plan(r *run, config Config, now time.Time) (action, time.Time) {
 	at, _ := r.limit(config)
+	overdue := c.recording.overdue(config.CancelGrace)
 	switch {
 	case r.cancelled() && r.turn.State == store.TurnDispatching:
 		return endCancelled, at
@@ -273,13 +274,11 @@ func (c *connection) plan(r *run, config Config, now time.Time) (action, time.Ti
 		return applyEvent, at
 	case c.runner == nil && !c.parked && now.Before(c.retry):
 		return waitForInput, sooner(at, c.retry)
-	case c.recording != nil && !c.recording.caughtUp():
+	case due(now, overdue):
 		// Keepalives alone cannot satisfy a range the runner already advertised.
-		until := c.recording.progressAt.Add(config.CancelGrace)
-		if due(now, until) {
-			return replayStalled, at
-		}
-		return waitForInput, sooner(sooner(at, until), c.recording.flushAt)
+		return replayStalled, at
+	case c.recording != nil && !c.recording.caughtUp():
+		return waitForInput, sooner(sooner(at, overdue), c.recording.flushAt)
 	case !r.cancelled() && r.turn.Clock.Replay.Through == 0 &&
 		(c.input || due(now, c.sleepExpiry) || c.recording != nil && c.recording.requestsChanged):
 		return readInput, at
@@ -295,7 +294,7 @@ func (c *connection) plan(r *run, config Config, now time.Time) (action, time.Ti
 		at = sooner(at, sleep)
 	}
 	if c.recording != nil {
-		at = sooner(at, c.recording.flushAt)
+		at = sooner(sooner(at, overdue), c.recording.flushAt)
 	}
 	if !r.cancelled() {
 		at = sooner(sooner(at, c.sleepExpiry), c.stallsAt)

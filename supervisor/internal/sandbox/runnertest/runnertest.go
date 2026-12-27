@@ -145,10 +145,9 @@ type Turn struct {
 	Instructions string            `json:"instructions"`
 	// Text is the text of the prompt's text blocks, with a blank line
 	// between them.
-	Text        string                        `json:"-"`
-	Environment map[string]string             `json:"environment"`
-	McpServers  []McpServer                   `json:"mcp_servers"`
-	OutputLimit struct{ Events, Bytes int64 } `json:"output_limit"`
+	Text        string            `json:"-"`
+	Environment map[string]string `json:"environment"`
+	McpServers  []McpServer       `json:"mcp_servers"`
 	// BatchMilliseconds is how long the runner is to gather text.
 	BatchMilliseconds int64 `json:"batch_milliseconds"`
 	// SampleMilliseconds is how often the runner is to report the resources

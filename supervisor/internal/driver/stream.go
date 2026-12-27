@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/sync/semaphore"
 
 	"aviary/supervisor/internal/events"
@@ -41,11 +42,9 @@ func eventWeight(event sandbox.Event) int64 {
 	return checkpointBytes
 }
 
-var errOutputLimit = errors.New("the turn exceeded its output limit")
-
-func replay(ctx context.Context, runner *sandbox.Runner, status sandbox.ExecutionStatus, saved store.TurnCheckpoint) stream {
+func replay(ctx context.Context, runner *sandbox.Runner, status sandbox.ExecutionStatus, held func(time.Duration)) stream {
 	return readStream(ctx, func(ctx context.Context, send func(sandbox.Event) error) error {
-		err := runner.Replay(ctx, status.Execution, status.After, limitedOutput(saved, send))
+		err := runner.Replay(ctx, status.Execution, status.After, send, held)
 		if refused(err, sandbox.ReplayGap) {
 			// A confirmation that this writer had given up on arrived after
 			// the status. The next status tells whether anything is missing.
@@ -55,20 +54,20 @@ func replay(ctx context.Context, runner *sandbox.Runner, status sandbox.Executio
 	})
 }
 
-// Check the actual stream before enqueueing, independently of the totals
-// reported by the Runner. What it repeats is counted already.
-func limitedOutput(saved store.TurnCheckpoint, send func(sandbox.Event) error) func(sandbox.Event) error {
-	bytes := saved.GeneratedBytes
-	return func(e sandbox.Event) error {
-		if e.Seq > saved.RecordedSeq {
-			bytes += int64(eventSize(e))
+// heldBack returns what counts the time for which the pace of a stream held
+// back what the session tells. The metric has only the sum. Whose session it
+// is goes to the log, once a minute.
+func (d *Driver) heldBack(ctx context.Context, session uuid.UUID, sender store.Person, turn string) func(time.Duration) {
+	var sum time.Duration
+	var logged time.Time
+	return func(held time.Duration) {
+		d.metrics.HeldBack(held)
+		sum += held
+		if time.Since(logged) < time.Minute {
+			return
 		}
-		terminal := e.Name == "finished" || e.Name == "failed"
-		if e.Seq > store.MaxTurnEvents || bytes > store.MaxTurnBytes ||
-			!terminal && (e.Seq == store.MaxTurnEvents || bytes == store.MaxTurnBytes) {
-			return errOutputLimit
-		}
-		return send(e)
+		slog.InfoContext(ctx, "session output held back", "session", session, "turn", turn, "sender", sender.Subject, "held", sum.String())
+		sum, logged = 0, time.Now()
 	}
 }
 
@@ -199,8 +198,6 @@ func disconnected(r *run, err error) error {
 	switch {
 	case errors.Is(err, store.ErrChanged), refused(err, sandbox.StaleControl), refused(err, sandbox.StaleTurn):
 		return store.ErrChanged
-	case errors.Is(err, errOutputLimit):
-		r.giveUp(store.Failure{Reason: store.FailureOutputLimit, Message: errOutputLimit.Error()})
 	case refused(err, sandbox.ReplayAhead), refused(err, sandbox.ReplayGap), errors.Is(err, sandbox.ErrEventTooLarge):
 		r.giveUp(store.Failure{Reason: store.FailureRunner, Message: err.Error()})
 	case errors.Is(err, turnrecord.ErrConflict):

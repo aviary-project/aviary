@@ -27,8 +27,6 @@ type Body struct {
 	Appends bool `json:"appends,omitempty"`
 	// JSON says that the body is the JSON of the value, which is null here.
 	JSON bool `json:"json,omitempty"`
-	// Dropped says that there was no room to keep the body.
-	Dropped bool `json:"dropped,omitempty"`
 }
 
 // Field returns the name of the member that the value is in.

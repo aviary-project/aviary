@@ -41,32 +41,7 @@ create view used_worker_places as
     where t.ended_at is null and t.state <> 'queued'
       and (t.state = 'dispatching' or s.sandbox_state is distinct from 'asleep' or t.failure_reason is not null);
 
--- What a prompt's independent output adds until its background work
--- settles. The prompt's own generation and digest stay immutable.
-create table session_generation (
-    turn_id uuid primary key references turns (id) on delete cascade,
-    session_id uuid not null,
-    events bigint not null,
-    bytes bigint not null,
-    settled boolean not null default false
-);
-
-create index session_generation_open on session_generation (session_id) where not settled;
-
--- +goose StatementBegin
-create function aviary_settle_generation(target uuid, lost boolean) returns void language sql as $$
-    update session_generation g set settled = true
-    where g.session_id = target and not g.settled and (lost or (
-        not exists (select from session_receivers r where r.session_id = target
-                    and r.turn_id = g.turn_id and r.listening)
-        and not exists (select from session_work w where w.session_id = target
-                        and w.ended_at is null and w.charged_to = g.turn_id)))
-$$;
--- +goose StatementEnd
-
 -- +goose Down
-drop function aviary_settle_generation(uuid, boolean);
-drop table session_generation;
 drop view used_worker_places;
 drop view held_worker_places;
 drop table worker_places;

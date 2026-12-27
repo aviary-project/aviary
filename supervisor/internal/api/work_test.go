@@ -94,7 +94,7 @@ func TestWorkBodyStalled(t *testing.T) {
 	database := storetest.New(t)
 	ctx, st, turn, _ := recordedTurnIn(t, database)
 	stream, work := uuid.New(), uuid.New()
-	storetest.Exec(t, database, `insert into session_work (session_id, stream_id, start_seq, charged_to, parent, cancellable, state, id)
+	storetest.Exec(t, database, `insert into session_work (session_id, stream_id, start_seq, origin_id, parent, cancellable, state, id)
 		values ($1, $2, 1, $3, 's', false, 'running', $4)`, turn.SessionID, stream, turn.ID, work)
 	picture := bytes.Repeat([]byte("robin"), 60<<10)
 	encoded := base64.StdEncoding.EncodeToString(picture)

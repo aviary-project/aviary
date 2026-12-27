@@ -210,7 +210,7 @@ limits:
   # Seconds a turn may run after it leaves the queue, not counting the time
   # it waits for a person's answer. Recovery and stop confirmation have
   # separate deadlines. 0 means no limit.
-  maxTurnSeconds: 1800
+  maxTurnSeconds: 0
   # Seconds a turn may go without progress: without anything that its harness
   # tells of the agent, its subagents or its commands. The time does not count
   # while a person is asked or another agent that the turn called is at work.

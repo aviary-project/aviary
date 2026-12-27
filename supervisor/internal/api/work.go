@@ -35,8 +35,8 @@ func (a *api) workShown(ctx context.Context, w store.Work, names map[store.Perso
 	shown := v1.Work{
 		ID: w.ID.String(), Kind: w.Kind, Title: w.Title, Description: w.Description, StopReason: w.StopReason,
 		SubagentID: w.Child, TerminalID: w.Terminal, StartedAt: w.StartedAt, EndedAt: w.EndedAt,
-		Cancellable: w.Cancellable && w.EndedAt == nil, OutputTruncated: w.OutputTruncated,
-		Continues: w.Continues, Usage: (*v1.Usage)(w.Usage),
+		Cancellable: w.Cancellable && w.EndedAt == nil,
+		Continues:   w.Continues, Usage: (*v1.Usage)(w.Usage),
 	}
 	switch {
 	case w.State == "idle":

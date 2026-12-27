@@ -444,9 +444,6 @@ type Work struct {
 	EndedAt    *time.Time `json:"ended_at,omitempty"`
 	// Cancellable reports whether the harness can stop this work alone.
 	Cancellable bool `json:"cancellable,omitempty"`
-	// OutputTruncated reports that later output of a command was not kept,
-	// since the work of its turn had printed too much.
-	OutputTruncated bool `json:"output_truncated,omitempty"`
 	// Continues reports that a response goes on with the turn that it follows:
 	// that turn, or a response to it, started the work that ended right before.
 	Continues bool `json:"continues,omitempty"`

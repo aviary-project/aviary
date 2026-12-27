@@ -44,6 +44,7 @@ fn commands_target_one_execution_across_handoff() {
             Command::StopWork { .. }
             | Command::SessionEvents { .. }
             | Command::ConfirmSession { .. }
+            | Command::LeaveSession { .. }
             | Command::AnswerSessionApproval { .. } => panic!("expected a turn command"),
             Command::Prepare {
                 owner,
@@ -205,14 +206,6 @@ fn statuses_describe_replay_and_open_requests() {
         after,
         digest: if after == 0 { [0; 32] } else { some },
         through,
-        generation: Generation {
-            bytes: through as u64 * 32,
-            last_second: Rate::default(),
-            peak: Rate {
-                events: through as u64,
-                bytes: through as u64 * 32,
-            },
-        },
         waiting,
     };
     let statuses = [

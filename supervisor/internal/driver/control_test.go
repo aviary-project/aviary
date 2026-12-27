@@ -77,10 +77,10 @@ func (i *installation) cutOff(session *store.Session) *cutOff {
 
 func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	t.Run("cancel", func(t *testing.T) { checkQuarantine(t, false) })
-	t.Run("output limit", func(t *testing.T) { checkQuarantine(t, true) })
+	t.Run("given up", func(t *testing.T) { checkQuarantine(t, true) })
 }
 
-func checkQuarantine(t *testing.T, overLimit bool) {
+func checkQuarantine(t *testing.T, givenUp bool) {
 	i := install(t, func(c *Config) { c.CancelGrace = 400 * time.Millisecond })
 	sender := store.Person{Issuer: "test", Subject: "alice"}
 	session := i.idleAs(sender)
@@ -101,10 +101,8 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 	given.Tell("started", started)
 	given.Tell("approval.requested", asks)
 	i.eventually("waiting for approval", func() bool { return i.turn(turn.ID).WaitingSince != nil })
-	if overLimit {
-		for range store.MaxTurnEvents - 2 {
-			given.Tell("hidden", nil)
-		}
+	if givenUp {
+		given.Tell("tool.update", map[string]string{"id": "t1", "output": strings.Repeat("a", 2<<20)})
 	} else {
 		i.cancel(turn.ID, true)
 	}
@@ -126,8 +124,8 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 	i.left(first, turn.ID)
 	leave()
 	blocked, err := i.store.FollowTurn(ctx, turn.ID)
-	if err != nil || blocked.Clock.Deadline == nil || !overLimit && blocked.Clock.Deadline.After(blocked.CancelRequestedAt.Add(i.config.CancelGrace)) ||
-		overLimit && (blocked.Failure == nil || blocked.Failure.Reason != store.FailureOutputLimit || blocked.RecordedSeq != store.MaxTurnEvents-1) ||
+	if err != nil || blocked.Clock.Deadline == nil || !givenUp && blocked.Clock.Deadline.After(blocked.CancelRequestedAt.Add(i.config.CancelGrace)) ||
+		givenUp && (blocked.Failure == nil || blocked.Failure.Reason != store.FailureRunner || blocked.RecordedSeq != 2) ||
 		blocked.EndedAt != nil || i.turn(queued.ID).State != store.TurnQueued {
 		t.Fatalf("unconfirmed stop: %+v %v", blocked, err)
 	}
@@ -177,7 +175,7 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 	recovered := makeDriver(time.Second)
 	recovered.sweep(t.Context())
 	want := store.TurnCancelled
-	if overLimit {
+	if givenUp {
 		want = store.TurnFailed
 	}
 	if ended := i.ended(turn.ID); ended.State != want || !ended.OutcomeUnknown || i.service.State(given.Sandbox) != sandbox.Running {
@@ -503,6 +501,15 @@ func TestSurfaceInputWithLostReplies(t *testing.T) {
 			return
 		}
 		switch {
+		case command["confirm"] != nil:
+			var saved struct{ Through int64 }
+			if err := json.Unmarshal(command["confirm"], &saved); err != nil {
+				t.Error(err)
+			}
+			if err := runner.Confirm(req.Context(), execution, saved.Through); err != nil {
+				t.Error(err)
+			}
+			w.WriteHeader(http.StatusNoContent)
 		case command["inspect"] != nil:
 			if inspections.Add(1) == 1 {
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -515,8 +522,8 @@ func TestSurfaceInputWithLostReplies(t *testing.T) {
 				return
 			}
 			json.NewEncoder(w).Encode(map[string]any{
-				"execution": execution, "state": status.State, "after": 0, "digest": strings.Repeat("0", 64), "through": status.Through,
-				"generation": status.Generation, "stalled_milliseconds": 0, "waiting": status.Waiting,
+				"execution": execution, "state": status.State, "after": status.After, "digest": fmt.Sprintf("%x", status.Digest), "through": status.Through,
+				"stalled_milliseconds": 0, "waiting": status.Waiting,
 			})
 		case command["answer_surface"] != nil:
 			if answers.Add(1) <= 2 {
@@ -544,7 +551,7 @@ func TestSurfaceInputWithLostReplies(t *testing.T) {
 	readAnswers(t, d, r, c)
 	// The prompt retry saw the resolution before its SSE event was applied.
 	c.runner = runner
-	if r.awaiting != awaitingRunner || c.recording.caughtUp() || answers.Load() != 3 {
+	if r.awaiting != awaitingRunner || c.recording.advertised != 4 || answers.Load() != 3 {
 		t.Fatal("lost reply settled the answer or caused a duplicate delivery")
 	}
 	readRecording(t, c, r)
@@ -631,6 +638,15 @@ func TestUnconfirmedAnswerOnHealthyStream(t *testing.T) {
 	i := install(t, func(c *Config) { c.CancelGrace, c.Recovery = 500*time.Millisecond, 500*time.Millisecond })
 	target := i.service.Runners.Runner("actor")
 	var streams, keepalives, answers atomic.Int32
+	// The runner and the stream, which only keeps alive after that, tell the
+	// same.
+	told := []struct {
+		name string
+		data any
+	}{
+		{"started", started}, {"approval.requested", asks},
+		{"approval.requested", map[string]any{"id": "2", "options": asks["options"]}},
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		body, _ := io.ReadAll(req.Body)
 		req.Body = io.NopCloser(bytes.NewReader(body))
@@ -649,10 +665,9 @@ func TestUnconfirmedAnswerOnHealthyStream(t *testing.T) {
 		case cmd.Events != nil:
 			streams.Add(1)
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "id: 1\nevent: started\ndata: {}\n\n")
-			for n, id := range []string{"1", "2"} {
-				data, _ := json.Marshal(map[string]any{"id": id, "options": asks["options"]})
-				fmt.Fprintf(w, "id: %d\nevent: approval.requested\ndata: %s\n\n", n+2, data)
+			for n, event := range told {
+				data, _ := json.Marshal(event.data)
+				fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", n+1, event.name, data)
 			}
 			w.(http.Flusher).Flush()
 			tick := time.NewTicker(20 * time.Millisecond)
@@ -675,11 +690,10 @@ func TestUnconfirmedAnswerOnHealthyStream(t *testing.T) {
 	driver := New(i.config, startService{i.service, sandbox.RunnerAt(server.URL)}, i.store, i.events, metrics.New(nil))
 	i.start(driver)
 	turn := i.send(driver, i.session(store.Agent{}), "questions")
-	// Inspect must describe the same questions as the keepalive stream.
 	given := i.service.Turn(t)
-	given.Tell("started", started)
-	given.Tell("approval.requested", asks)
-	given.Tell("approval.requested", map[string]any{"id": "2", "options": asks["options"]})
+	for _, event := range told {
+		given.Tell(event.name, event.data)
+	}
 	i.eventually("two requests", func() bool { return len(i.told(turn.ID)) == 3 })
 	i.answer(turn.ID, "1", nil)
 	i.eventually("HTTP 204 on both send and retry", func() bool { return answers.Load() >= 2 })
@@ -768,7 +782,7 @@ func checkStreamShutdown(t *testing.T, count int) {
 	e := sandbox.Execution{Owner: sandbox.Owner{SessionID: uuid.New(), TurnID: uuid.New(), TurnSeq: 1, ControlSeq: 1}, ExecutionID: uuid.New()}
 	reading, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	s := replay(reading, sandbox.RunnerAt(server.URL), sandbox.ExecutionStatus{Execution: e}, store.TurnCheckpoint{})
+	s := replay(reading, sandbox.RunnerAt(server.URL), sandbox.ExecutionStatus{Execution: e}, nil)
 	select {
 	case event := <-s.events:
 		if event.Seq != 1 {

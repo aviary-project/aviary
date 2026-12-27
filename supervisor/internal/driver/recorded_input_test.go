@@ -1,10 +1,12 @@
 package driver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,6 +51,14 @@ func checkConfirmBy(t *testing.T, d *Driver, r *run, answered time.Time) {
 	at, why := r.limit(d.config)
 	if !at.Equal(answered.Add(d.config.Recovery)) || why.Reason != store.FailureRunner || r.turn.Clock.Deadline != nil {
 		t.Fatalf("limit %v, %+v, deadline %v, want %v after %v", at, why, r.turn.Clock.Deadline, d.config.Recovery, answered)
+	}
+}
+
+// catchUp reads what the runner has told by the time that it was asked.
+func catchUp(t *testing.T, c *connection, r *run) {
+	t.Helper()
+	for !c.recording.caughtUp() {
+		readRecording(t, c, r)
 	}
 }
 
@@ -176,9 +186,7 @@ func stoppingSurface(t *testing.T, evacuate bool) {
 		if c.parked || c.runner == nil || i.service.State(given.Sandbox) != sandbox.Running || i.service.Activations() != 1 {
 			t.Fatalf("did not resume the stopping execution: handoff=%t, parked=%t", handoff, c.parked)
 		}
-		for range 3 {
-			readRecording(t, c, r)
-		}
+		catchUp(t, c, r)
 		checkStopWait(t, d, r, c, *deadline)
 		readAnswers(t, d, r, c)
 		checkStopWait(t, d, r, c, *deadline)
@@ -205,6 +213,97 @@ func checkStopWait(t *testing.T, d *Driver, r *run, c *connection, until time.Ti
 	}
 	if step, _ := c.plan(r, d.config, until); step != checkLimit || c.parked {
 		t.Errorf("missed original deadline: step %v, parked %v", step, c.parked)
+	}
+}
+
+// A harness that tells much always has more to read. An answer does not wait
+// for that.
+func TestAnswerDuringAFlood(t *testing.T) {
+	i := install(t)
+	d, _ := i.supervisor()
+	turn := i.send(d, i.session(store.Agent{}), "ask, and tell much")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	flood, over := context.WithCancel(t.Context())
+	var telling sync.WaitGroup
+	telling.Go(func() {
+		for flood.Err() == nil {
+			for range 5 {
+				given.Tell("message.delta", map[string]string{"text": "more "})
+			}
+			time.Sleep(time.Millisecond)
+		}
+	})
+	defer telling.Wait()
+	defer over()
+	i.eventually("the turn waits", func() bool { return i.turn(turn.ID).WaitingSince != nil })
+	i.answer(turn.ID, "1", nil)
+	// It can get there again, until the runner tells what came of it.
+	i.eventually("the runner has the answer", func() bool { return given.AnswerCount() != 0 })
+}
+
+// Only what the runner still waits for gets one.
+func TestAnswerWhileMoreIsTold(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	given := i.service.Turn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	given.Tell("approval.requested", map[string]any{"id": "2", "tool_call": map[string]string{"id": "t2", "title": "Run"}, "options": []map[string]string{{"id": "once", "name": "Once", "kind": "allow_once"}}})
+	for range 3 {
+		readRecording(t, c, r)
+	}
+	acceptOption(t, i, r, "1")
+	acceptOption(t, i, r, "2")
+	// The second question is gone already, which nobody has read yet.
+	given.Tell("approval.resolved", map[string]string{"id": "2", "outcome": "cancelled"})
+	given.Tell("message.delta", map[string]string{"text": "more"})
+	readAnswers(t, d, r, c)
+	if id, option := given.Answered(t); id != "1" || option != "once" || given.AnswerCount() != 1 {
+		t.Fatalf("answered %s with %s, and %d in all", id, option, given.AnswerCount())
+	}
+	// Neither does another answer, while the first one is not confirmed.
+	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
+	given.Tell("approval.requested", map[string]any{"id": "3", "options": asks["options"]})
+	readAnswers(t, d, r, c)
+	for range 4 {
+		readRecording(t, c, r)
+	}
+	acceptOption(t, i, r, "3")
+	given.Tell("message.delta", map[string]string{"text": " and more"})
+	readAnswers(t, d, r, c)
+	if id, _ := given.Answered(t); id != "3" || given.AnswerCount() != 2 {
+		t.Fatalf("answered %s, and %d in all", id, given.AnswerCount())
+	}
+	given.Tell("approval.resolved", map[string]string{"id": "3", "outcome": "selected", "option_id": "once"})
+	for range 2 {
+		readRecording(t, c, r)
+	}
+	readAnswers(t, d, r, c)
+	if open, err := i.store.OpenTurnRequests(ctx, r.turn.ID); err != nil || len(open) != 0 || given.AnswerCount() != 2 {
+		t.Fatalf("open requests %+v, %v, after %d answers", open, err, given.AnswerCount())
+	}
+}
+
+// The runner can come back from a snapshot with another history, in which the
+// request with the same ID asks for something else.
+func TestAnswerInAnotherHistory(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	given := i.service.Turn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	for range 2 {
+		readRecording(t, c, r)
+	}
+	acceptOption(t, i, r, "1")
+	storetest.Exec(t, i.database, "update turns set record_digest = decode(repeat('ab', 32), 'hex')")
+	r.turn.Checkpoint.Digest = [32]byte(bytes.Repeat([]byte{0xab}, 32))
+	given.Tell("message.delta", map[string]string{"text": "more"})
+	c.input = false
+	if err := d.handleInput(ctx, r, c); !errors.Is(err, turnrecord.ErrConflict) || given.AnswerCount() != 0 {
+		t.Fatalf("answered in another history: %v, %d answers", err, given.AnswerCount())
 	}
 }
 
@@ -303,8 +402,19 @@ func TestRecordReplayAnswerRace(t *testing.T) {
 	checkConfirmBy(t, d, r, i.answeredAt(r.turn.ID, "1"))
 	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
 	readAnswers(t, d, r, c) // The resolution is queued, but not applied yet.
-	if c.recording.caughtUp() || checkpoint(t, i, r, 2, 2).Clock.Replay.Through != 3 {
+	until := c.recording.overdue(d.config.CancelGrace)
+	if c.recording.advertised != 3 || given.AnswerCount() != 1 || until.IsZero() {
 		t.Fatal("lost the newer runner position")
+	}
+	readAnswers(t, d, r, c) // To look again gives it no more time.
+	if again := c.recording.overdue(d.config.CancelGrace); !again.Equal(until) {
+		t.Fatalf("waits until %v for a resolution, after %v", again, until)
+	}
+	if step, _ := c.plan(r, d.config, until); step != replayStalled {
+		t.Fatal("waits for good for a resolution that does not come", step)
+	}
+	if step, wake := c.plan(r, d.config, time.Now()); step != waitForInput || wake.After(until) {
+		t.Fatal("does not wake for it", step, wake)
 	}
 	readRecording(t, c, r)
 	readAnswers(t, d, r, c)
@@ -433,13 +543,12 @@ func TestRecordedInputSweep(t *testing.T) {
 	if _, err := runner.Adopt(ctx, owner.execution()); err != nil {
 		t.Fatal(err)
 	}
+	given.Tell("context.update", map[string]int{"used": 30, "size": 200})
 	c = openRecording(t, next, owner, runner, time.Minute)
 	if err := next.handleInput(ctx, owner, c); err == nil || given.AnswerCount() != 3 {
 		t.Fatal("sent before verification")
 	}
-	for range 3 {
-		readRecording(t, c, owner)
-	}
+	catchUp(t, c, owner)
 	readAnswers(t, next, owner, c)
 	checkConfirmBy(t, next, owner, answered)
 	if given.AnswerCount() != 4 {
@@ -523,9 +632,7 @@ func sleepingHandoff(t *testing.T, keep bool) {
 		t.Fatal("resume", err)
 	}
 	defer c.disconnect()
-	for range 5 {
-		readRecording(t, c, owner)
-	}
+	catchUp(t, c, owner)
 	readAnswers(t, next, owner, c)
 	if id, body := given.Replied(t); id != "2" || string(body) != string(reply.Reply) {
 		t.Fatal(id, string(body))
@@ -536,9 +643,6 @@ func sleepingHandoff(t *testing.T, keep bool) {
 	c.disconnect()
 	given.Tell("surface.answered", map[string]string{"id": "form", "request": "2", "text": "yes"})
 	c = openRecording(t, next, owner, runner, time.Minute)
-	for range 5 {
-		readRecording(t, c, owner)
-	}
 	if step, _ := c.plan(owner, next.config, time.Now()); step != waitForInput {
 		t.Fatal("ignored the outstanding suffix", step)
 	}

@@ -374,6 +374,11 @@ func crashAt(t *testing.T, point string) {
 	given.Tell("approval.requested", asks)
 	waitFor(seq + 1)
 	crash("waiting", seq+1)
+	// What is not worth a confirmation is read again after a takeover.
+	i.eventually("the runner drops what it was told is saved", func() bool {
+		n := given.Confirmed()
+		return n >= dropped && (n == 0) == (dropped == 0)
+	})
 	i.answer(turn.ID, "1", nil)
 	if point == "answer accepted" || point == "answer sent" {
 		i.eventually("answer is in flight", r.blocked.Load)
@@ -384,9 +389,6 @@ func crashAt(t *testing.T, point string) {
 	}
 	if point == "answer accepted" || point == "saved" {
 		r.release(409, "stale_control")
-	}
-	if n := given.Confirmed(); n < dropped || dropped == 0 && n != 0 {
-		t.Fatalf("the runner dropped %d events, want %d", n, dropped)
 	}
 	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
 	close(r.resolved)

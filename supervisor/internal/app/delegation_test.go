@@ -354,13 +354,6 @@ func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 	if completed.GeneratedBytes == 0 || completed.Sender != root.Sender {
 		t.Fatal("wrong child execution", completed)
 	}
-	want := store.Generation{
-		Executions: 2, Events: int64(root.RecordedSeq + completed.RecordedSeq),
-		Bytes: root.GeneratedBytes + completed.GeneratedBytes,
-	}
-	if got, err := b.store.RootGeneration(t.Context(), root.ID); err != nil || got != want {
-		t.Fatalf("generation = %+v, %v, want %+v", got, err, want)
-	}
 
 	// With a third place the same default call waits for its child and
 	// returns the completed Task. The child has no exemption from the cap.

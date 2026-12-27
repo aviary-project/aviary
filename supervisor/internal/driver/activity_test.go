@@ -16,6 +16,7 @@ import (
 	credprovider "go.ate.dev/substrate/api/credprovider/v1"
 
 	"aviary/supervisor/internal/gateway"
+	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
@@ -162,8 +163,76 @@ func TestSessionActivityHandoff(t *testing.T) {
 	if i.service.Activations() != 2 {
 		t.Fatal("reactivated a prompt on takeover")
 	}
-	if total, err := i.store.RootGeneration(ctx, turn.ID); err != nil || total.Events != 9 {
-		t.Fatal(total, err)
+	conn, err := pgx.Connect(ctx, i.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	var saved int64
+	if err := conn.QueryRow(ctx, "select count(*) from session_events").Scan(&saved); err != nil || saved != pos.Through {
+		t.Fatalf("saved %d of %d events: %v", saved, pos.Through, err)
+	}
+}
+
+// The runner would keep the events that nobody receives any more, and in the
+// end hold up the turn on the same harness.
+func TestTheRunnerHearsThatItsSessionEventsAreGivenUp(t *testing.T) {
+	i := install(t)
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New(), Through: 9}
+	var tries atomic.Int32
+	left := make(chan sandbox.SessionWriter, 1)
+	i.service.SessionControl = func(w http.ResponseWriter, _ *http.Request, op string, raw json.RawMessage) {
+		switch op {
+		case "session_events":
+			// This is no stream that anybody could follow.
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "id: 7\nevent: message.delta\ndata: {}\n\n")
+		case "leave_session":
+			if tries.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			var command sessionCommand
+			if err := json.Unmarshal(raw, &command); err != nil {
+				t.Error(err)
+			}
+			left <- command.Writer
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}
+	d, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	turn := i.send(d, session, "work beside it")
+	given := i.service.Turn(t)
+	given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	select {
+	case writer := <-left:
+		if want := (sandbox.SessionWriter{SessionID: session.ID, StreamID: pos.ID, ControlSeq: 1}); writer != want {
+			t.Fatalf("left as %+v, want %+v", writer, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the runner was not told")
+	}
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+		t.Fatal(ended.State, ended.Failure)
+	}
+}
+
+// No turn goes on in a sandbox that sleeps, so nobody waits for its runner.
+func TestNobodyTellsAnAsleepRunner(t *testing.T) {
+	i := install(t, func(c *Config) { c.CancelGrace = 5 * time.Second })
+	d := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+	session := i.idle()
+	if _, _, err := d.create(ctx, session.ID, "", "opencode", sandbox.Egress{}); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	d.leave(ctx, store.Receiver{Session: session.ID, SessionPosition: store.SessionPosition{ID: uuid.New()}, Control: 1})
+	if took := time.Since(began); took > 2*time.Second {
+		t.Fatalf("waited %s for a sandbox that sleeps", took)
 	}
 }
 

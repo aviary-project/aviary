@@ -14,12 +14,6 @@ const textIn = (value: unknown) => (typeof value === "string" ? value : "");
 const asText = (value: unknown) =>
   typeof value === "string" ? value : JSON.stringify(value, null, 2);
 
-export function Lost({ name }: { name: string }) {
-  return (
-    <p className={styles.state}>There was no room to keep the {called(name)}</p>
-  );
-}
-
 // The long values of a field, of which value has the beginnings until they are
 // read: at once with automatic, or when the person asks. show takes the field
 // with all of them, or nothing to go back to the beginnings. read is how many

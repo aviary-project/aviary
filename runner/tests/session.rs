@@ -127,8 +127,8 @@ async fn background_output_waits_until_enough_of_it_is_saved() {
 /// Few bytes take room too if they come in many events.
 #[tokio::test]
 async fn small_background_output_waits_until_enough_of_it_is_saved() {
-    let much = format!("on worker say {}", "w ".repeat(33_000));
-    waits_until_saved(&much, "message.delta", 33_000).await;
+    let much = format!("on worker say {}", "w ".repeat(20_000));
+    waits_until_saved(&much, "message.delta", 20_000).await;
 }
 
 /// A turn that has ended holds nothing back, also if nobody saves it.
@@ -155,27 +155,23 @@ async fn waits_until_saved(output: &str, name: &str, times: usize) {
     let log = runner.events(&turn).await;
     let session = writer(&log[0], 1);
     let mut events = follow(&runner, &session, 0).await;
-    let (mut said, mut seen) = (0, 0);
-    // A few can be on their way when there is no more room.
+    let (mut said, mut seen, mut waited) = (0, 0, false);
     let quiet = Duration::from_millis(500);
-    loop {
-        let event = match timeout(quiet, events.next()).await {
-            Ok(event) => event.unwrap(),
-            Err(_) if said < times / 2 => continue,
-            Err(_) => break,
+    while said < times {
+        let Ok(event) = timeout(quiet, events.next()).await else {
+            // There is room for more than a quarter of it.
+            waited |= said > times / 4;
+            let saved = json!({"confirm_session":{"writer":session,"through":seen}});
+            let answer = runner.control(saved).await;
+            assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+            continue;
         };
+        let event = event.unwrap();
         assert_ne!(event.name, "harness.ended", "after {said}: {}", event.data);
         seen = event.seq;
         said += usize::from(event.name == name);
     }
-    assert!(said < times, "{said} events that nobody saved");
-    let saved = json!({"confirm_session":{"writer":session,"through":seen}});
-    let answer = runner.control(saved).await;
-    assert_eq!(answer.status(), StatusCode::NO_CONTENT);
-    while said < times {
-        let event = events.next().await.unwrap();
-        said += usize::from(event.name == name);
-    }
+    assert!(waited, "{said} events came though none was saved");
 }
 
 #[tokio::test]
@@ -685,6 +681,42 @@ async fn cancelling_one_child_leaves_its_sibling_and_the_next_prompt_running() {
     refused(&runner, stop(&current, 1), "not_active").await;
 }
 
+/// A person who stops work that tells much waits for what it told until then.
+/// What counts is how long the pace held that back, which is no longer on a
+/// slow computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_that_is_to_stop_does_not_wait_for_the_pace() {
+    let home = Home::new();
+    let runner = start(with_subagents(&home)).await;
+    let script = format!("{A} ; say done ; after on A spew 1000000 ; sleep 60000");
+    let turn = submit(&runner, 1, &script).await;
+    let writer = writer(&runner.events(&turn).await[0], 1);
+    let mut stream = follow(&runner, &writer, 0).await;
+    let mut stopped = None;
+    let (mut told, mut unsaved) = (0, 0);
+    loop {
+        let event = stream.next().await.unwrap();
+        let size = event.data.to_string().len();
+        (told, unsaved) = (told + size, unsaved + size);
+        if unsaved > 1 << 20 {
+            let saved = json!({"confirm_session":{"writer":writer,"through":event.seq}});
+            assert_eq!(runner.control(saved).await.status(), StatusCode::NO_CONTENT);
+            unsaved = 0;
+        }
+        if event.data["data"]["text"] == "cancel received" {
+            break;
+        }
+        if stopped.is_none() && stream.held > Duration::ZERO {
+            let answer = runner.control(stop(&writer, 1)).await;
+            assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+            stopped = Some(stream.held);
+        }
+        assert!(stopped.is_some() || told < 200 << 20, "no pace");
+    }
+    let held = stream.held - stopped.expect("held back");
+    assert!(held < Duration::from_secs(2), "{held:?}");
+}
+
 #[tokio::test]
 async fn clearing_the_child_state_keeps_the_work_and_cancel_capability() {
     let home = Home::new();
@@ -802,31 +834,147 @@ async fn delegation_messages_are_replayable_on_both_sides_of_the_prompt() {
 }
 
 #[tokio::test]
-async fn exhausted_turn_keeps_the_session_cursor_after_the_harness_ends() {
-    for (events, bytes) in [(2, 4096), (100, 1024)] {
+async fn a_turn_whose_harness_is_ended_tells_how_far_the_session_stream_is() {
+    let home = Home::new();
+    let runner = start(with_subagents(&home)).await;
+    let call = json!({"sessionUpdate":"tool_call","toolCallId":"x".repeat(70_000),"title":"ls"});
+    let task = submit(&runner, 1, &format!("{RUN} ; update {call} ; sleep 60000")).await;
+    let log = runner.events(&task).await;
+    assert_eq!(names(&log), ["started", "subagent.started", "failed"]);
+    let failure = &ending(&log).data;
+    assert_eq!(failure["reason"], "output_limit");
+    let mut expected = log[0].data["session_stream"].clone();
+    expected["through"] = json!(2);
+    assert_eq!(failure["session_stream"], expected);
+    let mut stream = follow(&runner, &writer(&log[0], 1), 1).await;
+    let lost = next(&mut stream, 2, "harness.ended").await;
+    assert_eq!(lost["harness_id"], expected["harness_id"]);
+    assert_eq!(runner.events(&task).await, log);
+}
+
+/// The Supervisor can lose track of the background work alone, and saves
+/// nothing of it then. The turn does not wait for that.
+#[tokio::test]
+async fn a_turn_goes_on_once_nobody_receives_the_session_stream() {
+    let home = Home::new();
+    let runner = start(with_subagents(&home)).await;
+    let much = ["on worker big 1000000"; 12].join(" ; ");
+    // Neither the question that is open by then nor one after it gets an
+    // answer, for which the harness would wait.
+    let script =
+        format!("{RUN} ; on worker ask-for one ; {much} ; on worker ask-for more ; say done");
+    let turn = submit(&runner, 1, &script).await;
+    let mut events = runner.replay(&turn, 0).await;
+    let started = events.next().await.unwrap();
+    let mut stream = follow(&runner, &writer(&started, 2), 0).await;
+    stream.until("approval.requested").await;
+
+    // One that was replaced cannot, but one that never got to follow can.
+    let leave = json!({"leave_session":{"writer":writer(&started, 1)}});
+    refused(&runner, leave, "stale_control").await;
+    let writer = writer(&started, 3);
+    let leave = json!({"leave_session":{"writer":writer}});
+    let answer = runner.control(leave.clone()).await;
+    assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+    // Its events are gone, and with them whoever still reads them.
+    while stream.next().await.is_some() {}
+    refused(&runner, read(&writer, 0), "replay_gap").await;
+    let rest = events.rest().await;
+    assert_eq!(said(&rest), "done");
+    assert_eq!(ending(&rest).name, "finished");
+    assert_eq!(runner.control(leave).await.status(), StatusCode::NO_CONTENT);
+
+    // The next turn gets a harness and a stream of its own.
+    let input = json!({"prompt":prompt("say next"),"session_events":true});
+    let next = runner.fresh_turn(2, input).await;
+    let log = runner.events(&next).await;
+    assert_eq!(said(&log), "next");
+    assert_ne!(log[0].data["session_stream"]["id"], writer["stream_id"]);
+}
+
+/// That is so for a turn whose harness waits for room by then too.
+#[tokio::test]
+async fn nobody_receives_what_a_harness_waits_for() {
+    let home = Home::new();
+    let runner = start(with_subagents(&home)).await;
+    let much = ["on worker big 1000000"; 12].join(" ; ");
+    let turn = submit(&runner, 1, &format!("{RUN} ; {much} ; say done")).await;
+    let mut events = runner.replay(&turn, 0).await;
+    let started = events.next().await.unwrap();
+    let writer = writer(&started, 1);
+    let mut stream = follow(&runner, &writer, 0).await;
+    for _ in 0..6 {
+        stream.until("tool.update").await;
+    }
+    let quiet = Duration::from_millis(500);
+    while timeout(quiet, stream.next()).await.is_ok() {}
+    let leave = json!({"leave_session":{"writer":writer}});
+    let answer = runner.control(leave).await;
+    assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+    assert_eq!(said(&events.rest().await), "done");
+}
+
+/// What agents say is gathered beside a turn as in it, for each by itself.
+#[tokio::test]
+async fn background_text_is_gathered_for_the_batch_of_the_turn() {
+    let home = Home::new();
+    let runner = start(with_subagents(&home)).await;
+    let script = format!(
+        "{A} ; {B} ; on A say one two ; on B say three ; on A say four ; on A tool ls ; on B say five ; after on B say six"
+    );
+    let input = json!({"prompt":prompt(&script),"session_events":true,"batch_milliseconds":300});
+    let turn = runner.turn_with(1, input).await;
+    let log = runner.events(&turn).await;
+    let mut stream = follow(&runner, &writer(&log[0], 1), 0).await;
+    let mut told = Vec::new();
+    while told.len() < 7 {
+        let event = stream.next().await.unwrap().data;
+        let from = event["session_id"].as_str().unwrap().to_owned();
+        let text = event["data"]["text"].as_str().unwrap_or("-").to_owned();
+        told.push((from, text));
+    }
+    let told: Vec<_> = told.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    // The end of the turn tells how far the stream is, so it reports them too.
+    assert_eq!(
+        told[2..],
+        [
+            ("A", "one twofour"),
+            ("B", "three"),
+            ("A", "-"),
+            ("A", "-"),
+            ("B", "five")
+        ]
+    );
+    let last = stream.next().await.unwrap().data;
+    assert_eq!(last["data"]["text"], "six");
+}
+
+/// What was gathered when a harness goes is still told as that harness's, with
+/// work that ends with it and without any.
+#[tokio::test]
+async fn gathered_background_text_outlives_its_harness() {
+    for script in [
+        format!("{RUN} ; on worker say last ; leave"),
+        "say hi ; after say last ; sleep 100 ; die".to_owned(),
+    ] {
         let home = Home::new();
         let runner = start(with_subagents(&home)).await;
-        let script = format!("{RUN} ; big 4096 ; sleep 60000");
-        let input = json!({
-            "prompt":prompt(&script), "session_events":true,
-            "output_limit":{"events":events,"bytes":bytes},
-        });
-        let task = runner.turn_with(1, input).await;
-        let log = runner.events(&task).await;
-        assert_eq!(log[0].name, "started");
-        assert_eq!(ending(&log).name, "failed");
-        assert!(log.len() <= events);
-        let failure = &ending(&log).data;
-        assert_eq!(failure["reason"], "output_limit");
-        let mut expected = log[0].data["session_stream"].clone();
-        expected["through"] = json!(2);
-        assert_eq!(failure["session_stream"], expected);
-        let mut stream = follow(&runner, &writer(&log[0], 1), 1).await;
-        let lost = next(&mut stream, 2, "harness.ended").await;
-        assert_eq!(lost["harness_id"], expected["harness_id"]);
-        let seen = status(&runner, json!({"inspect":task})).await;
-        assert!(seen["generation"]["bytes"].as_u64().unwrap() <= bytes);
-        assert_eq!(runner.events(&task).await, log);
+        let input =
+            json!({"prompt":prompt(&script),"session_events":true,"batch_milliseconds":1500});
+        let first = runner.turn_with(1, input).await;
+        let log = runner.events(&first).await;
+        // Another harness begins before the text is due.
+        sleep(Duration::from_millis(400)).await;
+        let next = submit(&runner, 2, "say next").await;
+        assert_eq!(said(&runner.events(&next).await), "next");
+        let mut stream = follow(&runner, &writer(&log[0], 1), 0).await;
+        let last = stream.until("message.delta").await.data;
+        assert_eq!(last["data"]["text"], "last");
+        let harness = &log[0].data["session_stream"]["harness_id"];
+        assert_eq!(last["harness_id"], *harness);
+        if last["work"].is_object() {
+            assert_eq!(stream.next().await.unwrap().name, "harness.ended");
+        }
     }
 }
 
@@ -1045,16 +1193,12 @@ async fn v2_command_can_say_more_than_may_wait_unsaved() {
     let runner = start(with_terminals(&home)).await;
     let much = ["output T 300"; 12].join(" ; ");
     let turn = submit(&runner, 1, &format!("{BUILD} ; {much} ; {EXIT} ; say done")).await;
-    let waiting = runner.stuck(&turn, 8 << 20).await;
+    let (mut events, waiting) = runner.stuck(&turn).await;
     assert_eq!(waiting["state"], "active");
-    let mut stream = runner.replay(&turn, 0).await;
-    let mut events = Vec::new();
-    for _ in 0..waiting["through"].as_u64().unwrap() {
-        events.push(stream.next().await.unwrap());
-    }
     assert!(printed(&events).is_none() && sent(&events) > 8_000_000);
-    runner.confirm(&turn, events.last().unwrap().seq).await;
-    events.extend(stream.rest().await);
+    let through = events.last().unwrap().seq;
+    runner.confirm(&turn, through).await;
+    events.extend(runner.replay(&turn, through).await.rest().await);
     assert_eq!(said(&events), "done");
     assert_eq!(printed(&events).unwrap(), "xxx".repeat(12 * 300_000));
     assert_eq!(sent(&events), 12 * 900_000);

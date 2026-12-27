@@ -72,6 +72,7 @@ func (d *Driver) receiveActivity(ctx context.Context, f *follower) {
 		if err == nil && due(time.Now(), until) {
 			if err = d.store.LoseReceiver(ctx, r); err == nil {
 				slog.WarnContext(ctx, "gave up session events", "session", id, "error", cause)
+				d.leave(ctx, r)
 				return
 			}
 		}
@@ -117,7 +118,7 @@ var (
 func (d *Driver) patience(cause error) time.Duration {
 	var refusal *sandbox.ControlError
 	switch {
-	case errors.Is(cause, errSandboxGone), errors.Is(cause, errActorChanged), errors.Is(cause, store.ErrActivityLimit),
+	case errors.Is(cause, errSandboxGone), errors.Is(cause, errActorChanged),
 		errors.Is(cause, sandbox.ErrInvalidEvent), errors.Is(cause, sandbox.ErrEventTooLarge):
 		return 0
 	case errors.Is(cause, store.ErrChanged), errors.As(cause, &refusal):
@@ -126,14 +127,52 @@ func (d *Driver) patience(cause error) time.Duration {
 	return d.config.Recovery
 }
 
-func (d *Driver) sessionRunner(ctx context.Context, f *follower, r *store.Receiver) (*sandbox.Runner, error) {
+// leave tells the runner that nobody receives the session's events any more.
+// It would keep them for that, and in the end hold up the turn that its
+// harness may still run.
+func (d *Driver) leave(ctx context.Context, r store.Receiver) {
+	ctx, done := context.WithTimeout(ctx, d.config.CancelGrace)
+	defer done()
+	for {
+		err := d.leaveOnce(ctx, r)
+		var refusal *sandbox.ControlError
+		if err == nil || errors.As(err, &refusal) {
+			return // Another harness or another receiver has taken over.
+		}
+		select {
+		case <-ctx.Done():
+			slog.WarnContext(ctx, "tell the runner that its session events are given up", "session", r.Session, "error", err)
+			return
+		case <-time.After(d.again()):
+		}
+	}
+}
+
+func (d *Driver) leaveOnce(ctx context.Context, r store.Receiver) error {
+	session, err := d.store.Session(ctx, r.Session)
+	if err != nil {
+		return err
+	}
+	seen, err := d.lookupActor(ctx, session.Sandbox, session.SandboxUID)
+	if errors.Is(err, sandbox.ErrNotFound) || errors.Is(err, errActorChanged) || err == nil && seen.State != sandbox.Running {
+		return nil // No turn goes on there.
+	}
+	if err != nil {
+		return err
+	}
+	return d.sandboxes.Runner(session.Sandbox).LeaveSession(ctx, writerOf(r))
+}
+
+func writerOf(r store.Receiver) sandbox.SessionWriter {
+	return sandbox.SessionWriter{SessionID: r.Session, StreamID: r.ID, ControlSeq: r.Control}
+}
+
+// sessionRunner returns the runner of the session's sandbox, or none if there
+// is nothing to receive from it.
+func (d *Driver) sessionRunner(ctx context.Context, f *follower, session store.Session, r *store.Receiver) (*sandbox.Runner, error) {
 	setup, done := context.WithTimeout(ctx, storeTimeout)
 	defer done()
-	session, err := d.store.Session(setup, r.Session)
-	if err != nil || session.EndedAt != nil {
-		return nil, err
-	}
-	if err = d.checkLease(setup, f); err != nil {
+	if err := d.checkLease(setup, f); err != nil {
 		return nil, err
 	}
 	seen, err := d.lookupActor(setup, session.Sandbox, session.SandboxUID)
@@ -190,14 +229,20 @@ func (d *Driver) receiveOnce(ctx context.Context, f *follower, r *store.Receiver
 			return err
 		}
 	}
-	runner, err := d.sessionRunner(ctx, f, r)
+	read, done := context.WithTimeout(ctx, storeTimeout)
+	session, err := d.store.Session(read, r.Session)
+	done()
+	if err != nil || session.EndedAt != nil {
+		return err
+	}
+	runner, err := d.sessionRunner(ctx, f, session, r)
 	if err != nil || runner == nil {
 		return err
 	}
-	w := sandbox.SessionWriter{SessionID: r.Session, StreamID: r.ID, ControlSeq: r.Control}
+	w, held := writerOf(*r), d.heldBack(ctx, session.ID, session.Owner, "background")
 	opened := make(chan struct{})
 	stream := readStream(ctx, func(ctx context.Context, send func(sandbox.Event) error) error {
-		return runner.SessionEvents(ctx, w, r.Through, func() { close(opened) }, send)
+		return runner.SessionEvents(ctx, w, r.Through, func() { close(opened) }, send, held)
 	})
 	defer stream.close()
 	select {
@@ -249,8 +294,8 @@ func (d *Driver) receiveOnce(ctx context.Context, f *follower, r *store.Receiver
 					return err
 				}
 			}
-			if r.RecoverBy != nil && r.CatchingUp && !time.Now().Before(*r.RecoverBy) {
-				return d.store.LoseReceiver(ctx, *r)
+			if r.RecoverBy != nil && r.CatchingUp && due(time.Now(), *r.RecoverBy) {
+				return errRecoveryExpired
 			}
 			if r.RecoverBy != nil && !r.CatchingUp && time.Since(attached) >= min(d.config.CancelGrace/2, time.Second) {
 				if err = d.store.Recovered(ctx, *r); err != nil {

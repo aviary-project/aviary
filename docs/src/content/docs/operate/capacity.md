@@ -35,7 +35,9 @@ too long. You can also [limit](../reference/configuration.md#limits) how long
 a turn runs.
 
 More sessions at work also write more to the database. Size it along with
-the workers.
+the workers. A turn that goes on reporting a lot writes about 2 MiB
+[a second](../reference/configuration.md#output), and so does background
+work.
 
 ## Idle sessions
 

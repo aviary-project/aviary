@@ -342,7 +342,6 @@ function probes(session: Session, turns: Turn[]) {
   const logs = start("terminal", "docker compose logs -f worker", first, -140, {
     ended_at: after(-60),
     state: "unknown",
-    output_truncated: true,
   });
   print(logs, "worker-1  | level=debug msg=polled queue=orders jobs=0");
 

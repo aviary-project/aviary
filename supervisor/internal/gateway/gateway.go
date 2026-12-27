@@ -283,6 +283,12 @@ func (s *Service) providerFor(ctx context.Context, id string, sessionID uuid.UUI
 	origin, provider, err := s.store.RunningProvider(ctx, sessionID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
+		// A background command cannot use the provider by itself. When it ends,
+		// the agent asks its model about it, and that request can arrive before
+		// the Supervisor has read that it ended, behind all that it printed.
+		if r, err := s.store.Receiver(ctx, sessionID); err == nil && r.Busy {
+			return store.Origin{}, store.Provider{}, status.Error(codes.Unavailable, "only a background command runs in the session, as far as is known yet")
+		}
 		return store.Origin{}, store.Provider{}, status.Error(codes.PermissionDenied, "no turn runs in the session")
 	case err != nil:
 		return store.Origin{}, store.Provider{}, failed(ctx, "look up the running turn of a session", err)

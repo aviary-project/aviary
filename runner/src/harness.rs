@@ -143,10 +143,11 @@ impl Failure {
         }
     }
 
-    pub(crate) fn limit() -> Self {
+    /// The harness told a value that has to stay whole, and is too long.
+    pub(crate) fn too_long() -> Self {
         Self::new(
             OUTPUT_LIMIT,
-            "Output limit exceeded. Ask for less output or split the work.",
+            "The harness sent a value that is too long to pass on, such as an ID.",
         )
     }
 
@@ -163,7 +164,7 @@ impl Failure {
 
     fn cut(why: Cut) -> Self {
         let failure = match why {
-            Cut::OutputLimit => Self::limit(),
+            Cut::TooLong => Self::too_long(),
             Cut::Unstopped => Self::harness("The harness did not stop in time, so it was ended."),
         };
         Self {
@@ -249,8 +250,8 @@ async fn run_harness(
     }
     instruct(&first.start.instructions)?;
     let session_events = first.start.session_events;
-    let limit = session_events.then(|| runner.attach()).transpose()?;
-    let given_up = limit.as_ref().map(AbortRegistration::handle);
+    let stop = session_events.then(|| runner.attach());
+    let given_up = stop.as_ref().map(AbortRegistration::handle);
     let surfaces = first.start.surfaces;
     let drawing = drawing(surfaces)?;
     // Spawned here rather than by AcpAgent, to notice a harness that exits
@@ -475,8 +476,8 @@ async fn run_harness(
                 .await
         }
     };
-    let ended = match limit {
-        Some(limit) => Abortable::new(connection, limit).await,
+    let ended = match stop {
+        Some(stop) => Abortable::new(connection, stop).await,
         None => Ok(connection.await),
     };
     match ended {
@@ -486,7 +487,7 @@ async fn run_harness(
             None => Failure::answered(error),
         })?,
         Err(_) if left.is_some() => {}
-        Err(_) => return Err(Failure::limit()),
+        Err(_) => return Err(Failure::too_long()),
     }
     Ok(left)
 }
@@ -645,8 +646,8 @@ fn tells_of_work(update: &SessionUpdate) -> bool {
     )
 }
 
-// A callback error alone does not stop dispatch. At the session limit
-// the connection has been aborted. Do not let any later messages through.
+// A callback error alone does not stop dispatch. After a value that is too
+// long the connection has been aborted. Do not let any later messages through.
 async fn dispatch(accepted: bool) -> Result<(), agent_client_protocol::Error> {
     if accepted {
         Ok(())

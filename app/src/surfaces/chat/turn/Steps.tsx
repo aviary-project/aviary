@@ -27,15 +27,8 @@ import { Icon } from "../../../ui/Icon.tsx";
 import { useNow } from "../../../ui/now.ts";
 import { duration } from "../../../ui/when.ts";
 import { Carried } from "../files/Carried.tsx";
-import { NotKept } from "../files/NotKept.tsx";
 import { Pictures } from "../files/Pictures.tsx";
-import {
-  distinctOf,
-  filesIn,
-  type Lost,
-  lostIn,
-  type Shown,
-} from "../files/shown.ts";
+import { distinctOf, filesIn, type Shown } from "../files/shown.ts";
 import { changeOf, shownBy } from "./change.ts";
 import { Counts, Diff } from "./Diff.tsx";
 import styles from "./Steps.module.css";
@@ -217,17 +210,11 @@ export function Work({
                   refused={refused.has(item.id)}
                 />
                 {(shown || rolling) && (
-                  <>
-                    <Pictures
-                      files={filesOf(api, item).pictures}
-                      distinct={distinct}
-                      className={styles.drawn}
-                    />
-                    <NotKept
-                      files={filesOf(api, item).lost}
-                      className={styles.drawn}
-                    />
-                  </>
+                  <Pictures
+                    files={filesOf(api, item).pictures}
+                    distinct={distinct}
+                    className={styles.drawn}
+                  />
                 )}
               </div>
             ) : item.type === "approval" ? (
@@ -238,15 +225,7 @@ export function Work({
           )}
         </div>
       </details>
-      {!shown && !rolling && (
-        <>
-          <Pictures files={distinct} />
-          <NotKept
-            files={calls.flatMap((call) => filesOf(api, call).lost)}
-            shown={pictures}
-          />
-        </>
-      )}
+      {!shown && !rolling && <Pictures files={distinct} />}
     </>
   );
 }
@@ -276,23 +255,18 @@ function refusedIn(items: readonly Item[]): ReadonlySet<string> {
 }
 
 // The files that a call showed. A status update keeps the content array.
-const read = new WeakMap<
-  Block[],
-  { pictures: Shown[]; others: Shown[]; lost: Lost[] }
->();
-const empty = { pictures: [], others: [], lost: [] };
+const read = new WeakMap<Block[], { pictures: Shown[]; others: Shown[] }>();
+const empty = { pictures: [], others: [] };
 
 function filesOf(api: Api, call: ToolCall) {
   const { content } = call;
   if (!content?.length) return empty;
   let files = read.get(content);
   if (!files) {
-    const named = pictureOf(call);
-    const all = filesIn(api, content, named);
+    const all = filesIn(api, content, pictureOf(call));
     files = {
       pictures: all.filter((file) => file.kind.view === "image"),
       others: all.filter((file) => file.kind.view !== "image"),
-      lost: lostIn(content, named),
     };
     read.set(content, files);
   }

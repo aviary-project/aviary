@@ -555,28 +555,31 @@ func workOf(t *testing.T, session string, ended bool) v1.SessionWork {
 // the position in its events, and the position of the last one.
 func toldBy(t *testing.T, session string, work v1.Work, after int64) (string, int64) {
 	t.Helper()
-	var page v1.WorkEvents
-	path := fmt.Sprintf("/v1/sessions/%s/work/%s/events?after=%d", session, work.ID, after)
-	if status := request(t, "GET", path, "", &page); status != http.StatusOK || page.More {
-		t.Fatalf("GET %s: status %d, more events %t", path, status, page.More)
-	}
 	var told strings.Builder
-	for _, event := range page.Events {
-		var data struct {
-			Text   string
-			Data   []byte
-			Output *struct{ Data []byte }
+	for more := true; more; {
+		var page v1.WorkEvents
+		path := fmt.Sprintf("/v1/sessions/%s/work/%s/events?after=%d", session, work.ID, after)
+		if status := request(t, "GET", path, "", &page); status != http.StatusOK {
+			t.Fatalf("GET %s: status %d", path, status)
 		}
-		if err := json.Unmarshal(event.Data, &data); err != nil {
-			t.Fatalf("%s event %s: %v", event.Type, event.Data, err)
+		for _, event := range page.Events {
+			var data struct {
+				Text   string
+				Data   []byte
+				Output *struct{ Data []byte }
+			}
+			if err := json.Unmarshal(event.Data, &data); err != nil {
+				t.Fatalf("%s event %s: %v", event.Type, event.Data, err)
+			}
+			told.WriteString(data.Text)
+			told.Write(data.Data)
+			if data.Output != nil {
+				told.Write(data.Output.Data)
+			}
 		}
-		told.WriteString(data.Text)
-		told.Write(data.Data)
-		if data.Output != nil {
-			told.Write(data.Output.Data)
-		}
+		after, more = max(after, page.Last), page.More
 	}
-	return told.String(), max(after, page.Last)
+	return told.String(), after
 }
 
 // The cluster.

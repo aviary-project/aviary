@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -222,8 +221,9 @@ func TestSessionActivity(t *testing.T) {
 	if err != nil || len(events) != 1 || events[0].Seq != 5 || !strings.Contains(string(events[0].Data), strings.Repeat("X", 80000)) {
 		t.Fatal(len(events), err)
 	}
-	if usage, err := s.RootGeneration(ctx, first.ID); err != nil || usage.Events != 8 || usage.Bytes < 80000 {
-		t.Fatal(usage, err)
+	// The sender pays for what the work told.
+	if got := rows(t, s.database, `select (select records from storage_accounts where subject = 'alice') >= sum(octet_length(name) + octet_length(body)) from session_events`); got[0] != "true" {
+		t.Fatal("the work is not charged")
 	}
 	if err := s.finishActivity(second, next.SessionPosition); err != nil {
 		t.Fatal(err)
@@ -234,9 +234,6 @@ func TestSessionActivity(t *testing.T) {
 	}
 	if _, _, err := s.RunningProvider(ctx, session); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal(err)
-	}
-	if got := rows(t, s.database, "select count(*) from session_generation where not settled"); got[0] != "0" {
-		t.Fatal(got)
 	}
 	if got := rows(t, s.database, "select stop_reason=\x27cancelled\x27 and cancel_subject=\x27bob\x27 from session_work"); got[0] != "true" {
 		t.Fatal(got)
@@ -291,7 +288,7 @@ func TestLostActivity(t *testing.T) {
 }
 
 func TestSessionActivityTermination(t *testing.T) {
-	for _, how := range []string{"session", "disconnected", "output_limit", "budget"} {
+	for _, how := range []string{"session", "disconnected", "output_limit", "receiver"} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 			s := open(t)
@@ -324,14 +321,7 @@ func TestSessionActivityTermination(t *testing.T) {
 				if r.Busy {
 					t.Fatal(r)
 				}
-			case "budget":
-				storetest.Exec(t, s.database, "update session_generation set events=$1", store.MaxTurnEvents)
-				if _, err := s.SaveActivity(ctx, r, []store.ActivityEvent{activity(pos, 3, 1, turn.ID, "message.delta", `{"text":"more"}`)}); !errors.Is(err, store.ErrActivityLimit) {
-					t.Fatal(err)
-				}
-				if current, err := s.Receiver(ctx, session); err != nil || current.Through != 2 {
-					t.Fatal(current, err)
-				}
+			case "receiver":
 				if err := s.LoseReceiver(ctx, r); err != nil {
 					t.Fatal(err)
 				}
@@ -342,8 +332,7 @@ func TestSessionActivityTermination(t *testing.T) {
 			if _, _, _, err := s.Submit(ctx, uuid.New(), child, store.Limits{}); !errors.Is(err, store.ErrDelegation) {
 				t.Fatal(err)
 			}
-			if got := rows(t, s.database, `select (select state from session_work),(select outcome from session_questions),
-   (select count(*) from session_generation where not settled)`); got[0] != "unknownunknown0" {
+			if got := rows(t, s.database, `select (select state from session_work),(select outcome from session_questions)`); got[0] != "unknownunknown" {
 				t.Fatal(got)
 			}
 			// Only what the person can do something about is told.
@@ -372,8 +361,8 @@ func TestActivityWithUnknownParent(t *testing.T) {
 	}
 	second := s.startActivity(session, r.SessionPosition)
 	r = s.saveActivity(r, activity(pos, 3, 2, uuid.Nil, "message.delta", `{"text":"continued"}`))
-	if usage, err := s.RootGeneration(ctx, first.ID); err != nil || usage.Events != 5 {
-		t.Fatal(usage, err)
+	if got := rows(t, s.database, "select origin_id::text from session_work"); got[0] != first.ID.String() {
+		t.Fatal("the work moved to another turn", got)
 	}
 	if origin, err := s.SandboxCaller(ctx, session); err != nil || origin != (store.Delegation{}) {
 		t.Fatal(origin, err)
@@ -625,7 +614,7 @@ func TestSessionExpiresWithItsWork(t *testing.T) {
 	}
 }
 
-func TestWorkToldAfterItsTurnSettled(t *testing.T) {
+func TestWorkToldAfterThatOfItsTurnEnded(t *testing.T) {
 	t.Parallel()
 	s := open(t)
 	session := s.session()
@@ -635,82 +624,34 @@ func TestWorkToldAfterItsTurnSettled(t *testing.T) {
 	if err := s.finishActivity(first, r.SessionPosition); err != nil {
 		t.Fatal(err)
 	}
-	second := s.startActivity(session, r.SessionPosition)
+	s.startActivity(session, r.SessionPosition)
 	r = s.saveActivity(r, activity(pos, 2, 1, first.ID, "subagent.update", `{"sessionId":"child","state":{"state":"idle"}}`))
 	r = s.saveActivity(r, activity(pos, 3, 3, first.ID, "terminal.update", `{"terminalId":"shell","command":"serve"}`))
 	r = s.saveActivity(r, activity(pos, 4, 3, first.ID, "terminal.output", `{"terminalId":"shell","data":"YQ=="}`))
-	if !r.Busy {
+	if !r.Busy || r.Through != 4 {
 		t.Fatal(r)
 	}
-	if got := rows(t, s.database, "select concat_ws('/', turn_id, events, settled) from session_generation order by events"); len(got) != 2 ||
-		got[0] != fmt.Sprintf("%s/2/t", first.ID) && got[1] != fmt.Sprintf("%s/2/t", first.ID) || !strings.Contains(strings.Join(got, " "), fmt.Sprintf("%s/2/f", second.ID)) {
+	if got := rows(t, s.database, "select concat_ws('/', state, turn_id, origin_id) from session_work order by start_seq"); strings.Join(got, " ") != fmt.Sprintf("idle/%[1]s/%[1]s running/%[1]s/%[1]s", first.ID) {
 		t.Fatal(got)
 	}
 }
 
-func TestOutputLeavesRoomForTheRest(t *testing.T) {
+// The runner is not trusted. Work has the authority of the turn that it names.
+func TestWorkCannotNameATurnOfAnotherSession(t *testing.T) {
 	t.Parallel()
 	s := open(t)
+	other := s.startActivity(s.session(), store.SessionPosition{ID: uuid.New(), Harness: uuid.New()})
 	session := s.session()
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
-	turn := s.startActivity(session, pos)
-	tell := func(seq int64, work int, name, data string) store.ActivityEvent {
-		return activity(pos, seq, work, turn.ID, name, data)
-	}
-	printed := func(seq int64, bytes int) store.ActivityEvent {
-		return tell(seq, 1, "terminal.output", `{"terminalId":"server","data":"`+strings.Repeat("YQ==", bytes/4)+`"}`)
-	}
-	r := s.saveActivity(s.claimActivity(session),
-		tell(1, 1, "terminal.update", `{"terminalId":"server","command":"serve"}`), printed(2, 40),
-		tell(3, 3, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`))
-	if err := s.finishActivity(turn, r.SessionPosition); err != nil {
-		t.Fatal(err)
-	}
-	truncated := func(want string) {
-		t.Helper()
-		if got := rows(t, s.database, "select concat_ws('/', coalesce(terminal_id, child), output_truncated, state) from session_work order by start_seq"); strings.Join(got, " ") != want {
-			t.Fatalf("work = %v, want %s", got, want)
+	s.startActivity(session, pos)
+	r := s.claimActivity(session)
+	for _, turn := range []uuid.UUID{other.ID, uuid.New()} {
+		if _, err := s.SaveActivity(ctx, r, []store.ActivityEvent{activity(pos, 1, 1, turn, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`)}); !errors.Is(err, store.ErrChanged) {
+			t.Errorf("saved work of turn %s: %v", turn, err)
 		}
 	}
-	truncated("server/f/running child/f/running")
-
-	// Once some output is left out, a shorter piece that fits is not kept
-	// either: it would follow a gap.
-	storetest.Exec(t, s.database, "update session_generation set bytes = $1", store.MaxTurnBytes*3/4-1000)
-	r = s.saveActivity(r, printed(4, 2000), printed(5, 40))
-	truncated("server/t/running child/f/running")
-	used := rows(t, s.database, "select concat_ws('/', events, bytes) from session_generation")
-	next := s.another()
-	r = next.claimActivity(session)
-	r = next.saveActivity(r, printed(6, 40), tell(7, 1, "terminal.update", `{"terminalId":"server","output":{"data":"YQ=="}}`))
-	if got := rows(t, s.database, "select concat_ws('/', events, bytes) from session_generation"); got[0] != used[0] {
-		t.Fatalf("charged for what is not kept: %v, had %v", got, used)
-	}
-	// What else is told is kept: another command, whose output does not fit
-	// from the start, what the subagent says and asks, and how all ends.
-	storetest.Exec(t, s.database, "update session_generation set bytes = $1", store.MaxTurnBytes*3/4)
-	r = next.saveActivity(r,
-		tell(8, 8, "terminal.update", `{"terminalId":"late","command":"build","output":{"data":"YQ=="}}`),
-		tell(9, 3, "message.delta", `{"text":"`+strings.Repeat("a", 2000)+`"}`),
-		tell(10, 3, "approval.requested", `{"id":"10","options":[{"id":"once"}]}`))
-	truncated("server/t/running child/f/running late/t/running")
-	r = next.saveActivity(r,
-		tell(11, 1, "terminal.update", `{"terminalId":"server","exitStatus":{"exitCode":0},"output":{"data":"YQ=="}}`),
-		tell(12, 8, "terminal.update", `{"terminalId":"late","exitStatus":{"exitCode":1}}`),
-		tell(13, 3, "approval.resolved", `{"id":"10","outcome":"cancelled"}`),
-		tell(14, 3, "subagent.update", `{"sessionId":"child","state":{"state":"idle"}}`))
-	truncated("server/t/idle child/f/idle late/t/idle")
-	if r.Busy || r.Through != 14 {
-		t.Fatal(r)
-	}
-	if got := rows(t, s.database, `select string_agg(seq::text, ' ' order by seq) from session_events`); got[0] != "1 2 3 8 9 10 11 12 13 14" {
+	if got := rows(t, s.database, "select count(*) from session_work"); got[0] != "0" {
 		t.Fatal(got)
-	}
-	for seq, work := range map[int64]int64{8: 8, 11: 1} {
-		events, _, err := s.WorkEvents(ctx, store.ActivityID{Session: session, Stream: pos.ID, Seq: work}, seq-1, false, 1, anySize)
-		if err != nil || len(events) != 1 || events[0].Seq != seq || strings.Contains(string(events[0].Data), "YQ==") {
-			t.Fatal(events, err)
-		}
 	}
 }
 
@@ -925,9 +866,6 @@ func TestRetireSleepingReceiver(t *testing.T) {
 	}
 	if retired, err := other.RetireReceiver(ctx, current); err != nil || !retired {
 		t.Fatal(retired, err)
-	}
-	if got := rows(t, s.database, "select count(*) from session_generation where not settled"); got[0] != "0" {
-		t.Error("unsettled generation", got)
 	}
 	if ended, err := s.ExpireSession(ctx, session, time.Now()); err != nil || ended.EndedAt == nil {
 		t.Error("expiry", err)
@@ -1266,11 +1204,16 @@ func TestSessionBodies(t *testing.T) {
 	again := v1.Body{At: "/content/data", ID: "2", End: 5}
 	s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, uuid.Nil, "parent.running", "{}"),
 		bodyPiece(2, "2", 0, picture[:half]))
+	stored := func() string { return rows(t, s.database, "select sum(records)::text from storage_accounts")[0] }
+	before := stored()
 	other := s.another()
 	other.saveActivity(other.claimActivity(session), bodyPiece(3, "2", half, picture[half:]),
 		naming(activity(pos, 4, 1, uuid.Nil, "tool.update", `{"id":"t","output":{"data":""},"content":[{"type":"image","data":""}]}`), ref, same),
 		naming(activity(pos, 5, 1, uuid.Nil, "message.delta", `{"content":{"type":"image","data":""}}`), again),
 		bodyPiece(6, "6", 0, "not named yet"))
+	if got := rows(t, s.database, fmt.Sprintf("select sum(records) - %s >= %d from storage_accounts", before, half-1)); got[0] != "true" {
+		t.Errorf("the bodies are not charged: %s after %s", stored(), before)
+	}
 	response := store.ActivityID{Session: session, Stream: pos.ID, Seq: 1}
 	var read int
 	listed, more, err := s.WorkEvents(ctx, response, 0, false, 10, func(bytes int) error { read = bytes; return nil })
@@ -1312,58 +1255,27 @@ func TestSessionBodies(t *testing.T) {
 	}
 }
 
-// Long results that have no room are gone, but not that there were some. What
-// else the work tells is stored, and so is a result that is short.
-func TestResultsLeaveRoomForTheRest(t *testing.T) {
+// A body has no gap, and an event names no more of it than there is.
+func TestSessionBodiesAreWhole(t *testing.T) {
 	t.Parallel()
 	s := open(t)
 	session := s.session()
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
-	turn := s.startActivity(session, pos)
-	r := s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, turn.ID, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`))
-	if err := s.finishActivity(turn, r.SessionPosition); err != nil {
-		t.Fatal(err)
+	s.startActivity(session, pos)
+	r := s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, uuid.Nil, "parent.running", "{}"), bodyPiece(2, "2", 0, "saved"))
+	named := func(seq int64, end int64) store.ActivityEvent {
+		return naming(activity(pos, seq, 1, uuid.Nil, "tool.update", `{"id":"t","output":""}`), v1.Body{At: "/output", ID: "2", End: end})
 	}
-	const used = store.MaxTurnBytes*3/4 - 100_000
-	storetest.Exec(t, s.database, "update session_generation set bytes = $1", used)
-	storetest.Exec(t, s.database, "delete from session_events")
-	tool := func(seq int64, id, body string, end int) store.ActivityEvent {
-		return naming(activity(pos, seq, 1, turn.ID, "tool.update", `{"id":"`+id+`","content":[{"type":"text","text":"`+id+`"}]}`),
-			v1.Body{At: "/content/0/text", ID: body, End: int64(end)})
-	}
-	long := strings.Repeat("a", 60_000)
-	r = s.saveActivity(r,
-		bodyPiece(2, "2", 0, long), tool(3, "fits", "2", len(long)),
-		bodyPiece(4, "4", 0, long), bodyPiece(5, "4", len(long), "the rest is short"), tool(6, "not", "4", len(long)+17),
-		tool(7, "the start of it", "2", 5),
-		bodyPiece(8, "8", 0, "short"), tool(9, "short", "8", 5),
-		activity(pos, 10, 1, turn.ID, "approval.requested", `{"id":"10","options":[{"id":"once"}]}`))
-	r = s.saveActivity(r, bodyPiece(11, "4", len(long)+17, "and more"), tool(12, "later", "4", len(long)+25),
-		activity(pos, 13, 1, turn.ID, "subagent.update", `{"sessionId":"child","state":{"state":"idle"}}`))
-	if r.Through != 13 {
-		t.Fatal(r)
-	}
-	events, _, err := s.WorkEvents(ctx, store.ActivityID{Session: session, Stream: pos.ID, Seq: 1}, 1, false, 100, anySize)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dropped := map[int64]bool{}
-	for _, e := range events {
-		for _, b := range e.Bodies {
-			dropped[e.Seq] = b.Dropped
-			if _, err := s.WorkBody(ctx, session, pos.ID, b.ID, 0, b.End); b.Dropped != errors.Is(err, store.ErrBodyGone) || !b.Dropped && err != nil {
-				t.Errorf("event %d has %+v: %v", e.Seq, b, err)
-			}
+	for name, events := range map[string][]store.ActivityEvent{
+		"a gap":                 {bodyPiece(3, "2", 6, "more")},
+		"told twice":            {bodyPiece(3, "2", 4, "d more")},
+		"a gap in the batch":    {bodyPiece(3, "2", 5, "more"), bodyPiece(4, "2", 10, "yet")},
+		"more than there is":    {named(3, 6)},
+		"more than in the same": {bodyPiece(3, "2", 5, "more"), named(4, 10)},
+	} {
+		if _, err := s.SaveActivity(ctx, r, events); !errors.Is(err, store.ErrChanged) {
+			t.Errorf("saved %s: %v", name, err)
 		}
 	}
-	if want := map[int64]bool{3: false, 6: true, 7: false, 9: false, 12: true}; len(events) != 7 || !maps.Equal(dropped, want) {
-		t.Errorf("%d events without %v, want %v", len(events), dropped, want)
-	}
-	if got := rows(t, s.database, "select string_agg(body || '/' || start_byte, ' ' order by body, start_byte) from session_bodies"); got[0] != "2/0 8/0" {
-		t.Errorf("stored %s", got[0])
-	}
-	// The work is charged for what is stored of it.
-	if got := rows(t, s.database, `select (select bytes from session_generation) >= `+fmt.Sprint(used)+` + (select sum(octet_length(name) + octet_length(body)) from session_events) + (select sum(octet_length(data)) from session_bodies)`); got[0] != "true" {
-		t.Error("the bodies are not charged")
-	}
+	s.saveActivity(r, bodyPiece(3, "2", 5, " more"), named(4, 10))
 }

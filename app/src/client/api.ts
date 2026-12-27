@@ -443,8 +443,6 @@ export interface Body {
   appends?: boolean;
   // The text is the JSON of the value.
   json?: boolean;
-  // There is nothing to read: the server had no room to keep it.
-  dropped?: boolean;
 }
 
 // A long value of a turn's item, by its number from 1. The turn itself, with
@@ -512,8 +510,6 @@ export interface Work {
   ended_at?: string;
   // Whether the harness can stop this work alone.
   cancellable?: boolean;
-  // Whether later output of a command was not kept.
-  output_truncated?: boolean;
   // Whether a response goes on with the turn that it follows, whose own work
   // ended right before it, and what it took, once it has ended.
   continues?: boolean;
@@ -800,12 +796,10 @@ export interface ToolCall {
 // where it is, or a file with its text or its bytes.
 export interface Block {
   // How large the block's file is, in bytes, where the file is read, and what
-  // tells it from others, if the block came without it. The server had no room
-  // to keep one that was dropped.
+  // tells it from others, if the block came without it.
   size?: number;
   url?: string;
   digest?: string;
-  dropped?: boolean;
   // image, audio, resource_link, or resource.
   type: string;
   data?: string;

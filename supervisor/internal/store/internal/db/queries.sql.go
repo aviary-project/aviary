@@ -5732,28 +5732,6 @@ func (q *Queries) ResolveTurnRequest(ctx context.Context, arg ResolveTurnRequest
 	return result.RowsAffected(), nil
 }
 
-const rootGeneration = `-- name: RootGeneration :one
-select count(*) as executions,
-       coalesce(sum(recorded_seq + coalesce(g.events, 0)), 0)::bigint as events,
-       coalesce(sum(generated_bytes + coalesce(g.bytes, 0)), 0)::bigint as bytes
-from turns left join session_generation g on turns.id = g.turn_id
-where execution_id is not null
-  and ((id = $1::uuid and root_turn_id is null) or root_turn_id = $1)
-`
-
-type RootGenerationRow struct {
-	Executions int64
-	Events     int64
-	Bytes      int64
-}
-
-func (q *Queries) RootGeneration(ctx context.Context, root uuid.UUID) (RootGenerationRow, error) {
-	row := q.db.QueryRow(ctx, rootGeneration, root)
-	var i RootGenerationRow
-	err := row.Scan(&i.Executions, &i.Events, &i.Bytes)
-	return i, err
-}
-
 const runningMcpServer = `-- name: RunningMcpServer :one
 with caller as materialized (select aviary_caller($1::uuid)::uuid as id)
 select caller.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,

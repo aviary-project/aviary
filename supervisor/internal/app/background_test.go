@@ -22,7 +22,6 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
-	"aviary/supervisor/internal/store/storetest"
 )
 
 // background plays the Runner of a session for what outlives its turns: it
@@ -316,12 +315,6 @@ func TestBackgroundWork(t *testing.T) {
 		other.requestAs(root, http.MethodGet, fmt.Sprintf("%s/work/%s/events?after=%d", at, kept.ID, web), "", &page)
 		return len(page.Events) == 1 && page.Events[0].Type == "terminal.output" && page.Last > web
 	})
-	// What it prints beyond its room is not kept, while it goes on.
-	storetest.Exec(t, i.database, "update session_generation set bytes = $1", store.MaxTurnBytes*3/4)
-	b.tell(web, first.ID, "terminal.output", `{"terminalId":"b","data":"YQ=="}`)
-	if full := until(t, events, "work", func(w v1.Work) bool { return w.ID == kept.ID }); !full.OutputTruncated || full.State != v1.WorkRunning {
-		t.Errorf("printed too much: %+v", full)
-	}
 	b.tell(a, first.ID, "terminal.update", `{"terminalId":"a","exitStatus":{}}`)
 	ended := until(t, events, "work", func(w v1.Work) bool { return w.EndedAt != nil })
 	if ended.ID != work.ID || ended.State != v1.WorkEnded || ended.Cancel == nil {
@@ -518,8 +511,8 @@ func (s *supervisor) readAs(token, path, within string) (*http.Response, string)
 	return response, string(body)
 }
 
-// A response can get more pictures than there is room for. Those that do not
-// fit are told of without their bytes, and nothing else is lost.
+// A response can get any number of pictures. A list tells of them without
+// their bytes, which can all be read.
 func TestFollowUpWithManyPictures(t *testing.T) {
 	t.Parallel()
 	i := install(t)
@@ -531,7 +524,7 @@ func TestFollowUpWithManyPictures(t *testing.T) {
 	b.tell(0, turn.ID, "terminal.update", `{"terminalId":"server","command":"npm run dev"}`)
 	runner.Tell("finished", b.finished())
 	response := b.tell(0, "", "parent.running", "{}")
-	const pictures = 60
+	const pictures = 75
 	for n := range pictures {
 		body := b.body("/content/0/data", picture(n, 350<<10))
 		b.tell(response, "", "tool.update", fmt.Sprintf(`{"id":"%d","status":"completed","content":[{"type":"image","mimeType":"image/png","data":""}]}`, n), body)
@@ -560,26 +553,14 @@ func TestFollowUpWithManyPictures(t *testing.T) {
 	if len(events) != pictures+1 || !strings.Contains(string(events[pictures].Data), "Here they are.") {
 		t.Fatalf("listed with %d events, the last of which is %s", len(events), events[len(events)-1].Data)
 	}
-	kept := 0
 	for n, event := range events[:pictures] {
 		if len(event.Bodies) != 1 || len(event.Data) > 200 {
 			t.Fatalf("picture %d is listed as %s with %+v", n, event.Data, event.Bodies)
 		}
-		// A list tells what can still be read apart from what is gone.
 		body := event.Bodies[0]
-		if !body.Dropped {
-			kept++
+		if status := s.request(http.MethodGet, fmt.Sprintf("%s/work/%s/bodies/%s?end=%d&decode=base64", at, work.ID, body.ID, body.End), "", nil); status != http.StatusOK {
+			t.Errorf("reading picture %d: %d", n, status)
 		}
-		if n != kept-1 && !body.Dropped {
-			t.Errorf("picture %d is kept after one that is not", n)
-		}
-		status := s.request(http.MethodGet, fmt.Sprintf("%s/work/%s/bodies/%s?end=%d&decode=base64", at, work.ID, body.ID, body.End), "", nil)
-		if want := map[bool]int{false: http.StatusOK, true: http.StatusGone}[body.Dropped]; status != want {
-			t.Errorf("reading picture %d, dropped %v: %d", n, body.Dropped, status)
-		}
-	}
-	if kept < 45 || kept == pictures {
-		t.Errorf("kept %d of %d pictures", kept, pictures)
 	}
 }
 

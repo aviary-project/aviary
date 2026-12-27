@@ -406,7 +406,7 @@ func background(t *testing.T, harness string) {
 	var read int64
 	if flag == "2\n" {
 		shell = talk(t, runs)
-		began := shell.run("terminal echo up; until test -e ready; do sleep 0.2; done; echo down")
+		began := shell.run("terminal echo up; until test -e ready; do sleep 0.2; done; yes loud | head -c 50000000; echo down")
 		eventually(t, soon, "the output of the background command is not listed", func() bool {
 			work := workOf(t, shell.session, false).Work
 			if len(work) != 1 {
@@ -431,7 +431,8 @@ func background(t *testing.T, harness string) {
 		if sessionOf(t, shell.session).Sandbox != "awake" {
 			t.Fatal("the sandbox slept with a running terminal")
 		}
-		if reply := shell.run("say second"); strings.TrimSpace(reply.said()) != "second" {
+		reply := shell.run("say second")
+		if strings.TrimSpace(reply.said()) != "second" {
 			t.Fatalf("unexpected reply during terminal work: %+v", reply)
 		}
 		execute(t, shell.session, false, "touch", "ready")
@@ -440,8 +441,11 @@ func background(t *testing.T, harness string) {
 			return len(ended) == 1 && ended[0].ID == command.ID
 		})
 		if printed, _ := toldBy(t, shell.session, command, read); !strings.Contains(printed, "down") || strings.Contains(printed, "up") {
-			t.Errorf("the command then printed %q", printed)
+			t.Errorf("the command then printed %d bytes, up to %q", len(printed), printed[max(0, len(printed)-100):])
 		}
+		// The agent asks its model about the command as soon as that ends,
+		// while the last of what it printed is still on its way.
+		eventually(t, soon, "the agent did not go on after its command", func() bool { return wentOn(t, shell.session, reply.ID) })
 		// The next turn needs a new harness, which tells of the session as it
 		// starts, while the end of the command is still followed.
 		instruct(t, runs, "Go on.")
@@ -465,13 +469,7 @@ func background(t *testing.T, harness string) {
 	}
 	finishSecond(t, c, children, word)
 	if flag == "2\n" {
-		eventually(t, soon, "the agent did not go on after its subagent", func() bool {
-			var turns v1.Turns
-			request(t, "GET", "/v1/sessions/"+c.session+"/turns?turn="+string(task.ID), "", &turns)
-			return len(turns.Turns) == 1 && slices.ContainsFunc(turns.Turns[0].FollowUps, func(w v1.Work) bool {
-				return w.EndedAt != nil && w.StopReason == "end_turn" && w.Events != nil && len(w.Events.Events) > 0
-			})
-		})
+		eventually(t, soon, "the agent did not go on after its subagent", func() bool { return wentOn(t, c.session, string(task.ID)) })
 	}
 	eventually(t, 2*time.Minute, "a sandbox stayed awake after its work ended", func() bool {
 		return sessionOf(t, c.session).Sandbox == "asleep" && (shell == nil || sessionOf(t, shell.session).Sandbox == "asleep")
@@ -479,6 +477,17 @@ func background(t *testing.T, harness string) {
 	if session := sessionOf(t, c.session); session.Background != nil {
 		t.Errorf("work goes on in a session that sleeps: %+v", session.Background)
 	}
+}
+
+// wentOn reports whether the agent answered by itself after the turn, when
+// something that it had left running was over.
+func wentOn(t *testing.T, session, turn string) bool {
+	t.Helper()
+	var turns v1.Turns
+	request(t, "GET", "/v1/sessions/"+session+"/turns?turn="+turn, "", &turns)
+	return len(turns.Turns) == 1 && slices.ContainsFunc(turns.Turns[0].FollowUps, func(w v1.Work) bool {
+		return w.EndedAt != nil && w.StopReason == "end_turn" && w.Events != nil && len(w.Events.Events) > 0
+	})
 }
 
 // twoSubagents has the agent start a subagent in each of two turns, and

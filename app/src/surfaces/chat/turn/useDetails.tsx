@@ -8,7 +8,7 @@ import type {
 } from "../../../client/api.ts";
 import { fieldOf } from "../../../client/bodies.ts";
 import { unanswered } from "../../../client/turn.ts";
-import { Details, Lost } from "./Details.tsx";
+import { Details } from "./Details.tsx";
 
 export type FieldDetails = ReadonlyMap<string, ReactNode>;
 
@@ -115,16 +115,6 @@ export function useDetails(
     if (asked && !unanswered(item)) continue;
     const content = all.get(`${field.item}:content`)?.refs;
     if (item && name === "output" && shows(item, content, refs)) continue;
-    if (refs.some((ref) => ref.dropped)) {
-      const parts = fields.get(item!) ?? new Map<string, ReactNode>();
-      // The output is what the call shows, which is told of before it.
-      const told =
-        parts.has("content") ||
-        (item?.type === "tool_call" && !!item.content?.length);
-      if (name !== "output" || !told)
-        fields.set(item!, parts.set(name, <Lost key={key} name={name} />));
-      continue;
-    }
     const had = opened.get(key);
     const expanded = !!had && versionOf(had.refs) === versionOf(refs);
     if (!expanded && item && (asked || item.type === "surface"))

@@ -82,16 +82,27 @@ func TestRecordReplayHandoff(t *testing.T) {
 		t.Fatalf("end = %+v", got.ended)
 	}
 	s := checkpoint(t, i, owner, 6, 4)
-	status, err := runner.Inspect(ctx, owner.execution())
-	if err != nil || status.Through != int64(s.Checkpoint.RecordedSeq) ||
-		status.Generation.Bytes != s.Checkpoint.GeneratedBytes || status.Generation.Bytes <= before.Checkpoint.GeneratedBytes {
-		t.Fatalf("runner and checkpoint after handoff: %+v, %+v, %v", status, s.Checkpoint, err)
+	checkHistory(t, runner, owner, s.Checkpoint)
+	if s.Checkpoint.GeneratedBytes <= before.Checkpoint.GeneratedBytes {
+		t.Fatalf("counted %d bytes after %d", s.Checkpoint.GeneratedBytes, before.Checkpoint.GeneratedBytes)
 	}
 	if s.Turn.RecordIncomplete || len(s.Items) != 1 || string(s.Items[0].Item) != `{"text":"he`+middle+`llo","type":"message"}` || i.service.Activations() != 1 {
 		t.Fatal("wrong replay or activation count")
 	}
 	if _, err := other.accept(ctx, packet(7, "resources.update", "{}"), time.Now()); !errors.Is(err, store.ErrTurnEnded) {
 		t.Fatal(err)
+	}
+}
+
+// checkHistory checks that the record is that of all that the runner told.
+func checkHistory(t *testing.T, runner *sandbox.Runner, r *run, saved store.TurnCheckpoint) {
+	t.Helper()
+	if err := runner.Confirm(ctx, r.execution(), int64(saved.RecordedSeq)); err != nil {
+		t.Fatal(err)
+	}
+	status, err := runner.Inspect(ctx, r.execution())
+	if err != nil || status.Through != int64(saved.RecordedSeq) || status.Digest != saved.Digest {
+		t.Fatalf("the runner has %+v, the record %+v, %v", status, saved, err)
 	}
 }
 
@@ -107,7 +118,7 @@ func recordLong(t *testing.T, d *Driver, c *connection, given *runnertest.Turn, 
 }
 
 // Each piece is saved by itself, and fifteen are more than confirmBytes.
-var longPiece = strings.Repeat("가", 24<<10)
+var longPiece = strings.Repeat("가", 24_000)
 
 // The runner drops what is saved, a part at a time. Whoever takes the turn
 // over is told only the rest again, and goes on from the database.
@@ -681,6 +692,27 @@ func TestRecordReplayWaitStartsDuringCatchUp(t *testing.T) {
 	}
 }
 
+// A long replay goes on for as long as it gets nearer to its end.
+func TestALongReplayMakesProgress(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	for range 3 {
+		given.Tell("message.delta", map[string]string{"text": "more"})
+	}
+	c := openRecording(t, d, r, runner, time.Minute)
+	for range 2 {
+		c.recording.progressAt = c.recording.progressAt.Add(-d.config.CancelGrace)
+		if step, _ := c.plan(r, d.config, time.Now()); step != replayStalled {
+			t.Fatal("goes on without progress", step)
+		}
+		readRecording(t, c, r)
+		if step, _ := c.plan(r, d.config, time.Now()); step != waitForInput {
+			t.Fatal("gave up a replay that goes on", step)
+		}
+	}
+}
+
 func TestRecoveryDoesNotExtendAnAnswer(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
@@ -713,9 +745,7 @@ func TestRecoveryDoesNotExtendAnAnswer(t *testing.T) {
 	c.disconnect()
 	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
 	c = openRecording(t, d, r, runner, time.Minute)
-	for range 5 {
-		readRecording(t, c, r)
-	}
+	catchUp(t, c, r)
 	readAnswers(t, d, r, c)
 	if at, _ := r.limit(d.config); !at.IsZero() {
 		t.Fatal("still timed after the resolution", at)

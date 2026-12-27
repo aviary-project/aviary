@@ -33,6 +33,7 @@ type Metrics struct {
 	crashed  *prometheus.CounterVec
 	open     prometheus.Gauge
 	busy     prometheus.Counter
+	held     prometheus.Counter
 }
 
 // Reasons for Refused.
@@ -124,9 +125,13 @@ func New(harnesses []string) *Metrics {
 			Name: "aviary_requests_refused_total",
 			Help: "Number of requests that this Supervisor refused with request_busy.",
 		}),
+		held: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "aviary_output_held_seconds_total",
+			Help: "Time for which turns and background work that this Supervisor follows had more output than their pace lets through.",
+		}),
 	}
 	m.registry.MustRegister(
-		m.queue, m.followed, m.ended, m.waited, m.startup, m.ran, m.events, m.bytes, m.tokens, m.refused, m.approved, m.crashed, m.open, m.busy,
+		m.queue, m.followed, m.ended, m.waited, m.startup, m.ran, m.events, m.bytes, m.tokens, m.refused, m.approved, m.crashed, m.open, m.busy, m.held,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
@@ -260,6 +265,11 @@ func (m *Metrics) DatabaseWait(waited func() time.Duration) {
 // Busy counts a request that found no place.
 func (m *Metrics) Busy() {
 	m.busy.Inc()
+}
+
+// HeldBack adds a time for which the pace of a stream held back output.
+func (m *Metrics) HeldBack(held time.Duration) {
+	m.held.Add(held.Seconds())
 }
 
 // Refused records that a message was not accepted as a turn.

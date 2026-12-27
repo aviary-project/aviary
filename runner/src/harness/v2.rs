@@ -413,14 +413,9 @@ impl Updates {
             U::ToolCallUpdate(tool) => {
                 if let Some(pieces) = tool.content.value() {
                     for piece in pieces {
-                        if let acp::ToolCallContent::Terminal(link) = piece
-                            && !report.runner.link_terminal(
-                                &session,
-                                &link.terminal_id,
-                                &tool.tool_call_id,
-                            )
-                        {
-                            return Ok(false);
+                        if let acp::ToolCallContent::Terminal(link) = piece {
+                            let (terminal, tool) = (&link.terminal_id, &tool.tool_call_id);
+                            report.runner.link_terminal(&session, terminal, tool);
                         }
                     }
                 }

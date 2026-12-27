@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 
@@ -32,8 +33,6 @@ type envelope struct {
 	// Reason is why the harness is gone.
 	Reason string
 }
-
-var ErrActivityLimit = errors.New("session output grant exhausted")
 
 // SaveActivity fences the whole batch. Only the returned position may be
 // acknowledged to the Runner. Message patches and chunks stay in wire order.
@@ -68,9 +67,8 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 	var reason string
 	followUp := false
 	parentRunning := false
-	charges := make(map[int64]uuid.UUID)
-	grants := make(map[uuid.UUID]*grant)
-	truncated := make(map[int64]bool)
+	origins := make(map[uuid.UUID]bool)
+	var written int64
 	rows := make([][]any, 0, len(events))
 	var pieces segments
 	for _, event := range events {
@@ -79,26 +77,15 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 			if err != nil || event.Seq != r.Through+1 || ended {
 				return r, ErrChanged
 			}
-			// The turn that runs, or else the last one, pays for what is told
-			// ahead of the event that says whose it is.
-			g, err := grantOf(ctx, tx, grants, turn, turn)
-			if err != nil {
-				return r, err
-			}
-			// Without room the piece is lost, and so is what follows it. What
-			// names the body says so.
 			stored, err := storedBefore(ctx, tx, r, pieces, piece.ID, piece.Start)
 			if err != nil {
 				return r, err
 			}
-			if stored > piece.Start {
+			if stored != piece.Start {
 				return r, ErrChanged
 			}
-			if stored == piece.Start && g.hasRoom(len(event.Name)+len(event.Body)) {
-				pieces.add(piece)
-				g.added.Events++
-				g.added.Bytes += int64(len(event.Name) + len(event.Body))
-			}
+			pieces.add(piece)
+			written += int64(len(event.Name) + len(event.Body))
 			r.Through++
 			continue
 		}
@@ -123,57 +110,24 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 			work = &e.Work.Start
 			if e.Work.Turn != uuid.Nil {
 				origin = e.Work.Turn
-			} else if e.Work.Start == event.Seq {
-				charges[e.Work.Start] = turn
-			} else if existing, ok := charges[e.Work.Start]; ok {
-				origin = existing
-			} else {
-				// An unassigned work keeps its original cap across later prompts.
-				err = tx.QueryRow(ctx, `select charged_to from session_work where session_id = $1 and stream_id = $2 and start_seq = $3`, r.Session, r.ID, e.Work.Start).Scan(&origin)
-				if err != nil {
-					return r, err
-				}
-				charges[e.Work.Start] = origin
+				origins[origin] = true
 			}
 		}
-		g, err := grantOf(ctx, tx, grants, origin, turn)
-		if err != nil {
-			return r, err
-		}
-		body := event.Body
-		cut := false
-		if work != nil && (event.Name == "terminal.output" || event.Name == "terminal.update") {
-			had, known := truncated[*work]
-			if !known {
-				err = tx.QueryRow(ctx, `select output_truncated from session_work where session_id = $1 and stream_id = $2 and start_seq = $3`,
-					r.Session, r.ID, *work).Scan(&had)
-				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return r, err
-				}
-			}
-			if body, truncated[*work], err = keptOutput(event, *work == event.Seq, had, g); err != nil {
+		var bodies []byte
+		for _, b := range e.Bodies {
+			stored, err := storedBefore(ctx, tx, r, pieces, b.ID, b.End)
+			if err != nil {
 				return r, err
 			}
-			if cut = truncated[*work] && !had; truncated[*work] {
-				e.Bodies = slices.DeleteFunc(e.Bodies, func(b v1.Body) bool { return b.Field() == "output" })
+			if stored < b.End {
+				return r, ErrChanged
 			}
 		}
-		if body != nil {
-			var bodies []byte
-			for i, b := range e.Bodies {
-				stored, err := storedBefore(ctx, tx, r, pieces, b.ID, b.End)
-				if err != nil {
-					return r, err
-				}
-				e.Bodies[i].Dropped = stored < b.End
-			}
-			if len(e.Bodies) > 0 {
-				bodies, _ = json.Marshal(e.Bodies)
-			}
-			rows = append(rows, []any{r.Session, r.ID, event.Seq, e.Harness, work, event.Name, []byte(body), bodies})
-			g.added.Events++
-			g.added.Bytes += int64(len(event.Name) + len(body))
+		if len(e.Bodies) > 0 {
+			bodies, _ = json.Marshal(e.Bodies)
 		}
+		rows = append(rows, []any{r.Session, r.ID, event.Seq, e.Harness, work, event.Name, []byte(event.Body), bodies})
+		written += int64(len(event.Name) + len(event.Body))
 		if e.Harness == r.Harness && !ended {
 			switch event.Name {
 			case "terminal.output":
@@ -195,22 +149,20 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 				}
 			}
 		}
-		if cut {
-			if _, err := tx.Exec(ctx, `update session_work set output_truncated = true
-				where session_id = $1 and stream_id = $2 and start_seq = $3`, r.Session, r.ID, *work); err != nil {
-				return r, err
-			}
-		}
 		r.Through++
 	}
-	for id, g := range grants {
-		// A settled turn's entry is the grant of the latest turn.
-		if g.turn != id || g.added.Events == 0 {
-			continue
-		}
-		if err := chargeActivity(ctx, tx, r.Session, g); err != nil {
-			return r, err
-		}
+	// The turn that runs, or else the last one, has the bytes in its storage,
+	// since all of a session's turns are of the same sender. The runner says
+	// which turn began the work. That turn's authority is the work's, so it can
+	// only be one of the session.
+	tag, err := tx.Exec(ctx, `select aviary_output($1, $2) where $3 = (select count(*) from turns
+		where id = any($4) and session_id = $5 and execution_id is not null)`,
+		turn, written, len(origins), slices.Collect(maps.Keys(origins)), r.Session)
+	if err != nil {
+		return r, err
+	}
+	if tag.RowsAffected() != 1 {
+		return r, ErrChanged
 	}
 	_, err = tx.CopyFrom(ctx, pgx.Identifier{"session_events"}, []string{"session_id", "stream_id", "seq", "harness_id", "work", "name", "body", "bodies"}, pgx.CopyFromRows(rows))
 	if err != nil {
@@ -241,48 +193,8 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 	if err != nil {
 		return r, err
 	}
-	if _, err = tx.Exec(ctx, `select aviary_settle_generation($1, false)`, r.Session); err != nil {
-		return r, err
-	}
 	r.CatchingUp = r.Through < required
 	return r, tx.Commit(ctx)
-}
-
-// grant is what the background work of a turn may generate: what is stored of
-// it, and what a batch adds.
-type grant struct {
-	turn          uuid.UUID
-	stored, added Generation
-}
-
-// grantOf returns the grant for the work of the turn. A subagent's command can
-// be told of just after the turn's work has settled: the latest turn, whose
-// generation stays open, then takes it.
-func grantOf(ctx context.Context, tx pgx.Tx, grants map[uuid.UUID]*grant, turn, latest uuid.UUID) (*grant, error) {
-	if g := grants[turn]; g != nil {
-		return g, nil
-	}
-	g := &grant{turn: turn}
-	var settled bool
-	err := tx.QueryRow(ctx, "select events, bytes, settled from session_generation where turn_id = $1", turn).
-		Scan(&g.stored.Events, &g.stored.Bytes, &settled)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	if settled && turn != latest {
-		if g, err = grantOf(ctx, tx, grants, latest, latest); err != nil {
-			return nil, err
-		}
-	}
-	grants[turn] = g
-	return g, nil
-}
-
-// hasRoom reports whether the bytes are within three quarters of the grant,
-// which is as much as output and long results get. The rest is for what the
-// work says, asks and does next, and for how it ends.
-func (g *grant) hasRoom(bytes int) bool {
-	return 4*(g.stored.Bytes+g.added.Bytes+int64(bytes)) <= 3*MaxTurnBytes
 }
 
 // storedBefore returns how much of the body is stored, or is among the pieces
@@ -300,60 +212,11 @@ func storedBefore(ctx context.Context, tx pgx.Tx, r Receiver, pieces segments, i
 	return end, err
 }
 
-// keptOutput returns what to store of an event of a command, or nil for
-// nothing, and whether output of the command is left out by now, as it was
-// before if truncated. A command can print for as long as it runs. After the
-// first output that has no room, only the end of the command is stored, so
-// that its output has no gap.
-func keptOutput(event ActivityEvent, first, truncated bool, g *grant) (json.RawMessage, bool, error) {
-	if !truncated && 4*(g.stored.Events+g.added.Events+1) <= 3*MaxTurnEvents && g.hasRoom(len(event.Name)+len(event.Body)) {
-		return event.Body, false, nil
-	}
-	if event.Name == "terminal.output" {
-		return nil, true, nil
-	}
-	var body, data map[string]json.RawMessage
-	if json.Unmarshal(event.Body, &body) != nil || json.Unmarshal(body["data"], &data) != nil {
-		return nil, false, ErrChanged
-	}
-	if _, printed := data["output"]; !printed && !truncated {
-		return event.Body, false, nil
-	}
-	if exit := data["exitStatus"]; !first && (exit == nil || string(exit) == "null") {
-		return nil, true, nil
-	}
-	delete(data, "output")
-	var err error
-	if body["data"], err = json.Marshal(data); err != nil {
-		return nil, false, err
-	}
-	kept, err := json.Marshal(body)
-	return kept, true, err
-}
-
-// chargeActivity counts what the batch adds to the grant.
-func chargeActivity(ctx context.Context, tx pgx.Tx, session uuid.UUID, g *grant) error {
-	tag, err := tx.Exec(ctx, `insert into session_generation as g(turn_id, session_id, events, bytes)
-		select id, session_id, $3, $4 from turns
-		where id = $1 and session_id = $2 and execution_id is not null and $3::bigint <= $5 and $4::bigint <= $6
-		on conflict (turn_id) do update set events = g.events+$3, bytes = g.bytes+$4
-		where not g.settled and g.events+$3 <= $5 and g.bytes+$4 <= $6`,
-		g.turn, session, g.added.Events, g.added.Bytes, MaxTurnEvents, MaxTurnBytes)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return ErrActivityLimit
-	}
-	_, err = tx.Exec(ctx, `select aviary_output($1, $2)`, g.turn, g.added.Bytes)
-	return err
-}
-
 func projectActivity(ctx context.Context, tx pgx.Tx, r Receiver, event ActivityEvent, e envelope, origin uuid.UUID) error {
 	switch event.Name {
 	case "parent.running", "parent.idle":
 		// Autonomous activity has no known parent prompt. It holds the same
-		// receiver and generation as other work, without delegating authority.
+		// receiver as other work, without delegating authority.
 		var data struct {
 			StopReason   string
 			Capabilities struct{ Cancel *struct{} }
@@ -370,7 +233,7 @@ func projectActivity(ctx context.Context, tx pgx.Tx, r Receiver, event ActivityE
 			if err != nil {
 				return err
 			}
-			_, err = tx.Exec(ctx, `insert into session_work(session_id, stream_id, start_seq, id, charged_to, parent, cancellable, state)
+			_, err = tx.Exec(ctx, `insert into session_work(session_id, stream_id, start_seq, id, origin_id, parent, cancellable, state)
 				values ($1, $2, $3, $4, $5, $6, $7, 'running')`,
 				r.Session, r.ID, event.Seq, id, origin, e.Session, data.Capabilities.Cancel != nil)
 			return err
@@ -492,7 +355,7 @@ func updateChild(ctx context.Context, tx pgx.Tx, r Receiver, seq int64, e envelo
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `insert into session_work(session_id, stream_id, start_seq, id, turn_id, child, title, description, cancellable, state, charged_to)
+		_, err = tx.Exec(ctx, `insert into session_work(session_id, stream_id, start_seq, id, turn_id, child, title, description, cancellable, state, origin_id)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, r.Session, r.ID, seq, id, optionalID(e.Work.Turn), data.Child, title, description, supported, state, origin)
 		return err
 	}
@@ -539,7 +402,7 @@ func updateTerminal(ctx context.Context, tx pgx.Tx, r Receiver, seq int64, e env
 		if err != nil {
 			return false, err
 		}
-		_, err = tx.Exec(ctx, `insert into session_work(session_id, stream_id, start_seq, id, turn_id, charged_to,
+		_, err = tx.Exec(ctx, `insert into session_work(session_id, stream_id, start_seq, id, turn_id, origin_id,
 			terminal_session, terminal_id, title, cancellable, state)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'running')`,
 			r.Session, r.ID, seq, id, optionalID(e.Work.Turn), origin, e.Session, patch.TerminalID, title, caps.Cancel != nil)

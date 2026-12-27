@@ -42,7 +42,6 @@ impl Reservation {
             after: 0,
             digest: [0; 32],
             through: 0,
-            generation: Default::default(),
             stalled_milliseconds: 0,
             waiting: Vec::new(),
         }
@@ -66,7 +65,6 @@ impl Turn {
             after: self.log.after() as i64,
             digest: self.digest,
             through: self.log.through() as i64,
-            generation: self.generated.read(self.phase == Phase::Ended),
             stalled_milliseconds: stalled,
             waiting: Vec::new(),
         }
@@ -275,6 +273,7 @@ impl Runner {
                     source: Source::Session(writer),
                     changed,
                     after,
+                    held: Duration::ZERO,
                 }));
             }
             Command::ConfirmSession { writer, through } => {
@@ -284,6 +283,14 @@ impl Runner {
                     .ok_or(Rejection::ExecutionMissing)?;
                 activity.authorize(writer)?;
                 activity.confirm(through)?;
+                return Ok(Outcome::Accepted);
+            }
+            Command::LeaveSession { writer } => {
+                let activity = session
+                    .activity
+                    .as_mut()
+                    .ok_or(Rejection::ExecutionMissing)?;
+                activity.leave(writer)?;
                 return Ok(Outcome::Accepted);
             }
             Command::StopWork {
@@ -300,6 +307,8 @@ impl Runner {
                     .as_mut()
                     .ok_or(Rejection::ExecutionMissing)?;
                 activity.authorize(writer)?;
+                // The events that wait can have its end already.
+                activity.log.hurry();
                 activity.cancel(work, attempt, prompting)?;
                 return Ok(Outcome::Accepted);
             }

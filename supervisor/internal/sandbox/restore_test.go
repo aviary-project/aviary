@@ -268,7 +268,7 @@ func (a *restoreCase) replay(e Execution, after int64, until string) []Event {
 			return errors.New("turn ended early")
 		}
 		return nil
-	})
+	}, func(time.Duration) {})
 	if !errors.Is(err, done) {
 		a.t.Fatalf("replay until %s after %d: %d events, %v", until, after, len(events), err)
 	}
@@ -327,12 +327,11 @@ func testWaitingRestore(t *testing.T, c *Client) {
 	a.resume()
 	back := a.status(a.runner.Inspect(ctx, e))
 	// The last complete second depends on when Inspect runs, even with no new events.
-	waiting.Generation.LastSecond = back.Generation.LastSecond
 	if !reflect.DeepEqual(back, waiting) {
 		t.Fatalf("expected a rewind to the previous writer and question, got %+v, want %+v", back, waiting)
 	}
 	expectRefusal(t, back.CheckReplay(end.Through), ReplayAhead)
-	expectRefusal(t, a.runner.Replay(ctx, e, end.Through, func(Event) error { return errors.New("unexpected event") }), ReplayAhead)
+	expectRefusal(t, a.runner.Replay(ctx, e, end.Through, func(Event) error { return errors.New("unexpected event") }, nil), ReplayAhead)
 	a.status(a.runner.Adopt(ctx, next))
 	a.status(a.runner.Stop(ctx, next, time.Minute))
 	alternate := a.replay(next, back.Through, "finished")

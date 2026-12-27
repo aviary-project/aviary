@@ -525,10 +525,9 @@ awake until all of this has ended.
 
 Background work is lost when the sandbox crashes or stays
 [out of reach](#when-the-sandbox-is-out-of-reach), when a turn
-[does not stop](#how-a-turn-stops) by itself, or when the work reports more
-than its [allowance](../configuration.md#turn-output). A command that only prints a
-lot goes on without its later output. The session's next turn after a loss
-restarts the harness, which continues the conversation, and stops any
+[does not stop](#how-a-turn-stops) by itself, or when the harness sends
+[too much at once](../configuration.md#output). The session's next turn after
+a loss restarts the harness, which continues the conversation, and stops any
 command that still runs.
 
 A turn after a change of the agent's model, instructions or MCP servers needs
@@ -580,13 +579,12 @@ work, and absent before the session's first turn starts.
 | `kind` | `terminal` for a command, `subagent`, or `response` for a [follow-up](#follow-ups), which this list leaves out. |
 | `title`, `description` | The command, or the harness's title and description of a subagent, cut to 300 characters each. |
 | `state` | `running`, `waiting` while a subagent waits for an answer, `ended`, or `unknown`. Unknown work with an `ended_at` was lost with its harness or its sandbox. |
-| `stop_reason` | Why a subagent or a follow-up ended, such as `end_turn` or `cancelled`, if the harness says. Of any work that was lost, `out_of_memory` if the sandbox [ran out of memory](../../operate/troubleshooting.md#turns-fail-with-out_of_memory), and `output_limit` if the harness told [more than fits](../configuration.md#turn-output). |
+| `stop_reason` | Why a subagent or a follow-up ended, such as `end_turn` or `cancelled`, if the harness says. Of any work that was lost, `out_of_memory` if the sandbox [ran out of memory](../../operate/troubleshooting.md#turns-fail-with-out_of_memory), and `output_limit` if the harness sent [too much at once](../configuration.md#output). |
 | `turn_id`, `turn_seq` | The turn that started the work, if the harness says, or the turn that a follow-up comes after. |
 | `subagent_id` | The harness's ID of a subagent, by which its messages and the [turn that gave it work](../extensions/activity/v1.md#the-events-of-a-stream) name it. |
 | `terminal_id` | The harness's ID of a command, by which the `content` of the tool call that ran it names it. |
 | `started_at`, `ended_at` | When the harness reported the start and the end of the work. |
 | `cancellable` | Whether the work can be [stopped](#stopping-background-work) by itself. |
-| `output_truncated` | `true` once later output of a command was not kept, for lack of [room](../configuration.md#turn-output). |
 | `continues` | `true` for a follow-up that goes on with the turn it comes after: that turn, or a follow-up to it, started the work that ended right before. Absent if an earlier turn started it, or if that is not known. |
 | `usage` | The [usage](#turns) of a follow-up that has ended, if the harness reported it. |
 | `cancel` | The last request to stop the work. |
@@ -640,9 +638,6 @@ has only in part, as the `excerpts` of a turn do. `at` is the place in
   ]
 }
 ```
-
-Once there is no more [room](../configuration.md#turn-output), long values
-are not kept. They have `"dropped": true` and cannot be read.
 
 Other events have the data of the harness's ACP message:
 

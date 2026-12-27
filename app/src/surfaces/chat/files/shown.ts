@@ -105,19 +105,6 @@ export function distinctOf(files: Shown[]): Shown[] {
   });
 }
 
-// A file that the server had no room to keep.
-export type Lost = Pick<Shown, "name" | "digest">;
-
-// Those among the pieces. named is as for the ones that can be read.
-export function lostIn(pieces: Block[], named?: string): Lost[] {
-  return pieces
-    .filter(({ dropped }) => dropped)
-    .map((piece) => {
-      const type = piece.mimeType ?? piece.resource?.mimeType ?? "";
-      return { name: nameOf(piece, type, named), digest: piece.digest };
-    });
-}
-
 // What the file of a piece is called: as it is named, or by the end of where
 // it is, or by what it is.
 function nameOf(block: Block, type: string, named?: string): string {

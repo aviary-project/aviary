@@ -36,12 +36,6 @@ sending, including after losing the grant reply. A successor adopts the
 recorded execution. If it is still prepared, revoke it and report an
 unknown outcome. Never grant a replacement execution for this turn.
 
-The Supervisor grants `input.output_limit` in `prepare`. Its `events`
-and `bytes` cover the same prefix as `through` and `generation.bytes`.
-They include request cancellations and a terminal event. A failed turn
-with `reason: output_limit` has a replayable end. The rate observations
-are diagnostic and do not authorize more output.
-
 Retry prepare with the original bytes of the JSON value under `input`.
 The Runner compares SHA-256 fingerprints computed locally over that value,
 including unknown fields, internal whitespace and key order. The surrounding
@@ -110,6 +104,13 @@ A `harness.ended` event closes any outstanding work and requests for that
 harness with an unknown outcome. Its `reason` is `output_limit` if the
 harness sent more at once than the Runner takes, and `disconnected`
 otherwise. Never replay the commands that started them.
+
+Send `leave_session` once nobody receives the stream any more, because
+events of it could not be saved in time. The Runner then keeps none of its
+events, cancels what it asks, and ends its reader. A turn on the same
+harness goes on, and would otherwise wait for room. A newer writer can send it
+without having opened the stream. Prepare the next turn with `fresh`.
+Repeating the command is harmless.
 
 Use `stop_work` with `work.start` to cancel one activity. A 204 response
 means the Runner sent the cancellation or already requested it. `attempt`
@@ -204,17 +205,9 @@ only if the result is the digest that it saved there.
 Send `confirm` only after committing a contiguous prefix. While more than
 8 MiB of events, of the turn and of the session together, are not confirmed,
 the Runner reads nothing more from the harness, which then waits. Each event
-counts 256 bytes more than its name and data. A writer that does not confirm
+counts 1 KiB more than its name and data. A writer that does not confirm
 every save counts the same way, and confirms well before that. A turn that
 has ended holds nothing back.
-
-`through` also counts generated events. `generation.bytes` sums the UTF-8
-bytes of their names and serialized JSON after batching, including hidden
-and terminal events. Reading or replaying an event adds nothing.
-`generation.last_second` reports events and bytes in the last complete
-second since activation. `generation.peak` gives their independent maxima
-over those fixed intervals, including the current partial interval.
-Both readings freeze with the terminal event.
 
 `stalled_milliseconds` tells how long an active turn has gone without the
 harness telling of work: text, thoughts, tool calls, plans, output of
@@ -224,6 +217,30 @@ samples, one per `input.sample_milliseconds`, which leaves out the time
 that a suspended sandbox slept. The count starts over once a person who was
 asked, also by a subagent, has answered, and once the Runner reads the
 harness again. Every state but `active` has zero.
+
+## Pace
+
+Nothing limits how much a turn or the work beside it tells in the end. Each of
+the two streams goes at 2 MiB a second, and at 8 MiB while it has some of the
+32 MiB left that it saves up when it sends less. Events count as they do
+for `confirm`, once for each time that they are sent. A new turn or a new
+reader goes on with what the stream has saved up. The Supervisor reads each
+stream at 8 MiB a second at most, whatever the Runner does.
+
+What somebody waits for goes at 8 MiB a second even with nothing saved up:
+everything from a `stop` until the turn has ended and is read, and the events
+of either stream until a question or its resolution. So do the events of the
+session until the position that a turn's `started` or terminal event tells,
+and until a `stop_work`, even if that is refused because the work has ended.
+Work that ends by itself keeps the pace, or one short task after the other
+would leave it behind.
+
+A stream that waits for its pace tells how long it did, about once a second:
+
+`held` `1250`
+
+The data is in milliseconds. The event has no ID, and is none of the numbered
+ones.
 
 ## Refusals
 

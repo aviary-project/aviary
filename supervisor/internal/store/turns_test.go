@@ -428,7 +428,7 @@ func TestConcurrentDelegationsThatWait(t *testing.T) {
 	}
 }
 
-func TestDelegatedGeneration(t *testing.T) {
+func TestDelegationOutlivesItsSessions(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	other := st.another()
@@ -467,26 +467,16 @@ func TestDelegatedGeneration(t *testing.T) {
 	if err != nil || len(cards) != 1 || cards[0].Delegation != current.Turn.Delegation {
 		t.Fatal("delegated history", cards, err)
 	}
-	check := func(executions int64) {
-		t.Helper()
-		want := store.Generation{Executions: executions, Events: 2 * executions, Bytes: 2 * executions}
-		if got, err := st.RootGeneration(ctx, root.ID); err != nil || got != want {
-			t.Fatalf("generation = %+v, %v, want %+v", got, err, want)
-		}
-	}
-	check(2)
 	st.dispatch()
 	st.authorize(grandchild.ID)
 	st.finishRecord(grandchild.ID, st.writer, done, said)
-	check(3)
-	for i, session := range []uuid.UUID{childSession.ID, root.SessionID} {
+	for _, session := range []uuid.UUID{childSession.ID, root.SessionID} {
 		if _, err := st.EndSession(ctx, session, ""); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.DeleteSession(ctx, session); err != nil {
 			t.Fatal(err)
 		}
-		check(int64(2 - i))
 	}
 	if got := st.turn(grandchild.ID); got.Delegation != (store.Delegation{Parent: child.ID, Root: root.ID}) {
 		t.Fatal("lost delegation after deleting ancestor sessions", got)

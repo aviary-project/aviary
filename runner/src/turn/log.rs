@@ -2,19 +2,17 @@
 
 use std::collections::VecDeque;
 
-use super::Event;
+use super::{Event, REQUESTED, RESOLVED, SURFACE_ANSWERED, SURFACE_CANCELLED, SURFACE_WAITING};
 use crate::control::Rejection;
-
-/// What an event takes beside its name and data, about. With it, a limit on
-/// the room of the events also limits how many there are.
-const EVENT: usize = 256;
 
 #[derive(Default)]
 pub(super) struct Log {
     /// How many events the Supervisor has confirmed, which are dropped.
     after: usize,
     events: VecDeque<Event>,
-    bytes: usize,
+    weight: usize,
+    /// Somebody waits for the events through here.
+    awaited: usize,
 }
 
 impl Log {
@@ -26,36 +24,39 @@ impl Log {
         self.after + self.events.len()
     }
 
-    pub fn len(&self) -> usize {
-        self.events.len()
+    /// What the events count together.
+    pub fn weight(&self) -> usize {
+        self.weight
     }
 
-    /// The names and the data of the events.
-    pub fn bytes(&self) -> usize {
-        self.bytes
+    /// Has the events until now go at full speed, since somebody waits for
+    /// them: a turn that starts or ends, or a person who is asked, has answered
+    /// or stops work. What an agent can bring about by itself does not count,
+    /// or one short piece of work after the other would leave the pace behind.
+    pub fn hurry(&mut self) {
+        self.awaited = self.through();
     }
 
-    /// How much room the events take.
-    pub fn room(&self) -> usize {
-        self.bytes + EVENT * self.events.len()
+    pub fn hurries(&self, after: usize) -> bool {
+        after < self.awaited
     }
 
     pub fn push(&mut self, event: Event) {
-        self.bytes += event.size();
+        let awaited = matches!(
+            event.name,
+            REQUESTED | RESOLVED | SURFACE_WAITING | SURFACE_ANSWERED | SURFACE_CANCELLED
+        );
+        self.weight += event.weight();
         self.events.push_back(event);
+        if awaited {
+            self.hurry();
+        }
     }
 
     /// The event that follows the position, if there is one yet.
     pub fn next(&self, after: usize) -> Result<Option<&Event>, Rejection> {
         let index = after.checked_sub(self.after).ok_or(Rejection::ReplayGap)?;
         Ok(self.events.get(index))
-    }
-
-    /// Takes back the events after a position, which nobody has read.
-    pub fn truncate(&mut self, through: usize) {
-        while self.through() > through {
-            self.bytes -= self.events.pop_back().expect("a later event").size();
-        }
     }
 
     /// Drops the events through a position, which are saved. Each goes to
@@ -70,7 +71,7 @@ impl Log {
         }
         while self.after < through {
             let event = self.events.pop_front().expect("confirmed event");
-            self.bytes -= event.size();
+            self.weight -= event.weight();
             self.after += 1;
             dropped(self.after, &event);
         }

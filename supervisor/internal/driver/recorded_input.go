@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"aviary/supervisor/internal/sandbox"
@@ -72,9 +73,9 @@ func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 	// for a queued resolution before one prompt retry, then let the sweep
 	// pick up any answer still unconfirmed.
 	for range 2 {
-		ready, err := d.checkRequests(ctx, r, c, input.Requests)
+		answers, ready, err := d.checkRequests(ctx, r, c, input.Requests, asked.pending)
 		if err == nil && ready {
-			err = d.actOnInput(ctx, r, c, asked.pending)
+			err = d.actOnInput(ctx, r, c, answers)
 		}
 		if !errors.Is(err, sandbox.ErrControlUnavailable) {
 			return err
@@ -116,41 +117,63 @@ func (d *Driver) settleRecovery(ctx context.Context, r *run, rec *turnRecorder) 
 	return nil
 }
 
-// A resolution can already be queued on SSE. If Inspect sees a newer
-// position, verify it before delivering an answer or suspending the actor.
-func (d *Driver) checkRequests(ctx context.Context, r *run, c *connection, open []turnrecord.Request) (bool, error) {
+// checkRequests returns which of the pending answers the runner can be given.
+// Without any, it reports whether the runner only waits for a person, so that
+// the actor can be suspended.
+func (d *Driver) checkRequests(ctx context.Context, r *run, c *connection, open, pending []turnrecord.Request) (answers []turnrecord.Request, ready bool, err error) {
+	rec := c.recording
 	var status sandbox.ExecutionStatus
-	err := d.command(ctx, r, d.config.CancelGrace, func(cmd context.Context, state *run) error {
+	err = d.command(ctx, r, d.config.CancelGrace, func(cmd context.Context, state *run) error {
+		// The runner tells the digest of what it is told to let go of. If that
+		// is the one of the record, its requests are those of the record.
+		if err := c.runner.Confirm(cmd, state.execution(), int64(rec.saved.RecordedSeq)); err != nil {
+			return err
+		}
 		var err error
 		status, err = c.runner.Inspect(cmd, state.execution())
 		return err
 	})
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
-	rec := c.recording
+	c.confirmed = rec.saved
 	if err := status.CheckReplay(int64(rec.current.through)); err != nil {
-		return false, err
+		return nil, false, err
 	}
+	if status.Digest != rec.saved.Digest {
+		return nil, false, fmt.Errorf("%w: different history through event %d", turnrecord.ErrConflict, status.After)
+	}
+	if uint64(status.Through) > rec.current.through && len(pending) != 0 {
+		// There is always more to read of a harness that tells much, and no
+		// answer waits for that. What the runner does not wait for any more
+		// has its resolution on the way.
+		rec.expect(uint64(status.Through))
+		for _, q := range pending {
+			if slices.Contains(status.Waiting, q.ID) {
+				answers = append(answers, q)
+			}
+		}
+		return answers, true, nil
+	}
+	// If Inspect sees a newer position, verify it before suspending the actor.
 	rec.observe(status)
 	if rec.target.Through > rec.current.through {
-		rec.progressAt = time.Now()
 		c.input = true
 		write, done := context.WithTimeout(ctx, storeTimeout)
 		defer done()
-		return false, rec.beginReplay(write)
+		return nil, false, rec.beginReplay(write)
 	}
 	if rec.stopping {
-		// The Runner can exhaust its output before publishing the cancellations.
-		return false, nil
+		// The Runner can stop by itself before it publishes the cancellations.
+		return nil, false, nil
 	}
 	if status.State != sandbox.Active || len(status.Waiting) != len(open) {
-		return false, fmt.Errorf("%w: inconsistent runner requests at event %d", turnrecord.ErrConflict, status.Through)
+		return nil, false, fmt.Errorf("%w: inconsistent runner requests at event %d", turnrecord.ErrConflict, status.Through)
 	}
 	for i, q := range open {
 		if status.Waiting[i] != q.ID {
-			return false, fmt.Errorf("%w: runner no longer awaits request %q", turnrecord.ErrConflict, q.ID)
+			return nil, false, fmt.Errorf("%w: runner no longer awaits request %q", turnrecord.ErrConflict, q.ID)
 		}
 	}
-	return true, nil
+	return pending, true, nil
 }

@@ -1,6 +1,6 @@
-//! Slow the producer at the pipe, before ACP can queue notifications: to a
-//! pace, and while the Supervisor has too much to save. The control channel
-//! and writes to the harness stay independent.
+//! Slow the producer at the pipe, before ACP can queue notifications: to what
+//! the runner can take in, and while the Supervisor has too much to save. The
+//! control channel and writes to the harness stay independent.
 
 use std::io;
 use std::pin::Pin;
@@ -12,7 +12,7 @@ use std::time::Duration;
 use futures::AsyncRead;
 use tokio::time::{Instant, Sleep, sleep_until};
 
-const BYTES_PER_SECOND: usize = 8 << 20;
+const BYTES_PER_SECOND: usize = 32 << 20;
 const LINES_PER_SECOND: usize = 8192;
 /// The most that the harness tells at once. The runner takes all of a line to
 /// memory, more than once over.
@@ -88,7 +88,7 @@ fn roomy(_: &Context<'_>) -> Poll<()> {
 async fn pace_before_reading_more_acp() {
     use futures::AsyncReadExt;
     for (chunk, n) in [
-        (vec![b'x'; 8192], BYTES_PER_SECOND / 8192),
+        (vec![b'x'; 65536], BYTES_PER_SECOND / 65536),
         (vec![b'\n'; 512], LINES_PER_SECOND / 512),
     ] {
         let input = futures::io::Cursor::new(chunk.repeat(n + 2));

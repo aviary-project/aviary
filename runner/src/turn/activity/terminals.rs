@@ -40,12 +40,6 @@ pub(super) struct Terminal {
 }
 
 impl Terminal {
-    pub(super) fn size(&self) -> usize {
-        self.command.as_ref().map_or(0, String::len)
-            + self.tool.as_ref().map_or(0, |id| id.0.len())
-            + self.output.len()
-    }
-
     /// Returns the turn that has the tool, unless it has ended.
     fn turn_in<'a>(&self, current: &'a mut Option<Turn>) -> Option<&'a mut Turn> {
         current
@@ -81,7 +75,12 @@ impl Activity {
 
     /// Puts what the command printed on its tool, where no more will come.
     /// Returns false if the harness was ended for it.
-    fn leave(&mut self, current: &mut Option<Turn>, from: &SessionId, mut t: Terminal) -> bool {
+    fn leave_on_tool(
+        &mut self,
+        current: &mut Option<Turn>,
+        from: &SessionId,
+        mut t: Terminal,
+    ) -> bool {
         let mut text = String::from_utf8_lossy(&t.output).into_owned();
         if t.sent.is_some() {
             t.output = std::mem::take(&mut text).into_bytes();
@@ -119,21 +118,9 @@ impl Activity {
     /// The harness is gone, and with it the commands.
     pub(super) fn leave_terminals(&mut self, current: &mut Option<Turn>) {
         for key in self.open_terminals() {
-            let t = self.take(&key).expect("an open terminal");
-            self.leave(current, &key.0, t);
+            let t = self.terminals.remove(&key).expect("an open terminal");
+            self.leave_on_tool(current, &key.0, t);
         }
-    }
-
-    /// Takes a terminal out, with what it counts towards the limit.
-    fn take(&mut self, key: &Key) -> Option<Terminal> {
-        let t = self.terminals.remove(key)?;
-        self.held -= key.0.0.len() + key.1.0.len() + t.size();
-        Some(t)
-    }
-
-    fn put(&mut self, key: Key, t: Terminal) {
-        self.held += key.0.0.len() + key.1.0.len() + t.size();
-        self.terminals.insert(key, t);
     }
 
     pub(super) fn cancel_terminal(
@@ -180,18 +167,13 @@ impl Activity {
 }
 
 impl Runner {
-    pub fn link_terminal(&self, session: &SessionId, id: &TerminalId, tool: &ToolCallId) -> bool {
+    pub fn link_terminal(&self, session: &SessionId, id: &TerminalId, tool: &ToolCallId) {
         let mut state = self.session.lock().unwrap();
-        let Some(a) = &mut state.activity else {
-            return true;
-        };
-        if let Some(t) = a.terminals.get_mut(&(session.clone(), id.clone()))
-            && t.tool.is_none()
+        if let Some(a) = &mut state.activity
+            && let Some(t) = a.terminals.get_mut(&(session.clone(), id.clone()))
         {
-            t.tool = Some(tool.clone());
-            a.held += tool.0.len();
+            t.tool.get_or_insert_with(|| tool.clone());
         }
-        a.fits(0)
     }
 
     pub fn terminal(
@@ -208,8 +190,9 @@ impl Runner {
         let Some(a) = activity else {
             return true;
         };
+        a.report();
         let key = (session.clone(), update.terminal_id.clone());
-        let mut t = a.take(&key).unwrap_or_else(|| {
+        let mut t = a.terminals.remove(&key).unwrap_or_else(|| {
             let turn = current.as_ref().filter(|_| foreground);
             let turn = turn.map(|turn| turn.execution.owner.turn_id);
             Terminal {
@@ -245,7 +228,7 @@ impl Runner {
             // An output that came as a whole can come so again, in place of
             // this one. It waits for the end.
             let going = if exited {
-                a.leave(current, session, std::mem::take(&mut t))
+                a.leave_on_tool(current, session, std::mem::take(&mut t))
             } else {
                 !append || t.output.len() < PRINTED || a.send_printed(current, &mut t)
             };
@@ -255,9 +238,9 @@ impl Runner {
             }
         }
         if !exited {
-            a.put(key, t);
+            a.terminals.insert(key, t);
         }
-        a.fits(0)
+        true
     }
 
     pub fn background(&self, from: &SessionId, state: &StateUpdate) -> bool {
@@ -276,6 +259,7 @@ impl Runner {
         let Some(a) = activity else {
             return true;
         };
+        a.report();
         for key in a.open_terminals() {
             let listed = list.as_ref().map_or(idle, |items| {
                 items.iter().any(
@@ -287,18 +271,18 @@ impl Runner {
             if key.0 != *from || !listed && !idle {
                 continue;
             }
-            let mut t = a.take(&key).expect("an open terminal");
+            let mut t = a.terminals.remove(&key).expect("an open terminal");
             let going = if listed {
                 a.promote(current, &key, &mut t)
             } else {
-                a.leave(current, from, std::mem::take(&mut t))
+                a.leave_on_tool(current, from, std::mem::take(&mut t))
             };
             self.changed.send_replace(());
             if !going {
                 return false;
             }
             if listed {
-                a.put(key, t);
+                a.terminals.insert(key, t);
             }
         }
         true
@@ -346,7 +330,7 @@ impl Activity {
             sent: t.sent.take(),
             ..Terminal::default()
         };
-        if !self.leave(current, &key.0, printed) {
+        if !self.leave_on_tool(current, &key.0, printed) {
             return false;
         }
         let Some(bodies) = self.ahead(&key.0, "terminal.update", &mut data) else {

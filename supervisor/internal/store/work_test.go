@@ -399,7 +399,7 @@ func TestWorkReads(t *testing.T) {
 	s := open(t)
 	alice := store.Person{Issuer: "local", Subject: "alice"}
 	session, r, turn := s.asked(alice)
-	storetest.Exec(t, s.database, `insert into session_work (session_id, stream_id, start_seq, id, turn_id, charged_to, terminal_session, terminal_id, cancellable, state, ended_at)
+	storetest.Exec(t, s.database, `insert into session_work (session_id, stream_id, start_seq, id, turn_id, origin_id, terminal_session, terminal_id, cancellable, state, ended_at)
 		select $1, $2, n, ('00000000-0000-7000-8000-' || lpad(n::text, 12, '0'))::uuid, $3, $3, 'parent', n::text, false, 'idle', now() from generate_series(10, 3000) n`,
 		session, r.ID, turn.ID)
 	storetest.Exec(t, s.database, `insert into session_events (session_id, stream_id, seq, harness_id, work, name, body)

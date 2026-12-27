@@ -11,6 +11,8 @@
 //!   update <json>      sends a session update as given
 //!   tool <command>     calls a tool, then reports the call completed
 //!   big <bytes>        calls a tool that returns that many bytes
+//!   spew <bytes>       does so again and again, until the session is told to
+//!                      stop
 //!   draw <bytes>       calls a tool that returns a picture of about that many
 //!                      bytes, and shows it too
 //!   flood <bytes>      thinks that many bytes at once
@@ -62,6 +64,7 @@
 //! servers that it takes besides stdio, such as "http,sse". A call of show is
 //! a tool call titled as AVIARY_MCP_TOOL_TITLE says.
 
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -96,6 +99,7 @@ fn main() {
         blocks: String::new(),
         texts: Vec::new(),
         cancels: 0,
+        stopped: HashSet::new(),
         deaf: false,
         calls: 0,
         leaving: false,
@@ -122,6 +126,8 @@ struct Harness {
     texts: Vec<String>,
     /// The session/cancel notifications received during the current turn.
     cancels: u32,
+    /// The other sessions that got one.
+    stopped: HashSet<String>,
     deaf: bool,
     /// Tool calls made by this process, for numbering them.
     calls: u32,
@@ -506,6 +512,7 @@ impl Harness {
                 } else {
                     // Receipt is observable before the script reports idle.
                     self.say(target, "cancel received");
+                    self.stopped.insert(target.to_owned());
                 }
             }
             Some(_) if !id.is_null() => send(json!({
@@ -521,6 +528,26 @@ impl Harness {
             "method": "session/update",
             "params": {"sessionId": session, "update": update},
         }));
+    }
+
+    /// Tells of a tool call that is over at once.
+    fn call(&mut self, session: &str, command: &str, output: &str) {
+        self.calls += 1;
+        let call = format!("call-{}", self.calls);
+        self.update(
+            session,
+            json!({
+                "sessionUpdate": "tool_call", "toolCallId": call, "title": command,
+                "kind": "execute", "status": "in_progress", "rawInput": {"command": command},
+            }),
+        );
+        self.update(
+            session,
+            json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": call,
+                "status": "completed", "rawOutput": {"output": output},
+            }),
+        );
     }
 
     fn say(&self, session: &str, text: &str) {
@@ -731,27 +758,13 @@ impl Harness {
                 ),
                 "notice" => self.say(session, rest),
                 "update" => self.update(session, serde_json::from_str(rest).unwrap()),
-                "tool" | "big" => {
-                    self.calls += 1;
-                    let call = format!("call-{}", self.calls);
-                    let output = match word {
-                        "big" => "x".repeat(rest.parse().unwrap_or(0)),
-                        _ => format!("ran {rest}"),
-                    };
-                    self.update(
-                        session,
-                        json!({
-                            "sessionUpdate": "tool_call", "toolCallId": call, "title": rest,
-                            "kind": "execute", "status": "in_progress", "rawInput": {"command": rest},
-                        }),
-                    );
-                    self.update(
-                        session,
-                        json!({
-                            "sessionUpdate": "tool_call_update", "toolCallId": call,
-                            "status": "completed", "rawOutput": {"output": output},
-                        }),
-                    );
+                "tool" => self.call(session, rest, &format!("ran {rest}")),
+                "big" => self.call(session, rest, &"x".repeat(rest.parse().unwrap_or(0))),
+                "spew" => {
+                    let output = "x".repeat(rest.parse().unwrap());
+                    while !self.stopped.contains(session) && !self.stopping() {
+                        self.call(session, rest, &output);
+                    }
                 }
                 "draw" => {
                     self.calls += 1;

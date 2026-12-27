@@ -14,7 +14,6 @@ const cursorAway = new TextEncoder().encode("\x1b[?25l");
 export function Output({
   read,
   over,
-  truncated,
   finding,
   onFindClose,
   onScreen,
@@ -22,7 +21,6 @@ export function Output({
 }: {
   read: Read;
   over: boolean;
-  truncated: boolean;
   finding: boolean;
   onFindClose: () => void;
   onScreen: (screen?: Screen) => void;
@@ -73,9 +71,7 @@ export function Output({
   }, [screen, read]);
 
   const silent =
-    !truncated &&
-    !read.earlier &&
-    !read.events.some((event) => printed(event)?.bytes.length);
+    !read.earlier && !read.events.some((event) => printed(event)?.bytes.length);
   return (
     <>
       {finding && screen && (

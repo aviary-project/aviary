@@ -37,7 +37,7 @@ func TestRunnerControlHTTP(t *testing.T) {
 		case 0:
 			w.Write(cases.Statuses[0])
 		case 1, 2:
-			json.NewEncoder(w).Encode(map[string]any{"execution": first, "state": Active, "after": 0, "digest": strings.Repeat("0", 64), "through": 0, "generation": Generation{}, "stalled_milliseconds": 0, "waiting": []string{}})
+			json.NewEncoder(w).Encode(map[string]any{"execution": first, "state": Active, "after": 0, "digest": strings.Repeat("0", 64), "through": 0, "stalled_milliseconds": 0, "waiting": []string{}})
 		case 3:
 			w.Write(cases.Statuses[1])
 		case 4:
@@ -69,7 +69,7 @@ func TestRunnerControlHTTP(t *testing.T) {
 		t.Fatalf("adopt: %v", err)
 	}
 	var seen []uint64
-	if err := r.Replay(ctx, next, 12, func(e Event) error { seen = append(seen, e.Seq); return nil }); err != nil || len(seen) != 1 || seen[0] != 13 {
+	if err := r.Replay(ctx, next, 12, func(e Event) error { seen = append(seen, e.Seq); return nil }, nil); err != nil || len(seen) != 1 || seen[0] != 13 {
 		t.Fatalf("events: %v %v", seen, err)
 	}
 	if err := r.AnswerApproval(ctx, next, "2", "once"); err != nil {
@@ -176,8 +176,8 @@ func TestRunnerControlRefusals(t *testing.T) {
 	if _, err := r.Prepare(ctx, foreign, Turn{Prompt: said("hello")}); !errors.Is(err, errInvalidControl) {
 		t.Fatalf("accepted foreign busy: %v", err)
 	}
-	expectRefusal(t, r.Replay(ctx, e, 0, nil), ExecutionMissing)
-	expectRefusal(t, r.Replay(ctx, e, -1, nil), InvalidRequest)
+	expectRefusal(t, r.Replay(ctx, e, 0, nil, nil), ExecutionMissing)
+	expectRefusal(t, r.Replay(ctx, e, -1, nil, nil), InvalidRequest)
 	expectRefusal(t, r.AnswerApproval(ctx, e, "01", "once"), InvalidRequest)
 	if err := r.AnswerApproval(ctx, e, "1", "once"); !errors.Is(err, errInvalidControl) {
 		t.Fatal("accepted a 200 answer")
@@ -191,7 +191,7 @@ func TestRunnerControlBrokenStreams(t *testing.T) {
 	e, _ := executions()
 	silent := saying(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	silent.quiet = 50 * time.Millisecond
-	if err := silent.Replay(ctx, e, 0, nil); !errors.Is(err, errSilent) {
+	if err := silent.Replay(ctx, e, 0, nil, nil); !errors.Is(err, errSilent) {
 		t.Errorf("silence: %v", err)
 	}
 	large := saying(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -199,11 +199,11 @@ func TestRunnerControlBrokenStreams(t *testing.T) {
 			fmt.Fprintln(w, "data: "+strings.Repeat("a", 1<<20))
 		}
 	})
-	if err := large.Replay(ctx, e, 0, nil); !errors.Is(err, ErrEventTooLarge) {
+	if err := large.Replay(ctx, e, 0, nil, nil); !errors.Is(err, ErrEventTooLarge) {
 		t.Errorf("multiline event: %v", err)
 	}
 	gap := saying(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "id: 4\nevent: started\ndata: {}\n\n") })
-	if err := gap.Replay(ctx, e, 2, nil); err == nil {
+	if err := gap.Replay(ctx, e, 2, nil, nil); err == nil {
 		t.Error("accepted a gap")
 	}
 }

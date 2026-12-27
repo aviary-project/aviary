@@ -120,16 +120,19 @@ func (a *assembly) add(event sandbox.Event) (boundary, error) {
 // The input loop owns one recorder per stream. After a failed write,
 // including a lost commit reply, resume from a fresh snapshot.
 type turnRecorder struct {
-	owner      *run
-	grace      time.Duration
-	db         *store.Store
-	writer     uuid.UUID
-	execution  sandbox.Execution
-	saved      store.TurnCheckpoint
-	current    assembly
-	repeated   *history
-	target     store.ReplayTarget
-	stopping   bool
+	owner     *run
+	grace     time.Duration
+	db        *store.Store
+	writer    uuid.UUID
+	execution sandbox.Execution
+	saved     store.TurnCheckpoint
+	current   assembly
+	repeated  *history
+	target    store.ReplayTarget
+	stopping  bool
+	// advertised is the last event that the runner is known to have, and
+	// progressAt when the stream last got nearer to it.
+	advertised uint64
 	progressAt time.Time
 	interval   time.Duration
 	flushAt    time.Time
@@ -166,13 +169,15 @@ func (r *turnRecorder) restore(ctx context.Context) error {
 }
 
 func (r *turnRecorder) append(event sandbox.Event, now time.Time) (boundary, error) {
+	if event.Seq <= r.advertised {
+		r.progressAt = now
+	}
 	if event.Seq <= r.target.Through {
 		terminal := event.Name == "finished" || event.Name == "failed"
 		wantTerminal := r.target.Finished && event.Seq == r.target.Through
 		if terminal != wantTerminal {
 			return boundary{}, fmt.Errorf("%w: terminal status at event %d", turnrecord.ErrConflict, event.Seq)
 		}
-		r.progressAt = now
 	}
 	if r.repeated != nil {
 		return boundary{}, r.verify(event)

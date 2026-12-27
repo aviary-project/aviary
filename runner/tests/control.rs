@@ -189,19 +189,11 @@ async fn replay_preserves_mixed_payloads_across_handoff() {
     let next = handoff(&first, 2);
     let adopted = status(&runner, json!({"adopt":next})).await;
     assert_eq!(adopted["through"], events.len());
-    let bytes: usize = events
-        .iter()
-        .map(|e| e.name.len() + e.data.to_string().len())
-        .sum();
-    assert_eq!(adopted["generation"]["bytes"], bytes);
     let mut full = runner.replay(&next, 0).await;
     let mut tail = runner.replay(&next, events[2].seq).await;
     let (all, rest) = tokio::join!(full.rest(), tail.rest());
     assert_eq!(all, events);
     assert_eq!(rest, events[3..]);
-    let checked = status(&runner, json!({"inspect":next})).await;
-    assert_eq!(checked["generation"]["bytes"], bytes);
-    assert_eq!(checked["generation"]["peak"], adopted["generation"]["peak"]);
 }
 
 fn digest(events: &[Event]) -> String {
@@ -288,27 +280,21 @@ fn much() -> String {
     ["big 1000000"; 12].join(" ; ")
 }
 
-const ENOUGH: u64 = 8 << 20;
-
 #[tokio::test]
 async fn a_harness_waits_until_enough_of_what_it_said_is_saved() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     let turn = runner.turn(1, &much()).await;
-    let waiting = runner.stuck(&turn, ENOUGH).await;
-    let (through, bytes) = (&waiting["through"], &waiting["generation"]["bytes"]);
+    let (mut seen, waiting) = runner.stuck(&turn).await;
     assert_eq!(waiting["state"], "active");
-    assert!(bytes.as_u64() < Some(ENOUGH + (2 << 20)), "{bytes} bytes");
+    let bytes = sent(&seen);
+    assert!(bytes < 10 << 20, "{bytes} bytes");
 
     // Reading alone makes no room, and neither does another writer.
-    let mut events = runner.replay(&turn, 0).await;
-    let mut seen = Vec::new();
-    for _ in 0..through.as_u64().unwrap() {
-        seen.push(events.next().await.unwrap());
-    }
     let next = handoff(&turn, 2);
     status(&runner, json!({"adopt":next})).await;
-    assert_eq!(runner.stuck(&next, ENOUGH).await["through"], *through);
+    let (again, still) = runner.stuck(&next).await;
+    assert_eq!((&again, &still["through"]), (&seen, &waiting["through"]));
 
     runner.confirm(&next, seen.last().unwrap().seq).await;
     seen.extend(runner.replay(&next, seen.len() as u64).await.rest().await);
@@ -323,7 +309,7 @@ async fn a_harness_that_waits_can_be_ended() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     let turn = runner.turn(1, &much()).await;
-    let waiting = runner.stuck(&turn, ENOUGH).await;
+    let (_, waiting) = runner.stuck(&turn).await;
     status(&runner, stop_within(&turn, 100)).await;
     let events = runner.replay(&turn, 0).await.rest().await;
     assert_eq!(ending(&events).name, "failed");

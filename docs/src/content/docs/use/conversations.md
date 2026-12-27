@@ -41,6 +41,18 @@ waits for it. A turn also waits while you have as many sessions at work as
 the installation allows, or while no worker has [room](../operate/capacity.md).
 The app shows below the message what it waits for.
 
+## Long tasks
+
+A turn runs for as long as the agent needs, unless the installation sets a
+[time limit](../reference/configuration.md#limits). You can close the app and
+come back to it.
+
+The agent's files are saved when its session goes to sleep, which is never
+while it works. If the sandbox runs out of memory or its node fails, what
+the agent wrote since the session last slept is lost. Have an agent that
+works for hours keep its results outside of the sandbox as it goes, such as
+by pushing commits.
+
 ## Background work
 
 An agent can leave a command or a subagent running when its turn ends, such

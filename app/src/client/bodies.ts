@@ -117,11 +117,10 @@ function filed(
     ...(resource && {
       resource: { ...resource, text: undefined, blob: undefined },
     }),
-    url: ref.dropped ? undefined : bodyPath(base, ref, encoded),
+    url: bodyPath(base, ref, encoded),
     // The end of the text can stand for a byte or two less.
     size: encoded ? Math.floor((ref.end * 3) / 4) : ref.end,
     digest: ref.sha256,
-    dropped: ref.dropped,
   };
 }
 

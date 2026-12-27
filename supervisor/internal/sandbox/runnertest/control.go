@@ -48,7 +48,7 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 	for op, raw = range commands {
 	}
 	switch op {
-	case "session_events", "stop_work", "confirm_session", "answer_session_approval":
+	case "session_events", "stop_work", "confirm_session", "answer_session_approval", "leave_session":
 		if rn.runners.SessionControl != nil {
 			rn.runners.SessionControl(w, r, op, raw)
 			return
@@ -168,7 +168,7 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 			rn.runners.mu.Unlock()
 		}
 	}
-	state, after, through, generated := "prepared", 0, 0, 0
+	state, after, through := "prepared", 0, 0
 	var stalled time.Duration
 	var digest [sha256.Size]byte
 	waiting := []string{}
@@ -216,9 +216,6 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		after, digest = t.confirmed, t.digest
-		for _, e := range t.events {
-			generated += len(e.name) + len(e.data)
-		}
 		state = "active"
 		if t.stops > 0 {
 			state = "stopping"
@@ -233,7 +230,7 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	answer(w, 200, map[string]any{"execution": c.execution, "state": state, "after": after, "digest": hex.EncodeToString(digest[:]), "through": through, "generation": map[string]int{"bytes": generated}, "stalled_milliseconds": stalled.Milliseconds(), "waiting": waiting})
+	answer(w, 200, map[string]any{"execution": c.execution, "state": state, "after": after, "digest": hex.EncodeToString(digest[:]), "through": through, "stalled_milliseconds": stalled.Milliseconds(), "waiting": waiting})
 }
 
 // confirm drops the events through a position, of which the runner keeps only

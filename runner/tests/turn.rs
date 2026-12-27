@@ -35,17 +35,15 @@ fn the_values_of_the_contract_are_whole_with_their_bodies() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn idle_reports_cannot_exhaust_a_turn_waiting_for_approval() {
+async fn a_turn_that_waits_for_approval_reports_nothing() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    // Room for a second of reports, as they go on until the harness asks.
-    let input = json!({"prompt":prompt("ask"),"sample_milliseconds":20,
-        "output_limit":{"events":50,"bytes":65536}});
+    let input = json!({"prompt":prompt("ask"),"sample_milliseconds":20});
     let execution = runner.turn_with(1, input).await;
     let mut log = runner.replay(&execution, 0).await;
     log.until("approval.requested").await;
-    // More reporting intervals than the entire event allowance.
-    time::sleep(Duration::from_millis(1200)).await;
+    // Many reporting intervals.
+    time::sleep(Duration::from_millis(500)).await;
     let status = status(&runner, json!({"inspect":execution})).await;
     assert_eq!(status["waiting"], json!(["1"]));
     runner.answer(&execution, "1", "once").await;
@@ -54,41 +52,39 @@ async fn idle_reports_cannot_exhaust_a_turn_waiting_for_approval() {
     assert_eq!(ending(&tail).name, "finished");
 }
 
+/// A call with an ID that is too long to pass on, though it has to stay whole.
+fn too_long() -> String {
+    let call = json!({"sessionUpdate":"tool_call","toolCallId":"x".repeat(70_000),"title":"ls"});
+    format!("update {call}")
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn output_limit_stops_only_the_current_harness_and_keeps_the_prefix() {
+async fn a_value_that_is_too_long_ends_only_its_harness() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    for (seq, script, events, bytes) in [
-        (1, "say one two three ; deaf ; sleep 60000", 4, 4096),
-        (2, "say one two ; big 4096 ; sleep 60000", 100, 1024),
-    ] {
-        let input =
-            json!({"prompt": prompt(script), "output_limit":{"events":events, "bytes":bytes}});
-        let execution = runner.turn_with(seq, input).await;
+    let title = format!("title {}", "long ".repeat(600_000));
+    for (seq, value) in [(1, too_long()), (2, title)] {
+        let script = format!("deaf ; say one two ; {value} ; sleep 60000");
+        let execution = runner.turn(seq, &script).await;
         let log = runner.events(&execution).await;
-        let expected = if seq == 1 { "one two " } else { "one two" };
-        assert_eq!(said(&log), expected);
-        assert_eq!(log.last().unwrap().name, "failed");
-        assert_eq!(log.last().unwrap().data["reason"], "output_limit");
+        assert_eq!(said(&log), "one two");
+        assert_eq!(ending(&log).name, "failed");
+        assert_eq!(ending(&log).data["reason"], "output_limit");
+        let message = ending(&log).data["message"].as_str().unwrap();
+        assert!(message.contains("too long"), "{message}");
         let seen = status(&runner, json!({"inspect":execution})).await;
         assert_eq!(seen["state"], "finished");
         assert_eq!(seen["through"], log.len());
-        assert!(log.len() <= events);
-        assert!(seen["generation"]["bytes"].as_u64().unwrap() <= bytes);
-        let replay = runner.events(&execution).await;
-        assert_eq!(names(&log), names(&replay));
-        assert_eq!(said(&replay), expected);
+        assert_eq!(runner.events(&execution).await, log);
     }
     assert_eq!(said(&runner.run(3, "say next").await), "next");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn output_limit_keeps_room_to_cancel_published_requests_once() {
+async fn a_harness_that_is_ended_has_its_requests_cancelled_once() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let input = json!({"prompt": prompt("ask 3"), "output_limit":{"events":6,"bytes":8192}});
-    let execution = runner.turn_with(1, input).await;
-    let events = runner.events(&execution).await;
+    let events = runner.run(1, &format!("offer 2 ; {}", too_long())).await;
     assert_eq!(
         names(&events),
         [
@@ -393,7 +389,7 @@ async fn time_that_the_harness_is_not_read_is_not_without_progress() {
     let runner = start(runner(&home)).await;
     let much = ["big 1000000"; 12].join(" ; ");
     let turn = runner.turn_with(1, counted(&much)).await;
-    let waiting = runner.stuck(&turn, 8 << 20).await;
+    let (_, waiting) = runner.stuck(&turn).await;
     assert_eq!(waiting["stalled_milliseconds"], 0, "{waiting}");
 }
 
@@ -1199,7 +1195,7 @@ async fn value_that_a_plan_leaves_out_is_gone() {
 async fn long_text_is_many_events() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let text = "가나다 ".repeat(20_000);
+    let text = "가나다 ".repeat(5_000);
     for (seq, batch) in [(1, 0), (2, 50)] {
         let script = format!("think {text} ; say {text}");
         let input = json!({"prompt": prompt(&script), "batch_milliseconds": batch});
@@ -1239,6 +1235,35 @@ async fn long_approval_request_goes_ahead_of_its_event() {
     assert_eq!(told.last().unwrap().data["tool_call"]["title"], title);
     runner.answer(&execution, "1", "once").await;
     assert_eq!(said(&events.rest().await), "once");
+}
+
+/// No amount is too much for a turn, which goes at full speed at first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_can_tell_more_than_it_saves_up() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let results = 40;
+    let much = vec!["big 1000000"; results].join(" ; ");
+    let execution = runner.turn(1, &format!("{much} ; say done")).await;
+    let mut stream = runner.replay(&execution, 0).await;
+    let before = time::Instant::now();
+    let mut unsaved = 0;
+    let mut told = 0;
+    let end = loop {
+        let event = stream.next().await.expect("the end of the turn");
+        told += usize::from(event.name == "tool.update");
+        unsaved += event.data.to_string().len();
+        if unsaved > 1 << 20 {
+            runner.confirm(&execution, event.seq).await;
+            unsaved = 0;
+        }
+        if matches!(event.name.as_str(), "finished" | "failed") {
+            break event;
+        }
+    };
+    let took = before.elapsed();
+    assert_eq!((end.name.as_str(), told), ("finished", results));
+    assert!(took >= Duration::from_secs(4), "{took:?}");
 }
 
 /// One line of the harness has a limit. The turn says so, and the next one

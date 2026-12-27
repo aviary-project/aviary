@@ -55,7 +55,7 @@ func (c *connection) openRecord(ctx context.Context, d *Driver, r *run, runner *
 	c.input = c.input || rec.saved.RecordedSeq != 0
 	c.runner = runner
 	c.confirmed = store.TurnCheckpoint{}
-	c.stream = replay(ctx, runner, status, rec.saved)
+	c.stream = replay(ctx, runner, status, d.heldBack(ctx, r.turn.SessionID, r.turn.Sender, r.turn.ID.String()))
 	c.stallsAt = d.stallsAt(status.Stalled)
 	return nil
 }
@@ -66,7 +66,7 @@ const (
 	confirmBytes = 1 << 20
 	// eventBytes is what an event counts beside its name and data. The runner
 	// counts the same to hold its harness back.
-	eventBytes = 256
+	eventBytes = 1 << 10
 )
 
 // confirm has the runner drop what is saved. A runner that cannot be told
@@ -87,8 +87,27 @@ func (c *connection) confirm(ctx context.Context) error {
 
 // A stopping Runner still owes a terminal event after replay catches up.
 func (r *turnRecorder) observe(status sandbox.ExecutionStatus) {
+	r.expect(uint64(status.Through))
 	r.target = store.ReplayTarget{Through: uint64(status.Through), Finished: status.State == sandbox.Finished}
 	r.stopping = status.State == sandbox.Stopping
+}
+
+// expect has the stream come through the event, or be given up after a while
+// without progress. It need not have done so before anything else goes on.
+func (r *turnRecorder) expect(through uint64) {
+	if r.current.through >= r.advertised {
+		r.progressAt = time.Now()
+	}
+	r.advertised = through
+}
+
+// overdue returns when a stream that has not come through all that the runner
+// advertised is given up, unless it gets nearer before.
+func (r *turnRecorder) overdue(grace time.Duration) time.Time {
+	if r == nil || r.current.through >= r.advertised && r.repeated == nil {
+		return time.Time{}
+	}
+	return r.progressAt.Add(grace)
 }
 
 // Don't republish replayed events. Continue from the database copy, which

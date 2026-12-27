@@ -416,7 +416,8 @@ const (
 	// FailureMessageLost means that the store does not have the turn's
 	// message, so that the turn did not run: its sender sends it again.
 	FailureMessageLost = "message_lost"
-	// FailureOutputLimit means the turn exhausted its generation budget.
+	// FailureOutputLimit means the harness told more at once than the runner
+	// takes, which ended the harness.
 	FailureOutputLimit = "output_limit"
 	// FailureRunner means that the runner failed in some other way.
 	FailureRunner = "runner_error"

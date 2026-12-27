@@ -58,12 +58,6 @@ type Limits struct {
 	Places, PlacesPerSender int
 }
 
-// What one turn can generate.
-const (
-	MaxTurnEvents = 32768
-	MaxTurnBytes  = 32 << 20
-)
-
 // A request can have this many delegated turns that have not ended, and go
 // through as many in a row. The latter stops agents that keep calling each
 // other, as a hop limit does.
@@ -332,18 +326,6 @@ func (s *Store) Turn(ctx context.Context, id uuid.UUID) (Turn, error) {
 
 func (s *Store) HasUnfinishedTurn(ctx context.Context, sessionID uuid.UUID) (bool, error) {
 	return s.queries.HasUnfinishedTurn(ctx, sessionID)
-}
-
-// Generation counts granted executions and their committed Runner events.
-type Generation struct {
-	Executions, Events, Bytes int64
-}
-
-// RootGeneration measures the retained turns of an original request.
-// A child can still be running after the root has ended.
-func (s *Store) RootGeneration(ctx context.Context, root uuid.UUID) (Generation, error) {
-	row, err := s.queries.RootGeneration(ctx, root)
-	return Generation(row), err
 }
 
 // Turns returns up to limit turns of the session with sequence numbers below

@@ -132,16 +132,17 @@ func (r *Runner) command(ctx context.Context, want Execution, cmd command) (Exec
 }
 
 // Replay resumes strictly after the saved cursor. The writer can lose
-// the stream on adoption, so EOF alone does not establish completion.
-func (r *Runner) Replay(ctx context.Context, e Execution, after int64, each func(Event) error) error {
+// the stream on adoption, so EOF alone does not establish completion. held is
+// called with each time for which the pace of the stream held events back.
+func (r *Runner) Replay(ctx context.Context, e Execution, after int64, each func(Event) error, held func(time.Duration)) error {
 	if !e.valid() || after < 0 {
 		return &ControlError{Reason: InvalidRequest}
 	}
-	return r.stream(ctx, command{Events: &replay{e, after}}, after, nil, each)
+	return r.stream(ctx, command{Events: &replay{e, after}}, after, nil, each, held)
 }
 
-func (r *Runner) stream(ctx context.Context, cmd command, after int64, opened func(), each func(Event) error) error {
-	return r.readEvents(ctx, uint64(after), each, func(ctx context.Context) (*http.Response, error) {
+func (r *Runner) stream(ctx context.Context, cmd command, after int64, opened func(), each func(Event) error, held func(time.Duration)) error {
+	return r.readEvents(ctx, uint64(after), each, held, func(ctx context.Context) (*http.Response, error) {
 		answer, err := r.sendControl(ctx, cmd)
 		if err != nil {
 			return nil, err

@@ -2,8 +2,7 @@ import { useMemo } from "react";
 import type { Block } from "../../../client/api.ts";
 import { useApi } from "../../../shell/queries.ts";
 import { Carried } from "../files/Carried.tsx";
-import { NotKept } from "../files/NotKept.tsx";
-import { filesIn, given, lostIn } from "../files/shown.ts";
+import { filesIn, given } from "../files/shown.ts";
 import styles from "./TurnView.module.css";
 
 // What the agent gave that is not text: what it gave whole, as a picture,
@@ -11,11 +10,10 @@ import styles from "./TurnView.module.css";
 export function Given({ pieces }: { pieces: Block[] }) {
   const api = useApi();
   const files = useMemo(() => filesIn(api, pieces), [api, pieces]);
-  const named = pieces.filter((piece) => !piece.dropped && !given(api, piece));
+  const named = pieces.filter((piece) => !given(api, piece));
   return (
     <>
       {files.length > 0 && <Carried files={files} side="start" />}
-      <NotKept files={lostIn(pieces)} />
       {named.map((piece, index) => {
         const name = piece.title || piece.name || piece.uri || piece.type;
         return (

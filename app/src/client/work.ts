@@ -196,7 +196,7 @@ export async function withOutput(
 ): Promise<WorkEvent[]> {
   const at = events.findLastIndex((event) => printed(event)?.anew);
   const ref = events[at]?.bodies?.find(({ at }) => at === "/output/data");
-  if (!ref || ref.dropped) return events;
+  if (!ref) return events;
   const bytes = await (await read(ref, (kept / 4) * 3)).arrayBuffer();
   const { data, ...event } = events[at]!;
   const output: Printed = { bytes: new Uint8Array(bytes) };

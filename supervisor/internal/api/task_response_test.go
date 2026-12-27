@@ -870,7 +870,7 @@ func TestFollowUpsWithoutRoom(t *testing.T) {
 	database := storetest.New(t)
 	ctx, st, turn, _ := recordedTurnIn(t, database)
 	stream := uuid.New()
-	storetest.Exec(t, database, `insert into session_work (session_id, stream_id, start_seq, charged_to, parent, cancellable, state, id)
+	storetest.Exec(t, database, `insert into session_work (session_id, stream_id, start_seq, origin_id, parent, cancellable, state, id)
 		values ($1, $2, 1, $3, 's', false, 'running', gen_random_uuid())`, turn.SessionID, stream, turn.ID)
 	body := `{"data":{"text":"` + strings.Repeat("x", 200<<10) + `"}}`
 	storetest.Exec(t, database, `insert into session_events (session_id, stream_id, seq, harness_id, work, name, body)

@@ -138,8 +138,8 @@ func (s *Store) AwaitModel(ctx context.Context, session uuid.UUID) error {
 	return err
 }
 
-// A sleeping session may still need its last generation grant settled.
-// The receiver retires it before attempting to connect to the Runner.
+// The receiver of a session that sleeps with nothing left to receive is
+// among them too. It retires before connecting to the Runner.
 func (s *Store) Receiving(ctx context.Context) ([]uuid.UUID, error) {
 	rows, err := s.pool.Query(ctx, `select r.session_id from session_receivers r
 		join sessions s on s.id = r.session_id
@@ -244,20 +244,9 @@ func (s *Store) LoseActivity(ctx context.Context, session uuid.UUID, uid, reason
 // A prompt can time out before the first event announcing its child arrives.
 // Recheck the prefix at retirement even if the receiver appeared idle.
 func (s *Store) RetireReceiver(ctx context.Context, r Receiver) (bool, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `update session_receivers r set listening = false, tail_until = null, model_until = null, recover_by = null
+	tag, err := s.pool.Exec(ctx, `update session_receivers r set listening = false, tail_until = null, model_until = null, recover_by = null
 		where session_id = $1 and stream_id = $2 and control_seq = $3 and listening and not busy
 		and through >= required_through and greatest(tail_until, model_until, '-infinity') <= now()
 		and exists (select from turns t where t.id = r.turn_id and t.ended_at is not null)`, r.Session, r.ID, r.Control)
-	if err != nil || tag.RowsAffected() == 0 {
-		return false, err
-	}
-	if _, err = tx.Exec(ctx, `select aviary_settle_generation($1, false)`, r.Session); err != nil {
-		return false, err
-	}
-	return true, tx.Commit(ctx)
+	return err == nil && tag.RowsAffected() != 0, err
 }

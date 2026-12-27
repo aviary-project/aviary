@@ -73,7 +73,8 @@ create table session_work (
     -- so that a list can continue across Runner streams.
     id uuid not null,
     turn_id uuid,
-    charged_to uuid not null,
+    -- The turn that began it, or if that is not known the last one by then.
+    origin_id uuid not null,
     parent text,
     child text,
     terminal_session text,
@@ -84,8 +85,6 @@ create table session_work (
 
     state text not null,
     stop_reason text,
-    -- Its later output was not kept.
-    output_truncated boolean not null default false,
     started_at timestamptz not null default now(),
     ended_at timestamptz,
     cancel_issuer text,
@@ -111,7 +110,7 @@ create index session_work_ended on session_work (session_id, ended_at, id) where
 create index session_work_exits on session_work (session_id, stream_id, ended_at)
     where terminal_id is not null and state = 'idle';
 -- A response that the agent began by itself follows a turn.
-create index session_work_responses on session_work (session_id, charged_to, id) where parent is not null;
+create index session_work_responses on session_work (session_id, origin_id, id) where parent is not null;
 create index session_work_usage on session_work (started_at) where total_tokens is not null;
 
 create table session_questions (
@@ -152,7 +151,6 @@ begin
         except select e.stream_id, n->>'body' from session_events e, jsonb_array_elements(e.bodies) n
         where e.session_id = target and e.bodies is not null) unnamed
     where b.session_id = target and b.owner = unnamed.owner and b.body = unnamed.body;
-    perform aviary_settle_generation(target, true);
 end
 $$;
 -- +goose StatementEnd

@@ -586,25 +586,17 @@ function Detail({
           Loading…
         </p>
       ) : terminal ? (
-        <>
-          <Output
-            read={read}
-            over={!!work.ended_at}
-            truncated={!!work.output_truncated}
-            finding={finding}
-            onFindClose={() => {
-              setFinding(false);
-              area.current?.focus();
-            }}
-            onScreen={setScreen}
-            onEarlier={more.earlier}
-          />
-          {work.output_truncated && (
-            <p className={styles.note} role="status">
-              Later output was not kept
-            </p>
-          )}
-        </>
+        <Output
+          read={read}
+          over={!!work.ended_at}
+          finding={finding}
+          onFindClose={() => {
+            setFinding(false);
+            area.current?.focus();
+          }}
+          onScreen={setScreen}
+          onEarlier={more.earlier}
+        />
       ) : (
         <Tail
           first={read.first}
