@@ -1,6 +1,6 @@
 ---
 title: Spaces
-description: How to create the spaces that hold agents or declare them with Space resources, who uses each, its secret store, and what deleting one deletes.
+description: How to create the spaces that hold agents or declare them with Space resources, who uses each, its secret stores, and what deleting one deletes.
 ---
 
 A space holds agents, model providers and MCP servers, and the sessions of
@@ -86,22 +86,40 @@ Kubernetes RBAC on `accessrules.aviary.io` decides who may declare rules.
 Whoever can create one in the namespace of a declared space can make
 themselves its editor.
 
-## A space's secret store
+## Secret stores
 
 A space can keep the keys and header values of its providers and MCP
-servers in a Vault or OpenBao server of its own, as the keys of one secret
-in a KV version 2 secrets engine. The Space names the secret, and a
-Kubernetes Secret in its namespace that holds the token for reading it:
+servers in a Vault or OpenBao server, as the keys of a secret in a KV version
+2 secrets engine. An editor registers the secret as a secret store of the
+space, with a token that reads it:
+
+```bash
+aviary --space team-a secret-stores create vault \
+  --address https://vault.example.com --path team-a/aviary --token-file ./token
+aviary --space team-a providers create --name openai \
+  --url https://api.openai.com/v1 --api-key-ref vault/openai
+```
+
+`aviary secret-stores check` tells whether the store can be read and has the
+keys that the space's values name. The Supervisors keep what they read for 30
+seconds, so a changed value takes effect within that time. While a store does
+not answer, they go on with what they read last.
+
+A `SecretStore` resource declares a store of a declared space, with its token
+in a Kubernetes Secret of the namespace:
 
 ```yaml
+apiVersion: aviary.io/v1alpha1
+kind: SecretStore
+metadata:
+  name: vault
+  namespace: team-a
 spec:
-  secretProvider:
-    vault:
-      address: https://vault.example.com
-      mount: secret
-      path: team-a/aviary
-      token:
-        secretRef: {name: vault, key: token}
+  vault:
+    address: https://vault.example.com
+    path: team-a/aviary
+    token:
+      secretRef: {name: vault, key: token}
 ```
 
 The Supervisors read no Secrets until a RoleBinding in the namespace lets
@@ -124,24 +142,16 @@ subjects:
 ```
 
 The chart's ClusterRole `aviary-secrets` covers every Secret of the
-namespace, and whoever can change the Space can have any of them sent, as the
-token, to an address of their own. To let the Supervisors read only some, bind
-a Role of your own that names them.
+namespace, and whoever can change a SecretStore there can have any of them
+sent, as the token, to an address of their own. To let the Supervisors read
+only some, bind a Role of your own that names them.
 
-`mount` defaults to `secret`, and the token can also be given in plain text
-as `token: {value: …}`. The space's providers and servers then name a value
-by its key, such as
-`--api-key-ref openai`. The Supervisors cache what they read for 30 seconds,
-so a changed value takes effect within that time. The Space's condition
-`SecretProviderReady` tells whether the store can be read, and the space's
-editors can [check](../reference/api/registry.md#check-a-spaces-secret-store)
-which of the keys that its values name the store has.
+The condition `Ready` of a SecretStore tells whether the store can be read.
 
 :::caution
-An editor of the space can send any value of the secret to any endpoint, by
-naming its key in a provider at that endpoint. Give each space a token that
-reads only the space's secret: a broader token lets whoever can change the
-Space read more by changing the path.
+An editor of the space can send any value of a store to any endpoint, by
+naming its key in a provider at that endpoint. Use a token that reads only the
+space's secret.
 :::
 
 ## What is in a space
@@ -159,8 +169,8 @@ delete the agents, providers and MCP servers, and then delete the atespace.
 This cannot be undone.
 
 In a new cluster that continues with the database of another, the spaces
-are still there, with their access rules. Until you declare them again, they
-have no secret store, and are changed and deleted by hand.
+are still there with what is in them. Until you declare them again, they are
+changed and deleted by hand.
 
 Uninstalling the chart keeps the `Space` definition, so uninstalling does not
 delete spaces. To delete them as well, do that first: without a Supervisor, a

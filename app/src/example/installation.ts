@@ -1,5 +1,12 @@
 // An example of an installation, for development without one and for tests.
-import type { Agent, McpServer, Me, Provider, Space } from "../client/api.ts";
+import type {
+  Agent,
+  McpServer,
+  Me,
+  Provider,
+  SecretStore,
+  Space,
+} from "../client/api.ts";
 import type { Handler } from "./answer.ts";
 import { issuer } from "./provider.ts";
 
@@ -19,25 +26,30 @@ export const me: Me = {
   },
 };
 
-// The spaces that declare a secret store: the person edits two of them.
-const withStore = ["payments", "platform", "support"];
-
 export const spaces: Space[] = Object.entries(me.roles ?? {}).map(
-  ([name, role]) => ({
-    name,
-    created_at: "2026-12-01T09:00:00Z",
-    role,
-    ...(withStore.includes(name) && {
-      secret_provider: {
-        vault: {
-          address: "https://vault.example.com",
-          mount: "secret",
-          path: `${name}/aviary`,
-        },
-      },
-    }),
-  }),
+  ([name, role]) => ({ name, created_at: "2026-12-01T09:00:00Z", role }),
 );
+
+// The secret stores of the spaces that have one, of which the person edits two.
+// One has another besides.
+export const secretStores: Record<string, SecretStore[]> = Object.fromEntries(
+  ["payments", "platform", "support"].map((space) => [
+    space,
+    [
+      ...(space === "platform" ? [storeAt("shared", "shared/models")] : []),
+      storeAt("vault", `${space}/aviary`),
+    ],
+  ]),
+);
+
+function storeAt(name: string, path: string): SecretStore {
+  return {
+    name,
+    vault: { address: "https://vault.example.com", mount: "secret", path },
+    created_at: "2026-12-01T09:00:00Z",
+    updated_at: "2026-12-01T09:00:00Z",
+  };
+}
 
 // An agent's name, description, harness, model and MCP servers.
 type Registered = [string, string, string, string, string[]];
@@ -204,8 +216,8 @@ export const mcpServers: McpServer[] = Object.entries(registered).flatMap(
       created_at: "2026-12-01T09:00:00Z",
       updated_at: "2026-12-01T09:00:00Z",
       // One runs in the sandbox, and the others are at a gateway, which
-      // takes a token for each: a key of the space's secret store where the
-      // space has one.
+      // takes a token for each: a key of a secret store where the space has
+      // one.
       ...(name === "browser"
         ? { transport: "stdio", command: "npx", args: ["@example/browser"] }
         : {
@@ -214,9 +226,9 @@ export const mcpServers: McpServer[] = Object.entries(registered).flatMap(
             headers: [
               {
                 name: "authorization",
-                secret: withStore.includes(space)
-                  ? { key: name }
-                  : { stored: true as const },
+                ...(space in secretStores
+                  ? { store_ref: { name: "vault", key: name } }
+                  : { secret: { stored: true as const } }),
               },
             ],
           }),
@@ -230,13 +242,15 @@ export const mcpServers: McpServer[] = Object.entries(registered).flatMap(
 export const providers: Provider[] = Object.entries(registered).flatMap(
   ([space, rows], spaceIndex) => {
     if (rows.length === 0) return [];
-    const stored = withStore.includes(space);
+    const stored = space in secretStores;
     const at = { created_at: "2026-12-01T09:00:00Z" };
     const listed: Omit<Provider, "id" | "space" | "updated_at">[] = [
       {
         name: "openai",
         url: "https://api.openai.com/v1",
-        api_key: { secret: stored ? { key: "openai" } : { stored: true } },
+        api_key: stored
+          ? { store_ref: { name: "vault", key: "openai" } }
+          : { secret: { stored: true } },
         ...at,
       },
       {
@@ -254,7 +268,10 @@ export const providers: Provider[] = Object.entries(registered).flatMap(
               url: "https://llm-gateway.example.com/platform/v1",
               headers: [
                 { name: "x-team", value: "platform" },
-                { name: "x-gateway-key", secret: { key: "gateway" } },
+                {
+                  name: "x-gateway-key",
+                  store_ref: { name: "shared", key: "gateway" },
+                },
               ],
               auth: "user_token",
               ...at,

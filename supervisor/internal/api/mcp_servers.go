@@ -59,11 +59,10 @@ func (a *api) serverOf(ctx context.Context, request v1.McpServer, had *store.Mcp
 		}
 		read.ID, had = id, &store.McpServer{}
 	}
-	space, err := a.spaceOf(ctx, request.Space, read.Space)
-	if err != nil {
+	var err error
+	if read.Space, err = a.spaceOf(ctx, request.Space, read.Space); err != nil {
 		return store.McpServer{}, err
 	}
-	read.Space = space
 	switch request.Transport {
 	case v1.TransportHTTP:
 		if request.Command != "" || len(request.Args) > 0 || len(request.Env) > 0 {
@@ -73,12 +72,11 @@ func (a *api) serverOf(ctx context.Context, request v1.McpServer, had *store.Mcp
 			return store.McpServer{}, err
 		}
 		keeps := had.Transport == store.TransportHTTP && had.URL == request.URL
-		var err error
-		name, err := a.spaceName(ctx, read.Space)
+		space, err := a.store.Space(ctx, read.Space)
 		if err != nil {
 			return store.McpServer{}, err
 		}
-		if read.Headers, err = a.headersOf(ctx, request.Headers, maxServerHeaders, true, had.Headers, keeps, read.HeaderPlace, name); err != nil {
+		if read.Headers, err = a.headersOf(ctx, request.Headers, maxServerHeaders, true, had.Headers, keeps, read.HeaderPlace, space); err != nil {
 			return store.McpServer{}, err
 		}
 		read.URL = request.URL

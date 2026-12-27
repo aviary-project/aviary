@@ -40,9 +40,9 @@ Each key or header value is stored in one of three ways:
   secrets only if the installation has an encryption key.
 - **Plain text**, which the API shows to anyone who can read the provider.
   Use it only for values that are not secret.
-- **A key in the space's secret store**, where the space
-  [declares one](../operate/spaces.md#a-spaces-secret-store):
-  `--api-key-ref openai`, or `--header-ref NAME=KEY` for a header.
+- **A key of a [secret store](../operate/spaces.md#secret-stores)** of the
+  space: `--api-key-ref vault/openai`, or `--header-ref NAME=vault/team` for a
+  header.
 
 ## The user's token in place of a key
 

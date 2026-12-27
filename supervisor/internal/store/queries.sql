@@ -1,6 +1,6 @@
 -- name: CreateProvider :one
-insert into providers (id, space_id, name, url, headers, api_key, api_key_sealed, api_key_ref, auth)
-values (@id, @space_id, @name, @url, sqlc.narg(headers), sqlc.narg(api_key), sqlc.narg(api_key_sealed), sqlc.narg(api_key_ref), @auth)
+insert into providers (id, space_id, name, url, headers, api_key, auth)
+values (@id, @space_id, @name, @url, sqlc.narg(headers), sqlc.narg(api_key), @auth)
 returning *;
 
 -- name: GetProvider :one
@@ -15,8 +15,8 @@ order by created_at, id;
 -- name: ReplaceProvider :one
 -- Returns no row if the provider does not exist, or if @if_updated_at is not
 -- null and the provider was last updated at another time.
-update providers set name = @name, url = @url, headers = sqlc.narg(headers), api_key = sqlc.narg(api_key),
-       api_key_sealed = sqlc.narg(api_key_sealed), api_key_ref = sqlc.narg(api_key_ref), auth = @auth, updated_at = now()
+update providers set name = @name, url = @url, headers = sqlc.narg(headers), api_key = sqlc.narg(api_key), auth = @auth,
+       updated_at = now()
 where id = @id and (sqlc.narg(if_updated_at)::timestamptz is null or updated_at = sqlc.narg(if_updated_at))
 returning *;
 
@@ -1722,8 +1722,26 @@ returning *;
 -- name: DeleteAccessRule :exec
 delete from access_rules where space_id = @space_id and name = @name;
 
--- name: DeleteAccessRulesOfSpace :exec
-delete from access_rules where space_id = @space_id;
+-- name: DeleteHeldBySpace :exec
+-- Deletes what the space holds that nothing of a deleted one needs any more.
+with rules as (delete from access_rules where access_rules.space_id = @space_id)
+delete from secret_stores where secret_stores.space_id = @space_id;
+
+-- name: ListSecretStores :many
+select * from secret_stores where space_id = @space_id order by name;
+
+-- name: GetSecretStore :one
+select * from secret_stores where space_id = @space_id and name = @name;
+
+-- name: PutSecretStore :one
+insert into secret_stores (space_id, name, address, mount, path, token, declared)
+values (@space_id, @name, @address, @mount, @path, @token, @declared)
+on conflict (space_id, name) do update set address = excluded.address, mount = excluded.mount, path = excluded.path,
+    token = excluded.token, declared = excluded.declared, updated_at = now()
+returning *;
+
+-- name: DeleteSecretStore :exec
+delete from secret_stores where space_id = @space_id and name = @name;
 
 -- name: LockSpace :exec
 -- Holds the space of the name, whether there is one or not, until the

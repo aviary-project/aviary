@@ -45,6 +45,7 @@ type spaceScreen struct {
 
 // held is what a space holds, as far as the caller may see it.
 type held struct {
+	stores    []v1.SecretStore
 	providers []v1.Provider
 	servers   []v1.McpServer
 	agents    []v1.Agent
@@ -172,6 +173,9 @@ func (s *spaceScreen) load() tea.Cmd {
 func holdings(e *env, space v1.Space) (held, error) {
 	var h held
 	var err error
+	if h.stores, err = e.api.SecretStores(e.ctx, space.Name); err != nil {
+		return h, err
+	}
 	if h.agents, err = e.api.Agents(e.ctx, space.Name); err != nil {
 		return h, err
 	}
@@ -182,8 +186,28 @@ func holdings(e *env, space v1.Space) (held, error) {
 	return h, err
 }
 
+// storesLoaded are the secret stores of a space, read again.
+type storesLoaded struct {
+	stores []v1.SecretStore
+	err    error
+}
+
+// loadStores reads the secret stores of the space for the screen. An event that
+// the space changed can be for them, and does not have them.
+func loadStores(to screen, e *env, space v1.Space) tea.Cmd {
+	return func() tea.Msg {
+		stores, err := e.api.SecretStores(e.ctx, space.Name)
+		return toMsg{to, storesLoaded{stores, err}}
+	}
+}
+
 func (s *spaceScreen) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
+	case storesLoaded:
+		if msg.err == nil {
+			s.held.stores = msg.stores
+			s.menu.set(s.entries())
+		}
 	case spaceWatched:
 		first := !s.watched
 		s.watched = true
@@ -292,6 +316,7 @@ func (s *spaceScreen) follow(change spaceChange) tea.Cmd {
 		return s.load()
 	case event.Space != nil:
 		s.space = *event.Space
+		return loadStores(s, s.env, s.space)
 	case event.Session != nil:
 		s.shown = put(s.shown, *event.Session, func(each v1.Session) string { return each.ID })
 		s.fillRecent()
@@ -417,7 +442,7 @@ func (s *spaceScreen) open(entry int) tea.Cmd {
 	case 4:
 		return push(newSpaceSessions(s.env, s.space, s.held.agents))
 	}
-	return push(newSecretStore(s.env, s.space))
+	return push(newSecretStores(s.env, s.space))
 }
 
 // entries returns the rows of the menu: each view, with what it holds.
@@ -434,15 +459,11 @@ func (s *spaceScreen) entries() []string {
 		return mutedStyle.Render(strings.Join(shown, ", "))
 	}
 	h := s.held
-	store := mutedStyle.Render("none")
-	if vault := vaultOf(s.space); vault != nil {
-		store = mutedStyle.Render(vault.Address + "  " + vault.Mount + "/" + vault.Path)
-	}
 	return []string{
 		pad("Agents", 18) + pad(strconv.Itoa(len(h.agents)), 5) + names(len(h.agents), func(i int) string { return h.agents[i].Name }),
 		pad("Model providers", 18) + pad(strconv.Itoa(len(h.providers)), 5) + names(len(h.providers), func(i int) string { return h.providers[i].Name }),
 		pad("MCP servers", 18) + pad(strconv.Itoa(len(h.servers)), 5) + names(len(h.servers), func(i int) string { return serverNames[i] }),
-		pad("Secret store", 23) + store,
+		pad("Secret stores", 18) + pad(strconv.Itoa(len(h.stores)), 5) + names(len(h.stores), func(i int) string { return h.stores[i].Name }),
 		pad("Sessions", 18) + mutedStyle.Render("every agent's, the last active first"),
 	}
 }
@@ -475,15 +496,6 @@ func (s *spaceScreen) hints() []hint {
 
 func (s *spaceScreen) help() []helpSection {
 	return helpOf("Space", []hint{
-		{"enter", "open the view or the recent session under the cursor"}, {"↓ from the last view", "recent sessions, ↑ back"}, {"a", "agents"}, {"p", "model providers"}, {"m", "MCP servers"}, {"s", "secret store"}, {"l", "all the sessions"}, {"r", "reload"},
+		{"enter", "open the view or the recent session under the cursor"}, {"↓ from the last view", "recent sessions, ↑ back"}, {"a", "agents"}, {"p", "model providers"}, {"m", "MCP servers"}, {"s", "secret stores"}, {"l", "all the sessions"}, {"r", "reload"},
 	}, true)
-}
-
-// vaultOf returns the Vault secret that the space's secret store is, if it
-// has one.
-func vaultOf(space v1.Space) *v1.VaultSecret {
-	if space.SecretProvider == nil {
-		return nil
-	}
-	return space.SecretProvider.Vault
 }

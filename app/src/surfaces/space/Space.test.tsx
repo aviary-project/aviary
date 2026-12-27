@@ -30,11 +30,11 @@ test("opens the settings of a space beside its name: what it is, and what it has
   await waitFor(() => expect(row("Model providers")).toBe("Model providers4"));
   await waitFor(() => expect(row("MCP servers")).toBe("MCP servers24"));
 
-  // The secret store that it declares has a page of its own.
-  await user.click(within(page).getByRole("link", { name: "platform/aviary" }));
-  await screen.findByRole("region", { name: "Secret store" });
-  expect(history.location.pathname).toBe("/s/platform/manage/secret-store");
-  expect(tab("Secret store")!.getAttribute("aria-current")).toBe("page");
+  // Its secret stores have a page of their own.
+  await user.click(within(page).getByRole("link", { name: "2" }));
+  await screen.findByRole("region", { name: "Secret stores" });
+  expect(history.location.pathname).toBe("/s/platform/manage/secret-stores");
+  expect(tab("Secret stores")!.getAttribute("aria-current")).toBe("page");
   expect(
     sidebar()
       .getByRole("link", { name: "Connections" })
@@ -42,24 +42,29 @@ test("opens the settings of a space beside its name: what it is, and what it has
   ).toBe("page");
 });
 
-test("lists the keys of the secret store that a space names, those that it lacks first", async () => {
+test("lists the keys of a secret store that a space names, those that it lacks first", async () => {
   const user = userEvent.setup();
-  open("/s/platform/manage/secret-store");
-  const store = await screen.findByRole("region", { name: "Secret store" });
+  open("/s/platform/manage/secret-stores");
+  const store = await screen.findByRole("region", { name: "Secret stores" });
   expect(within(store).getByText("https://vault.example.com")).toBeTruthy();
+  // The space has two, of which one shows.
+  expect(within(store).getByText("shared/models")).toBeTruthy();
+  expect(await within(store).findByText("Reached")).toBeTruthy();
+  expect(rows(store).map(cells)).toEqual([
+    ["gateway", "gatewayx-gateway-key header", "Found"],
+  ]);
+  await user.click(
+    within(store).getByRole("combobox", { name: "Secret store" }),
+  );
+  await user.click(await screen.findByRole("option", { name: "vault" }));
   expect(within(store).getByText("platform/aviary")).toBeTruthy();
   expect(await within(store).findByText("Reached")).toBeTruthy();
   const keys = () => rows(store).map(cells);
-  expect(keys()).toHaveLength(25);
+  expect(keys()).toHaveLength(24);
   expect(keys()[0]).toEqual([
     "pagerduty",
     "pagerdutyauthorization header",
     "Missing",
-  ]);
-  expect(keys()).toContainEqual([
-    "gateway",
-    "gatewayx-gateway-key header",
-    "Found",
   ]);
   expect(keys()).toContainEqual(["openai", "openai", "Found"]);
   await user.click(within(store).getByRole("radio", { name: /^Missing/ }));
@@ -70,10 +75,11 @@ test("lists the keys of the secret store that a space names, those that it lacks
 });
 
 test("does not tell a key as missing while the secret store is not reached", async () => {
-  open("/s/platform/manage/secret-store", {
+  open("/s/payments/manage/secret-stores", {
     send: async (input, init) => {
       const response = await exampleFetch(input, init);
-      if (!String(input).endsWith("/secret-store/check")) return response;
+      if (!String(input).endsWith("/secret-stores/vault/check"))
+        return response;
       const { keys } = (await response.json()) as { keys: { key: string }[] };
       return Response.json({
         reached: false,
@@ -82,7 +88,7 @@ test("does not tell a key as missing while the secret store is not reached", asy
       });
     },
   });
-  const store = await screen.findByRole("region", { name: "Secret store" });
+  const store = await screen.findByRole("region", { name: "Secret stores" });
   expect(await within(store).findByText("Not reached")).toBeTruthy();
   expect(within(store).getByText("permission denied")).toBeTruthy();
   expect(new Set(rows(store).map((row) => cells(row)[2]))).toEqual(
@@ -103,17 +109,17 @@ test("shows a member what a space is, without what only its editors check", asyn
     "Namedefault",
   );
   expect(within(page).getByText("Member")).toBeTruthy();
-  expect(within(page).getByText("None")).toBeTruthy();
+  expect(await within(page).findByText("None")).toBeTruthy();
   await user.click(sidebar().getByRole("link", { name: "Connections" }));
   await screen.findByRole("region", { name: "Model providers" });
   expect(tab("MCP servers")).toBeTruthy();
-  expect(tab("Secret store")).toBeNull();
+  expect(tab("Secret stores")).toBeNull();
 
-  // Where the space declares a store, a member sees where it is and what
-  // names its keys, and does not check it.
+  // Where the space has a store, a member sees where it is and what names its
+  // keys, and does not check it.
   first.close();
-  open("/s/support/manage/secret-store", { send });
-  const store = await screen.findByRole("region", { name: "Secret store" });
+  open("/s/support/manage/secret-stores", { send });
+  const store = await screen.findByRole("region", { name: "Secret stores" });
   expect(within(store).getByText("support/aviary")).toBeTruthy();
   expect(within(store).queryByRole("button")).toBeNull();
   expect(rows(store).map(cells)).toContainEqual(["openai", "openai"]);
@@ -135,7 +141,7 @@ test("lists the model providers of a space to its editors, with whether each ans
       "anthropichttps://api.anthropic.com/v1Stored secret9 agents3 models",
       "gatewayhttps://llm-gateway.example.com/platform/v1Sender's tokenNo agents3 models",
       "localhttp://localhost:8000/v1No key7 agents2 models",
-      "openaihttps://api.openai.com/v1Secret store · openai12 agents3 models",
+      "openaihttps://api.openai.com/v1Secret store · vault/openai12 agents3 models",
     ]),
   );
 
@@ -267,7 +273,7 @@ test("shows the MCP servers of a space to its members: where each is with what i
   expect(has(at, "URL")).toBe("https://mcp.example.com/github");
   // What authorizes its requests is told only where it is not its headers.
   expect(within(at).queryByText("Authorization")).toBeNull();
-  expect(has(at, "Headers")).toBe("authorizationSecret store · github");
+  expect(has(at, "Headers")).toBe("authorizationSecret store · vault/github");
   expect(has(at, "Used by")).toBe("bug-reproducer");
   expect(within(at).queryByRole("textbox")).toBeNull();
 
@@ -410,6 +416,42 @@ test("registers a model provider after a check, changes it unless someone else d
     within(used).getByRole<HTMLButtonElement>("button", { name: "Delete" })
       .disabled,
   ).toBe(true);
+});
+
+test("names a key of one of the space's secret stores in a model provider", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/manage/providers/new");
+  const form = await screen.findByRole("region", {
+    name: "New model provider",
+  });
+  const write = (name: string, text: string) =>
+    user.type(within(form).getByRole("textbox", { name }), text);
+  await write("Name", "shared");
+  await write("URL", "https://api.openai.com/v1");
+  await user.click(
+    within(form).getByRole("combobox", { name: "How the key is kept" }),
+  );
+  expect(
+    screen
+      .getAllByRole("option")
+      .map((option) => option.textContent)
+      .filter((name) => name?.startsWith("Secret store")),
+  ).toEqual(["Secret store shared", "Secret store vault"]);
+  await user.click(screen.getByRole("option", { name: "Secret store shared" }));
+  await user.click(within(form).getByRole("button", { name: "Register" }));
+  expect(within(form).getByText("Give a key")).toBeTruthy();
+  await write("Key", "models");
+  await user.click(within(form).getByRole("button", { name: "Register" }));
+  const saved = await screen.findByRole("region", { name: "shared" });
+  expect(
+    within(saved).getByRole("combobox", { name: "How the key is kept" })
+      .textContent,
+  ).toBe("Secret store shared");
+  const list = screen.getByRole("region", { name: "Model providers" });
+  const row = await within(list).findByRole("link", { name: "shared" });
+  expect(row.closest('[role="row"]')!.textContent).toContain(
+    "Secret store · shared/models",
+  );
 });
 
 test("registers an MCP server at a URL or as a command, and deletes one, which its agents lose", async () => {

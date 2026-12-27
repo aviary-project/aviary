@@ -93,31 +93,46 @@ type Space struct {
 	// Role is the caller's role in the space where callers sign in: "editor"
 	// or "member", or empty for an administrator without one.
 	Role string `json:"role,omitempty"`
-	// SecretProvider is the secret store that the space declares, if it
-	// declares one, whose keys the values of its model providers and MCP
-	// servers can name.
-	SecretProvider *SecretProvider `json:"secret_provider,omitempty"`
 }
 
-// SecretProvider is a space's secret store, as the space declares it.
-type SecretProvider struct {
-	// Vault is a secret of a Vault or OpenBao server, whose keys hold the
-	// values.
-	Vault *VaultSecret `json:"vault,omitempty"`
+// SecretStore is a secret store of a space, whose keys the values of the space's
+// model providers and MCP servers can name.
+type SecretStore struct {
+	// Name is the store's name in the space, which does not change: lowercase
+	// letters, digits and hyphens.
+	Name string `json:"name"`
+	// Vault is the secret whose keys hold the values.
+	Vault VaultSecret `json:"vault"`
+	// Declared is set if a SecretStore resource declares the store, which is then
+	// changed and deleted only there.
+	Declared  bool      `json:"declared,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // VaultSecret is a secret of a Vault or OpenBao server's KV version 2
 // secrets engine.
 type VaultSecret struct {
 	Address string `json:"address"`
-	// Mount is the mount path of the secrets engine, and Path the path of
-	// the secret below it.
+	// Mount is the mount path of the secrets engine, "secret" if a request leaves
+	// it out, and Path the path of the secret below it.
 	Mount string `json:"mount"`
 	Path  string `json:"path"`
+	// Token is the token with which the Supervisors read the secret. Responses
+	// do not show it, however it was given: they have it as a stored secret,
+	// which a request that replaces the store gives back to keep the token, while
+	// the rest stays the same.
+	Token *Credential `json:"token,omitempty"`
+}
+
+// SecretStores is the response that lists the secret stores of a space, in the
+// order of their names.
+type SecretStores struct {
+	SecretStores []SecretStore `json:"secret_stores"`
 }
 
 // SecretStoreCheck is the response that tells what the Supervisor found as it
-// read a space's secret store, as the turns' requests would: whether it read
+// read a secret store of a space, as the turns' requests would: whether it read
 // the store, and which of the keys that the values of the space's model
 // providers and MCP servers name the store has. It has no values.
 type SecretStoreCheck struct {
@@ -178,21 +193,31 @@ type Header struct {
 
 // Credential is a value that the egress gateway puts into the requests to
 // an endpoint, such as a header's: in plain text in Value, which responses
-// show, or in Secret, which they do not. Sandboxes get neither.
+// show, in Secret, which they do not, or named where it is kept. Sandboxes get
+// none.
 type Credential struct {
 	Value  string  `json:"value,omitempty"`
 	Secret *Secret `json:"secret,omitempty"`
+	// StoreRef names a key of a secret store of the space.
+	StoreRef *KeyRef `json:"store_ref,omitempty"`
+	// SecretRef names a key of a Kubernetes Secret in the namespace of the space,
+	// which only what a resource declares does. No request can give one.
+	SecretRef *KeyRef `json:"secret_ref,omitempty"`
 }
 
 // Secret is a value that responses do not show. A request gives it in Value,
 // and the installation stores it encrypted. A response has Stored in its
 // place, which a request that replaces the resource gives back to keep the
-// value, while the resource's URL stays the same. Or Key names the value by
-// its key in the secret store of the resource's space, which responses show.
+// value, while the resource's URL stays the same.
 type Secret struct {
 	Value  string `json:"value,omitempty"`
 	Stored bool   `json:"stored,omitempty"`
-	Key    string `json:"key,omitempty"`
+}
+
+// KeyRef names a key of what has the name.
+type KeyRef struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
 }
 
 // Provider is a model provider: a model endpoint and what the requests to it

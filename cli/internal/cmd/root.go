@@ -142,8 +142,8 @@ space.`,
 	flags.StringVarP(&o.output, "output", "o", "table", "output format: table, json or yaml")
 	flags.StringVar(&o.space, "space", "", "the space to create in and to list (default $AVIARY_SPACE)")
 	command.AddCommand(
-		harnessesCommand(o), spacesCommand(o), accessRulesCommand(o), providersCommand(o), mcpCommand(o), agentsCommand(o), sessionsCommand(o),
-		chatCommand(o), shellCommand(o), cpCommand(o), tuiCommand(o), loginCommand(o), logoutCommand(o), whoamiCommand(o),
+		harnessesCommand(o), spacesCommand(o), accessRulesCommand(o), secretStoresCommand(o), providersCommand(o), mcpCommand(o), agentsCommand(o),
+		sessionsCommand(o), chatCommand(o), shellCommand(o), cpCommand(o), tuiCommand(o), loginCommand(o), logoutCommand(o), whoamiCommand(o),
 	)
 	return command
 }

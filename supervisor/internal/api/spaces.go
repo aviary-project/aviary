@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,7 +13,6 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
-	"aviary/supervisor/internal/vault"
 )
 
 // Spaces says how the installation's spaces are made.
@@ -24,18 +21,6 @@ type Spaces struct {
 	// set.
 	Registry *spaces.Registry
 	Editable bool
-	// Declared tells when what Spaces declare changes, or is nil if the
-	// installation follows no Spaces.
-	Declared Declared
-}
-
-// Declared tells when the Spaces change. It is implemented by
-// *spaces.Reconciler.
-type Declared interface {
-	HasSynced() bool
-	// Watch calls changed with the name of each space whose Space comes,
-	// changes or goes.
-	Watch(changed func(name string))
 }
 
 // unnamed is the space of a request that names none.
@@ -74,10 +59,7 @@ func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
 // do everything.
 func (a *api) spaceShown(ctx context.Context, space store.Space) (v1.Space, bool) {
 	role := a.roleIn(ctx, space)
-	shown := v1.Space{
-		Name: space.Name, CreatedAt: space.CreatedAt, Declared: space.Declared, Role: role.String(),
-		SecretProvider: a.secretProviderOf(space.Name),
-	}
+	shown := v1.Space{Name: space.Name, CreatedAt: space.CreatedAt, Declared: space.Declared, Role: role.String()}
 	return shown, role != noRole || a.allSpaces(ctx)
 }
 
@@ -209,94 +191,6 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 			return nil
 		}
 	}
-}
-
-// secretProviderOf returns where the secret store that the space declares
-// is, or nil if it declares none.
-func (a *api) secretProviderOf(space string) *v1.SecretProvider {
-	store, found := a.secrets.Stores.Of(space)
-	if !found {
-		return nil
-	}
-	mount := store.Mount
-	if mount == "" {
-		mount = vault.DefaultMount
-	}
-	return &v1.SecretProvider{Vault: &v1.VaultSecret{Address: store.Address, Mount: mount, Path: store.Path}}
-}
-
-// checkSecretStore reads the secret store that the space declares anew, as
-// the egress gateway reads it for values, and tells which of the keys that
-// the values of the space's model providers and MCP servers name it has,
-// without the values. Only the space's editors check it.
-func (a *api) checkSecretStore(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
-	if errors.Is(err, store.ErrNotFound) {
-		return noSpace(r.PathValue("space"))
-	}
-	if err != nil {
-		return err
-	}
-	if err := a.mayInNamed(r.Context(), space.ID, editorRole); err != nil {
-		return err
-	}
-	if !a.secrets.Stores.Has(space.Name) {
-		return refusal(http.StatusNotFound, "not_found", fmt.Sprintf("the space %q declares no secret store", space.Name))
-	}
-	named, err := a.secretKeys(r.Context(), space.ID)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), checkWait)
-	defer cancel()
-	checked := v1.SecretStoreCheck{Keys: []v1.SecretKey{}}
-	held, err := a.secrets.Stores.Keys(ctx, space.Name)
-	switch {
-	case r.Context().Err() != nil:
-		return r.Context().Err()
-	case err != nil:
-		// The store's errors run over several lines.
-		checked.Reason = strings.Join(strings.Fields(err.Error()), " ")
-	default:
-		checked.Reached = true
-	}
-	for _, key := range named {
-		checked.Keys = append(checked.Keys, v1.SecretKey{Key: key, Present: held[key]})
-	}
-	respond(w, http.StatusOK, checked)
-	return nil
-}
-
-// secretKeys returns the keys of the space's secret store that the values of
-// its model providers and MCP servers name, sorted.
-func (a *api) secretKeys(ctx context.Context, space uuid.UUID) ([]string, error) {
-	providers, err := a.store.Providers(ctx, space)
-	if err != nil {
-		return nil, err
-	}
-	servers, err := a.store.McpServers(ctx, space)
-	if err != nil {
-		return nil, err
-	}
-	var keys []string
-	name := func(headers []store.Header) {
-		for _, header := range headers {
-			if header.Ref != "" {
-				keys = append(keys, header.Ref)
-			}
-		}
-	}
-	for _, provider := range providers {
-		if provider.APIKey.Ref != "" {
-			keys = append(keys, provider.APIKey.Ref)
-		}
-		name(provider.Headers)
-	}
-	for _, server := range servers {
-		name(server.Headers)
-	}
-	slices.Sort(keys)
-	return slices.Compact(keys), nil
 }
 
 // spaceOf returns the space of a resource that a request creates, or

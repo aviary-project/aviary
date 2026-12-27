@@ -194,6 +194,18 @@ conditions:
 {{- end }}
 
 {{/*
+The schema of what names a key of a Secret in the namespace of the resource.
+*/}}
+{{- define "aviary.secretRef" -}}
+description: A key of a Secret in this namespace, which a RoleBinding must let the Supervisors read.
+type: object
+required: [name, key]
+properties:
+  name: {type: string, minLength: 1}
+  key: {type: string, minLength: 1}
+{{- end }}
+
+{{/*
 The rule for the names of what a space holds.
 */}}
 {{- define "aviary.heldName" -}}

@@ -116,14 +116,77 @@ func (l LockedSpace) DeleteAccessRule(ctx context.Context, space uuid.UUID, name
 	return l.queries.DeleteAccessRule(ctx, db.DeleteAccessRuleParams{SpaceID: space, Name: name})
 }
 
-// Delete deletes the space with its access rules and its agents, as DeleteAgent
-// does. What is left of the space is deleted next, until EmptySpace records that
-// nothing is.
+// SecretStores returns the secret stores of the space, in the order of their
+// names.
+func (s *Store) SecretStores(ctx context.Context, space uuid.UUID) ([]SecretStore, error) {
+	return secretStores(ctx, s.queries, space)
+}
+
+// SecretStores is as that of Store.
+func (l LockedSpace) SecretStores(ctx context.Context, space uuid.UUID) ([]SecretStore, error) {
+	return secretStores(ctx, l.queries, space)
+}
+
+func secretStores(ctx context.Context, queries *db.Queries, space uuid.UUID) ([]SecretStore, error) {
+	rows, err := queries.ListSecretStores(ctx, space)
+	if err != nil {
+		return nil, err
+	}
+	stores := make([]SecretStore, len(rows))
+	for i, row := range rows {
+		if stores[i], err = secretStoreFrom(row, nil); err != nil {
+			return nil, err
+		}
+	}
+	return stores, nil
+}
+
+// SecretStore returns the secret store of the name in the space. It returns
+// ErrNotFound if there is none.
+func (s *Store) SecretStore(ctx context.Context, space uuid.UUID, name string) (SecretStore, error) {
+	return secretStoreFrom(s.queries.GetSecretStore(ctx, db.GetSecretStoreParams{SpaceID: space, Name: name}))
+}
+
+// PutSecretStore creates the secret store in its space, or replaces the one of
+// its name.
+func (l LockedSpace) PutSecretStore(ctx context.Context, store SecretStore) (SecretStore, error) {
+	token, err := json.Marshal(store.Token)
+	if err != nil {
+		return SecretStore{}, err
+	}
+	return secretStoreFrom(l.queries.PutSecretStore(ctx, db.PutSecretStoreParams{
+		SpaceID: store.Space, Name: store.Name, Address: store.Address, Mount: store.Mount, Path: store.Path, Token: token,
+		Declared: store.Declared,
+	}))
+}
+
+// DeleteSecretStore deletes the secret store of the name in the space.
+func (l LockedSpace) DeleteSecretStore(ctx context.Context, space uuid.UUID, name string) error {
+	return l.queries.DeleteSecretStore(ctx, db.DeleteSecretStoreParams{SpaceID: space, Name: name})
+}
+
+func secretStoreFrom(row db.SecretStore, err error) (SecretStore, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SecretStore{}, ErrNotFound
+	}
+	if err != nil {
+		return SecretStore{}, err
+	}
+	store := SecretStore{
+		Space: row.SpaceID, Name: row.Name, Address: row.Address, Mount: row.Mount, Path: row.Path, Declared: row.Declared,
+		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+	}
+	return store, json.Unmarshal(row.Token, &store.Token)
+}
+
+// Delete deletes the space with its access rules, its secret stores and its
+// agents, as DeleteAgent does. What is left of the space is deleted next, until
+// EmptySpace records that nothing is.
 func (l LockedSpace) Delete(ctx context.Context, id uuid.UUID) error {
 	if err := l.queries.DeleteSpace(ctx, id); err != nil {
 		return err
 	}
-	if err := l.queries.DeleteAccessRulesOfSpace(ctx, id); err != nil {
+	if err := l.queries.DeleteHeldBySpace(ctx, id); err != nil {
 		return err
 	}
 	return l.queries.DeleteAgentsOfSpace(ctx, id)

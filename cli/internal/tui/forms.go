@@ -343,9 +343,29 @@ type providerAnswers struct {
 	name, url, kept, key, storeKey string
 }
 
-// providerForm returns the form that registers a provider in the space, or
-// changes had.
-func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
+// storesFor returns the names of the secret stores that the values of a form can
+// name: those of the space, and those that the values name already, which may be
+// gone.
+func storesFor(stores []v1.SecretStore, key *v1.Credential, headers []v1.Header) []string {
+	var names []string
+	for _, from := range stores {
+		names = append(names, from.Name)
+	}
+	named := func(value *v1.Credential) {
+		if value != nil && value.StoreRef != nil && !slices.Contains(names, value.StoreRef.Name) {
+			names = append(names, value.StoreRef.Name)
+		}
+	}
+	named(key)
+	for _, header := range headers {
+		named(&header.Credential)
+	}
+	return names
+}
+
+// providerForm returns the form that registers a provider in the space, whose
+// secret stores its values can name, or changes had.
+func providerForm(e *env, space v1.Space, held []v1.SecretStore, had *v1.Provider) *formScreen {
 	a := &providerAnswers{kept: keptNone}
 	// opened is when the provider was last replaced as the form read it.
 	var opened time.Time
@@ -354,10 +374,12 @@ func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 	}
 	made := new(string)
 	var kept []v1.Header
+	var key *v1.Credential
 	if had != nil {
-		kept = had.Headers
+		kept, key = had.Headers, had.APIKey
 	}
-	headers := newHeaderList(kept, vaultOf(space) != nil)
+	stores := storesFor(held, key, kept)
+	headers := newHeaderList(kept, stores)
 	// given returns the provider that the form gives.
 	given := func() (v1.Provider, error) {
 		provider := v1.Provider{Space: space.Name, Name: strings.TrimSpace(a.name), URL: strings.TrimSpace(a.url)}
@@ -373,8 +395,8 @@ func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 		case had.Auth == v1.AuthUserToken:
 			a.kept = keptToken
 		case had.APIKey == nil:
-		case had.APIKey.Secret != nil && had.APIKey.Secret.Key != "":
-			a.kept, a.storeKey = keptStore, had.APIKey.Secret.Key
+		case had.APIKey.StoreRef != nil:
+			a.kept, a.storeKey = keptStore, had.APIKey.StoreRef.Name+"/"+had.APIKey.StoreRef.Key
 		case had.APIKey.Secret != nil:
 			a.kept = keptStored
 		default:
@@ -388,15 +410,15 @@ func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 	if had != nil && a.kept == keptStored {
 		options = append(options, huh.NewOption("The stored key, as it is", keptStored))
 	}
-	if vaultOf(space) != nil {
-		options = append(options, huh.NewOption("A key of the space's secret store", keptStore))
+	if len(stores) > 0 {
+		options = append(options, huh.NewOption("A key of a secret store", keptStore))
 	}
 	options = append(options, huh.NewOption("The token of each turn's sender", keptToken))
 	return &formScreen{
 		env:  e,
 		name: title,
 		build: func() *huh.Form {
-			return huh.NewForm(
+			groups := []*huh.Group{
 				huh.NewGroup(
 					huh.NewInput().Title("Name").Value(&a.name).Validate(required("a name")),
 					huh.NewInput().Title("URL").Description("The base URL of the model endpoint.").
@@ -406,10 +428,11 @@ func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 				huh.NewGroup(
 					huh.NewInput().Title("Key").EchoMode(huh.EchoModePassword).Value(&a.key).Validate(required("the key")),
 				).WithHideFunc(func() bool { return a.kept != keptPlain && a.kept != keptSecret }),
-				huh.NewGroup(
-					huh.NewInput().Title("Key of the secret store").Value(&a.storeKey).Validate(required("a key")),
-				).WithHideFunc(func() bool { return a.kept != keptStore }),
-			)
+			}
+			if len(stores) > 0 {
+				groups = append(groups, huh.NewGroup(storeKeyInput(stores, &a.storeKey)).WithHideFunc(func() bool { return a.kept != keptStore }))
+			}
+			return huh.NewForm(groups...)
 		},
 		headers:  headers,
 		created:  made,
@@ -445,6 +468,25 @@ func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 	}
 }
 
+// storeKeyInput returns the field that names a key of one of the secret stores, of
+// which there is at least one.
+func storeKeyInput(stores []string, value *string) *huh.Input {
+	return huh.NewInput().Title("Secret store and key").Description("As STORE/KEY, such as " + stores[0] + "/openai.").Value(value).
+		Validate(func(text string) error {
+			_, err := storeKeyOf(stores, text)
+			return err
+		})
+}
+
+// storeKeyOf reads STORE/KEY, a key of one of the secret stores.
+func storeKeyOf(stores []string, text string) (*v1.KeyRef, error) {
+	named, err := client.KeyRef(text)
+	if err == nil && !slices.Contains(stores, named.Name) {
+		err = fmt.Errorf("the space has no secret store %s", named.Name)
+	}
+	return named, err
+}
+
 // credentialOf returns a key, as a form's answers keep it, and the
 // authorization that goes with it.
 func credentialOf(kept, value, storeKey string) (*v1.Credential, string) {
@@ -454,7 +496,9 @@ func credentialOf(kept, value, storeKey string) (*v1.Credential, string) {
 	case keptSecret:
 		return &v1.Credential{Secret: &v1.Secret{Value: value}}, ""
 	case keptStore:
-		return &v1.Credential{Secret: &v1.Secret{Key: strings.TrimSpace(storeKey)}}, ""
+		// The form has checked it.
+		named, _ := client.KeyRef(storeKey)
+		return &v1.Credential{StoreRef: named}, ""
 	case keptStored:
 		return &v1.Credential{Secret: &v1.Secret{Stored: true}}, ""
 	case keptToken:
@@ -468,9 +512,9 @@ type serverAnswers struct {
 	name, transport, url, auth, command, args, env string
 }
 
-// serverForm returns the form that registers an MCP server in the space, or
-// changes had.
-func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
+// serverForm returns the form that registers an MCP server in the space, whose
+// secret stores its values can name, or changes had.
+func serverForm(e *env, space v1.Space, held []v1.SecretStore, had *v1.McpServer) *formScreen {
 	a := &serverAnswers{transport: v1.TransportHTTP, auth: keptNone}
 	// opened is when the server was last replaced as the form read it.
 	var opened time.Time
@@ -482,7 +526,7 @@ func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
 	if had != nil {
 		kept = had.Headers
 	}
-	headers := newHeaderList(kept, vaultOf(space) != nil)
+	headers := newHeaderList(kept, storesFor(held, nil, kept))
 	// given returns the server that the form gives.
 	given := func() (v1.McpServer, error) {
 		server := v1.McpServer{Space: space.Name, Name: strings.TrimSpace(a.name), Transport: a.transport}

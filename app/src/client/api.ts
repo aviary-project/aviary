@@ -40,12 +40,19 @@ export interface Space {
   declared?: boolean;
   // The caller's role in the space. An administrator may have none.
   role?: Role;
-  // The secret store that the space declares, if it declares one: where
-  // the server is, the mount of its secrets engine, and the path of the
-  // secret.
-  secret_provider?: {
-    vault?: { address: string; mount: string; path: string };
-  };
+}
+
+// A secret store of a space, whose keys the values of the space's providers
+// and MCP servers can name: where the server is, the mount of its secrets
+// engine, and the path of the secret.
+export interface SecretStore {
+  name: string;
+  vault: { address: string; mount: string; path: string };
+  // Whether a SecretStore resource declares it, which is then changed only
+  // there.
+  declared?: boolean;
+  created_at: string;
+  updated_at: string;
 }
 
 // The spaces that the caller sees, in the order of their names.
@@ -57,11 +64,14 @@ export interface Spaces {
 }
 
 // The value of a key or of a header: in plain text, a secret that is
-// stored and not shown again, or the name of a key in the secret store of
-// the space. A request gives a secret its value to store it.
+// stored and not shown again, or a key of a secret store of the space. A
+// request gives a secret its value to store it. What a resource declares can
+// name a key of a Kubernetes Secret, which no request gives.
 export type Value =
   | { value: string }
-  | { secret: { stored: true } | { value: string } | { key: string } };
+  | { secret: { stored: true } | { value: string } }
+  | { store_ref: { name: string; key: string } }
+  | { secret_ref: { name: string; key: string } };
 
 // A header that every request to an endpoint carries.
 export type Header = { name: string } & Value;
@@ -108,7 +118,7 @@ export interface Versioned<Kind> {
   version?: string;
 }
 
-// What a check of a space's secret store found: whether the store was
+// What a check of a secret store of a space found: whether the store was
 // reached, why not if it was not, and which of the keys that the space's
 // providers and MCP servers name it has.
 export interface StoreCheck {
@@ -1495,12 +1505,28 @@ export class Api {
     return this.#send("POST", "/v1/providers/check", { body: draft, signal });
   }
 
-  // Checks the secret store of the space, which declares one: for its
-  // editors and for administrators.
-  checkStore(space: string, signal?: AbortSignal): Promise<StoreCheck> {
+  // The secret stores of the space, in the order of their names.
+  async secretStores(
+    space: string,
+    signal?: AbortSignal,
+  ): Promise<SecretStore[]> {
+    const listed = await this.#get<{ secret_stores: SecretStore[] }>(
+      `/v1/spaces/${encodeURIComponent(space)}/secret-stores`,
+      signal,
+    );
+    return listed.secret_stores;
+  }
+
+  // Checks a secret store of the space: for the space's editors and for
+  // administrators.
+  checkStore(
+    space: string,
+    store: string,
+    signal?: AbortSignal,
+  ): Promise<StoreCheck> {
     return this.#send(
       "POST",
-      `/v1/spaces/${encodeURIComponent(space)}/secret-store/check`,
+      `/v1/spaces/${encodeURIComponent(space)}/secret-stores/${encodeURIComponent(store)}/check`,
       { signal },
     );
   }

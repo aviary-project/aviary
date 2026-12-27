@@ -298,7 +298,7 @@ test("lists the MCP servers of a space, and turns them on and off for a session"
   expect(await requests[1]!.json()).toEqual({ enabled: true });
 });
 
-test("lists the model providers of a space, and checks its secret store", async () => {
+test("lists the model providers and the secret stores of a space, and checks a store", async () => {
   const providers = [
     {
       id: "0193a8b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
@@ -306,7 +306,7 @@ test("lists the model providers of a space, and checks its secret store", async 
       name: "models",
       url: "https://api.openai.com/v1",
       headers: [{ name: "x-team", value: "a" }],
-      api_key: { secret: { key: "openai" } },
+      api_key: { store_ref: { name: "vault", key: "openai" } },
       created_at: "2026-12-01T09:00:00Z",
       updated_at: "2026-12-01T09:00:00Z",
     },
@@ -319,15 +319,34 @@ test("lists the model providers of a space, and checks its secret store", async 
     "http://api.test/v1/providers?space=team+a",
   );
 
+  const secret_stores = [
+    {
+      name: "vault",
+      vault: { address: "https://vault.test", mount: "secret", path: "team" },
+      created_at: "2026-12-01T09:00:00Z",
+      updated_at: "2026-12-01T09:00:00Z",
+    },
+  ];
+  const stores = answering(() => Response.json({ secret_stores }));
+  expect(
+    await new Api("http://api.test", stores.send).secretStores("team a"),
+  ).toEqual(secret_stores);
+  expect(stores.requests[0]!.url).toBe(
+    "http://api.test/v1/spaces/team%20a/secret-stores",
+  );
+
   const check = { reached: true, keys: [{ key: "openai", present: false }] };
   const checking = answering(() => Response.json(check));
   expect(
-    await new Api("http://api.test", checking.send).checkStore("team a"),
+    await new Api("http://api.test", checking.send).checkStore(
+      "team a",
+      "vault",
+    ),
   ).toEqual(check);
   const [request] = checking.requests;
   expect(request!.method).toBe("POST");
   expect(request!.url).toBe(
-    "http://api.test/v1/spaces/team%20a/secret-store/check",
+    "http://api.test/v1/spaces/team%20a/secret-stores/vault/check",
   );
 });
 

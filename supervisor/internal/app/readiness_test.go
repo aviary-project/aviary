@@ -18,7 +18,6 @@ import (
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/metrics"
-	"aviary/supervisor/internal/spaces"
 )
 
 func TestOpenAtStartup(t *testing.T) {
@@ -57,12 +56,11 @@ func TestOpenAtStartup(t *testing.T) {
 // A stopped Supervisor still serves HTTP during handover.
 func TestSupervisorReadinessDuringHandover(t *testing.T) {
 	t.Parallel()
-	i, client := declaring(t)
+	i := install(t)
 	ctx, stop := context.WithCancel(t.Context())
 	ev := events.New(i.log, i.retention)
 	d := driver.New(i.config, i.service, i.store, ev, metrics.New(nil))
-	r := spaces.Follow(spaces.New(i.store, i.service, d, spacesEvery), client, nil)
-	h, wait := api.New(ctx, ctx, i.store, ev, d, "", api.Callers{}, api.Spaces{Declared: r}, api.Secrets{}, nil, metrics.New(nil))
+	h, wait := api.New(ctx, ctx, i.store, ev, d, "", api.Callers{}, api.Spaces{}, api.Secrets{}, nil, metrics.New(nil))
 	var running sync.WaitGroup
 	defer running.Wait()
 	defer wait()
@@ -83,9 +81,6 @@ func TestSupervisorReadinessDuringHandover(t *testing.T) {
 	}
 	unready()
 	running.Go(func() { d.Run(ctx) })
-	eventually(t, "the Driver is ready", d.Ready)
-	unready()
-	running.Go(func() { r.Run(ctx) })
 	eventually(t, "the Supervisor is ready", func() bool { return status("/readyz") == http.StatusNoContent })
 	stop()
 	unready()

@@ -2,20 +2,15 @@ package app
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"maps"
 	"net/http"
-	"os"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
-	"github.com/google/uuid"
-	vaultapi "github.com/hashicorp/vault/api"
 	credprovider "go.ate.dev/substrate/api/credprovider/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -24,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	kubetesting "k8s.io/client-go/testing"
 
@@ -39,30 +35,40 @@ func init() {
 	spacesEvery = 100 * time.Millisecond
 }
 
-// declaring returns an installation whose Supervisors follow the Space
-// resources of a fake cluster.
+// secrets are the Kubernetes Secrets.
+var secrets = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+
+// followed are the resources that Supervisors follow, with their kinds.
+var followed = map[schema.GroupVersionResource]string{
+	spaces.Resource: "Space", spaces.AccessRules: "AccessRule", spaces.SecretStores: "SecretStore",
+}
+
+// declaring returns an installation and the fake cluster that its Supervisors
+// follow.
 func declaring(t *testing.T) (*installation, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
 	i := install(t)
-	return i, i.cluster()
+	return i, i.making.cluster.(*dynamicfake.FakeDynamicClient)
 }
 
-// cluster gives the installation a fake cluster, whose Space resources its
-// Supervisors follow.
+// cluster gives the installation another fake cluster, which its Supervisors
+// follow from then on. As a real one does, it keeps a Space that has finalizers
+// when it is deleted, until the last of them is removed.
 func (i *installation) cluster() *dynamicfake.FakeDynamicClient {
-	client := cluster()
-	i.making.client = client
-	return client
-}
-
-// cluster returns a fake cluster. As a real one does, it keeps a Space that
-// has finalizers when it is deleted, until the last of them is removed.
-func cluster() *dynamicfake.FakeDynamicClient {
-	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{
-			spaces.Resource: "SpaceList", spaces.AccessRules: "AccessRuleList", {Version: "v1", Resource: "secrets"}: "SecretList",
-		})
+	lists := map[schema.GroupVersionResource]string{secrets: "SecretList"}
+	for resource, kind := range followed {
+		lists[resource] = kind + "List"
+	}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists)
 	tracker := client.Tracker()
+	// What is made between a list and the watch after it is not told.
+	var watches atomic.Int32
+	client.PrependWatchReactor("*", func(action kubetesting.Action) (bool, watch.Interface, error) {
+		watching, err := tracker.Watch(action.GetResource(), action.GetNamespace())
+		watches.Add(1)
+		return true, watching, err
+	})
+	i.making.cluster, i.watches = client, func() int { return int(watches.Load()) }
 	react := kubetesting.ObjectReaction(tracker)
 	client.PrependReactor("delete", spaces.Resource.Resource, func(action kubetesting.Action) (bool, runtime.Object, error) {
 		kept, err := tracker.Get(action.GetResource(), action.GetNamespace(), action.(kubetesting.DeleteAction).GetName())
@@ -108,9 +114,8 @@ func apply(t *testing.T, client *dynamicfake.FakeDynamicClient, of schema.GroupV
 		resource.SetGeneration(resource.GetGeneration() + 1)
 		_, err = resources.Update(context.Background(), resource, metav1.UpdateOptions{})
 	} else if apierrors.IsNotFound(err) {
-		kind := map[schema.GroupVersionResource]string{spaces.Resource: "Space", spaces.AccessRules: "AccessRule"}[of]
 		_, err = resources.Create(context.Background(), &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": of.GroupVersion().String(), "kind": kind, "spec": spec,
+			"apiVersion": of.GroupVersion().String(), "kind": followed[of], "spec": spec,
 			"metadata": map[string]any{"name": name, "namespace": namespace, "generation": int64(1)},
 		}}, metav1.CreateOptions{})
 	}
@@ -659,27 +664,6 @@ func TestASpaceIsNotMadeFromAnOldCopy(t *testing.T) {
 	}
 }
 
-// openbao returns the address of the OpenBao of the tests, whose root token
-// is "test", with the values put into the secret at path.
-func openbao(t *testing.T, path string, values map[string]any) string {
-	t.Helper()
-	address := os.Getenv("AVIARY_TEST_OPENBAO_URL")
-	if address == "" {
-		t.Skip("AVIARY_TEST_OPENBAO_URL is not set: run the tests with `make test-supervisor`")
-	}
-	config := vaultapi.DefaultConfig()
-	config.Address = address
-	client, err := vaultapi.NewClient(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client.SetToken("test")
-	if _, err := client.KVv2("secret").Put(context.Background(), path, values); err != nil {
-		t.Fatal(err)
-	}
-	return address
-}
-
 // condition returns the status of the condition of the type of the space's
 // Space, and its message.
 func condition(t *testing.T, client *dynamicfake.FakeDynamicClient, name, kind string) (string, string) {
@@ -704,122 +688,4 @@ func conditionOf(t *testing.T, client *dynamicfake.FakeDynamicClient, of schema.
 		}
 	}
 	return "", ""
-}
-
-// A Space's secret store, with its token in a Secret of the Space's namespace,
-// gives the values of its space by their keys: the API takes a key of the store
-// that has a value, and the egress gateway puts the value into the requests. The
-// Space reports whether the Supervisors read the store, and a check tells which
-// keys that the space's values name it has.
-func TestSecretStoresOfSpaces(t *testing.T) {
-	t.Parallel()
-	i, client := declaring(t)
-	path := "team-" + uuid.NewString()
-	address := openbao(t, path, map[string]any{"openai": "sk-from-the-store"})
-	// The cluster keeps the Secrets of team-d from the Supervisors.
-	client.PrependReactor("get", "secrets", func(action kubetesting.Action) (bool, runtime.Object, error) {
-		if action.GetNamespace() != "team-d" {
-			return false, nil, nil
-		}
-		return true, nil, apierrors.NewForbidden(action.GetResource().GroupResource(), "store-token", nil)
-	})
-	s := i.supervisor()
-	token := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"name": "store-token", "namespace": "team-a"},
-		"data": map[string]any{"token": base64.StdEncoding.EncodeToString([]byte("test"))},
-	}}
-	if _, err := client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace("team-a").
-		Create(context.Background(), token, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	store := func(token map[string]any) map[string]any {
-		return map[string]any{"secretProvider": map[string]any{"vault": map[string]any{"address": address, "path": path, "token": token}}}
-	}
-	inSecret := store(map[string]any{"secretRef": map[string]any{"name": "store-token", "key": "token"}})
-	declare(t, client, "team-a", inSecret)
-	declare(t, client, "team-b", store(map[string]any{"value": "a-wrong-token"}))
-	// Neither what another space's Secret opens nor what the cluster keeps from
-	// the Supervisors is read.
-	declare(t, client, "team-c", inSecret)
-	declare(t, client, "team-d", inSecret)
-	for name, why := range map[string]string{"team-c": "not found", "team-d": "a RoleBinding in the namespace team-d must let them"} {
-		eventually(t, name+" reports why it cannot read its store", func() bool {
-			status, message := condition(t, client, name, "SecretProviderReady")
-			return status == "False" && strings.Contains(message, why)
-		})
-	}
-	eventually(t, "team-a reads its store", func() bool {
-		status, _ := condition(t, client, "team-a", "SecretProviderReady")
-		return status == "True"
-	})
-	eventually(t, "team-b reports that it cannot read its store", func() bool {
-		status, message := condition(t, client, "team-b", "SecretProviderReady")
-		return status == "False" && message != ""
-	})
-
-	for _, body := range []string{
-		`{"space": "team-a", "name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"key": "none"}}}`,
-		`{"space": "team-b", "name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"key": "openai"}}}`,
-		`{"name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"key": "openai"}}}`,
-		`{"space": "team-a", "name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"key": "openai", "value": "sk"}}}`,
-	} {
-		if code := s.refused(http.StatusBadRequest, "POST", "/v1/providers", body); code != "invalid_request" {
-			t.Errorf("%s: %s, want invalid_request", body, code)
-		}
-	}
-	var listed v1.Spaces
-	s.request("GET", "/v1/spaces", "", &listed)
-	vaultOf := func(name string) *v1.VaultSecret {
-		for _, space := range listed.Spaces {
-			if space.Name == name && space.SecretProvider != nil {
-				return space.SecretProvider.Vault
-			}
-		}
-		return nil
-	}
-	for _, name := range []string{"team-a", "team-b"} {
-		if store := vaultOf(name); store == nil || *store != (v1.VaultSecret{Address: address, Mount: "secret", Path: path}) {
-			t.Errorf("the secret store of %s = %+v", name, store)
-		}
-	}
-	if store := vaultOf("default"); store != nil {
-		t.Errorf("the space default has a secret store: %+v", store)
-	}
-	provider := s.create("/v1/providers", `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1",
-		"api_key": {"secret": {"key": "openai"}}}`)
-	var shown v1.Provider
-	if s.request("GET", "/v1/providers/"+provider, "", &shown); shown.APIKey == nil || shown.APIKey.Secret == nil || shown.APIKey.Secret.Key != "openai" {
-		t.Errorf("the provider = %+v, want its key named in the store", shown)
-	}
-	agent := s.create("/v1/agents", `{"space": "team-a", "name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider+`"}`)
-	sent := tell(t, s.remote(agent, a2a.TransportProtocolHTTPJSON), saying("", "hello"))
-	given := s.service.TurnWith(t, string(sent.ID))
-	given.Tell("started", started)
-	host, err := sandbox.HostOf("https://models.example.com/v1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer, err := s.gateway.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
-		Uri: gateway.ModelKey(host), ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + given.Sandbox,
-	})
-	if err != nil || string(answer.GetOpaqueBytes()) != "sk-from-the-store" {
-		t.Errorf("FetchSecret = %q, %v, want the value in the store", answer.GetOpaqueBytes(), err)
-	}
-
-	check := func(space string, reached bool, keys ...v1.SecretKey) {
-		t.Helper()
-		var checked v1.SecretStoreCheck
-		if status := s.request("POST", "/v1/spaces/"+space+"/secret-store/check", "", &checked); status != http.StatusOK ||
-			checked.Reached != reached || (checked.Reason == "") != reached || !slices.Equal(checked.Keys, keys) {
-			t.Errorf("the check of the store of %s = %d %+v, want reached %t and keys %+v", space, status, checked, reached, keys)
-		}
-	}
-	check("team-a", true, v1.SecretKey{Key: "openai", Present: true})
-	// The check reads the store anew.
-	openbao(t, path, map[string]any{"other": "sk-other"})
-	check("team-a", true, v1.SecretKey{Key: "openai"})
-	check("team-b", false)
-	if code := s.refused(http.StatusNotFound, "POST", "/v1/spaces/default/secret-store/check", ""); code != "not_found" {
-		t.Errorf("check the store of a space without one: %s, want not_found", code)
-	}
 }

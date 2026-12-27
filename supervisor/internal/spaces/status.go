@@ -36,10 +36,12 @@ func failed(why error) metav1.Condition {
 var errNoSpace = errors.New("the namespace has no Space, so it declares no space")
 
 // outcome is what came of making a space what the resources of its namespace
-// declare: both, and why it is not, if something failed.
+// declare: both, why some of the resources cannot be, by each of kinds, and why
+// it is not, if something failed.
 type outcome struct {
 	declared declaration
 	space    store.Space
+	refused  []map[string]error
 	failure  error
 }
 
@@ -73,40 +75,34 @@ func (r *Reconciler) tell(ctx context.Context, name string) error {
 	case last.failure != nil:
 		return r.reportSpace(ctx, declared.space, last.space.Atespace, failed(last.failure))
 	}
-	return r.report(ctx, last.declared, last.space)
+	return r.report(ctx, last.declared, last.space, last.refused)
 }
 
 // report records on the resources that the space is as they declare, or why it
 // is not. It creates the space's atespace unless it exists, without which the
 // Space is not ready.
-func (r *Reconciler) report(ctx context.Context, declared declaration, space store.Space) error {
-	refused := make([]map[string]error, len(kinds))
+func (r *Reconciler) report(ctx context.Context, declared declaration, space store.Space, refused []map[string]error) error {
 	if declared.space != nil {
 		if err := r.registry.atespaces.CreateAtespace(ctx, space.Atespace); err != nil {
 			return errors.Join(err, r.reportSpace(ctx, declared.space, space.Atespace, failed(err)))
 		}
-		conditions := []metav1.Condition{ready()}
-		if store, found := storeOf(declared.space); found {
-			read := metav1.Condition{Type: "SecretProviderReady", Status: metav1.ConditionTrue, Reason: "Read"}
-			if _, err := r.stores.Values(ctx, store); err != nil {
-				read.Status, read.Reason, read.Message = metav1.ConditionFalse, "Failed", err.Error()
-			}
-			conditions = append(conditions, read)
-		}
-		if err := r.reportSpace(ctx, declared.space, space.Atespace, conditions...); err != nil {
+		if err := r.reportSpace(ctx, declared.space, space.Atespace, ready()); err != nil {
 			return err
 		}
-		_, refused = declared.changes(space)
 	}
 	for i, kind := range kinds {
 		for _, resource := range declared.held[i] {
+			why := errNoSpace
+			if declared.space != nil {
+				if why = refused[i][resource.GetName()]; why == nil {
+					why = kind.lacks(ctx, r.values, space, resource)
+				}
+			}
 			condition := ready()
-			if declared.space == nil {
-				condition = failed(errNoSpace)
-			} else if why := refused[i][resource.GetName()]; why != nil {
+			if why != nil {
 				condition = failed(why)
 			}
-			if err := r.record(ctx, kind.resource, resource, status{Conditions: []metav1.Condition{condition}}); err != nil {
+			if err := r.record(ctx, kind.resource(), resource, status{Conditions: []metav1.Condition{condition}}); err != nil {
 				return err
 			}
 		}
@@ -114,9 +110,9 @@ func (r *Reconciler) report(ctx context.Context, declared declaration, space sto
 	return nil
 }
 
-// reportSpace records on the Space its space's atespace, and the conditions.
-func (r *Reconciler) reportSpace(ctx context.Context, space *unstructured.Unstructured, atespace string, conditions ...metav1.Condition) error {
-	return r.record(ctx, Resource, space, status{Atespace: atespace, Conditions: conditions})
+// reportSpace records on the Space its space's atespace, and the condition.
+func (r *Reconciler) reportSpace(ctx context.Context, space *unstructured.Unstructured, atespace string, condition metav1.Condition) error {
+	return r.record(ctx, Resource, space, status{Atespace: atespace, Conditions: []metav1.Condition{condition}})
 }
 
 // record patches the resource's status, unless it already says the same.

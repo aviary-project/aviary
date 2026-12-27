@@ -21,8 +21,8 @@ import (
 	"k8s.io/client-go/util/workqueue"
 
 	"aviary/supervisor/internal/capacity"
+	"aviary/supervisor/internal/credentials"
 	"aviary/supervisor/internal/store"
-	"aviary/supervisor/internal/vault"
 )
 
 // Resource is the resource that declares the space of its namespace's name.
@@ -60,49 +60,43 @@ type Reconciler struct {
 	// outcomes are the last outcomes of the spaces, by their names.
 	mu       sync.Mutex
 	outcomes map[string]outcome
-	// stores reads the secret stores that the Spaces declare, to report
-	// whether they can be read.
-	stores *vault.Reader
+	// values opens the values that the resources name, to report whether they can
+	// be read.
+	values *credentials.Opener
 }
 
 // Follow returns the reconciler of the resources of the cluster that client
-// reaches. stores reads the secret stores that the Spaces declare.
-func Follow(registry *Registry, client dynamic.Interface, stores *vault.Reader) *Reconciler {
+// reaches. values opens the values that they name.
+func Follow(registry *Registry, client dynamic.Interface, values *credentials.Opener) *Reconciler {
 	r := &Reconciler{
 		registry: registry, client: client, copies: map[schema.GroupVersionResource]cache.SharedIndexInformer{},
 		queue:   workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
 		telling: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
-		stores:  stores, outcomes: map[string]outcome{},
+		values:  values, outcomes: map[string]outcome{},
 	}
 	factory := dynamicinformer.NewDynamicSharedInformerFactory(client, 0)
 	resources := []schema.GroupVersionResource{Resource}
 	for _, kind := range kinds {
-		resources = append(resources, kind.resource)
+		resources = append(resources, kind.resource())
+	}
+	changed := func(object any) {
+		if of, err := cache.DeletionHandlingObjectToName(object); err == nil {
+			r.queue.Add(of.Namespace)
+		}
 	}
 	for _, resource := range resources {
 		r.copies[resource] = factory.ForResource(resource).Informer()
-		r.watch(resource, r.queue.Add)
+		_, _ = r.copies[resource].AddEventHandler(cache.ResourceEventHandlerFuncs{
+			AddFunc: changed,
+			UpdateFunc: func(before, after any) {
+				if !sameButStatus(before.(*unstructured.Unstructured), after.(*unstructured.Unstructured)) {
+					changed(after)
+				}
+			},
+			DeleteFunc: changed,
+		})
 	}
 	return r
-}
-
-// watch calls changed with the namespace of each of the resources as it is made,
-// changes or goes, but not as only its status changes.
-func (r *Reconciler) watch(resource schema.GroupVersionResource, changed func(namespace string)) {
-	tell := func(object any) {
-		if of, err := cache.DeletionHandlingObjectToName(object); err == nil {
-			changed(of.Namespace)
-		}
-	}
-	_, _ = r.copies[resource].AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: tell,
-		UpdateFunc: func(before, after any) {
-			if !sameButStatus(before.(*unstructured.Unstructured), after.(*unstructured.Unstructured)) {
-				tell(after)
-			}
-		},
-		DeleteFunc: tell,
-	})
 }
 
 // sameButStatus reports whether the resource declares the same as before.
@@ -111,21 +105,6 @@ func sameButStatus(before, after *unstructured.Unstructured) bool {
 		before.GetDeletionTimestamp().Equal(after.GetDeletionTimestamp()) && slices.Equal(before.GetFinalizers(), after.GetFinalizers())
 }
 
-// HasSynced reports whether this Supervisor has its first copy of the
-// resources, without which it does not know the secret stores of the spaces.
-func (r *Reconciler) HasSynced() bool {
-	for _, informer := range r.copies {
-		if !informer.HasSynced() {
-			return false
-		}
-	}
-	return true
-}
-
-// Watch calls changed with the name of the space of each Space as the Space is
-// made, changes or goes.
-func (r *Reconciler) Watch(changed func(name string)) { r.watch(Resource, changed) }
-
 // Run follows the resources until ctx is done.
 func (r *Reconciler) Run(ctx context.Context) {
 	var workers sync.WaitGroup
@@ -133,10 +112,12 @@ func (r *Reconciler) Run(ctx context.Context) {
 	// Wake a worker blocked in Get before waiting for it.
 	defer r.queue.ShutDown()
 	defer r.telling.ShutDown()
+	var synced []cache.InformerSynced
 	for _, informer := range r.copies {
 		workers.Go(func() { informer.RunWithContext(ctx) })
+		synced = append(synced, informer.HasSynced)
 	}
-	if !cache.WaitForCacheSync(ctx.Done(), r.HasSynced) {
+	if !cache.WaitForCacheSync(ctx.Done(), synced...) {
 		return
 	}
 	workers.Go(func() { work(ctx, r.queue, "make a space what is declared", r.reconcile) })
@@ -221,7 +202,7 @@ func (r *Reconciler) copied(name string) declaration {
 		}
 	}
 	for _, kind := range kinds {
-		copied.held = append(copied.held, of(kind.resource))
+		copied.held = append(copied.held, of(kind.resource()))
 	}
 	return copied
 }
@@ -242,7 +223,7 @@ func (r *Reconciler) read(ctx context.Context, name string) (declaration, error)
 		return now, nil
 	}
 	for i, kind := range kinds {
-		listed, err := r.client.Resource(kind.resource).Namespace(name).List(ctx, metav1.ListOptions{})
+		listed, err := r.client.Resource(kind.resource()).Namespace(name).List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return now, err
 		}
@@ -268,29 +249,30 @@ func (d declaration) waits() bool {
 	return d.space != nil && slices.Contains(d.space.GetFinalizers(), Finalizer)
 }
 
-// changes returns what to write so that the space holds what the declaration has
-// of it, and why some of the resources cannot be, by each of kinds.
-func (d declaration) changes(space store.Space) (changes []change, refused []map[string]error) {
+// compare returns what to write so that the space, which the Space declares,
+// holds what the declaration has of it, and why some of the resources cannot be,
+// by each of kinds.
+func (d declaration) compare(ctx context.Context, holds holder, space store.Space) (changes []change, refused []map[string]error, err error) {
 	for i, kind := range kinds {
-		of, why := kind.changes(space, d.held[i])
+		of, why, err := kind.compare(ctx, holds, space, d.held[i])
+		if err != nil {
+			return nil, nil, err
+		}
 		changes, refused = append(changes, of...), append(refused, why)
 	}
-	return changes, refused
+	return changes, refused, nil
 }
 
-// matches reports whether the space, if found, is what the declaration makes of
-// it.
+// matches reports whether the space, if found, is there as the Space has it,
+// whatever it holds.
 func (d declaration) matches(space store.Space, found bool) bool {
 	switch {
 	case d.space == nil:
 		return !found || !space.Declared
 	case d.going():
 		return !d.waits()
-	case !found || !space.Declared || !d.waits():
-		return false
 	}
-	changes, _ := d.changes(space)
-	return len(changes) == 0
+	return found && space.Declared && d.waits()
 }
 
 // errNamespace is ErrName for a Space, whose space would have the name of its
@@ -310,8 +292,16 @@ func (r *Reconciler) reconcile(ctx context.Context, name string) error {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	if !declared.matches(space, err == nil) {
-		now, applied, err := r.apply(ctx, name)
+	matches := declared.matches(space, err == nil)
+	var changes []change
+	var refused []map[string]error
+	if matches && declared.space != nil && !declared.going() {
+		if changes, refused, err = declared.compare(ctx, r.registry.store, space); err != nil {
+			return err
+		}
+	}
+	if !matches || len(changes) > 0 {
+		now, applied, why, err := r.apply(ctx, name)
 		if errors.Is(err, capacity.ErrBusy) {
 			// Whoever changes the space has nothing to do with what is declared.
 			return err
@@ -320,17 +310,17 @@ func (r *Reconciler) reconcile(ctx context.Context, name string) error {
 			r.ended(name, outcome{declared: declared, space: space, failure: err})
 			return err
 		}
-		declared, space = now, applied
+		declared, space, refused = now, applied, why
 	}
-	r.ended(name, outcome{declared: declared, space: space})
+	r.ended(name, outcome{declared: declared, space: space, refused: refused})
 	return nil
 }
 
 // apply makes the named space what its namespace declares now, while no other
-// Supervisor changes the space, and returns both. Going by this Supervisor's
-// copies, which may be behind, could make a space again that another has just
-// deleted.
-func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, space store.Space, err error) {
+// Supervisor changes the space, and returns both, and why some of the resources
+// cannot be, by each of kinds. Going by this Supervisor's copies, which may be
+// behind, could make a space again that another has just deleted.
+func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, space store.Space, refused []map[string]error, err error) {
 	ctx, done := context.WithTimeout(ctx, applying)
 	defer done()
 	const (
@@ -380,7 +370,11 @@ func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, s
 				return err
 			}
 		}
-		changes, _ := now.changes(space)
+		changes, why, err := now.compare(ctx, locked, space)
+		if err != nil {
+			return err
+		}
+		refused = why
 		for _, change := range changes {
 			if err := change(ctx, locked); err != nil {
 				return err
@@ -389,7 +383,7 @@ func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, s
 		return nil
 	})
 	if err != nil {
-		return declaration{}, space, err
+		return declaration{}, space, nil, err
 	}
 	if did != "" {
 		slog.InfoContext(ctx, did, "space", name, "atespace", space.Atespace)
@@ -401,10 +395,10 @@ func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, s
 		// What is left of the space does not keep the Space.
 		others := slices.DeleteFunc(now.space.GetFinalizers(), func(finalizer string) bool { return finalizer == Finalizer })
 		if _, err := r.setFinalizers(ctx, now.space, others); err != nil && !apierrors.IsNotFound(err) {
-			return now, space, err
+			return now, space, refused, err
 		}
 	}
-	return now, space, nil
+	return now, space, refused, nil
 }
 
 // setFinalizers replaces the finalizers of the Space, unless it has changed
@@ -419,34 +413,6 @@ func (r *Reconciler) setFinalizers(ctx context.Context, space *unstructured.Unst
 	return r.client.Resource(Resource).Namespace(space.GetNamespace()).Patch(ctx, Name, types.MergePatchType, patch, metav1.PatchOptions{})
 }
 
-// Spec is what a Space declares.
-type Spec struct {
-	SecretProvider *SecretProvider `json:"secretProvider,omitempty"`
-}
-
-// SecretProvider is the secret store of a space.
-type SecretProvider struct {
-	Vault *vault.Store `json:"vault,omitempty"`
-}
-
-// storeOf returns the secret store that the Space declares, if it declares
-// one.
-func storeOf(space *unstructured.Unstructured) (vault.Store, bool) {
-	var spec Spec
-	if err := specOf(space, &spec); err != nil {
-		slog.Warn("read the spec of a space", "space", space.GetNamespace(), "error", err)
-		return vault.Store{}, false
-	}
-	if spec.SecretProvider == nil || spec.SecretProvider.Vault == nil {
-		return vault.Store{}, false
-	}
-	declared := *spec.SecretProvider.Vault
-	if declared.Token.SecretRef != nil {
-		declared.Token.SecretRef.Namespace = space.GetNamespace()
-	}
-	return declared, true
-}
-
 // specOf reads the resource's spec.
 func specOf(resource *unstructured.Unstructured, into any) error {
 	fields, _, _ := unstructured.NestedMap(resource.Object, "spec")
@@ -455,15 +421,4 @@ func specOf(resource *unstructured.Unstructured, into any) error {
 		return err
 	}
 	return json.Unmarshal(encoded, into)
-}
-
-// Store returns the secret store of the named space, as its Space declares it in
-// spec.secretProvider. Each request reads it anew, so that a change applies
-// within seconds.
-func (r *Reconciler) Store(name string) (vault.Store, bool) {
-	space := r.copied(name).space
-	if space == nil {
-		return vault.Store{}, false
-	}
-	return storeOf(space)
 }

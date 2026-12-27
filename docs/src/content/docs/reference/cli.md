@@ -49,6 +49,7 @@ show the API's fields.
 | `aviary harnesses list` | Lists the harnesses that agents can use. |
 | `aviary spaces list`, `create`, `delete` | Lists the [spaces](../operate/spaces.md) that you see, with your role in each, creates one, or deletes one with all that is in it. |
 | `aviary access-rules list`, `get`, `create`, `update`, `delete` | Decides [who uses a space](../operate/spaces.md#who-uses-a-space): `--space` names it, or it is `default`. `create` and `update` take `--role`, `--claim` and `--value`, repeatable. |
+| `aviary secret-stores list`, `get`, `create`, `update`, `delete`, `check` | Registers the [secret stores](../operate/spaces.md#secret-stores) of the space that `--space` names, or else of `default`. `create` and `update` take `--address`, `--mount`, `--path` and `--token-file`. |
 | `aviary providers list`, `get`, `create`, `update`, `delete` | Registers [model providers](../use/model-providers.md). |
 | `aviary mcp list`, `get`, `create`, `update`, `delete` | Registers [MCP servers](../use/mcp-servers.md). |
 | `aviary agents list`, `get`, `create`, `update`, `delete` | Registers [agents](../use/agents.md). |
@@ -74,14 +75,14 @@ resource only if it has not changed since then.
 | `--api-key-file FILE` | The key, read from the file, as a secret. |
 | `--header NAME=VALUE` | A header, with its value in plain text. Repeatable. |
 | `--header-file NAME=FILE` | A header, with its value read from the file, as a secret. Repeatable. |
-| `--api-key-ref KEY`, `--header-ref NAME=KEY` | The key, or a header, with its value under the key in the space's secret store. `--header-ref` is repeatable. |
+| `--api-key-ref STORE/KEY`, `--header-ref NAME=STORE/KEY` | The key, or a header, with its value under a key of a secret store of the space. `--header-ref` is repeatable. |
 | `--user-token` | The requests carry the token of the turn's sender in place of a key. |
 
 | Flags of `mcp create` and `update` | |
 | --- | --- |
 | `--name` | The server's name. |
 | `--url` | The URL of a server over Streamable HTTP. |
-| `--header NAME=VALUE`, `--header-file NAME=FILE`, `--header-ref NAME=KEY` | A header of a server at a URL, with its value in plain text, read from the file as a secret, or under the key in the space's secret store. Repeatable. |
+| `--header NAME=VALUE`, `--header-file NAME=FILE`, `--header-ref NAME=STORE/KEY` | A header of a server at a URL, with its value in plain text, read from the file as a secret, or under a key of a secret store of the space. Repeatable. |
 | `--user-token` | The requests of a server at a URL carry the token of the turn's sender. |
 | `--command`, `--arg`, `--env NAME=VALUE` | The command of a server over stdio, its arguments and its environment. `--arg` and `--env` are repeatable, and replace all of them. |
 

@@ -27,11 +27,17 @@ export function useSpaceEvents() {
         void queryClient.invalidateQueries({ queryKey, refetchType });
       }
     };
-    // What a change or the deletion of each kind leaves out of date: the
-    // providers' and the servers' values may name other keys of the secret
-    // store, and the agents name the servers that they use.
+    // What a change or the deletion of each kind leaves out of date: a
+    // change of the space can be one of its secret stores, the providers' and
+    // the servers' values may name other keys of the stores, and the agents
+    // name the servers that they use.
     const changed: Record<string, string[][]> = {
-      space: [["spaces"], ["me"]],
+      space: [
+        ["spaces"],
+        ["me"],
+        ["secret-stores", space],
+        ["store-check", space],
+      ],
       agent: [
         ["agents", space],
         ["counts", space],
@@ -93,7 +99,11 @@ export function useSpaceEvents() {
           ["agents", space],
           ["response-count", space],
         );
-        read(["providers", space], ["mcp-servers", space]);
+        read(
+          ["providers", space],
+          ["mcp-servers", space],
+          ["secret-stores", space],
+        );
       },
       told: (event) => {
         if (event.type === "session") {

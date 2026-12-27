@@ -35,10 +35,10 @@ import (
 	"google.golang.org/grpc/status"
 
 	"aviary/supervisor/internal/capacity"
+	"aviary/supervisor/internal/credentials"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/store"
-	"aviary/supervisor/internal/vault"
 )
 
 // Class names the Supervisor as a credential provider of the egress gateway.
@@ -130,16 +130,15 @@ type Service struct {
 	Sources
 }
 
-// Sources are where the values that the gateway puts into requests come
-// from, besides those in plain text.
+// Sources are where the values that the gateway puts into requests come from.
 type Sources struct {
-	// Keys open the sealed values, or are nil if the installation has no
+	// Keys open the users' tokens, or are nil if the installation has no
 	// encryption key.
 	Keys *secret.Keys
 	// Tokens supplies session owners' tokens while sign-in is enabled.
 	Tokens Tokens
-	// Stores reads the values in the spaces' secret stores.
-	Stores *vault.Stores
+	// Values opens the values of the providers and the servers.
+	Values *credentials.Opener
 }
 
 // Tokens reads sealed credentials for endpoints using store.AuthUserToken.
@@ -180,20 +179,6 @@ func (s *Service) userToken(ctx context.Context, origin store.Origin) (string, e
 		return "", failed(ctx, "open the token of a turn's sender", err)
 	}
 	return token, nil
-}
-
-// open returns the value in plain text: as it is, opened for the place where
-// it was sealed, or read from the secret store of the space.
-func (s *Service) open(ctx context.Context, value store.Credential, place, space string) (string, error) {
-	switch {
-	case value.Ref != "":
-		return s.Stores.Value(ctx, space, value.Ref)
-	case len(value.Sealed) == 0:
-		return value.Plain, nil
-	case s.Keys == nil:
-		return "", errors.New("a value is sealed, and the installation has no encryption key")
-	}
-	return s.Keys.Open(value.Sealed, place)
 }
 
 // at reports whether sandboxes reach the URL at the endpoint.
@@ -288,7 +273,7 @@ func (s *Service) fetchSecret(ctx context.Context, request *credprovider.FetchSe
 	} else if given.IsZero() {
 		return nil, status.Error(codes.NotFound, "the model provider has no API key")
 	}
-	value, err := s.open(ctx, given, place, origin.Space)
+	value, err := s.Values.Open(store.BySandbox(ctx, origin.SessionID), store.Space{ID: provider.Space, Name: origin.Space}, given, place)
 	if err != nil {
 		return nil, failed(ctx, "open a value of a model provider", err)
 	}
@@ -360,7 +345,7 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID
 	log := logger(origin)
 	opened := make([]store.Header, 0, len(server.Headers)+1)
 	for _, header := range server.Headers {
-		value, err := s.open(ctx, header.Credential, server.HeaderPlace(header.Name), origin.Space)
+		value, err := s.Values.Open(store.BySandbox(ctx, origin.SessionID), store.Space{ID: server.Space, Name: origin.Space}, header.Credential, server.HeaderPlace(header.Name))
 		if err != nil {
 			return nil, failed(ctx, "open a value of an MCP server", err)
 		}

@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"aviary/supervisor/internal/credentials"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/secret/secrettest"
@@ -66,7 +67,7 @@ func install(t *testing.T) *installation {
 	st := storetest.Open(t, database)
 	keys, held := secrettest.Keys(t), tokens{}
 	in := &installation{
-		Service: New(st, "host.example.com", Sources{Keys: keys, Tokens: held}),
+		Service: New(st, "host.example.com", Sources{Keys: keys, Tokens: held, Values: credentials.New(keys, st, nil, nil)}),
 		t:       t, store: st, database: database, turn: uuid.New(), keys: keys, tokens: held, space: storetest.Space(t, st, "default").ID,
 	}
 	provider := store.Provider{

@@ -23,14 +23,12 @@ func (s *Store) CreateProvider(ctx context.Context, provider Provider) (Provider
 	if err != nil {
 		return Provider{}, err
 	}
-	headers, err := headersIn(provider.Headers)
+	key, headers, err := valuesIn(provider)
 	if err != nil {
 		return Provider{}, err
 	}
 	row, err := s.queries.CreateProvider(ctx, db.CreateProviderParams{
-		ID: id, SpaceID: provider.Space, Name: provider.Name, Url: provider.URL, Headers: headers,
-		ApiKey: optional(provider.APIKey.Plain), ApiKeySealed: provider.APIKey.Sealed, ApiKeyRef: optional(provider.APIKey.Ref),
-		Auth: authOr(provider.Auth),
+		ID: id, SpaceID: provider.Space, Name: provider.Name, Url: provider.URL, Headers: headers, ApiKey: key, Auth: authOr(provider.Auth),
 	})
 	if err != nil {
 		return Provider{}, err
@@ -70,13 +68,12 @@ func (s *Store) Providers(ctx context.Context, space uuid.UUID) ([]Provider, err
 // provider only if it was last updated then. It returns ErrNotFound if there
 // is no such provider, and ErrChanged if it was updated at another time.
 func (s *Store) ReplaceProvider(ctx context.Context, provider Provider) (Provider, error) {
-	headers, err := headersIn(provider.Headers)
+	key, headers, err := valuesIn(provider)
 	if err != nil {
 		return Provider{}, err
 	}
 	row, err := s.queries.ReplaceProvider(ctx, db.ReplaceProviderParams{
-		ID: provider.ID, Name: provider.Name, Url: provider.URL, Headers: headers,
-		ApiKey: optional(provider.APIKey.Plain), ApiKeySealed: provider.APIKey.Sealed, ApiKeyRef: optional(provider.APIKey.Ref),
+		ID: provider.ID, Name: provider.Name, Url: provider.URL, Headers: headers, ApiKey: key,
 		Auth: authOr(provider.Auth), IfUpdatedAt: optionalTime(provider.UpdatedAt),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -116,13 +113,21 @@ func providerFrom(row db.Provider) (Provider, error) {
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 	if row.ApiKey != nil {
-		provider.APIKey.Plain = *row.ApiKey
+		err = json.Unmarshal(row.ApiKey, &provider.APIKey)
 	}
-	provider.APIKey.Sealed = row.ApiKeySealed
-	if row.ApiKeyRef != nil {
-		provider.APIKey.Ref = *row.ApiKeyRef
+	return provider, err
+}
+
+// valuesIn returns the column values for the provider's key and headers: null
+// if it has none.
+func valuesIn(provider Provider) (key, headers []byte, err error) {
+	if !provider.APIKey.IsZero() {
+		if key, err = json.Marshal(provider.APIKey); err != nil {
+			return nil, nil, err
+		}
 	}
-	return provider, nil
+	headers, err = headersIn(provider.Headers)
+	return key, headers, err
 }
 
 // headersIn returns the column value for the headers: null if there are

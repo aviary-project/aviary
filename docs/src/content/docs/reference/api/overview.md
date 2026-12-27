@@ -99,9 +99,9 @@ a role:
 | `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Anyone who signs in. `GET /v1/spaces` lists the spaces in which the caller has a role. |
 | Creating and deleting spaces, and the access rules of editors | Administrators. |
 | Reading a space's access rules, and changing those of members | The space's editors. |
-| Agents, model providers and MCP servers: reading and listing | The space's editors and members. |
-| Agents, model providers and MCP servers: registering, changing and deleting | The space's editors. |
-| Checking a model provider, an MCP server or the space's secret store | The space's editors. |
+| Agents, model providers, MCP servers and secret stores: reading and listing | The space's editors and members. |
+| Agents, model providers, MCP servers and secret stores: registering, changing and deleting | The space's editors. |
+| Checking a model provider, an MCP server or a secret store | The space's editors. |
 | `GET /v1/spaces/{space}/events` | The space's editors and members. |
 | An agent's card, a message that begins a session, and uploading a file for a message | The space's editors and members. |
 | `GET /v1/files/{file}` | Who may read the session that named the file, and before a message names it, who uploaded it. |

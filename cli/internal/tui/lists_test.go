@@ -112,7 +112,7 @@ func TestAgentCountsAndRecentSessions(t *testing.T) {
 	a := open(t, api, "")
 	shows(t, a, "Agents")
 	for _, line := range strings.Split(screenOf(a), "\n") {
-		if strings.Contains(line, "team-a") && !strings.Contains(line, " 1 ") {
+		if strings.Contains(line, "team-a") && !strings.HasSuffix(strings.TrimSpace(line), " 1") {
 			t.Errorf("team-a does not show its agent count: %q", line)
 		}
 	}

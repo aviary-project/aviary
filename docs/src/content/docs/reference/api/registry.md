@@ -1,6 +1,6 @@
 ---
 title: Registry
-description: The requests that create and delete spaces, decide who uses them, register model providers, MCP servers and agents, and list the harnesses.
+description: The requests that create and delete spaces, decide who uses them, register secret stores, model providers, MCP servers and agents, and list the harnesses.
 ---
 
 Every model provider, MCP server and agent is in a space, and is named by
@@ -27,9 +27,7 @@ installation's values name them:
 ```json
 {"editable": true, "spaces": [
   {"name": "default", "created_at": "2026-12-01T09:00:00Z", "role": "member"},
-  {"name": "team-a", "created_at": "2026-12-01T09:00:00Z", "declared": true, "role": "editor", "secret_provider": {"vault": {
-    "address": "https://vault.example.com", "mount": "secret", "path": "team-a/aviary"
-  }}}
+  {"name": "team-a", "created_at": "2026-12-01T09:00:00Z", "declared": true, "role": "editor"}
 ]}
 ```
 
@@ -39,7 +37,6 @@ installation's values name them:
 | `name` | Lowercase letters, digits and hyphens, at most 56 characters. |
 | `declared` | `true` if a [Space resource](../../operate/spaces.md#declaring-a-space) declares the space, which is then deleted only there. |
 | `role` | The caller's role, `editor` or `member`, where callers sign in. |
-| `secret_provider` | The [secret store](../../operate/spaces.md#a-spaces-secret-store) that the space declares, if it declares one: the server's `address`, the `mount` of its secrets engine and the `path` of the secret. |
 
 ### Access rules
 
@@ -65,13 +62,31 @@ where callers sign in.
 | `values` | Required. A caller with one of these values in the claim has the role. |
 | `declared` | `true` if an AccessRule resource declares the rule, which is then changed only there. |
 
-### Check a space's secret store
+### Secret stores
 
-`POST /v1/spaces/{space}/secret-store/check` reads the space's secret store
-as the egress gateway does, and tells which of the keys that the space's
-providers and MCP servers name it has. It returns no values. Only the
-space's editors may check it, and a space without a store is
-`404 not_found`.
+The values of a space's model providers and MCP servers can name the keys of
+its [secret stores](../../operate/spaces.md#secret-stores).
+
+| Request | Does |
+| --- | --- |
+| `GET /v1/spaces/{space}/secret-stores` | Lists the stores, in the order of their names. |
+| `GET /v1/spaces/{space}/secret-stores/{name}` | Returns the store. |
+| `PUT /v1/spaces/{space}/secret-stores/{name}` | Creates the store, or replaces the one of the name, as for an [access rule](#access-rules). |
+| `DELETE /v1/spaces/{space}/secret-stores/{name}` | Deletes the store, also while values name its keys: requests that need one fail then. `204 No Content`. |
+| `POST /v1/spaces/{space}/secret-stores/{name}/check` | Reads the store, and tells which of the keys that the space's values name it has. |
+
+```json
+{"name": "vault", "vault": {"address": "https://vault.example.com", "path": "team-a/aviary", "token": {"secret": {"value": "…"}}}}
+```
+
+| Field of `vault` | |
+| --- | --- |
+| `address` | Required. The URL of the Vault or OpenBao server. |
+| `mount` | The mount path of its KV version 2 secrets engine. `secret` if it is left out. |
+| `path` | Required. The path of the secret, below the mount path. |
+| `token` | Required. The token that reads the secret, as a [value](#values) that is not in a secret store. A response never shows a token, also not one in plain text. When the address, the mount or the path changes, the token must be given again. |
+
+A check answers without the values:
 
 ```json
 {"reached": true, "keys": [{"key": "github", "present": true}, {"key": "openai", "present": false}]}
@@ -98,7 +113,7 @@ data: {"kind": "mcp_server", "id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c"}
 
 | Event | |
 | --- | --- |
-| `space` | The space as `GET /v1/spaces` lists it to the caller, as it or its declaration changes. |
+| `space` | The space as `GET /v1/spaces` lists it to the caller, as it, one of its access rules or one of its secret stores changes. |
 | `agent` | An agent as `GET /v1/agents/{agent}` returns it but without `open_sessions` and `usage`, as it is registered or changes, also when one of its MCP servers is renamed. |
 | `provider`, `mcp_server` | A provider or an MCP server as the requests that read them return it. |
 | `session` | A session of the space's agents, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
@@ -127,12 +142,12 @@ with `404 not_found`.
 
 ### Changes by others
 
-`GET` of one access rule, provider, MCP server or agent sends its version in
-the `ETag` header, which changes with its `updated_at`. A `PUT` that sends
-the version back in `If-Match` replaces the resource only if no one replaced
-it since, and is refused with `412 changed` otherwise: read the resource
-again and redo the change. A `PUT` without `If-Match`, or with `If-Match: *`,
-replaces the resource whatever its version.
+`GET` of one access rule, secret store, provider, MCP server or agent sends
+its version in the `ETag` header, which changes with its `updated_at`. A
+`PUT` that sends the version back in `If-Match` replaces the resource only if
+no one replaced it since, and is refused with `412 changed` otherwise: read
+the resource again and redo the change. A `PUT` without `If-Match`, or with
+`If-Match: *`, replaces the resource whatever its version.
 
 ## Model providers
 
@@ -179,7 +194,8 @@ A key or a header's value is in plain text, or a secret:
 | `{"value": "…"}` | As it is. | As it is, to everyone who can read the resource: the space's editors and members. |
 | `{"secret": {"value": "…"}}` | Encrypted with the installation's [key](../../operate/installation.md#encryption-keys). The API refuses it if the installation has none. | As `{"secret": {"stored": true}}`. |
 | `{"secret": {"stored": true}}` | The secret that is stored, unchanged. Only while the URL stays the same: when the URL changes, the secret's value must be given again, so that it goes to no other endpoint. | |
-| `{"secret": {"key": "…"}}` | The name of a key in the [secret store](../../operate/spaces.md#a-spaces-secret-store) of the resource's space, which the egress gateway reads when it needs the value. The space must declare a store that has the key. | As it is. |
+| `{"store_ref": {"name": "…", "key": "…"}}` | The name of a [secret store](#secret-stores) of the resource's space and of a key in it, which must have a value. The value is read when a request needs it. | As it is. |
+| `{"secret_ref": {"name": "…", "key": "…"}}` | A key of a Kubernetes Secret, which only what a resource declares has. The API refuses it. | As it is. |
 
 A header has its form beside its name, as in
 `{"name": "x-tenant", "value": "acme"}`. Either way, the egress gateway puts

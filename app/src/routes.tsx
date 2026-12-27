@@ -54,6 +54,7 @@ import {
   providersQuery,
   serverQuery,
   serversQuery,
+  storesQuery,
 } from "./surfaces/space/queries.ts";
 
 // What every route has: the server's API, what was read of it, the
@@ -281,21 +282,22 @@ const overview = createRoute({
   errorComponent: failed("Could not load the space"),
 });
 
-// The space's secret store, with what names its keys.
-const secretStore = createRoute({
+// The space's secret stores, with what names their keys.
+const secretStores = createRoute({
   getParentRoute: () => manage,
-  path: "secret-store",
+  path: "secret-stores",
   loader: ({ context: { api, queryClient }, params }) =>
     Promise.all([
+      queryClient.ensureQueryData(storesQuery(api, params.space)),
       queryClient.ensureQueryData(providersQuery(api, params.space)),
       queryClient.ensureQueryData(serversQuery(api, params.space)),
     ]),
   component: lazyRouteComponent(
-    () => import("./surfaces/space/SecretStore.tsx"),
-    "SecretStore",
+    () => import("./surfaces/space/SecretStores.tsx"),
+    "SecretStores",
   ),
-  pendingComponent: () => <Waiting title="Loading the secret store" />,
-  errorComponent: failed("Could not load the secret store"),
+  pendingComponent: () => <Waiting title="Loading the secret stores" />,
+  errorComponent: failed("Could not load the secret stores"),
 });
 
 // The space's model providers: the list of them, and beside it the one of
@@ -305,6 +307,7 @@ const providers = createRoute({
   path: "providers",
   loader: ({ context: { api, queryClient }, params }) =>
     Promise.all([
+      queryClient.ensureQueryData(storesQuery(api, params.space)),
       queryClient.ensureQueryData(providersQuery(api, params.space)),
       queryClient.ensureQueryData(agentsQuery(api, params.space)),
     ]),
@@ -346,6 +349,7 @@ const mcpServers = createRoute({
   path: "mcp-servers",
   loader: ({ context: { api, queryClient }, params }) =>
     Promise.all([
+      queryClient.ensureQueryData(storesQuery(api, params.space)),
       queryClient.ensureQueryData(serversQuery(api, params.space)),
       queryClient.ensureQueryData(agentsQuery(api, params.space)),
     ]),
@@ -523,7 +527,7 @@ const routeTree = root.addChildren([
       sessions,
       manage.addChildren([
         overview,
-        secretStore,
+        secretStores,
         providers.addChildren([newProvider, provider]),
         mcpServers.addChildren([newMcpServer, mcpServer]),
       ]),

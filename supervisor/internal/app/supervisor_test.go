@@ -75,9 +75,10 @@ type installation struct {
 	// tokens checks the tokens of sandboxes, if a test lets sandboxes call
 	// the API.
 	tokens *auth.Sandboxes
-	// making reads the Space resources of a fake cluster, if a test declares
-	// spaces.
-	making spaceSettings
+	// making has the fake cluster whose resources the Supervisors follow, and
+	// watches how many of its kinds have been followed.
+	making  spaceSettings
+	watches func() int
 	// people checks the tokens of people, if a test has callers sign in, and
 	// admins match the administrators.
 	people *auth.People
@@ -126,6 +127,7 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 		t: t, database: database, store: few, log: memorylog.New(), retention: time.Hour,
 		service: sandboxtest.New(t), objects: kept, config: config, keys: secrettest.Keys(t), making: spaceSettings{editable: true},
 	}
+	i.cluster()
 	storetest.Space(t, few, atespace)
 	if err := i.service.CreateAtespace(t.Context(), atespace); err != nil {
 		t.Fatal(err)
@@ -199,6 +201,7 @@ func (i *installation) supervisor() *supervisor {
 
 func (i *installation) supervisorOn(on ports) *supervisor {
 	i.t.Helper()
+	following := i.watches() + len(followed)
 	s, stop, stopped := i.start(on, i.service)
 	s.stop = sync.OnceFunc(func() {
 		stop()
@@ -212,9 +215,7 @@ func (i *installation) supervisorOn(on ports) *supervisor {
 		}
 	})
 	i.t.Cleanup(s.stop)
-	if i.making.client != nil {
-		eventually(i.t, "the Supervisor has read the Spaces", func() bool { return s.request("GET", "/readyz", "", nil) == http.StatusNoContent })
-	}
+	eventually(i.t, "the Supervisor follows the cluster", func() bool { return i.watches() >= following })
 	return s
 }
 

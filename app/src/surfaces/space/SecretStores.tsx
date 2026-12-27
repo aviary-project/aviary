@@ -2,7 +2,13 @@ import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, linkOptions, type LinkOptions } from "@tanstack/react-router";
 import { Cpu, type LucideIcon, Plug, RefreshCw } from "lucide-react";
 import { useState } from "react";
-import type { McpServer, Provider, Space, Value } from "../../client/api.ts";
+import type {
+  McpServer,
+  Provider,
+  SecretStore,
+  Space,
+  Value,
+} from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
@@ -14,49 +20,60 @@ import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { finds } from "../../ui/lists.ts";
 import { Segmented } from "../../ui/Segmented.tsx";
+import { Select } from "../../ui/Select.tsx";
 import { Table } from "../../ui/Table.tsx";
 import table from "../../ui/Table.module.css";
 import { ConnectionTabs } from "./ConnectionTabs.tsx";
-import { providersQuery, serversQuery, storeCheckQuery } from "./queries.ts";
-import styles from "./SecretStore.module.css";
+import {
+  providersQuery,
+  serversQuery,
+  storeCheckQuery,
+  storesQuery,
+} from "./queries.ts";
+import styles from "./SecretStores.module.css";
 
-type Vault = NonNullable<NonNullable<Space["secret_provider"]>["vault"]>;
-
-// The secret store that the space declares: where it is, and the keys of
+// The secret stores of the space, one at a time: where it is, and the keys of
 // it that the values of the space's model providers and MCP servers name,
-// each with what names it. Its editors see whether the store is reached
-// and has each key.
-export function SecretStore() {
+// each with what names it. The space's editors see whether the store is
+// reached and has each key.
+export function SecretStores() {
   // The route found the space.
   const space = useSpace()!;
-  const vault = space.secret_provider?.vault;
+  const stores = useSuspenseQuery(storesQuery(useApi(), space.name)).data;
+  const [name, setName] = useState<string>();
+  const store = stores.find((other) => other.name === name) ?? stores[0];
   return (
-    <section className={page.page} aria-label="Secret store">
-      {vault ? (
-        <Keys key={space.name} space={space} vault={vault} />
+    <section className={page.page} aria-label="Secret stores">
+      <Heading title="Connections" tabs={<ConnectionTabs />} />
+      {stores.length > 1 && (
+        <div className={page.toolbar}>
+          <Select
+            label="Secret store"
+            value={store!.name}
+            choices={stores.map(({ name }) => ({ value: name, name }))}
+            onChange={setName}
+          />
+        </div>
+      )}
+      {store ? (
+        <Keys key={`${space.name}/${store.name}`} space={space} store={store} />
       ) : (
-        <>
-          <Heading title="Connections" tabs={<ConnectionTabs />} />
-          <div className={page.none}>
-            <h2>No secret store</h2>
-            <p>
-              This space does not declare one, so it keeps the keys of its
-              connections itself.
-            </p>
-          </div>
-        </>
+        <div className={page.none}>
+          <h2>No secret stores</h2>
+          <p>The space keeps the keys of its connections itself.</p>
+        </div>
       )}
     </section>
   );
 }
 
-function Keys({ space, vault }: { space: Space; vault: Vault }) {
+function Keys({ space, store }: { space: Space; store: SecretStore }) {
   const api = useApi();
   const checks = editsIn(useMe(), space);
   const providers = useSuspenseQuery(providersQuery(api, space.name)).data;
   const servers = useSuspenseQuery(serversQuery(api, space.name)).data;
   const check = useQuery({
-    ...storeCheckQuery(api, space.name),
+    ...storeCheckQuery(api, space.name, store.name),
     enabled: checks,
   });
   const [sought, setSought] = useState("");
@@ -67,7 +84,7 @@ function Keys({ space, vault }: { space: Space; vault: Vault }) {
       ? check.data.keys?.map(({ key, present }) => [key, present])
       : [],
   );
-  const all = keysOf(space.name, providers, servers);
+  const all = keysOf(space.name, store.name, providers, servers);
   const missing = all.filter(({ key }) => has.get(key) === false);
   const ordered = [...missing, ...all.filter((one) => !missing.includes(one))];
   const shown = (filter === "missing" ? missing : ordered).filter(
@@ -75,8 +92,11 @@ function Keys({ space, vault }: { space: Space; vault: Vault }) {
   );
   return (
     <>
-      <Heading title="Connections" tabs={<ConnectionTabs />} />
       <dl className={styles.place}>
+        <div>
+          <dt>Name</dt>
+          <dd>{store.name}</dd>
+        </div>
         {checks && (
           <div>
             <dt>Connection</dt>
@@ -98,19 +118,19 @@ function Keys({ space, vault }: { space: Space; vault: Vault }) {
         <div>
           <dt>Address</dt>
           <dd>
-            <code>{vault.address}</code>
+            <code>{store.vault.address}</code>
           </dd>
         </div>
         <div>
           <dt>Mount</dt>
           <dd>
-            <code>{vault.mount}</code>
+            <code>{store.vault.mount}</code>
           </dd>
         </div>
         <div>
           <dt>Path</dt>
           <dd>
-            <code>{vault.path}</code>
+            <code>{store.vault.path}</code>
           </dd>
         </div>
       </dl>
@@ -258,17 +278,19 @@ interface User {
   to: LinkOptions;
 }
 
-// The keys that the values of the space's providers and MCP servers name,
-// in the order of their names.
+// The keys of the store that the values of the space's providers and MCP
+// servers name, in the order of their names.
 function keysOf(
   space: string,
+  store: string,
   providers: Provider[],
   servers: McpServer[],
 ): { key: string; users: User[] }[] {
   const keys = new Map<string, User[]>();
   const named = (value: Value | undefined, user: User) => {
-    if (!value || !("secret" in value) || !("key" in value.secret)) return;
-    const { key } = value.secret;
+    if (!value || !("store_ref" in value)) return;
+    if (value.store_ref.name !== store) return;
+    const { key } = value.store_ref;
     keys.set(key, [...(keys.get(key) ?? []), user]);
   };
   for (const { id, name, api_key, headers } of providers) {

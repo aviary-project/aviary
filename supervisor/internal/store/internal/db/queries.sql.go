@@ -779,21 +779,19 @@ func (q *Queries) CreateMcpServer(ctx context.Context, arg CreateMcpServerParams
 }
 
 const createProvider = `-- name: CreateProvider :one
-insert into providers (id, space_id, name, url, headers, api_key, api_key_sealed, api_key_ref, auth)
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-returning id, space_id, name, url, auth, api_key, api_key_sealed, api_key_ref, headers, created_at, updated_at
+insert into providers (id, space_id, name, url, headers, api_key, auth)
+values ($1, $2, $3, $4, $5, $6, $7)
+returning id, space_id, name, url, auth, api_key, headers, created_at, updated_at
 `
 
 type CreateProviderParams struct {
-	ID           uuid.UUID
-	SpaceID      uuid.UUID
-	Name         string
-	Url          string
-	Headers      []byte
-	ApiKey       *string
-	ApiKeySealed []byte
-	ApiKeyRef    *string
-	Auth         string
+	ID      uuid.UUID
+	SpaceID uuid.UUID
+	Name    string
+	Url     string
+	Headers []byte
+	ApiKey  []byte
+	Auth    string
 }
 
 func (q *Queries) CreateProvider(ctx context.Context, arg CreateProviderParams) (Provider, error) {
@@ -804,8 +802,6 @@ func (q *Queries) CreateProvider(ctx context.Context, arg CreateProviderParams) 
 		arg.Url,
 		arg.Headers,
 		arg.ApiKey,
-		arg.ApiKeySealed,
-		arg.ApiKeyRef,
 		arg.Auth,
 	)
 	var i Provider
@@ -816,8 +812,6 @@ func (q *Queries) CreateProvider(ctx context.Context, arg CreateProviderParams) 
 		&i.Url,
 		&i.Auth,
 		&i.ApiKey,
-		&i.ApiKeySealed,
-		&i.ApiKeyRef,
 		&i.Headers,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -1172,15 +1166,6 @@ func (q *Queries) DeleteAccessRule(ctx context.Context, arg DeleteAccessRulePara
 	return err
 }
 
-const deleteAccessRulesOfSpace = `-- name: DeleteAccessRulesOfSpace :exec
-delete from access_rules where space_id = $1
-`
-
-func (q *Queries) DeleteAccessRulesOfSpace(ctx context.Context, spaceID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteAccessRulesOfSpace, spaceID)
-	return err
-}
-
 const deleteAgent = `-- name: DeleteAgent :exec
 update agents set deleted_at = now() where id = $1 and deleted_at is null
 `
@@ -1198,6 +1183,17 @@ update agents set deleted_at = now() where space_id = $1 and deleted_at is null
 
 func (q *Queries) DeleteAgentsOfSpace(ctx context.Context, spaceID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteAgentsOfSpace, spaceID)
+	return err
+}
+
+const deleteHeldBySpace = `-- name: DeleteHeldBySpace :exec
+with rules as (delete from access_rules where access_rules.space_id = $1)
+delete from secret_stores where secret_stores.space_id = $1
+`
+
+// Deletes what the space holds that nothing of a deleted one needs any more.
+func (q *Queries) DeleteHeldBySpace(ctx context.Context, spaceID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteHeldBySpace, spaceID)
 	return err
 }
 
@@ -1223,6 +1219,20 @@ func (q *Queries) DeleteProvider(ctx context.Context, id uuid.UUID) (int64, erro
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteSecretStore = `-- name: DeleteSecretStore :exec
+delete from secret_stores where space_id = $1 and name = $2
+`
+
+type DeleteSecretStoreParams struct {
+	SpaceID uuid.UUID
+	Name    string
+}
+
+func (q *Queries) DeleteSecretStore(ctx context.Context, arg DeleteSecretStoreParams) error {
+	_, err := q.db.Exec(ctx, deleteSecretStore, arg.SpaceID, arg.Name)
+	return err
 }
 
 const deleteSession = `-- name: DeleteSession :exec
@@ -2382,7 +2392,7 @@ func (q *Queries) GetPersonName(ctx context.Context, arg GetPersonNameParams) (s
 }
 
 const getProvider = `-- name: GetProvider :one
-select id, space_id, name, url, auth, api_key, api_key_sealed, api_key_ref, headers, created_at, updated_at from providers where id = $1
+select id, space_id, name, url, auth, api_key, headers, created_at, updated_at from providers where id = $1
 `
 
 func (q *Queries) GetProvider(ctx context.Context, id uuid.UUID) (Provider, error) {
@@ -2395,9 +2405,33 @@ func (q *Queries) GetProvider(ctx context.Context, id uuid.UUID) (Provider, erro
 		&i.Url,
 		&i.Auth,
 		&i.ApiKey,
-		&i.ApiKeySealed,
-		&i.ApiKeyRef,
 		&i.Headers,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getSecretStore = `-- name: GetSecretStore :one
+select space_id, name, address, mount, path, token, declared, created_at, updated_at from secret_stores where space_id = $1 and name = $2
+`
+
+type GetSecretStoreParams struct {
+	SpaceID uuid.UUID
+	Name    string
+}
+
+func (q *Queries) GetSecretStore(ctx context.Context, arg GetSecretStoreParams) (SecretStore, error) {
+	row := q.db.QueryRow(ctx, getSecretStore, arg.SpaceID, arg.Name)
+	var i SecretStore
+	err := row.Scan(
+		&i.SpaceID,
+		&i.Name,
+		&i.Address,
+		&i.Mount,
+		&i.Path,
+		&i.Token,
+		&i.Declared,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -3931,7 +3965,7 @@ func (q *Queries) ListOwnedSessions(ctx context.Context, arg ListOwnedSessionsPa
 }
 
 const listProviders = `-- name: ListProviders :many
-select id, space_id, name, url, auth, api_key, api_key_sealed, api_key_ref, headers, created_at, updated_at from providers
+select id, space_id, name, url, auth, api_key, headers, created_at, updated_at from providers
 where $1::uuid is null or space_id = $1
 order by created_at, id
 `
@@ -3953,9 +3987,41 @@ func (q *Queries) ListProviders(ctx context.Context, spaceID *uuid.UUID) ([]Prov
 			&i.Url,
 			&i.Auth,
 			&i.ApiKey,
-			&i.ApiKeySealed,
-			&i.ApiKeyRef,
 			&i.Headers,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSecretStores = `-- name: ListSecretStores :many
+select space_id, name, address, mount, path, token, declared, created_at, updated_at from secret_stores where space_id = $1 order by name
+`
+
+func (q *Queries) ListSecretStores(ctx context.Context, spaceID uuid.UUID) ([]SecretStore, error) {
+	rows, err := q.db.Query(ctx, listSecretStores, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SecretStore
+	for rows.Next() {
+		var i SecretStore
+		if err := rows.Scan(
+			&i.SpaceID,
+			&i.Name,
+			&i.Address,
+			&i.Mount,
+			&i.Path,
+			&i.Token,
+			&i.Declared,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -5258,6 +5324,49 @@ func (q *Queries) PutAccessRule(ctx context.Context, arg PutAccessRuleParams) (A
 	return i, err
 }
 
+const putSecretStore = `-- name: PutSecretStore :one
+insert into secret_stores (space_id, name, address, mount, path, token, declared)
+values ($1, $2, $3, $4, $5, $6, $7)
+on conflict (space_id, name) do update set address = excluded.address, mount = excluded.mount, path = excluded.path,
+    token = excluded.token, declared = excluded.declared, updated_at = now()
+returning space_id, name, address, mount, path, token, declared, created_at, updated_at
+`
+
+type PutSecretStoreParams struct {
+	SpaceID  uuid.UUID
+	Name     string
+	Address  string
+	Mount    string
+	Path     string
+	Token    []byte
+	Declared bool
+}
+
+func (q *Queries) PutSecretStore(ctx context.Context, arg PutSecretStoreParams) (SecretStore, error) {
+	row := q.db.QueryRow(ctx, putSecretStore,
+		arg.SpaceID,
+		arg.Name,
+		arg.Address,
+		arg.Mount,
+		arg.Path,
+		arg.Token,
+		arg.Declared,
+	)
+	var i SecretStore
+	err := row.Scan(
+		&i.SpaceID,
+		&i.Name,
+		&i.Address,
+		&i.Mount,
+		&i.Path,
+		&i.Token,
+		&i.Declared,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const quarantineTurn = `-- name: QuarantineTurn :execrows
 update turns set control_deadline = least(control_deadline, stamp.at),
        status_changed_at = greatest(status_changed_at, date_trunc('milliseconds', least(control_deadline, stamp.at))),
@@ -5571,22 +5680,20 @@ func (q *Queries) ReplaceMcpServer(ctx context.Context, arg ReplaceMcpServerPara
 }
 
 const replaceProvider = `-- name: ReplaceProvider :one
-update providers set name = $1, url = $2, headers = $3, api_key = $4,
-       api_key_sealed = $5, api_key_ref = $6, auth = $7, updated_at = now()
-where id = $8 and ($9::timestamptz is null or updated_at = $9)
-returning id, space_id, name, url, auth, api_key, api_key_sealed, api_key_ref, headers, created_at, updated_at
+update providers set name = $1, url = $2, headers = $3, api_key = $4, auth = $5,
+       updated_at = now()
+where id = $6 and ($7::timestamptz is null or updated_at = $7)
+returning id, space_id, name, url, auth, api_key, headers, created_at, updated_at
 `
 
 type ReplaceProviderParams struct {
-	Name         string
-	Url          string
-	Headers      []byte
-	ApiKey       *string
-	ApiKeySealed []byte
-	ApiKeyRef    *string
-	Auth         string
-	ID           uuid.UUID
-	IfUpdatedAt  *time.Time
+	Name        string
+	Url         string
+	Headers     []byte
+	ApiKey      []byte
+	Auth        string
+	ID          uuid.UUID
+	IfUpdatedAt *time.Time
 }
 
 // Returns no row if the provider does not exist, or if @if_updated_at is not
@@ -5597,8 +5704,6 @@ func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams
 		arg.Url,
 		arg.Headers,
 		arg.ApiKey,
-		arg.ApiKeySealed,
-		arg.ApiKeyRef,
 		arg.Auth,
 		arg.ID,
 		arg.IfUpdatedAt,
@@ -5611,8 +5716,6 @@ func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams
 		&i.Url,
 		&i.Auth,
 		&i.ApiKey,
-		&i.ApiKeySealed,
-		&i.ApiKeyRef,
 		&i.Headers,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -5947,7 +6050,7 @@ const runningProvider = `-- name: RunningProvider :one
 with caller as materialized (select aviary_caller($1::uuid)::uuid as id)
 select caller.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
        sessions.owner_issuer, sessions.owner_subject,
-       providers.id, providers.space_id, providers.name, providers.url, providers.auth, providers.api_key, providers.api_key_sealed, providers.api_key_ref, providers.headers, providers.created_at, providers.updated_at
+       providers.id, providers.space_id, providers.name, providers.url, providers.auth, providers.api_key, providers.headers, providers.created_at, providers.updated_at
 from sessions cross join caller
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
@@ -5985,8 +6088,6 @@ func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Run
 		&i.Provider.Url,
 		&i.Provider.Auth,
 		&i.Provider.ApiKey,
-		&i.Provider.ApiKeySealed,
-		&i.Provider.ApiKeyRef,
 		&i.Provider.Headers,
 		&i.Provider.CreatedAt,
 		&i.Provider.UpdatedAt,

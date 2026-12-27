@@ -310,9 +310,11 @@ func TestAccessRulesBesideSilentSecretStores(t *testing.T) {
 	_, of := groupTokens(t, issuer)
 	const stores = 5
 	for n := range stores {
-		declare(t, client, fmt.Sprintf("team-%d", n), map[string]any{"secretProvider": map[string]any{"vault": map[string]any{
-			"address": silent.URL, "path": "team/aviary", "token": map[string]any{"value": "a-token"},
-		}}})
+		name := fmt.Sprintf("team-%d", n)
+		declare(t, client, name)
+		apply(t, client, spaces.SecretStores, name, "silent", map[string]any{"vault": map[string]any{
+			"address": silent.URL, "path": name, "token": map[string]any{"value": "a-token"},
+		}})
 	}
 	eventually(t, "the stores are asked", func() bool { return asked.Load() >= stores-1 })
 	spec := map[string]any{"role": "Member", "claim": "groups", "values": []any{"members"}}

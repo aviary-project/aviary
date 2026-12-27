@@ -25,12 +25,12 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/capacity"
+	"aviary/supervisor/internal/credentials"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/store"
-	"aviary/supervisor/internal/vault"
 )
 
 const maxBodyBytes = 1 << 20
@@ -73,9 +73,8 @@ type Secrets struct {
 	// Keys seal the values of secrets, or are nil if the installation has no
 	// encryption key.
 	Keys *secret.Keys
-	// Stores reads the values in the spaces' secret stores, which secrets
-	// name by their keys.
-	Stores *vault.Stores
+	// Values opens the values of the model providers and the MCP servers.
+	Values *credentials.Opener
 }
 
 // apiError is an error that refuses a request with the status and the body.
@@ -136,9 +135,6 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 			a.watching.note(store.Change{Kind: outputKind, ID: session, Session: session})
 		})
 	})
-	if made.Declared != nil {
-		made.Declared.Watch(func(name string) { a.spaceDeclared(ctx, name) })
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -146,7 +142,7 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
 		select {
 		case <-a.watching.listened:
-			if ctx.Err() == nil && (made.Declared == nil || made.Declared.HasSynced()) && dr.Ready() {
+			if ctx.Err() == nil && dr.Ready() {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -184,8 +180,12 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.Handle("GET /v1/spaces/{space}/access-rules/{name}", handler(a.getAccessRule))
 	mux.Handle("PUT /v1/spaces/{space}/access-rules/{name}", handler(a.putAccessRule))
 	mux.Handle("DELETE /v1/spaces/{space}/access-rules/{name}", handler(a.deleteAccessRule))
+	mux.Handle("GET /v1/spaces/{space}/secret-stores", handler(a.listSecretStores))
+	mux.Handle("GET /v1/spaces/{space}/secret-stores/{name}", handler(a.getSecretStore))
+	mux.Handle("PUT /v1/spaces/{space}/secret-stores/{name}", handler(a.putSecretStore))
+	mux.Handle("DELETE /v1/spaces/{space}/secret-stores/{name}", handler(a.deleteSecretStore))
+	mux.Handle("POST /v1/spaces/{space}/secret-stores/{name}/check", handler(a.checkSecretStore))
 	mux.Handle("GET /v1/spaces/{space}/events", handler(a.spaceEvents))
-	mux.Handle("POST /v1/spaces/{space}/secret-store/check", handler(a.checkSecretStore))
 	mux.Handle("GET /v1/spaces/{space}/sessions", handler(a.listSpaceSessions))
 	mux.Handle("GET /v1/spaces/{space}/sessions/recent", handler(a.recentSessions))
 	mux.Handle("GET /v1/spaces/{space}/sessions/stats", handler(a.sessionStats))

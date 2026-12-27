@@ -21,7 +21,7 @@ import { Select } from "../../ui/Select.tsx";
 import { agentsQuery } from "../agents/queries.ts";
 import { serverCheckQuery } from "./checks.ts";
 import { Form } from "./Form.tsx";
-import { latest, serverQuery, serversQuery } from "./queries.ts";
+import { latest, serverQuery, serversQuery, storesQuery } from "./queries.ts";
 import { Registry } from "./Registry.tsx";
 import styles from "./Registry.module.css";
 import { Headers } from "./Values.tsx";
@@ -247,6 +247,7 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
   const navigate = useNavigate();
   const was = read?.value;
   const agents = useSuspenseQuery(agentsQuery(api, space.name)).data;
+  const stores = useSuspenseQuery(storesQuery(api, space.name)).data;
   const users = was ? usersOf(was, agents) : [];
 
   const [name, setName] = useState(was?.name ?? "");
@@ -426,7 +427,7 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
                 headers={headers}
                 onChange={setHeaders}
                 were={kindsOf(was?.headers)}
-                store={space.secret_provider !== undefined}
+                stores={stores}
                 tried={tried}
               />
             </>

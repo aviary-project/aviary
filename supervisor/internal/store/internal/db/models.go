@@ -68,17 +68,27 @@ type McpServer struct {
 }
 
 type Provider struct {
-	ID           uuid.UUID
-	SpaceID      uuid.UUID
-	Name         string
-	Url          string
-	Auth         string
-	ApiKey       *string
-	ApiKeySealed []byte
-	ApiKeyRef    *string
-	Headers      []byte
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID        uuid.UUID
+	SpaceID   uuid.UUID
+	Name      string
+	Url       string
+	Auth      string
+	ApiKey    []byte
+	Headers   []byte
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+type SecretStore struct {
+	SpaceID   uuid.UUID
+	Name      string
+	Address   string
+	Mount     string
+	Path      string
+	Token     []byte
+	Declared  bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 type Session struct {

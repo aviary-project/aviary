@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
@@ -162,6 +163,7 @@ func (l *listing) follow(change spaceChange) tea.Cmd {
 		return l.load()
 	case event.Space != nil:
 		l.space = *event.Space
+		return loadStores(l, l.env, l.space)
 	case !l.held.apply(*event):
 		return nil
 	}
@@ -231,6 +233,10 @@ func (l *listing) count() int {
 
 func (l *listing) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
+	case storesLoaded:
+		if msg.err == nil {
+			l.held.stores = msg.stores
+		}
 	case listingLoaded:
 		l.loaded, l.err = true, msg.err
 		if msg.err != nil {
@@ -392,14 +398,14 @@ func (l *listing) change(existing bool) tea.Cmd {
 	switch l.kind {
 	case providersKind:
 		if existing {
-			return l.open(providerForm(l.env, l.space, &l.held.providers[at]))
+			return l.open(providerForm(l.env, l.space, l.held.stores, &l.held.providers[at]))
 		}
-		return l.open(providerForm(l.env, l.space, nil))
+		return l.open(providerForm(l.env, l.space, l.held.stores, nil))
 	case serversKind:
 		if existing {
-			return l.open(serverForm(l.env, l.space, &l.held.servers[at]))
+			return l.open(serverForm(l.env, l.space, l.held.stores, &l.held.servers[at]))
 		}
-		return l.open(serverForm(l.env, l.space, nil))
+		return l.open(serverForm(l.env, l.space, l.held.stores, nil))
 	}
 	if len(l.held.providers) == 0 {
 		return told("Register a model provider in the space first: an agent's model is a provider's.")
@@ -673,11 +679,13 @@ func ago(t time.Time) string {
 }
 
 // valueOf describes a value that the egress gateway puts into requests: in
-// plain text, a stored secret, or a key of the space's secret store.
+// plain text, a stored secret, or a key of where it is kept.
 func valueOf(c v1.Credential) string {
 	switch {
-	case c.Secret != nil && c.Secret.Key != "":
-		return "key " + c.Secret.Key + " of the secret store"
+	case c.StoreRef != nil:
+		return "key " + c.StoreRef.Key + " of the secret store " + c.StoreRef.Name
+	case c.SecretRef != nil:
+		return "key " + c.SecretRef.Key + " of the Kubernetes Secret " + c.SecretRef.Name
 	case c.Secret != nil:
 		return "secret, stored"
 	}
@@ -691,7 +699,7 @@ func keyOf(p v1.Provider) string {
 		return "the sender's token"
 	case p.APIKey == nil:
 		return "no key"
-	case p.APIKey.Secret != nil:
+	case p.APIKey.Value == "":
 		return valueOf(*p.APIKey)
 	}
 	return "plain text …" + tail(p.APIKey.Value)
@@ -704,8 +712,10 @@ func keyBrief(p v1.Provider) string {
 		return "sender's token"
 	case p.APIKey == nil:
 		return "no key"
-	case p.APIKey.Secret != nil && p.APIKey.Secret.Key != "":
-		return "store: " + p.APIKey.Secret.Key
+	case p.APIKey.StoreRef != nil:
+		return p.APIKey.StoreRef.Name + "/" + p.APIKey.StoreRef.Key
+	case p.APIKey.SecretRef != nil:
+		return "Secret " + p.APIKey.SecretRef.Name + "/" + p.APIKey.SecretRef.Key
 	case p.APIKey.Secret != nil:
 		return "stored secret"
 	}
@@ -803,135 +813,142 @@ func agentFields(h held, a v1.Agent, a2a string) []field {
 	}
 }
 
-// secretStore is the secret store that a space declares: where it is, and
-// which of its keys the space's providers and MCP servers name.
-type secretStore struct {
+// secretStores are the secret stores of a space: where each is, and which of its
+// keys the space's providers and MCP servers name.
+type secretStores struct {
 	env    *env
 	space  v1.Space
 	held   held
 	loaded bool
 	err    error
-	// check is what the Supervisor found as it read the store, for the
-	// space's editors, and checkErr is why it could not tell.
-	check    *v1.SecretStoreCheck
-	checkErr error
+	// checks are what the Supervisor found as it read each store, by its name,
+	// for the space's editors.
+	checks map[string]storeChecked
+	scroll viewport.Model
 }
 
-// storeChecked is the result of a check of the secret store.
+// storeChecked is the result of a check of a secret store: what the Supervisor
+// found, or why it could not tell.
 type storeChecked struct {
+	name  string
 	check v1.SecretStoreCheck
 	err   error
 }
 
-func newSecretStore(e *env, space v1.Space) *secretStore {
-	return &secretStore{env: e, space: space}
+func newSecretStores(e *env, space v1.Space) *secretStores {
+	return &secretStores{env: e, space: space, checks: map[string]storeChecked{}, scroll: viewport.New()}
 }
 
-func (s *secretStore) title() string { return "Secret store" }
+func (s *secretStores) title() string { return "Secret stores" }
 
-func (s *secretStore) init() tea.Cmd {
+func (s *secretStores) init() tea.Cmd {
 	e, space := s.env, s.space
-	load := func() tea.Msg {
+	return func() tea.Msg {
 		h, err := holdings(e, space)
 		return toMsg{s, listingLoaded{held: h, err: err}}
 	}
-	return tea.Batch(load, s.verify())
 }
 
-// verify reads the store as the turns' requests would, for those who edit the
+// verify reads the stores as the turns' requests would, for those who edit the
 // space.
-func (s *secretStore) verify() tea.Cmd {
-	if vaultOf(s.space) == nil || !edits(s.env.me, s.space) {
+func (s *secretStores) verify() tea.Cmd {
+	if !edits(s.env.me, s.space) {
 		return nil
 	}
-	e, name := s.env, s.space.Name
-	return func() tea.Msg {
-		check, err := e.api.CheckSecretStore(e.ctx, name)
-		return toMsg{s, storeChecked{check, err}}
+	e, space := s.env, s.space.Name
+	var checks []tea.Cmd
+	for _, from := range s.held.stores {
+		checks = append(checks, func() tea.Msg {
+			check, err := e.api.CheckSecretStore(e.ctx, space, from.Name)
+			return toMsg{s, storeChecked{from.Name, check, err}}
+		})
 	}
+	return tea.Batch(checks...)
 }
 
-func (s *secretStore) update(msg tea.Msg) tea.Cmd {
+func (s *secretStores) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case listingLoaded:
 		s.loaded, s.err, s.held = true, msg.err, msg.held
+		return s.verify()
 	case storeChecked:
-		s.check, s.checkErr = &msg.check, msg.err
-		if msg.err != nil {
-			s.check = nil
-		}
+		s.checks[msg.name] = msg
 	case tea.KeyPressMsg:
 		if shortcut(msg) == "r" {
-			s.check, s.checkErr = nil, nil
-			return s.verify()
+			clear(s.checks)
+			return s.init()
 		}
+		var cmd tea.Cmd
+		s.scroll, cmd = s.scroll.Update(msg)
+		return cmd
 	}
 	return nil
 }
 
-func (s *secretStore) view(width, height int) string {
-	vault := vaultOf(s.space)
-	if vault == nil {
-		return " " + mutedStyle.Render("The space declares no secret store. Its providers and MCP servers keep their values in plain text or stored as secrets.")
-	}
-	lines := []string{
-		boxed(fieldsView([]field{
-			{"Kind", "Vault or OpenBao, KV version 2"}, {"Address", vault.Address}, {"Mount", vault.Mount}, {"Path", vault.Path},
-		}, width-6), width-2),
-	}
-	switch {
-	case s.checkErr != nil:
-		lines = append(lines, " "+warnStyle.Render("Could not check the store: "+s.checkErr.Error()))
-	case s.check != nil && s.check.Reached:
-		lines = append(lines, " "+goodStyle.Render("✓ Reached the store"))
-	case s.check != nil:
-		lines = append(lines, " "+errorStyle.Render(cut("✗ Did not reach the store: "+s.check.Reason, width-2)))
-	}
-	lines = append(lines, "", " "+headingStyle.Render("Keys that the space's values name"))
+func (s *secretStores) view(width, height int) string {
 	switch {
 	case s.err != nil:
-		lines = append(lines, errorView(s.err, width))
+		return errorView(s.err, width)
 	case !s.loaded:
-		lines = append(lines, " "+mutedStyle.Render("Loading…"))
-	default:
-		named := s.held.keysNamed()
+		return " " + mutedStyle.Render("Loading…")
+	case len(s.held.stores) == 0:
+		return " " + mutedStyle.Render("None. An editor of the space registers one with aviary secret-stores create.")
+	}
+	var lines []string
+	for _, from := range s.held.stores {
+		declared := ""
+		if from.Declared {
+			declared = mutedStyle.Render("  declared by a SecretStore resource")
+		}
+		lines = append(lines, " "+headingStyle.Render(from.Name)+declared, boxed(fieldsView([]field{
+			{"Kind", "Vault or OpenBao, KV version 2"}, {"Address", from.Vault.Address}, {"Mount", from.Vault.Mount}, {"Path", from.Vault.Path},
+		}, width-6), width-2))
+		checked, known := s.checks[from.Name]
+		switch {
+		case !known:
+		case checked.err != nil:
+			lines = append(lines, " "+warnStyle.Render("Could not check the store: "+checked.err.Error()))
+		case checked.check.Reached:
+			lines = append(lines, " "+goodStyle.Render("✓ Reached the store"))
+		default:
+			lines = append(lines, " "+errorStyle.Render(cut("✗ Did not reach the store: "+checked.check.Reason, width-2)))
+		}
+		named := s.held.keysNamed(from.Name)
 		if len(named) == 0 {
-			lines = append(lines, " "+mutedStyle.Render("None of the space's values names a key."))
+			lines = append(lines, " "+mutedStyle.Render("None of the space's values names a key of it."))
 		}
 		for _, n := range named {
 			mark := "  "
-			if s.check != nil {
+			if known && checked.err == nil {
 				mark = errorStyle.Render("✗ ")
-				for _, have := range s.check.Keys {
-					if have.Key == n.key && have.Present {
-						mark = goodStyle.Render("✓ ")
-					}
+				if slices.Contains(checked.check.Keys, v1.SecretKey{Key: n.key, Present: true}) {
+					mark = goodStyle.Render("✓ ")
 				}
 			}
 			lines = append(lines, "  "+mark+pad(n.key, 20)+mutedStyle.Render(n.by))
 		}
+		lines = append(lines, "")
 	}
-	lines = append(lines, "", " "+mutedStyle.Render("The space's declaration sets its secret store: change it there."))
-	return strings.Join(lines, "\n")
+	s.scroll.SetWidth(width)
+	s.scroll.SetHeight(height)
+	s.scroll.SetContent(strings.Join(lines, "\n"))
+	return s.scroll.View()
 }
 
-func (s *secretStore) hints() []hint {
-	if vaultOf(s.space) == nil || !edits(s.env.me, s.space) {
-		return nil
-	}
-	return []hint{{"r", "check again"}}
+func (s *secretStores) hints() []hint {
+	return []hint{{"↑ ↓", "scroll"}, {"r", "read again"}}
 }
 
-// keyNamed is a key of the secret store that a value names.
+// keyNamed is a key of a secret store that a value names.
 type keyNamed struct{ key, by string }
 
 // keysNamed returns the keys of the secret store that the providers and MCP
 // servers name, and what names each.
-func (h held) keysNamed() []keyNamed {
+func (h held) keysNamed(store string) []keyNamed {
 	var named []keyNamed
 	add := func(c *v1.Credential, by string) {
-		if c != nil && c.Secret != nil && c.Secret.Key != "" {
-			named = append(named, keyNamed{c.Secret.Key, by})
+		if c != nil && c.StoreRef != nil && c.StoreRef.Name == store {
+			named = append(named, keyNamed{c.StoreRef.Key, by})
 		}
 	}
 	for _, p := range h.providers {

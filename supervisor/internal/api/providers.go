@@ -64,7 +64,7 @@ func (a *api) providerOf(ctx context.Context, request v1.Provider, had *store.Pr
 	if read.Space, err = a.spaceOf(ctx, request.Space, read.Space); err != nil {
 		return store.Provider{}, err
 	}
-	space, err := a.spaceName(ctx, read.Space)
+	space, err := a.store.Space(ctx, read.Space)
 	if err != nil {
 		return store.Provider{}, err
 	}

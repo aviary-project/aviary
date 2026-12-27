@@ -140,7 +140,7 @@ func press(t *testing.T, a *app, keys ...string) {
 
 // pressOf returns the key press of a key's name, such as "enter" or "a".
 func pressOf(name string) tea.KeyPressMsg {
-	codes := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "up": tea.KeyUp, "down": tea.KeyDown, "tab": tea.KeyTab, "backspace": tea.KeyBackspace, "space": tea.KeySpace}
+	codes := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "up": tea.KeyUp, "down": tea.KeyDown, "tab": tea.KeyTab, "backspace": tea.KeyBackspace, "space": tea.KeySpace, "pgdown": tea.KeyPgDown}
 	if code, found := codes[name]; found {
 		return tea.KeyPressMsg{Code: code}
 	}
@@ -231,11 +231,12 @@ func shows(t *testing.T, a *app, texts ...string) {
 }
 
 var (
-	team = v1.Space{Name: "team-a", Role: "editor", SecretProvider: &v1.SecretProvider{Vault: &v1.VaultSecret{
-		Address: "https://vault.example.com", Mount: "secret", Path: "team-a/aviary",
-	}}}
+	team  = v1.Space{Name: "team-a", Role: "editor"}
+	vault = v1.SecretStore{Name: "vault", Vault: v1.VaultSecret{
+		Address: "https://vault.example.com", Mount: "secret", Path: "team-a/aviary", Token: &v1.Credential{Secret: &v1.Secret{Stored: true}},
+	}}
 	models = v1.Provider{ID: "p1", Space: "team-a", Name: "models", URL: "https://models.example.com/v1",
-		APIKey:  &v1.Credential{Secret: &v1.Secret{Key: "openai"}},
+		APIKey:  &v1.Credential{StoreRef: &v1.KeyRef{Name: "vault", Key: "openai"}},
 		Headers: []v1.Header{{Name: "x-team", Credential: v1.Credential{Value: "a"}}}}
 	docs = v1.McpServer{ID: "m1", Space: "team-a", Name: "docs", Transport: v1.TransportHTTP, URL: "https://docs.example.com/mcp",
 		Headers: []v1.Header{{Name: "authorization", Credential: v1.Credential{Secret: &v1.Secret{Stored: true}}}}}
@@ -251,8 +252,11 @@ var ada = &v1.Sender{Issuer: "https://idp.example.com", Subject: "ada", Name: "a
 // team-a, as an editor of it sees them.
 func installation() map[string]any {
 	return map[string]any{
-		"GET /v1/me":                                       v1.Me{Kind: "person", Issuer: "https://idp.example.com", Subject: "ada", Roles: map[string]string{"team-a": "editor"}},
-		"GET /v1/spaces":                                   v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, team}},
+		"GET /v1/me":                          v1.Me{Kind: "person", Issuer: "https://idp.example.com", Subject: "ada", Roles: map[string]string{"team-a": "editor"}},
+		"GET /v1/spaces":                      v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, team}},
+		"GET /v1/spaces/team-a/secret-stores": v1.SecretStores{SecretStores: []v1.SecretStore{vault}},
+		"POST /v1/spaces/team-a/secret-stores/vault/check": v1.SecretStoreCheck{Reached: true, Keys: []v1.SecretKey{{Key: "openai", Present: true}}},
+		"GET /v1/spaces/default/secret-stores":             v1.SecretStores{},
 		"GET /v1/agents?space=team-a":                      v1.Agents{Agents: []v1.Agent{reviewer}},
 		"GET /v1/providers?space=team-a":                   v1.Providers{Providers: []v1.Provider{models}},
 		"POST /v1/providers/check":                         v1.Check{Reached: true, Status: 200, Models: []string{"big", "small"}},
@@ -274,21 +278,21 @@ func installation() map[string]any {
 func TestGoingThroughASpace(t *testing.T) {
 	_, api := serve(t, installation())
 	a := open(t, api, "")
-	shows(t, a, "█████╗", "Signed in as ada", "default", "member", "team-a", "editor", "◆ secret store")
+	shows(t, a, "█████╗", "Signed in as ada", "default", "member", "team-a", "editor")
 
 	press(t, a, "down", "enter")
 	shows(t, a, "team-a", "your role: editor", "Agents", "1", "reviewer", "Model providers", "models",
-		"MCP servers", "docs", "Secret store", "https://vault.example.com  secret/team-a/aviary")
+		"MCP servers", "docs", pad("Secret stores", 18)+pad("1", 5)+"vault")
 
 	press(t, a, "p")
-	shows(t, a, "Model providers", "models", "https://models.example.com/v1", "key openai of the secret store", "x-team: a")
+	shows(t, a, "Model providers", "models", "https://models.example.com/v1", "key openai of the secret store vault", "x-team: a")
 	press(t, a, "esc", "m")
 	shows(t, a, "docs", "http", "https://docs.example.com/mcp")
 	press(t, a, "esc", "a")
 	shows(t, a, "reviewer", "opencode", "big", "models", "Review the change.", "Be brief.",
 		"A2A address", "https://aviary.example.com/a2a/agents/a1")
 	press(t, a, "esc", "s")
-	shows(t, a, "Vault or OpenBao", "https://vault.example.com", "team-a/aviary", "openai", "key of the provider models")
+	shows(t, a, "Vault or OpenBao", "https://vault.example.com", "team-a/aviary", "✓ Reached the store", "✓ "+pad("openai", 20)+"key of the provider models")
 }
 
 // An agent's A2A address is the one that its card names. A client that
@@ -411,7 +415,7 @@ func TestRegisteringAProvider(t *testing.T) {
 	shows(t, a, "Change models")
 	press(t, a, "enter", "enter", "enter", "enter", "enter", "enter")
 	if err := json.Unmarshal([]byte(fake.body("PUT /v1/providers/p1")), &sent); err != nil || sent.APIKey == nil ||
-		sent.APIKey.Secret == nil || sent.APIKey.Secret.Key != "openai" || sent.Headers[0].Name != "x-team" {
+		sent.APIKey.StoreRef == nil || *sent.APIKey.StoreRef != *models.APIKey.StoreRef || sent.Headers[0].Name != "x-team" {
 		t.Errorf("the provider sent unchanged = %+v, %v", sent, err)
 	}
 
@@ -427,6 +431,47 @@ func TestRegisteringAProvider(t *testing.T) {
 	fake.set("DELETE /v1/providers/p1", refusal{http.StatusConflict, v1.Error{Code: "provider_in_use", Message: "agents use the provider: reviewer"}})
 	press(t, a, "d", "y")
 	shows(t, a, "agents use the provider: reviewer")
+}
+
+// A space can have no secret store, or no longer the one that a value names. Its
+// forms open, and leave such a value as it is.
+func TestFormsWithoutTheSecretStore(t *testing.T) {
+	responses := installation()
+	responses["GET /v1/spaces/team-a/secret-stores"] = v1.SecretStores{}
+	had := models
+	had.Headers = []v1.Header{{Name: "x-team", Credential: v1.Credential{StoreRef: &v1.KeyRef{Name: "vault", Key: "team"}}}}
+	responses["GET /v1/providers?space=team-a"] = v1.Providers{Providers: []v1.Provider{had}}
+	fake, api := serve(t, responses)
+	fake.set("PUT /v1/providers/p1", had)
+	a := open(t, api, "team-a")
+	press(t, a, "p", "n")
+	shows(t, a, "New model provider", "Name", "URL")
+	press(t, a, "esc", "e")
+	shows(t, a, "Change models", "https://models.example.com/v1")
+	press(t, a, "enter", "enter", "enter", "enter", "enter", "enter")
+	var sent v1.Provider
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/providers/p1")), &sent); err != nil || sent.APIKey == nil || sent.APIKey.StoreRef == nil ||
+		*sent.APIKey.StoreRef != *had.APIKey.StoreRef || len(sent.Headers) != 1 || sent.Headers[0].StoreRef == nil || *sent.Headers[0].StoreRef != *had.Headers[0].StoreRef {
+		t.Errorf("the provider sent unchanged = %+v, %v", sent, err)
+	}
+}
+
+// The secret stores of a space scroll if there are many.
+func TestManySecretStores(t *testing.T) {
+	responses := installation()
+	var stores []v1.SecretStore
+	for i := range 9 {
+		stores = append(stores, vault)
+		stores[i].Name = fmt.Sprintf("vault-%d", i)
+		responses["POST /v1/spaces/team-a/secret-stores/"+stores[i].Name+"/check"] = v1.SecretStoreCheck{Reached: true}
+	}
+	responses["GET /v1/spaces/team-a/secret-stores"] = v1.SecretStores{SecretStores: stores}
+	_, api := serve(t, responses)
+	a := open(t, api, "team-a")
+	press(t, a, "s")
+	shows(t, a, "vault-0")
+	press(t, a, "pgdown", "pgdown", "pgdown")
+	shows(t, a, "vault-8")
 }
 
 // A member of a space is told that only editors register what it holds.
@@ -850,15 +895,18 @@ func TestTheSpaceAsItChanges(t *testing.T) {
 	responses := installation()
 	critic := reviewer
 	critic.Name = "critic"
-	unshared := team
-	unshared.SecretProvider = nil
 	responses["GET /v1/spaces/team-a/events"] = toldAs(t,
 		"agent", critic, "provider", v1.Provider{ID: "p2", Space: "team-a", Name: "spare", URL: "https://spare.example.com/v1"},
-		"deleted", v1.Deleted{Kind: "mcp_server", ID: "m1"}, "space", unshared)
-	_, api := serve(t, responses)
+		"deleted", v1.Deleted{Kind: "mcp_server", ID: "m1"})
+	fake, api := serve(t, responses)
 	a := open(t, api, "team-a")
 	shows(t, a, pad("Agents", 18)+pad("1", 5)+"critic", pad("Model providers", 18)+pad("2", 5)+"models, spare",
-		pad("MCP servers", 18)+pad("0", 5), pad("Secret store", 23)+"none")
+		pad("MCP servers", 18)+pad("0", 5), pad("Secret stores", 18)+pad("1", 5)+"vault")
+
+	// An event of the space is for its secret stores too.
+	fake.set("GET /v1/spaces/team-a/secret-stores", v1.SecretStores{})
+	settle(t, a, func() tea.Msg { return spaceChange{space: "team-a", event: &client.SpaceEvent{Space: &team}} })
+	shows(t, a, pad("Secret stores", 18)+pad("0", 5))
 }
 
 // The screens below the space's follow what changes in it, as it tells them:

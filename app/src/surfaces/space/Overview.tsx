@@ -8,7 +8,7 @@ import { roleName } from "../../shell/roles.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { agentsQuery } from "../agents/queries.ts";
 import styles from "./Overview.module.css";
-import { providersQuery, serversQuery } from "./queries.ts";
+import { providersQuery, serversQuery, storesQuery } from "./queries.ts";
 
 const day = new Intl.DateTimeFormat("en-US", {
   year: "numeric",
@@ -32,7 +32,7 @@ export function Overview() {
       ? roleName(space.role)
       : undefined;
   const changes = me.admin || space.role === "editor";
-  const vault = space.secret_provider?.vault;
+  const stores = useQuery(storesQuery(api, space.name)).data;
   const params = { space: space.name };
   return (
     <Page title="Space settings">
@@ -69,21 +69,21 @@ export function Overview() {
           </To>
         </Row>
         <Row
-          name="Secret store"
+          name="Secret stores"
           note={
-            vault
-              ? undefined
-              : "Whoever runs the installation can declare one for the space."
+            stores?.length === 0
+              ? "An editor can register one with aviary secret-stores create."
+              : undefined
           }
         >
-          {vault ? (
-            <To
-              to={linkOptions({ to: "/s/$space/manage/secret-store", params })}
-            >
-              {vault.path}
-            </To>
-          ) : (
+          {stores?.length === 0 ? (
             "None"
+          ) : (
+            <To
+              to={linkOptions({ to: "/s/$space/manage/secret-stores", params })}
+            >
+              {stores?.length}
+            </To>
           )}
         </Row>
       </Group>

@@ -119,6 +119,10 @@ func TestSpaceEvents(t *testing.T) {
 	if got := spaceTold(t, told, "provider", func(p v1.Provider) bool { return p.ID == provider }); got.Space != "default" || got.Name != "models" {
 		t.Errorf("the provider event = %+v", got)
 	}
+	if status := s.request("PUT", "/v1/spaces/default/secret-stores/vault", `{"vault": {"address": "https://vault.example.com", "path": "team", "token": {"value": "a-token"}}}`, nil); status != http.StatusCreated {
+		t.Fatalf("add a secret store: status %d", status)
+	}
+	spaceTold(t, told, "space", func(space v1.Space) bool { return space.Name == "default" })
 	server := s.create("/v1/mcp-servers", `{"name": "web", "transport": "stdio", "command": "uvx"}`)
 	spaceTold(t, told, "mcp_server", func(m v1.McpServer) bool { return m.ID == server && m.Name == "web" })
 	agent := s.create("/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider+`"}`)
@@ -231,16 +235,11 @@ func TestSpaceEventsFollowTheRoles(t *testing.T) {
 func TestSpaceEventsFollowTheDeclaration(t *testing.T) {
 	t.Parallel()
 	i, client := declaring(t)
+	i.make("team-a")
 	s := i.supervisor()
-	declare(t, client, "team-a")
-	eventually(t, "team-a is ready", func() bool { return atespaceOf(t, client, "team-a") != "" })
 	told := s.followSpace("", "team-a")
-	declare(t, client, "team-a", map[string]any{"secretProvider": map[string]any{"vault": map[string]any{
-		"address": "https://vault.example.com", "path": "team-a/aviary", "token": map[string]any{"value": "a-token"},
-	}}})
-	spaceTold(t, told, "space", func(space v1.Space) bool {
-		return space.Name == "team-a" && space.SecretProvider != nil && space.SecretProvider.Vault.Path == "team-a/aviary"
-	})
+	declare(t, client, "team-a")
+	spaceTold(t, told, "space", func(space v1.Space) bool { return space.Name == "team-a" && space.Declared })
 	undeclare(t, client, "team-a")
 	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone.Kind == "space" })
 	for event := range told {

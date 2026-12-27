@@ -113,9 +113,9 @@ func (h *home) fill() {
 			agents = strconv.Itoa(n)
 		}
 		ids[i] = space.Name
-		cells[i] = []string{space.Name, roleOf(h.env.me, space), agents, mutedStyle.Render(storeOf(space))}
+		cells[i] = []string{space.Name, roleOf(h.env.me, space), agents}
 	}
-	h.list.setTable([]string{"Space", "Role", "Agents", "Secret store"}, cells, 3, ids)
+	h.list.setTable([]string{"Space", "Role", "Agents"}, cells, 0, ids)
 }
 
 // count returns the commands that count the agents of the first spaces, all
@@ -223,14 +223,6 @@ func roleOf(me v1.Me, space v1.Space) string {
 		return "admin"
 	}
 	return ""
-}
-
-// storeOf says whether the space has a secret store.
-func storeOf(space v1.Space) string {
-	if space.SecretProvider == nil {
-		return ""
-	}
-	return "◆ secret store"
 }
 
 // ownsSession reports whether the caller opened the session.

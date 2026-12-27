@@ -15,12 +15,19 @@ export const serversQuery = (api: Api, space: string) =>
     queryFn: ({ signal }) => api.mcpServers(space, signal),
   });
 
-// What a check of the space's secret store finds, which its editors ask
-// for. It is asked again whenever the page that shows it opens.
-export const storeCheckQuery = (api: Api, space: string) =>
+// The secret stores of a space.
+export const storesQuery = (api: Api, space: string) =>
   queryOptions({
-    queryKey: ["store-check", space],
-    queryFn: ({ signal }) => api.checkStore(space, signal),
+    queryKey: ["secret-stores", space],
+    queryFn: ({ signal }) => api.secretStores(space, signal),
+  });
+
+// What a check of a secret store finds, which the space's editors ask for. It
+// is asked again whenever the page that shows it opens.
+export const storeCheckQuery = (api: Api, space: string, store: string) =>
+  queryOptions({
+    queryKey: ["store-check", space, store],
+    queryFn: ({ signal }) => api.checkStore(space, store, signal),
     gcTime: 0,
   });
 

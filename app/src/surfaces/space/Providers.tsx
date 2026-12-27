@@ -19,7 +19,12 @@ import { Field, TextInput } from "../../ui/Field.tsx";
 import { agentsQuery } from "../agents/queries.ts";
 import { providerCheckQuery } from "./checks.ts";
 import { Form } from "./Form.tsx";
-import { latest, providerQuery, providersQuery } from "./queries.ts";
+import {
+  latest,
+  providerQuery,
+  providersQuery,
+  storesQuery,
+} from "./queries.ts";
 import { Registry } from "./Registry.tsx";
 import { Headers, KeyField } from "./Values.tsx";
 import { Carried, Facts, Kept, View } from "./View.tsx";
@@ -154,7 +159,7 @@ function ProviderForm({ read }: { read?: Versioned<Provider> }) {
   const was = read?.value;
   const agents = useSuspenseQuery(agentsQuery(api, space.name)).data;
   const users = was ? usersOf(was, agents) : [];
-  const store = space.secret_provider !== undefined;
+  const stores = useSuspenseQuery(storesQuery(api, space.name)).data;
 
   const [name, setName] = useState(was?.name ?? "");
   const [url, setUrl] = useState(was?.url ?? "");
@@ -256,14 +261,14 @@ function ProviderForm({ read }: { read?: Versioned<Provider> }) {
             onChange={setKey}
             was={was && filledOf(was.api_key, was.auth).kind}
             moved={!!was && url.trim() !== was.url}
-            store={store}
+            stores={stores}
             tried={tried}
           />
           <Headers
             headers={headers}
             onChange={setHeaders}
             were={kindsOf(was?.headers)}
-            store={store}
+            stores={stores}
             tried={tried}
           />
           {was && <Facts users={users} id={was.id} at={was.updated_at} />}

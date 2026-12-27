@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,10 +34,6 @@ import (
 	"google.golang.org/grpc"
 	grpccredentials "google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -46,6 +41,7 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/api"
 	"aviary/supervisor/internal/auth"
+	"aviary/supervisor/internal/credentials"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/events/resp"
@@ -57,7 +53,6 @@ import (
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
-	"aviary/supervisor/internal/vault"
 )
 
 // The settings in the environment.
@@ -133,10 +128,6 @@ var handover = 5 * time.Second
 // spacesEvery is how often the Supervisor looks at every space again, and
 // deletes what is left of deleted ones. It is a variable for tests.
 var spacesEvery = 10 * time.Second
-
-// secretStoreKeep is how long the Supervisor keeps what it read from a
-// space's secret store: a value that changes there is used within it.
-const secretStoreKeep = 30 * time.Second
 
 type ports struct {
 	api, gateway, metrics net.Listener
@@ -464,39 +455,15 @@ func cliClient(people *auth.People) (*v1.AuthClient, error) {
 	return &v1.AuthClient{Issuer: client.Issuer, ClientID: client.ClientID, Scopes: client.Scopes}, nil
 }
 
-// kubeSecrets reads Secrets through the cluster's API, for the tokens of the
-// spaces' secret stores.
-type kubeSecrets struct {
-	client dynamic.Interface
-}
-
-func (k kubeSecrets) Secret(ctx context.Context, ref vault.SecretRef) (string, error) {
-	read, err := k.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace(ref.Namespace).
-		Get(ctx, ref.Name, metav1.GetOptions{})
-	if apierrors.IsForbidden(err) {
-		return "", fmt.Errorf("the Supervisors may not read the Secret %s: a RoleBinding in the namespace %s must let them", ref.Name, ref.Namespace)
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the Secret %s: %w", ref.Name, err)
-	}
-	encoded, found, _ := unstructured.NestedString(read.Object, "data", ref.Key)
-	if !found {
-		return "", fmt.Errorf("the Secret %s has no key %s", ref.Name, ref.Key)
-	}
-	value, err := base64.StdEncoding.DecodeString(encoded)
-	return string(value), err
-}
-
-// spaceSettings say how the installation's spaces are made: by the Space
-// resources of the cluster that client reaches, unless it is nil, and by hand if
-// editable is set.
+// spaceSettings say how the installation's spaces are made: by the resources of
+// the cluster, and by hand if editable is set.
 type spaceSettings struct {
-	client   dynamic.Interface
+	cluster  dynamic.Interface
 	editable bool
 }
 
 // readSpaceSettings reads how the installation's spaces are made. A Supervisor
-// reads the Space resources of its cluster with its service account.
+// reads the resources of its cluster with its service account.
 func readSpaceSettings() (spaceSettings, error) {
 	editable, err := boolean(spacesEditable, true)
 	if err != nil {
@@ -504,12 +471,12 @@ func readSpaceSettings() (spaceSettings, error) {
 	}
 	config, err := rest.InClusterConfig()
 	if err != nil {
-		return spaceSettings{}, fmt.Errorf("the cluster's API, to read Space resources: %w", err)
+		return spaceSettings{}, fmt.Errorf("the cluster's API, to read the resources of spaces: %w", err)
 	}
 	// The API server shares itself out among its clients.
 	config.QPS = -1
-	client, err := dynamic.NewForConfig(config)
-	return spaceSettings{client: client, editable: editable}, err
+	cluster, err := dynamic.NewForConfig(config)
+	return spaceSettings{cluster: cluster, editable: editable}, err
 }
 
 // sandboxes are the sandboxes of the sessions, and the atespaces of the
@@ -530,27 +497,13 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	m.DatabaseWait(st.DatabaseWait)
 	dr := driver.New(config, sandboxes, st, ev, m)
 	registry := spaces.New(st, sandboxes, dr, spacesEvery)
-	made := api.Spaces{Registry: registry, Editable: making.editable}
-	var reconciler *spaces.Reconciler
-	var readable vault.Secrets
-	if making.client != nil {
-		readable = kubeSecrets{making.client}
-	}
-	reader := vault.NewReader(readable, secretStoreKeep)
-	if making.client != nil {
-		reconciler = spaces.Follow(registry, making.client, reader)
-		made.Declared = reconciler
-	}
-	stores := vault.NewStores(reader, func(space string) (vault.Store, bool) {
-		if reconciler == nil {
-			return vault.Store{}, false
-		}
-		return reconciler.Store(space)
-	})
+	values := credentials.New(keys, st, making.cluster, reach)
+	reconciler := spaces.Follow(registry, making.cluster, values)
 	// Clients of agents are answered until the handover is over.
 	serving, drain := context.WithCancel(context.Background())
 	defer drain()
-	handler, waitChanges := api.New(ctx, serving, st, ev, dr, address, callers, made, api.Secrets{Keys: keys, Stores: stores}, reach, m)
+	handler, waitChanges := api.New(ctx, serving, st, ev, dr, address, callers, api.Spaces{Registry: registry, Editable: making.editable},
+		api.Secrets{Keys: keys, Values: values}, reach, m)
 	apiServer := newHTTPServer(handler)
 	// The egress gateway asks on a port of its own. A peer that disappears
 	// does not close its connections, so the server sends keepalive pings
@@ -568,7 +521,7 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 		options = append(options, grpc.Creds(grpccredentials.NewTLS(secured)))
 	}
 	gatewayServer := grpc.NewServer(options...)
-	sources := gateway.Sources{Keys: keys, Stores: stores}
+	sources := gateway.Sources{Keys: keys, Values: values}
 	if callers.People != nil {
 		sources.Tokens = ev
 	}
@@ -587,9 +540,7 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	workers.Go(func() { failed <- metricsServer.Serve(on.metrics) })
 	workers.Go(func() { dr.Run(ctx) })
 	workers.Go(func() { registry.Run(ctx) })
-	if reconciler != nil {
-		workers.Go(func() { reconciler.Run(ctx) })
-	}
+	workers.Go(func() { reconciler.Run(ctx) })
 	slog.Info("listening", "api", on.api.Addr().String(), "gateway", on.gateway.Addr().String(),
 		"metrics", on.metrics.Addr().String())
 

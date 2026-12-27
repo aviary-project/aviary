@@ -5,7 +5,7 @@ import type { Agent, Header, Value } from "../../client/api.ts";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { dayAndTime } from "../../ui/when.ts";
 import styles from "./Registry.module.css";
-import { filledOf } from "./values.ts";
+import { keyIn } from "./values.ts";
 
 // Something that a space has registered, for those who read it and do not
 // change it: its name, what closes it, and what there is to know of it,
@@ -92,17 +92,19 @@ function Known({ users, id, at }: { users: Agent[]; id: string; at: string }) {
 // how it is kept. auth is how the endpoint knows its callers, if not by a
 // key.
 export function Kept({ value, auth }: { value?: Value; auth?: string }) {
-  const { kind, text } = filledOf(value, auth);
-  if (kind === "plain") return <code>{text}</code>;
-  if (kind === "key") {
-    return (
-      <>
-        Secret store · <code>{text}</code>
-      </>
-    );
-  }
-  if (kind === "sender") return "The sender's own token";
-  return kind === "stored" ? "Stored secret" : "None";
+  if (auth === "user_token") return "The sender's own token";
+  if (!value) return "None";
+  if ("value" in value) return <code>{value.value}</code>;
+  if ("secret" in value) return "Stored secret";
+  return "store_ref" in value ? (
+    <>
+      Secret store · <code>{keyIn(value.store_ref)}</code>
+    </>
+  ) : (
+    <>
+      Kubernetes Secret · <code>{keyIn(value.secret_ref)}</code>
+    </>
+  );
 }
 
 // Names with what each has, a line each: the headers that requests carry,

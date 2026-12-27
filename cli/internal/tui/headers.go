@@ -9,6 +9,7 @@ import (
 	"charm.land/huh/v2"
 
 	v1 "aviary/api/v1"
+	"aviary/cli/internal/client"
 )
 
 // headerList is the list of the headers of a model provider or an MCP
@@ -18,9 +19,8 @@ import (
 type headerList struct {
 	headers []v1.Header
 	cursor  int
-	// store reports whether the space has a secret store, whose keys a value
-	// may name.
-	store bool
+	// stores are the names of the secret stores whose keys a value may name.
+	stores []string
 	// form is the form of a header while it is open, and at the header that
 	// it changes, or -1 for a new one.
 	form   *huh.Form
@@ -42,8 +42,8 @@ const (
 	headersBack
 )
 
-func newHeaderList(headers []v1.Header, store bool) *headerList {
-	return &headerList{headers: slices.Clone(headers), store: store, at: -1}
+func newHeaderList(headers []v1.Header, stores []string) *headerList {
+	return &headerList{headers: slices.Clone(headers), stores: stores, at: -1}
 }
 
 // update takes a message while the list is on the screen, and says whether
@@ -103,25 +103,25 @@ func (l *headerList) open(at int) tea.Cmd {
 		header := l.headers[at]
 		l.answer.name = header.Name
 		switch {
+		case header.StoreRef != nil:
+			l.answer.kept, l.answer.value = keptStore, header.StoreRef.Name+"/"+header.StoreRef.Key
 		case header.Secret == nil:
 			l.answer.value = header.Value
 		case header.Secret.Stored:
 			l.answer.kept, stored = keptStored, true
-		case header.Secret.Key != "":
-			l.answer.kept, l.answer.value = keptStore, header.Secret.Key
 		default:
 			l.answer.kept, l.answer.value = keptSecret, header.Secret.Value
 		}
 	}
 	kinds := []huh.Option[string]{huh.NewOption("In plain text", keptPlain), huh.NewOption("As a secret", keptSecret)}
-	if l.store {
-		kinds = append(kinds, huh.NewOption("A key of the space's secret store", keptStore))
+	if len(l.stores) > 0 {
+		kinds = append(kinds, huh.NewOption("A key of a secret store", keptStore))
 	}
 	if stored {
 		kinds = append(kinds, huh.NewOption("The stored value, as it is", keptStored))
 	}
 	a := &l.answer
-	l.form = huh.NewForm(
+	groups := []*huh.Group{
 		huh.NewGroup(
 			huh.NewInput().Title("Name").Value(&a.name).Validate(headerName),
 			huh.NewSelect[string]().Title("Its value").Description("A value in plain text is shown; a secret is not shown again.").
@@ -133,10 +133,11 @@ func (l *headerList) open(at int) tea.Cmd {
 		huh.NewGroup(
 			huh.NewInput().Title("Value").EchoMode(huh.EchoModePassword).Value(&a.value).Validate(required("a value")),
 		).WithHideFunc(func() bool { return a.kept != keptSecret }),
-		huh.NewGroup(
-			huh.NewInput().Title("Key of the secret store").Value(&a.value).Validate(required("a key")),
-		).WithHideFunc(func() bool { return a.kept != keptStore }),
-	).WithTheme(huh.ThemeFunc(theme)).WithShowHelp(false)
+	}
+	if len(l.stores) > 0 {
+		groups = append(groups, huh.NewGroup(storeKeyInput(l.stores, &a.value)).WithHideFunc(func() bool { return a.kept != keptStore }))
+	}
+	l.form = huh.NewForm(groups...).WithTheme(huh.ThemeFunc(theme)).WithShowHelp(false)
 	return l.form.Init()
 }
 
@@ -150,7 +151,8 @@ func (l *headerList) put() {
 	case keptSecret:
 		header.Secret = &v1.Secret{Value: value}
 	case keptStore:
-		header.Secret = &v1.Secret{Key: value}
+		// The form has checked it.
+		header.StoreRef, _ = client.KeyRef(value)
 	case keptStored:
 		header.Secret = &v1.Secret{Stored: true}
 	default:
@@ -213,10 +215,10 @@ func (l *headerList) hints() []hint {
 // is shown.
 func headerShown(header v1.Header) (string, string) {
 	switch {
+	case header.StoreRef != nil:
+		return "secret store", header.StoreRef.Name + "/" + header.StoreRef.Key
 	case header.Secret == nil:
 		return "plain text", header.Value
-	case header.Secret.Key != "":
-		return "secret store", header.Secret.Key
 	case header.Secret.Stored:
 		return "secret", mutedStyle.Render("stored")
 	}

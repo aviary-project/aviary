@@ -46,6 +46,23 @@ create view space_access as
         from access_rules where access_rules.space_id = spaces.id), '[]')::jsonb as access
     from spaces;
 
+-- A secret of a Vault or OpenBao server, whose keys hold values that the space's
+-- providers and MCP servers name. The token is as the value of a header, but in
+-- no secret store.
+create table secret_stores (
+    space_id uuid not null references spaces (id),
+    name text not null,
+    address text not null,
+    mount text not null,
+    path text not null,
+    token jsonb not null,
+    -- Whether a SecretStore declares the store, in a space that is declared.
+    declared boolean not null,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    primary key (space_id, name)
+);
+
 -- The display name comes from the person's latest token.
 create table people (
     issuer text not null,
@@ -54,24 +71,22 @@ create table people (
     primary key (issuer, subject)
 );
 
--- With user_token authentication the sender's token supplies the credential.
--- Headers carry a name and one of value, sealed or ref.
+-- With user_token authentication the sender's token supplies the credential. A
+-- key has one of value, sealed, secret and store, and so has each of the headers,
+-- with its name.
 create table providers (
     id uuid primary key,
     space_id uuid not null references spaces (id),
     name text not null,
     url text not null,
     auth text not null default 'fixed',
-    api_key text,
-    api_key_sealed bytea,
-    api_key_ref text,
+    api_key jsonb,
     headers jsonb,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
 
     constraint providers_auth check (auth in ('fixed', 'user_token')),
-    constraint providers_one_key check (num_nonnulls(api_key, api_key_sealed, api_key_ref) <= 1),
-    constraint providers_user_token check (auth = 'fixed' or num_nonnulls(api_key, api_key_sealed, api_key_ref) = 0)
+    constraint providers_user_token check (auth = 'fixed' or api_key is null)
 );
 
 create table mcp_servers (
@@ -140,6 +155,7 @@ drop table agents;
 drop table mcp_servers;
 drop table providers;
 drop table people;
+drop table secret_stores;
 drop view space_access;
 drop table access_rules;
 drop table spaces;

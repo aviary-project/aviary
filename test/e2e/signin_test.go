@@ -12,9 +12,6 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	v1 "aviary/api/v1"
 )
@@ -78,14 +75,8 @@ func TestSignIn(t *testing.T) {
 	// An AccessRule makes carol an editor of its space, and she makes dave a
 	// member by hand.
 	name := unique("signed")
-	declare(t, name, map[string]any{})
-	rules := resources.Resource(schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: "accessrules"}).Namespace(name)
-	if _, err := rules.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "aviary.io/v1alpha1", "kind": "AccessRule", "metadata": map[string]any{"name": "leads"},
-		"spec": map[string]any{"role": "Editor", "claim": "groups", "values": []any{"team-a"}},
-	}}, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	declare(t, name)
+	apply(t, name, "AccessRule", "leads", map[string]any{"role": "Editor", "claim": "groups", "values": []any{"team-a"}})
 	eventually(t, soon, "carol did not become an editor of the declared space", func() bool {
 		return meOf(t, carol).Roles[name] == "editor"
 	})

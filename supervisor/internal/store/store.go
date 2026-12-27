@@ -163,18 +163,53 @@ type Header struct {
 }
 
 // Credential is a value that the egress gateway puts into requests to an
-// endpoint: in plain text, sealed with one of the installation's keys, which
-// only the Supervisors open, or named by its key in the secret store of the
-// endpoint's space.
+// endpoint, or with which a secret store is read: in plain text, sealed with one
+// of the installation's keys, which only the Supervisors open, or named where it
+// is kept.
 type Credential struct {
 	Plain  string `json:"value,omitempty"`
 	Sealed []byte `json:"sealed,omitempty"`
-	Ref    string `json:"ref,omitempty"`
+	// Store names a key of one of the space's secret stores.
+	Store *KeyRef `json:"store,omitempty"`
+	// Secret names a key of a Kubernetes Secret in the namespace of the space's
+	// name. Only resources name one.
+	Secret *KeyRef `json:"secret,omitempty"`
+}
+
+// KeyRef names a key of what has the name.
+type KeyRef struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
 }
 
 // IsZero reports whether there is no value.
 func (c Credential) IsZero() bool {
-	return c.Plain == "" && len(c.Sealed) == 0 && c.Ref == ""
+	return c.Plain == "" && len(c.Sealed) == 0 && c.Store == nil && c.Secret == nil
+}
+
+// SecretStore is a secret store of a space: a secret of a Vault or OpenBao
+// server's KV version 2 secrets engine, whose keys hold values that the space's
+// providers and MCP servers name.
+type SecretStore struct {
+	Space uuid.UUID
+	Name  string
+	// Address is the URL of the server, Mount the mount path of the engine, and
+	// Path the path of the secret below that.
+	Address string
+	Mount   string
+	Path    string
+	// Token is the token with which the Supervisors read the secret.
+	Token Credential
+	// Declared is set if a SecretStore declares the store, in a space that is
+	// declared.
+	Declared  bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// TokenPlace is where the store's token is kept.
+func (s SecretStore) TokenPlace() string {
+	return "spaces/" + s.Space.String() + "/secret-stores/" + s.Name + "/token"
 }
 
 // McpServer is an MCP server, whose tools agents can use.

@@ -244,12 +244,52 @@ func inSpace(space string, names ...string) string {
 	return path
 }
 
-// CheckSecretStore reads the secret store of the space by its name: whether
+// SecretStores returns the secret stores of the space.
+func (c *Client) SecretStores(ctx context.Context, space string) ([]v1.SecretStore, error) {
+	var listed v1.SecretStores
+	return listed.SecretStores, c.do(ctx, http.MethodGet, inSpace(space, "secret-stores"), nil, &listed)
+}
+
+// SecretStore returns the secret store of the name in the space.
+func (c *Client) SecretStore(ctx context.Context, space, name string) (v1.SecretStore, error) {
+	var from v1.SecretStore
+	return from, c.do(ctx, http.MethodGet, inSpace(space, "secret-stores", name), nil, &from)
+}
+
+// CreateSecretStore creates the secret store in the space, in which there must be
+// none of its name yet.
+func (c *Client) CreateSecretStore(ctx context.Context, space string, from v1.SecretStore) (v1.SecretStore, error) {
+	var created v1.SecretStore
+	return created, c.send(ctx, http.MethodPut, inSpace(space, "secret-stores", from.Name), http.Header{"If-None-Match": {"*"}}, from, &created)
+}
+
+// ReplaceSecretStore replaces the secret store of its name in the space, as
+// ReplaceProvider does.
+func (c *Client) ReplaceSecretStore(ctx context.Context, space string, from v1.SecretStore) (v1.SecretStore, error) {
+	var replaced v1.SecretStore
+	return replaced, c.replace(ctx, inSpace(space, "secret-stores", from.Name), from.UpdatedAt, from, &replaced)
+}
+
+// DeleteSecretStore deletes the secret store of the name in the space.
+func (c *Client) DeleteSecretStore(ctx context.Context, space, name string) error {
+	return c.do(ctx, http.MethodDelete, inSpace(space, "secret-stores", name), nil, nil)
+}
+
+// KeyRef reads what names a key of a secret store, as STORE/KEY.
+func KeyRef(text string) (*v1.KeyRef, error) {
+	name, key, found := strings.Cut(strings.TrimSpace(text), "/")
+	if !found || name == "" || key == "" {
+		return nil, fmt.Errorf("%q is not STORE/KEY, the name of a secret store of the space and a key in it", text)
+	}
+	return &v1.KeyRef{Name: name, Key: key}, nil
+}
+
+// CheckSecretStore reads the named secret store of the space: whether
 // it can be read, and which of the keys that the space's values name it has,
 // without the values.
-func (c *Client) CheckSecretStore(ctx context.Context, space string) (v1.SecretStoreCheck, error) {
+func (c *Client) CheckSecretStore(ctx context.Context, space, name string) (v1.SecretStoreCheck, error) {
 	var checked v1.SecretStoreCheck
-	return checked, c.do(ctx, http.MethodPost, "/v1/spaces/"+url.PathEscape(space)+"/secret-store/check", nil, &checked)
+	return checked, c.do(ctx, http.MethodPost, inSpace(space, "secret-stores", name, "check"), nil, &checked)
 }
 
 // ofSpace returns the path of a list, which asks for the space if it is not

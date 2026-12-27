@@ -20,6 +20,7 @@ import {
   me,
   missingKeys,
   providers,
+  secretStores,
   sequence,
   spaces,
 } from "./installation.ts";
@@ -225,10 +226,17 @@ export const register: Handler = (url, init) => {
       mcp_servers: mcpServers.filter((server) => server.space === space),
     });
   }
-  const store = /^\/v1\/spaces\/([^/]+)\/secret-store\/check$/.exec(
-    url.pathname,
-  );
-  if (method === "POST" && store) return checkStore(store[1]!);
+  const stores =
+    /^\/v1\/spaces\/([^/]+)\/secret-stores(?:\/([^/]+)\/check)?$/.exec(
+      url.pathname,
+    );
+  if (stores) {
+    const space = decodeURIComponent(stores[1]!);
+    if (method === "POST" && stores[2]) return checkStore(space, stores[2]);
+    if (method === "GET" && !stores[2]) {
+      return Response.json({ secret_stores: secretStores[space] ?? [] });
+    }
+  }
   const asked = /^\/v1\/(providers|mcp-servers|agents)(?:\/([^/]+))?$/.exec(
     url.pathname,
   );
@@ -340,24 +348,24 @@ export const register: Handler = (url, init) => {
   return null;
 };
 
-// What a check of the space's secret store finds: whether it has the keys
+// What a check of a secret store of the space finds: whether it has the keys
 // that the values of the space's providers and MCP servers name.
-function checkStore(name: string): Response {
-  const space = spaces.find((other) => other.name === decodeURIComponent(name));
-  if (!space) return notFound("no such space");
-  if (!edits(space.name)) return forbidden();
-  if (!space.secret_provider) {
-    return notFound("the space declares no secret store");
+function checkStore(space: string, store: string): Response {
+  if (!edits(space)) return forbidden();
+  if (!secretStores[space]?.some(({ name }) => name === store)) {
+    return notFound("no such resource");
   }
   const named = [
-    ...providers.filter((provider) => provider.space === space.name),
-    ...mcpServers.filter((server) => server.space === space.name),
+    ...providers.filter((provider) => provider.space === space),
+    ...mcpServers.filter((server) => server.space === space),
   ].flatMap((resource) =>
     [
       ...("api_key" in resource && resource.api_key ? [resource.api_key] : []),
       ...(resource.headers ?? []),
     ].flatMap((value) =>
-      "secret" in value && "key" in value.secret ? value.secret.key : [],
+      "store_ref" in value && value.store_ref.name === store
+        ? value.store_ref.key
+        : [],
     ),
   );
   return Response.json({

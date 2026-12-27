@@ -316,20 +316,6 @@ func (a *api) tellChanges(ctx context.Context) {
 	}
 }
 
-// spaceDeclared notes that the Space of the named space came, changed or went,
-// and with it the space's secret store.
-func (a *api) spaceDeclared(ctx context.Context, name string) {
-	if ctx.Err() != nil || !a.watching.watched() {
-		return
-	}
-	space, err := a.store.SpaceNamed(ctx, name)
-	if err != nil {
-		// A space that the store does not have yet is told as it is made.
-		return
-	}
-	a.watching.note(store.Change{Kind: store.KindSpace, ID: space.ID, Space: space.ID})
-}
-
 // tellChange reads what changed, once, and tells it to the streams that
 // watch it: the streams of its space, and those of a session that changed.
 // space is the space of what changed, if the store told it, or the session of

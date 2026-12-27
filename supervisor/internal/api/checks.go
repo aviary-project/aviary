@@ -3,20 +3,16 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
-	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -35,10 +31,8 @@ const (
 	maxListBytes = 1 << 20
 	// maxTools limits the tools of an MCP server that a check lists.
 	maxTools = 1000
-	// maxRefusalBytes limits how much of a refusal is read, and maxSaid how
-	// many characters of what it says are told.
+	// maxRefusalBytes limits how much of a refusal is read.
 	maxRefusalBytes = 64 << 10
-	maxSaid         = 200
 )
 
 // checkProvider checks the provider that the request gives, as POST
@@ -69,7 +63,7 @@ func (a *api) checkProvider(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	space, err := a.spaceName(r.Context(), provider.Space)
+	space, err := a.store.Space(r.Context(), provider.Space)
 	if err != nil {
 		return err
 	}
@@ -84,7 +78,7 @@ func (a *api) checkProvider(w http.ResponseWriter, r *http.Request) error {
 // reachProvider asks the provider's endpoint for its models, at GET
 // {url}/models in the OpenAI API's form, with the key and the headers that
 // the turns' model requests carry.
-func (a *api) reachProvider(r *http.Request, provider store.Provider, space string) (v1.Check, error) {
+func (a *api) reachProvider(r *http.Request, provider store.Provider, space store.Space) (v1.Check, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), checkWait)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(provider.URL, "/")+"/models", nil)
@@ -99,7 +93,7 @@ func (a *api) reachProvider(r *http.Request, provider store.Provider, space stri
 		}
 		request.Header.Set("Authorization", "Bearer "+token)
 	case !provider.APIKey.IsZero():
-		key, err := a.open(ctx, provider.APIKey, provider.KeyPlace(), space)
+		key, err := a.secrets.Values.Open(ctx, space, provider.APIKey, provider.KeyPlace())
 		if err != nil {
 			slog.ErrorContext(ctx, "open the key of a model provider", "provider", provider.ID, "error", err)
 			return v1.Check{Reason: "the provider's key cannot be read"}, nil
@@ -107,7 +101,7 @@ func (a *api) reachProvider(r *http.Request, provider store.Provider, space stri
 		request.Header.Set("Authorization", "Bearer "+key)
 	}
 	for _, header := range provider.Headers {
-		value, err := a.open(ctx, header.Credential, provider.HeaderPlace(header.Name), space)
+		value, err := a.secrets.Values.Open(ctx, space, header.Credential, provider.HeaderPlace(header.Name))
 		if err != nil {
 			slog.ErrorContext(ctx, "open a header of a model provider", "provider", provider.ID, "header", header.Name, "error", err)
 			return v1.Check{Reason: "the provider's header " + header.Name + " cannot be read"}, nil
@@ -119,7 +113,7 @@ func (a *api) reachProvider(r *http.Request, provider store.Provider, space stri
 		if r.Context().Err() != nil {
 			return v1.Check{}, r.Context().Err()
 		}
-		return v1.Check{Reason: unreached(ctx, err, "the provider")}, nil
+		return v1.Check{Reason: outbound.Unreached(ctx, err, "the provider")}, nil
 	}
 	defer answer.Body.Close()
 	checked := v1.Check{Reached: true, Status: answer.StatusCode}
@@ -181,7 +175,7 @@ func (a *api) checkMcpServer(w http.ResponseWriter, r *http.Request) error {
 	if server.Transport != store.TransportHTTP {
 		return invalid("only an MCP server at a URL is checked: the harness runs a server over stdio in the sandbox")
 	}
-	space, err := a.spaceName(r.Context(), server.Space)
+	space, err := a.store.Space(r.Context(), server.Space)
 	if err != nil {
 		return err
 	}
@@ -230,12 +224,12 @@ func (h *headed) RoundTrip(request *http.Request) (*http.Response, error) {
 
 // reachMcpServer asks the MCP server for its tools, with the headers that
 // the turns' requests to it carry, as a harness would.
-func (a *api) reachMcpServer(r *http.Request, server store.McpServer, space string) (v1.Check, error) {
+func (a *api) reachMcpServer(r *http.Request, server store.McpServer, space store.Space) (v1.Check, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), checkWait)
 	defer cancel()
 	headers := http.Header{}
 	for _, header := range server.Headers {
-		value, err := a.open(ctx, header.Credential, server.HeaderPlace(header.Name), space)
+		value, err := a.secrets.Values.Open(ctx, space, header.Credential, server.HeaderPlace(header.Name))
 		if err != nil {
 			slog.ErrorContext(ctx, "open a header of an MCP server", "server", server.ID, "header", header.Name, "error", err)
 			return v1.Check{Reason: "the server's header " + header.Name + " cannot be read"}, nil
@@ -263,7 +257,7 @@ func (a *api) reachMcpServer(r *http.Request, server store.McpServer, space stri
 		// a server that does not end sessions, does not matter.
 		return v1.Check{Reached: true, Status: http.StatusOK, Tools: tools}, nil
 	case !through.answered:
-		return v1.Check{Reason: unreached(ctx, err, "the server")}, nil
+		return v1.Check{Reason: outbound.Unreached(ctx, err, "the server")}, nil
 	case through.status != 0:
 		return v1.Check{Reached: true, Status: through.status, Message: through.said,
 			Reason: fmt.Sprintf("the server answered %d %s", through.status, http.StatusText(through.status))}, nil
@@ -272,7 +266,7 @@ func (a *api) reachMcpServer(r *http.Request, server store.McpServer, space stri
 	var refused *jsonrpc.Error
 	if errors.As(err, &refused) {
 		return v1.Check{Reached: true, Status: http.StatusOK, Reason: "the server answered with an error",
-			Message: firstLineOf(refused.Message)}, nil
+			Message: outbound.Line(refused.Message)}, nil
 	}
 	slog.InfoContext(ctx, "an MCP server did not list its tools", "server", server.ID, "error", err)
 	return v1.Check{Reached: true, Status: http.StatusOK, Reason: "the server does not answer as an MCP server does"}, nil
@@ -302,9 +296,8 @@ func toolsAt(ctx context.Context, transport mcp.Transport) ([]string, error) {
 
 // refusalOf returns what an endpoint said as it refused a request: the
 // message of an error in JSON, as the APIs of models, their gateways and MCP
-// servers give it, or else the first line of a text, cut to maxSaid
-// characters. It is empty for an answer that says nothing, or says it in
-// HTML.
+// servers give it, or else the first line of a text. It is empty for an answer
+// that says nothing, or says it in HTML.
 func refusalOf(refusal []byte) string {
 	text := strings.TrimSpace(string(refusal))
 	var answer struct {
@@ -332,45 +325,7 @@ func refusalOf(refusal []byte) string {
 	} else if strings.HasPrefix(text, "<") {
 		text = ""
 	}
-	return firstLineOf(text)
-}
-
-// firstLineOf returns the first line of what an endpoint said, without
-// control characters, cut to maxSaid characters.
-func firstLineOf(text string) string {
-	text, _, _ = strings.Cut(strings.TrimSpace(text), "\n")
-	text = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, strings.TrimSpace(text))
-	if runes := []rune(text); len(runes) > maxSaid {
-		text = string(runes[:maxSaid-1]) + "…"
-	}
-	return text
-}
-
-// unreached says why the endpoint, which what names, was not reached.
-func unreached(ctx context.Context, err error, what string) string {
-	var unknownName *net.DNSError
-	var unknownAuthority x509.UnknownAuthorityError
-	var invalidCertificate x509.CertificateInvalidError
-	var otherHost x509.HostnameError
-	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return what + " did not answer in " + checkWait.String()
-	case outbound.Refused(err):
-		return what + "'s address is not one that the Supervisor reaches"
-	case errors.As(err, &unknownName):
-		return what + "'s host name is not found"
-	case errors.Is(err, syscall.ECONNREFUSED):
-		return what + " refused the connection"
-	case errors.As(err, &unknownAuthority), errors.As(err, &invalidCertificate), errors.As(err, &otherHost):
-		return what + "'s TLS certificate is not trusted"
-	}
-	slog.InfoContext(ctx, "reach an endpoint", "error", err)
-	return what + " cannot be reached"
+	return outbound.Line(text)
 }
 
 // callersToken returns the bearer token of the request, for an endpoint at
@@ -382,18 +337,4 @@ func (a *api) callersToken(r *http.Request, address string) (string, bool) {
 		return "", false
 	}
 	return token, true
-}
-
-// open returns the value in plain text: as it is, opened for the place where
-// it was sealed, or read from the secret store of the space.
-func (a *api) open(ctx context.Context, value store.Credential, place, space string) (string, error) {
-	switch {
-	case value.Ref != "":
-		return a.secrets.Stores.Value(ctx, space, value.Ref)
-	case len(value.Sealed) == 0:
-		return value.Plain, nil
-	case a.secrets.Keys == nil:
-		return "", errors.New("a value is sealed, and the installation has no encryption key")
-	}
-	return a.secrets.Keys.Open(value.Sealed, place)
 }

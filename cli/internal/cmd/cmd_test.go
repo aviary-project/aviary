@@ -181,18 +181,19 @@ func TestRegistering(t *testing.T) {
 	}
 
 	if _, err := run(t, server.URL, "providers", "create", "--name", "stored", "--url", "https://models.example.com/v1",
-		"--api-key-ref", "openai", "--header-ref", "X-Team=team"); err != nil {
+		"--api-key-ref", "vault/openai", "--header-ref", "X-Team=vault/teams/a"); err != nil {
 		t.Fatal(err)
 	}
 	var stored v1.Provider
 	json.Unmarshal(fake.body("/v1/providers"), &stored)
-	if !reflect.DeepEqual(stored.APIKey, &v1.Credential{Secret: &v1.Secret{Key: "openai"}}) ||
-		!reflect.DeepEqual(stored.Headers, []v1.Header{{Name: "x-team", Credential: v1.Credential{Secret: &v1.Secret{Key: "team"}}}}) {
+	if !reflect.DeepEqual(stored.APIKey, &v1.Credential{StoreRef: &v1.KeyRef{Name: "vault", Key: "openai"}}) ||
+		!reflect.DeepEqual(stored.Headers, []v1.Header{{Name: "x-team", Credential: v1.Credential{StoreRef: &v1.KeyRef{Name: "vault", Key: "teams/a"}}}}) {
 		t.Errorf("provider sent = %s, want the key and x-team named in the secret store", fake.body("/v1/providers"))
 	}
-	if _, err := run(t, server.URL, "providers", "create", "--name", "stored", "--url", "https://models.example.com/v1",
-		"--api-key-ref", "openai", "--api-key-file", key); err == nil {
-		t.Error("a key given both from a file and in the secret store was taken")
+	for _, given := range [][]string{{"--api-key-ref", "vault/openai", "--api-key-file", key}, {"--api-key-ref", "openai"}, {"--header-ref", "x-team=team"}} {
+		if _, err := run(t, server.URL, append([]string{"providers", "create", "--name", "stored", "--url", "https://models.example.com/v1"}, given...)...); err == nil {
+			t.Errorf("a provider with %v was taken", given)
+		}
 	}
 
 	if _, err := run(t, server.URL, "providers", "create", "--name", "gateway", "--url", "https://gateway.example.com/v1", "--user-token"); err != nil {
@@ -391,6 +392,61 @@ func TestAccessRules(t *testing.T) {
 	}
 	if out, err := run(t, server.URL, "access-rules", "delete", "people"); err != nil || out != "deleted people\n" {
 		t.Errorf("delete: %q, %v", out, err)
+	}
+}
+
+// The commands for secret stores work in one space too, send the token of a file as
+// a secret, and tell why a store cannot be read.
+func TestSecretStores(t *testing.T) {
+	var sent v1.SecretStore
+	var asked string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.Method + " " + r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		from := v1.SecretStore{Name: "vault", UpdatedAt: time.Unix(1, 0), Vault: v1.VaultSecret{
+			Address: "https://vault.example.com", Mount: "secret", Path: "team-a", Token: &v1.Credential{Secret: &v1.Secret{Stored: true}},
+		}}
+		switch {
+		case r.Method == http.MethodPost:
+			json.NewEncoder(w).Encode(v1.SecretStoreCheck{Reason: "permission denied"})
+			return
+		case r.Method == http.MethodPut:
+			sent = v1.SecretStore{}
+			json.NewDecoder(r.Body).Decode(&sent)
+		case strings.HasSuffix(r.URL.Path, "/secret-stores"):
+			json.NewEncoder(w).Encode(v1.SecretStores{SecretStores: []v1.SecretStore{from}})
+			return
+		}
+		json.NewEncoder(w).Encode(from)
+	}))
+	defer server.Close()
+	t.Setenv("AVIARY_SPACE", "")
+	token := filepath.Join(t.TempDir(), "token")
+	os.WriteFile(token, []byte("a-token\n"), 0o600)
+
+	if _, err := run(t, server.URL, "secret-stores", "create", "vault", "--address", "https://vault.example.com", "--path", "team-a", "--token-file", token); err != nil ||
+		asked != "PUT /v1/spaces/default/secret-stores/vault" || !reflect.DeepEqual(sent.Vault, v1.VaultSecret{
+		Address: "https://vault.example.com", Path: "team-a", Token: &v1.Credential{Secret: &v1.Secret{Value: "a-token"}},
+	}) {
+		t.Errorf("create: %v, sent %+v with %s", err, sent, asked)
+	}
+	if _, err := run(t, server.URL, "secret-stores", "update", "vault", "--path", "team-b"); err != nil || sent.Vault.Path != "team-b" ||
+		sent.Vault.Address != "https://vault.example.com" || !sent.Vault.Token.Secret.Stored {
+		t.Errorf("update: %v, sent %+v", err, sent)
+	}
+	// What a command shows is what the API answers, which has no token.
+	for _, verb := range []string{"create", "update"} {
+		if out, err := run(t, server.URL, "-o", "yaml", "secret-stores", verb, "vault", "--path", "team-a", "--token-file", token); err != nil ||
+			strings.Contains(out, "a-token") || !strings.Contains(out, "stored: true") {
+			t.Errorf("%s shows %q, %v, want the store without its token", verb, out, err)
+		}
+	}
+	if out, err := run(t, server.URL, "secret-stores", "list"); err != nil || !strings.Contains(out, "https://vault.example.com") {
+		t.Errorf("list: %q, %v", out, err)
+	}
+	if _, err := run(t, server.URL, "--space", "team-a", "secret-stores", "check", "vault"); err == nil || !strings.Contains(err.Error(), "permission denied") ||
+		asked != "POST /v1/spaces/team-a/secret-stores/vault/check" {
+		t.Errorf("check: %v with %s, want why the store cannot be read", err, asked)
 	}
 }
 
