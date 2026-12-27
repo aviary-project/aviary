@@ -64,6 +64,8 @@ create table turn_items (
     message_id text not null default '',
     item json not null,
     fields jsonb not null default '{}',
+    -- The turn's record_revision that changed the item last.
+    revision bigint not null check (revision > 0),
     primary key (turn_id, seq)
 );
 
@@ -96,17 +98,18 @@ $$;
 -- that names it, in this save or in earlier ones.
 -- +goose StatementBegin
 create function aviary_save_items(
-    target uuid, positions integer[], headers json[], messages text[], changed jsonb[], patches integer[],
+    target uuid, at bigint, positions integer[], headers json[], messages text[], changed jsonb[], patches integer[],
     names text[], offsets bigint[], pieces bytea[], digests bytea[]
 ) returns boolean language plpgsql as $$
 begin
     insert into turn_bodies (owner, body, start_byte, data, digest)
     select target, unnest(names), unnest(offsets), unnest(pieces), unnest(digests);
 
-    insert into turn_items (turn_id, seq, item, message_id, fields)
-    select target, unnest(positions), unnest(headers), unnest(messages), unnest(changed)
+    insert into turn_items (turn_id, revision, seq, item, message_id, fields)
+    select target, at, unnest(positions), unnest(headers), unnest(messages), unnest(changed)
     on conflict (turn_id, seq) do update set
         item = excluded.item,
+        revision = excluded.revision,
         fields = case when excluded.seq = any(patches) then turn_items.fields || excluded.fields else excluded.fields end;
 
     if exists (
@@ -213,7 +216,7 @@ create unique index turn_requests_answers on turn_requests (turn_id, answer_mess
 drop table turn_requests;
 drop trigger sweep_turn on turns;
 drop function aviary_sweep_turn();
-drop function aviary_save_items(uuid, integer[], json[], text[], jsonb[], integer[], text[], bigint[], bytea[], bytea[]);
+drop function aviary_save_items(uuid, bigint, integer[], json[], text[], jsonb[], integer[], text[], bigint[], bytea[], bytea[]);
 drop table turn_bodies;
 drop table turn_items;
 drop function aviary_retire_bodies();

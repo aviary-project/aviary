@@ -871,12 +871,12 @@ with advanced as (
       and (last_output_seq = @last_output::bigint or recorded_seq < @last_output::bigint)
     returning id, record_revision
 )
-select record_revision from advanced where aviary_save_items(id,
+select record_revision from advanced where aviary_save_items(id, record_revision,
     @seqs::integer[], @items::json[], @message_ids::text[], @fields::jsonb[], @patches::integer[],
     @names::text[], @offsets::bigint[], @bodies::bytea[], @digests::bytea[]);
 
 -- name: UpsertTurnItems :exec
-select aviary_save_items(@turn_id::uuid,
+select aviary_save_items(@turn_id::uuid, @revision::bigint,
     @seqs::integer[], @items::json[], @message_ids::text[], @fields::jsonb[], @patches::integer[],
     @names::text[], @offsets::bigint[], @bodies::bytea[], @digests::bytea[]);
 
@@ -1151,7 +1151,7 @@ from (
     from turn_requests r
     where r.turn_id = any(@turn_ids::uuid[]) and r.resolved_seq is null and r.answered_at is null
 ) as open
-where position = 1 or item_seq between @first_item::int and (@last_items::int[])[array_position(@turn_ids::uuid[], turn_id)]
+where position = 1 or item_seq <= (@last_items::int[])[array_position(@turn_ids::uuid[], turn_id)]
 order by turn_id, position;
 
 -- name: GetTurnHarness :one
@@ -1516,10 +1516,12 @@ select coalesce(sessions.sandbox, '')::text as sandbox, sessions.agent_id, space
        coalesce(case when r.session_id is null then turns.id else aviary_caller(sessions.id) end,
                 '00000000-0000-0000-0000-000000000000')::uuid as turn_id,
        (turns.id is not null or r.session_id is not null)::boolean as active,
-       sessions.owner_issuer, sessions.owner_subject
+       sessions.owner_issuer, sessions.owner_subject,
+       (case providers.auth when 'user_token' then providers.url else '' end)::text as token_url
 from sessions
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
+join providers on providers.id = agents.provider_id
 left join turns on turns.session_id = sessions.id and turns.ended_at is null and turns.state <> 'queued'
 left join session_receivers r on r.session_id = sessions.id and r.listening and (r.busy or greatest(r.tail_until, r.model_until) > now())
 where sessions.id = @session_id;

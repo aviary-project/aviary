@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
 import contract from "../../../test/turn-control/examples.json?raw";
-import type { Body } from "./api.ts";
-import { fieldOf, spliced } from "./bodies.ts";
+import type { Body, ToolCall } from "./api.ts";
+import { addressed, fieldOf, spliced } from "./bodies.ts";
 
 interface Told {
   name: string;
@@ -33,4 +33,29 @@ test("the values of the contract are whole with their bodies", () => {
     return [data];
   });
   expect(told).toEqual(whole);
+});
+
+test("a page of what changed gives each file to the item that has it", () => {
+  const picture = { type: "image", data: "", mimeType: "image/png" };
+  const drew = (id: string): ToolCall => ({
+    type: "tool_call",
+    id,
+    content: [picture],
+  });
+  const page = addressed(
+    {
+      items: [drew("a"), drew("b")],
+      positions: [3, 40],
+      excerpts: [
+        { turn_id: "t", item: 40, at: "/content/0/data", body: "7", end: 8 },
+      ],
+    },
+    "/turns/t",
+    2,
+  );
+  expect(page.items[0]).toEqual(drew("a"));
+  expect(page.items[1]!.content![0]!.url).toBe(
+    "/turns/t/bodies/7?end=8&decode=base64",
+  );
+  expect(page.excerpts).toEqual([]);
 });

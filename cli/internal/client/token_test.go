@@ -3,6 +3,8 @@ package client
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -10,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -110,6 +113,135 @@ func TestBearerRenews(t *testing.T) {
 	}
 	if err := New(api.URL, &http.Client{Transport: &Bearer{File: missing, Optional: true, Next: http.DefaultTransport}}).do(ctx, http.MethodGet, "/", nil, nil); err != nil || last() != "" {
 		t.Errorf("a request without the optional token file = %v, sent %q, want no token", err, last())
+	}
+}
+
+// tokenOf returns a token that was issued and expires at the times.
+func tokenOf(claims map[string]any) string {
+	encoded, _ := json.Marshal(claims)
+	return "e30." + base64.RawURLEncoding.EncodeToString(encoded) + ".unsigned"
+}
+
+func TestWhenATokenIsDue(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		token string
+		want  time.Time
+	}{
+		"two thirds of its time":  {tokenOf(map[string]any{"iat": 1000, "exp": 1300}), time.Unix(1200, 0)},
+		"issued at no known time": {tokenOf(map[string]any{"exp": 1300}), time.Unix(1240, 0)},
+		"does not expire":         {tokenOf(map[string]any{"iat": 1000}), time.Time{}},
+		"not a JWT":               {"opaque", time.Time{}},
+	} {
+		if due := dueOf(c.token); !due.Equal(c.want) {
+			t.Errorf("%s: due at %v, want %v", name, due, c.want)
+		}
+	}
+}
+
+// Once two thirds of the token's time are over, it is renewed if the person
+// has work, and the API gets the new one, although the client sends nothing
+// by itself. Without work it is left to expire, until the person does
+// something again.
+func TestBearerRenewsForWork(t *testing.T) {
+	t.Parallel()
+	const after = 10 * time.Millisecond
+	provider := idptest.New(t, true)
+	now := time.Now()
+	aged := tokenOf(map[string]any{"iat": now.Add(-50 * time.Minute).Unix(), "exp": now.Add(10 * time.Minute).Unix()})
+	save := func(file, token string) {
+		t.Helper()
+		if err := saveToken(file, &oauth2.Token{AccessToken: token, RefreshToken: provider.RefreshToken()}, idptest.ClientID, provider.URL+"/token"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mu sync.Mutex
+	// asked has the token with which each question for the person's work came,
+	// and answers what those get.
+	var asked []string
+	answers := []int{http.StatusOK}
+	working := false
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/v1/me" {
+			io.WriteString(w, "{}")
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		w.WriteHeader(answers[min(len(asked), len(answers)-1)])
+		asked = append(asked, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		json.NewEncoder(w).Encode(v1.Me{Working: working})
+	}))
+	defer api.Close()
+	// clientOf returns a client with the aged token in a file, and the file.
+	clientOf := func(after time.Duration) (*Client, string) {
+		file := filepath.Join(t.TempDir(), "token")
+		save(file, aged)
+		bearer := &Bearer{File: file, Next: http.DefaultTransport, after: after}
+		c := New(api.URL, &http.Client{Transport: bearer})
+		bearer.Working = func(ctx context.Context) (bool, error) {
+			me, err := c.Me(ctx)
+			return me.Working, err
+		}
+		return c, file
+	}
+	c, _ := clientOf(after)
+	do := func(method string) {
+		t.Helper()
+		if err := c.do(t.Context(), method, "/", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// questions waits until the API was asked as often, and has the tokens.
+	questions := func(want int) []string {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			mu.Lock()
+			got := slices.Clone(asked)
+			mu.Unlock()
+			if len(got) >= want {
+				return got
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the API was asked for the person's work with %q, want %d questions", got, want)
+			}
+		}
+	}
+
+	// The first request asks, and the later ones that only read do not.
+	do(http.MethodGet)
+	questions(1)
+	do(http.MethodGet)
+	time.Sleep(10 * after)
+	if got := questions(1); len(got) != 1 || got[0] != aged || provider.Refreshed() != 0 {
+		t.Fatalf("without work: asked with %q, renewed %d times, want one question", got, provider.Refreshed())
+	}
+
+	// A failure is asked again.
+	mu.Lock()
+	working, answers = true, []int{0, http.StatusServiceUnavailable, http.StatusOK}
+	mu.Unlock()
+	do(http.MethodPost)
+	got := questions(4)
+	if renewed := provider.Token(); !slices.Equal(got, []string{aged, aged, aged, renewed}) || provider.Refreshed() != 1 {
+		t.Fatalf("with work: asked with %q, renewed %d times, want the last with the new token %q", got, provider.Refreshed(), renewed)
+	}
+	// The new token lasts for long.
+	time.Sleep(10 * after)
+	if got := questions(4); len(got) != 4 {
+		t.Errorf("asked %d times, though the new token is not due", len(got))
+	}
+
+	// A token that something else renewed meanwhile is not renewed again.
+	c, file := clientOf(time.Second)
+	do(http.MethodPost)
+	fresh := tokenOf(map[string]any{"iat": now.Unix(), "exp": now.Add(time.Hour).Unix()})
+	save(file, fresh)
+	questions(5)
+	time.Sleep(10 * after)
+	if got := questions(5); len(got) != 5 || got[4] != fresh || provider.Refreshed() != 1 {
+		t.Errorf("a token that is not due any more: asked with %q, renewed %d times", got[4:], provider.Refreshed()-1)
 	}
 }
 

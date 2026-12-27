@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -69,7 +70,6 @@ const fullLines = 12
 // turnBlock is a turn as a transcript shows it: the message that began it,
 // what the agent said and did, and how it ended.
 type turnBlock struct {
-	revision int64
 	nextItem int
 	excerpts []v1.Excerpt
 	id       string
@@ -114,10 +114,7 @@ type turnBlock struct {
 // blockOf returns the turn as a transcript shows it.
 func blockOf(turn v1.Turn) *turnBlock {
 	b := &turnBlock{id: turn.ID, seq: turn.Seq, state: turn.State, execution: turn.Execution, incomplete: turn.Incomplete, waiting: turn.Waiting, changed: true}
-	b.excerpts = turn.Excerpts
-	if turn.Revision != nil {
-		b.revision, b.nextItem = *turn.Revision, turn.NextItem
-	}
+	b.excerpts, b.nextItem = turn.Excerpts, turn.NextItem
 	if turn.Sender != nil {
 		b.sender, b.issuer, b.subject = turn.Sender.Name, turn.Sender.Issuer, turn.Sender.Subject
 	}
@@ -257,16 +254,24 @@ func (b *turnBlock) render(v view) string {
 				title = it.Kind
 			}
 			lines = append(lines, "  "+toolMark(it.Status, ended(b.state))+" "+cut(title, width-6))
+			output, command := outputOf(it.Output), it.Kind == "execute"
 			if v.full {
-				lines = append(lines, detail("in", inputText(it.Input), width)...)
-				lines = append(lines, contentLines(it.Content, outputOf(it.Output), width)...)
-				lines = append(lines, detail("out", outputOf(it.Output), width)...)
+				// While a command runs, its content can be only the latest
+				// that it printed.
+				going := command && it.Status != "completed" && it.Status != "failed"
+				lines = append(lines, part{cut: b.cuts(i, "input")}.lines("in", inputText(it.Input), width)...)
+				lines = append(lines, contentLines(it.Content, output, width, part{last: command, cut: b.cuts(i, "content"), going: going})...)
+				lines = append(lines, part{last: command, cut: b.cuts(i, "output")}.lines("out", output, width)...)
 			} else if diffs := changes(it.Content); len(diffs) > 0 {
 				for _, diff := range diffs {
 					lines = append(lines, "    "+mutedStyle.Render(cut("└ "+diff, width-6)))
 				}
-			} else if output := outputOf(it.Output); output != "" {
-				lines = append(lines, "    "+mutedStyle.Render(cut("└ "+oneLine(output), width-6)))
+			} else if output != "" {
+				line := oneLine(output)
+				if command {
+					line = lastLine(output)
+				}
+				lines = append(lines, "    "+mutedStyle.Render(cut("└ "+line, width-6)))
 			}
 		case "plan":
 			done := 0
@@ -529,13 +534,13 @@ func blockLines(entries []content, width int) []string {
 
 // contentLines returns the lines of a tool call's content for the full view.
 // A text that is the call's output is left to the output.
-func contentLines(entries []content, output string, width int) []string {
+func contentLines(entries []content, output string, width int, texts part) []string {
 	var lines []string
 	for _, entry := range entries {
 		switch entry.Type {
 		case "text":
 			if strings.TrimSpace(entry.Text) != output {
-				lines = append(lines, detail("txt", entry.Text, width)...)
+				lines = append(lines, texts.lines("txt", entry.Text, width)...)
 			}
 		case "diff":
 			for _, line := range diffPreview(entry, true, fullLines*2, width-4) {
@@ -614,25 +619,46 @@ func prettyInput(input json.RawMessage) string {
 	return out.String()
 }
 
-// detail returns the lines of a tool call's input or output under a label,
-// cut to fullLines lines and to width cells.
-func detail(label, text string, width int) []string {
-	text = strings.TrimRight(text, " \n\t")
+// cuts reports whether the block has only a part of the field of the item at
+// the index.
+func (b *turnBlock) cuts(i int, field string) bool {
+	return slices.ContainsFunc(b.excerpts, func(ref v1.Excerpt) bool {
+		return ref.Item == i+1 && ref.Field() == field
+	})
+}
+
+// part is what the full view shows of a tool call's input or output: the first
+// lines of it, or the last, by which a command tells how it went.
+type part struct {
+	last bool
+	// cut tells that the server left some of the text out, and going that it
+	// may have. How many lines there are is known of neither.
+	cut, going bool
+}
+
+// lines returns fullLines lines of the text at most, under a label and cut to
+// width cells.
+func (p part) lines(label, text string, width int) []string {
+	text = strings.TrimRight(text, " \r\n\t")
 	if text == "" {
 		return nil
 	}
-	rows := strings.Split(text, "\n")
-	more := len(rows) - fullLines
-	var lines []string
-	for i, row := range rows[:min(len(rows), fullLines)] {
-		head := strings.Repeat(" ", len(label)+2)
-		if i == 0 {
-			head = label + "  "
+	rows := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	if more := len(rows) - fullLines; more > 0 || p.cut {
+		count := fmt.Sprintf("%d ", more)
+		if p.cut || p.going {
+			count = ""
 		}
-		lines = append(lines, "    "+mutedStyle.Render(head+cut(strings.ReplaceAll(row, "\t", "  "), width-len(label)-8)))
+		if p.last {
+			rows = append([]string{"… " + count + "earlier lines"}, rows[max(more, 0):]...)
+		} else {
+			rows = append(rows[:min(len(rows), fullLines)], "… "+count+"more lines")
+		}
 	}
-	if more > 0 {
-		lines = append(lines, "    "+mutedStyle.Render(strings.Repeat(" ", len(label)+2)+fmt.Sprintf("… %d more lines", more)))
+	lines := make([]string, len(rows))
+	for i, row := range rows {
+		lines[i] = "    " + mutedStyle.Render(label+"  "+cut(strings.ReplaceAll(row, "\t", "  "), width-len(label)-8))
+		label = strings.Repeat(" ", len(label))
 	}
 	return lines
 }

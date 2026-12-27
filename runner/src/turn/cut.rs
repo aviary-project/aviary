@@ -84,6 +84,9 @@ pub(super) struct Item {
     parts: HashMap<String, Vec<Part>>,
     /// How long each of the bodies is. A value may have less of it.
     ends: HashMap<usize, usize>,
+    /// Whether the tool runs a command, which tells how it goes at the end of
+    /// what it prints.
+    command: bool,
 }
 
 impl Item {
@@ -195,6 +198,7 @@ pub(super) fn cut(
     let mut refs = Vec::new();
     let mut fresh = Vec::new();
     let mut fields = HashMap::new();
+    item.command |= data["kind"] == "execute";
     for (field, value) in data.as_object_mut()? {
         let size = size(value);
         let mut parts = Vec::new();
@@ -205,7 +209,7 @@ pub(super) fn cut(
                 }
                 continue;
             }
-            for taken in thin(&format!("/{}", escaped(field)), value, size) {
+            for taken in thin(&format!("/{}", escaped(field)), value, size, item.command) {
                 let part = item.send(&taken.text, &fresh, log)?;
                 refs.push(Ref {
                     at: taken.at,
@@ -226,7 +230,7 @@ pub(super) fn cut(
         item.parts.clear();
     }
     item.set(fields);
-    if let Some(of) = of.filter(|_| !item.ends.is_empty()) {
+    if let Some(of) = of.filter(|_| item.command || !item.ends.is_empty()) {
         items.insert(of, item);
     }
     Some(refs)
@@ -267,8 +271,9 @@ struct Taken {
 
 /// Takes the longest texts out of the value, and if that is not enough its
 /// largest members or all of it, until no more is left than an event has. What
-/// is inside of another comes after it.
-fn thin(at: &str, value: &mut Value, mut left: usize) -> Vec<Taken> {
+/// is inside of another comes after it. A text leaves its beginning, or if a
+/// command printed it, its end.
+fn thin(at: &str, value: &mut Value, mut left: usize, command: bool) -> Vec<Taken> {
     let mut long = Vec::new();
     find(value, &mut at.to_owned(), &mut long);
     long.sort_by_key(|(size, _)| Reverse(*size));
@@ -290,7 +295,11 @@ fn thin(at: &str, value: &mut Value, mut left: usize) -> Vec<Taken> {
             &whole[..start]
         } else if heads < 2 && readable(&whole) {
             heads += 1;
-            &whole[..whole.floor_char_boundary(HEAD)]
+            if command && printed(&place) {
+                end(&whole, HEAD)
+            } else {
+                &whole[..whole.floor_char_boundary(HEAD)]
+            }
         } else {
             ""
         };
@@ -335,6 +344,23 @@ fn thin(at: &str, value: &mut Value, mut left: usize) -> Vec<Taken> {
     }
     taken.reverse();
     taken
+}
+
+/// Reports whether that is the place of what a command printed: in the output
+/// of its tool, or a text that the tool shows. A file or a patch that the tool
+/// shows has its text further inside.
+fn printed(place: &str) -> bool {
+    let steps: Vec<_> = place.split('/').skip(1).collect();
+    matches!(steps[..], ["output", ..] | ["content", _, "text"])
+}
+
+/// Returns the end of the text, of at most so many bytes. It has no rest of a
+/// line that has lost its beginning, unless that is all.
+pub(super) fn end(text: &str, most: usize) -> &str {
+    let from = text.ceil_char_boundary(text.len().saturating_sub(most));
+    let end = &text[from..];
+    let line = end.trim_end().find('\n').filter(|_| from > 0);
+    &end[line.map_or(0, |at| at + 1)..]
 }
 
 /// Finds the texts that are longer than their beginning, with the size of
@@ -419,7 +445,8 @@ fn hex(digest: &[u8; 32]) -> String {
 pub(super) struct Growing {
     body: usize,
     end: usize,
-    head: String,
+    /// The last of it, and a byte more if there is.
+    latest: String,
     hash: Sha256,
 }
 
@@ -428,23 +455,23 @@ impl Growing {
         Self {
             body: log.next(),
             end: 0,
-            head: String::new(),
+            latest: String::new(),
             hash: Sha256::new(),
         }
     }
 
     pub fn add(&mut self, text: &str, log: &mut dyn Ahead) -> bool {
-        if self.end == 0 {
-            self.head = text[..text.floor_char_boundary(HEAD)].to_owned();
-        }
+        self.latest.push_str(text);
+        let over = self.latest.len().saturating_sub(HEAD + 1);
+        self.latest.drain(..self.latest.floor_char_boundary(over));
         let start = self.end;
         self.end += text.len();
         self.hash.update(text);
         send(self.body, start, text, log)
     }
 
-    /// Returns the beginning of the text, and how an event names the rest at
-    /// the place.
+    /// Returns the end of the text, and how an event names all of it at the
+    /// place.
     pub fn name(self, at: &str) -> (String, Ref) {
         let named = Ref {
             at: at.to_owned(),
@@ -454,7 +481,7 @@ impl Growing {
             appends: false,
             json: false,
         };
-        (self.head, named)
+        (end(&self.latest, HEAD).to_owned(), named)
     }
 }
 
@@ -542,7 +569,8 @@ mod tests {
                 } else if named["appends"] == true {
                     json!(value.as_str().unwrap().to_owned() + body)
                 } else {
-                    assert!(body.starts_with(value.as_str().unwrap()));
+                    let shown = value.as_str().unwrap();
+                    assert!(body.starts_with(shown) || body.ends_with(shown));
                     json!(body)
                 };
             }
@@ -746,6 +774,31 @@ mod tests {
         }
     }
 
+    /// What a command prints last is what matters most of it. A change still
+    /// begins where it does.
+    #[test]
+    fn a_command_leaves_the_end_of_what_it_printed() {
+        let text: String = (0..10_000).map(|n| format!("줄 {n}\n")).collect();
+        let shown = |kind: &str| {
+            let mut log = Kept::default();
+            log.cut("tool.call", &json!({"id": "t", "kind": kind}));
+            // An update has only what changed.
+            let data = json!({"id": "t", "output": {"stdout": text}, "content": [
+                {"type": "text", "text": text},
+                {"type": "diff", "patch": {"text": text}},
+            ]});
+            let (event, refs) = log.cut("tool.update", &data);
+            assert_eq!(log.whole(&event, &refs), data);
+            ["/content/0/text", "/content/1/patch/text", "/output/stdout"]
+                .map(|at| event.pointer(at).unwrap().as_str().unwrap().to_owned())
+        };
+        let (head, end) = (&text[..text.floor_char_boundary(HEAD)], end(&text, HEAD));
+        assert!(end.starts_with("줄 ") && text.ends_with(end));
+        assert!(end.len() > HEAD - 20 && end.len() <= HEAD);
+        assert_eq!(shown("execute"), [end, head, end]);
+        assert_eq!(shown("read"), [head, head, head]);
+    }
+
     #[test]
     fn a_growing_text_is_named_at_its_end() {
         let mut log = Kept {
@@ -757,8 +810,9 @@ mod tests {
         for part in parts(&text, 300_000) {
             assert!(growing.add(part, &mut log));
         }
-        let (head, named) = growing.name("/content/0/text");
-        let event = json!({"content": [{"text": head}]});
+        let (shown, named) = growing.name("/content/0/text");
+        assert_eq!(shown, end(&text, HEAD));
+        let event = json!({"content": [{"text": shown}]});
         assert_eq!(
             log.whole(&event, &json!([named])),
             json!({"content": [{"text": text}]})

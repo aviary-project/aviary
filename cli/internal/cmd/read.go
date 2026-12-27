@@ -51,7 +51,7 @@ func readTurnCommand(o *options) *cobra.Command {
 				}
 				out := cmd.OutOrStdout()
 				if after > 0 {
-					more, err := api.Items(ctx, args[0], t.ID, *t.Revision, after)
+					more, err := api.Items(ctx, args[0], t.ID, t.Revision, after)
 					if err != nil {
 						return err
 					}
@@ -61,7 +61,7 @@ func readTurnCommand(o *options) *cobra.Command {
 					return json.NewEncoder(out).Encode(t)
 				}
 				if item > len(t.Items) {
-					more, err := api.Items(ctx, args[0], t.ID, *t.Revision, item-1)
+					more, err := api.Items(ctx, args[0], t.ID, t.Revision, item-1)
 					if err != nil {
 						return err
 					}

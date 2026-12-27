@@ -204,6 +204,27 @@ func TestRegistering(t *testing.T) {
 }
 
 // sessions update gives a session the title of --title, which it needs.
+// The commands' token is renewed ahead of time while the person has work.
+func TestTheTokenLastsForWork(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(v1.Me{Working: r.URL.Path == "/v1/me"})
+	}))
+	defer api.Close()
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte("a-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := &options{server: api.URL, tokenFile: file}
+	_, stop, err := o.connect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if working, err := o.transport().(*client.Bearer).Working(t.Context()); err != nil || !working {
+		t.Errorf("the person has work: %v, %v", working, err)
+	}
+}
+
 func TestTitlingASession(t *testing.T) {
 	fake := &registry{sent: map[string]json.RawMessage{}}
 	server := httptest.NewServer(fake)

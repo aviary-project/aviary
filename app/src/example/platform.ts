@@ -10,7 +10,7 @@ export function onExample(platform: Platform): Platform {
     ...platform,
     fetch: exampleFetch,
     socket: exampleShell,
-    client: async () => null,
+    client: async () => ({}),
     leave: (url) => platform.leave(approve(url)),
   };
 }

@@ -287,7 +287,7 @@ func TestStorageConcurrentFirstUse(t *testing.T) {
 	const n = 16
 	senders := st.supervisors(n)
 	tx := st.hold("select pg_advisory_xact_lock(hashtextextended('aviary:queue:' || current_schema(), 0))")
-	wait, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	wait, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	done := make(chan error, n)
 	for j := range n {

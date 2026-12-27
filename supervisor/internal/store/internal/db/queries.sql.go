@@ -317,13 +317,12 @@ from (
     from turn_requests r
     where r.turn_id = any($1::uuid[]) and r.resolved_seq is null and r.answered_at is null
 ) as open
-where position = 1 or item_seq between $2::int and ($3::int[])[array_position($1::uuid[], turn_id)]
+where position = 1 or item_seq <= ($2::int[])[array_position($1::uuid[], turn_id)]
 order by turn_id, position
 `
 
 type CardRequestsParams struct {
 	TurnIds   []uuid.UUID
-	FirstItem int32
 	LastItems []int32
 }
 
@@ -336,7 +335,7 @@ type CardRequestsRow struct {
 
 // Return the first pending question even if its item falls outside this page.
 func (q *Queries) CardRequests(ctx context.Context, arg CardRequestsParams) ([]CardRequestsRow, error) {
-	rows, err := q.db.Query(ctx, cardRequests, arg.TurnIds, arg.FirstItem, arg.LastItems)
+	rows, err := q.db.Query(ctx, cardRequests, arg.TurnIds, arg.LastItems)
 	if err != nil {
 		return nil, err
 	}
@@ -5884,10 +5883,12 @@ select coalesce(sessions.sandbox, '')::text as sandbox, sessions.agent_id, space
        coalesce(case when r.session_id is null then turns.id else aviary_caller(sessions.id) end,
                 '00000000-0000-0000-0000-000000000000')::uuid as turn_id,
        (turns.id is not null or r.session_id is not null)::boolean as active,
-       sessions.owner_issuer, sessions.owner_subject
+       sessions.owner_issuer, sessions.owner_subject,
+       (case providers.auth when 'user_token' then providers.url else '' end)::text as token_url
 from sessions
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
+join providers on providers.id = agents.provider_id
 left join turns on turns.session_id = sessions.id and turns.ended_at is null and turns.state <> 'queued'
 left join session_receivers r on r.session_id = sessions.id and r.listening and (r.busy or greatest(r.tail_until, r.model_until) > now())
 where sessions.id = $1
@@ -5902,6 +5903,7 @@ type SandboxOriginRow struct {
 	Active       bool
 	OwnerIssuer  *string
 	OwnerSubject *string
+	TokenUrl     string
 }
 
 // Attribute a sandbox request to the dispatched turn unless background
@@ -5918,6 +5920,7 @@ func (q *Queries) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (Sandb
 		&i.Active,
 		&i.OwnerIssuer,
 		&i.OwnerSubject,
+		&i.TokenUrl,
 	)
 	return i, err
 }
@@ -5938,7 +5941,7 @@ with advanced as (
       and (last_output_seq = $12::bigint or recorded_seq < $12::bigint)
     returning id, record_revision
 )
-select record_revision from advanced where aviary_save_items(id,
+select record_revision from advanced where aviary_save_items(id, record_revision,
     $1::integer[], $2::json[], $3::text[], $4::jsonb[], $5::integer[],
     $6::text[], $7::bigint[], $8::bytea[], $9::bytea[])
 `
@@ -6727,13 +6730,14 @@ func (q *Queries) UpdateRequestWait(ctx context.Context, arg UpdateRequestWaitPa
 }
 
 const upsertTurnItems = `-- name: UpsertTurnItems :exec
-select aviary_save_items($1::uuid,
-    $2::integer[], $3::json[], $4::text[], $5::jsonb[], $6::integer[],
-    $7::text[], $8::bigint[], $9::bytea[], $10::bytea[])
+select aviary_save_items($1::uuid, $2::bigint,
+    $3::integer[], $4::json[], $5::text[], $6::jsonb[], $7::integer[],
+    $8::text[], $9::bigint[], $10::bytea[], $11::bytea[])
 `
 
 type UpsertTurnItemsParams struct {
 	TurnID     uuid.UUID
+	Revision   int64
 	Seqs       []int32
 	Items      [][]byte
 	MessageIds []string
@@ -6748,6 +6752,7 @@ type UpsertTurnItemsParams struct {
 func (q *Queries) UpsertTurnItems(ctx context.Context, arg UpsertTurnItemsParams) error {
 	_, err := q.db.Exec(ctx, upsertTurnItems,
 		arg.TurnID,
+		arg.Revision,
 		arg.Seqs,
 		arg.Items,
 		arg.MessageIds,

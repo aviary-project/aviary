@@ -737,6 +737,9 @@ type Origin struct {
 	Space     string
 	Sandbox   string
 	Owner     Person
+	// TokenURL is the URL of the agent's model provider if it takes the
+	// owner's token. Only SandboxOrigin tells it.
+	TokenURL string
 }
 
 // SandboxCaller authenticates active work. Only a unique origin can
@@ -791,7 +794,7 @@ func (s *Store) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (origin 
 	if err != nil {
 		return Origin{}, false, err
 	}
-	origin = Origin{SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox}
+	origin = Origin{SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox, TokenURL: row.TokenUrl}
 	if row.Active {
 		origin.TurnID = row.TurnID
 		origin.Owner = storedPerson(row.OwnerIssuer, row.OwnerSubject)

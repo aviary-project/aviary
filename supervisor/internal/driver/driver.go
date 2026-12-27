@@ -31,6 +31,9 @@ const (
 	nextTurns = 1000
 	// lulled caps idle suspensions per sweep.
 	lulled = 1000
+	// sleeping is how long a sandbox has to go to sleep before the next one is
+	// put to sleep beside it: one whose node hangs does not.
+	sleeping = 3 * time.Second
 	// Dispatch allows one placing interval for sandbox creation and
 	// another to observe worker assignment. The restore can take longer.
 	placing = time.Second

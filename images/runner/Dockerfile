@@ -12,6 +12,12 @@ RUN npm run build
 
 FROM ${DOCKER_IO}/library/rust:1.99.1-alpine3.24@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383 AS build
 ENV RUSTUP_AUTO_INSTALL=0
+# With mimalloc, the compiler takes a quarter of the time that it does with
+# musl's own allocator, and makes the same runner.
+# DL_CDN_ALPINELINUX_ORG replaces the Alpine package server with a mirror.
+ARG DL_CDN_ALPINELINUX_ORG=https://dl-cdn.alpinelinux.org
+RUN sed -i "s|https://dl-cdn.alpinelinux.org|$DL_CDN_ALPINELINUX_ORG|" /etc/apk/repositories && \
+    apk add --no-cache mimalloc2
 # A registry that replaces crates.io, if set.
 ARG CRATES_IO
 RUN [ -z "$CRATES_IO" ] || cat > "$CARGO_HOME/config.toml" <<EOF
@@ -31,7 +37,7 @@ COPY --from=a2ui /src/a2ui/dist a2ui/dist
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,sharing=locked \
     touch src/main.rs && \
-    cargo build --release --locked && \
+    LD_PRELOAD=/usr/lib/libmimalloc.so.2 cargo build --release --locked && \
     cp target/release/aviary-runner /aviary-runner
 
 # Bubblewrap, which confines the commands that people run in the sandbox,

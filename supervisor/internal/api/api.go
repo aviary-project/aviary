@@ -305,6 +305,20 @@ func queryPosition(r *http.Request, name string, absent int64) (int64, error) {
 	return position, nil
 }
 
+// queryRevision returns the named query parameter, a revision of a turn, or
+// nil if it is not set.
+func queryRevision(r *http.Request, name string) (*int64, error) {
+	value := r.URL.Query().Get(name)
+	if value == "" {
+		return nil, nil
+	}
+	revision, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || revision < 0 {
+		return nil, invalid(name + " must be a revision of the turn")
+	}
+	return &revision, nil
+}
+
 // queryID returns the named query parameter as a UUID, or absent if it is
 // not set.
 func queryID(r *http.Request, name string, absent uuid.UUID) (uuid.UUID, error) {
@@ -407,7 +421,10 @@ func decode(w http.ResponseWriter, r *http.Request, into any) error {
 func respond(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	unwritten(json.NewEncoder(w).Encode(body))
+	encoder := json.NewEncoder(w)
+	// The code that agents write is full of them.
+	encoder.SetEscapeHTML(false)
+	unwritten(encoder.Encode(body))
 }
 
 // unwritten logs why a response was not written whole: its status is sent

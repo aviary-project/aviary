@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,7 +73,7 @@ func TestCardsWithoutBodies(t *testing.T) {
 	if len(c.Items) != 32 || c.NextItem != 32 || c.Revision != cp.Revision() || len(c.Waiting) != 1 || c.Waiting[0].ItemSeq != 36 {
 		t.Fatal("first page or pending question", c.NextItem, c.Waiting)
 	}
-	page, err := st.CardItems(read, session, id, c.Revision, c.NextItem)
+	page, err := st.CardItems(read, session, id, store.ItemsQuery{Revision: &c.Revision, After: c.NextItem})
 	if err != nil || len(page.Items) != 4 || page.NextItem != 0 || page.Items[0].Seq != 33 || !bytes.Contains(page.Items[0].Item, []byte("call 33")) || len(page.Items[3].Bodies) != 1 || page.Items[3].Bodies[0] != asked || bytes.Contains(page.Items[3].Item, []byte("details")) {
 		t.Fatal("missing page or leaked body", err, page.Items)
 	}
@@ -83,7 +84,7 @@ func TestCardsWithoutBodies(t *testing.T) {
 	if _, _, err := st.AnswerTurnRequest(ctx, id, "37", choice("answer")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CardItems(ctx, session, id, c.Revision, c.NextItem); !errors.Is(err, store.ErrChanged) {
+	if _, err := st.CardItems(ctx, session, id, store.ItemsQuery{Revision: &c.Revision, After: c.NextItem}); !errors.Is(err, store.ErrChanged) {
 		t.Fatal("stale page", err)
 	}
 }
@@ -177,11 +178,10 @@ func TestCardLargeIdentifiers(t *testing.T) {
 	toolID := strings.Repeat("a", 65507)
 	messageID := `"` + strings.Repeat("m", 60<<10) + `"`
 	items := changesOf(`{"type":"tool_call","id":"`+toolID+`"}`, `{"type":"message","text":"ok","message_id":`+messageID+`}`)
-	cp, err := st.SaveTurnCheckpoint(ctx, st.writer, turn.Checkpoint, progress(2, 2, items))
-	if err != nil {
+	if _, err := st.SaveTurnCheckpoint(ctx, st.writer, turn.Checkpoint, progress(2, 2, items)); err != nil {
 		t.Fatal(err)
 	}
-	page, err := st.CardItems(ctx, session, turn.ID, cp.Revision(), 0)
+	page, err := st.CardItems(ctx, session, turn.ID, store.ItemsQuery{})
 	if err != nil || len(page.Items) != 2 || page.NextItem != 0 || !bytes.Contains(page.Items[0].Item, []byte(toolID)) || page.Items[1].MessageID != messageID {
 		t.Fatal("large identifiers on the same page", err)
 	}
@@ -197,12 +197,11 @@ func TestCardPages(t *testing.T) {
 	for i := range count {
 		items = append(items, fmt.Sprintf(`{"type":"tool_call","id":"%d","title":"%s"}`, i, strings.Repeat("x", 4000)))
 	}
-	cp, err := st.SaveTurnCheckpoint(ctx, st.writer, turn.Checkpoint, progress(count, count, changesOf(items...)))
-	if err != nil {
+	if _, err := st.SaveTurnCheckpoint(ctx, st.writer, turn.Checkpoint, progress(count, count, changesOf(items...))); err != nil {
 		t.Fatal(err)
 	}
 	for _, page := range []struct{ after, items, next int }{{0, count - 1, count - 1}, {1, count - 1, 0}, {count - 1, 1, 0}, {count, 0, 0}} {
-		got, err := st.CardItems(ctx, session, turn.ID, cp.Revision(), page.after)
+		got, err := st.CardItems(ctx, session, turn.ID, store.ItemsQuery{After: page.after})
 		if err != nil || len(got.Items) != page.items || got.NextItem != page.next {
 			t.Fatalf("after %d: %d items, then %d: %v", page.after, len(got.Items), got.NextItem, err)
 		}
@@ -211,6 +210,89 @@ func TestCardPages(t *testing.T) {
 				t.Fatalf("item %d is %.100s", n, item.Item)
 			}
 		}
+	}
+}
+
+// Whoever has the items of a revision gets only those that changed since,
+// with whatever changes them: a checkpoint, an answer and the turn's end.
+func TestCardChangesSince(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	id := st.running(session).ID
+	var events []string
+	for i := 1; i <= 40; i++ {
+		events = append(events, "tool.call", fmt.Sprintf(`{"id":"%d","title":"call %d"}`, i, i))
+	}
+	st.request(id, st.writer, append(events, turnrecord.ApprovalRequested, `{"id":"41","options":[{"id":"once"}]}`)...)
+	began := st.request(id, st.writer, turnrecord.ApprovalRequested, `{"id":"42","options":[{"id":"once"}]}`)
+	since := func(revision int64, after int, want ...int) store.Card {
+		t.Helper()
+		page, err := st.CardItems(ctx, session, id, store.ItemsQuery{Since: &revision, After: after})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int
+		for _, item := range page.Items {
+			got = append(got, item.Seq)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("items after %d changed since %d = %v, want %v", after, revision, got, want)
+		}
+		return page
+	}
+	// Whichever items the page has, it tells all the questions that are open.
+	if page := since(began.Revision(), 0); page.Revision != began.Revision() || len(page.Waiting) != 2 {
+		t.Fatalf("without a change: revision %d, questions %v", page.Revision, page.Waiting)
+	}
+	if _, _, err := st.AnswerTurnRequest(ctx, id, "41", choice("answer")); err != nil {
+		t.Fatal(err)
+	}
+	answered := since(began.Revision(), 0, 41)
+	if len(answered.Waiting) != 1 || !bytes.Contains(answered.Items[0].Item, []byte("once")) {
+		t.Fatalf("the answer = %s, questions %v", answered.Items[0].Item, answered.Waiting)
+	}
+	saved, record, err := st.RestoreTurn(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := saved.Checkpoint.RecordedSeq
+	goes := func(events ...string) store.TurnProgress {
+		t.Helper()
+		for i := 0; i < len(events); i += 2 {
+			seq++
+			if _, err := record.Add(seq, events[i], events[i+1]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		changes, err := record.ChangedItems()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return progress(seq, seq, changes)
+	}
+	next := goes("tool.update", `{"id":"3","status":"completed"}`, "tool.update", `{"id":"40","status":"completed"}`, "tool.call", `{"id":"43"}`)
+	cp, err := st.SaveTurnCheckpoint(ctx, st.writer, saved.Checkpoint, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.MarkSaved()
+	since(began.Revision(), 0, 3, 40, 41, 43)
+	since(answered.Revision, 0, 3, 40, 43)
+	since(answered.Revision, 3, 40, 43)
+	next = goes("tool.update", `{"id":"43","status":"completed"}`)
+	if _, err := st.FinishTurnRecord(ctx, st.writer, cp, &next, store.Outcome{StopReason: "end_turn"}); err != nil {
+		t.Fatal(err)
+	}
+	since(cp.Revision(), 0, 43)
+	// More than a page of changes goes on after the last one.
+	first, err := st.CardItems(ctx, session, id, store.ItemsQuery{Since: new(int64)})
+	if err != nil || len(first.Items) != store.CardItemLimit || first.NextItem != store.CardItemLimit {
+		t.Fatal("a page of changes", err, len(first.Items), first.NextItem)
+	}
+	stale := began.Revision()
+	if _, err := st.CardItems(ctx, session, id, store.ItemsQuery{Since: &stale, Revision: &stale}); !errors.Is(err, store.ErrChanged) {
+		t.Fatal("a page of an earlier revision", err)
 	}
 }
 

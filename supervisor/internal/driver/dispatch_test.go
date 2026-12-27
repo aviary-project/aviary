@@ -399,6 +399,74 @@ func TestDispatchRecordsQueueTime(t *testing.T) {
 	i.ended(turn.ID)
 }
 
+// hungSleep stands for a node that hangs with one of the sandboxes.
+// Substrate holds the first operation on it, and refuses others meanwhile.
+type hungSleep struct {
+	Sandboxes
+	name  string
+	tries *atomic.Int32
+}
+
+func (s hungSleep) Suspend(ctx context.Context, name string, durable bool) (sandbox.Sandbox, error) {
+	if name != s.name {
+		return s.Sandboxes.Suspend(ctx, name, durable)
+	}
+	if s.tries.Add(1) > 1 {
+		return sandbox.Sandbox{}, sandbox.ErrOperating
+	}
+	<-ctx.Done()
+	return sandbox.Sandbox{}, ctx.Err()
+}
+
+// A sandbox whose node hangs does not go to sleep. It holds up neither what
+// needs room, nor the others that go to sleep because they are idle or because
+// their worker goes away.
+func TestSandboxThatDoesNotGoToSleep(t *testing.T) {
+	for _, why := range []string{"room is needed", "it is idle", "its worker goes away"} {
+		t.Run(why, func(t *testing.T) {
+			t.Parallel()
+			i, d, oldest := runningSandbox(t)
+			var others []string
+			for range 2 {
+				session := i.idle()
+				name, uid, err := d.create(ctx, session.ID, "", "opencode", sandbox.Egress{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := d.wakeUp(ctx, session.ID, name, uid); err != nil {
+					t.Fatal(err)
+				}
+				others = append(others, name)
+			}
+			hung := hungSleep{i.service, oldest.Sandbox, new(atomic.Int32)}
+			d.sandboxes = hung
+			switch why {
+			case "room is needed":
+				for range others {
+					if !d.makeRoom(t.Context()) {
+						t.Fatal("made no room")
+					}
+				}
+			case "its worker goes away":
+				i.service.Drain(oldest.Sandbox)
+				i.service.Drain(others[0])
+				fallthrough
+			default:
+				d.config.Idle = time.Nanosecond
+				d.look(t.Context())
+			}
+			for _, name := range others {
+				if state := i.service.State(name); state != sandbox.Asleep {
+					t.Errorf("the sandbox %s beside it is %s, want it asleep", name, state)
+				}
+			}
+			if tries := hung.tries.Load(); why == "room is needed" && tries != 1 {
+				t.Errorf("tried the one that hangs %d times, want once", tries)
+			}
+		})
+	}
+}
+
 func TestDispatchSkipsBusyIdleSandbox(t *testing.T) {
 	i, d, oldest := runningSandbox(t)
 	other := i.idle()

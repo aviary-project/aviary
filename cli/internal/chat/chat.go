@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -295,6 +296,8 @@ func (t *turn) stream(ctx context.Context, message *a2a.Message) error {
 			}
 		}
 	}(id)
+	queued, started := context.WithCancel(streaming)
+	defer started()
 	for event, err := range Send(streaming, c.Remote, message) {
 		if err != nil {
 			select {
@@ -307,12 +310,69 @@ func (t *turn) stream(ctx context.Context, message *a2a.Message) error {
 		if task, isTask := event.(*a2a.Task); isTask && t.task == nil {
 			t.task = task
 			known <- task.ID
+			go c.sayWhy(queued, task)
 		}
 		if err := t.tell(ctx, event); err != nil {
 			return err
 		}
+		if t.state != a2a.TaskStateSubmitted {
+			started()
+		}
 	}
 	return nil
+}
+
+// sayWhy notes what the task's turn waits for, once it has waited a second,
+// and again when that changes, until ctx is done.
+func (c *Conversation) sayWhy(ctx context.Context, task *a2a.Task) {
+	if c.Records == nil {
+		return
+	}
+	said := ""
+	for wait := WhyAfter; ; wait = WhyAgain {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		why, err := c.Records.Queued(ctx, task.ContextID, string(task.ID))
+		if err != nil || ctx.Err() != nil {
+			continue
+		}
+		if says := Why(why); says != "" && says != said {
+			c.note(says)
+			said = says
+		}
+	}
+}
+
+// WhyAfter is how long a turn is queued before a client asks what it waits
+// for: most leave the queue at once. The client asks again every WhyAgain,
+// since that changes as other sessions do, of which it is told nothing.
+const (
+	WhyAfter = time.Second
+	WhyAgain = 5 * time.Second
+)
+
+// Why says what a queued turn waits for, or is empty for a turn that is no
+// longer queued.
+func Why(queued v1.Queued) string {
+	switch queued.WaitsFor {
+	case v1.WaitsForTurn:
+		return "queued until the session's earlier turn is done"
+	case v1.WaitsForWorker:
+		return "queued until a worker has room"
+	case v1.WaitsForSender:
+		switch n := len(queued.Sessions); n {
+		case 0:
+			return "queued behind other sessions of its sender"
+		case 1:
+			return "queued until your other session is done"
+		default:
+			return fmt.Sprintf("queued until one of your %d sessions at work is done", n)
+		}
+	}
+	return ""
 }
 
 // tell shows an event of a turn's stream.

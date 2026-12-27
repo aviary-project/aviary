@@ -26,10 +26,11 @@ use crate::show::Reply;
 use crate::turn::{Runner, Shown};
 
 pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
-/// For all of a turn's messages together.
-pub const MAX_TURN_BYTES: usize = 2 * 1024 * 1024;
-/// Created in one turn.
-pub const MAX_SURFACES: usize = 32;
+/// For all messages of one surface together: the Supervisor records them as
+/// one item, which it writes again with each.
+pub const MAX_SURFACE_BYTES: usize = 2 * 1024 * 1024;
+/// For the arguments of one call.
+const MAX_CALL_BYTES: usize = 2 * 1024 * 1024;
 
 /// The skill that teaches agents to draw surfaces.
 pub const SKILL: &str = "aviary-a2ui";
@@ -74,8 +75,7 @@ impl Acted {
 pub fn take(turn: &str, show: &Show) -> Result<Vec<(String, Value)>, String> {
     let rules = Rules {
         message: MAX_MESSAGE_BYTES,
-        turn: MAX_TURN_BYTES,
-        surfaces: MAX_SURFACES,
+        surface: MAX_SURFACE_BYTES,
         waits: show.waits.as_deref(),
     };
     let messages = a2ui::draw(turn, &show.ui, &rules)?;
@@ -112,8 +112,7 @@ pub fn install(directory: &Path) -> io::Result<()> {
             fs::create_dir_all(parent)?;
         }
         let text = text
-            .replace("{surfaces}", &MAX_SURFACES.to_string())
-            .replace("{turn}", &MAX_TURN_BYTES.to_string())
+            .replace("{surface}", &MAX_SURFACE_BYTES.to_string())
             .replace("{message}", &MAX_MESSAGE_BYTES.to_string());
         fs::write(file, text)?;
     }
@@ -163,9 +162,8 @@ pub async fn listen(runner: Arc<Runner>) -> io::Result<()> {
 /// the reply as another. The MCP server cancels a call by closing the
 /// connection.
 async fn called(runner: Arc<Runner>, call: UnixStream) {
-    // A call's messages fit within a turn's limit, with room for the JSON
-    // around them.
-    let longest = MAX_TURN_BYTES as u64 + 65536;
+    // With room for the JSON around what the call draws.
+    let longest = MAX_CALL_BYTES as u64 + 65536;
     let (read, mut write) = call.into_split();
     let mut read = BufReader::new(read.take(longest));
     let mut line = String::new();
@@ -175,7 +173,7 @@ async fn called(runner: Arc<Runner>, call: UnixStream) {
     read.get_mut().set_limit(u64::MAX);
     let reply = if !line.ends_with('\n') {
         Reply::Error(format!(
-            "The arguments of a call may have {MAX_TURN_BYTES} bytes."
+            "The arguments of a call may have {MAX_CALL_BYTES} bytes."
         ))
     } else {
         // Parsed through a Value so that errors in the arguments give no
@@ -346,18 +344,45 @@ root = Column([Text("Deploy to"), TextField("Environment", $/env)])
         end("later");
     }
 
+    /// Returns a call that draws a surface with a text of `size` bytes, or
+    /// that changes the text of one.
+    fn long(id: &str, update: bool, size: usize) -> Show {
+        let text = "x".repeat(size);
+        show(&if update {
+            format!("<a2ui>\nsurface(\"{id}\", update=true)\n$/text = \"{text}\"\n</a2ui>")
+        } else {
+            format!("<a2ui>\nsurface(\"{id}\")\nroot = Text(\"{text}\")\n</a2ui>")
+        })
+    }
+
     #[test]
-    fn a_turn_creates_at_most_the_limit_of_surfaces() {
-        for n in 0..MAX_SURFACES {
-            let call = show(&format!(
-                "<a2ui>\nsurface(\"s{n}\")\nroot = Text(\"Hi\")\n</a2ui>"
-            ));
-            assert!(drawn("many", &call).is_ok(), "{n}");
+    fn a_turn_draws_as_many_surfaces_as_it_needs() {
+        // More than fits into one surface.
+        for n in 0..=MAX_SURFACE_BYTES / 200_000 * 2 {
+            let id = format!("s{n}");
+            assert_eq!(drawn("many", &long(&id, false, 200_000)).unwrap(), [id]);
         }
-        let one_more = show("<a2ui>\nsurface(\"last\")\nroot = Text(\"Hi\")\n</a2ui>");
-        let error = drawn("many", &one_more).unwrap_err();
-        assert!(error.contains("surfaces"), "{error}");
         end("many");
+    }
+
+    #[test]
+    fn all_messages_of_a_surface_together_have_a_limit() {
+        assert!(drawn("often", &long("chart", false, 1000)).is_ok());
+        let size = 200_000;
+        for n in 1..=MAX_SURFACE_BYTES / size {
+            assert!(drawn("often", &long("chart", true, size)).is_ok(), "{n}");
+        }
+        let error = drawn("often", &long("chart", true, size)).unwrap_err();
+        assert!(
+            error.contains("surface \"chart\"") && error.contains("draw a new surface"),
+            "{error}"
+        );
+        // What it cannot take leaves the surface as it was, for what fits.
+        assert!(drawn("often", &long("chart", true, 1000)).is_ok());
+        assert!(drawn("often", &long("chart-2", false, size)).is_ok());
+        let delete = show("<a2ui>\ndeleteSurface(\"chart\")\n</a2ui>");
+        assert_eq!(drawn("often", &delete).unwrap(), ["chart"]);
+        end("often");
     }
 
     #[test]
@@ -367,8 +392,12 @@ root = Column([Text("Deploy to"), TextField("Environment", $/env)])
         let root = home.path().join(SKILL);
         let skill = fs::read_to_string(root.join("SKILL.md")).unwrap();
         assert!(skill.starts_with("---\nname: \"aviary-a2ui\"\n"), "{skill}");
-        assert!(skill.contains(&MAX_SURFACES.to_string()), "{skill}");
-        assert!(!skill.contains("{surfaces}"), "{skill}");
+        for limit in [MAX_SURFACE_BYTES, MAX_MESSAGE_BYTES] {
+            assert!(skill.contains(&limit.to_string()), "{skill}");
+        }
+        for unfilled in ["{surface}", "{message}"] {
+            assert!(!skill.contains(unfilled), "{skill}");
+        }
         for component in ["Chart", "Table", "Stat", "TextField"] {
             let file = root.join(format!("components/{component}.md"));
             assert!(file.is_file(), "{}", file.display());

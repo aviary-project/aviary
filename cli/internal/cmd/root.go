@@ -161,6 +161,12 @@ func (o *options) connectWith(ctx context.Context, transport http.RoundTripper) 
 	}
 	api := client.New(address, &http.Client{Transport: transport})
 	api.Forwarded = forwarded
+	if bearer, signedIn := transport.(*client.Bearer); signedIn {
+		bearer.Working = func(ctx context.Context) (bool, error) {
+			me, err := api.Me(ctx)
+			return me.Working, err
+		}
+	}
 	return api, stop, nil
 }
 

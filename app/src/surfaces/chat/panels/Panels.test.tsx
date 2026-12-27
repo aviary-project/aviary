@@ -438,6 +438,36 @@ test("opens a terminal in the session's sandbox under the conversation, and agai
   expect(sockets).toHaveLength(2);
 });
 
+test("says why the server opens no terminal, which can open later", async () => {
+  const user = userEvent.setup();
+  let full = true;
+  const { sockets } = open(`/s/default/chat/${lunch().id}`, {
+    send: async (input, init) =>
+      full && new URL(String(input)).pathname.endsWith("/workspace")
+        ? Response.json(
+            {
+              code: "sender_worker_full",
+              message: "your other sessions use all the places",
+            },
+            { status: 503 },
+          )
+        : exampleFetch(input, init),
+  });
+  const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  await user.click(within(session).getByRole("button", { name: "Terminal" }));
+  const terminal = await screen.findByRole("region", { name: "Terminal" });
+  expect(
+    await within(terminal).findByText("Your other sessions use all the places"),
+  ).toBeTruthy();
+  expect(sockets).toHaveLength(0);
+
+  full = false;
+  await user.click(
+    within(terminal).getByRole("button", { name: "Open a terminal" }),
+  );
+  expect(await within(terminal).findByText("Connected")).toBeTruthy();
+});
+
 test("opens no terminal for those who do not act in a session", async () => {
   const on = device();
   // The panel is open, as the person left it at a session of their own.
@@ -861,12 +891,7 @@ test.each([false, true])(
             ],
           });
         if (url.pathname.endsWith("/long/items")) {
-          requests.push(
-            "items:" +
-              url.searchParams.get("after") +
-              ":" +
-              url.searchParams.get("revision"),
-          );
+          requests.push("items:" + url.searchParams.get("after"));
           return Response.json({
             revision: 9,
             excerpts: [long(3, "/content/0/old_text", "9")],
@@ -902,7 +927,7 @@ test.each([false, true])(
       },
     });
     await screen.findByText("Review my edits");
-    await waitFor(() => expect(requests).toEqual(["items:2:9"]));
+    await waitFor(() => expect(requests).toEqual(["items:2"]));
     await user.click(await screen.findByRole("button", { name: /^Changes/ }));
     const panel = within(
       await screen.findByRole("region", { name: "Changes" }),
@@ -925,7 +950,7 @@ test.each([false, true])(
       expect(panel.getByText(/original/)).toBeTruthy();
       expect(panel.getByText(/final/)).toBeTruthy();
       expect(panel.queryByText(/intermediate/)).toBeNull();
-      expect(requests).toEqual(["items:2:9", "body:7", "body:9"]);
+      expect(requests).toEqual(["items:2", "body:7", "body:9"]);
     }
     expect(panel.queryByText("No changes")).toBeNull();
   },

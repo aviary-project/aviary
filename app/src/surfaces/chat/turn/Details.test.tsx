@@ -25,7 +25,7 @@ import { Pictured } from "../files/Pictured.tsx";
 import { TurnIndex } from "../TurnIndex.tsx";
 import { Ask } from "./Ask.tsx";
 import { Step } from "./Steps.tsx";
-import { remainingItems } from "../queries.ts";
+import { readItems, withItems } from "../items.ts";
 import { Details } from "./Details.tsx";
 
 beforeEach(() => vi.stubGlobal("IntersectionObserver", undefined));
@@ -101,11 +101,14 @@ test("reads all the long values of a field and puts each in its place", async ()
   expect(send).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Show full input" }));
   await waitFor(() =>
-    expect(show).toHaveBeenCalledExactlyOnceWith({
-      files: [{ "a/b.md": "# Notes 🐈" }],
-      of: { lines: [1, 2], id: "9007199254740993" },
-      mode: "w",
-    }),
+    expect(show).toHaveBeenCalledExactlyOnceWith(
+      {
+        files: [{ "a/b.md": "# Notes 🐈" }],
+        of: { lines: [1, 2], id: "9007199254740993" },
+        mode: "w",
+      },
+      [...texts.values()],
+    ),
   );
 });
 
@@ -146,18 +149,16 @@ test("join a waiting item, then open all of it before answering", async () => {
     next_item: 40,
     waiting_item: 41,
   };
-  const next = await remainingItems(
+  const next = await readItems(
     api,
     "s",
     first,
+    undefined,
     new AbortController().signal,
   );
-  expect(String(send.mock.calls[0]![0])).toContain(
-    "/turns/t/items?revision=3&after=40",
-  );
-  expect(next.next_item).toBeUndefined();
+  expect(String(send.mock.calls[0]![0])).toContain("/turns/t/items?after=40");
   expect(next.items).toHaveLength(41);
-  render(<TurnView {...props} turn={{ ...first, ...next }} onAnswer={show} />);
+  render(<TurnView {...props} turn={withItems(first, next)} onAnswer={show} />);
   // It is not read of itself: it is very long.
   expect(screen.queryByText(/9007199254740993/)).toBeNull();
   expect(screen.queryByRole("group")).toBeNull();
@@ -246,15 +247,16 @@ test.each([
           : new Response(messages),
       );
     const joined = paged
-      ? {
-          ...record,
-          ...(await remainingItems(
+      ? withItems(
+          record,
+          await readItems(
             api,
             "s",
             record,
+            undefined,
             new AbortController().signal,
-          )),
-        }
+          ),
+        )
       : record;
     render(<TurnView {...props} turn={joined} onAnswer={onAnswer} />);
     await screen.findByText("Loaded surface");
@@ -364,13 +366,14 @@ test.each([false, true])(
             !more && long ? [{ ...ref, item: 129, end: text.length }] : [],
         });
       });
-      const joined = await remainingItems(
+      const joined = await readItems(
         api,
         "s",
         record,
+        undefined,
         new AbortController().signal,
       );
-      const full = <TurnView {...props} turn={{ ...record, ...joined }} />;
+      const full = <TurnView {...props} turn={withItems(record, joined)} />;
       const shown = page ?? render(full);
       if (page) page.rerender(full);
       expect(send).toHaveBeenCalledTimes(4);
@@ -735,6 +738,14 @@ test("while watching a snapshot read only the growing text suffix, then start wi
   expect(screen.getByText("first")).toBeTruthy();
 });
 
+// Presses the line of some work. happy-dom toggles on a mouse's click that a
+// handler prevents.
+const press = (line: string) =>
+  fireEvent(
+    screen.getByText(line),
+    new Event("click", { bubbles: true, cancelable: true }),
+  );
+
 test("shows the latest steps of what goes on, and folds them as the agent speaks", () => {
   const read = (name: string): Item => ({
     type: "tool_call",
@@ -759,11 +770,7 @@ test("shows the latest steps of what goes on, and folds them as the agent speaks
   expect(seen()).toEqual(["d.go", "e.go", "f.go"]);
 
   // The line that tells all of it opens all of it, which then stays open.
-  // happy-dom toggles on a mouse's click that a handler prevents.
-  fireEvent(
-    screen.getByText("Read 6 files"),
-    new Event("click", { bubbles: true, cancelable: true }),
-  );
+  press("Read 6 files");
   expect(seen()).toEqual(files);
   const said: Item = { type: "message", text: "All read" };
   drawn.rerender(at("completed", ...files.map(read), said));
@@ -773,6 +780,93 @@ test("shows the latest steps of what goes on, and folds them as the agent speaks
   // Where they did not, it is one line from when the agent speaks.
   render(at("running", ...files.map(read), said));
   expect(screen.getByText("Read 6 files").closest("details")!.open).toBe(false);
+});
+
+// Some work of seven commands, and what of it shows.
+const names = ["build", "lint", "test", "pack", "push", "tag", "rest"];
+const ran = (name: string): Item => ({
+  type: "tool_call",
+  id: name,
+  kind: "execute",
+  title: name,
+  status: "completed",
+  content: [{ type: "text", text: `${name} is well` }],
+});
+const lines = () =>
+  [...document.querySelectorAll("details[open] details b + span")].map(
+    (line) => line.textContent,
+  );
+const opened = () =>
+  names.filter((name) => screen.queryByText(name)?.closest("details")!.open);
+const works = (state: Turn["state"], ...items: Item[]) => (
+  <TurnView {...props} turn={{ ...turn, state, items, excerpts: [] }} />
+);
+const over: Item = { type: "message", text: "All is done" };
+
+test("what the person opened stays beside the latest steps, and alone once the agent goes on", async () => {
+  const user = userEvent.setup();
+  const drawn = render(works("running", ...names.slice(0, 2).map(ran)));
+  await user.click(screen.getByText("lint"));
+  expect(lines()).toEqual(["build", "lint"]);
+  drawn.rerender(works("running", ...names.map(ran)));
+  expect(lines()).toEqual(["lint", "push", "tag", "rest"]);
+  // So it does after a look at all of them.
+  press("Ran 7 commands");
+  expect(lines()).toEqual(names);
+  press("Ran 7 commands");
+  expect(lines()).toEqual(["lint", "push", "tag", "rest"]);
+  drawn.rerender(works("running", ...names.map(ran), over));
+  expect(lines()).toEqual(["lint"]);
+  drawn.rerender(works("completed", ...names.map(ran), over));
+  expect(lines()).toEqual(["lint"]);
+  expect(opened()).toEqual(["lint"]);
+  // The work folds into its line with the last of them.
+  await user.click(screen.getByText("lint"));
+  expect(lines()).toEqual([]);
+});
+
+test("every picture shows once after the work, whichever of its steps stay open", async () => {
+  const user = userEvent.setup();
+  const drew = (name: string): Item => ({
+    type: "tool_call",
+    id: name,
+    title: name,
+    status: "completed",
+    input: { filename: `${name}.svg` },
+    content: [
+      { type: "text", text: `${name} is drawn` },
+      {
+        type: "image",
+        mimeType: "image/svg+xml",
+        data: btoa(`<svg><text>${name}</text></svg>`),
+      },
+    ],
+  });
+  const items = ["build", "lint", "test"].map(drew);
+  const drawn = render(works("running", ...items));
+  await user.click(screen.getByText("lint"));
+  drawn.rerender(works("completed", ...items, over));
+  expect(opened()).toEqual(["lint"]);
+  const [list, ...others] = screen.getAllByRole("list", { name: "Pictures" });
+  expect(others).toEqual([]);
+  expect(list!.closest("details")).toBeNull();
+  await waitFor(() =>
+    expect(within(list!).getAllByRole("button")).toHaveLength(3),
+  );
+});
+
+test("folding work that is over closes what was opened in it", async () => {
+  const user = userEvent.setup();
+  render(works("completed", ...names.map(ran), over));
+  expect(lines()).toEqual([]);
+  press("Ran 7 commands");
+  await user.click(screen.getByText("pack"));
+  expect(lines()).toEqual(names);
+  expect(opened()).toEqual(["pack"]);
+  press("Ran 7 commands");
+  expect(lines()).toEqual([]);
+  press("Ran 7 commands");
+  expect(opened()).toEqual([]);
 });
 
 test("a step that failed is what the work is about only if it is the last", () => {
@@ -983,6 +1077,122 @@ test("a live tool result can expand independently of the text that follows it", 
   expect(screen.queryByText(/Tool end/)).toBeNull();
 });
 
+test("a result that was opened while its command runs goes on as the command prints", async () => {
+  const user = userEvent.setup();
+  const log = Array.from({ length: 900 }, (_, i) => `line ${i}\n`).join("");
+  const asked: string[] = [];
+  send.mockReset().mockImplementation(async (url, options) => {
+    const from = /\d+/.exec(new Headers(options?.headers).get("Range") ?? "0");
+    const [start, end] = [
+      Number(from![0]),
+      Number(new URL(String(url)).searchParams.get("end")),
+    ];
+    asked.push(`${start}-${end}`);
+    return new Response(log.slice(start, end), {
+      status: start ? 206 : 200,
+      headers: { "Content-Range": `bytes ${start}-${end - 1}/${end}` },
+    });
+  });
+  // The command has printed so many bytes, of which the server gives the end.
+  const at = (end: number, status = "in_progress"): Turn => ({
+    ...turn,
+    state: "running",
+    items: [
+      {
+        type: "tool_call",
+        id: "build",
+        kind: "execute",
+        title: "make",
+        status: status as "in_progress",
+        content: [{ type: "text", text: log.slice(end - 1000, end) }],
+      },
+    ],
+    excerpts: [{ ...ref, at: "/content/0/text", end }],
+  });
+  const view = render(<TurnView {...props} turn={at(5000)} />);
+  const printed = () => view.container.querySelector("pre")!;
+  await user.click(screen.getByText("make"));
+  expect(printed().dataset.followed).toBe("true");
+  expect(printed().textContent).toBe(log.slice(4000, 5000).trimEnd());
+  view.rerender(<TurnView {...props} turn={at(5500)} />);
+  expect(printed().textContent).toBe(log.slice(4500, 5500).trimEnd());
+  expect(asked).toEqual([]);
+  await user.click(screen.getByText("Show full result"));
+  await waitFor(() =>
+    expect(printed().textContent).toBe(log.slice(0, 5500).trimEnd()),
+  );
+  view.rerender(<TurnView {...props} turn={at(6000)} />);
+  // It stays as it was until the rest is read.
+  expect(printed().textContent).toBe(log.slice(0, 5500).trimEnd());
+  expect(screen.getByText("Show less")).toBeTruthy();
+  await waitFor(() =>
+    expect(printed().textContent).toBe(log.slice(0, 6000).trimEnd()),
+  );
+  view.rerender(<TurnView {...props} turn={at(6500, "completed")} />);
+  await waitFor(() =>
+    expect(printed().textContent).toBe(log.slice(0, 6500).trimEnd()),
+  );
+  expect(asked).toEqual(["0-5500", "5500-6000", "6000-6500"]);
+  expect(printed().dataset.followed).toBe("true");
+  await user.click(screen.getByText("Show less"));
+  expect(printed().textContent).toBe(log.slice(5500, 6500).trimEnd());
+});
+
+test("a result that is open shows what else the call comes to show", async () => {
+  const user = userEvent.setup();
+  const log = "The log goes on. ".repeat(600);
+  const waits: (() => void)[] = [];
+  send.mockReset().mockImplementation(async (url, options) => {
+    const range = new Headers(options?.headers).get("Range");
+    const start = Number(/\d+/.exec(range ?? "0")![0]);
+    const end = Number(new URL(String(url)).searchParams.get("end"));
+    if (start) await new Promise<void>((resolve) => waits.push(resolve));
+    return new Response(log.slice(start, end), {
+      status: start ? 206 : 200,
+      headers: { "Content-Range": `bytes ${start}-${end - 1}/${end}` },
+    });
+  });
+  const said = (text: string) => ({ type: "text", text });
+  const at = (end: number, before: string[], after: string[]): Turn => ({
+    ...turn,
+    state: "running",
+    items: [
+      {
+        type: "tool_call",
+        id: "build",
+        kind: "execute",
+        title: "make",
+        status: "in_progress",
+        content: [
+          ...before.map(said),
+          said(log.slice(end - 1000, end)),
+          ...after.map(said),
+        ],
+      },
+    ],
+    excerpts: [{ ...ref, at: `/content/${before.length}/text`, end }],
+  });
+  const view = render(<TurnView {...props} turn={at(5000, [], [])} />);
+  const shown = () => view.container.querySelector("pre")!.textContent;
+  await user.click(screen.getByText("make"));
+  await user.click(screen.getByText("Show full result"));
+  await waitFor(() => expect(shown()).toBe(log.slice(0, 5000).trimEnd()));
+  // The same text, with a block after it.
+  view.rerender(<TurnView {...props} turn={at(5000, [], ["Warning"])} />);
+  expect(shown()).toBe(log.slice(0, 5000) + "\nWarning");
+  // The text goes on, and another block takes its place.
+  view.rerender(
+    <TurnView {...props} turn={at(5500, ["Exit 0"], ["Warning"])} />,
+  );
+  expect(shown()).toBe(["Exit 0", log.slice(0, 5000), "Warning"].join("\n"));
+  await waitFor(() => expect(waits).toHaveLength(1));
+  waits[0]!();
+  await waitFor(() =>
+    expect(shown()).toBe(["Exit 0", log.slice(0, 5500), "Warning"].join("\n")),
+  );
+  expect(screen.getByText("Show less")).toBeTruthy();
+});
+
 test.each(["input", "output"])(
   "the long %s keeps the tool error visible exactly once",
   async (field) => {
@@ -1034,6 +1244,26 @@ test.each(["input", "output"])(
       expect(screen.getByText("Show full input")).toBeTruthy();
     }
     expect(errors).not.toHaveBeenCalled();
+  },
+);
+
+test.each([
+  ["execute", false],
+  ["read", true],
+])(
+  "a long output of a call of kind %s has the button over its end: %s",
+  async (kind, over) => {
+    const user = userEvent.setup();
+    const output = "all but the rest of it";
+    const items = [
+      { type: "tool_call" as const, id: "run", title: "Look", kind, output },
+    ];
+    const excerpts = [{ ...ref, at: "/output" }];
+    render(<TurnView {...props} turn={{ ...turn, items, excerpts }} />);
+    await user.click(screen.getAllByText("Look").at(-1)!);
+    expect(screen.getByText(output)).toBeTruthy();
+    const button = screen.getByText("Show full output");
+    expect(!!button.closest("[data-overlay]")).toBe(over);
   },
 );
 

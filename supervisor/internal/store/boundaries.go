@@ -36,6 +36,7 @@ func (s *Store) StartTurnRecord(ctx context.Context, writer uuid.UUID, from Turn
 		return TurnCheckpoint{}, 0, err
 	}
 	if len(items.Seqs)+len(items.Names) != 0 {
+		items.Revision = turn.RecordRevision
 		if err := q.UpsertTurnItems(ctx, items); err != nil {
 			return TurnCheckpoint{}, 0, saveError(err)
 		}
@@ -89,6 +90,7 @@ func (s *Store) FinishTurnRecord(ctx context.Context, writer uuid.UUID, from Tur
 		return Turn{}, err
 	}
 	if len(items.Seqs)+len(items.Names) != 0 {
+		items.Revision = row.Turn.RecordRevision
 		if err := q.UpsertTurnItems(ctx, items); err != nil {
 			return Turn{}, saveError(err)
 		}

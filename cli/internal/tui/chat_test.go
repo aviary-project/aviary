@@ -490,6 +490,49 @@ func TestCancelQueuedMessage(t *testing.T) {
 	}
 }
 
+// While a message is queued, the screen asks from time to time what it waits
+// for, and says so.
+func TestWhatAQueuedMessageWaitsFor(t *testing.T) {
+	const route = "GET /v1/sessions/s1/turns/t4/queue"
+	responses := installation()
+	sessions(responses)
+	responses[route] = v1.Queued{WaitsFor: v1.WaitsForWorker}
+	agent := newFakeAgent(map[string][]a2a.Event{
+		"Thanks": {taskOf("t4", "s1", 4, a2a.TaskStateSubmitted, "Thanks", "ada"), nil},
+	})
+	fake, a := atReviewer(t, responses, agent)
+	press(t, a, "enter")
+	typing(t, a, "Thanks")
+	press(t, a, "enter")
+	s := a.top().(*chatScreen)
+	tick := func() {
+		t.Helper()
+		_, cmd := a.Update(toMsg{s, s.spin.Tick()})
+		settle(t, a, cmd)
+	}
+	tick()
+	shows(t, a, "Waiting to start…")
+	if fake.called(route) {
+		t.Error("asked at once, though most messages leave the queue within a second")
+	}
+	for _, c := range []struct {
+		why  v1.Queued
+		want string
+	}{
+		{v1.Queued{WaitsFor: v1.WaitsForWorker}, "Queued until a worker has room…"},
+		{v1.Queued{WaitsFor: v1.WaitsForSender, Sessions: make([]v1.ActiveSession, 3)}, "Queued until one of your 3 sessions at work is done…"},
+		{v1.Queued{WaitsFor: v1.WaitsForSender, Sessions: make([]v1.ActiveSession, 1)}, "Queued until your other session is done…"},
+		{v1.Queued{WaitsFor: v1.WaitsForSender}, "Queued behind other sessions of its sender…"},
+		{v1.Queued{WaitsFor: v1.WaitsForTurn}, "Queued until the session's earlier turn is done…"},
+		{v1.Queued{}, "Waiting to start…"},
+	} {
+		fake.set(route, c.why)
+		s.waits.ask = time.Now()
+		tick()
+		shows(t, a, c.want)
+	}
+}
+
 // A sandbox that starts or wakes for the turn that waits shows as the
 // session's events tell it, until they tell that the turn's harness is
 // ready, or the turn starts.

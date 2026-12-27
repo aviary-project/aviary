@@ -456,6 +456,9 @@ export interface Excerpt extends Body {
 export interface ItemPage {
   surface_requests?: SurfaceRequest[];
   items?: Item[];
+  // Where the items are in the turn, from 1 on, if they are only those that
+  // changed since a revision.
+  positions?: number[];
   excerpts?: Excerpt[];
   revision?: number;
   next_item?: number;
@@ -1123,22 +1126,22 @@ export class Api {
     return this.#get(`${turnPath(session, id)}/queue`, signal);
   }
 
+  // A page of the turn's items as they are now: those after the first so
+  // many, and of them, with since, only those that changed since that
+  // revision.
   async items(
     session: string,
-    turn: Turn,
-    after: number,
+    id: string,
+    { after = 0, since }: { after?: number; since?: number },
     signal?: AbortSignal,
   ): Promise<ItemPage> {
-    const query = new URLSearchParams({ revision: String(turn.revision ?? 0) });
+    const query = new URLSearchParams();
     if (after) query.set("after", String(after));
-    const base = turnPath(session, turn.id);
+    if (since) query.set("since", String(since));
+    const base = turnPath(session, id);
     const page = await this.#get<ItemPage>(`${base}/items?${query}`, signal);
-    if (
-      page.revision !== (turn.revision ?? 0) ||
-      (page.next_item !== undefined &&
-        (!page.items?.length || page.next_item !== after + page.items.length))
-    )
-      throw new Error("The turn changed. Reload the conversation.");
+    if (page.next_item !== undefined && page.next_item <= after)
+      throw new Error("The server repeats a page of the turn.");
     return addressed(page, base, after);
   }
 

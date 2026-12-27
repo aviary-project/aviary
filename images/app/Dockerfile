@@ -20,6 +20,9 @@ ENV AVIARY_API=""
 # The client of the identity provider with which people sign in to the app,
 # if it is not the one that the API names for command-line tools.
 ENV AVIARY_CLIENT_ID=""
+# The scopes that the app asks for, separated by spaces, if they are not those
+# that the API names for command-line tools, without offline_access.
+ENV AVIARY_SCOPES=""
 COPY --chmod=755 images/app/19-api.envsh /docker-entrypoint.d/
 COPY images/app/default.conf.template images/app/config.json.template /etc/nginx/templates/
 COPY --from=build /src/dist /usr/share/nginx/html

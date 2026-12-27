@@ -221,9 +221,6 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) {
 		if b.started.IsZero() {
 			b.started = time.Now()
 		}
-	case "turn.rewound":
-		// The turn's events follow again, from its start.
-		b.items = nil
 	case "turn.completed":
 		b.state = v1.TurnCompleted
 		var done struct {

@@ -33,25 +33,21 @@ export const web: Platform = {
   settings: store(() => localStorage),
   secrets: store(() => sessionStorage),
   drafts: store(() => sessionStorage),
-  // What serves the app may name the client in config.json, beside the app.
+  // What serves the app may name the client and its scopes in config.json,
+  // beside the app. An empty text names none.
   async client() {
+    const named: { client_id?: string; scopes?: string } = {};
     try {
       const response = await fetch("/config.json");
       const config: unknown = response.ok ? await response.json() : null;
-      if (
-        typeof config === "object" &&
-        config !== null &&
-        "client_id" in config &&
-        typeof config.client_id === "string" &&
-        // What serves the app names no client with an empty one.
-        config.client_id !== ""
-      ) {
-        return { client_id: config.client_id };
+      for (const setting of ["client_id", "scopes"] as const) {
+        const value = (config as Record<string, unknown> | null)?.[setting];
+        if (typeof value === "string" && value !== "") named[setting] = value;
       }
     } catch {
       // No such file, or not JSON.
     }
-    return null;
+    return named;
   },
   get redirectUri() {
     return new URL("/callback", location.origin).href;

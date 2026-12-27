@@ -1,9 +1,12 @@
 //! Ordinary shell calls stay on the tool. Track a separate job only
 //! when the terminal outlives its prompt or the agent lists it explicitly.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 use agent_client_protocol::v2::schema::{
@@ -20,6 +23,10 @@ use crate::turn::Turn;
 /// How much a command prints before it is sent, and let go of.
 const PRINTED: usize = 1 << 20;
 
+/// How much of the end of that its tool shows while it runs, and how soon.
+const LATEST: usize = 2 << 10;
+const SOON: Duration = Duration::from_secs(1);
+
 type Key = (SessionId, TerminalId);
 
 /// A command. What it prints goes to its tool until it is work of its own.
@@ -33,6 +40,9 @@ pub(super) struct Terminal {
     /// What it printed, after what was sent.
     output: Vec<u8>,
     sent: Option<cut::Growing>,
+    /// The end of all that it printed, and whether the tool shows it soon.
+    latest: Vec<u8>,
+    showing: bool,
     cancel: bool,
     // The last attempt to stop it, unless the harness refused that.
     stopping: Option<(u64, Arc<AtomicBool>)>,
@@ -45,6 +55,21 @@ impl Terminal {
         current
             .as_mut()
             .filter(|t| self.turn == Some(t.execution.owner.turn_id) && t.phase != Phase::Ended)
+    }
+
+    /// Keeps the end of all that it printed, of which the latest is in the
+    /// output from the place on. A byte more than its tool shows tells that
+    /// there was more.
+    fn printed(&mut self, from: usize) {
+        self.latest.extend_from_slice(&self.output[from..]);
+        let over = self.latest.len().saturating_sub(LATEST + 1);
+        self.latest.drain(..over);
+    }
+
+    fn end(&self) -> String {
+        let latest = text(&mut self.latest.clone());
+        let end = cut::end(&latest, LATEST);
+        end.trim_start_matches('\u{fffd}').to_owned()
     }
 }
 
@@ -91,8 +116,8 @@ impl Activity {
         let mut bodies = Vec::new();
         let turn = t.turn_in(current);
         if let Some(sent) = t.sent {
-            let (head, body) = sent.name("/content/0/text");
-            text = head;
+            let (end, body) = sent.name("/content/0/text");
+            text = end;
             bodies.push(body);
         }
         let Some(tool) = t.tool.filter(|_| !text.is_empty()) else {
@@ -177,7 +202,7 @@ impl Runner {
     }
 
     pub fn terminal(
-        &self,
+        self: &Arc<Self>,
         session: &SessionId,
         update: TerminalUpdate,
         append: bool,
@@ -210,12 +235,14 @@ impl Runner {
                 return false;
             }
         } else {
+            let printed = !update.output.is_undefined();
             if !update.command.is_undefined() {
                 t.command = update.command.take();
             }
-            if !update.output.is_undefined() {
+            if printed {
                 if !append {
                     t.output = Vec::new();
+                    t.latest = Vec::new();
                     t.sent = None;
                 }
                 if let Some(output) = update.output.take() {
@@ -223,6 +250,7 @@ impl Runner {
                     if STANDARD.decode_vec(output.data, &mut t.output).is_err() {
                         t.output.truncate(before);
                     }
+                    t.printed(before);
                 }
             }
             // An output that came as a whole can come so again, in place of
@@ -236,11 +264,41 @@ impl Runner {
             if !going {
                 return false;
             }
+            if printed && !exited && !std::mem::replace(&mut t.showing, true) {
+                self.show_soon(key.clone());
+            }
         }
         if !exited {
             a.terminals.insert(key, t);
         }
         true
+    }
+
+    /// Has the tool of a command show what that has printed by then. In the
+    /// stream of a session, which keeps each event, it shows that at the end.
+    fn show_soon(self: &Arc<Self>, key: Key) {
+        let runner = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(SOON).await;
+            let mut state = runner.session.lock().unwrap();
+            let Session {
+                current, activity, ..
+            } = &mut *state;
+            let Some(t) = activity.as_mut().and_then(|a| a.terminals.get_mut(&key)) else {
+                return;
+            };
+            t.showing = false;
+            if t.work.is_none()
+                && let Some(tool) = &t.tool
+                && let Some(turn) = t.turn_in(current)
+            {
+                let content = json!([{"type":"terminal","terminal_id":key.1}, {"type":"text","text":t.end()}]);
+                turn.report();
+                turn.record("tool.update", json!({"id":tool, "content":content}));
+                drop(state);
+                runner.changed.send_replace(());
+            }
+        });
     }
 
     pub fn background(&self, from: &SessionId, state: &StateUpdate) -> bool {
@@ -342,5 +400,34 @@ impl Activity {
         };
         t.work = Some(work);
         self.record(&key.0, Some(work), "terminal.update", data, bodies)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_end_of_what_was_printed_has_whole_lines() {
+        let mut t = Terminal::default();
+        let mut print = |data: &[u8]| {
+            let from = t.output.len();
+            t.output.extend(data);
+            t.printed(from);
+            t.end()
+        };
+        assert_eq!(print("one\ntwo ".as_bytes()), "one\ntwo ");
+        // A character comes once it is whole.
+        assert_eq!(print(&"가".as_bytes()[..2]), "one\ntwo ");
+        assert_eq!(print(&"가\n".as_bytes()[2..]), "one\ntwo 가\n");
+        let lines: Vec<_> = (0..1000).map(|n| format!("line {n}\n")).collect();
+        let end = print(lines.concat().as_bytes());
+        assert!(end.len() > LATEST - 20 && end.len() <= LATEST);
+        assert!(end.starts_with("line ") && lines.concat().ends_with(&end));
+        // A line can be longer than that.
+        let end = print("다".repeat(LATEST).as_bytes());
+        assert!(end.len() > LATEST - 6 && end.chars().all(|c| c == '다'));
+        let end = print(b"\n");
+        assert!(end.len() > LATEST - 6 && end.trim_end().chars().all(|c| c == '다'));
     }
 }

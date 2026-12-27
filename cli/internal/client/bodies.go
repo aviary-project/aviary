@@ -19,13 +19,18 @@ func turnPath(session, turn string) string {
 	return "/v1/sessions/" + url.PathEscape(session) + "/turns/" + url.PathEscape(turn)
 }
 
-func (c *Client) Items(ctx context.Context, session, turn string, revision int64, after int) (v1.ItemPage, error) {
-	path := fmt.Sprintf("%s/items?after=%d&revision=%d", turnPath(session, turn), after, revision)
+// Items returns the page of a turn's items after the first so many, as they
+// are now. With a revision, it fails if the turn is at another.
+func (c *Client) Items(ctx context.Context, session, turn string, revision *int64, after int) (v1.ItemPage, error) {
+	path := fmt.Sprintf("%s/items?after=%d", turnPath(session, turn), after)
+	if revision != nil {
+		path += fmt.Sprintf("&revision=%d", *revision)
+	}
 	var page v1.ItemPage
 	if err := c.do(ctx, http.MethodGet, path, nil, &page); err != nil {
 		return v1.ItemPage{}, err
 	}
-	if page.Revision != revision || page.NextItem != 0 && (page.NextItem <= after || page.NextItem != after+len(page.Items)) {
+	if revision != nil && page.Revision != *revision || page.NextItem != 0 && (page.NextItem <= after || page.NextItem != after+len(page.Items)) {
 		return v1.ItemPage{}, errors.New("turn changed while reading items")
 	}
 	return page, nil

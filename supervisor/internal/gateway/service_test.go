@@ -5,6 +5,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -565,19 +566,43 @@ func TestUserTokens(t *testing.T) {
 	in.run()
 	alice := store.Person{Issuer: "https://idp.example.com", Subject: "alice"}
 	bob := store.Person{Issuer: alice.Issuer, Subject: "bob"}
+	model := request{actor: in.actor(), chain: mitmChain, host: "api.example.com", port: "443"}
+	passes := func(what string, asked request) {
+		t.Helper()
+		if answer, err := in.process(asked); err != nil || answer.GetImmediateResponse() != nil {
+			t.Errorf("%s = %v, %v, want it sent", what, answer, err)
+		}
+	}
+	passes("a request to a provider with a key", model)
 	moved := in.provider
 	moved.APIKey, moved.Auth = store.Credential{}, store.AuthUserToken
 	if _, err := in.store.ReplaceProvider(ctx, moved); err != nil {
 		t.Fatal(err)
 	}
 	key := ProviderKey(in.provider.ID, sandbox.Host{TLS: true, Name: "api.example.com", Port: 443})
-	if _, err := in.fetch(key); status.Code(err) != codes.PermissionDenied {
-		t.Errorf("a user's token that is not kept: %v, want PermissionDenied", err)
+	// refused fails the test unless the request to the model provider is
+	// refused with the reason: the gateway asks for the token first, and then
+	// what to do with the request.
+	refused := func(reason string) {
+		t.Helper()
+		if value, err := in.fetch(key); err != nil || value != Placeholder {
+			t.Errorf("in place of a user's token: %q, %v, want what the sandbox sent", value, err)
+		}
+		answer, err := in.process(model)
+		if got := answer.GetImmediateResponse(); err != nil || got.GetStatus().GetCode() != typev3.StatusCode_Forbidden || !strings.Contains(string(got.GetBody()), reason) {
+			t.Errorf("a request without its user's token = %v, %v, want it refused: %s", answer, err, reason)
+		}
 	}
+	refused("the token of the turn's sender has expired")
+	elsewhere, connect := model, model
+	elsewhere.host, connect.chain = "packages.example.com", "egress_connect"
+	passes("a request to another host", elsewhere)
+	passes("a connection to the provider", connect)
 	in.tokens[alice] = secrettest.Sealed(t, in.keys, "alices-token", alice.TokenPlace()).Sealed
 	if value, err := in.fetch(key); err != nil || value != "alices-token" {
 		t.Errorf("the user's token = %q, %v", value, err)
 	}
+	passes("a request with its user's token", model)
 
 	server := in.used
 	server.Auth, server.Headers = store.AuthUserToken, server.Headers[1:]
@@ -601,9 +626,7 @@ func TestUserTokens(t *testing.T) {
 	}
 
 	in.Tokens = nil
-	if _, err := in.fetch(key); status.Code(err) != codes.PermissionDenied {
-		t.Errorf("provider with sign-in disabled: %v", err)
-	}
+	refused("no sender whose token")
 	if denied, err := in.process(mcp); err != nil || denied.GetImmediateResponse().GetStatus().GetCode() != typev3.StatusCode_Forbidden {
 		t.Errorf("MCP with sign-in disabled: %v, %v", denied, err)
 	}

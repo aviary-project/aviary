@@ -139,7 +139,7 @@ func (s *Store) history(ctx context.Context, session uuid.UUID, query HistoryQue
 	}
 	cards := cardsFrom(rows)
 	if query.Items {
-		if err := readCards(ctx, tx, cards, 0); err != nil {
+		if err := readCards(ctx, tx, cards, 0, nil); err != nil {
 			return History{}, err
 		}
 	}
@@ -172,7 +172,7 @@ func (s *Store) history(ctx context.Context, session uuid.UUID, query HistoryQue
 		}
 		page.Active[c.ID] = &ActiveHistory{Turn: c.Turn}
 	}
-	if err := cardQuestions(ctx, q, 0, waiting); err != nil {
+	if err := cardQuestions(ctx, q, waiting, false); err != nil {
 		return History{}, err
 	}
 	for _, c := range waiting {

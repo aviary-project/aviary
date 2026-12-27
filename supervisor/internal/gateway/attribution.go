@@ -54,7 +54,8 @@ const SandboxHeader = "x-aviary-sandbox"
 // agent's space, and the turn that runs in the session with its sender. A
 // request that names an MCP server gets the server's headers if the server is
 // on in a turn that runs, and every request that the gateway reads gets
-// SandboxHeader. An error refuses the request.
+// SandboxHeader. A request to a model provider that takes the token of the
+// turn's sender is refused if there is none. An error refuses the request too.
 func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) error {
 	for {
 		request, err := stream.Recv()
@@ -71,7 +72,7 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 		if !known {
 			return errNotTheSandbox
 		}
-		metadata, err := s.origin(stream.Context(), id, sessionID)
+		origin, metadata, err := s.origin(stream.Context(), id, sessionID)
 		if err != nil {
 			return err
 		}
@@ -83,6 +84,8 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 			if err := s.mcp(stream.Context(), request, id, sessionID, named, answer); err != nil {
 				return err
 			}
+		} else if err := s.model(stream.Context(), request, origin, answer); err != nil {
+			return err
 		}
 		if chain := attribute(request, chainAttribute); chain == mitmChain || chain == cleartextChain {
 			mark(answer)
@@ -91,6 +94,23 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 			return err
 		}
 	}
+}
+
+// model refuses a request to the model provider of the session's agent if it
+// takes the token of the turn's sender and there is none. FetchSecret has let
+// it pass, since the gateway does not say why it refuses a request.
+func (s *Service) model(ctx context.Context, request *extprocv3.ProcessingRequest, origin store.Origin, answer *extprocv3.ProcessingResponse) error {
+	if origin.TokenURL == "" {
+		return nil
+	}
+	to, read, err := destination(request)
+	if !read || err != nil || !s.at(origin.TokenURL, endpoint(to)) {
+		return err
+	}
+	if _, err := s.sealedToken(ctx, origin); status.Code(err) == codes.PermissionDenied {
+		refuse(ctx, answer, typev3.StatusCode_Forbidden, status.Convert(err).Message(), "session", origin.SessionID, "provider", origin.TokenURL)
+	}
+	return nil
 }
 
 // mcp answers a request that names an MCP server: it replaces the name with
@@ -104,17 +124,17 @@ func (s *Service) mcp(ctx context.Context, request *extprocv3.ProcessingRequest,
 	}
 	serverID, err := uuid.Parse(named)
 	if err != nil {
-		refuse(ctx, answer, typev3.StatusCode_Forbidden, sessionID, named, ServerHeader+" does not name an MCP server")
+		refuse(ctx, answer, typev3.StatusCode_Forbidden, ServerHeader+" does not name an MCP server", "session", sessionID, "mcp_server", named)
 		return nil
 	}
 	headers, err := s.mcpHeaders(ctx, id, sessionID, serverID, to)
 	switch status.Code(err) {
 	case codes.OK:
 	case codes.PermissionDenied, codes.NotFound:
-		refuse(ctx, answer, typev3.StatusCode_Forbidden, sessionID, named, status.Convert(err).Message())
+		refuse(ctx, answer, typev3.StatusCode_Forbidden, status.Convert(err).Message(), "session", sessionID, "mcp_server", named)
 		return nil
 	case codes.Unavailable:
-		refuse(ctx, answer, typev3.StatusCode_ServiceUnavailable, sessionID, named, status.Convert(err).Message())
+		refuse(ctx, answer, typev3.StatusCode_ServiceUnavailable, status.Convert(err).Message(), "session", sessionID, "mcp_server", named)
 		return nil
 	default:
 		return err
@@ -152,13 +172,13 @@ func mark(answer *extprocv3.ProcessingResponse) {
 }
 
 // refuse makes the answer refuse the request with the HTTP status and the
-// reason as its body.
-func refuse(ctx context.Context, answer *extprocv3.ProcessingResponse, code typev3.StatusCode, sessionID uuid.UUID, named, reason string) {
-	slog.WarnContext(ctx, "request to an MCP server refused", "session", sessionID, "mcp_server", named, "reason", reason)
+// reason as its body, and logs it with what the request was.
+func refuse(ctx context.Context, answer *extprocv3.ProcessingResponse, code typev3.StatusCode, reason string, what ...any) {
+	slog.WarnContext(ctx, "request of a sandbox refused", append(what, "reason", reason)...)
 	answer.Response = &extprocv3.ProcessingResponse_ImmediateResponse{ImmediateResponse: &extprocv3.ImmediateResponse{
 		Status:  &typev3.HttpStatus{Code: code},
 		Body:    []byte(reason + "\n"),
-		Details: "aviary_mcp_refused",
+		Details: "aviary_refused",
 	}}
 }
 
@@ -182,17 +202,18 @@ func destination(request *extprocv3.ProcessingRequest) (to sandbox.Host, read bo
 	return to, true, nil
 }
 
-// Workspace commands can also originate requests from the sandbox.
+// origin returns whose the sandbox is, and that as the dynamic metadata of an
+// answer. Workspace commands can also originate requests from the sandbox.
 // Attribute a turn only when a single origin is known.
-func (s *Service) origin(ctx context.Context, id string, sessionID uuid.UUID) (*structpb.Struct, error) {
+func (s *Service) origin(ctx context.Context, id string, sessionID uuid.UUID) (store.Origin, *structpb.Struct, error) {
 	origin, held, err := s.store.SandboxOrigin(store.BySandbox(ctx, sessionID), sessionID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return nil, errNotTheSandbox
+		return store.Origin{}, nil, errNotTheSandbox
 	case err != nil:
-		return nil, failed(ctx, "look up whose a session's sandbox is", err)
+		return store.Origin{}, nil, failed(ctx, "look up whose a session's sandbox is", err)
 	case origin.Sandbox != id:
-		return nil, errNotTheSandbox
+		return store.Origin{}, nil, errNotTheSandbox
 	}
 	fields := map[string]any{"session": sessionID.String(), "agent": origin.AgentID.String(), "space": origin.Space}
 	if !held {
@@ -205,9 +226,9 @@ func (s *Service) origin(ctx context.Context, id string, sessionID uuid.UUID) (*
 	}
 	values, err := structpb.NewStruct(fields)
 	if err != nil {
-		return nil, err
+		return store.Origin{}, nil, err
 	}
-	return &structpb.Struct{Fields: map[string]*structpb.Value{Namespace: structpb.NewStructValue(values)}}, nil
+	return origin, &structpb.Struct{Fields: map[string]*structpb.Value{Namespace: structpb.NewStructValue(values)}}, nil
 }
 
 // attribute returns the request attribute that the gateway sent, or "".

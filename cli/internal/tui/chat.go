@@ -56,6 +56,8 @@ type chatScreen struct {
 	// sandbox is the session's last sandbox event while its sandbox starts
 	// or wakes for a turn, until the turn's harness is ready.
 	sandbox *v1.SandboxEvent
+	// waits is what the turn that starts next waits for, as last told.
+	waits queuedFor
 	// toldSession reports that the session's events told the session, which
 	// they keep as it is from then on.
 	toldSession bool
@@ -149,12 +151,23 @@ type (
 	}
 	listenAgain struct{}
 	followAgain struct{ task string }
+	whyQueued   struct {
+		turn string
+		why  v1.Queued
+	}
 	cancelled   struct{ err error }
 	olderLoaded struct {
 		turns []v1.Turn
 		err   error
 	}
 )
+
+// queuedFor is what a queued turn waits for, and when to ask that again.
+type queuedFor struct {
+	turn string
+	why  v1.Queued
+	ask  time.Time
+}
 
 func newChat(e *env, space v1.Space, agent v1.Agent, session v1.Session) *chatScreen {
 	ctx, stop := context.WithCancel(e.ctx)
@@ -401,7 +414,11 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 		}
 		var cmd tea.Cmd
 		s.spin, cmd = s.spin.Update(msg)
-		return cmd
+		return tea.Batch(cmd, s.askWhy(time.Now()))
+	case whyQueued:
+		if msg.turn == s.waits.turn {
+			s.waits.why = msg.why
+		}
 	case tea.WindowSizeMsg:
 		s.resize(msg.Width, msg.Height)
 	case tea.MouseWheelMsg:
@@ -964,11 +981,42 @@ func (s *chatScreen) busyAt() (string, time.Time) {
 			case "waking":
 				return "Waking the sandbox…", firstTime(b.created, b.seen)
 			}
-			// Such as for the turns that go before.
-			return "Waiting to start…", firstTime(b.created, b.seen)
+			doing := "Waiting to start"
+			if s.waits.turn == b.id {
+				if why := chat.Why(s.waits.why); why != "" {
+					doing = strings.ToUpper(why[:1]) + why[1:]
+				}
+			}
+			return doing + "…", firstTime(b.created, b.seen)
 		}
 	}
 	return "", time.Time{}
+}
+
+// askWhy returns the command that asks what the turn that starts next waits
+// for, if it is time to.
+func (s *chatScreen) askWhy(now time.Time) tea.Cmd {
+	i := slices.IndexFunc(s.blocks, func(b *turnBlock) bool { return b.state == v1.TurnRunning || b.state == v1.TurnQueued })
+	if i < 0 || s.blocks[i].state != v1.TurnQueued {
+		return nil
+	}
+	turn := s.blocks[i].id
+	if s.waits.turn != turn {
+		s.waits = queuedFor{turn: turn, ask: now.Add(chat.WhyAfter)}
+	}
+	if now.Before(s.waits.ask) {
+		return nil
+	}
+	s.waits.ask = now.Add(chat.WhyAgain)
+	e, ctx, session := s.env, s.ctx, s.session.ID
+	return func() tea.Msg {
+		why, err := e.api.Queued(ctx, session, turn)
+		if err != nil {
+			// It is asked again.
+			return nil
+		}
+		return toMsg{s, whyQueued{turn, why}}
+	}
 }
 
 // firstTime returns the first of the times that is set.

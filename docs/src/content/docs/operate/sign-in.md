@@ -125,7 +125,9 @@ requests with newer ones. The app does so while it is open, even in a hidden
 tab: it renews its token ahead of time while the person has unfinished turns
 or background work. For this, the identity provider must give the app a
 refresh token, and its access tokens should last at least five minutes,
-since browsers slow down hidden tabs.
+since browsers slow down hidden tabs. If it gives one only with the scope
+`offline_access`, set the app's scopes in `AVIARY_SCOPES`, an environment
+variable of its image, such as `openid offline_access`.
 
 When the last token expires, requests that need it are refused until the
 person opens the app again or sends a message. For agents that work

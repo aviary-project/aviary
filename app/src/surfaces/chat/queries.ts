@@ -9,8 +9,6 @@ import {
 import {
   type Api,
   type Me,
-  type Turn,
-  type ItemPage,
   pageSize,
   type Session,
   type SessionFilters,
@@ -19,6 +17,7 @@ import {
 } from "../../client/api.ts";
 import { owns } from "../../shell/roles.ts";
 import { keepFollowUps } from "./background.ts";
+import { wholeTurn } from "./items.ts";
 
 // A page of a list of sessions, and whether the list has more after it.
 interface Page {
@@ -138,46 +137,6 @@ export function listedSessions(
   );
 }
 
-// Item pages are a transport detail. Keep one revision, including the
-// first page's absolute item positions, while reading the rest of a turn.
-export async function remainingItems(
-  api: Api,
-  session: string,
-  turn: Turn,
-  signal: AbortSignal,
-): Promise<ItemPage> {
-  const items = [...(turn.items ?? [])];
-  const excerpts = (turn.excerpts ?? []).filter(
-    (ref) => ref.item <= items.length,
-  );
-  const requests = new Map(turn.surface_requests?.map((q) => [q.request, q]));
-  let next = turn.next_item;
-  while (next !== undefined) {
-    const page = await api.items(session, turn, next, signal);
-    items.push(...(page.items ?? []));
-    excerpts.push(...(page.excerpts ?? []));
-    for (const q of page.surface_requests ?? []) requests.set(q.request, q);
-    next = page.next_item;
-  }
-  return {
-    items,
-    excerpts,
-    surface_requests: [...requests.values()],
-    next_item: undefined,
-  };
-}
-
-async function whole(
-  api: Api,
-  session: string,
-  turn: Turn,
-  signal: AbortSignal,
-): Promise<Turn> {
-  return turn.next_item
-    ? { ...turn, ...(await remainingItems(api, session, turn, signal)) }
-    : turn;
-}
-
 // The turn that waits for the person. A queue of newer messages can put it
 // outside the first page.
 export const requestQuery = (api: Api, session: Session) => {
@@ -186,7 +145,7 @@ export const requestQuery = (api: Api, session: Session) => {
     queryKey: ["waiting", session.id, id],
     queryFn: async ({ signal }) => {
       const turn = id ? await api.turn(session.id, id, signal) : null;
-      return turn?.waiting ? whole(api, session.id, turn, signal) : null;
+      return turn?.waiting ? wholeTurn(api, session.id, turn, signal) : null;
     },
     enabled: !!id,
   });
@@ -199,7 +158,7 @@ export const farTurnQuery = (api: Api, session: string, id?: string) =>
     queryFn: async ({ client, signal }) => {
       const read = await api.turn(session, id!, signal);
       const [turn] = keepFollowUps(client, session, read ? [read] : []);
-      return turn ? whole(api, session, turn, signal) : null;
+      return turn ? wholeTurn(api, session, turn, signal) : null;
     },
     enabled: !!id,
   });

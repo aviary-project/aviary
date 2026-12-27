@@ -30,6 +30,7 @@ import (
 
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	credprovider "go.ate.dev/substrate/api/credprovider/v1"
 	"google.golang.org/grpc"
 	grpccredentials "google.golang.org/grpc/credentials"
@@ -219,8 +220,13 @@ var databasePatience = 5 * time.Minute
 func reachable(ctx context.Context, address string) error {
 	ctx, cancel := context.WithTimeout(ctx, databasePatience)
 	defer cancel()
+	// The address can have settings of the pool, which PostgreSQL refuses.
+	config, err := pgxpool.ParseConfig(address)
+	if err != nil {
+		return fmt.Errorf("read the database's address: %w", err)
+	}
 	for {
-		connection, err := pgx.Connect(ctx, address)
+		connection, err := pgx.ConnectConfig(ctx, config.ConnConfig)
 		if err == nil {
 			return connection.Close(ctx)
 		}

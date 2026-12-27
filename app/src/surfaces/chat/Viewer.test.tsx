@@ -106,22 +106,24 @@ test("reads the turns before those that the window has, as far as there is a pic
   // As large as each other, they are compared once they are read.
   history[1] = turn(2, drew("first", "other"));
   history[44] = turn(45, drew("last"));
-  const reads: (string | null)[] = [];
+  // A slow window can read its own turns again.
+  const reads: string[] = [];
   let fails = true;
   const { user } = await view("last", history, async (input, init) => {
     const { pathname, searchParams } = new URL(String(input));
     if (!pathname.endsWith("/turns")) return exampleFetch(input, init);
-    reads.push(searchParams.get("before"));
-    if (searchParams.get("before") === "6" && fails) {
+    const before = searchParams.get("before");
+    if (before) reads.push(before);
+    if (before === "6" && fails) {
       fails = false;
       return Response.json({ message: "no database" }, { status: 503 });
     }
     return exampleFetch(input, init);
   });
-  expect(reads).toEqual([null]);
+  expect(reads).toEqual([]);
   await user.keyboard("{ArrowLeft}");
   // One that cannot be read is told by the arrow, which can be tried again.
-  await waitFor(() => expect(reads).toEqual([null, "26", "6"]));
+  await waitFor(() => expect(reads).toEqual(["26", "6"]));
   await waitFor(() =>
     expect(arrow("Previous").getAttribute("aria-busy")).toBeNull(),
   );
@@ -130,7 +132,7 @@ test("reads the turns before those that the window has, as far as there is a pic
   await user.keyboard("{ArrowLeft}");
   await waitFor(() => expect(shown()).not.toBe("last"));
   expect(shown()).toBe("other");
-  expect(reads).toEqual([null, "26", "6", "6"]);
+  expect(reads).toEqual(["26", "6", "6"]);
   await user.keyboard("{ArrowLeft}");
   expect(shown()).toBe("first");
   expect(leads("Previous")).toBe(false);

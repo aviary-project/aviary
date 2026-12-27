@@ -80,7 +80,8 @@ CPUs, and at least four. Requests wait for each other when all of them are
 in use. If
 [`aviary_database_wait_seconds_total`](../reference/metrics.md#requests)
 grows by more than a second per second, the database is slow or there are
-too few connections. Another Supervisor adds more.
+too few connections. Another Supervisor adds more, as does `pool_max_conns`
+in the [connection string](./installation.md#your-own-database).
 
 Allow memory for the largest task a client reads. A single response can
 include the same text in history, artifacts and activity. On cgroup v2,

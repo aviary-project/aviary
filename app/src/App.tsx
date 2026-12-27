@@ -47,10 +47,16 @@ export function App({
         ),
       ),
     );
-    // A shell in a session's sandbox, as the person who signed in.
-    const terminals = new Terminals((session) =>
-      signIn.socket(shellAddress(platform.server, session), [execProtocol]),
-    );
+    // A shell in a session's sandbox, as the person who signed in. A
+    // browser does not tell why a socket was refused, so a request about the
+    // workspace goes first: it wakes the sandbox too, and what refuses the
+    // one refuses the other.
+    const terminals = new Terminals(async (session) => {
+      await api.entries(session, "");
+      return signIn.socket(shellAddress(platform.server, session), [
+        execProtocol,
+      ]);
+    });
     const router = createAppRouter(
       {
         api,

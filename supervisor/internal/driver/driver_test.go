@@ -1427,6 +1427,25 @@ func TestATurnThatWaitsForAPersonGoesOnWhenItIsToldSomething(t *testing.T) {
 	}
 }
 
+// A node out of reach holds up the rest of the maintenance only for a while.
+func TestAStraySandboxThatCannotBeDeleted(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	session := i.idle()
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+		t.Fatal(err)
+	}
+	i.service.Age(sandbox.Name(session.ID), time.Hour)
+	stuck := &undeletable{Sandboxes: i.service, back: make(chan struct{})}
+	stuck.away.Store(true)
+	limited, done := context.WithTimeout(ctx, 2*storeTimeout)
+	defer done()
+	New(i.config, stuck, i.store, i.events, metrics.New(nil)).compare(limited, nil)
+	if limited.Err() != nil {
+		t.Error("waited until the node was back")
+	}
+}
+
 func TestASandboxThatItsSessionDoesNotHaveIsDeleted(t *testing.T) {
 	i := install(t)
 	// Before a Supervisor can give them sandboxes of their own.

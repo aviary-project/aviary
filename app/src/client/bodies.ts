@@ -69,16 +69,16 @@ function exact(_name: string, value: unknown, given?: { source?: string }) {
 // The page with the address of each file in the contents of its items. What
 // else is long is left among the excerpts. after is how many items come before
 // the page.
-export function addressed<T extends Pick<ItemPage, "items" | "excerpts">>(
-  page: T,
-  base: string,
-  after = 0,
-): T {
+export function addressed<
+  T extends Pick<ItemPage, "items" | "positions" | "excerpts">,
+>(page: T, base: string, after = 0): T {
   if (!page.excerpts?.length || !page.items) return page;
   const items = page.items.slice();
   const excerpts = page.excerpts.filter((ref) => {
     const [field, nth, ...path] = stepsOf(ref);
-    const index = ref.item - after - 1;
+    const index = page.positions
+      ? page.positions.indexOf(ref.item)
+      : ref.item - after - 1;
     const item = items[index] as (Item & { content?: Block[] }) | undefined;
     const at = Number(nth);
     const block = field === "content" ? item?.content?.[at] : undefined;

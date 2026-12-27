@@ -471,12 +471,43 @@ test("review the first edit beyond item 32 with its exact content and locations"
     new AbortController().signal,
   );
   expect(told(files[0]!)).toEqual([["71-one", "71+two"]]);
-  const stale = new Api("https://api.example.com", async () =>
-    Response.json({ ...last, revision: 8 }),
+});
+
+test("review the edits of a turn that goes on while it is read", async () => {
+  const wrote = (id: string, path: string, status = "completed") => ({
+    type: "tool_call" as const,
+    id,
+    status: status as "completed",
+    content: [{ type: "diff", path, new_text: path }],
+  });
+  const asked: string[] = [];
+  const api = new Api("https://api.example.com", async (input) => {
+    const { search } = new URL(String(input));
+    asked.push(search);
+    return Response.json(
+      search === "?after=1"
+        ? { revision: 8, items: [wrote("2", "b.go")] }
+        : {
+            revision: 9,
+            positions: [1, 3],
+            items: [wrote("1", "a.go"), wrote("3", "c.go")],
+          },
+    );
+  });
+  const files = await reviewChanges(
+    api,
+    "s",
+    {
+      ...turn(),
+      state: "running",
+      revision: 7,
+      items: [wrote("1", "a.go", "in_progress")],
+      next_item: 1,
+    },
+    new AbortController().signal,
   );
-  await expect(
-    reviewChanges(stale, "s", first, new AbortController().signal),
-  ).rejects.toThrow(/turn changed/);
+  expect(files.map(({ path }) => path)).toEqual(["a.go", "b.go", "c.go"]);
+  expect(asked).toEqual(["?after=1", "?since=7"]);
 });
 
 function patch(

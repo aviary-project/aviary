@@ -83,7 +83,7 @@ export function open(
       sockets.push({ socket, protocols });
       return socket;
     },
-    client: async () => null,
+    client: async () => ({}),
     redirectUri: "http://app.example.invalid/callback",
     leave(page) {
       left.push(page);

@@ -7,6 +7,7 @@ services:
     environment:
       AVIARY_API: http://api.test:8080/
       AVIARY_CLIENT_ID: aviary-app
+      AVIARY_SCOPES: openid offline_access
     # nginx does not start until it can resolve the API's host, which the
     # tests serve.
     restart: on-failure
@@ -24,3 +25,4 @@ services:
     environment:
       AVIARY_API: ""
       AVIARY_CLIENT_ID: ""
+      AVIARY_SCOPES: ""

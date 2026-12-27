@@ -136,6 +136,5 @@ session's turns stay in the database, marked as
 ## Turns fail partway where callers sign in
 
 A turn whose provider or MCP servers take [users' tokens](./sign-in.md#users-tokens)
-fails once its sender's last token expires. Its requests to the model then get
-`403` with `egress denied`. Keep the app open while the turn runs, or give the
-provider or the server a key of its own.
+fails once its sender's last token expires. Keep the app open while the turn
+runs, or give the provider or the server a key of its own.

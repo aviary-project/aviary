@@ -92,6 +92,7 @@ func TestAviary(t *testing.T) {
 			"a message gives the agent a file":             files,
 			"a session's workspace is read and changed":    workspace,
 			"a picture and a request are whole":            longValues,
+			"a long turn is read as it goes on":            longTurn,
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -302,6 +303,75 @@ func files(t *testing.T) {
 	defer downloaded.Body.Close()
 	if body, err := io.ReadAll(downloaded.Body); downloaded.StatusCode != http.StatusOK || err != nil || string(body) != content {
 		t.Errorf("download: status %d, %q, %v; want the file", downloaded.StatusCode, body, err)
+	}
+}
+
+// Whoever watches a turn reads all of its items once, and from then on only
+// those that have changed. However fast the turn goes on, they end up with what
+// one who reads it afterwards has.
+func longTurn(t *testing.T) {
+	c := talk(t, agentOf(t, harnesses[0]))
+	c.run("say ready")
+	task := c.send("chain 40 say done")
+	read := func(query string, after int) v1.ItemPage {
+		t.Helper()
+		path := "/v1/sessions/" + c.session + "/turns/" + string(task.ID) + "/items?" + query
+		if after > 0 {
+			path += fmt.Sprintf("&after=%d", after)
+		}
+		var page v1.ItemPage
+		if status := request(t, "GET", path, "", &page); status != http.StatusOK {
+			t.Fatalf("GET %s: status %d", path, status)
+		}
+		return page
+	}
+	var items []json.RawMessage
+	var revision int64
+	// The turn can change from page to page. What changed after the first of
+	// them comes with the next round.
+	round := func() {
+		next := int64(-1)
+		for after, more := 0, true; more; {
+			page := read(fmt.Sprintf("since=%d", revision), after)
+			if next < 0 {
+				next = page.Revision
+			}
+			for i, at := range page.Positions {
+				for len(items) < at {
+					items = append(items, nil)
+				}
+				items[at-1] = page.Items[i]
+			}
+			after, more = page.NextItem, page.NextItem != 0
+		}
+		revision = next
+	}
+	watched, deadline := 0, time.Now().Add(patience)
+	for ended := false; !ended; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("after %s, the turn did not end", patience)
+		}
+		current, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ended = current.Status.State.Terminal()
+		if round(); !ended && len(items) > 32 {
+			watched++
+		}
+	}
+	if watched < 2 {
+		t.Errorf("the turn went on for %d rounds with more than a page of items", watched)
+	}
+	var whole []json.RawMessage
+	for after, more := 0, true; more; {
+		page := read(fmt.Sprintf("revision=%d", revision), after)
+		whole = append(whole, page.Items...)
+		after, more = page.NextItem, page.NextItem != 0
+	}
+	same := func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }
+	if len(whole) <= 32 || !slices.EqualFunc(items, whole, same) {
+		t.Errorf("watched %d items:\n%s\nthe turn has %d:\n%s", len(items), items, len(whole), whole)
 	}
 }
 

@@ -1,7 +1,10 @@
 //! How the streams of a session go to the Supervisor together. No harness
 //! runs here: the tests put events into the logs.
 
-use agent_client_protocol::v1::schema::SessionId;
+use agent_client_protocol::{
+    v1::schema::SessionId,
+    v2::schema::{TerminalId, ToolCallId},
+};
 
 use super::*;
 use crate::control::{Command, Owner};
@@ -275,4 +278,36 @@ async fn a_turn_does_not_wait_long_for_the_work_beside_it() {
     assert_eq!(through, 90);
     running.after(left as u64 / 8 + 1).await;
     assert_eq!(running.beside.borrow().events, 90);
+}
+
+/// The tool of the turn has the end of what its command printed by then. The
+/// stream of the session keeps each event, so it is told once, at the end.
+#[tokio::test(start_paused = true)]
+async fn only_the_turn_shows_a_command_while_it_runs() {
+    for foreground in [true, false] {
+        let running = Running::new();
+        let session = SessionId::new("session");
+        let terminal = |update: Value, append: bool| {
+            let update = serde_json::from_value(update).unwrap();
+            let runner = &running.runner;
+            assert!(runner.terminal(&session, update, append, foreground));
+        };
+        terminal(json!({"terminalId":"build","command":"make"}), false);
+        let (id, tool) = (TerminalId::new("build"), ToolCallId::new("call"));
+        running.runner.link_terminal(&session, &id, &tool);
+        for _ in 0..3 {
+            // However often it prints.
+            for _ in 0..20 {
+                terminal(
+                    json!({"terminalId":"build","output":{"data":"b25lCg=="}}),
+                    true,
+                );
+                running.after(0).await;
+            }
+            assert_eq!(running.after(3).await, (usize::from(foreground), 0));
+        }
+        terminal(json!({"terminalId":"build","exitStatus":{}}), false);
+        let at_the_end = (usize::from(foreground), usize::from(!foreground));
+        assert_eq!(running.after(3).await, at_the_end);
+    }
 }

@@ -421,6 +421,12 @@ func (c *Client) Turns(ctx context.Context, session string, before, limit int) (
 	return listed.Turns, nil
 }
 
+// Queued returns what a turn of the session waits for in the queue.
+func (c *Client) Queued(ctx context.Context, session, turn string) (v1.Queued, error) {
+	var why v1.Queued
+	return why, c.do(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(session)+"/turns/"+url.PathEscape(turn)+"/queue", nil, &why)
+}
+
 // TitleSession gives the session the title, which must not be blank, and
 // returns the session.
 func (c *Client) TitleSession(ctx context.Context, id, title string) (v1.Session, error) {
