@@ -11,6 +11,7 @@ beforeEach(() => {
   scheme.content = "light dark";
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.font;
+  delete document.documentElement.dataset.contrast;
 });
 
 // Runs what the page runs before the app.
@@ -22,6 +23,7 @@ test("the page has the chosen looks before the app runs", () => {
     JSON.stringify({
       sidebar: "open",
       theme: "dark",
+      contrast: "higher",
       font: "system",
       air: "night",
       size: "large",
@@ -30,6 +32,7 @@ test("the page has the chosen looks before the app runs", () => {
   run();
   expect(document.documentElement.dataset).toMatchObject({
     theme: "dark",
+    contrast: "higher",
     font: "system",
     air: "night",
     size: "large",

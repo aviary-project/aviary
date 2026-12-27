@@ -1,8 +1,7 @@
 import { Popover } from "@base-ui/react/popover";
-import { ListOrdered, Search } from "lucide-react";
+import { Reply, Search, TextSearch } from "lucide-react";
 import { useRef, useState } from "react";
 import type { Turn } from "../../client/api.ts";
-import { cutsInput } from "../../client/bodies.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { useSeen } from "../../ui/seen.ts";
@@ -28,6 +27,32 @@ function request(turn: Turn) {
       .join(" ")
       .trim() || "Attachment"
   );
+}
+
+// Show the first match in context, even far into a multi-line message.
+function excerpt(text: string, needle: string) {
+  if (!needle) return text;
+  const at = text.toLowerCase().indexOf(needle);
+  if (at < 0) return null;
+  const end = at + needle.length;
+  return (
+    <>
+      {at > 16 ? "…" + text.slice(at - 12, at) : text.slice(0, at)}
+      <mark>{text.slice(at, end)}</mark>
+      {text.slice(end, end + 100)}
+    </>
+  );
+}
+
+// A result always leads to a turn. Only index the agent's messages,
+// never internal thoughts, tool payloads or unloaded bodies.
+function reply(turn: Turn, needle: string) {
+  for (const item of turn.items ?? []) {
+    if (item.type !== "message" || !item.text) continue;
+    const match = excerpt(item.text, needle);
+    if (match) return match;
+  }
+  return null;
 }
 
 // Use the thread's own pages, which are read on as the list is scrolled to
@@ -59,17 +84,18 @@ export function TurnIndex({
   if (turns.length === 0) return null;
   const needle = query.trim().toLowerCase();
   const byNumber = /^#\d+$/.test(needle);
-  const previews = open && turns.some(cutsInput);
+  const previews =
+    open && turns.some((turn) => turn.excerpts?.length || turn.next_item);
   const results = open
     ? turns.toReversed().flatMap((turn) => {
-        const text = request(turn);
-        const at = text.toLowerCase().indexOf(needle);
-        if (byNumber ? "#" + turn.seq !== needle : at < 0) return [];
-        // Keep the match in view even for a multi-paragraph request.
-        const excerpt = at > 20 ? "…" + text.slice(at - 12) : text;
+        if (byNumber && "#" + turn.seq !== needle) return [];
+        const title = request(turn);
+        const prompt = byNumber ? title : excerpt(title, needle);
+        const answer = !byNumber && needle ? reply(turn, needle) : null;
+        if (!prompt && !answer) return [];
         const steps =
           turn.items?.filter((item) => item.type === "tool_call").length ?? 0;
-        return [{ turn, text: excerpt, steps }];
+        return [{ turn, text: prompt ?? title, answer, steps }];
       })
     : [];
   const choose = (id: string) => {
@@ -90,7 +116,7 @@ export function TurnIndex({
       }}
     >
       <Popover.Trigger
-        render={<IconButton label="Jump to turn" glyph={ListOrdered} />}
+        render={<IconButton label="Jump to turn" glyph={TextSearch} />}
       />
       <Popover.Portal>
         <Popover.Positioner align="end" sideOffset={8} collisionPadding={10}>
@@ -105,8 +131,8 @@ export function TurnIndex({
               <input
                 ref={field}
                 type="search"
-                placeholder="Find a request or enter #12"
-                aria-label="Find a request or turn number"
+                placeholder="Search requests, replies or #12"
+                aria-label="Find a request, reply or turn number"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -119,9 +145,16 @@ export function TurnIndex({
                 }}
               />
             </label>
-            {previews && (
-              <p className={styles.scope}>
-                Search covers loaded requests and previews only.
+            {(needle || previews || more) && (
+              <p className={styles.scope} role="status">
+                <span>
+                  {results.length} {results.length === 1 ? "turn" : "turns"}
+                </span>
+                {previews
+                  ? "Loaded messages and previews only"
+                  : more
+                    ? "Loaded messages only"
+                    : "Requests and replies"}
               </p>
             )}
             <div
@@ -140,7 +173,7 @@ export function TurnIndex({
                 if (next instanceof HTMLElement) next.focus();
               }}
             >
-              {results.map(({ turn, text, steps }) => {
+              {results.map(({ turn, text, answer, steps }) => {
                 const state =
                   turn.waiting && turn.state === "running"
                     ? "waiting"
@@ -156,6 +189,12 @@ export function TurnIndex({
                       {turn.seq ? "#" + turn.seq : "…"}
                     </span>
                     <span className={styles.prompt}>{text}</span>
+                    {answer && (
+                      <span className={styles.reply}>
+                        <Icon glyph={Reply} size={14} />
+                        <span>{answer}</span>
+                      </span>
+                    )}
                     <span className={styles.meta}>
                       <span data-state={state}>{states[state]}</span>
                       {steps > 0 && (
@@ -179,10 +218,10 @@ export function TurnIndex({
               {!results.length && (
                 <p className={styles.empty}>
                   {previews && !byNumber
-                    ? "No matches in loaded requests and previews"
+                    ? "No matches in loaded messages and previews"
                     : more
                       ? "No matches in loaded turns"
-                      : "No matching requests"}
+                      : "No matching turns"}
                 </p>
               )}
               {more && (

@@ -6,6 +6,8 @@
   gap: 6px;
   width: 76px;
   padding: 14px 0 12px;
+  overflow-y: auto;
+  scrollbar-width: none;
   color: var(--ink-2);
 
   /* At night it is the navy of the icon, from edge to edge. */
@@ -48,7 +50,7 @@
     height: 52px;
     border-radius: 13px;
     color: var(--ink-3);
-    font: 500 10.5px/12px var(--sans);
+    font: 550 11px/13px var(--sans);
     letter-spacing: -0.01em;
     text-decoration: none;
     user-select: none;
@@ -101,6 +103,10 @@
   & .places {
     flex-direction: row;
     justify-content: space-around;
+    & a {
+      flex: 1;
+      min-width: 0;
+    }
     gap: 0;
     margin: 0;
 

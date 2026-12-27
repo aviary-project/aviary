@@ -489,9 +489,9 @@ test("names the agent of a bird as soon as the pointer is on it, and writes to t
     await screen.findByRole("group", { name: "Other agents" }),
   );
   const reviewer = birds.getByRole("button", { name: "reviewer" });
-  expect(screen.queryByText("reviewer")).toBeNull();
+  expect(screen.queryByText("reviewer", { selector: "b" })).toBeNull();
   await user.hover(reviewer);
-  expect(screen.getByText("reviewer")).toBeTruthy();
+  expect(screen.getByText("reviewer", { selector: "b" })).toBeTruthy();
   await user.click(reviewer);
   expect(
     screen.getByRole("textbox", { name: "Message reviewer" }),

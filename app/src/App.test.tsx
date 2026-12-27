@@ -128,6 +128,26 @@ test("shows one thing at a time in a narrow window: the sessions, and in their p
   }
 });
 
+test("a narrow window can leave a chat with no agents", async () => {
+  const user = userEvent.setup();
+  const { happyDOM } = window as unknown as {
+    happyDOM: { setViewport: (size: { width: number }) => void };
+  };
+  const width = window.innerWidth;
+  happyDOM.setViewport({ width: 390 });
+  try {
+    open("/s/growth/chat/new");
+    await screen.findByText("No agents");
+    expect(screen.getByRole("combobox", { name: "Space growth" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Sessions" }));
+    expect(
+      await screen.findByRole("navigation", { name: "Main" }),
+    ).toBeTruthy();
+  } finally {
+    happyDOM.setViewport({ width });
+  }
+});
+
 test("says that the address names no space of the caller's", async () => {
   open("/s/nowhere");
   expect(await screen.findByText("No such space")).toBeTruthy();
@@ -303,6 +323,8 @@ test("sets how the app looks, which the device keeps", async () => {
   expect(document.documentElement.dataset.font).toBe("system");
   await user.click(screen.getByRole("radio", { name: "Night" }));
   await user.click(screen.getByRole("radio", { name: "Large" }));
+  expect(document.documentElement.dataset.contrast).toBe("standard");
+  await user.click(screen.getByRole("radio", { name: "Higher" }));
 
   close();
   open("/settings", { on });
@@ -313,8 +335,13 @@ test("sets how the app looks, which the device keeps", async () => {
   expect(document.documentElement.dataset).toMatchObject({
     font: "system",
     air: "night",
+    contrast: "higher",
     size: "large",
   });
+  await user.click(screen.getByRole("radio", { name: "Linen" }));
+  expect(document.documentElement.dataset.air).toBe("linen");
+  expect(document.documentElement.dataset.contrast).toBe("higher");
+  expect(document.documentElement.dataset.theme).toBe("dark");
 });
 
 test("goes back from the settings to where the person was", async () => {

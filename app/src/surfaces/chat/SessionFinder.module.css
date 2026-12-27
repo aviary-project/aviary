@@ -1,3 +1,30 @@
+.trigger {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: var(--fill);
+  color: var(--ink-2);
+  font: var(--text-row);
+  white-space: nowrap;
+
+  &:hover {
+    background: var(--fill-2);
+    color: var(--ink-1);
+  }
+
+  & kbd {
+    margin-left: auto;
+    font: var(--text-small);
+    color: var(--ink-3);
+  }
+}
+
 .shade,
 .popup {
   position: fixed;

@@ -62,6 +62,7 @@
 .pick {
   & > input {
     position: absolute;
+    z-index: 1;
     top: 50%;
     width: 16px;
     height: 16px;
@@ -117,7 +118,7 @@
     --menu: 28px;
   }
 
-  .end {
+  .sessions .end {
     position: relative;
     right: auto;
   }
@@ -172,19 +173,6 @@
   }
 }
 
-@container sessions (width < 560px) {
-  .sessions {
-    --session: minmax(0, 1fr);
-    --agent: ;
-    --menu: ;
-
-    & > [role="row"] > :nth-child(2),
-    & > [role="row"] > :nth-child(9) {
-      display: none;
-    }
-  }
-}
-
 /* Of one agent, which is not told in every row. */
 .ofOne {
   --agent: ;
@@ -200,5 +188,99 @@
 
   & > [role="row"] > :nth-child(3) {
     display: none;
+  }
+}
+
+/* Keep the whole first line for the title and the request. Below it,
+   identify the agent (or the owner on an agent's own page). */
+@container sessions (width < 640px) {
+  .sessions.sessions {
+    grid-template-columns: minmax(0, 1fr);
+    & > [role="row"] {
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      gap: 4px 12px;
+      padding-inline: var(--gutter);
+      &::before {
+        display: none;
+      }
+      &:first-child {
+        grid-template-columns: minmax(0, 1fr) auto;
+        border-top: 1px solid var(--line);
+        & > :is(:nth-child(2), :nth-child(4), :nth-child(9)) {
+          display: none;
+        }
+      }
+      &:not(:first-child) {
+        padding-block: 11px;
+        padding-right: calc(var(--gutter) + 34px);
+        font: var(--text-small);
+
+        /* A check takes the place of the menu. Indent the agent line
+           with the title so the check cannot cover its mark. */
+        &:has(.pick) {
+          padding-inline: calc(var(--gutter) + 28px) var(--gutter);
+
+          & .what {
+            padding-left: 0;
+          }
+
+          & input {
+            left: var(--gutter);
+            margin: 0;
+            width: 18px;
+            height: 18px;
+          }
+
+          &:has(:checked) {
+            background: var(--fill);
+          }
+        }
+
+        & > :nth-child(2) {
+          gap: 6px;
+        }
+        & > :nth-child(4) {
+          grid-column: 2;
+        }
+        & > :is(:nth-child(6), :nth-child(8)) {
+          grid-column: 3;
+        }
+      }
+    }
+
+    & .what {
+      grid-column: 1 / -1;
+      padding-block: 0;
+      font: var(--text);
+      gap: 2px;
+      & > a,
+      & label > span {
+        font-weight: 600;
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+    }
+
+    & .end {
+      position: absolute;
+      right: 4px;
+      top: 5px;
+    }
+    & .menu {
+      width: 40px;
+      height: 40px;
+      opacity: 1;
+    }
+    & [data-menu] button {
+      min-height: 32px;
+    }
+  }
+
+  .room:not([data-anyone])
+    .ofOne
+    > [role="row"]:not(:first-child)
+    > :nth-child(3) {
+    display: flex;
+    gap: 6px;
   }
 }

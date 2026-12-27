@@ -274,6 +274,45 @@ test.each([
   },
 );
 
+test("finds loaded replies without searching thoughts or calling the server", async () => {
+  const user = userEvent.setup();
+  const jump = vi.fn();
+  const record: Turn = {
+    ...turn,
+    message: { ...turn.message, parts: [{ text: "Diagnose the incident" }] },
+    items: [
+      { type: "thought", text: "not a reply" },
+      {
+        type: "message",
+        text: "A service returned an unexpected result. Error 503 from the proxy.",
+      },
+    ],
+  };
+  render(
+    <TurnIndex
+      turns={[record]}
+      more={false}
+      loading={false}
+      failed={false}
+      earlier={vi.fn()}
+      jump={jump}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Jump to turn" }));
+  const search = screen.getByRole("searchbox");
+  await user.type(search, "not a reply");
+  expect(
+    screen.getByText("No matches in loaded messages and previews"),
+  ).toBeTruthy();
+  await user.clear(search);
+  await user.type(search, "error 503");
+  expect(screen.getByText("Error 503", { selector: "mark" })).toBeTruthy();
+  expect(screen.getByText("Diagnose the incident")).toBeTruthy();
+  await user.keyboard("{Enter}");
+  expect(jump).toHaveBeenCalledExactlyOnceWith("t");
+  expect(send).not.toHaveBeenCalled();
+});
+
 test("show the scope of step counts and request searches", async () => {
   const user = userEvent.setup();
   const text = "x".repeat(512) + "beyond";
@@ -300,15 +339,13 @@ test("show the scope of step counts and request searches", async () => {
   );
   await user.click(screen.getByRole("button", { name: "Jump to turn" }));
   expect(await screen.findByText("32 steps shown")).toBeTruthy();
-  expect(
-    screen.getByText("Search covers loaded requests and previews only."),
-  ).toBeTruthy();
+  expect(screen.getByText("Loaded messages and previews only")).toBeTruthy();
   await user.type(
-    screen.getByLabelText("Find a request or turn number"),
+    screen.getByLabelText("Find a request, reply or turn number"),
     "beyond",
   );
   expect(
-    screen.getByText("No matches in loaded requests and previews"),
+    screen.getByText("No matches in loaded messages and previews"),
   ).toBeTruthy();
 });
 

@@ -6,13 +6,14 @@ import { type Preset, presets } from "../surfaces/usage/period.ts";
 export interface Settings {
   // Whether the sessions show beside a conversation, or are put away.
   sidebar: "open" | "collapsed";
+  density: "detailed" | "compact";
   // The period until now that usage is shown of.
   period: Preset;
   // The theme: the device's, or the person's choice over it.
   theme: "system" | "light" | "dark";
-  // What is around the sheets of the window: paper, paper with a rail in the
-  // navy of night, or a sky.
-  air: "paper" | "night" | "sky";
+  contrast: "standard" | "higher";
+  // What is around the sheets of the window. Linen also warms the sheets.
+  air: "paper" | "night" | "sky" | "linen";
   // Whether the agents of a space are cards or a table.
   agentsAs: "cards" | "table";
   // The typeface: the app's, or the device's.
@@ -34,6 +35,8 @@ export interface Settings {
   // The agents whose sessions the list has, by their IDs, for each space
   // by its name: of all the space's agents where it names none.
   agents: Record<string, string[]>;
+  // Favorite agents on this device, in the order they were starred.
+  favorites: Record<string, string[]>;
   // The sessions that stay at the top of the list, by their IDs in the
   // order that they were pinned in, for each space by its name.
   pinned: Record<string, string[]>;
@@ -62,8 +65,10 @@ export interface Settings {
 
 const defaults: Settings = {
   sidebar: "open",
+  density: "detailed",
   period: "7d",
   theme: "system",
+  contrast: "standard",
   air: "paper",
   agentsAs: "cards",
   font: "pretendard",
@@ -73,6 +78,7 @@ const defaults: Settings = {
   width: "column",
   diff: "unified",
   agents: {},
+  favorites: {},
   pinned: {},
   panels: "",
   autoPanels: true,
@@ -86,7 +92,9 @@ const defaults: Settings = {
 type Choice =
   | "period"
   | "sidebar"
+  | "density"
   | "theme"
+  | "contrast"
   | "air"
   | "agentsAs"
   | "font"
@@ -97,9 +105,11 @@ type Choice =
   | "diff";
 const choices: { [Key in Choice]: readonly Settings[Key][] } = {
   sidebar: ["open", "collapsed"],
+  density: ["detailed", "compact"],
   period: presets.map(({ value }) => value),
   theme: ["system", "light", "dark"],
-  air: ["paper", "night", "sky"],
+  air: ["paper", "night", "sky", "linen"],
+  contrast: ["standard", "higher"],
   agentsAs: ["cards", "table"],
   font: ["pretendard", "system"],
   size: ["small", "medium", "large"],
@@ -110,6 +120,11 @@ const choices: { [Key in Choice]: readonly Settings[Key][] } = {
 };
 
 export const name = "aviary.settings";
+
+export const layouts = [
+  { value: "detailed", name: "Detailed" },
+  { value: "compact", name: "Compact" },
+] as const;
 
 // The settings that the device keeps. What it keeps may be of another
 // version of the app, so only what is known is taken from it.
@@ -148,8 +163,10 @@ export function readSettings(platform: Platform): Settings {
     Array.isArray(kept) ? kept.filter((name) => typeof name === "string") : [];
   return {
     sidebar: setting("sidebar"),
+    density: setting("density"),
     period: setting("period"),
     theme: setting("theme"),
+    contrast: setting("contrast"),
     air: setting("air"),
     agentsAs: setting("agentsAs"),
     font: setting("font"),
@@ -159,6 +176,7 @@ export function readSettings(platform: Platform): Settings {
     width: setting("width"),
     diff: setting("diff"),
     agents: lists(agents),
+    favorites: lists(kept.favorites),
     pinned: lists(pinned),
     panels: typeof panels === "string" ? panels : defaults.panels,
     // Keep the positions of layouts saved before automatic placement.

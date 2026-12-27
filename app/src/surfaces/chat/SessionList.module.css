@@ -1,7 +1,7 @@
 .list {
   display: flex;
   flex-direction: column;
-  width: clamp(256px, 19vw, 300px);
+  width: clamp(268px, 21vw, 322px);
   min-height: 0;
 
   [data-narrow] & {
@@ -12,38 +12,46 @@
 
 .head {
   position: relative;
-  display: flex;
+  display: grid;
   flex: none;
   align-items: center;
-  gap: 6px;
-  height: 64px;
-  padding: 0 14px 0 18px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px 4px;
+  padding: 15px 12px 12px 14px;
 
-  /* What narrows the list has a line under it. */
   &:has(#narrowed) {
-    height: 98px;
-    padding-bottom: 34px;
+    padding-bottom: 40px;
+    margin-bottom: 8px;
   }
 }
 
-.tools {
+.tools,
+.search {
   display: flex;
-  flex: none;
   align-items: center;
-  gap: 2px;
+  gap: 6px;
+}
+
+.tools {
   margin-left: auto;
 }
 
-/* What begins a new chat, which is what the person does here most. */
+.search {
+  grid-column: 1 / -1;
+}
+
 .compose {
-  display: grid;
-  place-items: center;
-  width: 32px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 11px;
   height: 32px;
-  margin-left: 5px;
   border-radius: var(--r-control);
   background: var(--strong);
   color: var(--on-strong);
+  font: var(--text-row);
+  font-weight: 600;
+  text-decoration: none;
   transition:
     background var(--fast) var(--ease),
     scale var(--fast) var(--ease);
@@ -53,23 +61,19 @@
   }
 
   &:active {
-    scale: 0.94;
+    scale: 0.96;
   }
 }
 
 .scroll {
   flex: 1;
   min-height: 0;
-  padding: 0 10px 16px;
+  padding: 0 5px 16px 10px;
   overflow-y: auto;
-  scrollbar-width: none;
-
-  &:hover {
-    scrollbar-width: thin;
-  }
+  scrollbar-gutter: stable;
 
   & section + section {
-    margin-top: 16px;
+    margin-top: 12px;
   }
 
   & h2 {
@@ -133,6 +137,9 @@
       #000 calc(100% - 46px),
       transparent calc(100% - 22px)
     );
+    & time {
+      visibility: hidden;
+    }
   }
 }
 
@@ -140,8 +147,8 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 36px;
-  padding: 0 11px 0 10px;
+  min-height: 52px;
+  padding: 7px 11px 7px 10px;
   scroll-margin: 32px 0 8px;
   border-radius: var(--r-control);
   color: var(--ink-1);
@@ -153,15 +160,18 @@
     background: var(--fill-2);
   }
 
-  &:has(small) {
-    height: 52px;
+  [data-density="compact"] & {
+    min-height: 36px;
+    @media (pointer: coarse) {
+      min-height: 44px;
+    }
   }
 
   /* The session that the window shows is a sheet of its own. */
   &[aria-current="page"] {
     background: var(--sheet);
     box-shadow: var(--shadow-card);
-    font-weight: 500;
+    font-weight: 600;
   }
 
   /* Another agent called this one: it belongs to that one's work. */
@@ -182,14 +192,34 @@
   display: grid;
   flex: 1;
   grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
   min-width: 0;
 
-  & small {
-    color: var(--ink-3);
+  & .request {
+    color: var(--canary-ink);
     font: var(--text-small);
   }
 }
 
+.meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--ink-3);
+  font: var(--text-small);
+
+  & time {
+    margin-left: auto;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.title {
+  font-weight: 550;
+}
+
+.meta > span,
 .title,
 .what small {
   overflow: hidden;
@@ -203,6 +233,9 @@
 }
 
 .total {
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: var(--canary-wash);
   font-variant-numeric: tabular-nums;
 }
 
@@ -274,14 +307,14 @@
 
 @media (pointer: coarse) {
   .row {
-    height: 44px;
-
-    &:has(small) {
-      height: 60px;
-    }
+    min-height: 58px;
   }
 
   .act {
+    top: calc(50% - 18px);
+    right: 0;
+    width: 36px;
+    height: 36px;
     opacity: 1;
   }
 
@@ -295,5 +328,8 @@
 
   .line .what:last-child {
     mask-image: none !important;
+    & time {
+      visibility: visible !important;
+    }
   }
 }

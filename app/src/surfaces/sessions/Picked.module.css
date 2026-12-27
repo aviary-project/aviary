@@ -1,3 +1,30 @@
+.scope {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 var(--gutter) 8px;
+  & > div:first-child {
+    flex: 1;
+    min-width: 0;
+  }
+  & button[role="combobox"] {
+    flex: 1;
+    min-width: 0;
+    max-width: none;
+    justify-content: space-between;
+  }
+}
+
+@media (max-width: 760px) {
+  .filters.filters > div:first-child {
+    flex: 1;
+  }
+  .filters.filters > button {
+    max-width: 48%;
+  }
+}
+
 /* Over the end of the page, however far the list is scrolled. The list ends
    above it. */
 .under {

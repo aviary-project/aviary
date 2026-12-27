@@ -22,6 +22,7 @@ import {
   UnfoldHorizontal,
 } from "lucide-react";
 import {
+  type CSSProperties,
   Fragment,
   useCallback,
   useEffect,
@@ -62,7 +63,8 @@ import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { looks } from "../../ui/looks.ts";
 import menu from "../../ui/menu.module.css";
-import { Mark } from "../../ui/Mark.tsx";
+import { Bird } from "../../ui/Bird.tsx";
+import { groundOf, usePlumage } from "../../ui/plumage.ts";
 import { useSeen } from "../../ui/seen.ts";
 import sheet from "../../ui/sheet.module.css";
 import { Tooltip } from "../../ui/Tooltip.tsx";
@@ -111,6 +113,7 @@ export function Conversation() {
   const session = useSuspenseQuery(sessionQuery(api, id)).data;
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   const agent = agents.find((other) => other.id === session.agent_id);
+  const ground = groundOf(usePlumage(agent?.name));
   const talk = useTalk();
   const { turns, read, shown, followed, retries } = useTurns(id);
   const waiting = waitingTurn(session);
@@ -563,7 +566,14 @@ export function Conversation() {
       <header className={styles.head} {...head}>
         <ToSessions />
         {caller && <CallerMark caller={caller} />}
-        {agent && <Mark size={22} name={agent.name} />}
+        {agent && (
+          <span
+            className={styles.portrait}
+            style={{ "--ground": ground } as CSSProperties}
+          >
+            <Bird size={34} name={agent.name} />
+          </span>
+        )}
         <div className={styles.title}>
           <div>
             <SessionTitle
@@ -884,12 +894,8 @@ function PanelToggle({ label, glyph, on, count = 0, onClick }: Toggle) {
         onClick={onClick}
       >
         <Icon glyph={glyph} />
-        {count > 0 && (
-          <>
-            <span>{label}</span>
-            <b>{count}</b>
-          </>
-        )}
+        <span>{label}</span>
+        {count > 0 && <b>{count}</b>}
       </button>
     </Tooltip>
   );

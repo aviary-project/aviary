@@ -1,0 +1,34 @@
+.star {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ink-3);
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+
+  &:hover {
+    color: var(--ink-1);
+    background: var(--fill-2);
+  }
+
+  &[aria-pressed="true"] {
+    color: var(--canary-ink);
+    & svg {
+      fill: var(--canary);
+    }
+  }
+
+  @media (pointer: coarse) {
+    width: 38px;
+    height: 38px;
+  }
+}

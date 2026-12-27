@@ -1,41 +1,38 @@
-/* A word of the sentence that it is in, which breaks as the others do. */
 .trigger {
-  display: inline;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
   margin: 0;
-  padding: 2px 4px 2px 0;
+  padding: 1px 7px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--r-control);
   background: none;
   color: inherit;
   font: inherit;
   letter-spacing: inherit;
   text-align: left;
-  text-decoration: underline;
-  text-decoration-color: var(--fill-3);
-  text-decoration-thickness: 3px;
-  text-underline-offset: 7px;
   overflow-wrap: anywhere;
-  transition: text-decoration-color var(--fast) var(--ease);
 
   & > svg {
-    display: inline-block;
-    margin-left: 5px;
-    vertical-align: -1px;
     color: var(--ink-3);
     transition: rotate var(--medium) var(--ease);
   }
 
   &:hover,
   &[data-popup-open] {
-    text-decoration-color: currentcolor;
-
-    & > svg {
-      color: var(--ink-1);
-    }
+    background: var(--fill);
   }
 
   &[data-popup-open] > svg {
     rotate: 180deg;
+  }
+}
+
+.favorite {
+  color: var(--canary-ink);
+  & svg {
+    fill: var(--canary);
   }
 }
 
@@ -162,16 +159,18 @@
 
 @media (max-width: 490px) {
   .summary {
-    display: grid;
-    gap: 1px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 6px;
   }
 
   .runs {
-    max-width: 100%;
+    width: 100%;
     margin: 0;
   }
 
-  .description {
-    display: none;
+  .item {
+    gap: 8px;
+    padding: 10px 8px;
   }
 }

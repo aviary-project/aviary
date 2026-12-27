@@ -24,6 +24,47 @@ async function orderBy(user: UserEvent, page: HTMLElement, order: string) {
   await user.click(await screen.findByRole("option", { name: order }));
 }
 
+test("favorites follow an agent from the directory to new chats without retargeting a draft", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  const { close } = open("/s/platform/agents", { on });
+  const directory = within(
+    await screen.findByRole("region", { name: "Agents" }),
+  );
+  const star = { name: "Favorite translator" };
+  await user.click(directory.getByRole("button", star));
+  await user.click(directory.getByRole("button", { name: "Favorites" }));
+  expect(directory.getAllByRole("listitem")).toHaveLength(1);
+  await user.click(directory.getByRole("radio", { name: "Table" }));
+  expect(
+    directory.getByRole("button", { ...star, pressed: true }),
+  ).toBeTruthy();
+  close();
+  const draft = open("/s/platform/chat/new", { on });
+  const input = await screen.findByRole("textbox", {
+    name: "Message backend-engineer",
+  });
+  await user.type(input, "Check the build");
+  await user.click(screen.getByRole("combobox", { name: "Agent" }));
+  expect((await screen.findAllByRole("option"))[0]!.textContent).toContain(
+    "translator",
+  );
+  await user.keyboard("{Escape}");
+  expect((input as HTMLTextAreaElement).value).toBe("Check the build");
+  await user.click(screen.getByRole("button", { name: "translator" }));
+  expect(
+    await screen.findByRole("textbox", { name: "Message translator" }),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("button", { ...star, pressed: true }));
+  expect(screen.getByRole("button", { ...star, pressed: false })).toBeTruthy();
+  draft.close();
+  open("/s/platform/agents", { on });
+  expect(
+    await screen.findByRole("button", { ...star, pressed: false }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Favorites" })).toBeNull();
+});
+
 test("shows the agents of the space as cards, those that need the person first", async () => {
   const user = userEvent.setup();
   const on = device();

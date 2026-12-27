@@ -4,7 +4,7 @@
 // see src/shell/settings.ts.
 try {
   const kept = JSON.parse(localStorage.getItem("aviary.settings") ?? "{}");
-  for (const look of ["theme", "air", "font", "size"]) {
+  for (const look of ["theme", "air", "contrast", "font", "size"]) {
     if (typeof kept[look] === "string") {
       document.documentElement.dataset[look] = kept[look];
     }

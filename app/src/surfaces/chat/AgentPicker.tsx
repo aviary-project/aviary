@@ -1,13 +1,14 @@
 import { Combobox } from "@base-ui/react/combobox";
-import { Check, ChevronDown, Search } from "lucide-react";
+import { Check, ChevronDown, Search, Star } from "lucide-react";
 import type { Agent } from "../../client/api.ts";
+import { useSettings } from "../../shell/settings.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { finds } from "../../ui/lists.ts";
 import { Mark } from "../../ui/Mark.tsx";
 import menu from "../../ui/menu.module.css";
 import styles from "./AgentPicker.module.css";
 
-// Names the agent of a new chat in a sentence, and chooses another among the
+// Names the agent of a new chat and chooses another among the
 // space's, which it finds by name, purpose, runtime or connected tools.
 export function AgentPicker({
   agents,
@@ -18,10 +19,17 @@ export function AgentPicker({
   agent: Agent;
   onChange: (agent: Agent) => void;
 }) {
+  const [{ favorites }] = useSettings();
+  const starred = new Set(favorites[agent.space]);
+  const ordered = starred.size
+    ? agents.toSorted(
+        (a, b) => Number(starred.has(b.id)) - Number(starred.has(a.id)),
+      )
+    : agents;
   return (
     <Combobox.Root
       autoHighlight
-      items={agents}
+      items={ordered}
       filter={(item, text) =>
         finds(text, [
           item.name,
@@ -42,7 +50,7 @@ export function AgentPicker({
         aria-label="Agent"
         aria-description={agent.name}
       >
-        {agent.name}
+        <span>{agent.name}</span>
         <Icon glyph={ChevronDown} size={20} bold />
       </Combobox.Trigger>
       <Combobox.Portal>
@@ -70,6 +78,15 @@ export function AgentPicker({
                   <span className={styles.about}>
                     <span className={styles.summary}>
                       <span className={styles.name}>{item.name}</span>
+                      {starred.has(item.id) && (
+                        <span
+                          className={styles.favorite}
+                          role="img"
+                          aria-label="Favorite"
+                        >
+                          <Icon glyph={Star} size={13} />
+                        </span>
+                      )}
                       <span className={styles.runs}>
                         {item.harness} · {item.model}
                       </span>

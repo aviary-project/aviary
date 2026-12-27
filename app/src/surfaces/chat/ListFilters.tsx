@@ -1,6 +1,7 @@
 import { Popover } from "@base-ui/react/popover";
 import { ListFilter, X } from "lucide-react";
 import type { Agent } from "../../client/api.ts";
+import { layouts, useSettings } from "../../shell/settings.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import menu from "../../ui/menu.module.css";
@@ -50,6 +51,7 @@ export function ListFilters({
   onCalled: (called: "hidden" | "shown") => void;
 }) {
   const only = agents.find((agent) => agent.id === chosen[0]);
+  const [{ density }, change] = useSettings();
   const narrowed = [
     ended && "Ended",
     chosen.length === 1 && only ? only.name : null,
@@ -108,6 +110,15 @@ export function ListFilters({
                   value={called}
                   choices={calleds}
                   onChange={onCalled}
+                />
+              </div>
+              <div>
+                <span>Layout</span>
+                <Segmented
+                  label="Session list layout"
+                  value={density}
+                  choices={layouts}
+                  onChange={(density) => change({ density })}
                 />
               </div>
             </Popover.Popup>

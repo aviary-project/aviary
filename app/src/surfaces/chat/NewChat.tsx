@@ -10,11 +10,13 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import { Popover } from "@base-ui/react/popover";
-import { ChevronDown } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { ArrowRight, ChevronDown, History } from "lucide-react";
+import { type CSSProperties, useLayoutEffect, useRef, useState } from "react";
 import type { Sent } from "../../client/a2a.ts";
 import type { Agent } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
+import { useNarrow } from "../../shell/narrow.ts";
+import { SpaceSwitcher } from "../../shell/SpaceSwitcher.tsx";
 import { actsIn, editsIn } from "../../shell/roles.ts";
 import {
   useApi,
@@ -31,15 +33,29 @@ import { Caption } from "../../ui/Caption.tsx";
 import { Confirm } from "../../ui/Confirm.tsx";
 import { fly } from "../../ui/fly.ts";
 import { Icon } from "../../ui/Icon.tsx";
+import { looks } from "../../ui/looks.ts";
+import { groundOf, usePlumage } from "../../ui/plumage.ts";
 import sheet from "../../ui/sheet.module.css";
 import { dayAndTime } from "../../ui/when.ts";
 import { stateOf } from "../overview/counts.ts";
 import { agentsQuery } from "../agents/queries.ts";
+import { Favorite } from "../agents/Favorite.tsx";
 import { AgentPicker } from "./AgentPicker.tsx";
 import { Composer } from "./Composer.tsx";
 import styles from "./NewChat.module.css";
 import { recentQuery, sessionsQuery } from "./queries.ts";
 import { StatusLabel } from "./SessionState.tsx";
+
+function Back() {
+  const narrow = useNarrow();
+  if (!narrow) return null;
+  return (
+    <div className={styles.back}>
+      <ToSessions />
+      <SpaceSwitcher />
+    </div>
+  );
+}
 
 // A new chat: the person chooses an agent of the space and writes to it,
 // and the message opens a session, which is named after it. It begins with
@@ -66,12 +82,20 @@ export function NewChat() {
   if (agents.length === 0)
     return (
       <Notice title="No agents" empty>
+        <Back />
         {found && editsIn(me, found) ? (
-          <Link to="/s/$space/agents/new" params={{ space }}>
+          <Link
+            to="/s/$space/agents/new"
+            params={{ space }}
+            {...looks("primary")}
+          >
             Create the first agent
           </Link>
         ) : (
-          <p>Ask a space editor to register an agent before starting a chat.</p>
+          <p>
+            Ask a space editor to register an agent, or switch to a space that
+            already has one.
+          </p>
         )}
       </Notice>
     );
@@ -124,12 +148,14 @@ function Start({
   });
   // The agent, and those that the person talked to last or could: each has
   // its place, whichever is chosen.
-  const [flock] = useState(() =>
-    [...new Set([chosen, ...recent, ...agents.map(({ id }) => id)])].slice(
-      0,
-      beside + 1,
-    ),
-  );
+  const [{ favorites }] = useSettings();
+  const [first] = useState(() => [chosen, ...recent]);
+  const available = new Set(agents.map(({ id }) => id));
+  const flock = [
+    ...new Set([...(favorites[space] ?? []), ...first, ...available]),
+  ]
+    .filter((id) => id !== chosen && available.has(id))
+    .slice(0, beside);
   const [attached, setAttached] = useState(false);
   const [pending, request] = useState<Agent>();
   const latest = useRef<symbol | null>(null);
@@ -140,9 +166,11 @@ function Start({
     [chosen],
   );
   const agent = agents.find((a) => a.id === chosen);
+  const ground = groundOf(usePlumage(agent?.name));
   if (!agent)
     return (
       <Notice title="Agent unavailable">
+        <Back />
         Choose a different agent from{" "}
         <Link to="/s/$space/agents" params={{ space }}>
           Agents
@@ -176,16 +204,20 @@ function Start({
   };
 
   return (
-    <section className={`${sheet.sheet} ${styles.sheet}`} aria-label="New chat">
-      <span className={styles.back}>
-        <ToSessions />
-      </span>
+    <section
+      className={`${sheet.sheet} ${styles.sheet}`}
+      aria-label="New chat"
+      style={{ "--ground": ground } as CSSProperties}
+    >
+      <Back />
       <div className={styles.new}>
-        <h1 className={styles.asks}>
-          What should{" "}
-          <AgentPicker agents={agents} agent={agent} onChange={choose} /> work
-          on?
-        </h1>
+        <span className={styles.intro}>New chat with</span>
+        <div className={styles.identity}>
+          <h1 className={styles.asks}>
+            <AgentPicker agents={agents} agent={agent} onChange={choose} />
+          </h1>
+          <Favorite agent={agent} />
+        </div>
         {agent.description && (
           <p className={styles.purpose}>{agent.description}</p>
         )}
@@ -196,7 +228,7 @@ function Start({
           >
             <Bird name={agent.name} size={104} />
           </span>
-          {flock.length > 1 && (
+          {flock.length > 0 && (
             <span
               role="group"
               className={styles.others}
@@ -205,8 +237,7 @@ function Start({
               {flock.map((id) => {
                 const other = agents.find((one) => one.id === id);
                 return (
-                  other &&
-                  id !== agent.id && (
+                  other && (
                     <Caption key={id} name={other.name}>
                       <button
                         type="button"
@@ -320,25 +351,38 @@ function Recent({
   if (!sessions.length) return null;
   return (
     <section className={styles.recent} aria-label={`Recent with ${agent.name}`}>
-      <h2>Pick up where you left off</h2>
-      {sessions.map((session) => (
+      <header>
+        <h2>
+          <Icon glyph={History} /> Recent chats
+        </h2>
         <Link
-          key={session.id}
-          to="/s/$space/chat/$session"
-          params={{ space, session: session.id }}
+          to="/s/$space/sessions"
+          params={{ space }}
+          search={{ agent: [agent.id], mine: mine || undefined }}
         >
-          <span className={styles.title}>
-            {session.title}
-            {!mine && session.owner?.name && (
-              <small>{session.owner.name}</small>
-            )}
-          </span>
-          <StatusLabel state={stateOf(session, actsIn(me, session))} />
-          <time dateTime={session.active_at}>
-            {dayAndTime(session.active_at)}
-          </time>
+          View sessions <Icon glyph={ArrowRight} size={14} />
         </Link>
-      ))}
+      </header>
+      <div>
+        {sessions.map((session) => (
+          <Link
+            key={session.id}
+            to="/s/$space/chat/$session"
+            params={{ space, session: session.id }}
+          >
+            <span className={styles.title}>
+              {session.title}
+              {!mine && session.owner?.name && (
+                <small>{session.owner.name}</small>
+              )}
+            </span>
+            <StatusLabel state={stateOf(session, actsIn(me, session))} />
+            <time dateTime={session.active_at}>
+              {dayAndTime(session.active_at)}
+            </time>
+          </Link>
+        ))}
+      </div>
     </section>
   );
 }

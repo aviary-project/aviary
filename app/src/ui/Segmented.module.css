@@ -38,6 +38,14 @@
     background: light-dark(#fff, #3a3d43);
     box-shadow: 0 1px 2px light-dark(rgb(20 24 31 / 15%), rgb(0 0 0 / 34%));
     color: var(--ink-1);
+
+    :root[data-contrast="higher"] & {
+      background: var(--strong);
+      color: var(--on-strong);
+      & .count {
+        color: inherit;
+      }
+    }
   }
 }
 

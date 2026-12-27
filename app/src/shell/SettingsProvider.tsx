@@ -28,15 +28,21 @@ export function SettingsProvider({
   useEffect(() => {
     const follow = (event: StorageEvent) => {
       if (event.key !== name) return;
-      const { pinned } = readSettings(platform);
-      setSettings((now) => ({ ...now, pinned }));
+      const { pinned, favorites } = readSettings(platform);
+      setSettings((now) => ({ ...now, pinned, favorites }));
     };
     addEventListener("storage", follow);
     return () => removeEventListener("storage", follow);
   }, [platform]);
   useLayoutEffect(() => {
-    const { theme, air, font, size } = settings;
-    Object.assign(document.documentElement.dataset, { theme, air, font, size });
+    const { theme, air, contrast, font, size } = settings;
+    Object.assign(document.documentElement.dataset, {
+      theme,
+      air,
+      contrast,
+      font,
+      size,
+    });
   }, [settings]);
   return (
     <SettingsContext value={[settings, change]}>{children}</SettingsContext>
