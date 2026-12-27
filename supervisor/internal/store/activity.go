@@ -100,11 +100,16 @@ func startReceiver(ctx context.Context, tx pgx.Tx, session, turn uuid.UUID, pos 
 	return err
 }
 
-func (s *Store) checkSessionPosition(ctx context.Context, turn uuid.UUID, pos SessionPosition) error {
+// checkSessionPosition returns ErrSessionBehind if the receiver of the turn's
+// session has not come to the position. It compares the turn's revision too,
+// since AwaitSession asks for nothing from one that has changed.
+func (s *Store) checkSessionPosition(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, pos SessionPosition) error {
 	var through int64
 	var lost bool
-	err := s.pool.QueryRow(ctx, `select through, lost_at is not null from session_receivers
-		where turn_id = $1 and stream_id = $2 and harness_id = $3 and session_id = (select session_id from turns where id = $1)`, turn, pos.ID, pos.Harness).Scan(&through, &lost)
+	err := s.pool.QueryRow(ctx, `select r.through, r.lost_at is not null
+		from turns t join session_receivers r on r.session_id = t.session_id and r.turn_id = t.id
+		where t.id = $1 and t.writer_id = $2 and t.record_revision = $3 and r.stream_id = $4 and r.harness_id = $5`,
+		from.turnID, writer, from.revision, pos.ID, pos.Harness).Scan(&through, &lost)
 	if errors.Is(err, pgx.ErrNoRows) || pos.Through < 0 {
 		return ErrChanged
 	}

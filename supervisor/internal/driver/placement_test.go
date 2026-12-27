@@ -173,10 +173,7 @@ func TestSleepingTurnReclaimsSenderPlace(t *testing.T) {
 }
 
 func reclaimSenderPlace(t *testing.T, handoff bool) {
-	i := install(t, func(c *Config) {
-		c.Recovery = time.Second
-		c.Idle = 10 * time.Second
-	})
+	i := install(t)
 	i.service.Room(2)
 	i.service.KeepProcesses()
 	d, stop := i.supervisor()
@@ -215,12 +212,14 @@ func reclaimSenderPlace(t *testing.T, handoff bool) {
 		t.Fatalf("answer %s = %s, second sandbox %s", id, option, i.service.State(b.Sandbox))
 	}
 	a.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
-	i.eventually("answer confirmed", func() bool { return i.turn(first.ID).RecordedSeq == 4 })
-	s, err := storetest.ReadRecord(ctx, i.store, first.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.Turn.ExecutionID != execution || i.service.Activations() != 2 || s.Clock.Deadline != nil ||
+	var s storetest.Record
+	i.eventually("the answer is confirmed, and nothing is left to recover", func() bool {
+		if s, err = storetest.ReadRecord(ctx, i.store, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		return s.Checkpoint.RecordedSeq == 4 && s.Clock.Deadline == nil
+	})
+	if s.Turn.ExecutionID != execution || i.service.Activations() != 2 ||
 		s.Clock.Waiting == nil || len(s.Requests) != 2 || !s.Requests[0].Resolved || !s.Requests[1].Waiting() {
 		t.Fatalf("lost the execution or its remaining question: %+v", s)
 	}

@@ -1076,22 +1076,23 @@ func checkNotWokenInTime(t *testing.T, recorded bool) {
 
 func TestASessionThatIsNotAtWorkIsPutToSleep(t *testing.T) {
 	t.Parallel()
-	i := install(t, func(config *Config) {
-		config.Idle = 300 * time.Millisecond
-		config.Sweep = 20 * time.Millisecond
-	})
+	i := install(t, func(config *Config) { config.Idle = 300 * time.Millisecond })
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
 	first := i.send(driver, session, "hello")
 	given := i.service.Turn(t)
 	// A session with a running turn is not idle, however long the turn runs.
 	given.Tell("started", started)
-	time.Sleep(3 * i.config.Idle)
+	time.Sleep(i.config.Idle)
+	other := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+	other.look(ctx)
 	if state := i.service.State(given.Sandbox); state != sandbox.Running {
 		t.Fatalf("sandbox state during the turn = %s, want Running", state)
 	}
 	given.Tell("finished", finished)
 	ended := i.ended(first.ID)
+	// The time that the turn ran does not count.
+	other.look(ctx)
 	i.eventually("the idle sandbox is put to sleep", func() bool {
 		return i.service.State(given.Sandbox) == sandbox.Asleep
 	})
@@ -1612,10 +1613,7 @@ func TestRetentionAfterANewMessage(t *testing.T) {
 
 func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	t.Parallel()
-	i := install(t, func(config *Config) {
-		config.Retention = time.Hour
-		config.Sweep = 20 * time.Millisecond
-	})
+	i := install(t, func(config *Config) { config.Retention = time.Hour })
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
 	first := i.send(driver, session, "hello")
@@ -1637,15 +1635,17 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 
 	// Two hours later, the session ends, and its sandbox is deleted.
 	i.ageSession(session.ID, 2*time.Hour, first.ID, second.ID)
-	i.eventually("the session has ended", func() bool { return i.sessionOf(session.ID).EndedAt != nil })
+	i.eventually("the session has ended, and its sandbox is gone", func() bool {
+		return i.sessionOf(session.ID).EndedAt != nil && len(i.service.Made()) == 0
+	})
 	if reason := i.sessionOf(session.ID).EndReason; reason != store.EndExpired {
 		t.Errorf("end reason of the session = %q, want expired", reason)
 	}
 	if _, err := driver.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent("once more"), Sender: store.Person{}}); !errors.Is(err, store.ErrSessionEnded) {
 		t.Errorf("Accept on an ended session = %v, want ErrSessionEnded", err)
 	}
-	if len(i.service.Made()) != 0 || len(i.service.Given()) != 2 {
-		t.Errorf("sandboxes = %v, given turns = %v", i.service.Made(), i.service.Given())
+	if len(i.service.Given()) != 2 {
+		t.Errorf("given turns = %v, want two", i.service.Given())
 	}
 }
 
@@ -1736,7 +1736,7 @@ func TestASessionEndsAfterRetention(t *testing.T) {
 // and the session's next turn wakes it.
 func TestACrashedSandboxIsRevertedAndItsSessionGoesOn(t *testing.T) {
 	t.Parallel()
-	i := install(t, func(config *Config) { config.Sweep = 20 * time.Millisecond })
+	i := install(t)
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
 	first := i.send(driver, session, "hello")

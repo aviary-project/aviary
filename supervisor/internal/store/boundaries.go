@@ -65,7 +65,7 @@ func (s *Store) FinishTurnRecord(ctx context.Context, writer uuid.UUID, from Tur
 		return Turn{}, err
 	}
 	if progress != nil && progress.SessionStream != nil {
-		if err := s.checkSessionPosition(ctx, from.turnID, *progress.SessionStream); err != nil {
+		if err := s.checkSessionPosition(ctx, writer, from, *progress.SessionStream); err != nil {
 			return Turn{}, err
 		}
 	}

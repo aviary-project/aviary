@@ -617,7 +617,7 @@ func TestSessionPrefixAfterItsTurnIsGivenUp(t *testing.T) {
 
 func givenUpParent(t *testing.T, delayed bool) {
 	t.Parallel()
-	i := install(t, func(c *Config) { c.CancelGrace = 3 * time.Second })
+	i := install(t, func(c *Config) { c.CancelGrace = 12 * time.Second })
 	i.service.Room(2)
 	output := i.holdSessionEvents()
 	d, stop := i.supervisor()
@@ -627,11 +627,13 @@ func givenUpParent(t *testing.T, delayed bool) {
 	given := i.service.Turn(t)
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
-	i.cancel(turn.ID, true)
+	// It stops in time, but with a session event that has not come. The time to
+	// wait for that ends long after the time to stop, most of which is over.
+	storetest.Exec(t, i.database, "update turns set cancel_requested_at = now() - interval '9 seconds', record_revision = record_revision + 1 where id = $1", turn.ID)
+	if err := i.events.AnnounceCancel(ctx, turn.ID); err != nil {
+		t.Fatal(err)
+	}
 	given.Stopped(t)
-	// It stops in time, but with a session event that has not come. The
-	// time to wait for that ends after the time to stop.
-	time.Sleep(time.Second)
 	pos.Through = 1
 	given.Tell("finished", map[string]any{"stop_reason": "cancelled", "session_stream": pos})
 	var deadline time.Time

@@ -375,6 +375,27 @@ func TestActivityWithUnknownParent(t *testing.T) {
 	}
 }
 
+// The end of a turn whose session has events that did not come waits for them, but
+// not from a record that has changed since: whoever writes it has to read it anew,
+// and asks for the events with what it reads.
+func TestTheEndOfAChangedTurnDoesNotWaitForItsSession(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.sessionAs(store.Person{Issuer: "local", Subject: "alice"})
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	turn := s.startActivity(session, pos)
+	pos.Through = 1
+	if err := s.finishActivity(turn, pos); !errors.Is(err, store.ErrSessionBehind) {
+		t.Fatalf("finish before the session's event: %v, want ErrSessionBehind", err)
+	}
+	if _, _, err := s.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.finishActivity(turn, pos); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("finish after the turn was cancelled: %v, want ErrChanged", err)
+	}
+}
+
 func TestSessionPrefixAcrossHandoff(t *testing.T) {
 	t.Parallel()
 	s := open(t)
