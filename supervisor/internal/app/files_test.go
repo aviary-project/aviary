@@ -21,7 +21,7 @@ import (
 // that the request gives.
 func (s *supervisor) upload(agent, name, kind string, body io.Reader, size int64) (int, v1.File) {
 	s.t.Helper()
-	request, err := http.NewRequest("POST", s.api+"/v1/agents/"+agent+"/files?name="+name, body)
+	request, err := http.NewRequest("POST", s.api+"/v1"+agent+"/files?name="+name, body)
 	if err != nil {
 		s.t.Fatal(err)
 	}

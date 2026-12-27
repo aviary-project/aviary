@@ -9,7 +9,7 @@ import { again } from "./events.ts";
 import { view } from "./sight.ts";
 import { Talk } from "./talk.ts";
 import { after, ended } from "./turn.ts";
-import type { Turn } from "./api.ts";
+import { agentPath, type Turn } from "./api.ts";
 
 const server = "http://example.invalid";
 
@@ -282,7 +282,7 @@ test("a surface is what the agent drew on it, and what was answered on it", () =
 test("sends a message to a session, and follows the turn to its end", async () => {
   const { talk, read, seen } = following();
   const before = turns.get(session.id)!.length;
-  await talk.send(session.agent_id, session.id, { text: "Say it again." });
+  await talk.send(agentPath(session), session.id, { text: "Say it again." });
   // The server took the message: the turn is the session's next.
   expect(talk.turns(session.id)).toMatchObject([
     { seq: before + 1, message: { parts: [{ text: "Say it again." }] } },
@@ -310,12 +310,12 @@ test("sends a message to a session, and follows the turn to its end", async () =
 test("stops a turn", async () => {
   pacing.ms = 10;
   const { talk, seen } = following();
-  await talk.send(session.agent_id, session.id, { text: "Take your time." });
+  await talk.send(agentPath(session), session.id, { text: "Take your time." });
   const [turn] = talk.turns(session.id);
   await vi.waitFor(() =>
     expect(talk.turns(session.id)[0]!.items?.length).toBeGreaterThan(0),
   );
-  await talk.stop(session.agent_id, session.id, turn!.id);
+  await talk.stop(agentPath(session), session.id, turn!.id);
   await vi.waitFor(() => expect(talk.turns(session.id)).toEqual([]));
   expect(seen.at(-2)![0]).toMatchObject({ state: "cancelled" });
 });
@@ -323,8 +323,8 @@ test("stops a turn", async () => {
 test("a message waits for the turn before it in its session", async () => {
   pacing.ms = 5;
   const { talk } = following();
-  await talk.send(session.agent_id, session.id, { text: "First." });
-  await talk.send(session.agent_id, session.id, { text: "Second." });
+  await talk.send(agentPath(session), session.id, { text: "First." });
+  await talk.send(agentPath(session), session.id, { text: "Second." });
   await vi.waitFor(() =>
     expect(talk.turns(session.id)).toMatchObject([
       { state: "running", message: { parts: [{ text: "First." }] } },
@@ -353,7 +353,7 @@ test("says that the server did not take a message", async () => {
     async () => {},
   );
   await expect(
-    talk.send(session.agent_id, session.id, { text: "Hello?" }),
+    talk.send(agentPath(session), session.id, { text: "Hello?" }),
   ).rejects.toThrow();
   expect(talk.turns(session.id)).toEqual([]);
 });
@@ -362,7 +362,7 @@ test("follows a turn that another client sent, to its end", async () => {
   pacing.ms = 2;
   const { talk, read, seen } = following();
   const turn = say(session.id, "From elsewhere.", other);
-  await talk.follow(session.agent_id, session.id, turn.id);
+  await talk.follow(agentPath(session), session.id, turn.id);
   // It is told as it was, with its message and who sent it, and then as
   // it went on.
   expect(seen[0]).toMatchObject([
@@ -390,16 +390,16 @@ test("follows the turn of a message once: by the stream that sent it", async () 
     return response;
   });
   const before = turns.get(session.id)!.length;
-  const sending = talk.send(session.agent_id, session.id, { text: "Once." });
+  const sending = talk.send(agentPath(session), session.id, { text: "Once." });
   await vi.waitFor(() =>
     expect(turns.get(session.id)).toHaveLength(before + 1),
   );
   const turn = turns.get(session.id)!.at(-1)!;
-  const followed = talk.follow(session.agent_id, session.id, turn.id);
+  const followed = talk.follow(agentPath(session), session.id, turn.id);
   release();
   await Promise.all([sending, followed]);
   // And a turn that is followed is not followed again.
-  await talk.follow(session.agent_id, session.id, turn.id);
+  await talk.follow(agentPath(session), session.id, turn.id);
   await vi.waitFor(() => expect(talk.turns(session.id)).toEqual([]));
   expect(asked.filter((name) => name.endsWith(":subscribe"))).toEqual([]);
 });
@@ -418,7 +418,7 @@ test("follows a turn again whose stream was lost", async () => {
     return new Response(value, { headers: response.headers });
   });
   const turn = say(session.id, "Stay with me.", other);
-  await talk.follow(session.agent_id, session.id, turn.id);
+  await talk.follow(agentPath(session), session.id, turn.id);
   // The server was asked how the turn was, and then for another stream.
   expect(asked).toEqual([
     `${turn.id}:subscribe`,
@@ -440,7 +440,7 @@ test("lets the stream of a turn go while nobody sees its session, and goes on wi
     const { talk, seen, asked, letGo } = followed;
     const turn = say(session.id, "While I am away.", other);
     const stream = `${turn.id}:subscribe`;
-    void talk.follow(session.agent_id, session.id, turn.id);
+    void talk.follow(agentPath(session), session.id, turn.id);
     await vi.waitFor(() =>
       expect(talk.turns(session.id)[0]?.items?.length).toBeGreaterThan(0),
     );
@@ -462,7 +462,7 @@ test("reads a turn that ended while nobody saw its session", async () => {
   pacing.ms = 2;
   const { talk, read, asked, leave, show } = following();
   const turn = say(session.id, "Go on without me.", other);
-  void talk.follow(session.agent_id, session.id, turn.id);
+  void talk.follow(agentPath(session), session.id, turn.id);
   leave();
   await vi.waitFor(() =>
     expect(turns.get(session.id)!.at(-1)).toMatchObject(done),
@@ -477,7 +477,7 @@ test("reads a turn that ended while nobody saw its session", async () => {
 test("keeps the stream of a session that the window begins until it goes there", async () => {
   pacing.ms = 10;
   const { talk, asked, show, letGo } = following();
-  const begun = await talk.open(session.agent_id, { text: "Begin." });
+  const begun = await talk.open(agentPath(session), { text: "Begin." });
   await vi.waitFor(() =>
     expect(talk.turns(begun)[0]?.items?.length).toBeGreaterThan(0),
   );
@@ -488,7 +488,7 @@ test("keeps the stream of a session that the window begins until it goes there",
   leave();
   await vi.waitFor(() => expect(letGo("message:stream")).toBe(true));
   // One that the window does not go to is let go as it shows another.
-  const other = await talk.open(session.agent_id, { text: "And another." });
+  const other = await talk.open(agentPath(session), { text: "And another." });
   expect(letGo("message:stream")).toBe(false);
   show();
   expect(letGo("message:stream")).toBe(true);
@@ -500,7 +500,7 @@ test("follows no turn that has ended", async () => {
   const turn = turns
     .get(session.id)!
     .find((other) => other.state === "completed")!;
-  await talk.follow(session.agent_id, session.id, turn.id);
+  await talk.follow(agentPath(session), session.id, turn.id);
   expect(asked).toEqual([`${turn.id}:subscribe`, turn.id]);
   expect(read).toHaveBeenCalledTimes(1);
   expect(talk.turns(session.id)).toEqual([]);
@@ -516,7 +516,7 @@ test("answers what a turn asks, and follows the turn as it goes on", async () =>
   talk.subscribe(waits.id, () => {});
   const turn = turns.get(waits.id)!.at(-1)!;
   expect(turn.waiting).toBe(true);
-  await talk.answer(waits.agent_id, waits.id, turn.id, "1", "allow");
+  await talk.answer(agentPath(waits), waits.id, turn.id, "1", "allow");
   // The server took the answer: the turn waits no longer.
   expect(talk.turns(waits.id)[0]).toMatchObject({ id: turn.id });
   expect(talk.turns(waits.id)[0]!.waiting).toBeFalsy();
@@ -536,7 +536,7 @@ test("answers what a turn asks, and follows the turn as it goes on", async () =>
   )!;
   await expect(
     talk.answer(
-      other.agent_id,
+      agentPath(other),
       other.id,
       turns.get(other.id)!.at(-1)!.id,
       "1",
@@ -557,10 +557,10 @@ test("answers on the surface on which a turn waits, and follows the turn as it g
   );
   talk.subscribe(waits.id, () => {});
   const id = turns.get(waits.id)!.at(-1)!.id;
-  const turn = await client.turn(waits.agent_id, id);
+  const turn = await client.turn(agentPath(waits), id);
   const surface = { id: "mail", request: "1" };
   expect(turn).toMatchObject({ waiting: true, surface_requests: [surface] });
-  await talk.reply(waits.agent_id, waits.id, id, {
+  await talk.reply(agentPath(waits), waits.id, id, {
     surface: turn!.surface_requests![0]!,
     text: "Send",
     action: { name: "send" },
@@ -595,7 +595,7 @@ test("sends the press of a button on a surface of a turn that ended, as the next
     vi.fn(async () => {}),
   );
   const before = turns.get(drawn.id)!.at(-1)!;
-  await talk.send(drawn.agent_id, drawn.id, {
+  await talk.send(agentPath(drawn), drawn.id, {
     text: "Open Starter",
     act: {
       task: before.id,
@@ -779,9 +779,7 @@ test.each(["HTTP", "stream", "running", "queue", "lost", "empty", "read"])(
         (name === task.id || name === task.id + ":subscribe")
       ) {
         const current = await (
-          await send(
-            server + "/a2a/agents/" + session.agent_id + "/tasks/" + task.id,
-          )
+          await send(server + "/a2a" + agentPath(session) + "/tasks/" + task.id)
         ).json();
         if (name === task.id) {
           Object.values(current.metadata).forEach((record) =>
@@ -795,7 +793,7 @@ test.each(["HTTP", "stream", "running", "queue", "lost", "empty", "read"])(
       }
       return send(input, init);
     });
-    const stream = client.send(session.agent_id, { text: "Once." });
+    const stream = client.send(agentPath(session), { text: "Once." });
     if (failure === "queue" || failure === "lost" || failure === "empty") {
       await expect(stream.next()).rejects.toThrow(
         failure === "queue" ? /^busy$/ : /check/i,
@@ -843,6 +841,6 @@ test("a retained answer cannot become the initial message", async () => {
     return Response.json(task);
   });
   expect(
-    (await client.turn(session.agent_id, original.id))?.message.parts,
+    (await client.turn(agentPath(session), original.id))?.message.parts,
   ).toEqual([]);
 });

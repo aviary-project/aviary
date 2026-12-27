@@ -125,6 +125,30 @@ func Space(t testing.TB, st *store.Store, name string) (space store.Space) {
 	return space
 }
 
+// Put creates what a space holds, or replaces the one of its name, with put, as
+// store.LockedSpace.PutAgent.
+func Put[T any](t testing.TB, st *store.Store, put func(store.LockedSpace, context.Context, T) (T, error), given T) (made T) {
+	t.Helper()
+	if err := st.LockSpace(context.Background(), "", func(ctx context.Context, locked store.LockedSpace) (err error) {
+		made, err = put(locked, ctx, given)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return made
+}
+
+// Drop deletes what the space holds of the name, with drop, as
+// store.LockedSpace.DeleteAgent.
+func Drop(t testing.TB, st *store.Store, drop func(store.LockedSpace, context.Context, uuid.UUID, string) error, space uuid.UUID, name string) {
+	t.Helper()
+	if err := st.LockSpace(context.Background(), "", func(ctx context.Context, locked store.LockedSpace) error {
+		return drop(locked, ctx, space, name)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Stall locks the table until release is called or the test ends, so that
 // whoever reads it keeps a connection. waiting returns how many do.
 func Stall(t testing.TB, database, table string) (waiting func() int, release func()) {

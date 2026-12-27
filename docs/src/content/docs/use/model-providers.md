@@ -10,7 +10,7 @@ request to it carries. Each agent uses one model of one provider.
 ## Register a provider
 
 ```bash
-aviary providers create --name models --url https://api.openai.com/v1 --api-key-file ./openai.key \
+aviary providers create models --url https://api.openai.com/v1 --api-key-file ./openai.key \
   --header openai-organization=org-acme
 ```
 
@@ -51,7 +51,7 @@ use the token of the person who sent the turn in place of a key, such as an
 AI gateway that checks your users' tokens:
 
 ```bash
-aviary providers create --name gateway --url https://ai-gateway.example.com/v1 --user-token
+aviary providers create gateway --url https://ai-gateway.example.com/v1 --user-token
 ```
 
 The installation must list the provider's host in `auth.userTokenHosts`.
@@ -80,3 +80,7 @@ need [`egress.localhost`](../operate/egress.md#localhost) for this.
 ```bash
 aviary providers delete models
 ```
+
+Turns that use the provider lose its key and headers at once, and the next
+turns of its agents fail, until the space has a provider of the name again or
+the agents get another.

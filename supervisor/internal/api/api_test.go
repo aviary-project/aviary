@@ -53,7 +53,7 @@ func TestClientLeaves(t *testing.T) {
 	handler(func(_ http.ResponseWriter, r *http.Request) error {
 		leave()
 		return fmt.Errorf("list agents: %w", r.Context().Err())
-	}).ServeHTTP(answer, httptest.NewRequestWithContext(ctx, "GET", "/v1/agents", nil))
+	}).ServeHTTP(answer, httptest.NewRequestWithContext(ctx, "GET", "/v1/spaces/default/agents", nil))
 	if answer.Code != statusClientLeft {
 		t.Errorf("a request whose client left has the status %d, want %d", answer.Code, statusClientLeft)
 	}
@@ -65,7 +65,7 @@ func TestClientLeaves(t *testing.T) {
 	answer = httptest.NewRecorder()
 	handler(func(http.ResponseWriter, *http.Request) error {
 		return errors.New("the database is out of order")
-	}).ServeHTTP(answer, httptest.NewRequest("GET", "/v1/agents", nil))
+	}).ServeHTTP(answer, httptest.NewRequest("GET", "/v1/spaces/default/agents", nil))
 	if answer.Code != http.StatusInternalServerError || !strings.Contains(logged.String(), "out of order") {
 		t.Errorf("a request that failed has the status %d, and the log says %q", answer.Code, &logged)
 	}

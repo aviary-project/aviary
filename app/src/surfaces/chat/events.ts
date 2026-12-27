@@ -1,6 +1,7 @@
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import {
+  agentPath,
   type Context,
   type Resources,
   type Session,
@@ -44,7 +45,8 @@ export function useSessionEvents(space: string, session: Session) {
   const queryClient = useQueryClient();
   const me = useMe();
   const talk = useTalk();
-  const { id, agent_id: agent } = session;
+  const { id } = session;
+  const agent = agentPath(session);
   const over = session.ended_at !== undefined;
   useEffect(() => {
     if (over) return;

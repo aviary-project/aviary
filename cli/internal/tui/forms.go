@@ -13,6 +13,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	v1 "aviary/api/v1"
 	"aviary/cli/internal/client"
@@ -46,7 +47,7 @@ type formScreen struct {
 	// for the next.
 	checks  *checks
 	waiting bool
-	// created is the ID of what the request made, once it is made.
+	// created is the name of what the request made, once it is made.
 	created *string
 	// snapshot, if not nil, returns the form's answers as one text, which
 	// tells whether the person changed any since the form opened, at its
@@ -240,29 +241,13 @@ func (f *formScreen) view(width, height int) string {
 		}
 		return strings.Join(lines, "\n")
 	}
-	lines := strings.Split(f.form.WithWidth(formWidth(width)).WithHeight(height).View(), "\n")
+	// Huh says what is wrong with a field below the form, after an empty line that
+	// it does not count.
+	lines := strings.Split(f.form.WithWidth(formWidth(width)).WithHeight(height-1).View(), "\n")
 	for i, line := range lines {
 		lines[i] = " " + line
 	}
 	return strings.Join(lines, "\n")
-}
-
-// serverNamesShown returns the name of each server as a choice of servers
-// shows it: with the end of its ID where another server has its name, since
-// Huh tells the options of a multiple choice apart by what they show.
-func serverNamesShown(servers []v1.McpServer) []string {
-	named := map[string]int{}
-	for _, server := range servers {
-		named[server.Name]++
-	}
-	names := make([]string, len(servers))
-	for i, server := range servers {
-		names[i] = server.Name
-		if named[server.Name] > 1 {
-			names[i] += " " + mutedStyle.Render("#"+server.ID[max(len(server.ID)-6, 0):])
-		}
-	}
-	return names
 }
 
 // formWidth is the width of a form in a body of the width.
@@ -326,6 +311,27 @@ func required(what string) func(string) error {
 		}
 		return nil
 	}
+}
+
+// The most characters of the name of what a space holds, and of an MCP server,
+// whose tools begin with it.
+const (
+	longestName       = 63
+	longestServerName = 32
+)
+
+// nameField returns the field with the name of what a space holds, of at most so
+// many characters, which does not change once there is one.
+func nameField(name *string, had bool, longest int) huh.Field {
+	if had {
+		return huh.NewNote().Title("Name").Description(*name + ", which does not change")
+	}
+	return huh.NewInput().Title("Name").Description("Lowercase letters, digits and dashes.").Value(name).Validate(func(text string) error {
+		if text = strings.TrimSpace(text); len(text) > longest || len(validation.IsDNS1123Label(text)) > 0 {
+			return fmt.Errorf("give at most %d lowercase letters, digits and dashes, beginning and ending with a letter or digit", longest)
+		}
+		return nil
+	})
 }
 
 // How a value is kept, as a form asks it.
@@ -420,7 +426,7 @@ func providerForm(e *env, space v1.Space, held []v1.SecretStore, had *v1.Provide
 		build: func() *huh.Form {
 			groups := []*huh.Group{
 				huh.NewGroup(
-					huh.NewInput().Title("Name").Value(&a.name).Validate(required("a name")),
+					nameField(&a.name, had != nil, longestName),
 					huh.NewInput().Title("URL").Description("The base URL of the model endpoint.").
 						Placeholder("https://api.openai.com/v1").Value(&a.url).Validate(required("a URL")),
 					huh.NewSelect[string]().Title("Key").Options(options...).Value(&a.kept),
@@ -442,11 +448,7 @@ func providerForm(e *env, space v1.Space, held []v1.SecretStore, had *v1.Provide
 			if err != nil {
 				return "", false, err
 			}
-			if had != nil {
-				// Checked with the values that it keeps.
-				provider.ID = had.ID
-			}
-			checked, err := checkProvider(e, provider)
+			checked, err := checkGiven(e, e.api.Providers(space.Name), provider)
 			text, well, err := said(checked, err, "model", e.width-2)
 			return text + saving(provider.Name, provider.URL, "Key", keyOf(provider), provider.Headers, e.width), well, err
 		},
@@ -455,14 +457,13 @@ func providerForm(e *env, space v1.Space, held []v1.SecretStore, had *v1.Provide
 			if err != nil {
 				return "", err
 			}
+			providers := e.api.Providers(space.Name)
 			if had == nil {
-				var saved v1.Provider
-				saved, err = e.api.CreateProvider(e.ctx, provider)
-				*made = saved.ID
+				_, err = providers.Create(e.ctx, provider.Name, provider)
+				*made = provider.Name
 				return "Registered the model provider " + provider.Name + ".", err
 			}
-			provider.UpdatedAt = opened
-			_, err = e.api.ReplaceProvider(e.ctx, had.ID, provider)
+			_, err = providers.Replace(e.ctx, had.Name, provider, opened)
 			return "Changed the model provider " + provider.Name + ".", err
 		},
 	}
@@ -569,7 +570,7 @@ func serverForm(e *env, space v1.Space, held []v1.SecretStore, had *v1.McpServer
 		build: func() *huh.Form {
 			return huh.NewForm(
 				huh.NewGroup(
-					huh.NewInput().Title("Name").Value(&a.name).Validate(required("a name")),
+					nameField(&a.name, had != nil, longestServerName),
 					huh.NewSelect[string]().Title("Transport").Options(
 						huh.NewOption("At a URL, over Streamable HTTP", v1.TransportHTTP),
 						huh.NewOption("A command that the harness runs in the sandbox, over stdio", v1.TransportStdio),
@@ -598,11 +599,7 @@ func serverForm(e *env, space v1.Space, held []v1.SecretStore, had *v1.McpServer
 			if err != nil {
 				return "", false, err
 			}
-			if had != nil {
-				// Checked with the values that it keeps.
-				server.ID = had.ID
-			}
-			checked, err := checkServer(e, server)
+			checked, err := checkGiven(e, e.api.McpServers(space.Name), server)
 			text, well, err := said(checked, err, "tool", e.width-2)
 			auth := "the headers"
 			if server.Auth == v1.AuthUserToken {
@@ -615,14 +612,13 @@ func serverForm(e *env, space v1.Space, held []v1.SecretStore, had *v1.McpServer
 			if err != nil {
 				return "", err
 			}
+			servers := e.api.McpServers(space.Name)
 			if had == nil {
-				var saved v1.McpServer
-				saved, err = e.api.CreateMcpServer(e.ctx, server)
-				*made = saved.ID
+				_, err = servers.Create(e.ctx, server.Name, server)
+				*made = server.Name
 				return "Registered the MCP server " + server.Name + ".", err
 			}
-			server.UpdatedAt = opened
-			_, err = e.api.ReplaceMcpServer(e.ctx, had.ID, server)
+			_, err = servers.Replace(e.ctx, had.Name, server, opened)
 			return "Changed the MCP server " + server.Name + ".", err
 		},
 	}
@@ -674,7 +670,7 @@ func validEnv(text string) error {
 
 // agentAnswers are the answers of an agent's form.
 type agentAnswers struct {
-	name, description, harness, provider, model, instructions string
+	name, displayName, description, harness, provider, model, instructions string
 	// chosen is the model chosen from those that the provider lists, or
 	// typed if the model is typed.
 	chosen  string
@@ -697,7 +693,7 @@ const typed = "\x00typed"
 // check of the provider found, after the agent's model if they do not have
 // it, and last the option to type the model, which says why if none loaded.
 func modelOptions(c *checks, provider, model string) []huh.Option[string] {
-	checked, err, found, done := c.result(provider)
+	checked, err, found, done := c.providers[provider].result()
 	var options []huh.Option[string]
 	if model != "" && !slices.Contains(checked.Models, model) {
 		options = append(options, huh.NewOption(model+"  "+mutedStyle.Render("the agent's"), model))
@@ -707,7 +703,9 @@ func modelOptions(c *checks, provider, model string) []huh.Option[string] {
 	}
 	other := "Type a model name"
 	switch {
-	case found && !done:
+	case !found:
+		other += "  " + warnStyle.Render("⚠ the space has no model provider "+provider)
+	case !done:
 		other += "  " + mutedStyle.Render("checking…")
 	case errors.Is(err, context.DeadlineExceeded):
 		other += "  " + mutedStyle.Render("the provider was not checked in "+checkWait.String())
@@ -741,50 +739,66 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 		title, source = "Change "+had.Name, had
 	}
 	if source != nil {
-		a.name, a.description, a.harness, a.provider = source.Name, source.Description, source.Harness, source.Provider
+		a.name, a.displayName, a.description = source.Name, source.DisplayName, source.Description
+		a.harness, a.provider = source.Harness, source.Provider
 		a.model, a.instructions, a.servers = source.Model, source.Instructions, slices.Clone(source.McpServers)
 		a.a2ui = source.A2UI
 	}
 	a.chosen = a.model
 	model := a.model
+	// What the agent names and the space lacks is marked, and stays until another is
+	// chosen.
+	providerNames, serverNames := namesOf(h.providers, providerName), namesOf(h.servers, serverName)
+	var lostProvider string
+	if a.provider != "" && !slices.Contains(providerNames, a.provider) {
+		lostProvider = a.provider
+	}
+	lostServers := slices.DeleteFunc(slices.Clone(a.servers), func(name string) bool { return slices.Contains(serverNames, name) })
 	if a.harness == "" && len(harnesses) > 0 {
 		a.harness = harnesses[0]
 	}
 	if a.provider == "" && len(h.providers) > 0 {
-		a.provider = h.providers[0].ID
+		a.provider = h.providers[0].Name
 	}
 	var harnessOptions []huh.Option[string]
 	for _, harness := range harnesses {
 		harnessOptions = append(harnessOptions, huh.NewOption(harness, harness))
 	}
+	if a.harness != "" && !slices.Contains(harnesses, a.harness) {
+		harnessOptions = append(harnessOptions, huh.NewOption(named(a.harness, nil), a.harness))
+	}
 	// The providers and the servers are checked while the person fills the
 	// form, and the options say what the checks found as each check ends.
-	// The servers that the agent has are chosen once their options load.
 	checked := checkAll(e, h)
-	servers := slices.Clone(a.servers)
 	providerOptions := func() []huh.Option[string] {
 		var options []huh.Option[string]
 		for _, p := range h.providers {
 			// The field's border and the cursor come before an option.
-			option := optionIn(p.Name+"  "+mutedStyle.Render(p.URL)+"  "+checked.label(p.ID, "model"), e.width, 4)
-			options = append(options, huh.NewOption(option, p.ID))
+			option := optionIn(p.Name+"  "+mutedStyle.Render(p.URL)+"  "+checked.providers[p.Name].label("model"), e.width, 4)
+			options = append(options, huh.NewOption(option, p.Name))
+		}
+		if lostProvider != "" {
+			options = append(options, huh.NewOption(named(lostProvider, nil), lostProvider))
 		}
 		return options
 	}
 	serverOptions := func() []huh.Option[string] {
 		var options []huh.Option[string]
-		names := serverNamesShown(h.servers)
-		for i, s := range h.servers {
+		for _, s := range h.servers {
 			status := mutedStyle.Render("stdio, runs in the sandbox")
 			if s.Transport == v1.TransportHTTP {
-				status = checked.label(s.ID, "tool")
+				status = checked.servers[s.Name].label("tool")
 			}
 			// The field's border, the cursor and the mark come before an option.
-			option := optionIn(names[i]+"  "+status, e.width, 6)
-			options = append(options, huh.NewOption(option, s.ID).Selected(slices.Contains(servers, s.ID)))
+			option := optionIn(s.Name+"  "+status, e.width, 6)
+			options = append(options, huh.NewOption(option, s.Name))
+		}
+		for _, name := range lostServers {
+			options = append(options, huh.NewOption(named(name, nil), name))
 		}
 		return options
 	}
+	offered := len(h.servers) + len(lostServers)
 	return &formScreen{
 		env:       e,
 		name:      title,
@@ -800,7 +814,8 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 			}
 			return huh.NewForm(
 				huh.NewGroup(
-					huh.NewInput().Title("Name").Value(&a.name).Validate(required("a name")),
+					nameField(&a.name, had != nil, longestName),
+					huh.NewInput().Title("Display name").Description("What people read in place of the name, if any.").Value(&a.displayName),
 					huh.NewInput().Title("Description").Description("What the agent does, for its A2A card.").Value(&a.description),
 					harness,
 				),
@@ -818,10 +833,13 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 					huh.NewInput().Title("Model").Description("The provider's name for the model.").Value(&a.model).Validate(required("a model")),
 				).WithHideFunc(func() bool { return a.chosen != typed }),
 				huh.NewGroup(
-					// The height holds the title, the description and the options.
+					// The options are there from the start, since Huh takes the value for
+					// empty before they have loaded. The height holds the title, the
+					// description and the options.
 					huh.NewMultiSelect[string]().Title("MCP servers").Description("space or x picks a server.").
-						OptionsFunc(serverOptions, &bound{&space.Name, &checked.ended}).Value(&a.servers).Height(min(len(h.servers), 10)+3),
-				).WithHideFunc(func() bool { return len(h.servers) == 0 }),
+						OptionsFunc(serverOptions, &bound{&space.Name, &checked.ended}).Value(&a.servers).
+						Options(serverOptions()...).Height(min(offered, 10)+3),
+				).WithHideFunc(func() bool { return offered == 0 }),
 				huh.NewGroup(
 					huh.NewConfirm().Title("A2UI surfaces").
 						Description("Lets the agent draw charts, tables and forms for clients that show them.").
@@ -843,39 +861,19 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 			if source != nil {
 				agent = *source
 			}
-			agent.Space, agent.Name, agent.Description = space.Name, strings.TrimSpace(a.name), strings.TrimSpace(a.description)
+			agent.Space, agent.Name = space.Name, strings.TrimSpace(a.name)
+			agent.DisplayName, agent.Description = strings.TrimSpace(a.displayName), strings.TrimSpace(a.description)
 			agent.Harness, agent.Provider, agent.Model = a.harness, a.provider, chosen
 			agent.Instructions, agent.McpServers, agent.A2UI = a.instructions, a.servers, a.a2ui
+			agents := e.api.Agents(space.Name)
 			if had == nil {
-				saved, err := e.api.CreateAgent(e.ctx, agent)
-				*made = saved.ID
+				_, err := agents.Create(e.ctx, agent.Name, agent)
+				*made = agent.Name
 				return "Registered the agent " + agent.Name + ".", err
 			}
-			agent.Harness, agent.UpdatedAt = had.Harness, opened
-			_, err := e.api.ReplaceAgent(e.ctx, had.ID, agent)
+			agent.Harness = had.Harness
+			_, err := agents.Replace(e.ctx, had.Name, agent, opened)
 			return "Changed the agent " + agent.Name + ".", err
 		},
 	}
-}
-
-// resolved returns the agent with its provider and MCP servers by their IDs,
-// as the API takes them, where a file may give the beginnings of the IDs or
-// the names, as the CLI takes them.
-func resolved(h held, agent v1.Agent) (v1.Agent, error) {
-	var err error
-	if agent.Provider != "" {
-		agent.Provider, err = client.Find(h.providers, agent.Provider, "model provider",
-			func(p v1.Provider) string { return p.ID }, func(p v1.Provider) string { return p.Name })
-		if err != nil {
-			return agent, err
-		}
-	}
-	for i, ref := range agent.McpServers {
-		agent.McpServers[i], err = client.Find(h.servers, ref, "MCP server",
-			func(s v1.McpServer) string { return s.ID }, func(s v1.McpServer) string { return s.Name })
-		if err != nil {
-			return agent, err
-		}
-	}
-	return agent, nil
 }

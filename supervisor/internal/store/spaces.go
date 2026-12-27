@@ -17,16 +17,7 @@ import (
 // names.
 func (s *Store) Spaces(ctx context.Context) ([]Space, error) {
 	rows, err := s.queries.ListSpaces(ctx)
-	if err != nil {
-		return nil, err
-	}
-	spaces := make([]Space, len(rows))
-	for i, row := range rows {
-		if spaces[i], err = spaceWithAccess(row, nil); err != nil {
-			return nil, err
-		}
-	}
-	return spaces, nil
+	return each(rows, err, spaceWithAccess)
 }
 
 // Space returns the space, also if it is deleted.
@@ -43,8 +34,8 @@ func (s *Store) SpaceNamed(ctx context.Context, name string) (Space, error) {
 // LockedSpace is the space of a name, or that there is none, while no other
 // Supervisor changes it.
 type LockedSpace struct {
-	name    string
-	queries *db.Queries
+	name string
+	holdings
 }
 
 // LockSpace calls change while no other Supervisor changes the space of the
@@ -62,7 +53,7 @@ func (s *Store) LockSpace(ctx context.Context, name string, change func(context.
 	if err := queries.LockSpace(ctx, name); err != nil {
 		return busy(err)
 	}
-	if err := change(ctx, LockedSpace{name: name, queries: queries}); err != nil {
+	if err := change(ctx, LockedSpace{name: name, holdings: holdings{queries}}); err != nil {
 		return busy(err)
 	}
 	return tx.Commit(ctx)
@@ -99,14 +90,14 @@ func (l LockedSpace) Declare(ctx context.Context, id uuid.UUID, declared bool) e
 	return l.queries.DeclareSpace(ctx, db.DeclareSpaceParams{ID: id, Declared: declared})
 }
 
-// PutAccessRule creates the access rule in the space, or replaces the one of
-// its name.
-func (l LockedSpace) PutAccessRule(ctx context.Context, space uuid.UUID, rule AccessRule) (AccessRule, error) {
+// PutAccessRule creates the access rule in its space, or replaces the one of its
+// name.
+func (l LockedSpace) PutAccessRule(ctx context.Context, rule AccessRule) (AccessRule, error) {
 	row, err := l.queries.PutAccessRule(ctx, db.PutAccessRuleParams{
-		SpaceID: space, Name: rule.Name, Role: rule.Role, Claim: rule.Claim, ClaimValues: rule.Values, Declared: rule.Declared,
+		SpaceID: rule.Space, Name: rule.Name, Role: rule.Role, Claim: rule.Claim, ClaimValues: rule.Values, Declared: rule.Declared,
 	})
 	return AccessRule{
-		Name: row.Name, Role: row.Role, Claim: row.Claim, Values: row.ClaimValues, Declared: row.Declared,
+		Space: row.SpaceID, Name: row.Name, Role: row.Role, Claim: row.Claim, Values: row.ClaimValues, Declared: row.Declared,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}, err
 }
@@ -118,33 +109,15 @@ func (l LockedSpace) DeleteAccessRule(ctx context.Context, space uuid.UUID, name
 
 // SecretStores returns the secret stores of the space, in the order of their
 // names.
-func (s *Store) SecretStores(ctx context.Context, space uuid.UUID) ([]SecretStore, error) {
-	return secretStores(ctx, s.queries, space)
-}
-
-// SecretStores is as that of Store.
-func (l LockedSpace) SecretStores(ctx context.Context, space uuid.UUID) ([]SecretStore, error) {
-	return secretStores(ctx, l.queries, space)
-}
-
-func secretStores(ctx context.Context, queries *db.Queries, space uuid.UUID) ([]SecretStore, error) {
-	rows, err := queries.ListSecretStores(ctx, space)
-	if err != nil {
-		return nil, err
-	}
-	stores := make([]SecretStore, len(rows))
-	for i, row := range rows {
-		if stores[i], err = secretStoreFrom(row, nil); err != nil {
-			return nil, err
-		}
-	}
-	return stores, nil
+func (h holdings) SecretStores(ctx context.Context, space uuid.UUID) ([]SecretStore, error) {
+	rows, err := h.queries.ListSecretStores(ctx, space)
+	return each(rows, err, secretStoreFrom)
 }
 
 // SecretStore returns the secret store of the name in the space. It returns
 // ErrNotFound if there is none.
-func (s *Store) SecretStore(ctx context.Context, space uuid.UUID, name string) (SecretStore, error) {
-	return secretStoreFrom(s.queries.GetSecretStore(ctx, db.GetSecretStoreParams{SpaceID: space, Name: name}))
+func (h holdings) SecretStore(ctx context.Context, space uuid.UUID, name string) (SecretStore, error) {
+	return secretStoreFrom(h.queries.GetSecretStore(ctx, db.GetSecretStoreParams{SpaceID: space, Name: name}))
 }
 
 // PutSecretStore creates the secret store in its space, or replaces the one of
@@ -179,9 +152,9 @@ func secretStoreFrom(row db.SecretStore, err error) (SecretStore, error) {
 	return store, json.Unmarshal(row.Token, &store.Token)
 }
 
-// Delete deletes the space with its access rules, its secret stores and its
-// agents, as DeleteAgent does. What is left of the space is deleted next, until
-// EmptySpace records that nothing is.
+// Delete deletes the space with all that it holds, and its agents as DeleteAgent
+// does. What is left of the space is deleted next, until EmptySpace records that
+// nothing is.
 func (l LockedSpace) Delete(ctx context.Context, id uuid.UUID) error {
 	if err := l.queries.DeleteSpace(ctx, id); err != nil {
 		return err
@@ -190,11 +163,6 @@ func (l LockedSpace) Delete(ctx context.Context, id uuid.UUID) error {
 		return err
 	}
 	return l.queries.DeleteAgentsOfSpace(ctx, id)
-}
-
-// DeleteAgentsOf deletes the agents of the space, as DeleteAgent does.
-func (s *Store) DeleteAgentsOf(ctx context.Context, space uuid.UUID) error {
-	return s.queries.DeleteAgentsOfSpace(ctx, space)
 }
 
 // DeletedSpaces returns the deleted spaces in which something may be left.

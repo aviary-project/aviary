@@ -8,7 +8,8 @@ test("changing sign-in keeps administrator controls without transferring ownersh
   const anonymous: Me = { kind: "anyone", admin: true };
   const shared: Session = {
     id: "1",
-    agent_id: "a",
+    space: "s",
+    agent: "a",
     title: "One",
     created_at: "",
     active_at: "",

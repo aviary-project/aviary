@@ -30,7 +30,7 @@ import {
   goOn,
 } from "./background.ts";
 import { changed, follow, tell, timed } from "./events.ts";
-import { agents, id, mcpServers, me, spaces } from "./installation.ts";
+import { agentOf, agents, id, mcpServers, me, spaces } from "./installation.ts";
 import { discount, draft, latency, rollout, signups } from "./surfaces.ts";
 
 const now = Date.now();
@@ -303,7 +303,7 @@ const charted: Item[] = [
     title: "render_chart",
     kind: "other",
     status: "completed",
-    mcp: { server: id(6, 3, 1), tool: "render_chart" },
+    mcp: { server: "charts", tool: "render_chart" },
     content: [{ type: "image", data: chart, mimeType: "image/svg+xml" }],
   }),
   { type: "message", text: "p95 fell from 420ms to 95ms." },
@@ -450,7 +450,7 @@ const opened: Record<string, Opened[]> = {
     ]],
     ["incident-scribe", "지난주 장애 타임라인 정리", 300, ada, [said("지난주 장애 타임라인을 정리해줘.", "타임라인을 `incidents/2026-w49.md`에 정리했습니다.")]],
     ["reviewer", "Review: rate limiter for the public API", 1510, others[0]!, [said("Review the rate limiter for the public API.", "The limiter counts per IP, which a shared NAT will trip. Count per API key instead.")]],
-    ["backend-engineer", "Bump the payment SDK to v4", 1570, ada, [["Bump the payment SDK to v4.", [{ type: "mcp_unsupported", servers: [{ id: id(6, 3, 0), name: "issue-tracker", transport: "sse" }] }, ...work("The changelog first.", { ...run("go get example.com/payments/v4", "go: example.com/payments/v4@v4.0.0: reading https://proxy.example.com/example.com/payments/v4/@v/v4.0.0.mod: 410 Gone"), status: "failed" })], "failed"]]],
+    ["backend-engineer", "Bump the payment SDK to v4", 1570, ada, [["Bump the payment SDK to v4.", [{ type: "mcp_unsupported", servers: [{ name: "issue-tracker", transport: "sse" }] }, ...work("The changelog first.", { ...run("go get example.com/payments/v4", "go: example.com/payments/v4@v4.0.0: reading https://proxy.example.com/example.com/payments/v4/@v/v4.0.0.mod: 410 Gone"), status: "failed" })], "failed"]]],
     ["docs-writer", "API 문서의 예제 코드 갱신", 1690, ada, [updating]],
     ["qa-runner", "Triage last night's checkout errors", 1790, ada, [said("Triage last night's checkout errors.", "All 41 errors are one bug: a nil address on guest checkout.")]],
     ["backend-engineer", "로그 수집 파이프라인 지연 원인 분석", 1950, ada, [
@@ -544,17 +544,15 @@ function timedSince(from: string, items: Item[]): [Item[], string] {
 // The turns of each session, by its ID, oldest first.
 export const turns = new Map<string, Turn[]>();
 
-// A session uses its agent's MCP servers, until it turns others on or some
-// of those off, while it has not ended.
+// A session uses its agent's MCP servers that the space has, until it turns
+// others on or some of those off, while it has not ended.
 export function serversOf(agent: Agent): Pick<Session, "mcp_servers"> {
-  return agent.mcp_servers
-    ? {
-        mcp_servers: agent.mcp_servers.map((server, nth) => ({
-          id: server,
-          name: agent.mcp_server_names![nth]!,
-        })),
-      }
-    : {};
+  const has = agent.mcp_servers?.filter((name) =>
+    mcpServers.some(
+      (server) => server.space === agent.space && server.name === name,
+    ),
+  );
+  return has?.length ? { mcp_servers: has } : {};
 }
 
 export const sessions: Session[] = Object.entries(opened).flatMap(
@@ -624,15 +622,13 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
       const last = told.at(-1)!;
       // What its turns that have ended used, summed.
       const used = told.flatMap((turn) => turn.usage ?? []);
-      const its = agents.find(
-        (other) => other.space === space && other.name === agent,
-      )!;
       return {
         id: session,
-        agent_id: its.id,
+        space,
+        agent,
         title: title || titleOf({ parts: [{ text: saids[0]![0] }] }),
         ...(by !== undefined && { parent_session: id(4, spaceIndex, by) }),
-        ...(!over && serversOf(its)),
+        ...(!over && serversOf(agentOf({ space, agent })!)),
         created_at: told[0]!.created_at,
         active_at: last.created_at,
         owner,
@@ -689,10 +685,12 @@ export const attend: Handler = (url, init) => {
     const asked = searchParams.getAll("agent");
     const selected = agents.filter(
       (agent) =>
-        agent.space === space && (!asked.length || asked.includes(agent.id)),
+        agent.space === space && (!asked.length || asked.includes(agent.name)),
     );
-    const ids = new Set(selected.map(({ id }) => id));
-    const scoped = sessions.filter((s) => ids.has(s.agent_id));
+    const names = new Set(selected.map(({ name }) => name));
+    const scoped = sessions.filter(
+      (s) => s.space === space && names.has(s.agent),
+    );
     const named = searchParams.getAll("id");
     if (named.length) {
       return Response.json({
@@ -706,9 +704,9 @@ export const attend: Handler = (url, init) => {
       if (listed[2] === "/recent") {
         const limit = Number(searchParams.get("limit") ?? 20);
         return Response.json({
-          sessions: selected.flatMap(({ id }) =>
+          sessions: selected.flatMap(({ name }) =>
             rows
-              .filter((s) => s.agent_id === id)
+              .filter((s) => s.agent === name)
               .sort(newest)
               .slice(0, limit)
               .map(summary),
@@ -729,18 +727,20 @@ export const attend: Handler = (url, init) => {
         total: told(rows),
         ...(since &&
           bucket && { buckets: divided(rows, since, until, bucket) }),
-        agents: selected.map(({ id }) => ({
-          agent_id: id,
-          ...told(rows.filter((s) => s.agent_id === id)),
+        agents: selected.map(({ name }) => ({
+          agent: name,
+          ...told(rows.filter((s) => s.agent === name)),
         })),
       });
     }
     return paged(scoped, searchParams);
   }
-  const of = /^\/v1\/agents\/([^/]+)\/sessions$/.exec(pathname);
+  const of = /^\/v1\/spaces\/([^/]+)\/agents\/([^/]+)\/sessions$/.exec(
+    pathname,
+  );
   if (method === "GET" && of) {
     return paged(
-      sessions.filter((session) => session.agent_id === of[1]),
+      sessions.filter(({ space, agent }) => space === of[1] && agent === of[2]),
       searchParams,
     );
   }
@@ -828,10 +828,7 @@ export const attend: Handler = (url, init) => {
     }
     sessions.splice(sessions.indexOf(session), 1);
     turns.delete(session.id);
-    const agent = agents.find((other) => other.id === session.agent_id);
-    if (agent) {
-      tell(agent.space, "deleted", { kind: "session", id: session.id });
-    }
+    tell(session.space, "deleted", { kind: "session", id: session.id });
     return new Response(null, { status: 204 });
   }
   if (part === "mcp-servers" && (method === "PUT" || method === "DELETE")) {
@@ -859,8 +856,8 @@ function queuedOf(told: Turn[], turn: Turn): Queued {
     limit: holding.length,
     sessions: holding.map((other) => ({
       id: other.id,
-      agent_id: other.agent_id,
-      space: agents.find((agent) => agent.id === other.agent_id)!.space,
+      space: other.space,
+      agent: other.agent,
       title: other.title,
       at: at(other),
     })),
@@ -875,7 +872,7 @@ function serve(
   server: string | undefined,
   init?: RequestInit,
 ): Response {
-  const agent = agents.find((other) => other.id === session.agent_id);
+  const agent = agentOf(session);
   if (!agent) return notFound("no such session");
   if (
     !actsIn(me, session) ||
@@ -885,24 +882,21 @@ function serve(
   if (session.ended_at) {
     return refused(409, "session_ended", "the session has ended");
   }
-  const named = (ids: string[]) =>
-    mcpServers
-      .filter((server) => ids.includes(server.id))
-      .map(({ id, name }) => ({ id, name }));
+  const held = mcpServers
+    .filter((other) => other.space === agent.space)
+    .map(({ name }) => name);
   if (method === "DELETE" && !server) {
     // The agent's again.
-    session.mcp_servers = named(agent.mcp_servers ?? []);
+    session.mcp_servers = serversOf(agent).mcp_servers ?? [];
   } else if (method === "PUT" && server) {
-    const found = mcpServers.find(
-      (other) => other.id === server && other.space === agent.space,
-    );
-    if (!found) return notFound("no such MCP server in the agent's space");
+    if (!held.includes(server))
+      return notFound("no such MCP server in the agent's space");
     const { enabled } = JSON.parse(String(init?.body)) as {
       enabled: boolean;
     };
-    const on = (session.mcp_servers ?? []).map((other) => other.id);
-    session.mcp_servers = named(
-      enabled ? [...on, found.id] : on.filter((id) => id !== found.id),
+    const on = (session.mcp_servers ?? []).filter((name) => name !== server);
+    session.mcp_servers = held.filter(
+      (name) => on.includes(name) || (enabled && name === server),
     );
   } else {
     return notFound("no such resource");
@@ -920,7 +914,7 @@ function summary(s: Session): SessionSummary {
   const state = s.last_turn?.state;
   return {
     id: s.id,
-    agent_id: s.agent_id,
+    agent: s.agent,
     title: s.title,
     active_at: s.active_at,
     status: s.ended_at
@@ -1034,12 +1028,15 @@ function matching(of: Session[], asked: URLSearchParams): Session[] {
       if (statuses.length && !statuses.includes(summary(session).status))
         return false;
       if (!text) return true;
-      const agent = agents.find((other) => other.id === session.agent_id);
+      const agent = agentOf(session);
       return (
         session.id.toLowerCase().endsWith(text) ||
-        [session.title, session.owner?.name, agent?.name].some((field) =>
-          field?.toLowerCase().includes(text),
-        )
+        [
+          session.title,
+          session.owner?.name,
+          agent?.name,
+          agent?.display_name,
+        ].some((field) => field?.toLowerCase().includes(text))
       );
     })
     .filter(

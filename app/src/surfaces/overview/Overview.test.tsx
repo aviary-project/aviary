@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { exampleFetch } from "../../example/fetch.ts";
-import { agents, me } from "../../example/installation.ts";
+import { me } from "../../example/installation.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import { cells, open, rows, sidebar } from "../../testing.tsx";
 
@@ -120,7 +120,8 @@ test("keeps the oldest request visible past 499 newer sessions and reads the wai
   for (let n = 0; n < 499; n++) {
     sessions.push({
       id: "newer-" + String(n).padStart(4, "0"),
-      agent_id: waiting.agent_id,
+      space: waiting.space,
+      agent: waiting.agent,
       title: "Newer " + n,
       created_at: newer,
       active_at: newer,
@@ -214,9 +215,7 @@ test("clears an answered request from both windows and their sidebars", async ()
       other.owner?.subject === me.subject &&
       !other.ended_at &&
       other.last_turn?.state === "completed" &&
-      agents.some(
-        (agent) => agent.id === other.agent_id && agent.space === "platform",
-      ),
+      other.space === "platform",
   )!;
   const now = new Date().toISOString();
   const told = turns.get(session.id)!;

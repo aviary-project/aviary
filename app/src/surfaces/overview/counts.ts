@@ -9,6 +9,7 @@ import {
   type WaitingFor,
   waits,
 } from "../../client/api.ts";
+import { byName } from "../../ui/lists.ts";
 import { askedTo, inShort } from "../chat/turn/tool.ts";
 
 // How a session is, for the person: as its status says, or it has ended. One
@@ -54,17 +55,16 @@ export function counted(
 ): Counted[] {
   const rows = new Map<string, Counted>(
     agents.map((agent) => [
-      agent.id,
+      agent.name,
       {
         agent,
-        stats: stats.get(agent.id),
-        asked: asked.get(agent.id),
+        stats: stats.get(agent.name),
+        asked: asked.get(agent.name),
         sessions: [],
       },
     ]),
   );
-  for (const session of recent)
-    rows.get(session.agent_id)?.sessions.push(session);
+  for (const session of recent) rows.get(session.agent)?.sessions.push(session);
   const going = (s?: SessionCounts) =>
     s ? s.running + s.background + s.queued + s.waiting - s.needs_response : -1;
   return [...rows.values()].sort(
@@ -74,7 +74,7 @@ export function counted(
       (b.stats?.failed ?? -1) - (a.stats?.failed ?? -1) ||
       (b.asked?.requests ?? -1) - (a.asked?.requests ?? -1) ||
       (b.stats?.open ?? -1) - (a.stats?.open ?? -1) ||
-      a.agent.name.localeCompare(b.agent.name),
+      byName(a.agent, b.agent),
   );
 }
 

@@ -96,7 +96,7 @@ space, with a token that reads it:
 ```bash
 aviary --space team-a secret-stores create vault \
   --address https://vault.example.com --path team-a/aviary --token-file ./token
-aviary --space team-a providers create --name openai \
+aviary --space team-a providers create openai \
   --url https://api.openai.com/v1 --api-key-ref vault/openai
 ```
 
@@ -156,9 +156,10 @@ space's secret.
 
 ## What is in a space
 
-Providers, MCP servers and agents are registered in a space: `space` in the
-API, `--space` in the `aviary` command, and `default` without either. An
-agent's provider and MCP servers must be in the agent's space.
+Providers, MCP servers and agents are registered in a space, by names of
+their own there: the path names it in the API, and `--space` in the `aviary`
+command, which takes `default` without it. An agent names the provider and the
+MCP servers that it uses, and its turns look them up in its space.
 
 ## Deleting a space
 

@@ -1,7 +1,9 @@
 package app
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,6 +19,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"github.com/google/uuid"
 	credprovider "go.ate.dev/substrate/api/credprovider/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -309,32 +312,64 @@ func (s *supervisor) refused(status int, method, path, body string) string {
 	return refused.Code
 }
 
-// create creates a resource and returns its ID.
-func (s *supervisor) create(path, body string) string {
+// create puts what the body names into the space that it names, or else into the
+// space "default". The kind is as in the paths, such as "agents". It returns the
+// path of what it put, which is below /v1, and that of an agent below /a2a too.
+func (s *supervisor) create(kind, body string) string {
 	s.t.Helper()
-	var created struct{ ID string }
-	if status := s.request("POST", path, body, &created); status != http.StatusCreated {
-		s.t.Fatalf("POST %s %s: status %d, want 201", path, body, status)
+	return s.createAs("", kind, body)
+}
+
+func (s *supervisor) createAs(token, kind, body string) string {
+	s.t.Helper()
+	var given struct{ Space, Name string }
+	if err := json.Unmarshal([]byte(body), &given); err != nil {
+		s.t.Fatalf("%s: %v", body, err)
 	}
-	return created.ID
+	path := "/spaces/" + cmp.Or(given.Space, atespace) + "/" + kind + "/" + given.Name
+	if status, _ := s.requestAs(token, "PUT", "/v1"+path, body, nil); status != http.StatusCreated && status != http.StatusOK {
+		s.t.Fatalf("PUT /v1%s %s: status %d, want 201", path, body, status)
+	}
+	return path
 }
 
-// provider creates a provider with a key and returns its ID.
-func (s *supervisor) provider() string {
-	s.t.Helper()
-	return s.create("/v1/providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"value": "sk-a-key"}}}`)
-}
-
-// agent creates an OpenCode agent with a-model of a new provider, and returns
-// its ID. fields are more fields of the agent, as JSON members, which may
-// replace those.
+// agent puts an OpenCode agent of a new name with a-model of the provider
+// "models", and that provider with a key, and returns the agent's path as create
+// does. fields are more fields of the agent, as JSON members, which may replace
+// those.
 func (s *supervisor) agent(fields ...string) string {
 	s.t.Helper()
-	body := `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "` + s.provider() + `"`
+	return s.agentAs("", fields...)
+}
+
+func (s *supervisor) agentAs(token string, fields ...string) string {
+	s.t.Helper()
+	body := `{"name": "agent-` + strings.ToLower(rand.Text()) + `", "harness": "opencode", "model": "a-model", "provider": "models"`
 	for _, field := range fields {
 		body += ", " + field
 	}
-	return s.create("/v1/agents", body+"}")
+	body += "}"
+	var given struct{ Space string }
+	if err := json.Unmarshal([]byte(body), &given); err != nil {
+		s.t.Fatalf("%s: %v", body, err)
+	}
+	s.createAs(token, "model-providers", `{"space": "`+cmp.Or(given.Space, atespace)+`", "name": "models", "url": "https://models.example.com/v1",
+		"api_key": {"secret": {"value": "sk-a-key"}}}`)
+	return s.createAs(token, "agents", body)
+}
+
+// nameIn returns the name of what is at the path, as create returns it.
+func nameIn(path string) string { return path[strings.LastIndex(path, "/")+1:] }
+
+// idOf returns the ID that the store has for the agent at the path.
+func (i *installation) idOf(agent string) uuid.UUID {
+	i.t.Helper()
+	at := strings.Split(agent, "/")
+	kept, err := i.store.AgentNamed(i.t.Context(), i.space(at[2]).ID, at[4])
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	return kept.ID
 }
 
 // A2A.
@@ -367,7 +402,7 @@ func (s *supervisor) remoteVia(agent string, binding a2a.TransportProtocol, tran
 	if len(extensions) > 0 {
 		client.Transport = asking{strings.Join(extensions, ", "), client.Transport}
 	}
-	served := []*a2a.AgentInterface{a2a.NewAgentInterface(s.api+"/a2a/agents/"+agent, binding)}
+	served := []*a2a.AgentInterface{a2a.NewAgentInterface(s.api+"/a2a"+agent, binding)}
 	remote, err := a2aclient.NewFromEndpoints(context.Background(), served,
 		a2aclient.WithJSONRPCTransport(client), a2aclient.WithRESTTransport(client))
 	if err != nil {

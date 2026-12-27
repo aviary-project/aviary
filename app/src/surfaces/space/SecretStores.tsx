@@ -195,7 +195,7 @@ function Keys({ space, store }: { space: Space; store: SecretStore }) {
                   </span>
                   <span role="cell" className={styles.users}>
                     {users.map(({ name, header, glyph, to }) => (
-                      <span key={`${name} ${header}`}>
+                      <span key={`${to.to} ${name} ${header}`}>
                         <Icon glyph={glyph} size={14} />
                         <Link {...to}>{name}</Link>
                         {header && <small>{header} header</small>}
@@ -293,25 +293,25 @@ function keysOf(
     const { key } = value.store_ref;
     keys.set(key, [...(keys.get(key) ?? []), user]);
   };
-  for (const { id, name, api_key, headers } of providers) {
+  for (const { name, api_key, headers } of providers) {
     const user = {
       name,
       glyph: Cpu,
       to: linkOptions({
         to: "/s/$space/manage/providers/$provider",
-        params: { space, provider: id },
+        params: { space, provider: name },
       }),
     };
     named(api_key, user);
     headers?.forEach((one) => named(one, { ...user, header: one.name }));
   }
-  for (const { id, name, headers } of servers) {
+  for (const { name, headers } of servers) {
     const user = {
       name,
       glyph: Plug,
       to: linkOptions({
         to: "/s/$space/manage/mcp-servers/$server",
-        params: { space, server: id },
+        params: { space, server: name },
       }),
     };
     headers?.forEach((one) => named(one, { ...user, header: one.name }));

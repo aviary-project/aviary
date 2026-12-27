@@ -7,6 +7,7 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import {
+  agentPath,
   type Api,
   type Me,
   pageSize,
@@ -53,7 +54,7 @@ export const sessionsQuery = (
   // space keep the list.
   const { called } = filters;
   return infiniteQueryOptions({
-    // The agents of a list are in the order of their IDs, in whatever
+    // The agents of a list are in the order of their names, in whatever
     // order they were chosen.
     queryKey: [
       "sessions",
@@ -165,10 +166,14 @@ export const farTurnQuery = (api: Api, session: string, id?: string) =>
 
 // The few sessions of an agent that got a message last, of those that
 // have not ended and no agent opened.
-export const recentQuery = (api: Api, agent: string, mine: boolean) =>
+export const recentQuery = (
+  api: Api,
+  of: { space: string; agent: string },
+  mine: boolean,
+) =>
   queryOptions({
-    queryKey: ["sessions", { agent, mine, which: "open", called: false }],
-    queryFn: ({ signal }) => api.recent(agent, mine, signal),
+    queryKey: ["sessions", { ...of, mine, which: "open", called: false }],
+    queryFn: ({ signal }) => api.recent(agentPath(of), mine, signal),
   });
 
 export const sessionQuery = (api: Api, id: string) =>
@@ -248,7 +253,7 @@ export function keepSession(
   const own = owns(me, session);
   for (const query of cache.findAll({ queryKey: ["sessions"] })) {
     const of = query.queryKey[1] as {
-      space?: string;
+      space: string;
       agent?: string;
       agents?: string[];
       mine: boolean;
@@ -260,10 +265,10 @@ export function keepSession(
     // answered. The space stream refreshes these lists together. One that
     // has ended is in none of those that are open.
     if (of.filter && !(session.ended_at && of.which === "open")) continue;
-    if (of.space !== undefined && of.space !== space) continue;
+    if (of.space !== space) continue;
     const listed =
-      (of.agent === undefined || of.agent === session.agent_id) &&
-      (of.agents === undefined || of.agents.includes(session.agent_id)) &&
+      (of.agent === undefined || of.agent === session.agent) &&
+      (of.agents === undefined || of.agents.includes(session.agent)) &&
       (!of.mine || own) &&
       (of.called === undefined || of.called === !!session.parent_session) &&
       (of.which === "both" ||

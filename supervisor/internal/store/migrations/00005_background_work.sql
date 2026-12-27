@@ -8,9 +8,9 @@ create table session_receivers (
     harness_id uuid,
     sandbox_uid text,
     setup bytea,
-    -- The model provider in the setup, whose values the gateway puts into the
-    -- harness's requests. Not a foreign key, since it can be deleted meanwhile.
-    provider_id uuid,
+    -- The name of the model provider in the setup, whose values the gateway puts
+    -- into the harness's requests.
+    provider text,
     control_seq bigint not null default 0,
     through bigint not null default 0,
     required_through bigint not null default 0,

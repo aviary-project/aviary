@@ -196,36 +196,14 @@ func (r *Registry) emptySpaces(ctx context.Context) {
 // later look deletes.
 var errLeft = errors.New("something is left")
 
-// emptySpace deletes what is left of a deleted space once the sessions of its
-// agents have ended and their sandboxes are gone: its MCP servers and model
-// providers, and last its atespace. It returns errLeft until then.
+// emptySpace deletes the atespace of a deleted space, the last of it, once the
+// sessions of its agents have ended and their sandboxes are gone. It returns
+// errLeft until then.
 func (r *Registry) emptySpace(ctx context.Context, space store.Space) error {
-	// One may have been registered while the space was being deleted.
-	if err := r.store.DeleteAgentsOf(ctx, space.ID); err != nil {
-		return err
-	}
 	if used, err := r.store.SpaceInUse(ctx, space.ID); err != nil {
 		return err
 	} else if used {
 		return errLeft
-	}
-	servers, err := r.store.McpServers(ctx, space.ID)
-	if err != nil {
-		return err
-	}
-	for _, server := range servers {
-		if err := r.store.DeleteMcpServer(ctx, server.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-	}
-	providers, err := r.store.Providers(ctx, space.ID)
-	if err != nil {
-		return err
-	}
-	for _, provider := range providers {
-		if err := r.store.DeleteProvider(ctx, provider.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
 	}
 	if err := r.atespaces.DeleteAtespace(ctx, space.Atespace); errors.Is(err, sandbox.ErrNotEmpty) {
 		return errLeft

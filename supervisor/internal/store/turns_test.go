@@ -655,12 +655,9 @@ func TestConcurrentDispatchTurn(t *testing.T) {
 func TestFollowTurn(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	agent, err := st.CreateAgent(ctx, store.Agent{
-		Space: st.space, Name: "an agent", Harness: "codex", Instructions: "Be brief.", Provider: st.provider().ID, Model: "a-model",
+	agent := storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{
+		Space: st.space, Name: "agent", Harness: "codex", Instructions: "Be brief.", Provider: "models", Model: "a-model",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	message := json.RawMessage(`{"messageId": "m-1", "parts": [{"text": "hello,\nagent"}], "role": "ROLE_USER"}`)
 	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), message, 0, nil, store.Person{}, "")
 	if err != nil {
@@ -1339,21 +1336,13 @@ func TestUnfinishedTurns(t *testing.T) {
 func TestOrigins(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	provider := st.provider()
-	var servers []uuid.UUID
+	provider := st.provider("models")
 	for _, name := range []string{"used", "unused"} {
-		server, err := st.CreateMcpServer(ctx, store.McpServer{Space: st.space, Name: name, Transport: store.TransportHTTP, URL: "https://" + name + ".example.com"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		servers = append(servers, server.ID)
+		storetest.Put(t, st.Store, store.LockedSpace.PutMcpServer, store.McpServer{Space: st.space, Name: name, Transport: store.TransportHTTP, URL: "https://" + name + ".example.com"})
 	}
-	agent, err := st.CreateAgent(ctx, store.Agent{
-		Space: st.space, Name: "an agent", Harness: "opencode", Provider: provider.ID, Model: "a-model", McpServers: servers[:1],
+	agent := storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{
+		Space: st.space, Name: "agent", Harness: "opencode", Provider: "models", Model: "a-model", McpServers: []string{"used"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -1368,7 +1357,7 @@ func TestOrigins(t *testing.T) {
 	if err := running(); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RunningProvider while the turn is queued: %v, want ErrNotFound", err)
 	}
-	unknown := store.Origin{SessionID: session.ID, AgentID: agent.ID, Space: "default"}
+	unknown := store.Origin{SessionID: session.ID, Agent: "agent", Space: "default"}
 	if origin, held, err := st.SandboxOrigin(ctx, session.ID); err != nil || origin != unknown || held {
 		t.Errorf("SandboxOrigin while the turn is queued = %+v, %t, %v, want %+v", origin, held, err, unknown)
 	}
@@ -1376,7 +1365,7 @@ func TestOrigins(t *testing.T) {
 	if err := running(); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RunningProvider before the turn is followed: %v, want ErrNotFound", err)
 	}
-	want := store.Origin{TurnID: first.ID, SessionID: session.ID, AgentID: agent.ID, Space: "default"}
+	want := store.Origin{TurnID: first.ID, SessionID: session.ID, Agent: "agent", Space: "default"}
 	if origin, held, err := st.SandboxOrigin(ctx, session.ID); err != nil || origin != want || held {
 		t.Errorf("SandboxOrigin = %+v, %t, %v, want %+v", origin, held, err, want)
 	}
@@ -1386,33 +1375,31 @@ func TestOrigins(t *testing.T) {
 	if running, err := st.SandboxCaller(ctx, session.ID); err != nil || running.Parent != first.ID {
 		t.Errorf("SandboxCaller = %s, %v, want %s", running.Parent, err, first.ID)
 	}
-	if origin, of, err := st.RunningProvider(ctx, session.ID); err != nil || origin != want || of.ID != provider.ID || of.URL != provider.URL {
+	if origin, of, err := st.RunningProvider(ctx, session.ID); err != nil || origin != want || of.Name != "models" || of.URL != provider.URL {
 		t.Errorf("RunningProvider = %+v, %+v, %v, want %+v and the agent's provider", origin, of, err, want)
 	}
-	agent.Provider = st.provider().ID
-	if _, err := st.ReplaceAgent(ctx, agent); err != nil {
-		t.Fatal(err)
-	}
-	if _, of, err := st.RunningProvider(ctx, session.ID); err != nil || of.ID != provider.ID {
+	agent.Provider = st.provider("others").Name
+	storetest.Put(t, st.Store, store.LockedSpace.PutAgent, agent)
+	if _, of, err := st.RunningProvider(ctx, session.ID); err != nil || of.Name != "models" {
 		t.Errorf("RunningProvider once the agent has another = %+v, %v, want that of the turn", of, err)
 	}
-	if origin, server, err := st.RunningMcpServer(ctx, session.ID, servers[0]); err != nil || origin != want || server.ID != servers[0] {
+	if origin, server, err := st.RunningMcpServer(ctx, session.ID, "used"); err != nil || origin != want || server.Name != "used" {
 		t.Errorf("RunningMcpServer = %+v, %+v, %v, want %+v and the agent's server", origin, server, err, want)
 	}
-	if _, _, err := st.RunningMcpServer(ctx, session.ID, servers[1]); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := st.RunningMcpServer(ctx, session.ID, "unused"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RunningMcpServer of a server that the agent does not use: %v, want ErrNotFound", err)
 	}
 	// What the session turns on or off counts at once, in the running turn.
-	if err := st.SetSessionMcpServer(ctx, session.ID, servers[1], true); err != nil {
+	if err := st.SetSessionMcpServer(ctx, session.ID, "unused", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, server, err := st.RunningMcpServer(ctx, session.ID, servers[1]); err != nil || server.ID != servers[1] {
+	if _, server, err := st.RunningMcpServer(ctx, session.ID, "unused"); err != nil || server.Name != "unused" {
 		t.Errorf("RunningMcpServer of a server that the session turned on = %+v, %v", server, err)
 	}
-	if err := st.SetSessionMcpServer(ctx, session.ID, servers[0], false); err != nil {
+	if err := st.SetSessionMcpServer(ctx, session.ID, "used", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.RunningMcpServer(ctx, session.ID, servers[0]); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := st.RunningMcpServer(ctx, session.ID, "used"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RunningMcpServer of a server that the session turned off: %v, want ErrNotFound", err)
 	}
 	if err := st.ResetSessionMcpServers(ctx, session.ID); err != nil {
@@ -1422,7 +1409,7 @@ func TestOrigins(t *testing.T) {
 	if err := running(); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RunningProvider after the turn ended: %v, want ErrNotFound", err)
 	}
-	if _, _, err := st.RunningMcpServer(ctx, session.ID, servers[0]); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := st.RunningMcpServer(ctx, session.ID, "used"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RunningMcpServer after the turn ended: %v, want ErrNotFound", err)
 	}
 	// Neither a turn that has ended nor a queued one is the sandbox's.

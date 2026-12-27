@@ -4,6 +4,7 @@ import { ChevronRight } from "lucide-react";
 import { Fragment } from "react";
 import {
   type Context,
+  displayName,
   fresh,
   type Resources,
   type Usage,
@@ -32,7 +33,7 @@ export function SessionInfo() {
   const api = useApi();
   const session = useSuspenseQuery(sessionQuery(api, id)).data;
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
-  const agent = agents.find((other) => other.id === session.agent_id);
+  const agent = agents.find((other) => other.name === session.agent);
   const { usage, owner, last_turn: last } = session;
   const servers = session.mcp_servers ?? [];
   const context = useContext(id);
@@ -48,11 +49,11 @@ export function SessionInfo() {
           <Link
             className={styles.agent}
             to="/s/$space/agents/$agent"
-            params={{ space, agent: agent.id }}
+            params={{ space, agent: agent.name }}
           >
             <Mark name={agent.name} />
             <span>
-              <strong>{agent.name}</strong>
+              <strong>{displayName(agent)}</strong>
               <small>
                 {agent.harness} · {agent.model}
               </small>
@@ -114,8 +115,8 @@ export function SessionInfo() {
               <div className={styles.servers}>
                 {servers.length > 0 && (
                   <ul>
-                    {servers.map((server) => (
-                      <li key={server.id}>{server.name}</li>
+                    {servers.map((name) => (
+                      <li key={name}>{name}</li>
                     ))}
                   </ul>
                 )}
@@ -160,7 +161,7 @@ export function SessionInfo() {
                         session: caller.session.id,
                       }}
                     >
-                      {caller.agent.name}
+                      {displayName(caller.agent)}
                     </Link>
                   </dd>
                 </>
@@ -179,7 +180,12 @@ export function SessionInfo() {
                   <dd>{dayAndTime(session.ended_at)}</dd>
                 </>
               )}
-              {!agent && <Identifier label="Agent ID" id={session.agent_id} />}
+              {!agent && (
+                <>
+                  <dt>Agent</dt>
+                  <dd>{session.agent}</dd>
+                </>
+              )}
               <Identifier label="Session ID" id={id} />
             </dl>
           </Section>

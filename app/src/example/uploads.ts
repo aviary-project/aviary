@@ -12,8 +12,8 @@ const maxFileBytes = 1024 * 1024;
 // that read a file back: all of it, or its beginning.
 export const upload: Handler = (url, init) => {
   const method = init?.method ?? "GET";
-  const kept = /^\/v1\/agents\/([^/]+)\/files$/.exec(url.pathname);
-  if (method === "POST" && kept) {
+  const to = /^\/v1\/spaces\/[^/]+\/agents\/[^/]+\/files$/;
+  if (method === "POST" && to.test(url.pathname)) {
     const bytes = init?.body as Blob;
     if (bytes.size > maxFileBytes) {
       return refused(413, "file_too_large", "the file is larger than 1 MiB");

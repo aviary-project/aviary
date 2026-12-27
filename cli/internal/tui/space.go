@@ -173,16 +173,16 @@ func (s *spaceScreen) load() tea.Cmd {
 func holdings(e *env, space v1.Space) (held, error) {
 	var h held
 	var err error
-	if h.stores, err = e.api.SecretStores(e.ctx, space.Name); err != nil {
+	if h.stores, err = e.api.SecretStores(space.Name).List(e.ctx); err != nil {
 		return h, err
 	}
-	if h.agents, err = e.api.Agents(e.ctx, space.Name); err != nil {
+	if h.agents, err = e.api.Agents(space.Name).List(e.ctx); err != nil {
 		return h, err
 	}
-	if h.providers, err = e.api.Providers(e.ctx, space.Name); err != nil {
+	if h.providers, err = e.api.Providers(space.Name).List(e.ctx); err != nil {
 		return h, err
 	}
-	h.servers, err = e.api.McpServers(e.ctx, space.Name)
+	h.servers, err = e.api.McpServers(space.Name).List(e.ctx)
 	return h, err
 }
 
@@ -196,7 +196,7 @@ type storesLoaded struct {
 // the space changed can be for them, and does not have them.
 func loadStores(to screen, e *env, space v1.Space) tea.Cmd {
 	return func() tea.Msg {
-		stores, err := e.api.SecretStores(e.ctx, space.Name)
+		stores, err := e.api.SecretStores(space.Name).List(e.ctx)
 		return toMsg{to, storesLoaded{stores, err}}
 	}
 }
@@ -351,12 +351,6 @@ func (s *spaceScreen) fillRecent() {
 	var ids []string
 	for _, session := range s.shown {
 		ids = append(ids, session.ID)
-		agent := session.AgentID
-		for _, each := range s.held.agents {
-			if each.ID == agent {
-				agent = each.Name
-			}
-		}
 		last := ""
 		if session.LastTurn != nil {
 			last = session.LastTurn.State
@@ -364,7 +358,7 @@ func (s *spaceScreen) fillRecent() {
 		if session.EndedAt != nil {
 			last = "ended"
 		}
-		cells = append(cells, []string{agent, session.Title, last, mutedStyle.Render(ago(session.ActiveAt))})
+		cells = append(cells, []string{calledIn(s.held.agents, session.Agent), session.Title, last, mutedStyle.Render(ago(session.ActiveAt))})
 	}
 	s.recent.setTable([]string{"Agent", "Session", "Last turn", "Last activity"}, cells, 1, ids)
 	if len(cells) == 0 {
@@ -380,7 +374,7 @@ func (s *spaceScreen) openRecent() tea.Cmd {
 	}
 	session := s.shown[at]
 	for _, agent := range s.held.agents {
-		if agent.ID == session.AgentID {
+		if agent.Name == session.Agent {
 			return push(newChat(s.env, s.space, agent, session))
 		}
 	}
@@ -392,23 +386,34 @@ func (s *spaceScreen) openRecent() tea.Cmd {
 func (h *held) apply(event client.SpaceEvent) bool {
 	switch {
 	case event.Agent != nil:
-		h.agents = put(h.agents, *event.Agent, func(a v1.Agent) string { return a.ID })
+		h.agents = putNamed(h.agents, *event.Agent, agentName)
 	case event.Provider != nil:
-		h.providers = put(h.providers, *event.Provider, func(p v1.Provider) string { return p.ID })
+		h.providers = putNamed(h.providers, *event.Provider, providerName)
 	case event.McpServer != nil:
-		h.servers = put(h.servers, *event.McpServer, func(m v1.McpServer) string { return m.ID })
+		h.servers = putNamed(h.servers, *event.McpServer, serverName)
 	case event.Deleted == nil:
 		return false
 	case event.Deleted.Kind == "agent":
-		h.agents = without(h.agents, event.Deleted.ID, func(a v1.Agent) string { return a.ID })
-	case event.Deleted.Kind == "provider":
-		h.providers = without(h.providers, event.Deleted.ID, func(p v1.Provider) string { return p.ID })
+		h.agents = without(h.agents, event.Deleted.Name, agentName)
+	case event.Deleted.Kind == "model_provider":
+		h.providers = without(h.providers, event.Deleted.Name, providerName)
 	case event.Deleted.Kind == "mcp_server":
-		h.servers = without(h.servers, event.Deleted.ID, func(m v1.McpServer) string { return m.ID })
+		h.servers = without(h.servers, event.Deleted.Name, serverName)
 	default:
 		return false
 	}
 	return true
+}
+
+func agentName(a v1.Agent) string       { return a.Name }
+func providerName(p v1.Provider) string { return p.Name }
+func serverName(s v1.McpServer) string  { return s.Name }
+
+// putNamed is put for what a space holds, which is in the order of its names.
+func putNamed[T any](items []T, item T, name func(T) string) []T {
+	items = put(items, item, name)
+	slices.SortFunc(items, func(a, b T) int { return strings.Compare(name(a), name(b)) })
+	return items
 }
 
 // put returns the items with the item in place of the one with its ID, or
@@ -424,9 +429,9 @@ func put[T any](items []T, item T, id func(T) string) []T {
 	return items
 }
 
-// without returns the items without the one with the ID, in a copy.
-func without[T any](items []T, gone string, id func(T) string) []T {
-	return slices.DeleteFunc(slices.Clone(items), func(each T) bool { return id(each) == gone })
+// without returns the items without the one of the name, in a copy.
+func without[T any](items []T, gone string, name func(T) string) []T {
+	return slices.DeleteFunc(slices.Clone(items), func(each T) bool { return name(each) == gone })
 }
 
 // open opens the view of the menu's entry.
@@ -447,7 +452,6 @@ func (s *spaceScreen) open(entry int) tea.Cmd {
 
 // entries returns the rows of the menu: each view, with what it holds.
 func (s *spaceScreen) entries() []string {
-	serverNames := serverNamesShown(s.held.servers)
 	names := func(count int, name func(int) string) string {
 		var shown []string
 		for i := 0; i < count && i < 4; i++ {
@@ -460,9 +464,9 @@ func (s *spaceScreen) entries() []string {
 	}
 	h := s.held
 	return []string{
-		pad("Agents", 18) + pad(strconv.Itoa(len(h.agents)), 5) + names(len(h.agents), func(i int) string { return h.agents[i].Name }),
+		pad("Agents", 18) + pad(strconv.Itoa(len(h.agents)), 5) + names(len(h.agents), func(i int) string { return called(h.agents[i]) }),
 		pad("Model providers", 18) + pad(strconv.Itoa(len(h.providers)), 5) + names(len(h.providers), func(i int) string { return h.providers[i].Name }),
-		pad("MCP servers", 18) + pad(strconv.Itoa(len(h.servers)), 5) + names(len(h.servers), func(i int) string { return serverNames[i] }),
+		pad("MCP servers", 18) + pad(strconv.Itoa(len(h.servers)), 5) + names(len(h.servers), func(i int) string { return h.servers[i].Name }),
 		pad("Secret stores", 18) + pad(strconv.Itoa(len(h.stores)), 5) + names(len(h.stores), func(i int) string { return h.stores[i].Name }),
 		pad("Sessions", 18) + mutedStyle.Render("every agent's, the last active first"),
 	}

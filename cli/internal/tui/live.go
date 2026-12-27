@@ -452,10 +452,10 @@ func (s *chatScreen) follow(change spaceChange) tea.Cmd {
 		return nil
 	}
 	switch {
-	case event.Agent != nil && event.Agent.ID == s.agent.ID:
+	case event.Agent != nil && event.Agent.Name == s.agent.Name:
 		s.agent = *event.Agent
 		s.note("the agent changed")
-	case event.Deleted != nil && event.Deleted.Kind == "agent" && event.Deleted.ID == s.agent.ID:
+	case event.Deleted != nil && event.Deleted.Kind == "agent" && event.Deleted.Name == s.agent.Name:
 		s.gone = true
 		s.note("the agent was deleted")
 		s.layout()

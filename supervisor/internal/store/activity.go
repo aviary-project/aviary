@@ -39,11 +39,11 @@ var (
 // harness, and only a loss after this one holds the turn back. From now on the
 // harness's requests get the values of the model provider, also those of the
 // background work that earlier turns left.
-func (s *Store) PrepareSession(ctx context.Context, turn, writer uuid.UUID, uid string, provider uuid.UUID, setup []byte) (ready, fresh bool, err error) {
-	err = s.pool.QueryRow(ctx, `insert into session_receivers as r(session_id, turn_id, setup, provider_id, listening, sandbox_uid)
+func (s *Store) PrepareSession(ctx context.Context, turn, writer uuid.UUID, uid, provider string, setup []byte) (ready, fresh bool, err error) {
+	err = s.pool.QueryRow(ctx, `insert into session_receivers as r(session_id, turn_id, setup, provider, listening, sandbox_uid)
 		select t.session_id, t.id, $3, $5, false, $4 from turns t
 		where t.id = $1 and t.writer_id = $2 and t.state = 'dispatching' and t.ended_at is null
-		on conflict (session_id) do update set setup = $3, provider_id = $5, lost_at = null,
+		on conflict (session_id) do update set setup = $3, provider = $5, lost_at = null,
 		stream_id = case when r.lost_at is null then r.stream_id end,
 		harness_id = case when r.lost_at is null then r.harness_id end
 		where (r.setup = $3 or (not r.busy and greatest(r.tail_until, r.model_until, '-infinity') <= now()))

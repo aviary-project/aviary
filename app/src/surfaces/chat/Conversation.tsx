@@ -34,6 +34,8 @@ import type { ActionPayload } from "@a2ui/web_core";
 import type { Sent } from "../../client/a2a.ts";
 import { ended } from "../../client/turn.ts";
 import {
+  agentPath,
+  displayName,
   pageSize,
   type SurfaceRequest,
   type Turn,
@@ -112,8 +114,9 @@ export function Conversation() {
   const me = useMe();
   const session = useSuspenseQuery(sessionQuery(api, id)).data;
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
-  const agent = agents.find((other) => other.id === session.agent_id);
-  const ground = groundOf(usePlumage(agent?.name));
+  const agent = agents.find((other) => other.name === session.agent);
+  const agentsName = agent ? displayName(agent) : session.agent;
+  const ground = groundOf(usePlumage(session.agent));
   const talk = useTalk();
   const { turns, read, shown, followed, retries } = useTurns(id);
   const waiting = waitingTurn(session);
@@ -148,16 +151,16 @@ export function Conversation() {
   const { stop: stopWork, answer: answerWork } = useWorkActions(id);
 
   // The turns that go on are followed, those of other clients too.
-  const agentId = session.agent_id;
+  const agentAt = agentPath(session);
   const going = read
     .filter((turn) => !ended(turn) && !turn.waiting)
     .map((turn) => turn.id)
     .join(" ");
   useEffect(() => {
     for (const turn of going ? going.split(" ") : []) {
-      void talk.follow(agentId, id, turn);
+      void talk.follow(agentAt, id, turn);
     }
-  }, [talk, agentId, id, going]);
+  }, [talk, agentAt, id, going]);
 
   // The session's newest turn, as the server tells it, may not be as the
   // turns were read: another client sent it or answered what it waited
@@ -372,8 +375,8 @@ export function Conversation() {
     );
   }, []);
   const stop = useCallback(
-    (turn: string) => stopped(turn, talk.stop(agentId, id, turn)),
-    [stopped, talk, agentId, id],
+    (turn: string) => stopped(turn, talk.stop(agentAt, id, turn)),
+    [stopped, talk, agentAt, id],
   );
   // A turn that runs is what the person stops, before a response that the
   // agent began by itself.
@@ -391,15 +394,15 @@ export function Conversation() {
     );
   const answer = useCallback(
     (turn: string, request: string, option: string) =>
-      talk.answer(agentId, id, turn, request, option),
-    [talk, agentId, id],
+      talk.answer(agentAt, id, turn, request, option),
+    [talk, agentAt, id],
   );
   const again = useCallback(
     async (turn: Turn) => {
       atEnd.current = true;
-      await talk.send(agentId, id, sent(turn));
+      await talk.send(agentAt, id, sent(turn));
     },
-    [talk, agentId, id],
+    [talk, agentAt, id],
   );
   // A stream can outlive the screen that sent its message. Keep inputs
   // seen here before the server replaces them with previews.
@@ -436,7 +439,7 @@ export function Conversation() {
       if (!ended(turn)) {
         const target = turn.surface_requests?.find((q) => q.id === surface);
         if (!target) return false;
-        await talk.reply(agentId, id, turn.id, {
+        await talk.reply(agentAt, id, turn.id, {
           surface: target,
           text,
           action: pressed,
@@ -445,14 +448,14 @@ export function Conversation() {
         return true;
       }
       atEnd.current = true;
-      const accepted = await talk.send(agentId, id, {
+      const accepted = await talk.send(agentAt, id, {
         text,
         act: { task: turn.id, surface, action: pressed, data },
       });
       restore(accepted);
       return false;
     },
-    [talk, agentId, id, restore],
+    [talk, agentAt, id, restore],
   );
   const reply = useCallback(
     (
@@ -460,8 +463,8 @@ export function Conversation() {
       surface: SurfaceRequest,
       text: string,
       data?: Record<string, unknown>,
-    ) => talk.reply(agentId, id, turn, { surface, text, data }),
-    [talk, agentId, id],
+    ) => talk.reply(agentAt, id, turn, { surface, text, data }),
+    [talk, agentAt, id],
   );
   const shows = useRef({ showChanges, showBackground });
   useLayoutEffect(() => {
@@ -494,7 +497,7 @@ export function Conversation() {
     session: id,
     turn,
     mine: !turn.sender || isMe(me, turn.sender),
-    agent: agent?.name ?? "the agent",
+    agent: agentsName,
     left: left.get(turn.id),
     stoppedBy:
       turn.cancelled_by && !isMe(me, turn.cancelled_by)
@@ -587,10 +590,10 @@ export function Conversation() {
             <Link
               className={styles.agent}
               to="/s/$space/agents/$agent"
-              params={{ space, agent: agent.id }}
-              title={`${agent.name} · ${agent.harness} · ${agent.model}`}
+              params={{ space, agent: agent.name }}
+              title={`${agentsName} · ${agent.harness} · ${agent.model}`}
             >
-              <span>{agent.name}</span>
+              <span>{agentsName}</span>
               <small>
                 {agent.harness} · {agent.model}
               </small>
@@ -829,9 +832,9 @@ export function Conversation() {
             <Link
               to="/s/$space/chat/new"
               params={{ space }}
-              state={{ agent: agent.id }}
+              state={{ agent: agent.name }}
             >
-              New chat with {agent.name}
+              New chat with {agentsName}
             </Link>
           )}
         </p>
@@ -844,14 +847,12 @@ export function Conversation() {
           // What is written to a session stays with the session.
           key={id}
           draft={draft}
-          agent={agent?.name ?? "the agent"}
+          agent={agentsName}
           onSend={async (message) => {
             atEnd.current = true;
-            await talk.send(session.agent_id, id, message);
+            await talk.send(agentAt, id, message);
           }}
-          onAttach={(file, signal) =>
-            api.upload(session.agent_id, file, signal)
-          }
+          onAttach={(file, signal) => api.upload(agentAt, file, signal)}
           onStop={stopping}
           lead={<Servers space={space} session={session} agent={agent} />}
         />

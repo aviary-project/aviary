@@ -22,7 +22,8 @@ function session(id: string, minute: number, more?: Partial<Session>): Session {
   const at = `2026-12-01T09:${String(minute).padStart(2, "0")}:00Z`;
   return {
     id,
-    agent_id: "reviewer",
+    space: "platform",
+    agent: "reviewer",
     title: id,
     created_at: at,
     active_at: at,
@@ -121,7 +122,10 @@ test("keeps the sessions of others out of the lists of the person's own, and of 
 
 test("keeps the newest sessions of an agent, and a session that was read", () => {
   const queryClient = new QueryClient();
-  const recent = ["sessions", { agent: "reviewer", mine: false }];
+  const recent = [
+    "sessions",
+    { space: "platform", agent: "reviewer", mine: false },
+  ];
   queryClient.setQueryData(
     recent,
     [50, 40, 30, 20, 10].map((minute) => session(`at-${minute}`, minute)),
@@ -133,7 +137,7 @@ test("keeps the newest sessions of an agent, and a session that was read", () =>
     queryClient,
     "platform",
     me,
-    session("other", 58, { agent_id: "qa-runner" }),
+    session("other", 58, { agent: "qa-runner" }),
   );
   expect(
     queryClient.getQueryData<Session[]>(recent)!.map((other) => other.id),
@@ -146,7 +150,7 @@ test("keeps the newest sessions of an agent, and a session that was read", () =>
 });
 
 test("keeps the sessions of other agents out of a list of the sessions of chosen ones", () => {
-  // The agents of a list are in the order of their IDs, whatever order
+  // The agents of a list are in the order of their names, whatever order
   // they were chosen in.
   const chosen = {
     space: "platform",
@@ -163,13 +167,13 @@ test("keeps the sessions of other agents out of a list of the sessions of chosen
     queryClient,
     "platform",
     me,
-    session("f", 55, { agent_id: "docs-writer" }),
+    session("f", 55, { agent: "docs-writer" }),
   );
   keepSession(
     queryClient,
     "platform",
     me,
-    session("g", 56, { agent_id: "qa-runner" }),
+    session("g", 56, { agent: "qa-runner" }),
   );
   expect(pages(queryClient, chosen)).toEqual([
     ["g", "e", "d"],

@@ -96,7 +96,7 @@ export function Activity({
                 key={entry.session.id}
                 space={space}
                 entry={entry}
-                agent={names.get(entry.session.agent_id) ?? "Deleted agent"}
+                agent={names.get(entry.session.agent) ?? entry.session.agent}
               />
             ),
           )}

@@ -126,9 +126,11 @@ func TestEndingWithAQuarantinedTurn(t *testing.T) {
 		t.Fatalf("its turn = %+v", got)
 	}
 	checkRarely(false)
-	if _, err := st.DeleteAgent(ctx, ended.AgentID); err != nil {
-		t.Fatalf("delete the agent: %v", err)
+	agent, err := st.Agent(ctx, ended.AgentID)
+	if err != nil {
+		t.Fatal(err)
 	}
+	storetest.Drop(t, st.Store, store.LockedSpace.DeleteAgent, st.space, agent.Name)
 	if _, err := st.EmptyAgent(ctx, ended.AgentID); err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 
 | Request | Does |
 | --- | --- |
-| `GET /v1/agents/{agent}/sessions` | Lists the agent's sessions, newest first: `{"sessions": […]}`. |
+| `GET /v1/spaces/{space}/agents/{agent}/sessions` | Lists the agent's sessions, newest first: `{"sessions": […]}`. |
 | `GET /v1/spaces/{space}/sessions` | Lists the sessions of the space's agents, as the list of an agent's sessions does. |
 | `GET /v1/spaces/{space}/sessions/recent` | Lists [recent sessions per agent](#recent-sessions-per-agent) in one request. |
 | `GET /v1/spaces/{space}/sessions/stats` | Returns [session statistics](#session-statistics) for the space and each selected agent. |
@@ -55,14 +55,14 @@ one. Where callers sign in, `mine=true` lists only the caller's own.
 only those that have. `called=false` lists only the sessions that clients
 opened, and `called=true` only those that agents opened over A2A, even if the
 session of the calling agent was deleted since. The list of a space's sessions
-also takes `agent`, the ID of one of the space's agents, and lists only that
+also takes `agent`, the name of one of the space's agents, and lists only that
 agent's sessions. Repeat it for more agents.
 
 Both lists apply these filters together before taking a page.
 
 | Query parameter | Which sessions it lists |
 | --- | --- |
-| `q` | The title, agent name or owner's display name contains the text, or the session ID ends with it. A full ID works too. The search ignores case and surrounding whitespace, treats `%` and `_` literally and leaves messages and tool output out of the search. |
+| `q` | The title, the agent's name or display name, or the owner's name contains the text, or the session ID ends with it. A full ID works too. The search ignores case and surrounding whitespace, treats `%` and `_` literally and leaves messages and tool output out of the search. |
 | `status` | Open sessions with this status. Repeat the parameter to include any of the named statuses. With `ended=true` the list is empty. |
 | `needs_response=true` | Open sessions waiting for an answer that the caller can give. |
 
@@ -104,7 +104,8 @@ agents, which the other lists leave out.
 ```json
 {
   "id": "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
-  "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+  "space": "default",
+  "agent": "reviewer",
   "title": "Review the release notes",
   "created_at": "2026-12-01T09:00:01Z",
   "active_at": "2026-12-01T09:00:01Z",
@@ -117,13 +118,14 @@ agents, which the other lists leave out.
     "created_at": "2026-12-01T09:00:01Z",
     "ended_at": "2026-12-01T09:00:12Z"
   },
-  "mcp_servers": [{"id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c", "name": "search"}],
+  "mcp_servers": ["search"],
   "usage": {"total_tokens": 18, "input_tokens": 11, "output_tokens": 7}
 }
 ```
 
 | Field | |
 | --- | --- |
+| `space`, `agent` | The names of the session's agent and of its space. Another agent can have the name of a deleted one, whose sessions have ended. |
 | `title` | The title that a client gave the session. Until one does, it comes from the session's first message: the first line of its text that is not blank, or else the name of its first file, or else its first part as JSON, cut to 200 characters. The title that the harness gives the conversation comes in a [`title` event](#events). |
 | `owner` | Where callers [sign in](../../operate/sign-in.md#sessions), who opened the session: the `issuer` of its token, its `subject` there, and its `name`, as a turn's [`sender`](#turns) has them. |
 | `active_at` | When the session last received a message. |
@@ -136,17 +138,17 @@ agents, which the other lists leave out.
 | `waiting_since` | When the session began to wait for an answer, if it is waiting. Further requests leave it unchanged. |
 | `waiting_for` | What the session asks first, if it is waiting. `kind` is `surface` for an answer on a [surface](a2a.md#surfaces), or `approval` for leave to call a tool, with the `tool_kind`, such as `execute` or `edit`, the harness's `title` of the call, such as the command, and the `description` that the agent gives of what the call is for, each cut to 200 characters and only if told. Read the turn or the [background work](#approvals-of-background-work) for the whole request before answering it. |
 | `background` | What goes on [beside the session's turns](#background-work), if anything does. |
-| `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
+| `mcp_servers` | The names of the [MCP servers](#mcp-servers) on for the session's next turns. None once the session has ended. |
 | `usage` | The [usage](#turns) of the session's turns and [follow-ups](#follow-ups) that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once one reported them. |
 
 ## Recent sessions per agent
 
 `GET /v1/spaces/{space}/sessions/recent` returns a `sessions` array grouped
-by agent ID. Each group contains up to `limit` sessions (1 to 20, default
+by agent. Each group contains up to `limit` sessions (1 to 20, default
 20), newest activity first. The `agent` and `mine` parameters work as for
 the space's session list. An agent with no sessions has no entries.
 
-Each entry gives the `id`, `agent_id`, optional `title`, `active_at`,
+Each entry gives the `id`, `agent`, optional `title`, `active_at`,
 `status` and `needs_response`. The status is one of the open session
 statuses above, `ended` for an archived session or `unknown` if the status
 is unavailable. Only a waiting session the caller can answer has
@@ -170,7 +172,7 @@ page limit.
   },
   "agents": [
     {
-      "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+      "agent": "reviewer",
       "open": 8, "waiting": 3, "needs_response": 2,
       "running": 1, "queued": 1, "failed": 1, "background": 1, "idle": 1,
       "last_active_at": "2026-12-01T11:58:00Z"
@@ -242,8 +244,8 @@ change.
 
 With sign-in enabled, changing servers requires both session ownership
 and edit access to the agent's space. Other readers can see which servers
-are on. Attempts to change them return `403 forbidden`. A server outside
-the agent's space returns `404 not_found`. An ended session returns
+are on. Attempts to change them return `403 forbidden`. A name that no server
+of the agent's space has returns `404 not_found`. An ended session returns
 `409 session_ended`.
 
 ## Turns
@@ -319,8 +321,8 @@ the turn has left the queue.
   "sessions": [
     {
       "id": "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
-      "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
       "space": "default",
+      "agent": "reviewer",
       "title": "Clean the build.",
       "at": ["background", "workspace"]
     }
@@ -497,7 +499,8 @@ session's calls are those turns, newest first:
       },
       "session": {
         "id": "0193a8b1-7c3b-7d10-8f6e-5a4b3c2d1e0f",
-        "agent_id": "0193a8b0-3e51-7a64-9b2f-1d0c4e6a8f73",
+        "space": "default",
+        "agent": "log-reader",
         "title": "Summarize the failed jobs",
         "created_at": "2026-12-01T09:01:05Z",
         "active_at": "2026-12-01T09:01:05Z",
@@ -710,7 +713,7 @@ in its `history`.
 
 ```http
 event: session
-data: {"id": "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4", "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d", "created_at": "2026-12-01T09:00:01Z", "sandbox": "awake", "last_turn": {"id": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "seq": 1, "state": "completed", "created_at": "2026-12-01T09:00:01Z", "ended_at": "2026-12-01T09:00:12Z"}}
+data: {"id": "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4", "space": "default", "agent": "reviewer", "created_at": "2026-12-01T09:00:01Z", "sandbox": "awake", "last_turn": {"id": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "seq": 1, "state": "completed", "created_at": "2026-12-01T09:00:01Z", "ended_at": "2026-12-01T09:00:12Z"}}
 
 event: background
 data: {"work": [], "approvals": [], "tracked": true}

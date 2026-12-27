@@ -38,13 +38,11 @@ func TestQueueSharedAcrossSupervisors(t *testing.T) {
 		return issuer.TokenWith(t, map[string]any{"sub": subject, "groups": []string{"aviary-admins"}})
 	}
 	alice := token("alice")
-	var provider v1.Provider
-	var agent v1.Agent
-	a.requestAs(alice, "POST", "/v1/providers", `{"name":"models","url":"https://models.example.com/v1"}`, &provider)
-	a.requestAs(alice, "POST", "/v1/agents", `{"name":"worker","harness":"opencode","model":"a-model","provider":"`+provider.ID+`"}`, &agent)
+	a.createAs(alice, "model-providers", `{"name":"models","url":"https://models.example.com/v1"}`)
+	agent := a.createAs(alice, "agents", `{"name":"worker","harness":"opencode","model":"a-model","provider":"models"}`)
 	clients := []*a2aclient.Client{
-		a.remoteAs(agent.ID, alice),
-		b.remoteVia(agent.ID, a2a.TransportProtocolJSONRPC, bearing{token("alice"), httpClient.Transport}),
+		a.remoteAs(agent, alice),
+		b.remoteVia(agent, a2a.TransportProtocolJSONRPC, bearing{token("alice"), httpClient.Transport}),
 	}
 	var heads [8]*a2a.Task
 	for j := range heads {
@@ -70,7 +68,7 @@ func TestQueueSharedAcrossSupervisors(t *testing.T) {
 	others := []string{"bob", "cal", "dan", "eve"}
 	var sessions []string
 	for _, user := range others {
-		head := tell(t, a.remoteAs(agent.ID, token(user)), saying("", "hold"))
+		head := tell(t, a.remoteAs(agent, token(user)), saying("", "hold"))
 		i.service.TurnWith(t, string(head.ID)).Tell("started", started)
 		sessions = append(sessions, head.ContextID)
 	}
@@ -95,13 +93,13 @@ func TestQueueSharedAcrossSupervisors(t *testing.T) {
 	}
 	// An agent calling on Alice's behalf cannot use the remaining places.
 	actor := actors.Token(t, "actor/"+first.Sandbox, sandboxURL)
-	refuse(b.sandboxRemote(agent.ID, actor), "sender_queue_full")
+	refuse(b.sandboxRemote(agent, actor), "sender_queue_full")
 
 	// Other owners can still use the reserved places.
 	var last *a2a.Task
 	for j, user := range others {
 		s := []*supervisor{a, b}[j%2]
-		remote := s.remoteAs(agent.ID, token(user))
+		remote := s.remoteAs(agent, token(user))
 		for range 2 {
 			last = tell(t, remote, saying(sessions[j], "next"))
 		}
@@ -119,7 +117,7 @@ func TestQueueSharedAcrossSupervisors(t *testing.T) {
 		t.Fatalf("cancel queued task: %+v, %v", x, err)
 	}
 	refuse(clients[1], "sender_queue_full")
-	tell(t, a.remoteAs(agent.ID, token("eve")), saying(last.ContextID, "again"))
+	tell(t, a.remoteAs(agent, token("eve")), saying(last.ContextID, "again"))
 
 	response, err := httpClient.Get(a.metrics + "/metrics")
 	if err != nil {
@@ -184,8 +182,8 @@ func TestWhatAQueuedTurnWaitsFor(t *testing.T) {
 	// Two places are free, but not for a third session of hers.
 	third := tell(t, s.remoteAs(agent, alice), saying("", "one more"))
 	atWork := []v1.ActiveSession{
-		{ID: first.ContextID, AgentID: agent, Space: "default", Title: "keep working", At: []string{v1.AtTurn}},
-		{ID: shelled.ContextID, AgentID: agent, Space: "default", Title: "leave me files", At: []string{v1.AtWorkspace}},
+		{ID: first.ContextID, Space: "default", Agent: nameIn(agent), Title: "keep working", At: []string{v1.AtTurn}},
+		{ID: shelled.ContextID, Space: "default", Agent: nameIn(agent), Title: "leave me files", At: []string{v1.AtWorkspace}},
 	}
 	if got := why(alice, third); got.WaitsFor != v1.WaitsForSender || got.Limit != 2 || !reflect.DeepEqual(got.Sessions, atWork) {
 		t.Fatalf("her third session: %+v", got)
@@ -235,11 +233,9 @@ func TestSubmissionAcrossSupervisors(t *testing.T) {
 	second.store = storetest.Open(t, i.database)
 	a, b := i.supervisor(), second.supervisor()
 	alice := token("alice")
-	var provider v1.Provider
-	var agent v1.Agent
-	a.requestAs(alice, "POST", "/v1/providers", `{"name":"models","url":"https://models.example.com/v1"}`, &provider)
-	a.requestAs(alice, "POST", "/v1/agents", `{"name":"worker","harness":"opencode","model":"a-model","provider":"`+provider.ID+`"}`, &agent)
-	clients := []*a2aclient.Client{a.remoteAs(agent.ID, alice), b.remoteVia(agent.ID, a2a.TransportProtocolJSONRPC, bearing{token("alice"), httpClient.Transport})}
+	a.createAs(alice, "model-providers", `{"name":"models","url":"https://models.example.com/v1"}`)
+	agent := a.createAs(alice, "agents", `{"name":"worker","harness":"opencode","model":"a-model","provider":"models"}`)
+	clients := []*a2aclient.Client{a.remoteAs(agent, alice), b.remoteVia(agent, a2a.TransportProtocolJSONRPC, bearing{token("alice"), httpClient.Transport})}
 	var session string
 	for range 2 {
 		type response struct {
@@ -293,17 +289,17 @@ func TestSubmissionAcrossSupervisors(t *testing.T) {
 		}
 	}
 	bob := token("bob")
-	if _, err := b.sendAs(bob, agent.ID, other); !errors.Is(err, a2a.ErrUnauthorized) {
+	if _, err := b.sendAs(bob, agent, other); !errors.Is(err, a2a.ErrUnauthorized) {
 		t.Fatal("another administrator reused the message ID in Alice's session", err)
 	}
 	otherSession := saying("", "changed")
 	otherSession.ID = "same"
-	if task := tell(t, b.remoteAs(agent.ID, bob), otherSession); task.ContextID == session {
+	if task := tell(t, b.remoteAs(agent, bob), otherSession); task.ContextID == session {
 		t.Fatal(task)
 	}
 	revoked := issuer.TokenWith(t, map[string]any{"sub": "alice"})
 	other.Parts = []*a2a.Part{a2a.NewTextPart("hello")}
-	if _, err := a.sendAs(revoked, agent.ID, other); err == nil {
+	if _, err := a.sendAs(revoked, agent, other); err == nil {
 		t.Fatal("accepted after revocation")
 	}
 }

@@ -161,10 +161,7 @@ async fn the_agent_is_told_what_is_wrong_with_what_it_draws() {
     // A call that failed is reported, with what went wrong.
     let failed = &data(&events, "tool.call")[0];
     assert_eq!(failed["status"], "failed");
-    assert_eq!(
-        failed["mcp"],
-        json!({"server": "aviary", "slug": "aviary", "tool": "show"})
-    );
+    assert_eq!(failed["mcp"], json!({"server": "aviary", "tool": "show"}));
     assert_eq!(failed["output"]["output"], error);
 
     let wrong = json!({"messages": []});

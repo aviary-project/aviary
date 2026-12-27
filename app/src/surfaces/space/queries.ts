@@ -5,14 +5,14 @@ import type { Api, Versioned } from "../../client/api.ts";
 export const providersQuery = (api: Api, space: string) =>
   queryOptions({
     queryKey: ["providers", space],
-    queryFn: ({ signal }) => api.providers(space, signal),
+    queryFn: ({ signal }) => api.providers(space).list(signal),
   });
 
 // The MCP servers of a space.
 export const serversQuery = (api: Api, space: string) =>
   queryOptions({
     queryKey: ["mcp-servers", space],
-    queryFn: ({ signal }) => api.mcpServers(space, signal),
+    queryFn: ({ signal }) => api.mcpServers(space).list(signal),
   });
 
 // The secret stores of a space.
@@ -34,19 +34,19 @@ export const storeCheckQuery = (api: Api, space: string, store: string) =>
 // A provider as it is when a form of it opens, with its version. It is not
 // read again while the form is open, and is read anew for the next. Those
 // who only read it see it as the list has it, which follows its changes.
-export const providerQuery = (api: Api, id: string) =>
+export const providerQuery = (api: Api, space: string, name: string) =>
   queryOptions({
-    queryKey: ["provider", id],
-    queryFn: ({ signal }) => api.provider(id, signal),
+    queryKey: ["provider", space, name],
+    queryFn: ({ signal }) => api.providers(space).read(name, signal),
     staleTime: Infinity,
     gcTime: 0,
   });
 
 // An MCP server as it is when a form of it opens, likewise.
-export const serverQuery = (api: Api, id: string) =>
+export const serverQuery = (api: Api, space: string, name: string) =>
   queryOptions({
-    queryKey: ["mcp-server", id],
-    queryFn: ({ signal }) => api.mcpServer(id, signal),
+    queryKey: ["mcp-server", space, name],
+    queryFn: ({ signal }) => api.mcpServers(space).read(name, signal),
     staleTime: Infinity,
     gcTime: 0,
   });
@@ -54,11 +54,11 @@ export const serverQuery = (api: Api, id: string) =>
 // What those who only read something see of it: as the list has it, which
 // follows its changes, or as it was read alone until the list has it. There
 // is none once the list, read since, has it no longer.
-export function latest<Kept extends { id: string }>(
+export function latest<Kept extends { name: string }>(
   list: { data: Kept[]; dataUpdatedAt: number },
   one: { data: Versioned<Kept>; dataUpdatedAt: number },
 ): Kept | undefined {
-  const listed = list.data.find(({ id }) => id === one.data.value.id);
+  const listed = list.data.find(({ name }) => name === one.data.value.name);
   if (listed) return listed;
   return list.dataUpdatedAt > one.dataUpdatedAt ? undefined : one.data.value;
 }

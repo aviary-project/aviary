@@ -3,7 +3,7 @@ import { Link, type LinkOptions } from "@tanstack/react-router";
 import { RefreshCw } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useState } from "react";
-import type { Agent } from "../../client/api.ts";
+import { type Agent, displayName } from "../../client/api.ts";
 import page from "../../shell/Page.module.css";
 import { Find } from "../../ui/Find.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -21,7 +21,7 @@ import styles from "./Registry.module.css";
 // What a space has registered of a kind, in a table: where each is, what
 // goes with the requests to it, how many agents use it, and for the space's
 // editors, who check it, how it answers.
-export function Registry<Item extends { id: string; name: string }>({
+export function Registry<Item extends { name: string }>({
   title,
   none,
   about,
@@ -57,12 +57,12 @@ export function Registry<Item extends { id: string; name: string }>({
   const rows = items.toSorted(byName).map((item) => ({ item, ...line(item) }));
   // Only editors have checks. A command has no endpoint to check.
   const checkable = rows.flatMap((row) =>
-    row.check ? [{ id: row.item.id, query: row.check }] : [],
+    row.check ? [{ name: row.item.name, query: row.check }] : [],
   );
   const checks = useQueries({ queries: checkable.map((c) => c.query) });
-  const status = new Map(checkable.map(({ id }, i) => [id, checks[i]!]));
+  const status = new Map(checkable.map(({ name }, i) => [name, checks[i]!]));
   const issues = rows.filter(({ item }) => {
-    const check = status.get(item.id);
+    const check = status.get(item.name);
     return check?.isError || (check?.data && !outcome(check.data, listed).well);
   });
   const unused = rows.filter((row) => row.users.length === 0);
@@ -70,8 +70,8 @@ export function Registry<Item extends { id: string; name: string }>({
     ({ item, users }) =>
       finds(sought, [
         ...known(item),
-        ...users.map((u) => u.name),
-        ...(status.get(item.id)?.data?.[listed] ?? []),
+        ...users.flatMap((user) => [displayName(user), user.name]),
+        ...(status.get(item.name)?.data?.[listed] ?? []),
       ]),
   );
   const providers = listed === "models";
@@ -142,9 +142,9 @@ export function Registry<Item extends { id: string; name: string }>({
           className={styles.table}
         >
           {shown.map(({ item, local, to, glyph, where, carries, users }) => {
-            const check = status.get(item.id);
+            const check = status.get(item.name);
             return (
-              <div role="row" key={item.id} className={table.row}>
+              <div role="row" key={item.name} className={table.row}>
                 <span role="cell" className={table.name}>
                   <span className={styles.tile}>
                     <Icon glyph={glyph} />
@@ -153,7 +153,7 @@ export function Registry<Item extends { id: string; name: string }>({
                     <Link
                       {...to}
                       className={table.link}
-                      aria-current={item.id === chosen ? "true" : undefined}
+                      aria-current={item.name === chosen ? "true" : undefined}
                     >
                       {item.name}
                     </Link>
@@ -167,7 +167,7 @@ export function Registry<Item extends { id: string; name: string }>({
                   role="cell"
                   className={table.cell}
                   data-none={users.length === 0 || undefined}
-                  title={users.map((user) => user.name).join(", ")}
+                  title={users.map(displayName).join(", ")}
                 >
                   <Used agents={users} />
                 </span>

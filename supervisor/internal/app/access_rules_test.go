@@ -371,10 +371,8 @@ func TestMembersOfASpaceOfAnOldName(t *testing.T) {
 	s := i.supervisor()
 	admin, of := groupTokens(t, issuer)
 	member := of("members")
-	var provider, agent struct{ ID string }
-	s.requestAs(admin, "POST", "/v1/providers", `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1"}`, &provider)
-	s.requestAs(admin, "POST", "/v1/agents", `{"space": "team-a", "name": "an agent", "harness": "opencode", "model": "m", "provider": "`+provider.ID+`"}`, &agent)
-	sent := tell(t, s.remoteAs(agent.ID, member), saying("", "hello"))
+	agent := s.agentAs(admin, `"space": "team-a"`)
+	sent := tell(t, s.remoteAs(agent, member), saying("", "hello"))
 	read := func() int {
 		t.Helper()
 		status, _ := s.requestAs(member, "GET", "/v1/sessions/"+sent.ContextID, "", nil)
@@ -393,7 +391,7 @@ func TestMembersOfASpaceOfAnOldName(t *testing.T) {
 	if status := read(); status != http.StatusNotFound {
 		t.Errorf("a member of the new space reads the session of the old one: status %d, want 404", status)
 	}
-	if _, err := s.remoteAs(agent.ID, member).SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying("", "again")}); err == nil {
+	if _, err := s.remoteAs(agent, member).SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying("", "again")}); err == nil {
 		t.Error("the agent of the old space takes a message")
 	}
 }

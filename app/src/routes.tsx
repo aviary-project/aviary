@@ -228,9 +228,11 @@ async function forAgent(
   ]);
 }
 
+// No agent is named -, as one may be named new, and so for what else a space
+// holds.
 const newAgent = createRoute({
   getParentRoute: () => agents,
-  path: "new",
+  path: "-/new",
   loader: ({ context: { api, queryClient }, params }) =>
     forAgent(queryClient, api, params.space),
   component: lazyRouteComponent(
@@ -243,7 +245,9 @@ const agent = createRoute({
   getParentRoute: () => agents,
   path: "$agent",
   loader: ({ context: { api, queryClient }, params }) =>
-    found(queryClient.ensureQueryData(agentQuery(api, params.agent))),
+    found(
+      queryClient.ensureQueryData(agentQuery(api, params.space, params.agent)),
+    ),
   component: lazyRouteComponent(
     () => import("./surfaces/agents/AgentView.tsx"),
     "AgentView",
@@ -257,7 +261,9 @@ const editAgent = createRoute({
   path: "$agent/edit",
   loader: async ({ context: { api, queryClient }, params }) => {
     await forAgent(queryClient, api, params.space);
-    await found(queryClient.ensureQueryData(agentQuery(api, params.agent)));
+    await found(
+      queryClient.ensureQueryData(agentQuery(api, params.space, params.agent)),
+    );
   },
   component: lazyRouteComponent(
     () => import("./surfaces/agents/AgentForm.tsx"),
@@ -321,7 +327,7 @@ const providers = createRoute({
 
 const newProvider = createRoute({
   getParentRoute: () => providers,
-  path: "new",
+  path: "-/new",
   loader: ({ context: { api, queryClient }, params }) =>
     editing(queryClient, api, params.space, "/s/$space/manage/providers"),
   component: lazyRouteComponent(
@@ -334,7 +340,11 @@ const provider = createRoute({
   getParentRoute: () => providers,
   path: "$provider",
   loader: ({ context: { api, queryClient }, params }) =>
-    found(queryClient.ensureQueryData(providerQuery(api, params.provider))),
+    found(
+      queryClient.ensureQueryData(
+        providerQuery(api, params.space, params.provider),
+      ),
+    ),
   component: lazyRouteComponent(
     () => import("./surfaces/space/Providers.tsx"),
     "OneProvider",
@@ -363,7 +373,7 @@ const mcpServers = createRoute({
 
 const newMcpServer = createRoute({
   getParentRoute: () => mcpServers,
-  path: "new",
+  path: "-/new",
   loader: ({ context: { api, queryClient }, params }) =>
     editing(queryClient, api, params.space, "/s/$space/manage/mcp-servers"),
   component: lazyRouteComponent(
@@ -376,7 +386,11 @@ const mcpServer = createRoute({
   getParentRoute: () => mcpServers,
   path: "$server",
   loader: ({ context: { api, queryClient }, params }) =>
-    found(queryClient.ensureQueryData(serverQuery(api, params.server))),
+    found(
+      queryClient.ensureQueryData(
+        serverQuery(api, params.space, params.server),
+      ),
+    ),
   component: lazyRouteComponent(
     () => import("./surfaces/space/McpServers.tsx"),
     "OneMcpServer",
@@ -451,7 +465,10 @@ async function readSession(
     found(queryClient.ensureQueryData(sessionQuery(api, id))),
     queryClient.ensureQueryData(agentsQuery(api, space)),
   ]);
-  if (!agents.some((agent) => agent.id === session.agent_id)) {
+  if (
+    session.space !== space ||
+    !agents.some((agent) => agent.name === session.agent)
+  ) {
     throw notFound();
   }
   await queryClient.ensureInfiniteQueryData(turnsQuery(api, id));
@@ -561,7 +578,7 @@ declare module "@tanstack/react-router" {
     // Whether the person came to the settings from the app, and so goes
     // back to where they were.
     fromApp?: boolean;
-    // The agent with which a new chat begins, by its ID, if the person
+    // The agent with which a new chat begins, by its name, if the person
     // came from the agent.
     agent?: string;
     // Whether a narrow window shows the sessions over the conversation.

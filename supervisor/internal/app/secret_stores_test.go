@@ -138,16 +138,16 @@ func TestSecretStores(t *testing.T) {
 		`{"store_ref": {"name": "vault", "key": "openai"}, "value": "sk"}`,
 		`{"secret_ref": {"name": "openai", "key": "key"}}`,
 	} {
-		if code := s.refused(http.StatusBadRequest, "POST", "/v1/providers", provider(key)); code != "invalid_request" {
+		if code := s.refused(http.StatusBadRequest, "PUT", "/v1/spaces/default/model-providers/models", provider(key)); code != "invalid_request" {
 			t.Errorf("a provider with the key %s: %s, want invalid_request", key, code)
 		}
 	}
-	made := s.create("/v1/providers", provider(`{"store_ref": {"name": "vault", "key": "openai"}}`))
+	made := s.create("model-providers", provider(`{"store_ref": {"name": "vault", "key": "openai"}}`))
 	var read v1.Provider
-	if s.request("GET", "/v1/providers/"+made, "", &read); read.APIKey == nil || read.APIKey.StoreRef == nil || *read.APIKey.StoreRef != (v1.KeyRef{Name: "vault", Key: "openai"}) {
+	if s.request("GET", "/v1"+made, "", &read); read.APIKey == nil || read.APIKey.StoreRef == nil || *read.APIKey.StoreRef != (v1.KeyRef{Name: "vault", Key: "openai"}) {
 		t.Errorf("the provider = %+v, want its key named in the store", read)
 	}
-	given := s.turnOf(s.create("/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+made+`"}`))
+	given := s.turnOf(s.create("agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`))
 	if key, err := s.keyFor(given, url); err != nil || key != "sk-from-the-store" {
 		t.Errorf("the key = %q, %v, want the value in the store without the end of its line", key, err)
 	}

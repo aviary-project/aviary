@@ -122,18 +122,13 @@ func TestATurnStartsWithItsAgentAsItIsThen(t *testing.T) {
 	turn := i.send(d, session, "hello")
 	storetest.Dispatch(t, i.store)
 	r := i.claim(d, turn.ID)
-	provider, err := i.store.CreateProvider(ctx, store.Provider{Space: i.space, Name: "others", URL: "https://others.example.com/v1"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	provider := storetest.Put(t, i.store, store.LockedSpace.PutProvider, store.Provider{Space: i.space, Name: "others", URL: "https://others.example.com/v1"})
 	agent, err := i.store.Agent(ctx, session.AgentID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent.Provider, agent.Model, agent.Instructions = provider.ID, "b-model", "Answer in one word."
-	if _, err := i.store.ReplaceAgent(ctx, agent); err != nil {
-		t.Fatal(err)
-	}
+	agent.Provider, agent.Model, agent.Instructions = "others", "b-model", "Answer in one word."
+	storetest.Put(t, i.store, store.LockedSpace.PutAgent, agent)
 	i.eventually("the turn starts", func() bool {
 		attached, err := d.attempt(ctx, r)
 		return err == nil && attached != nil
@@ -166,6 +161,10 @@ func TestATurnStartsAfterItsAgentChangesInBetween(t *testing.T) {
 	t.Parallel()
 	i := install(t)
 	session := i.session(store.Agent{Instructions: "Be brief."})
+	agent, err := i.store.Agent(ctx, session.AgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var prepares atomic.Int32
 	var lost atomic.Bool
 	target := i.service.Runners.Runner("actor")
@@ -175,12 +174,11 @@ func TestATurnStartsAfterItsAgentChangesInBetween(t *testing.T) {
 		var command struct{ Prepare json.RawMessage }
 		if json.Unmarshal(body, &command) == nil && command.Prepare != nil && prepares.Add(1) == 1 {
 			target.ServeHTTP(httptest.NewRecorder(), req)
-			agent, err := i.store.Agent(ctx, session.AgentID)
-			if err == nil {
+			if err := i.store.LockSpace(ctx, "", func(ctx context.Context, locked store.LockedSpace) error {
 				agent.Instructions = "Answer in one word."
-				_, err = i.store.ReplaceAgent(ctx, agent)
-			}
-			if err != nil {
+				_, err := locked.PutAgent(ctx, agent)
+				return err
+			}); err != nil {
 				t.Error(err)
 			}
 			lost.Store(true)

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,12 +30,8 @@ var (
 	ErrSenderQueueFull = errors.New("sender has too many turns queued")
 	ErrTurnEnded       = errors.New("turn has ended")
 	ErrAgentDeleted    = errors.New("agent is deleted")
-	// ErrInUse means that a provider cannot be deleted because an agent uses
-	// it.
-	ErrInUse = errors.New("in use")
-	// ErrNoProvider and ErrNoMcpServer mean that an agent names a provider or
-	// an MCP server that does not exist.
-	ErrNoProvider  = errors.New("no such provider")
+	// ErrNoMcpServer means that a session cannot turn on an MCP server that its
+	// space does not have.
 	ErrNoMcpServer = errors.New("no such MCP server")
 	// ErrChanged means the caller no longer has the current version.
 	ErrChanged = errors.New("changed")
@@ -106,7 +103,8 @@ const (
 // AccessRule gives a role in a space to the callers whose token has one of the
 // values in the claim.
 type AccessRule struct {
-	Name string `json:"name"`
+	Space uuid.UUID `json:"space_id"`
+	Name  string    `json:"name"`
 	// Role is RoleEditor or RoleMember.
 	Role   string   `json:"role"`
 	Claim  string   `json:"claim"`
@@ -121,7 +119,6 @@ type AccessRule struct {
 // Provider is a model provider: a model endpoint and what the requests to it
 // carry.
 type Provider struct {
-	ID    uuid.UUID
 	Space uuid.UUID
 	Name  string
 	// URL is the base URL of the model endpoint.
@@ -142,17 +139,17 @@ type Provider struct {
 // KeyPlace is where the provider's key is kept: a key that was sealed for it
 // opens only there.
 func (p Provider) KeyPlace() string {
-	return "providers/" + p.ID.String() + "/api_key"
+	return "spaces/" + p.Space.String() + "/model-providers/" + p.Name + "/api_key"
 }
 
 // HeaderPlace is where the value of the provider's header is kept.
 func (p Provider) HeaderPlace(name string) string {
-	return "providers/" + p.ID.String() + "/headers/" + name
+	return "spaces/" + p.Space.String() + "/model-providers/" + p.Name + "/headers/" + name
 }
 
 // HeaderPlace is where the value of the server's header is kept.
 func (s McpServer) HeaderPlace(name string) string {
-	return "mcp_servers/" + s.ID.String() + "/headers/" + name
+	return "spaces/" + s.Space.String() + "/mcp-servers/" + s.Name + "/headers/" + name
 }
 
 // Header is a header of the requests to an endpoint.
@@ -214,7 +211,6 @@ func (s SecretStore) TokenPlace() string {
 
 // McpServer is an MCP server, whose tools agents can use.
 type McpServer struct {
-	ID    uuid.UUID
 	Space uuid.UUID
 	Name  string
 	// Transport is TransportHTTP or TransportStdio.
@@ -255,23 +251,23 @@ func authOr(auth string) string {
 }
 
 type Agent struct {
-	ID          uuid.UUID
-	Space       uuid.UUID
-	Name        string
+	ID    uuid.UUID
+	Space uuid.UUID
+	// Name is the agent's name in the space, which does not change. A deleted
+	// agent has left it to another.
+	Name string
+	// DisplayName is what clients call the agent, if not its name.
+	DisplayName string
 	Description string
 	Harness     string
 	// Instructions, if not empty, are given to the agent before every turn.
 	Instructions string
-	// Provider and Model are the agent's model: a provider and the
-	// provider's name for the model. A deleted agent has no provider once its
-	// sessions have ended.
-	Provider uuid.UUID
-	Model    string
-	// McpServers are the MCP servers that the agent uses, in the order of
-	// the servers, and McpServerNames their names, in the same order. A
-	// request to create or replace the agent gives only McpServers.
-	McpServers     []uuid.UUID
-	McpServerNames []string
+	// Provider and Model are the agent's model: the name of a provider and the
+	// provider's name for the model. McpServers are the names of the MCP servers
+	// that the agent uses. The space may have none of a name.
+	Provider   string
+	Model      string
+	McpServers []string
 	// A2UI reports whether the agent draws A2UI surfaces for the clients
 	// that show them.
 	A2UI bool
@@ -479,12 +475,15 @@ const (
 	// FailureHostNotAllowed means that the agent's model provider is at a
 	// host that the installation does not let sandboxes reach.
 	FailureHostNotAllowed = "host_not_allowed"
+	// FailureNoProvider means that the agent's space has no model provider of
+	// the name that the agent gives.
+	FailureNoProvider = "no_model_provider"
 )
 
 // FailureReasons are the failure reasons.
 var FailureReasons = []string{
 	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureOutOfMemory,
-	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner,
+	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner, FailureHostNotAllowed, FailureNoProvider,
 }
 
 // Usage is the token usage of a turn as reported by its harness. Harnesses
@@ -509,7 +508,9 @@ type Usage struct {
 type Store struct {
 	storage StorageLimits
 	pool    *pool
-	queries *db.Queries
+	holdings
+	// names has the AgentName of each agent whose name was read, by its ID.
+	names *sync.Map
 }
 
 // Open connects to the database at address and checks that its schema suits
@@ -525,7 +526,7 @@ func Open(ctx context.Context, address string) (*Store, error) {
 		return nil, err
 	}
 	pool := &pool{connections: connections, access: newAccess(int64(connections.Config().MaxConns))}
-	return &Store{pool: pool, queries: db.New(pool)}, nil
+	return &Store{pool: pool, holdings: holdings{db.New(pool)}, names: &sync.Map{}}, nil
 }
 
 func connect(ctx context.Context, address string) (*pgxpool.Pool, error) {

@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +21,7 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/driver"
+	"aviary/supervisor/internal/store"
 )
 
 func TestHarnessesAreThoseOfTheInstallation(t *testing.T) {
@@ -30,49 +36,51 @@ func TestHarnessesAreThoseOfTheInstallation(t *testing.T) {
 	}
 }
 
-// What is registered is in a space: the one that the request names, or the one
-// named default. A list can ask for the resources of one space. A resource keeps
-// its space.
-func TestRegisteredResourcesAreInSpaces(t *testing.T) {
+// What a space holds has its name in the space from the path. A request may give
+// the names too, but no others.
+func TestWhatSpacesHoldIsNamed(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	var spaces v1.Spaces
-	if status := s.request("GET", "/v1/spaces", "", &spaces); status != http.StatusOK || len(spaces.Spaces) != 1 || spaces.Spaces[0].Name != "default" {
-		t.Fatalf("GET /v1/spaces: status %d, %+v, want the space default", status, spaces)
+	const (
+		in     = "/v1/spaces/default/"
+		models = in + "model-providers/models"
+		body   = `{"url": "https://models.example.com/v1"}`
+		server = `{"transport": "stdio", "command": "uvx"}`
+	)
+	var put v1.Provider
+	if status := s.request("PUT", models, body, &put); status != http.StatusCreated || put.Space != "default" || put.Name != "models" {
+		t.Fatalf("put a provider: status %d, %+v, want it named by the path", status, put)
 	}
-	var created v1.Provider
-	if status := s.request("POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1"}`, &created); status != http.StatusCreated || created.Space != "default" {
-		t.Fatalf("a provider that names no space: status %d, %+v, want it in the space default", status, created)
-	}
-	server := s.create("/v1/mcp-servers", `{"space": "default", "name": "docs", "transport": "http", "url": "https://docs.example.com/mcp"}`)
-	agent := s.create("/v1/agents", `{"space": "default", "name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+created.ID+`", "mcp_servers": ["`+server+`"]}`)
-	var read v1.Agent
-	if s.request("GET", "/v1/agents/"+agent, "", &read); read.Space != "default" {
-		t.Errorf("agent = %+v, want it in the space default", read)
-	}
-
-	var listed v1.Providers
-	if status := s.request("GET", "/v1/providers?space=default", "", &listed); status != http.StatusOK || len(listed.Providers) != 1 || listed.Providers[0].Space != "default" {
-		t.Errorf("the providers of the space default: status %d, %+v", status, listed)
-	}
-	for _, refused := range []struct{ method, path, body string }{
-		{"POST", "/v1/providers", `{"space": "nowhere", "name": "models", "url": "https://models.example.com/v1"}`},
-		{"GET", "/v1/agents?space=nowhere", ""},
-		{"GET", "/v1/spaces/nowhere/events", ""},
+	for _, test := range []struct {
+		what, method, path, body string
+		status                   int
+		code                     string
+	}{
+		{"another name than the path's", "PUT", models, `{"name": "others", "url": "https://models.example.com/v1"}`, http.StatusBadRequest, "invalid_request"},
+		{"another space than the path's", "PUT", models, `{"space": "elsewhere", "url": "https://models.example.com/v1"}`, http.StatusBadRequest, "invalid_request"},
+		{"a name that is none", "PUT", in + "model-providers/My%20models", body, http.StatusBadRequest, "invalid_request"},
+		{"an MCP server of the name of every agent's own", "PUT", in + "mcp-servers/aviary", server, http.StatusBadRequest, "invalid_request"},
+		{"an MCP server of a long name", "PUT", in + "mcp-servers/" + strings.Repeat("a", 33), server, http.StatusBadRequest, "invalid_request"},
+		{"a provider that is not", "GET", in + "model-providers/others", "", http.StatusNotFound, "not_found"},
+		{"deleting a provider that is not", "DELETE", in + "model-providers/others", "", http.StatusNotFound, "not_found"},
+		{"checking a provider that is not", "POST", in + "model-providers/others/check", "", http.StatusNotFound, "not_found"},
+		{"a provider in no space", "PUT", "/v1/spaces/nowhere/model-providers/models", body, http.StatusNotFound, "not_found"},
+		{"the agents of no space", "GET", "/v1/spaces/nowhere/agents", "", http.StatusNotFound, "not_found"},
+		{"the events of no space", "GET", "/v1/spaces/nowhere/events", "", http.StatusNotFound, "not_found"},
 	} {
-		var refusal v1.Error
-		if status := s.request(refused.method, refused.path, refused.body, &refusal); status != http.StatusNotFound ||
-			refusal != (v1.Error{Code: "not_found", Message: `no space named "nowhere" that you may use`}) {
-			t.Errorf("%s %s: %d %+v, want 404 for no such space", refused.method, refused.path, status, refusal)
+		if code := s.refused(test.status, test.method, test.path, test.body); code != test.code {
+			t.Errorf("%s: %s, want %s", test.what, code, test.code)
 		}
 	}
-	if code := s.refused(http.StatusBadRequest, "PUT", "/v1/providers/"+created.ID,
-		`{"space": "elsewhere", "name": "models", "url": "https://models.example.com/v1"}`); code != "invalid_request" {
-		t.Errorf("PUT of a provider in another space: %s, want invalid_request", code)
+	if status := s.requestIf("", models, body, "If-None-Match", "*"); status != http.StatusPreconditionFailed {
+		t.Errorf("put a provider only if there is none of its name: status %d, want 412", status)
 	}
-	var replaced v1.Provider
-	if s.request("PUT", "/v1/providers/"+created.ID, `{"name": "renamed", "url": "https://models.example.com/v1"}`, &replaced); replaced.Space != "default" || replaced.Name != "renamed" {
-		t.Errorf("a provider replaced without its space = %+v, want it in the space default", replaced)
+	if status := s.request("PUT", models, `{"space": "default", "name": "models", "url": "https://new.example.com/v1"}`, nil); status != http.StatusOK {
+		t.Errorf("put the provider again: status %d, want 200", status)
+	}
+	var listed v1.Providers
+	if s.request("GET", in+"model-providers", "", &listed); len(listed.Providers) != 1 || listed.Providers[0].URL != "https://new.example.com/v1" {
+		t.Errorf("the providers = %+v, want the one that was put last", listed)
 	}
 }
 
@@ -82,12 +90,12 @@ func TestProvidersKeepTheirSecretsToThemselves(t *testing.T) {
 	t.Parallel()
 	i := install(t)
 	s := i.supervisor()
-	id := s.create("/v1/providers", `{"name": "models", "url": "https://models.example.com/v1",
+	id := s.create("model-providers", `{"name": "models", "url": "https://models.example.com/v1",
 		"headers": [{"name": "X-Tenant", "value": "acme"}, {"name": "x-token", "secret": {"value": "t0k3n"}}],
 		"api_key": {"secret": {"value": "sk-a-key"}}}`)
 
 	var raw json.RawMessage
-	if status := s.request("GET", "/v1/providers/"+id, "", &raw); status != http.StatusOK {
+	if status := s.request("GET", "/v1"+id, "", &raw); status != http.StatusOK {
 		t.Fatalf("status %d", status)
 	}
 	var read v1.Provider
@@ -103,7 +111,7 @@ func TestProvidersKeepTheirSecretsToThemselves(t *testing.T) {
 	if strings.Contains(string(raw), "sk-a-key") || strings.Contains(string(raw), "t0k3n") {
 		t.Errorf("the provider shows its secrets: %s", raw)
 	}
-	kept, err := s.store.Provider(t.Context(), uuid.MustParse(id))
+	kept, err := s.store.Provider(t.Context(), s.space("default").ID, "models")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +126,7 @@ func TestProvidersKeepTheirSecretsToThemselves(t *testing.T) {
 	}
 
 	var plain v1.Provider
-	s.request("GET", "/v1/providers/"+s.create("/v1/providers", `{"name": "local", "url": "https://local.example.com/v1",
+	s.request("GET", "/v1"+s.create("model-providers", `{"name": "local", "url": "https://local.example.com/v1",
 		"api_key": {"value": "sk-plain"}}`), "", &plain)
 	if !reflect.DeepEqual(plain.APIKey, &v1.Credential{Value: "sk-plain"}) {
 		t.Errorf("a key in plain text = %+v, want it shown", plain.APIKey)
@@ -131,35 +139,34 @@ func TestProvidersKeepTheirSecretsToThemselves(t *testing.T) {
 func TestReplacedProvidersKeepTheirSecretsAtTheSameURL(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	id := s.create("/v1/providers", `{"name": "models", "url": "https://models.example.com/v1",
+	id := s.create("model-providers", `{"name": "models", "url": "https://models.example.com/v1",
 		"headers": [{"name": "x-tenant", "secret": {"value": "acme"}}], "api_key": {"secret": {"value": "sk-a-key"}}}`)
-	path := "/v1/providers/" + id
-	before, err := s.store.Provider(t.Context(), uuid.MustParse(id))
+	path := "/v1" + id
+	before, err := s.store.Provider(t.Context(), s.space("default").ID, "models")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	var read v1.Provider
 	s.request("GET", path, "", &read)
-	read.Name = "renamed"
 	if status := s.request("PUT", path, encode(t, read), nil); status != http.StatusOK {
 		t.Fatalf("replace with what was read: status %d", status)
 	}
-	after, err := s.store.Provider(t.Context(), uuid.MustParse(id))
+	after, err := s.store.Provider(t.Context(), s.space("default").ID, "models")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.Name != "renamed" || !bytes.Equal(after.APIKey.Sealed, before.APIKey.Sealed) || !bytes.Equal(after.Headers[0].Sealed, before.Headers[0].Sealed) {
+	if !after.UpdatedAt.After(before.UpdatedAt) || !bytes.Equal(after.APIKey.Sealed, before.APIKey.Sealed) || !bytes.Equal(after.Headers[0].Sealed, before.Headers[0].Sealed) {
 		t.Errorf("stored provider = %+v, want its secrets kept", after)
 	}
 
-	elsewhere := `"name": "models", "url": "https://elsewhere.example.com/v1"`
+	elsewhere := `"url": "https://elsewhere.example.com/v1"`
 	s.refused(http.StatusBadRequest, "PUT", path, `{`+elsewhere+`, "api_key": {"secret": {"stored": true}}}`)
 	s.refused(http.StatusBadRequest, "PUT", path, `{`+elsewhere+`, "headers": [{"name": "x-tenant", "secret": {"stored": true}}]}`)
 	if status := s.request("PUT", path, `{`+elsewhere+`}`, nil); status != http.StatusOK {
 		t.Fatalf("replace without the key: status %d", status)
 	}
-	if after, _ = s.store.Provider(t.Context(), uuid.MustParse(id)); !after.APIKey.IsZero() || len(after.Headers) != 0 {
+	if after, _ = s.store.Provider(t.Context(), s.space("default").ID, "models"); !after.APIKey.IsZero() || len(after.Headers) != 0 {
 		t.Errorf("stored provider = %+v, want no key and no headers", after)
 	}
 }
@@ -167,13 +174,13 @@ func TestReplacedProvidersKeepTheirSecretsAtTheSameURL(t *testing.T) {
 // A GET of a provider, an MCP server or an agent tells its version in ETag,
 // which follows its updated_at. A PUT with the version in If-Match replaces
 // the resource only if no one replaced it meanwhile, and one without a
-// version, or with If-Match: *, replaces it whatever its version.
+// version, or with If-Match: *, replaces it whatever its version. A DELETE takes
+// the version alike.
 func TestReplacingWhatWasRead(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	provider := s.provider()
-	server := s.create("/v1/mcp-servers", `{"name": "web", "transport": "stdio", "command": "uvx"}`)
 	agent := s.agent()
+	s.create("mcp-servers", `{"name": "web", "transport": "stdio", "command": "uvx"}`)
 	send := func(method, path, version, body string) (int, string, refusal) {
 		t.Helper()
 		request, err := http.NewRequest(method, s.api+path, strings.NewReader(body))
@@ -195,7 +202,7 @@ func TestReplacingWhatWasRead(t *testing.T) {
 			refusal
 			UpdatedAt time.Time `json:"updated_at"`
 		}
-		if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+		if err := json.NewDecoder(response.Body).Decode(&answer); err != nil && response.StatusCode != http.StatusNoContent {
 			t.Fatal(err)
 		}
 		if tag := response.Header.Get("ETag"); method == "GET" && tag != v1.ETag(answer.UpdatedAt) {
@@ -204,9 +211,9 @@ func TestReplacingWhatWasRead(t *testing.T) {
 		return response.StatusCode, response.Header.Get("ETag"), answer.refusal
 	}
 	for path, body := range map[string]string{
-		"/v1/providers/" + provider: `{"name": "renamed", "url": "https://models.example.com/v1"}`,
-		"/v1/mcp-servers/" + server: `{"name": "renamed", "transport": "stdio", "command": "uvx"}`,
-		"/v1/agents/" + agent:       `{"name": "renamed", "harness": "opencode", "model": "a-model", "provider": "` + provider + `"}`,
+		"/v1/spaces/default/model-providers/models": `{"url": "https://models.example.com/v1"}`,
+		"/v1/spaces/default/mcp-servers/web":        `{"transport": "stdio", "command": "uvx"}`,
+		"/v1" + agent:                               `{"harness": "opencode", "model": "a-model", "provider": "models"}`,
 	} {
 		status, read, _ := send("GET", path, "", "")
 		if status != http.StatusOK || read == "" {
@@ -226,6 +233,144 @@ func TestReplacingWhatWasRead(t *testing.T) {
 				t.Errorf("PUT %s with If-Match %q: status %d", path, version, status)
 			}
 		}
+		if status, _, refused := send("DELETE", path, read, ""); status != http.StatusPreconditionFailed || refused.Code != "changed" {
+			t.Errorf("DELETE %s with the version before: %d %+v, want 412 changed", path, status, refused)
+		}
+		_, now, _ := send("GET", path, "", "")
+		if status, _, _ := send("DELETE", path, now, ""); status != http.StatusNoContent {
+			t.Errorf("DELETE %s with its version: status %d, want 204", path, status)
+		}
+	}
+}
+
+// lateBody is the body of a request that something happens before.
+type lateBody struct {
+	io.Reader
+	before func()
+}
+
+func (b lateBody) Read(p []byte) (int, error) {
+	b.before()
+	return b.Reader.Read(p)
+}
+
+// A space that is deleted and made again while a request into it is on its way is
+// another one, into which nothing gets, and nothing into the old one.
+func TestASpaceMadeAgainDuringARequest(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	s := i.supervisor()
+	s.request("PUT", "/v1/spaces/team-a", "", nil)
+	old := i.space("team-a")
+	again := sync.OnceFunc(func() {
+		for _, method := range []string{"DELETE", "PUT"} {
+			s.request(method, "/v1/spaces/team-a", "", nil)
+		}
+	})
+	const agent = "/v1/spaces/team-a/agents/late"
+	body := lateBody{strings.NewReader(`{"harness": "opencode", "model": "a-model", "provider": "models"}`), again}
+	request, err := http.NewRequest("PUT", s.api+agent, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The API asks for the body once it has found the space.
+	request.Header.Set("Expect", "100-continue")
+	request.Header.Set("Content-Type", "application/json")
+	response, err := (&http.Transport{ExpectContinueTimeout: patience}).RoundTrip(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var refused refusal
+	if err := json.NewDecoder(response.Body).Decode(&refused); err != nil || response.StatusCode != http.StatusPreconditionFailed || refused.Code != "changed" {
+		t.Errorf("PUT into a space that was made again meanwhile: %d %+v, want 412 changed", response.StatusCode, refused)
+	}
+	if i.space("team-a").ID == old.ID {
+		t.Fatal("the space was not made again")
+	}
+	s.refused(http.StatusNotFound, "GET", agent, "")
+	eventually(t, "nothing is left of the old space", func() bool { return !i.service.Atespace(old.Atespace) })
+}
+
+// A PUT whose resource another changes while the API reads what it names, as in a
+// slow secret store, is refused, and so is one that is only to create it.
+func TestAnotherChangeDuringARequest(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	const models = "/v1/spaces/default/model-providers/"
+	vault := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.request("PUT", models+path.Base(r.URL.Path), `{"url": "https://theirs.example.com/v1"}`, nil)
+		w.Write([]byte(`{"data": {"data": {"key": "sk"}}}`))
+	}))
+	t.Cleanup(vault.Close)
+	for name, code := range map[string]string{"created": "exists", "put": "changed"} {
+		s.create("secret-stores", `{"name": "`+name+`", "vault": {"address": "`+vault.URL+`", "path": "`+name+`", "token": {"value": "a-token"}}}`)
+		mine := `{"url": "https://mine.example.com/v1", "api_key": {"store_ref": {"name": "` + name + `", "key": "key"}}}`
+		request, err := http.NewRequest("PUT", s.api+models+name, strings.NewReader(mine))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		if name == "created" {
+			request.Header.Set("If-None-Match", "*")
+		}
+		response, err := httpClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var refused refusal
+		if err := json.NewDecoder(response.Body).Decode(&refused); err != nil || response.StatusCode != http.StatusPreconditionFailed || refused.Code != code {
+			t.Errorf("PUT of the provider %s: %d %+v, want 412 %s", name, response.StatusCode, refused, code)
+		}
+		var kept v1.Provider
+		if s.request("GET", models+name, "", &kept); kept.URL != "https://theirs.example.com/v1" {
+			t.Errorf("the provider %s = %+v, want the other's", name, kept)
+		}
+	}
+}
+
+// Nothing has a name that is no text to the database, and nothing fails over one.
+func TestNamesThatAreNoText(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	for _, test := range []struct {
+		method, path, body string
+		status             int
+	}{
+		{"GET", "/v1/spaces/%00/agents", "", http.StatusNotFound},
+		{"GET", "/v1/spaces/default/agents/%00", "", http.StatusNotFound},
+		{"DELETE", "/v1/spaces/default/model-providers/%ff", "", http.StatusNotFound},
+		{"GET", "/a2a/spaces/default/agents/%00/.well-known/agent-card.json", "", http.StatusNotFound},
+		{"GET", "/v1/spaces/default/sessions?agent=%00", "", http.StatusBadRequest},
+		{"POST", "/v1/spaces/default/model-providers/check", `{"name": "\u0000", "url": "https://models.example.com/v1"}`, http.StatusBadRequest},
+	} {
+		s.refused(test.status, test.method, test.path, test.body)
+	}
+}
+
+// The conversations of a deleted agent are not those of another that has its name
+// now.
+func TestAnotherAgentOfTheName(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	s := i.supervisor()
+	agent := s.agent(`"name": "reviewer"`)
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	before := tell(t, remote, saying("", "hello"))
+	if status := s.request("DELETE", "/v1"+agent, "", nil); status != http.StatusNoContent {
+		t.Fatalf("delete the agent: status %d", status)
+	}
+	s.agent(`"name": "reviewer"`)
+	if _, err := remote.GetTask(context.Background(), &a2a.GetTaskRequest{ID: before.ID}); !errors.Is(err, a2a.ErrTaskNotFound) {
+		t.Errorf("a task of the agent before: %v, want that there is none", err)
+	}
+	if _, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying(before.ContextID, "go on")}); err == nil {
+		t.Error("the agent takes a message in a context of the one before")
+	}
+	var listed v1.Sessions
+	if s.request("GET", "/v1"+agent+"/sessions", "", &listed); len(listed.Sessions) != 0 {
+		t.Errorf("the sessions of the agent = %+v, want none", listed.Sessions)
 	}
 }
 
@@ -236,16 +381,17 @@ func TestSecretsNeedAnEncryptionKey(t *testing.T) {
 	i := install(t)
 	i.keys = nil
 	s := i.supervisor()
-	s.refused(http.StatusBadRequest, "POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1",
+	s.refused(http.StatusBadRequest, "PUT", "/v1/spaces/default/model-providers/models", `{"url": "https://models.example.com/v1",
 		"api_key": {"secret": {"value": "sk-a-key"}}}`)
-	s.create("/v1/providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": {"value": "sk-a-key"}}`)
+	s.create("model-providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": {"value": "sk-a-key"}}`)
 }
 
 func TestInvalidProvidersAreRefused(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
+	const models = "/v1/spaces/default/model-providers/models"
 	for _, body := range []string{
-		`{"url": "https://models.example.com"}`,
+		`{"name": "models"}`,
 		`{"name": "models", "url": "ftp://models.example.com"}`,
 		`{"name": "models", "url": "https://user:secret@models.example.com"}`,
 		`{"name": "models", "url": "https://models.example.com/v1?key=secret"}`,
@@ -269,28 +415,28 @@ func TestInvalidProvidersAreRefused(t *testing.T) {
 		`{"name": "models", "url": "https://models.example.com", "unknown": true}`,
 		`not JSON`,
 	} {
-		if code := s.refused(http.StatusBadRequest, "POST", "/v1/providers", body); code != "invalid_request" {
+		if code := s.refused(http.StatusBadRequest, "PUT", models, body); code != "invalid_request" {
 			t.Errorf("%s: code %q", body, code)
 		}
 	}
 	// Sandboxes reach only the hosts that the installation allows: here
 	// those of https URLs at the default port.
-	for _, refused := range []struct{ path, body string }{
-		{"/v1/providers", `{"name": "models", "url": "http://models.example.com/v1"}`},
-		{"/v1/providers", `{"name": "models", "url": "https://models.example.com:8443/v1"}`},
-		{"/v1/providers/check", `{"name": "models", "url": "http://models.example.com/v1"}`},
-		{"/v1/mcp-servers", `{"name": "web", "transport": "http", "url": "http://tools.example.com/mcp"}`},
+	for _, refused := range []struct{ method, path, body string }{
+		{"PUT", models, `{"url": "http://models.example.com/v1"}`},
+		{"PUT", models, `{"url": "https://models.example.com:8443/v1"}`},
+		{"POST", "/v1/spaces/default/model-providers/check", `{"url": "http://models.example.com/v1"}`},
+		{"PUT", "/v1/spaces/default/mcp-servers/web", `{"transport": "http", "url": "http://tools.example.com/mcp"}`},
 	} {
-		if code := s.refused(http.StatusBadRequest, "POST", refused.path, refused.body); code != "host_not_allowed" {
-			t.Errorf("%s %s: code %q, want host_not_allowed", refused.path, refused.body, code)
+		if code := s.refused(http.StatusBadRequest, refused.method, refused.path, refused.body); code != "host_not_allowed" {
+			t.Errorf("%s %s %s: code %q, want host_not_allowed", refused.method, refused.path, refused.body, code)
 		}
 	}
 	var headers []v1.Header
 	for range 16 {
 		headers = append(headers, v1.Header{Name: "x-" + uuid.NewString(), Credential: v1.Credential{Value: "1"}})
 	}
-	s.refused(http.StatusBadRequest, "POST", "/v1/providers", encode(t, map[string]any{
-		"name": "models", "url": "https://models.example.com", "headers": headers,
+	s.refused(http.StatusBadRequest, "PUT", models, encode(t, map[string]any{
+		"url": "https://models.example.com", "headers": headers,
 	}))
 }
 
@@ -299,7 +445,7 @@ func TestInvalidProvidersAreRefused(t *testing.T) {
 func TestRequestBodiesMustBeJSON(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	request, err := http.NewRequest("POST", s.api+"/v1/providers", nil)
+	request, err := http.NewRequest("PUT", s.api+"/v1/spaces/default/model-providers/models", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,126 +463,126 @@ func TestRequestBodiesMustBeJSON(t *testing.T) {
 	}
 }
 
-func TestAProviderInUseIsNotDeleted(t *testing.T) {
+// An agent keeps the names of its model provider and its MCP servers whether its
+// space has them or not. Its turns go without a server that is not there, and fail
+// without the provider.
+func TestAnAgentThatNamesWhatIsNotThere(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	agent := s.agent()
+	s.create("mcp-servers", `{"name": "files", "transport": "stdio", "command": "uvx"}`)
+	agent := s.agent(`"mcp_servers": ["web", "files"]`)
+	if given := s.turnOf(agent); len(given.McpServers) != 1 || given.McpServers[0].Name != "files" {
+		t.Errorf("the servers of the turn = %+v, want only files", given.McpServers)
+	}
+	for _, path := range []string{"model-providers/models", "mcp-servers/files"} {
+		if status := s.request("DELETE", "/v1/spaces/default/"+path, "", nil); status != http.StatusNoContent {
+			t.Fatalf("delete %s: status %d, want 204", path, status)
+		}
+	}
 	var read v1.Agent
-	s.request("GET", "/v1/agents/"+agent, "", &read)
-	if code := s.refused(http.StatusConflict, "DELETE", "/v1/providers/"+read.Provider, ""); code != "provider_in_use" {
-		t.Errorf("code %q", code)
+	if s.request("GET", "/v1"+agent, "", &read); read.Provider != "models" || !slices.Equal(read.McpServers, []string{"web", "files"}) {
+		t.Errorf("the agent = %+v, want the names that it was given", read)
 	}
-	if status := s.request("DELETE", "/v1/agents/"+agent, "", nil); status != http.StatusNoContent {
-		t.Fatalf("delete the agent: status %d", status)
+	sent := tell(t, s.remote(agent, a2a.TransportProtocolHTTPJSON), saying("", "hello"))
+	var session v1.Session
+	eventually(t, "the turn ends", func() bool {
+		s.request("GET", "/v1/sessions/"+sent.ContextID, "", &session)
+		return session.LastTurn != nil && session.LastTurn.EndedAt != nil
+	})
+	if failure := session.LastTurn.Failure; failure == nil || failure.Reason != store.FailureNoProvider || !strings.Contains(failure.Message, "models") {
+		t.Errorf("the turn without a provider failed with %+v, want no_model_provider", failure)
 	}
-	if status := s.request("DELETE", "/v1/providers/"+read.Provider, "", nil); status != http.StatusNoContent {
-		t.Fatalf("delete the provider: status %d", status)
-	}
-	s.refused(http.StatusNotFound, "GET", "/v1/providers/"+read.Provider, "")
-	s.refused(http.StatusNotFound, "GET", "/v1/providers/not-an-id", "")
 }
 
 func TestMcpServers(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	web := s.create("/v1/mcp-servers", `{"name": "Web search", "transport": "http", "url": "https://mcp.example.com/mcp",
+	web := s.create("mcp-servers", `{"name": "web-search", "transport": "http", "url": "https://mcp.example.com/mcp",
 		"headers": [{"name": "authorization", "secret": {"value": "Bearer secret"}}, {"name": "x-region", "value": "eu"}]}`)
-	files := s.create("/v1/mcp-servers", `{"name": "files", "transport": "stdio", "command": "npx",
+	s.create("mcp-servers", `{"name": "files", "transport": "stdio", "command": "npx",
 		"args": ["-y", "@modelcontextprotocol/server-filesystem", "/home"], "env": {"LOG_LEVEL": "debug"}}`)
 
 	var listed v1.McpServers
-	s.request("GET", "/v1/mcp-servers", "", &listed)
+	s.request("GET", "/v1/spaces/default/mcp-servers", "", &listed)
 	if len(listed.McpServers) != 2 {
 		t.Fatalf("servers = %+v", listed.McpServers)
 	}
-	shown, stdio := listed.McpServers[0], listed.McpServers[1]
-	if shown.ID != web || shown.Transport != "http" || !reflect.DeepEqual(shown.Headers, []v1.Header{
+	stdio, shown := listed.McpServers[0], listed.McpServers[1]
+	if shown.Name != "web-search" || shown.Transport != "http" || !reflect.DeepEqual(shown.Headers, []v1.Header{
 		{Name: "authorization", Credential: v1.Credential{Secret: &v1.Secret{Stored: true}}}, {Name: "x-region", Credential: v1.Credential{Value: "eu"}},
 	}) {
 		t.Errorf("http server = %+v", shown)
 	}
-	if stdio.ID != files || stdio.Command != "npx" || len(stdio.Args) != 3 || stdio.Env["LOG_LEVEL"] != "debug" {
+	if stdio.Name != "files" || stdio.Command != "npx" || len(stdio.Args) != 3 || stdio.Env["LOG_LEVEL"] != "debug" {
 		t.Errorf("stdio server = %+v", stdio)
 	}
 
 	// A stored secret is kept while the URL stays the same.
-	if status := s.request("PUT", "/v1/mcp-servers/"+web, `{"name": "search", "transport": "http",
-		"url": "https://mcp.example.com/mcp", "headers": [{"name": "authorization", "secret": {"stored": true}}]}`, nil); status != http.StatusOK {
+	if status := s.request("PUT", "/v1"+web, `{"transport": "http", "url": "https://mcp.example.com/mcp",
+		"headers": [{"name": "authorization", "secret": {"stored": true}}]}`, nil); status != http.StatusOK {
 		t.Fatalf("replace: status %d", status)
 	}
-	stored, err := s.store.McpServer(t.Context(), uuid.MustParse(web))
+	stored, err := s.store.McpServer(t.Context(), s.space("default").ID, "web-search")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if value, err := s.keys.Open(stored.Headers[0].Sealed, stored.HeaderPlace("authorization")); stored.Name != "search" || err != nil || value != "Bearer secret" {
+	if value, err := s.keys.Open(stored.Headers[0].Sealed, stored.HeaderPlace("authorization")); err != nil || value != "Bearer secret" {
 		t.Errorf("stored server = %+v, whose header opens as %q, %v", stored, value, err)
 	}
 
 	for _, body := range []string{
-		`{"name": "a", "url": "https://mcp.example.com"}`,
-		`{"name": "a", "transport": "sse", "url": "https://mcp.example.com"}`,
-		`{"name": "a", "transport": "http", "url": "https://mcp.example.com", "command": "npx"}`,
-		`{"name": "a", "transport": "stdio"}`,
-		`{"name": "a", "transport": "stdio", "command": "npx", "url": "https://mcp.example.com"}`,
-		`{"name": "a", "transport": "stdio", "command": "npx", "env": {"1A": "b"}}`,
-		`{"name": "a", "transport": "stdio", "command": "npx", "args": ["a\u0000b"]}`,
+		`{"url": "https://mcp.example.com"}`,
+		`{"transport": "sse", "url": "https://mcp.example.com"}`,
+		`{"transport": "http", "url": "https://mcp.example.com", "command": "npx"}`,
+		`{"transport": "stdio"}`,
+		`{"transport": "stdio", "command": "npx", "url": "https://mcp.example.com"}`,
+		`{"transport": "stdio", "command": "npx", "env": {"1A": "b"}}`,
+		`{"transport": "stdio", "command": "npx", "args": ["a\u0000b"]}`,
 	} {
-		s.refused(http.StatusBadRequest, "POST", "/v1/mcp-servers", body)
-	}
-
-	// An agent that uses a deleted server goes on without it.
-	agent := s.agent(`"mcp_servers": ["` + web + `", "` + files + `"]`)
-	if status := s.request("DELETE", "/v1/mcp-servers/"+web, "", nil); status != http.StatusNoContent {
-		t.Fatalf("delete: status %d", status)
-	}
-	var read v1.Agent
-	s.request("GET", "/v1/agents/"+agent, "", &read)
-	if !slices.Equal(read.McpServers, []string{files}) {
-		t.Errorf("servers of the agent = %v, want %v", read.McpServers, files)
+		s.refused(http.StatusBadRequest, "PUT", "/v1/spaces/default/mcp-servers/a", body)
 	}
 }
 
 func TestAgents(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	provider := s.provider()
-	server := s.create("/v1/mcp-servers", `{"name": "files", "transport": "stdio", "command": "uvx", "args": ["mcp-server-time"]}`)
-	id := s.create("/v1/agents", `{"name": "Reviewer", "description": "Reviews changes", "harness": "codex",
-		"instructions": "Be brief.", "provider": "`+provider+`", "model": "a-model", "mcp_servers": ["`+server+`"],
+	reviewer := s.create("agents", `{"name": "reviewer", "display_name": "The reviewer", "description": "Reviews changes", "harness": "codex",
+		"instructions": "Be brief.", "provider": "models", "model": "a-model", "mcp_servers": ["web", "files"],
 		"examples": ["Review this", "뭐가 바뀌었어?"], "look": "wren"}`)
 
 	var read v1.Agent
-	if status := s.request("GET", "/v1/agents/"+id, "", &read); status != http.StatusOK {
+	if status := s.request("GET", "/v1"+reviewer, "", &read); status != http.StatusOK {
 		t.Fatalf("status %d", status)
 	}
-	if read.Name != "Reviewer" || read.Description != "Reviews changes" || read.Harness != "codex" || read.Instructions != "Be brief." ||
-		read.Provider != provider || read.Model != "a-model" || !slices.Equal(read.McpServers, []string{server}) ||
-		!slices.Equal(read.McpServerNames, []string{"files"}) || !slices.Equal(read.Examples, []string{"Review this", "뭐가 바뀌었어?"}) ||
+	if read.Space != "default" || read.Name != "reviewer" || read.DisplayName != "The reviewer" || read.Description != "Reviews changes" ||
+		read.Harness != "codex" || read.Instructions != "Be brief." || read.Provider != "models" || read.Model != "a-model" ||
+		!slices.Equal(read.McpServers, []string{"web", "files"}) || !slices.Equal(read.Examples, []string{"Review this", "뭐가 바뀌었어?"}) ||
 		read.Look != "wren" {
 		t.Errorf("agent = %+v", read)
 	}
 
 	// The harness does not change.
-	replaced := `"name": "Reviewer", "provider": "` + provider + `", "model": "b-model"`
-	s.refused(http.StatusBadRequest, "PUT", "/v1/agents/"+id, `{`+replaced+`, "harness": "opencode"}`)
+	replaced := `"provider": "models", "model": "b-model"`
+	s.refused(http.StatusBadRequest, "PUT", "/v1"+reviewer, `{`+replaced+`, "harness": "opencode"}`)
 	var changed v1.Agent
-	if status := s.request("PUT", "/v1/agents/"+id, `{`+replaced+`}`, &changed); status != http.StatusOK {
+	if status := s.request("PUT", "/v1"+reviewer, `{`+replaced+`}`, &changed); status != http.StatusOK {
 		t.Fatalf("replace: status %d", status)
 	}
-	if changed.Harness != "codex" || changed.Model != "b-model" || changed.Description != "" || len(changed.McpServers) != 0 ||
-		len(changed.Examples) != 0 || changed.Look != "" {
+	if changed.Harness != "codex" || changed.Model != "b-model" || changed.DisplayName != "" || changed.Description != "" ||
+		len(changed.McpServers) != 0 || len(changed.Examples) != 0 || changed.Look != "" {
 		t.Errorf("replaced agent = %+v", changed)
 	}
 
-	model := `"name": "a", "model": "a-model", "provider": "` + provider + `"`
+	const model = `"model": "a-model", "provider": "models"`
 	for _, body := range []string{
 		`{` + model + `}`,
 		`{` + model + `, "harness": "claude-code"}`,
-		`{"name": "a", "harness": "opencode", "model": "a-model", "provider": "` + uuid.NewString() + `"}`,
-		`{"name": "a", "harness": "opencode", "model": "a-model", "provider": "a provider"}`,
-		`{"name": "a", "harness": "opencode", "provider": "` + provider + `"}`,
-		`{` + model + `, "harness": "opencode", "mcp_servers": ["` + uuid.NewString() + `"]}`,
-		`{` + model + `, "harness": "opencode", "mcp_servers": ["` + server + `", "` + server + `"]}`,
+		`{"harness": "opencode", "model": "a-model"}`,
+		`{"harness": "opencode", "model": "a-model", "provider": "a provider"}`,
+		`{"harness": "opencode", "provider": "models"}`,
+		`{` + model + `, "harness": "opencode", "mcp_servers": ["a server"]}`,
+		`{` + model + `, "harness": "opencode", "mcp_servers": ["files", "files"]}`,
+		`{` + model + `, "harness": "opencode", "display_name": "` + strings.Repeat("é", 101) + `"}`,
 		`{` + model + `, "harness": "opencode", "examples": ["1", "2", "3", "4", "5", "6", "7"]}`,
 		`{` + model + `, "harness": "opencode", "examples": ["Review this", " "]}`,
 		`{` + model + `, "harness": "opencode", "examples": ["` + strings.Repeat("é", 501) + `"]}`,
@@ -444,24 +590,33 @@ func TestAgents(t *testing.T) {
 		`{` + model + `, "harness": "opencode", "look": "` + strings.Repeat("é", 33) + `"}`,
 		`{` + model + `, "harness": "opencode", "look": "\u0000"}`,
 	} {
-		s.refused(http.StatusBadRequest, "POST", "/v1/agents", body)
+		s.refused(http.StatusBadRequest, "PUT", "/v1/spaces/default/agents/a", body)
 	}
-	s.create("/v1/agents", `{`+model+`, "harness": "opencode", "examples": ["1", "2", "3", "4", "5", "`+strings.Repeat("é", 500)+`"],
-		"look": "`+strings.Repeat("é", 32)+`"}`)
+	s.create("agents", `{"name": "auditor", `+model+`, "harness": "opencode", "display_name": "`+strings.Repeat("é", 100)+`",
+		"examples": ["1", "2", "3", "4", "5", "`+strings.Repeat("é", 500)+`"], "look": "`+strings.Repeat("é", 32)+`"}`)
 
-	var listed v1.Agents
-	s.request("GET", "/v1/agents", "", &listed)
-	if len(listed.Agents) != 2 || listed.Agents[0].ID != id || len(listed.Agents[1].Examples) != 6 {
-		t.Errorf("agents = %+v", listed.Agents)
+	named := func(want ...string) {
+		t.Helper()
+		var listed v1.Agents
+		s.request("GET", "/v1/spaces/default/agents", "", &listed)
+		var names []string
+		for _, agent := range listed.Agents {
+			names = append(names, agent.Name)
+		}
+		if !slices.Equal(names, want) {
+			t.Errorf("agents = %v, want %v", names, want)
+		}
 	}
-	if status := s.request("DELETE", "/v1/agents/"+id, "", nil); status != http.StatusNoContent {
+	named("auditor", "reviewer")
+	if status := s.request("DELETE", "/v1"+reviewer, "", nil); status != http.StatusNoContent {
 		t.Fatalf("delete: status %d", status)
 	}
-	s.refused(http.StatusNotFound, "GET", "/v1/agents/"+id, "")
-	s.refused(http.StatusNotFound, "PUT", "/v1/agents/"+id, `{`+replaced+`}`)
-	s.request("GET", "/v1/agents", "", &listed)
-	if len(listed.Agents) != 1 || listed.Agents[0].ID == id {
-		t.Errorf("agents after the deletion = %+v", listed.Agents)
+	s.refused(http.StatusNotFound, "GET", "/v1"+reviewer, "")
+	s.refused(http.StatusNotFound, "DELETE", "/v1"+reviewer, "")
+	named("auditor")
+	// The name is free for another, of another harness.
+	if status := s.request("PUT", "/v1"+reviewer, `{`+replaced+`, "harness": "opencode"}`, nil); status != http.StatusCreated {
+		t.Errorf("put another agent of the name: status %d, want 201", status)
 	}
 }
 
@@ -477,10 +632,10 @@ func TestDeleteAWorkingAgent(t *testing.T) {
 	given.Tell("started", started)
 	behind := tell(t, remote, saying(running.ContextID, "and then"))
 
-	if status := s.request("DELETE", "/v1/agents/"+agent, "", nil); status != http.StatusNoContent {
+	if status := s.request("DELETE", "/v1"+agent, "", nil); status != http.StatusNoContent {
 		t.Fatalf("delete: status %d", status)
 	}
-	s.refused(http.StatusNotFound, "GET", "/v1/agents/"+agent, "")
+	s.refused(http.StatusNotFound, "GET", "/v1"+agent, "")
 	for _, contextID := range []string{"", running.ContextID} {
 		if _, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying(contextID, "another")}); codeOf(err) != "agent_deleted" {
 			t.Errorf("a message in context %q: %v, want agent_deleted", contextID, err)
@@ -510,7 +665,7 @@ func TestDeleteAWorkingAgent(t *testing.T) {
 func TestALocalProviderIsAllowedAtAnyPort(t *testing.T) {
 	t.Parallel()
 	s := install(t, func(c *driver.Config) { c.Localhost = "host.example.com" }).supervisor()
-	if status := s.request("POST", "/v1/providers", `{"name": "local", "url": "http://localhost:47831/v1"}`, nil); status != http.StatusCreated {
-		t.Errorf("POST of a provider at localhost:47831: status %d, want 201", status)
+	if status := s.request("PUT", "/v1/spaces/default/model-providers/local", `{"url": "http://localhost:47831/v1"}`, nil); status != http.StatusCreated {
+		t.Errorf("PUT of a provider at localhost:47831: status %d, want 201", status)
 	}
 }

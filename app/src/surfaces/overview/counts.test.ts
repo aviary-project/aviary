@@ -22,10 +22,9 @@ const now = new Date("2026-12-09T12:00:00");
 const at = (hours: number) =>
   new Date(now.getTime() - hours * 3_600_000).toISOString();
 
-const agent = (id: string, open = 0): Agent => ({
-  id,
+const agent = (name: string, open = 0): Agent => ({
   space: "default",
-  name: id,
+  name,
   harness: "codex",
   provider: "p",
   model: "m",
@@ -43,7 +42,8 @@ const session = (
   more: Partial<Session> = {},
 ): Session => ({
   id: `${of}-${hours}`,
-  agent_id: of,
+  space: "default",
+  agent: of,
   title: `${of} ${hours}`,
   created_at: at(hours),
   active_at: at(hours),
@@ -164,7 +164,11 @@ test("orders by live status across the space, independent of the recent sessions
       { ...session("deleted", 1), status: "idle", needs_response: false },
     ],
   );
-  expect(rows.map((row) => row.agent.id)).toEqual(["asks", "busy", "missing"]);
+  expect(rows.map((row) => row.agent.name)).toEqual([
+    "asks",
+    "busy",
+    "missing",
+  ]);
   expect(activityLabel(rows[0]!.stats!)).toBe(
     "Needs you · 1 waiting · 1 failed · 3 in background",
   );

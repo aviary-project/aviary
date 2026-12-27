@@ -5,6 +5,7 @@ import { actsIn, manages } from "../shell/roles.ts";
 import { CATALOG } from "../a2ui/shown.ts";
 import {
   type Approval,
+  displayName,
   type Message,
   type Part,
   type Person,
@@ -16,7 +17,7 @@ import {
 import { after, ended, type TurnEvent, unanswered } from "../client/turn.ts";
 import { asks, giveWork, takeWork } from "./background.ts";
 import { changed, happened, inUse } from "./events.ts";
-import { agents, id, me, sequence } from "./installation.ts";
+import { agentOf, id, me, sequence } from "./installation.ts";
 import { serversOf, sessions, turns } from "./sessions.ts";
 import { work } from "./work.ts";
 
@@ -75,16 +76,18 @@ const refused = (status: number, message: string) =>
 // Answers a request to an agent, or with null if the request is to
 // another address.
 export function converse(url: URL, init?: RequestInit): Response | null {
-  const asked = /^\/a2a\/agents\/([^/]+)(\/.*)?$/.exec(url.pathname);
+  const asked = /^\/a2a\/spaces\/([^/]+)\/agents\/([^/]+)(\/.*)?$/.exec(
+    url.pathname,
+  );
   if (!asked) return null;
-  const agent = agents.find((other) => other.id === asked[1]);
+  const agent = agentOf({ space: asked[1]!, agent: asked[2]! });
   if (!agent) return refused(404, "no such agent");
-  const address = url.origin + url.pathname.slice(0, -(asked[2] ?? "").length);
-  const path = asked[2] ?? "";
+  const path = asked[3] ?? "";
+  const address = url.origin + url.pathname.slice(0, -path.length);
   const method = init?.method ?? "GET";
   if (path === "/.well-known/agent-card.json") {
     return Response.json({
-      name: agent.name,
+      name: displayName(agent),
       description: agent.description ?? "",
       version: "1",
       supportedInterfaces: [
@@ -145,7 +148,12 @@ export function converse(url: URL, init?: RequestInit): Response | null {
       return refused(403, "Only the owner can send messages.");
     const sender = { issuer: me.issuer!, subject: me.subject!, name: me.name };
     return stream(
-      begin(agent.id, message.contextId, message, sender),
+      begin(
+        { space: agent.space, agent: agent.name },
+        message.contextId,
+        message,
+        sender,
+      ),
       init?.signal,
     );
   }
@@ -177,8 +185,8 @@ export function converse(url: URL, init?: RequestInit): Response | null {
 // Sends the text to the session as another client would, by whom it says,
 // and returns the turn that it begins.
 export function say(session: string, text: string, by: Person): Turn {
-  const { agent_id } = sessions.find((other) => other.id === session)!;
-  return begin(agent_id, session, { parts: [{ text }] }, by);
+  const of = sessions.find((other) => other.id === session)!;
+  return begin(of, session, { parts: [{ text }] }, by);
 }
 
 // Answers what the turn asks with the option, as another client would.
@@ -251,7 +259,7 @@ function keep(turn: Turn): Turn {
 // button that they pressed on a surface of an earlier turn. It returns the
 // turn, which runs whether or not a stream follows it.
 function begin(
-  agent: string,
+  { space, agent }: Pick<Session, "space" | "agent">,
   context: string | undefined,
   { parts, metadata, referenceTaskIds }: Omit<Message, "messageId" | "role">,
   sender: Person,
@@ -260,12 +268,13 @@ function begin(
   if (!session) {
     session = {
       id: id(7, 0, sequence.opened++),
-      agent_id: agent,
+      space,
+      agent,
       title: titleOf({ parts }),
       created_at: now(),
       active_at: now(),
       owner: sender,
-      ...serversOf(agents.find((other) => other.id === agent)!),
+      ...serversOf(agentOf({ space, agent })!),
     };
     sessions.push(session);
     turns.set(session.id, []);

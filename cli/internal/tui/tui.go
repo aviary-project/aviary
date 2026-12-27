@@ -21,9 +21,9 @@ type Config struct {
 	// Space is the name of the space to open first, or empty for the list
 	// of spaces.
 	Space string
-	// Talk returns an A2A client of the agent with the ID, which asks for
-	// the activity extension.
-	Talk func(ctx context.Context, agent string) (Remote, error)
+	// Talk returns an A2A client of the agent of the space, which asks for the
+	// activity extension.
+	Talk func(ctx context.Context, space, agent string) (Remote, error)
 	// Connection says in a few words where the UI is connected, such as
 	// "API https://aviary.example.com".
 	Connection string

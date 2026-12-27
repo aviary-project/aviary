@@ -105,7 +105,7 @@ func (a *api) exec(w http.ResponseWriter, r *http.Request) error {
 	attributes := []any{"session", session.ID, "command", asked["command"], "tty", asked.Get("tty") == "true"}
 	// Each request of the command is logged with its session, agent, space
 	// and sandbox, and the person who runs the command.
-	whose := []any{"session", session.ID, "agent", origin.AgentID, "space", origin.Space, "sandbox", origin.Sandbox}
+	whose := []any{"session", session.ID, "agent", origin.Agent, "space", origin.Space, "sandbox", origin.Sandbox}
 	if person := callerOf(ctx).person; person != nil {
 		attributes = append(attributes, "user", person.Subject, "issuer", person.Issuer)
 		whose = append(whose, "user", person.Subject, "issuer", person.Issuer)

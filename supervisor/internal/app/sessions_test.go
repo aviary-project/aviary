@@ -50,7 +50,7 @@ func TestSessionsNeedingAnAnswer(t *testing.T) {
 			select gen_random_uuid(), $1 from generate_series(1, 499) returning id
 		)
 		insert into turns (id, session_id, seq, state, ended_at)
-		select gen_random_uuid(), id, 1, 'completed', now() from newer`, uuid.MustParse(agent))
+		select gen_random_uuid(), id, 1, 'completed', now() from newer`, s.idOf(agent))
 	var stats v1.SessionStats
 	if status := s.request("GET", "/v1/spaces/default/sessions/stats?mine=true", "", &stats); status != http.StatusOK ||
 		stats.Total.Open != 500 || stats.Total.Idle != 499 || stats.Total.Waiting != 1 ||
@@ -151,7 +151,7 @@ func TestWhatASessionWaitsFor(t *testing.T) {
 		t.Helper()
 		until(t, events, "session", func(told v1.Session) bool { return reflect.DeepEqual(told.WaitingFor, want) })
 		var page v1.Sessions
-		s.requestAs(alice, http.MethodGet, "/v1/agents/"+agent+"/sessions", "", &page)
+		s.requestAs(alice, http.MethodGet, "/v1"+agent+"/sessions", "", &page)
 		if len(page.Sessions) != 1 || !reflect.DeepEqual(page.Sessions[0].WaitingFor, want) {
 			t.Errorf("the list has %+v, want %+v", page.Sessions, want)
 		}
@@ -183,17 +183,17 @@ func TestWhatASessionWaitsFor(t *testing.T) {
 func TestRecentSessionsPerAgent(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	busy, quiet := s.agent(), s.agent(`"name":"quiet"`)
+	busy, quiet := s.idOf(s.agent(`"name":"busy"`)), s.idOf(s.agent(`"name":"quiet"`))
 	const path = "/v1/spaces/default/sessions/recent"
-	for _, q := range []string{"?limit=0", "?limit=21", "?mine=bad", "?agent=bad"} {
+	for _, q := range []string{"?limit=0", "?limit=21", "?mine=bad"} {
 		s.refused(http.StatusBadRequest, "GET", path+q, "")
 	}
 	storetest.Exec(t, s.database, `
 	    insert into sessions(id,agent_id,active_at,title,ended_at)
-	    select gen_random_uuid(),$1,now()-n*interval '1 second', n::text,null from generate_series(1,100) n`, uuid.MustParse(busy))
+	    select gen_random_uuid(),$1,now()-n*interval '1 second', n::text,null from generate_series(1,100) n`, busy)
 	storetest.Exec(t, s.database, `
 	    insert into sessions(id,agent_id,active_at,title,ended_at)
-	    values (gen_random_uuid(),$1,now()-interval '1 day','archived',now())`, uuid.MustParse(quiet))
+	    values (gen_random_uuid(),$1,now()-interval '1 day','archived',now())`, quiet)
 	read := func(query string) []v1.SessionSummary {
 		t.Helper()
 		var result v1.RecentSessions
@@ -202,19 +202,19 @@ func TestRecentSessionsPerAgent(t *testing.T) {
 		}
 		return result.Sessions
 	}
-	preview := read("?limit=2&agent=" + busy + "&agent=" + quiet + "&agent=" + busy)
+	preview := read("?limit=2&agent=busy&agent=quiet&agent=busy")
 	byAgent := map[string][]v1.SessionSummary{}
 	for _, row := range preview {
-		byAgent[row.AgentID] = append(byAgent[row.AgentID], row)
+		byAgent[row.Agent] = append(byAgent[row.Agent], row)
 	}
-	if len(preview) != 3 || len(byAgent[busy]) != 2 || byAgent[busy][0].Title != "1" || byAgent[busy][1].Title != "2" ||
-		byAgent[busy][0].Status != "idle" || len(byAgent[quiet]) != 1 || byAgent[quiet][0].Status != "ended" {
+	if len(preview) != 3 || len(byAgent["busy"]) != 2 || byAgent["busy"][0].Title != "1" || byAgent["busy"][1].Title != "2" ||
+		byAgent["busy"][0].Status != "idle" || len(byAgent["quiet"]) != 1 || byAgent["quiet"][0].Status != "ended" {
 		t.Errorf("recent sessions: %+v", preview)
 	}
-	if got := read("?agent=" + busy); len(got) != 20 || got[19].Title != "20" {
+	if got := read("?agent=busy"); len(got) != 20 || got[19].Title != "20" {
 		t.Errorf("busy preview: %+v", got)
 	}
-	if got := read("?agent=" + uuid.NewString()); len(got) != 0 {
+	if got := read("?agent=unknown"); len(got) != 0 {
 		t.Errorf("unknown agent: %+v", got)
 	}
 }
@@ -224,10 +224,10 @@ func TestRecentSessionsPerAgent(t *testing.T) {
 func TestSessionStats(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	first, second := s.agent(), s.agent(`"name": "second"`)
-	empty := s.agent(`"name": "unused"`)
+	first, second := s.idOf(s.agent(`"name": "first"`)), s.idOf(s.agent(`"name": "second"`))
+	s.agent(`"name": "unused"`)
 	const path = "/v1/spaces/default/sessions/stats"
-	for _, query := range []string{"?mine=no", "?agent=oops", "?since=bad", "?since=", "?until=2026-01-02T00:00:00Z",
+	for _, query := range []string{"?mine=no", "?since=bad", "?since=", "?until=2026-01-02T00:00:00Z",
 		"?since=2026-01-02T00:00:00Z&until=2026-01-02T00:00:00Z", "?bucket=1d"} {
 		s.refused(http.StatusBadRequest, "GET", path+query, "")
 	}
@@ -239,7 +239,7 @@ func TestSessionStats(t *testing.T) {
 		}
 		return stats
 	}
-	if stats := read("?agent=" + uuid.NewString()); len(stats.Agents) != 0 || stats.Total.Open != 0 || stats.ObservedAt.IsZero() {
+	if stats := read("?agent=unknown"); len(stats.Agents) != 0 || stats.Total.Open != 0 || stats.ObservedAt.IsZero() {
 		t.Errorf("unknown agent: %+v", stats)
 	}
 	start := time.Date(2025, 3, 4, 0, 0, 0, 0, time.UTC)
@@ -248,7 +248,7 @@ func TestSessionStats(t *testing.T) {
 		insert into sessions (id, agent_id, created_at, active_at, ended_at) values
 		($1, $4, $6::timestamptz - interval '1 day', $6 + interval '1 day', null),
 		($2, $4, $6 + interval '3 hours', $6 + interval '3 hours', null),
-		($3, $5, $6, $6, $6 + interval '5 hours')`, id, idle, archived, uuid.MustParse(first), uuid.MustParse(second), start)
+		($3, $5, $6, $6, $6 + interval '5 hours')`, id, idle, archived, first, second, start)
 	storetest.Exec(t, s.database, `
 		insert into turns(id, session_id, seq, state, created_at, ended_at, total_tokens, input_tokens, output_tokens)
 		select gen_random_uuid(), session, seq, state, $3::timestamptz + n * interval '1 hour', $3 + n * interval '1 hour', tokens, tokens, 0
@@ -271,7 +271,7 @@ func TestSessionStats(t *testing.T) {
 	// The second day in Seoul begins at 15:00 UTC, after the requests.
 	for query, want := range map[string]string{
 		window + "&bucket=1d&time_zone=Asia/Seoul": "2025-03-04T09:00:00+09:00 4 of 2 1 12; 2025-03-05T00:00:00+09:00 0 of 0 0",
-		"?since=2025-03-04T00:00:00Z&until=2025-03-04T04:00:00Z&bucket=1h&agent=" + first: "2025-03-04T00:00:00Z 1 of 1 0 5; 2025-03-04T01:00:00Z 1 of 1 1; " +
+		"?since=2025-03-04T00:00:00Z&until=2025-03-04T04:00:00Z&bucket=1h&agent=first": "2025-03-04T00:00:00Z 1 of 1 0 5; 2025-03-04T01:00:00Z 1 of 1 1; " +
 			"2025-03-04T02:00:00Z 1 of 1 0 7; 2025-03-04T03:00:00Z 0 of 0 0",
 	} {
 		var got []string
@@ -286,17 +286,17 @@ func TestSessionStats(t *testing.T) {
 			t.Errorf("buckets of %s: %s\nwant %s", query, told, want)
 		}
 	}
-	stats = read(window + "&agent=" + first + "&agent=" + empty + "&agent=" + first)
+	stats = read(window + "&agent=first&agent=unused&agent=first")
 	if len(stats.Agents) != 2 || stats.Total.Period.Requests != 3 || stats.Total.Period.DistinctSessions != 1 ||
 		stats.Total.Period.EndedSessions != 0 || stats.Total.Period.Usage.TotalTokens != 12 {
 		t.Errorf("selected agents: %+v", stats)
 	}
 	for _, row := range stats.Agents {
-		if row.AgentID == empty && (row.LastActiveAt != nil || row.Period.Usage != nil || row.Period.Requests != 0) {
+		if row.Agent == "unused" && (row.LastActiveAt != nil || row.Period.Usage != nil || row.Period.Requests != 0) {
 			t.Errorf("unused agent: %+v", row)
 		}
 	}
-	stats = read("?since=2025-03-04T00:00:00Z&agent=" + second)
+	stats = read("?since=2025-03-04T00:00:00Z&agent=second")
 	if stats.Until == nil || !stats.Until.Equal(stats.ObservedAt) || stats.Total.Period.Usage == nil || stats.Total.Period.Usage.TotalTokens != 0 {
 		t.Errorf("reported zero usage: %+v", stats)
 	}
@@ -322,18 +322,18 @@ func TestSessions(t *testing.T) {
 	}
 
 	var page v1.Sessions
-	if status := s.request("GET", "/v1/agents/"+agent+"/sessions?limit=2", "", &page); status != http.StatusOK {
+	if status := s.request("GET", "/v1"+agent+"/sessions?limit=2", "", &page); status != http.StatusOK {
 		t.Fatalf("status %d", status)
 	}
 	if len(page.Sessions) != 2 || page.Sessions[0].ID != contexts[2] || page.Sessions[1].ID != contexts[1] {
 		t.Fatalf("first page = %+v", page.Sessions)
 	}
 	newest := page.Sessions[0]
-	if newest.AgentID != agent || newest.Title != "hello" || newest.Sandbox != "awake" || newest.LastTurn == nil ||
+	if newest.Space != "default" || newest.Agent != nameIn(agent) || newest.Title != "hello" || newest.Sandbox != "awake" || newest.LastTurn == nil ||
 		newest.LastTurn.State != "completed" || newest.LastTurn.EndedAt == nil {
 		t.Errorf("newest session = %+v, last turn %+v", newest, newest.LastTurn)
 	}
-	s.request("GET", "/v1/agents/"+agent+"/sessions?limit=2&before="+page.Sessions[1].ID, "", &page)
+	s.request("GET", "/v1"+agent+"/sessions?limit=2&before="+page.Sessions[1].ID, "", &page)
 	if len(page.Sessions) != 1 || page.Sessions[0].ID != contexts[0] {
 		t.Errorf("second page = %+v", page.Sessions)
 	}
@@ -343,7 +343,7 @@ func TestSessions(t *testing.T) {
 		"?order=inactive&before=" + contexts[0],
 		"?status=", "?status=idle&status=unknown", "?needs_response=yes", "?called=yes", "?q=%00", "?q=%ff",
 	} {
-		s.refused(http.StatusBadRequest, "GET", "/v1/agents/"+agent+"/sessions"+query, "")
+		s.refused(http.StatusBadRequest, "GET", "/v1"+agent+"/sessions"+query, "")
 	}
 
 	// A message makes the first session the one that was active last.
@@ -352,7 +352,7 @@ func TestSessions(t *testing.T) {
 	given.Tell("started", started)
 	given.Tell("finished", finished)
 	eventually(t, "the task completes", func() bool { return task(t, remote, again.ID).Status.State == a2a.TaskStateCompleted })
-	s.request("GET", "/v1/agents/"+agent+"/sessions?order=active&limit=2", "", &page)
+	s.request("GET", "/v1"+agent+"/sessions?order=active&limit=2", "", &page)
 	if len(page.Sessions) != 2 || page.Sessions[0].ID != contexts[0] || page.Sessions[1].ID != contexts[2] {
 		t.Fatalf("the sessions by activity = %+v", page.Sessions)
 	}
@@ -432,7 +432,7 @@ func TestSessions(t *testing.T) {
 		"?order=inactive&before=" + url.QueryEscape(cursor): {contexts[0]},
 		"?order=inactive&limit=1&ended=false&status=idle":   {contexts[1]},
 	} {
-		for _, path := range []string{"/v1/agents/" + agent + "/sessions", "/v1/spaces/default/sessions"} {
+		for _, path := range []string{"/v1" + agent + "/sessions", "/v1/spaces/default/sessions"} {
 			s.request("GET", path+query, "", &page)
 			var ids []string
 			for _, session := range page.Sessions {
@@ -443,15 +443,15 @@ func TestSessions(t *testing.T) {
 			}
 		}
 	}
-	s.refused(http.StatusBadRequest, "GET", "/v1/agents/"+agent+"/sessions?ended=maybe", "")
+	s.refused(http.StatusBadRequest, "GET", "/v1"+agent+"/sessions?ended=maybe", "")
 
 	// The agent counts the sessions that have not ended.
 	var counted v1.Agent
-	if s.request("GET", "/v1/agents/"+agent, "", &counted); counted.OpenSessions != 2 {
+	if s.request("GET", "/v1"+agent, "", &counted); counted.OpenSessions != 2 {
 		t.Errorf("the open sessions of the agent = %d, want 2", counted.OpenSessions)
 	}
 	var listed v1.Agents
-	if s.request("GET", "/v1/agents", "", &listed); len(listed.Agents) != 1 || listed.Agents[0].OpenSessions != 2 {
+	if s.request("GET", "/v1/spaces/default/agents", "", &listed); len(listed.Agents) != 1 || listed.Agents[0].OpenSessions != 2 {
 		t.Errorf("the agents listed = %+v, want the agent with 2 open sessions", listed.Agents)
 	}
 }
@@ -495,7 +495,7 @@ func TestTheRecordOfASession(t *testing.T) {
 		return len(s.objects.Keys("aviary", "spaces/")) == 0
 	})
 	var listed v1.Sessions
-	if s.request("GET", "/v1/agents/"+agent+"/sessions", "", &listed); len(listed.Sessions) != 1 || listed.Sessions[0].ID != other.ContextID {
+	if s.request("GET", "/v1"+agent+"/sessions", "", &listed); len(listed.Sessions) != 1 || listed.Sessions[0].ID != other.ContextID {
 		t.Errorf("the sessions after the deletion = %+v, want the other alone", listed.Sessions)
 	}
 }
@@ -534,10 +534,10 @@ func TestDeleteSessionRecordDuringStorageOutage(t *testing.T) {
 func TestTheSessionsOfASpaceByAgent(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	agents := []string{s.agent(), s.agent(`"name": "another agent"`), s.agent(`"name": "a third agent"`)}
+	agents := []string{"one-agent", "another-agent", "third"}
 	opened := make([]string, len(agents))
 	for i, agent := range agents {
-		remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+		remote := s.remote(s.agent(`"name": "`+agent+`", "display_name": "The `+agent+` agent"`), a2a.TransportProtocolHTTPJSON)
 		sent := tell(t, remote, saying("", "hello"))
 		given := s.service.TurnWith(t, string(sent.ID))
 		given.Tell("started", started)
@@ -565,7 +565,7 @@ func TestTheSessionsOfASpaceByAgent(t *testing.T) {
 		"?q=another&agent=" + agents[0]: {},
 		"?q=AGENT&status=idle&order=active&limit=1&agent=" + agents[2] + "&agent=" + agents[1]: {opened[2]},
 		// An agent that is not of the space has no sessions in its list.
-		"?agent=" + uuid.NewString(): {},
+		"?agent=elsewhere": {},
 		// The sessions that the request names, whichever these are.
 		"?id=" + opened[0] + "&id=" + uuid.NewString() + "&id=" + opened[2] + "&id=" + opened[0]: {opened[2], opened[0]},
 	} {
@@ -574,13 +574,13 @@ func TestTheSessionsOfASpaceByAgent(t *testing.T) {
 		}
 	}
 	for _, query := range []string{
-		"?agent=an-agent", "?id=", "?id=a-session", "?id=" + opened[0] + "&limit=1", "?" + strings.Repeat("id="+opened[0]+"&", 101),
+		"?id=", "?id=a-session", "?id=" + opened[0] + "&limit=1", "?" + strings.Repeat("id="+opened[0]+"&", 101),
 	} {
 		s.refused(http.StatusBadRequest, "GET", "/v1/spaces/default/sessions"+query, "")
 	}
 	// Those of an agent that was deleted can still be read by their IDs, and
 	// those of another space cannot.
-	if status := s.request("DELETE", "/v1/agents/"+agents[0], "", nil); status != http.StatusNoContent {
+	if status := s.request("DELETE", "/v1/spaces/default/agents/"+agents[0], "", nil); status != http.StatusNoContent {
 		t.Fatalf("DELETE of the agent: status %d", status)
 	}
 	if got := listed("?id=" + opened[0]); !slices.Equal(got, opened[:1]) {
@@ -599,11 +599,10 @@ func TestTheSessionsOfASpaceByAgent(t *testing.T) {
 func TestTheMcpServersOfASession(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	server := func(name string) string {
-		return s.create("/v1/mcp-servers", `{"name": "`+name+`", "transport": "stdio", "command": "uvx"}`)
+	for _, name := range []string{"files", "web"} {
+		s.create("mcp-servers", `{"name": "`+name+`", "transport": "stdio", "command": "uvx"}`)
 	}
-	files, web := server("files"), server("web")
-	remote := s.remote(s.agent(`"mcp_servers": ["`+files+`"]`), a2a.TransportProtocolHTTPJSON)
+	remote := s.remote(s.agent(`"mcp_servers": ["files"]`), a2a.TransportProtocolHTTPJSON)
 	run := func(text, contextID string) string {
 		t.Helper()
 		sent := tell(t, remote, saying(contextID, text))
@@ -618,19 +617,13 @@ func TestTheMcpServersOfASession(t *testing.T) {
 		return sent.ContextID + " " + strings.Join(named, ",")
 	}
 	session, _, _ := strings.Cut(run("hello", ""), " ")
-	on := func(shown v1.Session) string {
-		var names []string
-		for _, server := range shown.McpServers {
-			names = append(names, server.Name)
-		}
-		return strings.Join(names, ",")
-	}
+	on := func(shown v1.Session) string { return strings.Join(shown.McpServers, ",") }
 	var shown v1.Session
 	if s.request("GET", "/v1/sessions/"+session, "", &shown); on(shown) != "files" {
 		t.Errorf("the servers of a new session = %q, want its agent's", on(shown))
 	}
-	for path, body := range map[string]string{web: `{"enabled": true}`, files: `{"enabled": false}`} {
-		if status := s.request("PUT", "/v1/sessions/"+session+"/mcp-servers/"+path, body, &shown); status != http.StatusOK {
+	for name, body := range map[string]string{"web": `{"enabled": true}`, "files": `{"enabled": false}`} {
+		if status := s.request("PUT", "/v1/sessions/"+session+"/mcp-servers/"+name, body, &shown); status != http.StatusOK {
 			t.Fatalf("PUT %s: status %d", body, status)
 		}
 	}
@@ -643,13 +636,13 @@ func TestTheMcpServersOfASession(t *testing.T) {
 	if status := s.request("DELETE", "/v1/sessions/"+session+"/mcp-servers", "", &shown); status != http.StatusOK || on(shown) != "files" {
 		t.Errorf("the session after DELETE of its servers: %d, %q, want its agent's", status, on(shown))
 	}
-	if code := s.refused(http.StatusBadRequest, "PUT", "/v1/sessions/"+session+"/mcp-servers/"+web, `{}`); code != "invalid_request" {
+	if code := s.refused(http.StatusBadRequest, "PUT", "/v1/sessions/"+session+"/mcp-servers/web", `{}`); code != "invalid_request" {
 		t.Errorf("PUT without enabled: %s, want invalid_request", code)
 	}
-	s.refused(http.StatusNotFound, "PUT", "/v1/sessions/"+session+"/mcp-servers/"+uuid.NewString(), `{"enabled": true}`)
-	s.refused(http.StatusNotFound, "PUT", "/v1/sessions/"+uuid.NewString()+"/mcp-servers/"+web, `{"enabled": true}`)
+	s.refused(http.StatusNotFound, "PUT", "/v1/sessions/"+session+"/mcp-servers/none", `{"enabled": true}`)
+	s.refused(http.StatusNotFound, "PUT", "/v1/sessions/"+uuid.NewString()+"/mcp-servers/web", `{"enabled": true}`)
 	s.request("DELETE", "/v1/sessions/"+session, "", nil)
-	if code := s.refused(http.StatusConflict, "PUT", "/v1/sessions/"+session+"/mcp-servers/"+web, `{"enabled": true}`); code != "session_ended" {
+	if code := s.refused(http.StatusConflict, "PUT", "/v1/sessions/"+session+"/mcp-servers/web", `{"enabled": true}`); code != "session_ended" {
 		t.Errorf("PUT in an ended session: %s, want session_ended", code)
 	}
 	var ended v1.Session
@@ -678,7 +671,7 @@ func TestTurnsOfASession(t *testing.T) {
 	if s.request("GET", "/v1/sessions/"+first.ContextID, "", &session); !reflect.DeepEqual(session.Usage, used) {
 		t.Errorf("the session's usage = %+v, want %+v", session.Usage, used)
 	}
-	if s.request("GET", "/v1/agents/"+agent, "", &registered); !reflect.DeepEqual(registered.Usage, used) {
+	if s.request("GET", "/v1"+agent, "", &registered); !reflect.DeepEqual(registered.Usage, used) {
 		t.Errorf("the agent's usage = %+v, want %+v", registered.Usage, used)
 	}
 	second := tell(t, remote, saying(first.ContextID, "again"))
@@ -802,14 +795,15 @@ func TestABusySessionDoesNotEnd(t *testing.T) {
 func TestATurnKeepsItsProvider(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	provider := func(name string) string {
-		return s.create("/v1/providers", `{"name": "`+name+`", "url": "https://`+name+`.example.com/v1", "api_key": {"secret": {"value": "sk-`+name+`"}}}`)
+	provider := func(name string) {
+		s.create("model-providers", `{"name": "`+name+`", "url": "https://`+name+`.example.com/v1", "api_key": {"secret": {"value": "sk-`+name+`"}}}`)
 	}
 	with := func(provider, model string) string {
-		return `{"name": "an agent", "harness": "opencode", "model": "` + model + `", "provider": "` + provider + `"}`
+		return `{"name": "an-agent", "harness": "opencode", "model": "` + model + `", "provider": "` + provider + `"}`
 	}
-	one, two := provider("one"), provider("two")
-	agent := s.create("/v1/agents", with(one, "model-one"))
+	provider("one")
+	provider("two")
+	agent := s.create("agents", with("one", "model-one"))
 	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
 	// key is what the gateway puts into a request to the provider, or nothing
 	// if it refuses the request.
@@ -827,7 +821,7 @@ func TestATurnKeepsItsProvider(t *testing.T) {
 	sent := tell(t, remote, saying("", "hello"))
 	given := s.service.TurnWith(t, string(sent.ID))
 	given.Tell("started", started)
-	if status := s.request("PUT", "/v1/agents/"+agent, with(two, "model-two"), nil); status != http.StatusOK {
+	if status := s.request("PUT", "/v1"+agent, with("two", "model-two"), nil); status != http.StatusOK {
 		t.Fatalf("PUT of the agent: status %d", status)
 	}
 	if of, other := key(given, "one"), key(given, "two"); of != "sk-one" || other != "" {
@@ -981,7 +975,7 @@ func TestLargeHistoryPages(t *testing.T) {
 	s := install(t).supervisor()
 	agent, session := s.agent(), uuid.New()
 	s.stop()
-	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, uuid.MustParse(agent))
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, s.idOf(agent))
 	const large = 11 << 20
 	for seq := 1; seq <= 3; seq++ {
 		id, writer := uuid.New(), uuid.New()
@@ -1059,9 +1053,9 @@ func TestLargeHistoryPages(t *testing.T) {
 func TestCardLastMessage(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	agent, session, id, writer := s.agent(), uuid.New(), uuid.New(), uuid.New()
+	agent, session, id, writer := s.idOf(s.agent()), uuid.New(), uuid.New(), uuid.New()
 	s.stop()
-	storetest.Exec(t, s.database, "insert into sessions (id,agent_id) values ($1,$2)", session, uuid.MustParse(agent))
+	storetest.Exec(t, s.database, "insert into sessions (id,agent_id) values ($1,$2)", session, agent)
 	storetest.Exec(t, s.database, `insert into turns(id,session_id,seq,state,execution_id,writer_id)
 		values($1,$2,1,'running',gen_random_uuid(),$3)`, id, session, writer)
 	turn, record, err := s.store.RestoreTurn(t.Context(), id)

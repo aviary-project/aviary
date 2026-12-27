@@ -105,20 +105,20 @@ func TestSandboxesCallOnlyAgents(t *testing.T) {
 	if secrets := s.service.Made()[given.Sandbox].Egress.Secrets; !slices.Contains(secrets, want) {
 		t.Errorf("the sandbox's secrets = %+v, want %+v among them", secrets, want)
 	}
-	if got := given.Environment; got["AVIARY_A2A_URL"] != sandboxURL+"/a2a/agents" || got["AVIARY_A2A_TOKEN"] != gateway.Placeholder {
+	if got := given.Environment; got["AVIARY_A2A_URL"] != sandboxURL+"/a2a" || got["AVIARY_A2A_TOKEN"] != gateway.Placeholder {
 		t.Errorf("the harness's environment = %v, want the address of the agents and the placeholder", got)
 	}
 
-	if code := s.sandboxRequest(http.StatusUnauthorized, "", "GET", "/v1/agents"); code != "unauthenticated" {
+	if code := s.sandboxRequest(http.StatusUnauthorized, "", "GET", "/v1/spaces/default/agents"); code != "unauthenticated" {
 		t.Errorf("a request from a sandbox without a token: %s, want unauthenticated", code)
 	}
-	if code := s.sandboxRequest(http.StatusUnauthorized, issuer.Token(t, "actor/"+given.Sandbox, "http://elsewhere.example.com"), "GET", "/v1/agents"); code != "unauthenticated" {
+	if code := s.sandboxRequest(http.StatusUnauthorized, issuer.Token(t, "actor/"+given.Sandbox, "http://elsewhere.example.com"), "GET", "/v1/spaces/default/agents"); code != "unauthenticated" {
 		t.Errorf("a token for another audience: %s, want unauthenticated", code)
 	}
-	if code := s.sandboxRequest(http.StatusUnauthorized, issuer.Token(t, "actor/elsewhere/"+strings.TrimPrefix(given.Sandbox, atespace+"/"), sandboxURL), "GET", "/v1/agents"); code != "unauthenticated" {
+	if code := s.sandboxRequest(http.StatusUnauthorized, issuer.Token(t, "actor/elsewhere/"+strings.TrimPrefix(given.Sandbox, atespace+"/"), sandboxURL), "GET", "/v1/spaces/default/agents"); code != "unauthenticated" {
 		t.Errorf("a token of a sandbox in another atespace: %s, want unauthenticated", code)
 	}
-	if code := s.sandboxRequest(http.StatusForbidden, token, "GET", "/v1/agents"); code != "forbidden" {
+	if code := s.sandboxRequest(http.StatusForbidden, token, "GET", "/v1/spaces/default/agents"); code != "forbidden" {
 		t.Errorf("a sandbox's request under /v1: %s, want forbidden", code)
 	}
 
@@ -149,7 +149,7 @@ func TestSandboxesCallOnlyAgents(t *testing.T) {
 	eventually(t, "delegated turn ends", func() bool { return task(t, delegated, opened.ID).Status.State == a2a.TaskStateCompleted })
 	link := sourceURL(t, task(t, delegated, opened.ID).Artifacts[0].Parts, "text/plain")
 	path, ok := strings.CutPrefix(link, sandboxURL)
-	if !ok || !strings.HasPrefix(path, "/a2a/agents/"+callee+"/") {
+	if !ok || !strings.HasPrefix(path, "/a2a"+callee+"/") {
 		t.Fatal(link)
 	}
 	response, err := (&http.Client{Transport: fromSandbox{token, httpClient.Transport}}).Get(s.api + path)
@@ -169,12 +169,12 @@ func TestSandboxesCallOnlyAgents(t *testing.T) {
 	if code := s.sandboxRequest(http.StatusForbidden, token, "GET", path); code != "forbidden" {
 		t.Fatal(code)
 	}
-	if code := s.sandboxRequest(http.StatusForbidden, token, "GET", "/a2a/agents/"+agent+"/.well-known/agent-card.json"); code != "forbidden" {
+	if code := s.sandboxRequest(http.StatusForbidden, token, "GET", "/a2a"+agent+"/.well-known/agent-card.json"); code != "forbidden" {
 		t.Errorf("a request from a sandbox whose turn has ended: %s, want forbidden", code)
 	}
 
-	if status := s.request("GET", "/v1/agents", "", nil); status != http.StatusOK {
-		t.Errorf("GET /v1/agents from another caller: status %d, want 200", status)
+	if status := s.request("GET", "/v1/spaces/default/agents", "", nil); status != http.StatusOK {
+		t.Errorf("GET the agents from another caller: status %d, want 200", status)
 	}
 }
 
@@ -199,25 +199,20 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 	admin := as("ada", map[string]any{"groups": []string{"aviary-admins"}})
 	both := as("ali", map[string]any{"groups": []string{"team-a", "team-b"}})
 	one := as("cal", map[string]any{"groups": []string{"team-a"}})
-	var provider, elsewhere v1.Provider
-	var caller, callee v1.Agent
-	s.requestAs(admin, "POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1"}`, &provider)
-	s.requestAs(admin, "POST", "/v1/agents", `{"name": "a caller", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+`"}`, &caller)
-	s.requestAs(admin, "POST", "/v1/providers", `{"space": "team-b", "name": "models", "url": "https://models.example.com/v1"}`, &elsewhere)
-	s.requestAs(admin, "POST", "/v1/agents", `{"space": "team-b", "name": "a callee", "harness": "opencode", "model": "a-model", "provider": "`+elsewhere.ID+`"}`, &callee)
+	caller, callee := s.agentAs(admin), s.agentAs(admin, `"space": "team-b"`)
 	// begin sends the caller a message with the token, in the context or in
 	// a new one, and returns its task, its turn, and the token of its
 	// sandbox.
 	begin := func(token, contextID string) (*a2a.Task, *runnertest.Turn, string) {
 		t.Helper()
-		sent := tell(t, s.remoteAs(caller.ID, token), saying(contextID, "hello"))
+		sent := tell(t, s.remoteAs(caller, token), saying(contextID, "hello"))
 		given := s.service.TurnWith(t, string(sent.ID))
 		given.Tell("started", started)
 		return sent, given, actors.Token(t, "actor/"+given.Sandbox, sandboxURL)
 	}
 
 	sent, given, actor := begin(both, "")
-	opened := tell(t, s.sandboxRemote(callee.ID, actor), saying("", "hello from an agent of ali"))
+	opened := tell(t, s.sandboxRemote(callee, actor), saying("", "hello from an agent of ali"))
 	var session v1.Session
 	if status, _ := s.requestAs(both, "GET", "/v1/sessions/"+opened.ContextID, "", &session); status != http.StatusOK || session.ParentSession != sent.ContextID ||
 		session.Owner == nil || session.Owner.Subject != "ali" {
@@ -233,23 +228,23 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 			t.Errorf("the calls of ali's agent: status %d, %+v, want %d of them", status, listed.Calls, want)
 		}
 	}
-	if code := s.sandboxRequest(http.StatusForbidden, actor, "GET", "/v1/agents"); code != "forbidden" {
+	if code := s.sandboxRequest(http.StatusForbidden, actor, "GET", "/v1/spaces/default/agents"); code != "forbidden" {
 		t.Errorf("an agent's request under /v1 where callers sign in: %s, want forbidden", code)
 	}
 
 	// The administrator's agent cannot take over ali's session.
 	given.Tell("finished", finished)
-	remote := s.remoteAs(caller.ID, both)
+	remote := s.remoteAs(caller, both)
 	eventually(t, "ali's task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
 	adminTurn, _, actor := begin(admin, "")
-	delegate := s.sandboxRemote(callee.ID, actor)
+	delegate := s.sandboxRemote(callee, actor)
 	if _, err := delegate.CancelTask(t.Context(), &a2a.CancelTaskRequest{ID: opened.ID}); !errors.Is(err, a2a.ErrUnauthorized) {
 		t.Fatalf("agent cancels ali's task as an administrator: %v", err)
 	}
 	if _, err := delegate.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: saying(opened.ContextID, "join"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}}); !errors.Is(err, a2a.ErrUnauthorized) {
 		t.Fatalf("agent writes in ali's session as an administrator: %v", err)
 	}
-	opened = tell(t, s.sandboxRemote(callee.ID, actor), saying("", "hello from the administrator's turn"))
+	opened = tell(t, s.sandboxRemote(callee, actor), saying("", "hello from the administrator's turn"))
 	if child := checkDelegation(t, s, opened, adminTurn, adminTurn); child.Sender.Subject != "ada" {
 		t.Errorf("administrator's call attributed to %+v", child.Sender)
 	}
@@ -262,7 +257,7 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 
 	// cal has no role in team-b, and neither has cal's agent.
 	_, _, actor = begin(one, "")
-	if code := s.sandboxRequest(http.StatusNotFound, actor, "GET", "/a2a/agents/"+callee.ID+"/.well-known/agent-card.json"); code != "not_found" {
+	if code := s.sandboxRequest(http.StatusNotFound, actor, "GET", "/a2a"+callee+"/.well-known/agent-card.json"); code != "not_found" {
 		t.Errorf("the agent of cal gets the card of an agent of team-b: %s, want not_found", code)
 	}
 
@@ -270,7 +265,7 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 	brief := as("bri", map[string]any{"groups": []string{"team-a", "team-b"}, "exp": time.Now().Add(2 * time.Second).Unix()})
 	_, _, actor = begin(brief, "")
 	time.Sleep(3 * time.Second)
-	if code := s.sandboxRequest(http.StatusForbidden, actor, "GET", "/a2a/agents/"+callee.ID+"/.well-known/agent-card.json"); code != "forbidden" {
+	if code := s.sandboxRequest(http.StatusForbidden, actor, "GET", "/a2a"+callee+"/.well-known/agent-card.json"); code != "forbidden" {
 		t.Errorf("the agent of a sender whose token expired: %s, want forbidden", code)
 	}
 }
@@ -281,7 +276,7 @@ func TestSandboxesThatDoNotCallTheAPI(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
 	agent := s.agent()
-	if code := s.sandboxRequest(http.StatusUnauthorized, "a-token", "GET", "/a2a/agents/"+agent+"/.well-known/agent-card.json"); code != "unauthenticated" {
+	if code := s.sandboxRequest(http.StatusUnauthorized, "a-token", "GET", "/a2a"+agent+"/.well-known/agent-card.json"); code != "unauthenticated" {
 		t.Errorf("a request from a sandbox: %s, want unauthenticated", code)
 	}
 }

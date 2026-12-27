@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
-import { type Session, turnPath } from "../../client/api.ts";
+import { agentPath, type Session, turnPath } from "../../client/api.ts";
 import { useTalk } from "../../shell/queries.ts";
 import { looks } from "../../ui/looks.ts";
 import { useWorkActions } from "../chat/background.ts";
@@ -48,7 +48,7 @@ export function Request({
           id={request.id}
           onAnswer={(option) =>
             talk.answer(
-              session.agent_id,
+              agentPath(session),
               session.id,
               turn.id,
               request.id,

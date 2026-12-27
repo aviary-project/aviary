@@ -75,7 +75,6 @@ create table people (
 -- key has one of value, sealed, secret and store, and so has each of the headers,
 -- with its name.
 create table providers (
-    id uuid primary key,
     space_id uuid not null references spaces (id),
     name text not null,
     url text not null,
@@ -85,13 +84,14 @@ create table providers (
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
 
+    primary key (space_id, name),
     constraint providers_auth check (auth in ('fixed', 'user_token')),
     constraint providers_user_token check (auth = 'fixed' or api_key is null)
 );
 
 create table mcp_servers (
-    id uuid primary key,
     space_id uuid not null references spaces (id),
+    -- Also the first part of the names of its tools.
     name text not null,
     transport text not null,
     -- Over HTTP.
@@ -105,6 +105,7 @@ create table mcp_servers (
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
 
+    primary key (space_id, name),
     constraint mcp_servers_transport check (
         (transport = 'http' and url is not null and command is null)
         or (transport = 'stdio' and command is not null and url is null)
@@ -113,44 +114,40 @@ create table mcp_servers (
     constraint mcp_servers_user_token check (auth = 'fixed' or transport = 'http')
 );
 
+-- An agent names its provider and its MCP servers, which are looked up as a turn
+-- begins: the space may have none of a name. Its sessions refer to it by its ID,
+-- since a deleted agent leaves its name to another.
 create table agents (
     id uuid primary key,
     space_id uuid not null references spaces (id),
     name text not null,
+    display_name text not null default '',
+    -- What a search looks in.
+    searched text not null generated always as (lower(name || E'\n' || display_name)) stored,
     description text not null default '',
     -- How clients draw the agent, and messages with which a person may begin.
     look text not null default '',
     examples text[] not null default '{}',
     harness text not null,
-    provider_id uuid references providers (id),
+    provider text not null,
     model text not null,
+    mcp_servers text[] not null default '{}',
     instructions text not null default '',
     a2ui boolean not null default false,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
     deleted_at timestamptz,
-    -- Set once the sessions of the deleted agent have ended. Its running turns
-    -- need their provider until then.
+    -- Set once the sessions of the deleted agent have ended.
     emptied_at timestamptz,
 
-    constraint agents_provided check (provider_id is not null or emptied_at is not null),
     constraint agents_emptied check (emptied_at is null or deleted_at is not null)
 );
 
-create index agents_listed on agents (created_at, id) where deleted_at is null;
+create unique index agents_name on agents (space_id, name) where deleted_at is null;
+create index agents_named on agents (space_id, name, deleted_at);
 create index agents_deleted on agents (deleted_at, id) where deleted_at is not null and emptied_at is null;
-create index agents_provider on agents (provider_id) where provider_id is not null;
-
-create table agent_mcp_servers (
-    agent_id uuid not null references agents (id),
-    mcp_server_id uuid not null references mcp_servers (id) on delete cascade,
-    primary key (agent_id, mcp_server_id)
-);
-
-create index agent_mcp_servers_server on agent_mcp_servers (mcp_server_id);
 
 -- +goose Down
-drop table agent_mcp_servers;
 drop table agents;
 drop table mcp_servers;
 drop table providers;

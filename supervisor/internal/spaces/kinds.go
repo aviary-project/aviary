@@ -60,7 +60,7 @@ type kindOf[T any] struct {
 	// about returns the name of a T, whether a resource declared it, and all of
 	// it that a resource declares.
 	about func(T) (name string, declared bool, all T)
-	put   func(ctx context.Context, locked store.LockedSpace, space uuid.UUID, held T) error
+	put   func(locked store.LockedSpace, ctx context.Context, held T) (T, error)
 	drop  func(locked store.LockedSpace, ctx context.Context, space uuid.UUID, name string) error
 	// needs is lacks for what a resource declares, or nil if the kind needs
 	// nothing.
@@ -93,7 +93,10 @@ func (k kindOf[T]) compare(ctx context.Context, holds holder, space store.Space,
 		if before, found := had[resource.GetName()]; found && reflect.DeepEqual(before, given) {
 			continue
 		}
-		changes = append(changes, func(ctx context.Context, locked store.LockedSpace) error { return k.put(ctx, locked, space.ID, given) })
+		changes = append(changes, func(ctx context.Context, locked store.LockedSpace) error {
+			_, err := k.put(locked, ctx, given)
+			return err
+		})
 	}
 	for _, each := range held {
 		if name, was, _ := k.about(each); was && !declared[name] {
@@ -118,12 +121,32 @@ func (k kindOf[T]) lacks(ctx context.Context, values *credentials.Opener, space 
 var ErrHeldName = fmt.Errorf("a name has only lowercase letters, digits and hyphens, begins and ends with a letter or a digit, and has at most %d characters",
 	validation.DNS1123LabelMaxLength)
 
-// checkHeldName returns ErrHeldName if nothing in a space can have the name.
-func checkHeldName(name string) error {
+// CheckHeldName returns ErrHeldName if nothing in a space can have the name.
+func CheckHeldName(name string) error {
 	if len(validation.IsDNS1123Label(name)) > 0 {
 		return ErrHeldName
 	}
 	return nil
+}
+
+// maxServerName is the most characters of the name of an MCP server, which begins
+// the names of its tools, and OwnServer the name of the one that the runner has
+// itself.
+const (
+	maxServerName = 32
+	OwnServer     = "aviary"
+)
+
+// CheckServerName returns why no MCP server in a space can have the name, if none
+// can.
+func CheckServerName(name string) error {
+	switch {
+	case name == OwnServer:
+		return fmt.Errorf("no MCP server is named %s: every agent has one of its own of that name", name)
+	case len(name) > maxServerName:
+		return fmt.Errorf("the name of an MCP server has at most %d characters", maxServerName)
+	}
+	return CheckHeldName(name)
 }
 
 // AccessRules is the resource that declares the access rule of its name.
@@ -131,7 +154,7 @@ var AccessRules = schema.GroupVersionResource{Group: "aviary.io", Version: "v1al
 
 var accessRules = kindOf[store.AccessRule]{
 	of: AccessRules,
-	declares: func(_ store.Space, resource *unstructured.Unstructured) (store.AccessRule, error) {
+	declares: func(space store.Space, resource *unstructured.Unstructured) (store.AccessRule, error) {
 		var spec struct {
 			Role   string   `json:"role"`
 			Claim  string   `json:"claim"`
@@ -140,7 +163,9 @@ var accessRules = kindOf[store.AccessRule]{
 		if err := specOf(resource, &spec); err != nil {
 			return store.AccessRule{}, err
 		}
-		rule := store.AccessRule{Name: resource.GetName(), Role: strings.ToLower(spec.Role), Claim: spec.Claim, Values: spec.Values, Declared: true}
+		rule := store.AccessRule{
+			Space: space.ID, Name: resource.GetName(), Role: strings.ToLower(spec.Role), Claim: spec.Claim, Values: spec.Values, Declared: true,
+		}
 		return rule, CheckAccessRule(rule)
 	},
 	holds: func(_ context.Context, _ holder, space store.Space) ([]store.AccessRule, error) {
@@ -151,11 +176,7 @@ var accessRules = kindOf[store.AccessRule]{
 		declared.CreatedAt, declared.UpdatedAt = time.Time{}, time.Time{}
 		return rule.Name, rule.Declared, declared
 	},
-	put: func(ctx context.Context, locked store.LockedSpace, space uuid.UUID, rule store.AccessRule) error {
-		_, err := locked.PutAccessRule(ctx, space, rule)
-		return err
-	},
-	drop: store.LockedSpace.DeleteAccessRule,
+	put: store.LockedSpace.PutAccessRule, drop: store.LockedSpace.DeleteAccessRule,
 }
 
 // CheckAccessRule returns why a space cannot have the rule, if it cannot.
@@ -170,7 +191,7 @@ func CheckAccessRule(rule store.AccessRule) error {
 	case strings.ContainsRune(rule.Claim, 0) || slices.ContainsFunc(rule.Values, func(value string) bool { return strings.ContainsRune(value, 0) }):
 		return errors.New("claim and values must not have a NUL character")
 	}
-	return checkHeldName(rule.Name)
+	return CheckHeldName(rule.Name)
 }
 
 // SecretStores is the resource that declares the secret store of its name.
@@ -213,11 +234,7 @@ var secretStores = kindOf[store.SecretStore]{
 		declared.CreatedAt, declared.UpdatedAt = time.Time{}, time.Time{}
 		return from.Name, from.Declared, declared
 	},
-	put: func(ctx context.Context, locked store.LockedSpace, _ uuid.UUID, from store.SecretStore) error {
-		_, err := locked.PutSecretStore(ctx, from)
-		return err
-	},
-	drop: store.LockedSpace.DeleteSecretStore,
+	put: store.LockedSpace.PutSecretStore, drop: store.LockedSpace.DeleteSecretStore,
 	needs: func(ctx context.Context, values *credentials.Opener, space store.Space, from store.SecretStore) error {
 		return values.CheckStore(ctx, space, from)
 	},
@@ -240,7 +257,7 @@ func CheckSecretStore(from store.SecretStore) error {
 	case !httpguts.ValidHeaderFieldValue(token.Plain):
 		return errors.New("vault.token.value must be the value of an HTTP header")
 	}
-	return checkHeldName(from.Name)
+	return CheckHeldName(from.Name)
 }
 
 // isPath reports whether the text is a path below another, which stays there.

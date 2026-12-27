@@ -142,6 +142,12 @@ const more = [
 // The agents that draw surfaces, such as charts and forms.
 const drawing = new Set(["analyst", "data-analyst", "reply-drafter"]);
 
+// What people call the agents that have another name for them.
+const titles: Record<string, string> = {
+  "perf-profiler": "Performance profiler",
+  "ux-copy-editor": "UX copy editor",
+};
+
 // What to ask of the agents for whom someone wrote it.
 // prettier-ignore
 const asks: Record<string, string[]> = {
@@ -154,14 +160,14 @@ const asks: Record<string, string[]> = {
   analyst: ["How did sign-ups go this month? Show me by plan.", "Draft the renewal email to Northwind"],
 };
 
-// Which of a space's providers has the model: the first has OpenAI's, the
-// second Anthropic's, and the third those that run nearby.
-function providerOf(model: string): number {
-  return model.startsWith("gpt-") ? 0 : model.startsWith("claude-") ? 1 : 2;
+// Which of a space's providers has the model.
+function providerOf(model: string): string {
+  if (model.startsWith("gpt-")) return "openai";
+  return model.startsWith("claude-") ? "anthropic" : "local";
 }
 
 // IDs issued after the initial records of the example installation.
-export const sequence = { registered: 100, opened: 0 };
+export const sequence = { opened: 0 };
 
 // An ID of the API's form, with the numbers in it.
 export function id(kind: number, space: number, index: number): string {
@@ -170,47 +176,41 @@ export function id(kind: number, space: number, index: number): string {
 }
 
 export const agents: Agent[] = Object.entries(registered).flatMap(
-  ([space, rows], spaceIndex) => {
-    const servers = [...new Set(rows.flatMap((row) => row[4]))];
-    return rows.map(
-      ([name, description, harness, model, tools], index): Agent => {
-        const minute = String(index).padStart(2, "0");
-        return {
-          id: id(1, spaceIndex, index),
-          space,
-          name,
-          ...(description && { description }),
-          harness,
-          provider: id(2, spaceIndex, providerOf(model)),
-          model,
-          ...(tools.length > 0 && {
-            mcp_servers: tools.map((tool) =>
-              id(3, spaceIndex, servers.indexOf(tool)),
-            ),
-            mcp_server_names: tools,
-          }),
-          ...(drawing.has(name) && { a2ui: true }),
-          ...(asks[name] && { examples: asks[name] }),
-          created_at: `2026-12-01T09:${minute}:00Z`,
-          updated_at: `2026-12-01T09:${minute}:00Z`,
-        };
-      },
-    );
-  },
+  ([space, rows]) =>
+    rows.map(([name, description, harness, model, tools], index): Agent => {
+      const minute = String(index).padStart(2, "0");
+      return {
+        space,
+        name,
+        ...(titles[name] && { display_name: titles[name] }),
+        ...(description && { description }),
+        harness,
+        provider: providerOf(model),
+        model,
+        ...(tools.length > 0 && { mcp_servers: tools }),
+        ...(drawing.has(name) && { a2ui: true }),
+        ...(asks[name] && { examples: asks[name] }),
+        created_at: `2026-12-01T09:${minute}:00Z`,
+        updated_at: `2026-12-01T09:${minute}:00Z`,
+      };
+    }),
 );
+
+// The agent that a session or a path names.
+export const agentOf = (of: { space: string; agent: string }) =>
+  agents.find(({ space, name }) => space === of.space && name === of.agent);
 
 // The MCP servers of each space: those that its agents use, in the order in
 // which the agents name them, and then the others, in the space that has
 // many agents.
 export const mcpServers: McpServer[] = Object.entries(registered).flatMap(
-  ([space, rows], spaceIndex) =>
+  ([space, rows]) =>
     [
       ...new Set([
         ...rows.flatMap((row) => row[4]),
         ...(space === "platform" ? more : []),
       ]),
-    ].map((name, index): McpServer => ({
-      id: id(3, spaceIndex, index),
+    ].map((name): McpServer => ({
       space,
       name,
       created_at: "2026-12-01T09:00:00Z",
@@ -240,11 +240,11 @@ export const mcpServers: McpServer[] = Object.entries(registered).flatMap(
 // key, and in one space a gateway that takes the token of each turn's
 // sender.
 export const providers: Provider[] = Object.entries(registered).flatMap(
-  ([space, rows], spaceIndex) => {
+  ([space, rows]) => {
     if (rows.length === 0) return [];
     const stored = space in secretStores;
     const at = { created_at: "2026-12-01T09:00:00Z" };
-    const listed: Omit<Provider, "id" | "space" | "updated_at">[] = [
+    const listed: Omit<Provider, "space" | "updated_at">[] = [
       {
         name: "openai",
         url: "https://api.openai.com/v1",
@@ -279,8 +279,7 @@ export const providers: Provider[] = Object.entries(registered).flatMap(
           ]
         : []),
     ];
-    return listed.map((provider, index) => ({
-      id: id(2, spaceIndex, index),
+    return listed.map((provider) => ({
       space,
       ...provider,
       updated_at: provider.created_at,

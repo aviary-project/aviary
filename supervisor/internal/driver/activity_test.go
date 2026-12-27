@@ -331,9 +331,7 @@ func TestSetupChangeDuringActivityHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent.Instructions = "new instructions"
-	if _, err := i.store.ReplaceAgent(ctx, agent); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Put(t, i.store, store.LockedSpace.PutAgent, agent)
 	d = i.driverWithLog(i.log)
 	next := i.send(d, session, "continue")
 	storetest.Dispatch(t, i.store)
@@ -958,16 +956,10 @@ func delayedParent(t *testing.T, child bool) {
 	i := install(t)
 	i.service.KeepProcesses()
 	events := i.holdSessionEvents()
-	provider, err := i.store.CreateProvider(ctx, store.Provider{
+	storetest.Put(t, i.store, store.LockedSpace.PutProvider, store.Provider{
 		Space: i.space, Name: "models", URL: "https://models.example.com/v1", APIKey: store.Credential{Plain: "sk-1"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agent, err := i.store.CreateAgent(ctx, store.Agent{Space: i.space, Name: "agent", Harness: "opencode", Provider: provider.ID, Model: "model"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	agent := storetest.Put(t, i.store, store.LockedSpace.PutAgent, store.Agent{Space: i.space, Name: "agent", Harness: "opencode", Provider: "models", Model: "model"})
 	session := &store.Session{AgentID: agent.ID}
 	d, stop := i.supervisor()
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}

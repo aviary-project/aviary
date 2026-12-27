@@ -76,8 +76,8 @@ behind this, and follows a message from a client to the sandbox and back.
 
 ```sh
 make cluster-up images deploy cli
-.out/aviary providers create --name models --url https://api.openai.com/v1 --api-key-file ~/openai.key
-.out/aviary agents create --name helper --harness opencode --provider models --model gpt-5.2
+.out/aviary providers create models --url https://api.openai.com/v1 --api-key-file ~/openai.key
+.out/aviary agents create helper --harness opencode --provider models --model gpt-5.2
 .out/aviary chat helper
 ```
 

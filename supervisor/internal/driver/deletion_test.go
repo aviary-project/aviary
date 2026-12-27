@@ -88,13 +88,22 @@ func TestSessionDeletionCommitFailure(t *testing.T) {
 	}
 }
 
-func TestDeleteAgentWaitsForBusySandbox(t *testing.T) {
+// deleteAgentOf deletes the agent of the session.
+func (i *installation) deleteAgentOf(session store.Session) {
+	i.t.Helper()
+	agent, err := i.store.Agent(ctx, session.AgentID)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	storetest.Drop(i.t, i.store, store.LockedSpace.DeleteAgent, i.space, agent.Name)
+}
+
+func TestEmptyAgentWaitsForBusySandbox(t *testing.T) {
 	t.Parallel()
 	i, d, session := runningSandbox(t)
 	i.service.Operate(session.Sandbox, 1)
-	if _, err := d.DeleteAgent(ctx, session.AgentID); err != nil {
-		t.Fatal(err)
-	}
+	i.deleteAgentOf(session)
+	d.EmptyAgent(ctx, session.AgentID)
 	if ended := i.sessionOf(session.ID); ended.Sandbox != "" || i.service.UID(session.Sandbox) != "" {
 		t.Fatal("agent deletion left the sandbox for a later sweep")
 	}
@@ -104,9 +113,7 @@ func TestDeleteAgentWaitsForBusySandbox(t *testing.T) {
 func TestEmptyAgents(t *testing.T) {
 	t.Parallel()
 	i, d, session := runningSandbox(t)
-	if _, err := i.store.DeleteAgent(ctx, session.AgentID); err != nil {
-		t.Fatal(err)
-	}
+	i.deleteAgentOf(session)
 	d.EmptyAgents(ctx)
 	if ended := i.sessionOf(session.ID); ended.EndReason != store.EndAgentDeleted || ended.Sandbox != "" || i.service.UID(session.Sandbox) != "" {
 		t.Fatalf("the session of the deleted agent = %+v, want it ended and its sandbox deleted", ended)

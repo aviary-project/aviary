@@ -100,8 +100,7 @@ pub(super) async fn open(
         {
             mcp.push(s);
         } else {
-            unsupported
-                .push(json!({"id":server.id,"name":server.name,"transport":server.transport}));
+            unsupported.push(json!({"name":server.name,"transport":server.transport}));
         }
     }
     mcp.extend(drawing);

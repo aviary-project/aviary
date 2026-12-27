@@ -314,18 +314,6 @@ func (d *Driver) EndSession(ctx context.Context, id uuid.UUID) (store.Session, e
 	return d.store.Session(ctx, id)
 }
 
-// DeleteAgent deletes the agent, stops its turns, ends its sessions and
-// deletes their sandboxes. A session whose turn is still stopping ends later,
-// once EmptyAgents finds that it has.
-func (d *Driver) DeleteAgent(ctx context.Context, id uuid.UUID) (store.Agent, error) {
-	agent, err := d.store.DeleteAgent(ctx, id)
-	if err != nil {
-		return store.Agent{}, err
-	}
-	d.emptyAgent(ctx, id)
-	return agent, nil
-}
-
 // EmptyAgents stops the turns of the deleted agents, and ends their sessions.
 func (d *Driver) EmptyAgents(ctx context.Context) {
 	agents, err := d.store.DeletedAgents(ctx)
@@ -337,11 +325,13 @@ func (d *Driver) EmptyAgents(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		d.emptyAgent(ctx, id)
+		d.EmptyAgent(ctx, id)
 	}
 }
 
-func (d *Driver) emptyAgent(ctx context.Context, id uuid.UUID) {
+// EmptyAgent stops the turns of the deleted agent, and ends its sessions. Those
+// whose turns are still stopping end once EmptyAgents looks again.
+func (d *Driver) EmptyAgent(ctx context.Context, id uuid.UUID) {
 	turns, err := d.store.UnfinishedTurnsOfAgent(ctx, id)
 	if err != nil {
 		slog.ErrorContext(ctx, "list the turns of a deleted agent", "agent", id, "error", err)

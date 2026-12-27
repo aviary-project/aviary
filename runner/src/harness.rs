@@ -532,7 +532,7 @@ async fn open_session(
                     server.name, server.transport
                 );
                 unsupported.push(json!({
-                    "id": server.id, "name": server.name, "transport": server.transport,
+                    "name": server.name, "transport": server.transport,
                 }));
             }
         }

@@ -71,30 +71,22 @@ func install(t *testing.T) *installation {
 		t:       t, store: st, database: database, turn: uuid.New(), keys: keys, tokens: held, space: storetest.Space(t, st, "default").ID,
 	}
 	provider := store.Provider{
-		ID: uuid.New(), Space: in.space, Name: "Example", URL: "https://api.example.com/v1",
+		Space: in.space, Name: "example", URL: "https://api.example.com/v1",
 		Headers: []store.Header{{Name: "x-team", Credential: store.Credential{Plain: "birds"}}},
 	}
 	provider.APIKey = secrettest.Sealed(t, keys, "sk-1", provider.KeyPlace())
-	var err error
-	if in.provider, err = st.CreateProvider(ctx, provider); err != nil {
-		t.Fatal(err)
-	}
+	in.provider = storetest.Put(t, st, store.LockedSpace.PutProvider, provider)
 	for name, server := range map[string]*store.McpServer{"used": &in.used, "unused": &in.unused} {
-		made := store.McpServer{ID: uuid.New(), Space: in.space, Name: name, Transport: store.TransportHTTP, URL: "https://mcp.example.com/" + name}
+		made := store.McpServer{Space: in.space, Name: name, Transport: store.TransportHTTP, URL: "https://mcp.example.com/" + name}
 		made.Headers = []store.Header{
 			{Name: "authorization", Credential: secrettest.Sealed(t, keys, "Bearer "+name, made.HeaderPlace("authorization"))},
 			{Name: "x-org", Credential: store.Credential{Plain: "aviary"}},
 		}
-		if *server, err = st.CreateMcpServer(ctx, made); err != nil {
-			t.Fatal(err)
-		}
+		*server = storetest.Put(t, st, store.LockedSpace.PutMcpServer, made)
 	}
-	in.agent, err = st.CreateAgent(ctx, store.Agent{
-		Space: in.space, Name: "an agent", Harness: "opencode", Provider: in.provider.ID, Model: "a-model", McpServers: []uuid.UUID{in.used.ID},
+	in.agent = storetest.Put(t, st, store.LockedSpace.PutAgent, store.Agent{
+		Space: in.space, Name: "agent", Harness: "opencode", Provider: "example", Model: "a-model", McpServers: []string{"used"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	session, _, _, err := st.CreateSession(ctx, in.agent.ID, in.turn, nil, 0, nil, store.Person{Issuer: "https://idp.example.com", Subject: "alice"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -303,10 +295,7 @@ func TestFetchSecret(t *testing.T) {
 	// A provider that moved gives its key only to requests to its new URL.
 	moved := in.provider
 	moved.URL, moved.APIKey, moved.Headers = "https://new.example.com/v1", store.Credential{}, nil
-	moved, err := in.store.ReplaceProvider(ctx, moved)
-	if err != nil {
-		t.Fatal(err)
-	}
+	storetest.Put(t, in.store, store.LockedSpace.PutProvider, moved)
 	if _, err := in.fetch(key); status.Code(err) != codes.PermissionDenied {
 		t.Errorf("the key for the provider's old URL: %v, want PermissionDenied", err)
 	}
@@ -316,10 +305,8 @@ func TestFetchSecret(t *testing.T) {
 
 	// A sealed value opens only for the place where it was sealed.
 	misplaced := moved
-	misplaced.APIKey = secrettest.Sealed(t, in.keys, "sk-1", store.Provider{ID: uuid.New()}.KeyPlace())
-	if _, err := in.store.ReplaceProvider(ctx, misplaced); err != nil {
-		t.Fatal(err)
-	}
+	misplaced.APIKey = secrettest.Sealed(t, in.keys, "sk-1", store.Provider{Space: in.space, Name: "other"}.KeyPlace())
+	storetest.Put(t, in.store, store.LockedSpace.PutProvider, misplaced)
 	if _, err := in.fetch(ModelKey(sandbox.Host{TLS: true, Name: "new.example.com", Port: 443})); status.Code(err) != codes.Unavailable {
 		t.Errorf("a key that was sealed for another provider: %v, want Unavailable", err)
 	}
@@ -366,16 +353,11 @@ func TestTheProviderOfATurn(t *testing.T) {
 	in.run()
 	// The other is at the same endpoint. It takes the token of the turn's
 	// sender, who has none.
-	other, err := in.store.CreateProvider(ctx, store.Provider{Space: in.space, Name: "Other", URL: in.provider.URL, Auth: store.AuthUserToken})
-	if err != nil {
-		t.Fatal(err)
-	}
-	give := func(provider uuid.UUID) {
+	storetest.Put(t, in.store, store.LockedSpace.PutProvider, store.Provider{Space: in.space, Name: "other", URL: in.provider.URL, Auth: store.AuthUserToken})
+	give := func(provider string) {
 		t.Helper()
 		in.agent.Provider = provider
-		if in.agent, err = in.store.ReplaceAgent(ctx, in.agent); err != nil {
-			t.Fatal(err)
-		}
+		in.agent = storetest.Put(t, in.store, store.LockedSpace.PutAgent, in.agent)
 	}
 	key := ModelKey(sandbox.Host{TLS: true, Name: "api.example.com", Port: 443})
 	// uses fails the test unless the gateway puts the value into a request to
@@ -390,16 +372,14 @@ func TestTheProviderOfATurn(t *testing.T) {
 			t.Errorf("%s: a request to the model = %v, %v, want it sent: %t", when, answer, err, sent)
 		}
 	}
-	give(other.ID)
+	give("other")
 	uses("in the turn that runs", "sk-1", true)
 	in.finish(store.Outcome{StopReason: "end_turn"})
 	in.next()
 	uses("in the next turn", Placeholder, false)
 
-	give(in.provider.ID)
-	if err := in.store.DeleteProvider(ctx, other.ID); err != nil {
-		t.Fatal(err)
-	}
+	give("example")
+	storetest.Drop(t, in.store, store.LockedSpace.DeleteProvider, in.space, "other")
 	if value, err := in.fetch(key); status.Code(err) != codes.PermissionDenied || !strings.Contains(err.Error(), "deleted") {
 		t.Errorf("the key once the turn's provider is deleted = %q, %v, want PermissionDenied and why", value, err)
 	}
@@ -418,14 +398,9 @@ func TestTheProviderOfBackgroundWork(t *testing.T) {
 	storetest.Exec(t, in.database, `insert into session_work
 		(session_id, stream_id, start_seq, id, turn_id, origin_id, child, cancellable, state)
 		values ($1, $2, 1, $3, $4, $4, 'subagent', true, 'running')`, in.session, stream, uuid.New(), in.turn)
-	other, err := in.store.CreateProvider(ctx, store.Provider{Space: in.space, Name: "Other", URL: "https://other.example.com/v1", APIKey: store.Credential{Plain: "sk-2"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	in.agent.Provider = other.ID
-	if in.agent, err = in.store.ReplaceAgent(ctx, in.agent); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Put(t, in.store, store.LockedSpace.PutProvider, store.Provider{Space: in.space, Name: "other", URL: "https://other.example.com/v1", APIKey: store.Credential{Plain: "sk-2"}})
+	in.agent.Provider = "other"
+	in.agent = storetest.Put(t, in.store, store.LockedSpace.PutAgent, in.agent)
 	keeps := func(when string) {
 		t.Helper()
 		if value, err := in.fetch(ModelKey(sandbox.Host{TLS: true, Name: "api.example.com", Port: 443})); err != nil || value != "sk-1" {
@@ -525,7 +500,7 @@ func TestOriginOfAConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := map[string]string{"session": in.session.String(), "agent": in.agent.ID.String(), "space": "default"}
+	session := map[string]string{"session": in.session.String(), "agent": "agent", "space": "default"}
 	if got := origin(answer); !maps.Equal(got, session) {
 		t.Errorf("origin before a turn left the queue = %v, want %v", got, session)
 	}
@@ -599,10 +574,10 @@ func TestRequestsFromSandboxesAreMarked(t *testing.T) {
 func TestHeadersOfAnMcpServer(t *testing.T) {
 	t.Parallel()
 	in := install(t)
-	to := func(server uuid.UUID) request {
+	to := func(server string) request {
 		return request{
 			actor: in.actor(), chain: mitmChain, host: "mcp.example.com", port: "443",
-			headers: map[string]string{ServerHeader: server.String(), "authorization": Placeholder},
+			headers: map[string]string{ServerHeader: server, "authorization": Placeholder},
 		}
 	}
 	// given returns the headers that the answer sets, without the sandbox's
@@ -643,33 +618,31 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 			t.Errorf("%s: %v, want it refused with %s", name, answer, code)
 		}
 	}
-	without("before the turn runs", to(in.used.ID))
+	without("before the turn runs", to("used"))
 	from := in.prepare()
-	without("during preparation", to(in.used.ID))
+	without("during preparation", to("used"))
 	if _, err := in.store.GrantTurn(ctx, in.writer, from, in.grant(), time.Minute); err != nil {
 		t.Fatal(err)
 	}
 
-	if set := given("a server of the agent", to(in.used.ID)); len(set) != 2 || set["authorization"] != "Bearer used" || set["x-org"] != "aviary" {
+	if set := given("a server of the agent", to("used")); len(set) != 2 || set["authorization"] != "Bearer used" || set["x-org"] != "aviary" {
 		t.Errorf("headers set = %v, want the server's two headers", set)
 	}
-	if answer, err := in.process(to(in.used.ID)); err != nil || origin(answer)["turn"] != in.turn.String() {
+	if answer, err := in.process(to("used")); err != nil || origin(answer)["turn"] != in.turn.String() {
 		t.Errorf("origin = %v, %v, want the turn", origin(answer), err)
 	}
-	without("a server that the agent does not use", to(in.unused.ID))
-	without("a server that does not exist", to(uuid.New()))
-	elsewhere := to(in.used.ID)
+	without("a server that the agent does not use", to("unused"))
+	without("a server that does not exist", to("missing"))
+	elsewhere := to("used")
 	elsewhere.host = "evil.example.com"
 	refused("another host", elsewhere, typev3.StatusCode_Forbidden)
-	plain := to(in.used.ID)
+	plain := to("used")
 	plain.chain, plain.port = cleartextChain, "80"
 	refused("without TLS", plain, typev3.StatusCode_Forbidden)
-	unnamed := to(in.used.ID)
-	unnamed.headers[ServerHeader] = "docs"
-	refused("a name that is no ID", unnamed, typev3.StatusCode_Forbidden)
+	refused("what no server can be named", to("Used\x00"), typev3.StatusCode_Forbidden)
 
 	// On a leg that reads no requests, the name changes nothing.
-	passing := to(in.used.ID)
+	passing := to("used")
 	passing.chain = "egress_connect"
 	if answer, err := in.process(passing); err != nil || answer.GetImmediateResponse() != nil || answer.GetRequestHeaders().GetResponse() != nil {
 		t.Errorf("on a leg that reads no requests: %v, %v, want the request unchanged", answer, err)
@@ -677,21 +650,21 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 
 	// The session turns a server on, and the agent's off, while the turn
 	// runs.
-	for server, on := range map[uuid.UUID]bool{in.unused.ID: true, in.used.ID: false} {
+	for server, on := range map[string]bool{"unused": true, "used": false} {
 		if err := in.store.SetSessionMcpServer(ctx, in.session, server, on); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if set := given("a server that the session turned on", to(in.unused.ID)); set["authorization"] != "Bearer unused" {
+	if set := given("a server that the session turned on", to("unused")); set["authorization"] != "Bearer unused" {
 		t.Errorf("headers set = %v, want those of the server that the session turned on", set)
 	}
-	without("a server that the session turned off", to(in.used.ID))
+	without("a server that the session turned off", to("used"))
 	if _, _, err := in.store.CancelTurn(ctx, in.turn, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	without("after cancellation", to(in.unused.ID))
+	without("after cancellation", to("unused"))
 	in.finish(store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}})
-	without("after the turn ended", to(in.unused.ID))
+	without("after the turn ended", to("unused"))
 }
 
 // An endpoint of a user's token gets the token of the turn's sender, while it
@@ -712,9 +685,7 @@ func TestUserTokens(t *testing.T) {
 	passes("a request to a provider with a key", model)
 	moved := in.provider
 	moved.APIKey, moved.Auth = store.Credential{}, store.AuthUserToken
-	if _, err := in.store.ReplaceProvider(ctx, moved); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Put(t, in.store, store.LockedSpace.PutProvider, moved)
 	key := ModelKey(sandbox.Host{TLS: true, Name: "api.example.com", Port: 443})
 	// refused fails the test unless the request to the model provider is
 	// refused with the reason: the gateway asks for the token first, and then
@@ -742,12 +713,10 @@ func TestUserTokens(t *testing.T) {
 
 	server := in.used
 	server.Auth, server.Headers = store.AuthUserToken, server.Headers[1:]
-	if _, err := in.store.ReplaceMcpServer(ctx, server); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Put(t, in.store, store.LockedSpace.PutMcpServer, server)
 	mcp := request{
 		actor: in.actor(), chain: mitmChain, host: "mcp.example.com", port: "443",
-		headers: map[string]string{ServerHeader: server.ID.String(), "authorization": Placeholder},
+		headers: map[string]string{ServerHeader: "used", "authorization": Placeholder},
 	}
 	answer, err := in.process(mcp)
 	if err != nil {

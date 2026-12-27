@@ -12,7 +12,6 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
-	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/store"
 )
@@ -165,7 +164,7 @@ func TestReadDuringCommands(t *testing.T) {
 		}
 		defer cat.CloseNow()
 	}
-	if status := s.request("GET", "/v1/agents", "", nil); status != http.StatusOK {
+	if status := s.request("GET", "/v1/spaces/default/agents", "", nil); status != http.StatusOK {
 		t.Errorf("a page: %d", status)
 	}
 }
@@ -232,11 +231,9 @@ func TestCommandsWhereCallersSignIn(t *testing.T) {
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
 	reader := issuer.TokenWith(t, map[string]any{"sub": "max", "groups": []string{"team-a"}})
-	var provider v1.Provider
-	var agent v1.Agent
-	s.requestAs(admin, "POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1"}`, &provider)
-	s.requestAs(admin, "POST", "/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+`"}`, &agent)
-	owning := s.remoteAs(agent.ID, owner)
+	s.createAs(admin, "model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
+	agent := s.createAs(admin, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+	owning := s.remoteAs(agent, owner)
 	sent := tell(t, owning, saying("", "hello"))
 	given := s.service.TurnWith(t, string(sent.ID))
 	given.Tell("started", started)

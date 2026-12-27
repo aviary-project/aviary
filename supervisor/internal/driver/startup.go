@@ -48,8 +48,12 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 			return nil, nil
 		}
 		if set, err = d.setUp(ctx, turn); err != nil {
-			if errors.Is(err, errHostNotAllowed) {
+			switch {
+			case errors.Is(err, errHostNotAllowed):
 				r.giveUp(store.Failure{Reason: store.FailureHostNotAllowed, Message: err.Error()})
+				return nil, nil
+			case errors.Is(err, errNoProvider):
+				r.giveUp(store.Failure{Reason: store.FailureNoProvider, Message: err.Error()})
 				return nil, nil
 			}
 			return nil, err

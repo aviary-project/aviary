@@ -277,12 +277,12 @@ func (s *chatScreen) init() tea.Cmd {
 
 // connect returns the command that makes the client of the agent.
 func (s *chatScreen) connect() tea.Cmd {
-	talk, ctx, agent := s.env.config.Talk, s.ctx, s.agent.ID
+	talk, ctx, space, agent := s.env.config.Talk, s.ctx, s.space.Name, s.agent.Name
 	return func() tea.Msg {
 		if talk == nil {
 			return toMsg{s, talking{err: errors.New("this UI does not talk to agents")}}
 		}
-		remote, err := talk(ctx, agent)
+		remote, err := talk(ctx, space, agent)
 		return toMsg{s, talking{remote, err}}
 	}
 }
@@ -831,9 +831,10 @@ func (s *chatScreen) send() tea.Cmd {
 // files that the text mentions, and uploads those that the message names,
 // before it sends the message.
 func (s *chatScreen) sendingOf(text string) iter.Seq2[a2a.Event, error] {
-	ctx, remote, api, agent, dir, session := s.ctx, s.remote, s.env.api, s.agent.ID, s.env.dir, s.session.ID
+	ctx, remote, api, dir, session := s.ctx, s.remote, s.env.api, s.env.dir, s.session.ID
+	space, agent := s.space.Name, s.agent.Name
 	upload := func(ctx context.Context, name, mediaType string, file io.Reader, size int64) (string, error) {
-		uploaded, err := api.UploadFile(ctx, agent, name, mediaType, file, size)
+		uploaded, err := api.UploadFile(ctx, space, agent, name, mediaType, file, size)
 		return uploaded.URL, err
 	}
 	return func(yield func(a2a.Event, error) bool) {
@@ -1069,7 +1070,7 @@ func (s *chatScreen) refresh(bottom bool) {
 	if bottom {
 		s.sticky = true
 	}
-	content := renderBlocks(s.blocks, view{width: s.width - 3, full: s.expanded, agent: s.agent.Name, reader: s.reader()})
+	content := renderBlocks(s.blocks, view{width: s.width - 3, full: s.expanded, agent: called(s.agent), reader: s.reader()})
 	if !s.sticky && s.content != "" && content != s.content && s.contentWidth == s.width {
 		s.unseen = true
 	}
@@ -1113,7 +1114,7 @@ func (s *chatScreen) view(width, height int) string {
 	case !s.loaded:
 		body = " " + mutedStyle.Render("Loading…")
 	case len(s.blocks) == 0 && s.session.ID == "":
-		body = " " + mutedStyle.Render("A new session with "+s.agent.Name+": the first message begins it, and titles it.")
+		body = " " + mutedStyle.Render("A new session with "+called(s.agent)+": the first message begins it, and titles it.")
 	case len(s.blocks) == 0:
 		body = " " + mutedStyle.Render("No turns.")
 	default:
@@ -1147,7 +1148,7 @@ func (s *chatScreen) view(width, height int) string {
 // A narrow screen drops the session's tokens first, then the MCP servers,
 // and never the sandbox.
 func (s *chatScreen) head(width int) string {
-	left := " " + brand() + mutedStyle.Render(" · ") + s.agent.Name + mutedStyle.Render(" · ")
+	left := " " + brand() + mutedStyle.Render(" · ") + called(s.agent) + mutedStyle.Render(" · ")
 	right := mutedStyle.Render("new") + " "
 	if s.session.ID != "" {
 		prefix := ""
@@ -1268,12 +1269,12 @@ const mcpShown = 3
 
 // mcpSummary names the first of the MCP servers on in a session, and counts
 // the rest, such as "MCP docs, web, search +2", or is empty for none.
-func mcpSummary(servers []v1.SessionMcpServer) string {
+func mcpSummary(servers []string) string {
 	if len(servers) == 0 {
 		return ""
 	}
 	var names []string
-	for _, name := range sessionServerNames(servers)[:min(len(servers), mcpShown)] {
+	for _, name := range servers[:min(len(servers), mcpShown)] {
 		names = append(names, cut(name, 26))
 	}
 	summary := "MCP " + strings.Join(names, ", ")
@@ -1281,23 +1282,6 @@ func mcpSummary(servers []v1.SessionMcpServer) string {
 		summary += fmt.Sprintf(" +%d", more)
 	}
 	return summary
-}
-
-// sessionServerNames returns the name of each server, with the end of its ID
-// where another server has its name.
-func sessionServerNames(servers []v1.SessionMcpServer) []string {
-	named := map[string]int{}
-	for _, server := range servers {
-		named[server.Name]++
-	}
-	names := make([]string, len(servers))
-	for i, server := range servers {
-		names[i] = server.Name
-		if named[server.Name] > 1 {
-			names[i] += " #" + server.ID[max(len(server.ID)-6, 0):]
-		}
-	}
-	return names
 }
 
 // sandboxState returns the state of the session's sandbox: "starting" or

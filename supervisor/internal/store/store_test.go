@@ -2,7 +2,9 @@ package store_test
 
 import (
 	"context"
+	"crypto/rand"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,8 +24,8 @@ type supervisor struct {
 	t        *testing.T
 	database string
 	writer   uuid.UUID
-	// space is the space of what the tests register, unless they say
-	// otherwise.
+	// space is the space of what the tests put, unless they say otherwise. It
+	// has the model provider "models".
 	space uuid.UUID
 }
 
@@ -32,7 +34,9 @@ func open(t *testing.T) supervisor {
 	t.Helper()
 	database := storetest.New(t)
 	st := storetest.Open(t, database)
-	return supervisor{Store: st, t: t, database: database, writer: uuid.New(), space: storetest.Space(t, st, "default").ID}
+	s := supervisor{Store: st, t: t, database: database, writer: uuid.New(), space: storetest.Space(t, st, "default").ID}
+	s.provider("models")
+	return s
 }
 
 // another returns one more Supervisor on the same database.
@@ -52,25 +56,18 @@ func (s supervisor) supervisors(count int) []supervisor {
 	return all
 }
 
-func (s supervisor) provider() store.Provider {
+// provider puts a model provider of the name.
+func (s supervisor) provider(name string) store.Provider {
 	s.t.Helper()
-	provider, err := s.CreateProvider(ctx, store.Provider{Space: s.space, Name: "a provider", URL: "https://api.example.com/v1"})
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	return provider
+	return storetest.Put(s.t, s.Store, store.LockedSpace.PutProvider, store.Provider{Space: s.space, Name: name, URL: "https://" + name + ".example.com/v1"})
 }
 
 // agentOf returns a new agent of the harness.
 func (s supervisor) agentOf(harness string) store.Agent {
 	s.t.Helper()
-	agent, err := s.CreateAgent(ctx, store.Agent{
-		Space: s.space, Name: "an agent", Harness: harness, Provider: s.provider().ID, Model: "a-model",
+	return storetest.Put(s.t, s.Store, store.LockedSpace.PutAgent, store.Agent{
+		Space: s.space, Name: "agent-" + strings.ToLower(rand.Text()), Harness: harness, Provider: "models", Model: "a-model",
 	})
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	return agent
 }
 
 // begin returns a new session of a new agent of the harness, with its first

@@ -616,7 +616,7 @@ func TestBackgroundApprovals(t *testing.T) {
 	waiting := func(token string) []v1.Session {
 		t.Helper()
 		var sessions v1.Sessions
-		s.requestAs(token, http.MethodGet, "/v1/agents/"+agent+"/sessions?status=waiting", "", &sessions)
+		s.requestAs(token, http.MethodGet, "/v1"+agent+"/sessions?status=waiting", "", &sessions)
 		return sessions.Sessions
 	}
 	if sessions := waiting(alice); len(sessions) != 1 || sessions[0].Background == nil || sessions[0].Background.Waiting != 1 ||

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -28,7 +29,7 @@ func (a *api) agentCard(w http.ResponseWriter, r *http.Request) error {
 	if a.callers.People != nil {
 		issuers = a.callers.People.Issuers()
 	}
-	card, err := json.Marshal(cardOf(agent, a.addressFor(r), issuers))
+	card, err := json.Marshal(cardOf(agent, a.addressFor(r)+agentPath(r.Context()), issuers))
 	if err != nil {
 		return err
 	}
@@ -56,16 +57,13 @@ func (a *api) addressFor(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
-// cardOf returns the agent's A2A card, for an API at the address api. The
-// agent has one skill, itself. Where callers sign in, the card names the
+// cardOf returns the A2A card of the agent, which is at the address. The agent
+// has one skill, itself. Where callers sign in, the card names the
 // issuers, of which a caller needs a token of one. The card of an agent that
 // draws surfaces declares the A2A extension of A2UI.
-func cardOf(agent store.Agent, api string, issuers []auth.Issuer) *a2a.AgentCard {
-	description := agent.Description
-	if description == "" {
-		description = agent.Name
-	}
-	address := api + "/a2a/agents/" + agent.ID.String()
+func cardOf(agent store.Agent, address string, issuers []auth.Issuer) *a2a.AgentCard {
+	name := called(agent)
+	description := cmp.Or(agent.Description, name)
 	var schemes a2a.NamedSecuritySchemes
 	var requirements a2a.SecurityRequirementsOptions
 	for i, issuer := range issuers {
@@ -83,7 +81,7 @@ func cardOf(agent store.Agent, api string, issuers []auth.Issuer) *a2a.AgentCard
 		capabilities.Extensions = append(slices.Clone(capabilities.Extensions), a2uiSupport)
 	}
 	return &a2a.AgentCard{
-		Name:        agent.Name,
+		Name:        name,
 		Description: description,
 		Version:     agent.UpdatedAt.UTC().Format(time.RFC3339),
 		SupportedInterfaces: []*a2a.AgentInterface{
@@ -94,7 +92,7 @@ func cardOf(agent store.Agent, api string, issuers []auth.Issuer) *a2a.AgentCard
 		DefaultInputModes:  a2aModes,
 		DefaultOutputModes: a2aModes,
 		Skills: []a2a.AgentSkill{
-			{ID: agent.ID.String(), Name: agent.Name, Description: description, Tags: []string{}, Examples: agent.Examples},
+			{ID: agent.Name, Name: name, Description: description, Tags: []string{}, Examples: agent.Examples},
 		},
 		SecuritySchemes:      schemes,
 		SecurityRequirements: requirements,

@@ -9,8 +9,8 @@ The Supervisors serve the API on port 8080, which the chart's Service
 - **`/v1`** registers model providers, MCP servers and agents, and lists,
   follows and ends sessions: see [Registry](./registry.md) and
   [Sessions](./sessions.md).
-- **`/a2a/agents/{agent}`** serves each agent over the A2A protocol: see
-  [A2A](./a2a.md).
+- **`/a2a/spaces/{space}/agents/{agent}`** serves each agent over the A2A
+  protocol: see [A2A](./a2a.md).
 
 `GET /healthz` answers `204 No Content` while the HTTP server is alive.
 Use `GET /readyz` to route traffic. It answers `204` after initial
@@ -39,10 +39,11 @@ or shutdown.
   `415 Unsupported Media Type`. A request to `/v1` has a body of at most
   1 MiB, and one to an agent at most `limits.maxMessageBytes`. An
   [upload of a file](./files.md) is the exception: its body is the file.
-- **IDs.** Every resource is named by an ID that the Supervisor makes: a
-  UUID, whose order follows the time of its making. A path with an ID that
-  is not a UUID names no resource. Names are free text, and need not be
-  unique.
+- **Names and IDs.** Paths name a space and what is registered in it by
+  their names: lowercase letters, digits and hyphens. A name is unique among
+  its kind in the space, and does not change. Sessions, turns and files have
+  IDs that the Supervisor makes: UUIDs, whose order follows the time of their
+  making.
 - **Times** are RFC 3339 strings in UTC.
 - **Unknown fields** in a request's body are refused. A response may gain
   fields.
@@ -137,7 +138,7 @@ A request that the API refuses gets an error status and a body with a `code`
 for programs and a `message` for people:
 
 ```json
-{"code": "provider_in_use", "message": "an agent uses the provider"}
+{"code": "session_ended", "message": "the session has ended"}
 ```
 
 | Status | Code | Means |
@@ -152,7 +153,6 @@ for programs and a `message` for people:
 | 409 | `cancel_unsupported` | The harness cannot stop this [background work](./sessions.md#stopping-background-work) by itself. |
 | 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |
-| 409 | `provider_in_use` | An agent uses the provider. |
 | 409 | `declared` | A [resource](../../operate/spaces.md#declaring-a-space) declares what the request changes, or only such resources make spaces in this installation. |
 | 410 | `body_gone` | The [long value](./sessions.md#long-values) has changed. Read the turn again. |
 | 412 | `changed` | The resource changed since the caller read it: see [Changes by others](./registry.md#changes-by-others). |

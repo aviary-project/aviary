@@ -18,7 +18,7 @@ import {
   type Work,
 } from "../../client/api.ts";
 import { useApi } from "../../shell/queries.ts";
-import { agentQuery, agentsQuery } from "../agents/queries.ts";
+import { agentQuery } from "../agents/queries.ts";
 import { stateOf } from "../overview/counts.ts";
 import { endedQuery, once, useBackground } from "./background.ts";
 import { sessionQuery } from "./queries.ts";
@@ -67,7 +67,6 @@ export function useCalled(
   turns: readonly Turn[],
 ): CalledAgents {
   const api = useApi();
-  const agents = useQuery(agentsQuery(api, space)).data;
   // What the turns that show called, and what of it has ended, is after the
   // first of them began.
   const from = turns[0]?.created_at;
@@ -78,12 +77,9 @@ export function useCalled(
     ...callsQuery(api, session),
     // The space tells of the changes in its own sessions only.
     refetchInterval: ({ state }) =>
-      agents &&
       state.data?.pages.some((page) =>
         page.some(
-          (call) =>
-            !call.turn.ended_at &&
-            !agents.some(({ id }) => id === call.session.agent_id),
+          (call) => !call.turn.ended_at && call.session.space !== space,
         ),
       )
         ? 5000
@@ -174,7 +170,7 @@ export function useCaller(parent: string | undefined): Calling | undefined {
     enabled: !!parent,
   }).data;
   const agent = useQuery({
-    ...agentQuery(api, session?.agent_id ?? ""),
+    ...agentQuery(api, session?.space ?? "", session?.agent ?? ""),
     enabled: !!session,
   }).data?.value;
   return parent && session && agent ? { session, agent } : undefined;

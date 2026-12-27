@@ -466,7 +466,7 @@ func TestTaskCursorAcrossContexts(t *testing.T) {
 	s := install(t).supervisor()
 	agent := s.agent()
 	first, last := uuid.UUID{15: 2}, uuid.UUID{15: 1}
-	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $3), ($2, $3)", first, last, uuid.MustParse(agent))
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $3), ($2, $3)", first, last, s.idOf(agent))
 	// The timestamps tie at the precision clients see. The smaller
 	// context ID has the later underlying timestamp.
 	storetest.Exec(t, s.database, `
@@ -501,7 +501,7 @@ func TestListingTasksByStatusAcrossPages(t *testing.T) {
 	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
 	session, first, last := uuid.New(), uuid.New(), uuid.New()
 	after := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Hour)
-	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, uuid.MustParse(agent))
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, s.idOf(agent))
 	// The cancellations at both ends have the same status time. In
 	// between, one task was cancelled within the cutoff millisecond
 	// and a full batch expired after it.
@@ -566,7 +566,7 @@ func TestListingTasksActivityNames(t *testing.T) {
 	agent := s.agent()
 	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON, activity)
 	session := uuid.New()
-	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, uuid.MustParse(agent))
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, s.idOf(agent))
 	storetest.Exec(t, s.database, `insert into people (issuer, subject, name) values ('a','1','Ann'), ('b','1','Ben')`)
 	storetest.Exec(t, s.database, `
 		insert into turns (id, session_id, seq, state, ended_at, sender_issuer, sender_subject, cancelled_by_issuer, cancelled_by_subject)
@@ -733,14 +733,14 @@ func TestListTasksWire(t *testing.T) {
 	agent := s.agent()
 	session := uuid.New()
 	stamp := time.Date(2026, 1, 1, 0, 0, 0, 123000000, time.UTC)
-	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, uuid.MustParse(agent))
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, s.idOf(agent))
 	storetest.Exec(t, s.database, `
 		insert into turns (id, session_id, seq, state, ended_at, status_changed_at)
 		values (gen_random_uuid(), $1, 1, 'completed', $2::timestamptz + interval '999 microseconds', $2)`, session, stamp)
 	for _, binding := range bindings {
 		for _, delta := range []time.Duration{0, time.Nanosecond} {
 			after := stamp.Add(delta).Format(time.RFC3339Nano)
-			path := s.api + "/a2a/agents/" + agent
+			path := s.api + "/a2a" + agent
 			method, body := http.MethodGet, ""
 			if binding == a2a.TransportProtocolJSONRPC {
 				method = http.MethodPost
@@ -867,7 +867,7 @@ func TestRefusedMessages(t *testing.T) {
 		t.Errorf("send to an ended session: %v", err)
 	}
 
-	if status := s.request("DELETE", "/v1/agents/"+agent, "", nil); status != http.StatusNoContent {
+	if status := s.request("DELETE", "/v1"+agent, "", nil); status != http.StatusNoContent {
 		t.Fatalf("delete the agent: status %d", status)
 	}
 	if err := send(saying("", "hello")); codeOf(err) != "agent_deleted" {
@@ -878,14 +878,14 @@ func TestRefusedMessages(t *testing.T) {
 func TestTheCardOfAnAgent(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	agent := s.agent(`"name": "Reviewer", "description": "Reviews changes", "examples": ["Review this"]`)
-	path := "/a2a/agents/" + agent + "/.well-known/agent-card.json"
+	agent := s.agent(`"name": "reviewer", "display_name": "The reviewer", "description": "Reviews changes", "examples": ["Review this"]`)
+	path := "/a2a" + agent + "/.well-known/agent-card.json"
 	var card a2a.AgentCard
 	if status := s.request("GET", path, "", &card); status != http.StatusOK {
 		t.Fatalf("status %d", status)
 	}
-	address := s.api + "/a2a/agents/" + agent
-	if card.Name != "Reviewer" || card.Description != "Reviews changes" || len(card.Skills) != 1 || card.Skills[0].ID != agent ||
+	address := s.api + "/a2a" + agent
+	if card.Name != "The reviewer" || card.Description != "Reviews changes" || len(card.Skills) != 1 || card.Skills[0].ID != "reviewer" ||
 		!slices.Equal(card.Skills[0].Examples, []string{"Review this"}) ||
 		len(card.SupportedInterfaces) != 2 || card.SupportedInterfaces[0].URL != address || !card.Capabilities.Streaming {
 		encoded, _ := json.Marshal(card)
@@ -910,9 +910,14 @@ func TestTheCardOfAnAgent(t *testing.T) {
 		t.Errorf("status of a request with the card's ETag = %d", response.StatusCode)
 	}
 
-	s.request("DELETE", "/v1/agents/"+agent, "", nil)
+	s.request("DELETE", "/v1"+agent, "", nil)
 	s.refused(http.StatusNotFound, "GET", path, "")
-	s.refused(http.StatusNotFound, "GET", "/a2a/agents/"+uuid.NewString()+"/.well-known/agent-card.json", "")
+	s.refused(http.StatusNotFound, "GET", "/a2a/spaces/default/agents/none/.well-known/agent-card.json", "")
+	// An agent without a display name goes by its name.
+	card = a2a.AgentCard{}
+	if s.request("GET", "/a2a"+s.agent(`"name": "auditor"`)+"/.well-known/agent-card.json", "", &card); card.Name != "auditor" || card.Description != "auditor" {
+		t.Errorf("the card of an agent without a display name = %+v", card)
+	}
 }
 
 // A request to an agent must be JSON and say so, as under /v1.
@@ -921,7 +926,7 @@ func TestAgentRequestsMustBeJSON(t *testing.T) {
 	s := install(t).supervisor()
 	body := `{"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": {"messageId": "m1", "role": "ROLE_USER",
 		"parts": [{"text": "hello"}]}}}`
-	request, err := http.NewRequest("POST", s.api+"/a2a/agents/"+s.agent(), strings.NewReader(body))
+	request, err := http.NewRequest("POST", s.api+"/a2a"+s.agent(), strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}

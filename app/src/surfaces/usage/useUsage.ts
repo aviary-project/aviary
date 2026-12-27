@@ -78,7 +78,7 @@ export function useUsage(
     stats,
     within,
     now,
-    byAgent: new Map(stats?.agents.map((row) => [row.agent_id, row.period])),
+    byAgent: new Map(stats?.agents.map((row) => [row.agent, row.period])),
   };
 }
 export type UsageRead = ReturnType<typeof useUsage>;

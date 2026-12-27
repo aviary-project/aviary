@@ -183,7 +183,8 @@ func checkSessionExecution(t *testing.T, ctx context.Context, h a2aHandler, turn
 		t.Helper()
 		req := httptest.NewRequestWithContext(ctx, "GET", "/", nil)
 		req.SetPathValue("session", turn.SessionID.String())
-		req.SetPathValue("agent", agentOf(ctx).ID.String())
+		req.SetPathValue("space", "default")
+		req.SetPathValue("agent", agentOf(ctx).Name)
 		w := httptest.NewRecorder()
 		if err := handler(w, req); err != nil {
 			t.Fatal(err)

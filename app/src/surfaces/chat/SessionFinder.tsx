@@ -14,7 +14,11 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { Session, SessionFilters } from "../../client/api.ts";
+import {
+  displayName,
+  type Session,
+  type SessionFilters,
+} from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
@@ -200,7 +204,9 @@ function Results({
   const { session: current } = useParams({ strict: false });
   const navigate = useNavigate();
   const agents = useQuery(agentsQuery(api, space));
-  const names = new Map(agents.data?.map((a) => [a.id, a.name]));
+  const names = new Map(
+    agents.data?.map((agent) => [agent.name, displayName(agent)]),
+  );
   const sessions = useInfiniteQuery({
     ...sessionsQuery(
       api,
@@ -334,9 +340,7 @@ function Results({
           <button
             type="button"
             className={styles.agents}
-            title={chosen
-              .map((id) => names.get(id) ?? "Unknown agent")
-              .join(", ")}
+            title={chosen.map((name) => names.get(name) ?? name).join(", ")}
             aria-label="Clear agent filter"
             onClick={() => {
               setChosen([]);
@@ -345,7 +349,7 @@ function Results({
           >
             <span>
               {chosen.length === 1
-                ? (names.get(chosen[0]!) ?? "Unknown agent")
+                ? (names.get(chosen[0]!) ?? chosen[0])
                 : `${chosen.length} agents`}
             </span>
             <Icon glyph={X} size={12} />
@@ -367,7 +371,7 @@ function Results({
         aria-busy={loading}
       >
         {(session: Session, index: number) => {
-          const agent = names.get(session.agent_id) ?? "Unknown agent";
+          const agent = names.get(session.agent) ?? session.agent;
           const state = status(session);
           const asked = asks(session);
           return (
@@ -378,7 +382,7 @@ function Results({
               className={styles.result}
               onClick={() => visit(session)}
             >
-              <Mark size={18} name={agent} />
+              <Mark size={18} name={session.agent} />
               <span className={styles.details}>
                 <span className={styles.name}>
                   {session.parent_session && (

@@ -43,23 +43,16 @@ func sessionsCommand(o *options) *cobra.Command {
 	var mine bool
 	list := &cobra.Command{
 		Use:   "list [AGENT]",
-		Short: "List the sessions of an agent, or of the agents of the space that --space names, newest first",
+		Short: "List the sessions of an agent, or of all agents of the space, newest first",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			if order != "created" && order != "active" {
 				return errors.New("--order takes created or active")
 			}
-			if len(args) == 0 && o.spaceName() == "" {
-				return errors.New("list takes an agent, or --space for the sessions of the space's agents")
-			}
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
 				query := client.SessionQuery{Space: o.spaceName(), Mine: mine, Active: order == "active", Limit: limit}
 				if len(args) > 0 {
-					agent, err := findAgent(ctx, api, o.spaceName(), args[0])
-					if err != nil {
-						return err
-					}
-					query.Agent = agent
+					query.Agent = args[0]
 				}
 				if before != "" {
 					// The page after a session by activity begins where it

@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { fresh, type SessionSummary } from "../../client/api.ts";
+import { displayName, fresh, type SessionSummary } from "../../client/api.ts";
 import { Caption } from "../../ui/Caption.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { type Column, Table } from "../../ui/Table.tsx";
@@ -90,7 +90,7 @@ export function AgentTicks({ rows }: { rows: Counted[] }) {
         className={styles.agents}
       >
         {ordered.map((row) => (
-          <AgentRow row={row} key={row.agent.id} />
+          <AgentRow row={row} key={row.agent.name} />
         ))}
       </Table>
     </section>
@@ -117,9 +117,9 @@ function AgentRow({ row }: { row: Counted }) {
           <Link
             className={table.link}
             to="/s/$space/agents/$agent"
-            params={{ space: agent.space, agent: agent.id }}
+            params={{ space: agent.space, agent: agent.name }}
           >
-            {agent.name}
+            {displayName(agent)}
           </Link>
           <small
             data-attention={
@@ -138,7 +138,7 @@ function AgentRow({ row }: { row: Counted }) {
         <span
           className={`${styles.ticks} ${table.over}`}
           role="group"
-          aria-label={`Recent sessions for ${agent.name}, newest on the right`}
+          aria-label={`Recent sessions for ${displayName(agent)}, newest on the right`}
         >
           {recent.map((session, index) => {
             const state = tickOf(session);

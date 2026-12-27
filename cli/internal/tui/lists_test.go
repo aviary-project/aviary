@@ -15,15 +15,15 @@ import (
 	v1 "aviary/api/v1"
 )
 
-// A filter narrows a list to the rows whose names have the text, esc clears
-// it, and enter opens the row that is left.
+// A filter narrows a list to the rows whose names have the text, as the agents'
+// display names do, esc clears it, and enter opens the row that is left.
 func TestFilteringAList(t *testing.T) {
 	responses := installation()
-	writer := v1.Agent{ID: "a2", Space: "team-a", Name: "Writer", Harness: "opencode", Provider: "p1", Model: "small"}
-	responses["GET /v1/agents?space=team-a"] = v1.Agents{Agents: []v1.Agent{reviewer, writer}}
+	writer := v1.Agent{Space: "team-a", Name: "notes", DisplayName: "Writer", Harness: "opencode", Provider: "models", Model: "small"}
+	responses["GET /v1/spaces/team-a/agents"] = v1.Agents{Agents: []v1.Agent{reviewer, writer}}
 	sessions(responses)
-	responses["GET /v1/agents/a2"] = writer
-	responses["GET /v1/agents/a2/sessions?limit=50&order=active"] = v1.Sessions{}
+	responses["GET /v1/spaces/team-a/agents/notes"] = writer
+	responses["GET /v1/spaces/team-a/agents/notes/sessions?limit=50&order=active"] = v1.Sessions{}
 	_, api := serve(t, responses)
 	a := open(t, api, "team-a")
 	press(t, a, "a")
@@ -45,7 +45,7 @@ func TestFilteringAList(t *testing.T) {
 	}
 
 	press(t, a, "/")
-	typing(t, a, "wri")
+	typing(t, a, "notes")
 	press(t, a, "enter")
 	shows(t, a, "Writer", "Sessions")
 }
@@ -53,9 +53,9 @@ func TestFilteringAList(t *testing.T) {
 // A provider or MCP server list fills a status column as the checks end.
 func TestTheStatusOfProvidersAndServers(t *testing.T) {
 	responses := installation()
-	responses["POST /v1/mcp-servers/check"] = v1.Check{Reached: true, Status: http.StatusUnauthorized}
-	responses["GET /v1/mcp-servers?space=team-a"] = v1.McpServers{McpServers: []v1.McpServer{docs,
-		{ID: "m2", Space: "team-a", Name: "local", Transport: v1.TransportStdio, Command: "uvx"}}}
+	responses["POST /v1/spaces/team-a/mcp-servers/docs/check"] = v1.Check{Reached: true, Status: http.StatusUnauthorized}
+	responses["GET /v1/spaces/team-a/mcp-servers"] = v1.McpServers{McpServers: []v1.McpServer{docs,
+		{Space: "team-a", Name: "local", Transport: v1.TransportStdio, Command: "uvx"}}}
 	_, api := serve(t, responses)
 	a := open(t, api, "team-a")
 	press(t, a, "p")
@@ -63,7 +63,7 @@ func TestTheStatusOfProvidersAndServers(t *testing.T) {
 	press(t, a, "esc", "m")
 	shows(t, a, "⚠ 401", "stdio")
 
-	responses["POST /v1/providers/check"] = v1.Check{Reached: false, Reason: "refused"}
+	responses["POST /v1/spaces/team-a/model-providers/models/check"] = v1.Check{Reached: false, Reason: "refused"}
 	press(t, a, "esc", "p", "r")
 	shows(t, a, "✗ not reached")
 }
@@ -85,7 +85,7 @@ func TestCallingAnAgent(t *testing.T) {
 	_, api := serve(t, installation())
 	a := open(t, api, "team-a")
 	press(t, a, "a", "c")
-	shows(t, a, "/a2a/agents/a1/message:send", "A2A-Version: 1.0", "Authorization: Bearer", "a2a-sdk", "create_client")
+	shows(t, a, "/a2a/spaces/team-a/agents/reviewer/message:send", "A2A-Version: 1.0", "Authorization: Bearer", "a2a-sdk", "create_client")
 	call := a.top().(*callScreen)
 	command := call.curl()
 	_, rest, _ := strings.Cut(command, `"messageId": "`)
@@ -107,7 +107,7 @@ func TestCallingAnAgent(t *testing.T) {
 func TestAgentCountsAndRecentSessions(t *testing.T) {
 	responses := installation()
 	sessions(responses)
-	responses["GET /v1/spaces/team-a/sessions?limit=5&order=active"] = responses["GET /v1/agents/a1/sessions?limit=50&order=active"]
+	responses["GET /v1/spaces/team-a/sessions?limit=5&order=active"] = responses["GET /v1/spaces/team-a/agents/reviewer/sessions?limit=50&order=active"]
 	_, api := serve(t, responses)
 	a := open(t, api, "")
 	shows(t, a, "Agents")
@@ -164,14 +164,14 @@ func TestThePaletteFollowsTheBackground(t *testing.T) {
 // it ends.
 func TestChecksTellAsTheyEnd(t *testing.T) {
 	responses := installation()
-	responses["POST /v1/providers/check"] = func(string) any {
+	responses["POST /v1/spaces/team-a/model-providers/models/check"] = func(string) any {
 		time.Sleep(50 * time.Millisecond)
 		return v1.Check{Reached: true, Status: http.StatusOK, Models: []string{"big"}}
 	}
 	_, api := serve(t, responses)
 	e := &env{ctx: context.Background(), api: api}
 	c := checkAll(e, held{providers: []v1.Provider{models}})
-	if label := ansi.Strip(c.label("p1", "model")); label != "checking…" {
+	if label := ansi.Strip(c.providers["models"].label("model")); label != "checking…" {
 		t.Errorf("label = %q, want checking…", label)
 	}
 	to := newHelp(nil)
@@ -182,7 +182,7 @@ func TestChecksTellAsTheyEnd(t *testing.T) {
 	if cmd := c.took(to); cmd != nil || c.ended != 1 {
 		t.Errorf("took = %v, ended = %d, want no more waiting and 1 end", cmd, c.ended)
 	}
-	if label := ansi.Strip(c.label("p1", "model")); label != "✓ 1 model" {
+	if label := ansi.Strip(c.providers["models"].label("model")); label != "✓ 1 model" {
 		t.Errorf("label = %q, want ✓ 1 model", label)
 	}
 }

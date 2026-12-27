@@ -110,7 +110,7 @@ func (s *spaceSessions) update(msg tea.Msg) tea.Cmd {
 			if at := s.list.index(); at >= 0 {
 				session := s.sessions[at]
 				for _, agent := range s.agents {
-					if agent.ID == session.AgentID {
+					if agent.Name == session.Agent {
 						return push(newChat(s.env, s.space, agent, session))
 					}
 				}
@@ -150,12 +150,6 @@ func (s *spaceSessions) show() {
 	var ids []string
 	for _, session := range s.sessions {
 		ids = append(ids, session.ID)
-		agent := session.AgentID
-		for _, each := range s.agents {
-			if each.ID == agent {
-				agent = each.Name
-			}
-		}
 		last := ""
 		if session.LastTurn != nil {
 			last = session.LastTurn.State
@@ -167,7 +161,7 @@ func (s *spaceSessions) show() {
 		if ownsSession(s.env.me, session) {
 			owner = "you"
 		}
-		cells = append(cells, []string{sandboxMark(session.Sandbox), agent, session.Title, owner, last, mutedStyle.Render(ago(session.ActiveAt))})
+		cells = append(cells, []string{sandboxMark(session.Sandbox), calledIn(s.agents, session.Agent), session.Title, owner, last, mutedStyle.Render(ago(session.ActiveAt))})
 	}
 	s.list.setTable([]string{"", "Agent", "Session", "Owner", "Last turn", "Last activity"}, cells, 2, ids)
 }

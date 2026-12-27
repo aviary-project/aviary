@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"cmp"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"slices"
@@ -189,13 +190,13 @@ func TestWorkNotices(t *testing.T) {
 	told := func(what string, want ...store.Change) {
 		t.Helper()
 		// A change of another kind closes the batch.
-		fence := s.provider()
+		fence := s.provider("fence-" + strings.ToLower(rand.Text()))
 		var got []store.Change
 		for {
 			select {
 			case c := <-changes:
 				if c.Kind == store.KindProvider {
-					if c.ID != fence.ID {
+					if c.Name != fence.Name {
 						continue
 					}
 					for _, c := range want {

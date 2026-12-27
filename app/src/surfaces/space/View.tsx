@@ -1,7 +1,12 @@
 import { Link } from "@tanstack/react-router";
 import { X } from "lucide-react";
 import type { ReactNode } from "react";
-import type { Agent, Header, Value } from "../../client/api.ts";
+import {
+  type Agent,
+  displayName,
+  type Header,
+  type Value,
+} from "../../client/api.ts";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { dayAndTime } from "../../ui/when.ts";
 import styles from "./Registry.module.css";
@@ -9,20 +14,17 @@ import { keyIn } from "./values.ts";
 
 // Something that a space has registered, for those who read it and do not
 // change it: its name, what closes it, and what there is to know of it,
-// which ends with the agents that use it, its ID, and when it was changed
-// last.
+// which ends with the agents that use it and when it was changed last.
 export function View({
   title,
   close,
   users,
-  id,
   at,
   children,
 }: {
   title: string;
   close: () => void;
   users: Agent[];
-  id: string;
   at: string;
   // What it is, as the terms and descriptions of a list.
   children: ReactNode;
@@ -38,7 +40,7 @@ export function View({
       <div className={styles.fields}>
         <dl className={styles.shown}>
           {children}
-          <Known users={users} id={id} at={at} />
+          <Known users={users} at={at} />
         </dl>
       </div>
     </section>
@@ -46,8 +48,8 @@ export function View({
 }
 
 // What there is to know of something that is kept, under its form: the
-// agents that use it, its ID, and when it was changed last.
-export function Facts(known: { users: Agent[]; id: string; at: string }) {
+// agents that use it, and when it was changed last.
+export function Facts(known: { users: Agent[]; at: string }) {
   return (
     <dl className={styles.facts}>
       <Known {...known} />
@@ -55,9 +57,9 @@ export function Facts(known: { users: Agent[]; id: string; at: string }) {
   );
 }
 
-// The agents that use something that is kept, its ID, and when it was
-// changed last, as the terms and descriptions of a list.
-function Known({ users, id, at }: { users: Agent[]; id: string; at: string }) {
+// The agents that use something that is kept, and when it was changed last, as
+// the terms and descriptions of a list.
+function Known({ users, at }: { users: Agent[]; at: string }) {
   return (
     <>
       <dt>Used by</dt>
@@ -68,19 +70,15 @@ function Known({ users, id, at }: { users: Agent[]; id: string; at: string }) {
           <span className={styles.users}>
             {users.map((agent) => (
               <Link
-                key={agent.id}
+                key={agent.name}
                 to="/s/$space/agents/$agent"
-                params={{ space: agent.space, agent: agent.id }}
+                params={{ space: agent.space, agent: agent.name }}
               >
-                {agent.name}
+                {displayName(agent)}
               </Link>
             ))}
           </span>
         )}
-      </dd>
-      <dt>ID</dt>
-      <dd>
-        <code>{id}</code>
       </dd>
       <dt>Updated</dt>
       <dd>{dayAndTime(at)}</dd>

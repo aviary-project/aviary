@@ -1,285 +1,129 @@
 package api
 
 import (
+	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 )
 
-var (
-	errNoProvider  = invalid("provider must be the ID of a model provider")
-	errNoMcpServer = invalid("mcp_servers must be IDs of MCP servers")
-)
-
-// The most that an agent has of what clients show of it: examples, the
-// characters of one, and the bytes of its look.
+// The most that an agent has of what clients show of it: the characters of its
+// display name, examples, the characters of one, and the bytes of its look.
 const (
-	maxExamples = 6
-	maxExample  = 500
-	maxLook     = 64
+	maxDisplayName = 100
+	maxExamples    = 6
+	maxExample     = 500
+	maxLook        = 64
 )
 
-// agentShown returns the agent as a response shows it, in the space with the
-// name.
-func agentShown(agent store.Agent, space string) v1.Agent {
-	shown := v1.Agent{
-		ID: agent.ID.String(), Space: space, Name: agent.Name, Description: agent.Description, Harness: agent.Harness,
-		Instructions: agent.Instructions, Provider: agent.Provider.String(), Model: agent.Model,
-		McpServerNames: agent.McpServerNames, A2UI: agent.A2UI, Examples: agent.Examples, Look: agent.Look,
-		CreatedAt: agent.CreatedAt, UpdatedAt: agent.UpdatedAt,
-	}
-	for _, server := range agent.McpServers {
-		shown.McpServers = append(shown.McpServers, server.String())
-	}
-	return shown
+// agents are the agents that are not deleted. Deleting one stops its turns, ends
+// its sessions and deletes their sandboxes.
+var agents = held[store.Agent, v1.Agent]{
+	at: "agents", reads: memberRole, names: spaces.CheckHeldName,
+	one: func(from holdings, ctx context.Context, space store.Space, name string) (store.Agent, error) {
+		agent, err := from.AgentNamed(ctx, space.ID, name)
+		if err == nil && agent.DeletedAt != nil {
+			err = store.ErrNotFound
+		}
+		return agent, err
+	},
+	all: func(from holdings, ctx context.Context, space store.Space) ([]store.Agent, error) {
+		return from.Agents(ctx, space.ID)
+	},
+	facts: func(agent store.Agent) (time.Time, bool) { return agent.UpdatedAt, false },
+	given: (*api).agentOf,
+	put:   store.LockedSpace.PutAgent, drop: store.LockedSpace.DeleteAgent,
+	shown: func(a *api, ctx context.Context, space store.Space, all []store.Agent) ([]v1.Agent, error) {
+		ids := each(all, func(agent store.Agent) uuid.UUID { return agent.ID })
+		open, err := a.store.OpenSessions(ctx, ids)
+		return each(all, func(agent store.Agent) v1.Agent {
+			return v1.Agent{
+				Space: space.Name, Name: agent.Name, DisplayName: agent.DisplayName, Description: agent.Description,
+				Harness: agent.Harness, Instructions: agent.Instructions, Provider: agent.Provider, Model: agent.Model,
+				McpServers: agent.McpServers, A2UI: agent.A2UI, Examples: agent.Examples, Look: agent.Look,
+				OpenSessions: open[agent.ID], CreatedAt: agent.CreatedAt, UpdatedAt: agent.UpdatedAt,
+			}
+		}), err
+	},
+	listed: func(all []v1.Agent) any { return v1.Agents{Agents: all} },
+	alone: func(a *api, ctx context.Context, agent store.Agent, shown *v1.Agent) error {
+		usage, err := a.store.AgentUsage(ctx, agent.ID)
+		shown.Usage = v1.Usage(usage)
+		return err
+	},
+	dropped: func(a *api, ctx context.Context, agent store.Agent) { a.driver.EmptyAgent(ctx, agent.ID) },
 }
 
-// readAgent decodes and validates a request to create an agent, or to
-// replace the agent had, whose harness does not change.
-func (a *api) readAgent(w http.ResponseWriter, r *http.Request, had *store.Agent) (store.Agent, error) {
-	var request v1.Agent
-	if err := decode(w, r, &request); err != nil {
-		return store.Agent{}, err
-	}
+// agentOf validates an agent that a request gives for the name in the space, to
+// create, or to replace had, whose harness does not change. That the space has
+// the provider and the MCP servers that it names shows as a turn begins.
+func (a *api) agentOf(_ context.Context, request v1.Agent, space store.Space, name string, had *store.Agent) (store.Agent, error) {
 	read := store.Agent{
-		Name: request.Name, Description: request.Description, Harness: request.Harness,
-		Instructions: request.Instructions, Model: request.Model, A2UI: request.A2UI, Examples: request.Examples, Look: request.Look,
+		Space: space.ID, Name: name, DisplayName: strings.TrimSpace(request.DisplayName), Description: request.Description,
+		Harness: request.Harness, Instructions: request.Instructions, Provider: request.Provider, Model: request.Model,
+		McpServers: request.McpServers, A2UI: request.A2UI, Examples: request.Examples, Look: request.Look,
+	}
+	if err := sameNames(request.Space, request.Name, space, name); err != nil {
+		return read, err
 	}
 	switch {
-	case strings.TrimSpace(request.Name) == "":
-		return store.Agent{}, invalid("name is required")
 	case had != nil && request.Harness != "" && request.Harness != had.Harness:
-		return store.Agent{}, invalid("harness cannot change: create another agent")
+		return read, invalid("harness cannot change: create another agent")
 	case had != nil:
-		read.ID, read.Harness, read.Space = had.ID, had.Harness, had.Space
+		read.Harness = had.Harness
 	case len(a.driver.Harnesses()) == 0:
-		return store.Agent{}, invalid("the installation has no harness for agents: its chart values name none")
+		return read, invalid("the installation has no harness for agents: its chart values name none")
 	case !a.driver.HasHarness(request.Harness):
-		return store.Agent{}, invalid(fmt.Sprintf("harness must be one of %s", strings.Join(a.driver.Harnesses(), ", ")))
+		return read, invalid(fmt.Sprintf("harness must be one of %s", strings.Join(a.driver.Harnesses(), ", ")))
 	}
-	if strings.TrimSpace(request.Model) == "" {
-		return store.Agent{}, invalid("model is required")
-	}
-	if len(request.Look) > maxLook || strings.ContainsRune(request.Look, 0) {
-		return store.Agent{}, invalid(fmt.Sprintf("look must have at most %d bytes, without a NUL character", maxLook))
-	}
-	if len(request.Examples) > maxExamples {
-		return store.Agent{}, invalid(fmt.Sprintf("an agent has at most %d examples", maxExamples))
+	switch {
+	case utf8.RuneCountInString(read.DisplayName) > maxDisplayName:
+		return read, invalid(fmt.Sprintf("display_name must have at most %d characters", maxDisplayName))
+	case spaces.CheckHeldName(request.Provider) != nil:
+		return read, invalid("provider must be the name of a model provider")
+	case strings.TrimSpace(request.Model) == "":
+		return read, invalid("model is required")
+	case len(request.Look) > maxLook:
+		return read, invalid(fmt.Sprintf("look must have at most %d bytes", maxLook))
+	case len(request.Examples) > maxExamples:
+		return read, invalid(fmt.Sprintf("an agent has at most %d examples", maxExamples))
 	}
 	for i, example := range request.Examples {
-		if strings.TrimSpace(example) == "" || utf8.RuneCountInString(example) > maxExample || strings.ContainsRune(example, 0) {
-			return store.Agent{}, invalid(fmt.Sprintf("examples[%d] must be a text of at most %d characters, without a NUL character", i, maxExample))
+		if strings.TrimSpace(example) == "" || utf8.RuneCountInString(example) > maxExample {
+			return read, invalid(fmt.Sprintf("examples[%d] must be a text of at most %d characters", i, maxExample))
 		}
 	}
-	var err error
-	if read.Space, err = a.spaceOf(r.Context(), request.Space, read.Space); err != nil {
-		return store.Agent{}, err
-	}
-	if read.Provider, err = providerID(request.Provider); err != nil {
-		return store.Agent{}, err
-	}
-	for _, given := range request.McpServers {
-		id, err := uuid.Parse(given)
-		if err != nil {
-			return store.Agent{}, errNoMcpServer
+	for i, server := range request.McpServers {
+		if spaces.CheckServerName(server) != nil {
+			return read, invalid(fmt.Sprintf("mcp_servers[%d] must be the name of an MCP server", i))
 		}
-		if slices.Contains(read.McpServers, id) {
-			return store.Agent{}, invalid("mcp_servers must not name a server twice")
+		if slices.Contains(request.McpServers[:i], server) {
+			return read, invalid("mcp_servers must not name a server twice")
 		}
-		read.McpServers = append(read.McpServers, id)
 	}
 	return read, nil
 }
 
-// registered returns the error for a request that names a provider or an MCP
-// server that does not exist.
-func registered(err error) error {
-	switch {
-	case errors.Is(err, store.ErrNoProvider):
-		return errNoProvider
-	case errors.Is(err, store.ErrNoMcpServer):
-		return errNoMcpServer
-	}
-	return err
-}
+// called returns what clients call the agent.
+func called(agent store.Agent) string { return cmp.Or(agent.DisplayName, agent.Name) }
 
-func (a *api) createAgent(w http.ResponseWriter, r *http.Request) error {
-	read, err := a.readAgent(w, r, nil)
-	if err != nil {
-		return err
-	}
-	if err := a.inSpace(r.Context(), read); err != nil {
-		return err
-	}
-	created, err := a.store.CreateAgent(r.Context(), read)
-	if err != nil {
-		return registered(err)
-	}
-	space, err := a.spaceName(r.Context(), created.Space)
-	if err != nil {
-		return err
-	}
-	respond(w, http.StatusCreated, agentShown(created, space))
-	return nil
-}
-
-// inSpace checks that the agent's provider and MCP servers are in the
-// agent's space.
-func (a *api) inSpace(ctx context.Context, agent store.Agent) error {
-	provider, err := a.store.Provider(ctx, agent.Provider)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return errNoProvider
-	case err != nil:
-		return err
-	case provider.Space != agent.Space:
-		return invalid("provider must be in the agent's space")
-	}
-	for _, id := range agent.McpServers {
-		server, err := a.store.McpServer(ctx, id)
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			return errNoMcpServer
-		case err != nil:
-			return err
-		case server.Space != agent.Space:
-			return invalid("mcp_servers must be in the agent's space")
-		}
-	}
-	return nil
-}
-
-// listAgents lists the agents of the spaces in which the caller is a member
-// or an editor, each with the number of its sessions that have not ended.
-func (a *api) listAgents(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.listedSpace(r, memberRole)
-	if err != nil {
-		return err
-	}
-	agents, err := a.store.Agents(r.Context(), space)
-	if err != nil {
-		return err
-	}
-	names, err := a.spaceNames(r.Context())
-	if err != nil {
-		return err
-	}
-	seen, err := a.spacesWith(r.Context(), memberRole)
-	if err != nil {
-		return err
-	}
-	agents = slices.DeleteFunc(agents, func(agent store.Agent) bool { return !seen(agent.Space) })
-	ids := make([]uuid.UUID, len(agents))
-	for i, agent := range agents {
-		ids[i] = agent.ID
-	}
-	open, err := a.store.OpenSessions(r.Context(), ids)
-	if err != nil {
-		return err
-	}
-	listed := v1.Agents{Agents: make([]v1.Agent, len(agents))}
-	for i, agent := range agents {
-		listed.Agents[i] = agentShown(agent, names[agent.Space])
-		listed.Agents[i].OpenSessions = open[agent.ID]
-	}
-	respond(w, http.StatusOK, listed)
-	return nil
-}
-
-// agent returns the agent that the path names, if the caller has the role in
-// its space. A deleted agent is not found.
+// agent returns the agent that the path names, if the caller has the role in its
+// space. If there is none now, it returns the one of the name that was deleted
+// last.
 func (a *api) agent(r *http.Request, need role) (store.Agent, error) {
-	id, err := pathID(r, "agent")
+	space, err := a.spaceAs(r, need)
 	if err != nil {
 		return store.Agent{}, err
 	}
-	agent, err := a.store.Agent(r.Context(), id)
-	if err != nil {
-		return store.Agent{}, err
-	}
-	if agent.DeletedAt != nil {
-		return store.Agent{}, errNotFound
-	}
-	return agent, a.mayIn(r.Context(), agent.Space, need)
-}
-
-// getAgent returns the agent, with the number of its sessions that have not
-// ended, and the sum of their token usage.
-func (a *api) getAgent(w http.ResponseWriter, r *http.Request) error {
-	agent, err := a.agent(r, memberRole)
-	if err != nil {
-		return err
-	}
-	space, err := a.spaceName(r.Context(), agent.Space)
-	if err != nil {
-		return err
-	}
-	open, err := a.store.OpenSessions(r.Context(), []uuid.UUID{agent.ID})
-	if err != nil {
-		return err
-	}
-	usage, err := a.store.AgentUsage(r.Context(), agent.ID)
-	if err != nil {
-		return err
-	}
-	shown := agentShown(agent, space)
-	shown.OpenSessions, shown.Usage = open[agent.ID], v1.Usage(usage)
-	w.Header().Set("ETag", v1.ETag(agent.UpdatedAt))
-	respond(w, http.StatusOK, shown)
-	return nil
-}
-
-func (a *api) replaceAgent(w http.ResponseWriter, r *http.Request) error {
-	had, err := a.agent(r, editorRole)
-	if err != nil {
-		return err
-	}
-	unchanged, err := ifMatch(r, had.UpdatedAt)
-	if err != nil {
-		return err
-	}
-	read, err := a.readAgent(w, r, &had)
-	if err != nil {
-		return err
-	}
-	if err := a.inSpace(r.Context(), read); err != nil {
-		return err
-	}
-	read.UpdatedAt = unchanged
-	replaced, err := a.store.ReplaceAgent(r.Context(), read)
-	if errors.Is(err, store.ErrAgentDeleted) {
-		return errNotFound
-	}
-	if err != nil {
-		return registered(err)
-	}
-	space, err := a.spaceName(r.Context(), replaced.Space)
-	if err != nil {
-		return err
-	}
-	respond(w, http.StatusOK, agentShown(replaced, space))
-	return nil
-}
-
-// deleteAgent deletes the agent, which stops its turns, ends its sessions and
-// deletes their sandboxes.
-func (a *api) deleteAgent(w http.ResponseWriter, r *http.Request) error {
-	agent, err := a.agent(r, editorRole)
-	if err != nil {
-		return err
-	}
-	if _, err := a.driver.DeleteAgent(r.Context(), agent.ID); err != nil {
-		return err
-	}
-	w.WriteHeader(http.StatusNoContent)
-	return nil
+	return a.store.AgentNamed(r.Context(), space.ID, r.PathValue("agent"))
 }

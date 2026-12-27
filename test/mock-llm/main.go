@@ -669,8 +669,10 @@ const toolSearch = "ToolSearch"
 // findTool returns a call of the first tool whose name ends with the server's
 // name and the tool's, set apart by "_", "." or ":" from each other and from
 // what comes before, and the tool, or nil. A tool in a namespace is matched
-// as "namespace.tool". With an empty server, match the exact tool name.
+// as "namespace.tool". Codex writes "_" for each "-" of a server's name. With an
+// empty server, match the exact tool name.
 func findTool(tools []tool, server, name string) (*call, tool) {
+	names := []string{server, strings.ReplaceAll(server, "-", "_")}
 	named := func(namespace, tool string) bool {
 		if server == "" {
 			return tool == name
@@ -684,8 +686,10 @@ func findTool(tools []tool, server, name string) (*call, tool) {
 		if !found || apart == before {
 			return false
 		}
-		before, found = strings.CutSuffix(apart, server)
-		return found && (before == "" || strings.ContainsAny(before[len(before)-1:], "_.:"))
+		return slices.ContainsFunc(names, func(server string) bool {
+			before, found := strings.CutSuffix(apart, server)
+			return found && (before == "" || strings.ContainsAny(before[len(before)-1:], "_.:"))
+		})
 	}
 	for _, offered := range tools {
 		if offered.Type != "namespace" {

@@ -187,8 +187,7 @@ test("takes a period until now, or days of the calendar, which go along to an ag
   await user.click(table.getByRole("link", { name: "reviewer" }));
   await screen.findByRole("region", { name: "reviewer" });
   expect(history.location.search).toBe(address);
-  const reviewer = agents.find(({ name }) => name === "reviewer")!;
-  await waitFor(() => expect(asked.at(-1)!.get("agent")).toBe(reviewer.id));
+  await waitFor(() => expect(asked.at(-1)!.get("agent")).toBe("reviewer"));
   expect(asked.at(-1)!.get("since")).toBe(of(11));
 
   // What is not about usage leaves them behind, and so does a period until now.
@@ -236,20 +235,20 @@ test("never shows what was asked of one agent for another", async () => {
   const { send, asked } = asking(() => ({ ...none, requests: 1 }));
   const [one, other] = agents.filter(({ space }) => space === "platform");
   const held = hold();
-  const { history } = open(`/s/platform/agents/${one!.id}`, {
+  const { history } = open(`/s/platform/agents/${one!.name}`, {
     send: async (input, init) => {
       const { searchParams } = new URL(String(input));
-      if (searchParams.get("agent") === other!.id) await held.pending;
+      if (searchParams.get("agent") === other!.name) await held.pending;
       return send(input, init);
     },
   });
   await waitFor(async () => expect(numbers(await usage())[0]).toBe("7"));
-  act(() => history.push(`/s/platform/agents/${other!.id}`));
+  act(() => history.push(`/s/platform/agents/${other!.name}`));
   await screen.findByRole("region", { name: other!.name });
   expect(numbers(await usage())).toEqual(["—", "—", "—"]);
   held.release();
   await waitFor(async () => expect(numbers(await usage())[0]).toBe("7"));
-  expect(asked.map((of) => of.get("agent"))).toEqual([one!.id, other!.id]);
+  expect(asked.map((of) => of.get("agent"))).toEqual([one!.name, other!.name]);
 });
 
 test("reads usage again once it changed, but the more seldom the longer that takes", async () => {
@@ -266,8 +265,7 @@ test("reads usage again once it changed, but the more seldom the longer that tak
   await waitFor(() => expect(asked).toHaveLength(1));
   const pass = (seconds: number) =>
     act(() => vi.advanceTimersByTimeAsync(seconds * 1000));
-  const reviewer = agents.find(({ name }) => name === "reviewer")!;
-  const session = sessions.find(({ agent_id }) => agent_id === reviewer.id)!;
+  const session = sessions.find(({ space }) => space === "platform")!;
   const change = () => act(async () => changed(session));
 
   // Nothing has changed.

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -187,7 +188,7 @@ func continues(t *testing.T, harness string) {
 func files(t *testing.T) {
 	agent := agentOf(t, harnesses[0])
 	content := unique("content")
-	upload, err := http.NewRequestWithContext(ctx, "POST", apiURL+"/v1/agents/"+agent+"/files?name=notes.txt", strings.NewReader(content))
+	upload, err := http.NewRequestWithContext(ctx, "POST", apiURL+"/v1"+agent+"/files?name=notes.txt", strings.NewReader(content))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -576,20 +577,20 @@ func stored(t *testing.T) {
 func mcpServers(t *testing.T, harness string) {
 	probe, word := unique("probe"), unique("word")
 	key := "Bearer " + mockKey
-	web := create(t, "/v1/mcp-servers", v1.McpServer{
-		Name: "web", Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
+	web := create(t, "default", "mcp-servers", "web", v1.McpServer{
+		Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
 		Headers: []v1.Header{{Name: "authorization", Credential: *secret(key)}, {Name: "x-probe", Credential: v1.Credential{Value: probe}}},
 	})
-	local := create(t, "/v1/mcp-servers", v1.McpServer{
-		Name: "local", Transport: v1.TransportStdio, Command: "uvx",
+	local := create(t, "default", "mcp-servers", "local", v1.McpServer{
+		Transport: v1.TransportStdio, Command: "uvx",
 		Args: []string{"--no-index", "--with", probeURL, "python", "-m", "aviary_probe.mcp"},
 		Env:  map[string]string{"PROBE_WORD": word},
 	})
 	c := talk(t, agentOf(t, harness, func(a *v1.Agent) { a.McpServers = []string{web, local} }))
-	if heard := c.run(`use web headers {"names": ["x-probe"]}`); !strings.Contains(heard.said(), "x-probe: "+probe) {
+	if heard := c.run("use " + web + ` headers {"names": ["x-probe"]}`); !strings.Contains(heard.said(), "x-probe: "+probe) {
 		t.Errorf("the server over HTTP did not get the header: said %q", heard.said())
 	}
-	if heard := c.run(`use local variables {"names": ["PROBE_WORD"]}`); !strings.Contains(heard.said(), "PROBE_WORD: "+word) {
+	if heard := c.run("use " + local + ` variables {"names": ["PROBE_WORD"]}`); !strings.Contains(heard.said(), "PROBE_WORD: "+word) {
 		t.Errorf("the server over stdio did not get its environment: said %q", heard.said())
 	}
 	environment := c.run("run env")
@@ -604,12 +605,12 @@ func mcpServers(t *testing.T, harness string) {
 // servers that are on.
 func sessionMcpServers(t *testing.T, harness string) {
 	probe := unique("probe")
-	web := create(t, "/v1/mcp-servers", v1.McpServer{
-		Name: "web", Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
+	web := create(t, "default", "mcp-servers", "web", v1.McpServer{
+		Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
 		Headers: []v1.Header{{Name: "authorization", Credential: *secret("Bearer " + mockKey)}, {Name: "x-probe", Credential: v1.Credential{Value: probe}}},
 	})
 	c := talk(t, agentOf(t, harness))
-	use := `use web headers {"names": ["x-probe"]}`
+	use := "use " + web + ` headers {"names": ["x-probe"]}`
 	if without := c.run(use); strings.Contains(without.said(), probe) {
 		t.Fatalf("the session reached the server before it turned it on: said %q", without.said())
 	}
@@ -621,7 +622,7 @@ func sessionMcpServers(t *testing.T, harness string) {
 		}
 	}
 	turn(true)
-	toldOf(t, told, "session", `"id":"`+web+`"`)
+	toldOf(t, told, "session", `"mcp_servers":["`+web+`"]`)
 	if with := c.run(use); !strings.Contains(with.said(), "x-probe: "+probe) {
 		t.Errorf("the server that the session turned on did not get its header: said %q", with.said())
 	}
@@ -637,7 +638,7 @@ func sessionMcpServers(t *testing.T, harness string) {
 func follows(t *testing.T) {
 	space := follow(t, "/v1/spaces/default/events")
 	agent := agentOf(t, harnesses[0])
-	toldOf(t, space, "agent", `"id":"`+agent+`"`)
+	toldOf(t, space, "agent", `"name":"`+path.Base(agent)+`"`)
 	c := talk(t, agent)
 	c.run("say hello")
 	toldOf(t, space, "session", `"id":"`+c.session+`"`)
@@ -681,24 +682,24 @@ func egress(t *testing.T) {
 		}
 		return false
 	})
-	if logged["session"] != c.session || logged["agent"] != agent || logged["space"] != "default" {
+	if logged["session"] != c.session || logged["agent"] != path.Base(agent) || logged["space"] != "default" {
 		t.Errorf("the log of the request = %v, want the session %s, the agent %s and the space default", logged, c.session, agent)
 	}
 }
 
 // The instructions that have the agent call the API from its sandbox, at the
-// address of the agents that it is given, and print the response: a message
-// to the agent that follows, with the placeholder that the egress gateway
-// replaces with the sandbox's token; the list of agents under /v1, with it;
-// and the card of the agent that follows, without it.
+// address that it is given, and print the response: a message to the agent whose
+// path follows, with the placeholder that the egress gateway replaces with the
+// sandbox's token; the list of agents under /v1, with it; and the card of the
+// agent whose path follows, without it.
 const (
-	call = `run node -e "fetch(process.env.AVIARY_A2A_URL + '/' + process.argv[1], {method: 'POST', ` +
+	call = `run node -e "fetch(process.env.AVIARY_A2A_URL + process.argv[1], {method: 'POST', ` +
 		`headers: {'content-type': 'application/json', 'a2a-version': '1.0', authorization: 'Bearer ' + process.env.AVIARY_A2A_TOKEN}, ` +
 		`body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'SendMessage', params: {message: {messageId: 'call-' + Date.now(), role: 'ROLE_USER', parts: [{text: 'say pong'}]}}})})` +
 		`.then(r => r.text().then(b => console.log('status', r.status, b)), e => console.log('failed', e.message))" `
-	listAgents = `run node -e "fetch(process.env.AVIARY_A2A_URL.replace('/a2a/agents', '/v1/agents'), {headers: {authorization: 'Bearer ' + process.env.AVIARY_A2A_TOKEN}})` +
+	listAgents = `run node -e "fetch(process.env.AVIARY_A2A_URL.replace(/a2a$/, 'v1/spaces/default/agents'), {headers: {authorization: 'Bearer ' + process.env.AVIARY_A2A_TOKEN}})` +
 		`.then(r => console.log('status', r.status), e => console.log('failed', e.message))"`
-	tokenless = `run node -e "fetch(process.env.AVIARY_A2A_URL + '/' + process.argv[1] + '/.well-known/agent-card.json')` +
+	tokenless = `run node -e "fetch(process.env.AVIARY_A2A_URL + process.argv[1] + '/.well-known/agent-card.json')` +
 		`.then(r => console.log('status', r.status), e => console.log('failed', e.message))" `
 )
 
@@ -718,7 +719,7 @@ func agentCalls(t *testing.T, harness string) {
 	if status := request(t, "GET", "/v1/sessions/"+c.session+"/calls", "", &made); status != http.StatusOK || len(made.Calls) != 1 {
 		t.Fatalf("the calls that the session's agent made: status %d, %+v, want one", status, made)
 	}
-	if turn, opened := made.Calls[0].Turn, made.Calls[0].Session; turn.ParentTurn != calling.ID || opened.AgentID != callee ||
+	if turn, opened := made.Calls[0].Turn, made.Calls[0].Session; turn.ParentTurn != calling.ID || agentPath(opened.Space, opened.Agent) != callee ||
 		opened.ParentSession != c.session || opened.RootSession != c.session {
 		t.Errorf("the turn %s called %+v in %+v, want a turn of its own in a session with %s as its parent and its root", calling.ID, turn, opened, c.session)
 	}
@@ -739,7 +740,7 @@ func onlyCalls(t *testing.T) {
 
 	const delegate = `run node -e "(async () => {for (let id = 0; id < 4; id++) {` +
 		`const message = {messageId: 'child-' + id, contextId: process.argv[2], role: 'ROLE_USER', parts: [{text: 'say child'}]};` +
-		`const reply = await fetch(process.env.AVIARY_A2A_URL + '/' + process.argv[1], {method: 'POST', ` +
+		`const reply = await fetch(process.env.AVIARY_A2A_URL + process.argv[1], {method: 'POST', ` +
 		`headers: {'content-type': 'application/json', 'a2a-version': '1.0', authorization: 'Bearer ' + process.env.AVIARY_A2A_TOKEN}, ` +
 		`body: JSON.stringify({jsonrpc: '2.0', id, method: 'SendMessage', params: {message, configuration: {returnImmediately: id > 0}}})});` +
 		`const body = await reply.json(); if (body.error) console.log('refused', id, JSON.stringify(body.error))}})()" `
@@ -792,7 +793,7 @@ func keepsProvider(t *testing.T) {
 		return err == nil && turnOf(t, read).tools() != ""
 	})
 	// The model server refuses the key of the new provider.
-	change(t, agent, func(a *v1.Agent) { a.Provider = provider(t, "a wrong key") })
+	change(t, agent, func(a *v1.Agent) { a.Provider = provider(t, a.Space, "a wrong key") })
 	if turn := c.end(task.ID); turn.State != "completed" || !strings.Contains(turn.said(), "done") {
 		t.Errorf("the turn ended as %s %v and said %q, want it to go on with its provider", turn.State, turn.Failure, turn.said())
 	}
@@ -884,8 +885,8 @@ func commandLine(t *testing.T) {
 	aviary("spaces", "create", team)
 	t.Cleanup(func() { request(t, "DELETE", "/v1/spaces/"+team, "", nil) })
 	name := unique("cli")
-	aviary("providers", "create", "--name", name, "--url", mockURL, "--api-key-file", key)
-	agent := strings.TrimSpace(aviary("agents", "create", "--name", name, "--harness", harnesses[0], "--provider", name, "--model", "mock", "-o", "yaml"))
+	aviary("providers", "create", name, "--url", mockURL, "--api-key-file", key)
+	agent := strings.TrimSpace(aviary("agents", "create", name, "--harness", harnesses[0], "--provider", name, "--model", "mock", "-o", "yaml"))
 	if !strings.Contains(agent, "name: "+name) {
 		t.Fatalf("created agent = %s", agent)
 	}
@@ -1217,8 +1218,7 @@ func spacesFollowDeclarations(t *testing.T) {
 	name := unique("team")
 	becomesReady(t, "the Space", declare(t, name))
 
-	model := create(t, "/v1/providers", v1.Provider{Space: name, Name: "mock", URL: mockURL, APIKey: secret(mockKey)})
-	agent := agentOf(t, harnesses[0], func(agent *v1.Agent) { agent.Space, agent.Provider = name, model })
+	agent := agentOf(t, harnesses[0], func(agent *v1.Agent) { agent.Space = name })
 	c := talk(t, agent)
 	said := "say " + unique("before")
 	if answered := c.run(said); !strings.Contains(answered.said(), strings.TrimPrefix(said, "say ")) {
@@ -1239,7 +1239,7 @@ func spacesFollowDeclarations(t *testing.T) {
 		_, err := namespaces.Get(ctx, name, metav1.GetOptions{})
 		return apierrors.IsNotFound(err)
 	})
-	if status := request(t, "GET", "/v1/agents/"+agent, "", nil); status != http.StatusNotFound {
+	if status := request(t, "GET", "/v1"+agent, "", nil); status != http.StatusNotFound {
 		t.Errorf("GET the agent of the deleted space: status %d, want 404", status)
 	}
 	eventually(t, time.Minute, "the session of the deleted space did not end", func() bool {
@@ -1293,17 +1293,16 @@ func secretStore(t *testing.T) {
 	}
 	becomesReady(t, "the SecretStore", ready)
 
-	web := create(t, "/v1/mcp-servers", v1.McpServer{
-		Space: name, Name: "web", Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
+	web := create(t, name, "mcp-servers", "web", v1.McpServer{
+		Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
 		Headers: []v1.Header{
 			{Name: "authorization", Credential: *secret("Bearer " + mockKey)},
 			{Name: "x-region", Credential: v1.Credential{StoreRef: &v1.KeyRef{Name: "openbao", Key: "region"}}},
 		},
 	})
-	model := create(t, "/v1/providers", v1.Provider{Space: name, Name: "mock", URL: mockURL, APIKey: secret(mockKey)})
-	agent := create(t, "/v1/agents", v1.Agent{Space: name, Name: "e2e vault", Harness: harnesses[0], Provider: model, Model: "mock", McpServers: []string{web}})
+	agent := agentOf(t, harnesses[0], func(agent *v1.Agent) { agent.Space, agent.McpServers = name, []string{web} })
 	c := talk(t, agent)
-	if heard := c.run(`use web headers {"names": ["x-region"]}`); !strings.Contains(heard.said(), "x-region: "+value) {
+	if heard := c.run("use " + web + ` headers {"names": ["x-region"]}`); !strings.Contains(heard.said(), "x-region: "+value) {
 		t.Errorf("the MCP server was not sent the value in the secret store: said %q", heard.said())
 	}
 }

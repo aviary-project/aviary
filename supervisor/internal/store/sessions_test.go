@@ -804,9 +804,11 @@ func TestSessionCleanupClaims(t *testing.T) {
 			t.Fatalf("SpaceInUse = %t, %v, want %t", used, err, want)
 		}
 	}
-	if err := st.DeleteAgentsOf(ctx, st.space); err != nil {
+	agent, err := st.Agent(ctx, ended.AgentID)
+	if err != nil {
 		t.Fatal(err)
 	}
+	storetest.Drop(t, st.Store, store.LockedSpace.DeleteAgent, st.space, agent.Name)
 	if _, err := st.EmptyAgent(ctx, ended.AgentID); err != nil {
 		t.Fatal(err)
 	}
@@ -875,30 +877,22 @@ func TestConcurrentEndSessionAndCreateTurn(t *testing.T) {
 func TestSessionMcpServers(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	server := func(name string, space uuid.UUID) store.McpServer {
+	server := func(name string, space uuid.UUID) {
 		t.Helper()
-		made, err := st.CreateMcpServer(ctx, store.McpServer{Space: space, Name: name, Transport: store.TransportStdio, Command: name})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return made
+		storetest.Put(t, st.Store, store.LockedSpace.PutMcpServer, store.McpServer{Space: space, Name: name, Transport: store.TransportStdio, Command: name})
 	}
-	a, b, c := server("a", st.space), server("b", st.space), server("c", st.space)
-	elsewhere := server("elsewhere", storetest.Space(t, st.Store, "other").ID)
+	server("a", st.space)
+	server("b", st.space)
+	server("c", st.space)
+	server("elsewhere", storetest.Space(t, st.Store, "other").ID)
 	agent := st.agentOf("codex")
-	uses := func(servers ...store.McpServer) {
+	uses := func(servers ...string) {
 		t.Helper()
-		agent.McpServers = nil
-		for _, server := range servers {
-			agent.McpServers = append(agent.McpServers, server.ID)
-		}
-		replaced, err := st.ReplaceAgent(ctx, agent)
-		if err != nil {
-			t.Fatal(err)
-		}
-		agent = replaced
+		agent.McpServers = servers
+		storetest.Put(t, st.Store, store.LockedSpace.PutAgent, agent)
 	}
-	uses(a, b)
+	// A server that the space does not have is none.
+	uses("b", "a", "missing")
 	session := st.sessionOf(agent.ID)
 	on := func(want ...string) {
 		t.Helper()
@@ -906,57 +900,54 @@ func TestSessionMcpServers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var names []string
-		for _, server := range servers[session] {
-			names = append(names, server.Name)
-		}
-		if !slices.Equal(names, want) {
-			t.Errorf("the session's servers = %v, want %v", names, want)
+		if !slices.Equal(servers[session], want) {
+			t.Errorf("the session's servers = %v, want %v", servers[session], want)
 		}
 	}
-	set := func(server store.McpServer, enabled bool) {
+	set := func(server string, enabled bool) {
 		t.Helper()
-		if err := st.SetSessionMcpServer(ctx, session, server.ID, enabled); err != nil {
+		if err := st.SetSessionMcpServer(ctx, session, server, enabled); err != nil {
 			t.Fatal(err)
 		}
 	}
 	on("a", "b")
-	set(c, true)
-	set(a, false)
+	set("c", true)
+	set("a", false)
 	on("b", "c")
 	// The agent's change reaches the session, but not where the session
 	// chose.
-	uses(a)
+	uses("a")
 	on("c")
 	// A server that the session turns as its agent has it follows the agent
 	// again.
-	set(a, true)
+	set("a", true)
 	uses()
 	on("c")
-	if err := st.SetSessionMcpServer(ctx, session, elsewhere.ID, true); !errors.Is(err, store.ErrNoMcpServer) {
+	if err := st.SetSessionMcpServer(ctx, session, "elsewhere", true); !errors.Is(err, store.ErrNoMcpServer) {
 		t.Errorf("SetSessionMcpServer of another space's server: %v, want ErrNoMcpServer", err)
 	}
-	if err := st.SetSessionMcpServer(ctx, uuid.New(), c.ID, true); !errors.Is(err, store.ErrNotFound) {
+	if err := st.SetSessionMcpServer(ctx, uuid.New(), "c", true); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("SetSessionMcpServer of no session: %v, want ErrNotFound", err)
 	}
 	if err := st.ResetSessionMcpServers(ctx, session); err != nil {
 		t.Fatal(err)
 	}
 	on()
-	// A deleted server is off.
-	set(c, true)
-	if err := st.DeleteMcpServer(ctx, c.ID); err != nil {
-		t.Fatal(err)
-	}
+	// A deleted server is off. One that takes its name later is as the session
+	// turned it.
+	set("c", true)
+	storetest.Drop(t, st.Store, store.LockedSpace.DeleteMcpServer, st.space, "c")
 	on()
+	server("c", st.space)
+	on("c")
 	// A session that has ended has none, and changes none.
-	set(b, true)
-	on("b")
+	set("b", true)
+	on("b", "c")
 	if _, err := st.EndSession(ctx, session, ""); err != nil {
 		t.Fatal(err)
 	}
 	on()
-	if err := st.SetSessionMcpServer(ctx, session, b.ID, false); !errors.Is(err, store.ErrSessionEnded) {
+	if err := st.SetSessionMcpServer(ctx, session, "b", false); !errors.Is(err, store.ErrSessionEnded) {
 		t.Errorf("SetSessionMcpServer of an ended session: %v, want ErrSessionEnded", err)
 	}
 	if err := st.ResetSessionMcpServers(ctx, session); !errors.Is(err, store.ErrSessionEnded) {

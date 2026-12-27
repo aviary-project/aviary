@@ -6,7 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { Plus, RefreshCw } from "lucide-react";
-import type { Session } from "../../client/api.ts";
+import { displayName, type Session } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
@@ -73,7 +73,9 @@ export function Overview() {
     usage.byAgent,
     recent.isError ? [] : (recent.data ?? []),
   );
-  const names = new Map(agents.data.map((agent) => [agent.id, agent.name]));
+  const names = new Map(
+    agents.data.map((agent) => [agent.name, displayName(agent)]),
+  );
   const refresh = () => {
     void agents.refetch();
     void counts.refetch();
@@ -128,7 +130,7 @@ export function Overview() {
               </p>
               {edits && (
                 <Link
-                  to="/s/$space/agents/new"
+                  to="/s/$space/agents/-/new"
                   params={{ space }}
                   {...looks("primary")}
                 >

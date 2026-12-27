@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 )
 
@@ -122,12 +123,11 @@ func (s *Service) mcp(ctx context.Context, request *extprocv3.ProcessingRequest,
 	if !read {
 		return err
 	}
-	serverID, err := uuid.Parse(named)
-	if err != nil {
+	if spaces.CheckServerName(named) != nil {
 		refuse(ctx, answer, typev3.StatusCode_Forbidden, ServerHeader+" does not name an MCP server", "session", sessionID, "mcp_server", named)
 		return nil
 	}
-	headers, err := s.mcpHeaders(ctx, id, sessionID, serverID, to)
+	headers, err := s.mcpHeaders(ctx, id, sessionID, named, to)
 	switch status.Code(err) {
 	case codes.OK:
 	case codes.PermissionDenied, codes.NotFound:
@@ -215,7 +215,7 @@ func (s *Service) origin(ctx context.Context, id string, sessionID uuid.UUID) (s
 	case origin.Sandbox != id:
 		return store.Origin{}, nil, errNotTheSandbox
 	}
-	fields := map[string]any{"session": sessionID.String(), "agent": origin.AgentID.String(), "space": origin.Space}
+	fields := map[string]any{"session": sessionID.String(), "agent": origin.Agent, "space": origin.Space}
 	if !held {
 		if origin.TurnID != uuid.Nil {
 			fields["turn"] = origin.TurnID.String()

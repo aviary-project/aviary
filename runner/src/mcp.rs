@@ -15,9 +15,8 @@ use crate::show;
 /// An MCP server of a turn.
 #[derive(Deserialize, Clone, PartialEq)]
 pub struct Server {
-    /// Names the server in the events of the turn.
-    pub id: String,
-    /// Names the server, and its tools, to the harness.
+    /// Names the server, and its tools, to the harness and in the events of the
+    /// turn.
     pub name: String,
     /// "http" for Streamable HTTP, or "stdio".
     pub transport: String,
@@ -138,7 +137,7 @@ impl ShowCalls {
             return None;
         }
         let mut whole = Value::Object(std::mem::take(fields));
-        whole["mcp"] = json!({"server": show::SERVER, "slug": show::SERVER, "tool": show::SHOW});
+        whole["mcp"] = json!({"server": show::SERVER, "tool": show::SHOW});
         *state = ShowCall::Failed;
         Some(("tool.call", whole))
     }
@@ -147,7 +146,6 @@ impl ShowCalls {
 /// The title of a call of a server's tool: the text before and after the
 /// tool's name.
 struct Title {
-    id: String,
     name: String,
     before: String,
     after: String,
@@ -161,7 +159,6 @@ impl Titles {
             return Self::default();
         };
         let titles = servers.iter().map(|server| Title {
-            id: server.id.clone(),
             name: server.name.clone(),
             before: before.replace("{server}", &server.name),
             after: after.replace("{server}", &server.name),
@@ -174,7 +171,7 @@ impl Titles {
     }
 
     /// Adds `mcp` to a tool call whose title is that of an MCP server's tool:
-    /// the server's ID and name, and the tool's name.
+    /// the names of the server and the tool.
     pub fn mark(&self, call: &mut Value) {
         let Some(title) = call.get("title").and_then(Value::as_str) else {
             return;
@@ -183,8 +180,7 @@ impl Titles {
             let tool = title
                 .strip_prefix(&server.before)?
                 .strip_suffix(&server.after)?;
-            (!tool.is_empty())
-                .then(|| json!({"server": server.id, "slug": server.name, "tool": tool}))
+            (!tool.is_empty()).then(|| json!({"server": server.name, "tool": tool}))
         });
         if let Some(mcp) = found {
             call["mcp"] = mcp;
@@ -214,7 +210,7 @@ mod tests {
             let whole = json!({
                 "id":"failed", "title":"aviary: show", "kind":"other", "status":"failed",
                 "input":{"ui":"all"}, "output":"why",
-                "mcp":{"server":"aviary","slug":"aviary","tool":"show"},
+                "mcp":{"server":"aviary","tool":"show"},
             });
             let failed = status == "failed";
             assert_eq!(event, failed.then_some(("tool.call", whole)));
@@ -227,11 +223,11 @@ mod tests {
     #[test]
     fn servers_are_given_in_their_acp_form() {
         let servers = servers(json!([
-            {"id": "1", "name": "tracker", "transport": "http", "url": "https://tracker.example.com/mcp",
+            {"name": "tracker", "transport": "http", "url": "https://tracker.example.com/mcp",
                 "headers": [{"name": "authorization", "value": "aviary"}]},
-            {"id": "2", "name": "notes", "transport": "stdio", "command": "uvx",
+            {"name": "notes", "transport": "stdio", "command": "uvx",
                 "args": ["notes-mcp", "--read-only"], "env": {"NOTES_DIR": "/home/notes", "LEVEL": "debug"}},
-            {"id": "3", "name": "clock", "transport": "stdio", "command": "/usr/local/bin/clock"},
+            {"name": "clock", "transport": "stdio", "command": "/usr/local/bin/clock"},
         ]));
         let takes: McpCapabilities = serde_json::from_value(json!({"http": true})).unwrap();
         let given: Vec<Value> = servers
@@ -257,10 +253,10 @@ mod tests {
     #[test]
     fn servers_that_the_harness_does_not_take_are_not_given() {
         let servers = servers(json!([
-            {"id": "1", "name": "tracker", "transport": "http", "url": "https://tracker.example.com/mcp"},
-            {"id": "2", "name": "feed", "transport": "sse", "url": "https://feed.example.com/sse"},
-            {"id": "3", "name": "later", "transport": "something-new", "address": "later:1"},
-            {"id": "4", "name": "notes", "transport": "stdio", "command": "notes-mcp"},
+            {"name": "tracker", "transport": "http", "url": "https://tracker.example.com/mcp"},
+            {"name": "feed", "transport": "sse", "url": "https://feed.example.com/sse"},
+            {"name": "later", "transport": "something-new", "address": "later:1"},
+            {"name": "notes", "transport": "stdio", "command": "notes-mcp"},
         ]));
         // A harness that takes http and sse still gets no sse server.
         let all: McpCapabilities =
@@ -281,8 +277,8 @@ mod tests {
     #[test]
     fn calls_of_mcp_tools_name_their_server_and_tool() {
         let servers = servers(json!([
-            {"id": "1", "name": "tracker", "transport": "http", "url": "http://proxy/mcp"},
-            {"id": "2", "name": "tracker-two", "transport": "stdio", "command": "tracker-mcp"},
+            {"name": "tracker", "transport": "http", "url": "http://proxy/mcp"},
+            {"name": "tracker-two", "transport": "stdio", "command": "tracker-mcp"},
         ]));
         // Returns the `mcp` that marks a call with the title.
         let marked = |form: &str, title: &str| {
@@ -290,25 +286,23 @@ mod tests {
             Titles::new(form, &servers, false).mark(&mut call);
             call.get("mcp").cloned()
         };
-        let mcp = |server: &str, slug: &str, tool: &str| {
-            Some(json!({"server": server, "slug": slug, "tool": tool}))
-        };
+        let mcp = |server: &str, tool: &str| Some(json!({"server": server, "tool": tool}));
         assert_eq!(
             marked("{server}: {tool}", "tracker: search_issues"),
-            mcp("1", "tracker", "search_issues")
+            mcp("tracker", "search_issues")
         );
         assert_eq!(
             marked("mcp.{server}.{tool}", "mcp.tracker-two.search"),
-            mcp("2", "tracker-two", "search")
+            mcp("tracker-two", "search")
         );
         assert_eq!(
             marked("{server}_{tool}", "tracker_list_issues"),
-            mcp("1", "tracker", "list_issues")
+            mcp("tracker", "list_issues")
         );
         // A server whose name begins with another server's name.
         assert_eq!(
             marked("{server}_{tool}", "tracker-two_search"),
-            mcp("2", "tracker-two", "search")
+            mcp("tracker-two", "search")
         );
         // Titles that name no tool of the turn's servers, and an image that
         // gives no format.

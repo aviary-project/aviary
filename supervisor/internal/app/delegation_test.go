@@ -246,12 +246,10 @@ func waits(t *testing.T, client *a2aclient.Client, message *a2a.Message, check f
 
 func (s *supervisor) delegationAgents(token string) (string, string) {
 	s.t.Helper()
-	var provider v1.Provider
-	s.requestAs(token, "POST", "/v1/providers", `{"name":"models","url":"https://models.example.com/v1"}`, &provider)
+	s.createAs(token, "model-providers", `{"name":"models","url":"https://models.example.com/v1"}`)
 	agent := func(name string) string {
-		var agent v1.Agent
-		s.requestAs(token, "POST", "/v1/agents", `{"name":"`+name+`","harness":"opencode","model":"a-model","provider":"`+provider.ID+`"}`, &agent)
-		return agent.ID
+		agent := s.createAs(token, "agents", `{"name":"`+name+`","harness":"opencode","model":"a-model","provider":"models"}`)
+		return agent
 	}
 	return agent("parent"), agent("child")
 }

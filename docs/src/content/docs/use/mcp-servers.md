@@ -20,7 +20,7 @@ the API reference, which also lists every field.
 ## A server at a URL
 
 ```bash
-aviary mcp create --name search --url https://mcp.example.com/mcp --header-file authorization=./token \
+aviary mcp create search --url https://mcp.example.com/mcp --header-file authorization=./token \
   --header x-region=eu
 ```
 
@@ -33,7 +33,7 @@ the token of the person who sent the turn, as a
 ## A command
 
 ```bash
-aviary mcp create --name time --command uvx --arg mcp-server-time --env TZ=Europe/Berlin
+aviary mcp create time --command uvx --arg mcp-server-time --env TZ=Europe/Berlin
 ```
 
 The command runs in the sandbox for as long as the harness runs. Its

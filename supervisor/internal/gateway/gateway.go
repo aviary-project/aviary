@@ -49,7 +49,8 @@ const Class = "aviary.io"
 const Placeholder = "aviary"
 
 // ServerHeader is the header with which a sandbox's request to an MCP server
-// names the server, by its ID. The gateway removes it from the request.
+// names the server, by its name in the space. The gateway removes it from the
+// request.
 const ServerHeader = "x-aviary-mcp"
 
 // Path segments of the values' URIs.
@@ -259,7 +260,7 @@ func (s *Service) fetchSecret(ctx context.Context, request *credprovider.FetchSe
 		if err != nil {
 			return nil, err
 		}
-		logger(origin).InfoContext(ctx, "user's token put into a request of a sandbox", "provider", provider.ID)
+		logger(origin).InfoContext(ctx, "user's token put into a request of a sandbox", "provider", provider.Name)
 		return &credprovider.FetchSecretResponse{OpaqueBytes: []byte(token)}, nil
 	}
 	given, place, header := provider.APIKey, provider.KeyPlace(), "authorization"
@@ -277,7 +278,7 @@ func (s *Service) fetchSecret(ctx context.Context, request *credprovider.FetchSe
 	if err != nil {
 		return nil, failed(ctx, "open a value of a model provider", err)
 	}
-	logger(origin).InfoContext(ctx, "value put into a request of a sandbox", "provider", provider.ID, "header", header)
+	logger(origin).InfoContext(ctx, "value put into a request of a sandbox", "provider", provider.Name, "header", header)
 	return &credprovider.FetchSecretResponse{OpaqueBytes: []byte(value)}, nil
 }
 
@@ -328,12 +329,12 @@ func (s *Service) unprovided(ctx context.Context, sessionID uuid.UUID) error {
 // URL of a server that is on must be at the host. Its errors are gRPC
 // statuses: PermissionDenied and NotFound refuse the request, and Unavailable
 // means that it may succeed later.
-func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID uuid.UUID, to sandbox.Host) ([]store.Header, error) {
-	origin, server, err := s.store.RunningMcpServer(store.BySandbox(ctx, sessionID), sessionID, serverID)
+func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID uuid.UUID, named string, to sandbox.Host) ([]store.Header, error) {
+	origin, server, err := s.store.RunningMcpServer(store.BySandbox(ctx, sessionID), sessionID, named)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		slog.InfoContext(ctx, "request to an MCP server sent without its headers, since no turn with the server on runs in the session",
-			"session", sessionID, "mcp_server", serverID)
+			"session", sessionID, "mcp_server", named)
 		return nil, nil
 	case err != nil:
 		return nil, failed(ctx, "look up an MCP server of the running turn of a session", err)
@@ -350,7 +351,7 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID
 			return nil, failed(ctx, "open a value of an MCP server", err)
 		}
 		opened = append(opened, store.Header{Name: header.Name, Credential: store.Credential{Plain: value}})
-		log.InfoContext(ctx, "value put into a request of a sandbox", "mcp_server", server.ID, "header", header.Name)
+		log.InfoContext(ctx, "value put into a request of a sandbox", "mcp_server", server.Name, "header", header.Name)
 	}
 	if server.Auth == store.AuthUserToken {
 		token, err := s.userToken(ctx, origin)
@@ -358,14 +359,14 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID
 			return nil, err
 		}
 		opened = append(opened, store.Header{Name: "authorization", Credential: store.Credential{Plain: "Bearer " + token}})
-		log.InfoContext(ctx, "user's token put into a request of a sandbox", "mcp_server", server.ID)
+		log.InfoContext(ctx, "user's token put into a request of a sandbox", "mcp_server", server.Name)
 	}
 	return opened, nil
 }
 
 // logger returns a logger that names the turn, and its sender if it has one.
 func logger(origin store.Origin) *slog.Logger {
-	log := slog.With("turn", origin.TurnID, "session", origin.SessionID, "agent", origin.AgentID, "space", origin.Space)
+	log := slog.With("turn", origin.TurnID, "session", origin.SessionID, "agent", origin.Agent, "space", origin.Space)
 	if !origin.Owner.IsZero() {
 		log = log.With("user", origin.Owner.Subject, "issuer", origin.Owner.Issuer)
 	}

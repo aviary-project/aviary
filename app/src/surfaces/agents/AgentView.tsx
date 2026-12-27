@@ -6,7 +6,7 @@ import {
 import { Link, useParams } from "@tanstack/react-router";
 import { Pencil, SquarePen } from "lucide-react";
 import { type CSSProperties, useState } from "react";
-import { fresh } from "../../client/api.ts";
+import { agentPath, displayName, fresh } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
@@ -26,7 +26,7 @@ import { useEnding } from "../chat/useEnding.tsx";
 import { Now } from "../overview/Figures.tsx";
 import type { TableOrder } from "../sessions/search.ts";
 import { SessionTable } from "../sessions/SessionTable.tsx";
-import { providersQuery } from "../space/queries.ts";
+import { providersQuery, serversQuery } from "../space/queries.ts";
 import { Usage } from "../usage/Usage.tsx";
 import { useUsage } from "../usage/useUsage.ts";
 import styles from "./AgentView.module.css";
@@ -36,27 +36,29 @@ import { agentQuery, byAgent, countsQuery } from "./queries.ts";
 // An agent of a space, with its bird before the ground of its plumage: how
 // its sessions are, what was asked of it, what it is and runs on, and how to
 // call it over A2A from outside the app. Its provider and its MCP servers
-// lead to what the space has registered of them. From here a chat with it
-// begins, and the space's editors change it.
+// lead to what the space has registered of them, if it has. From here a chat
+// with it begins, and the space's editors change it.
 export function AgentView() {
-  const { space, agent: id } = useParams({
+  const { space, agent: name } = useParams({
     from: "/window/s/$space/agents/$agent",
   });
   const api = useApi();
   const me = useMe();
   const found = useSpace();
-  const agent = useSuspenseQuery(agentQuery(api, id)).data.value;
-  // The provider's name, once the space's are read.
-  const provider = useQuery(providersQuery(api, space)).data?.find(
-    (other) => other.id === agent.provider,
-  );
-  const stats = byAgent(useQuery(countsQuery(api, space))).get(id);
-  const usage = useUsage(space, { agent: id });
-  const ground = groundOf(usePlumage(agent.name));
+  const agent = useSuspenseQuery(agentQuery(api, space, name)).data.value;
+  const title = displayName(agent);
+  // Once the space's are read, those that it lacks are known.
+  const providers = useQuery(providersQuery(api, space)).data;
+  const servers = useQuery(serversQuery(api, space)).data;
+  const lacks = (held: { name: string }[] | undefined, name: string) =>
+    !!held && !held.some((one) => one.name === name);
+  const stats = byAgent(useQuery(countsQuery(api, space))).get(name);
+  const usage = useUsage(space, { agent: name });
+  const ground = groundOf(usePlumage(name));
   const tokens = fresh(agent.usage);
   return (
-    <section className={page.page} aria-label={agent.name}>
-      <div key={agent.id} className={`${page.scroll} ${styles.whole}`}>
+    <section className={page.page} aria-label={title}>
+      <div key={name} className={`${page.scroll} ${styles.whole}`}>
         <div
           className={styles.hero}
           style={{ "--ground": ground } as CSSProperties}
@@ -67,14 +69,14 @@ export function AgentView() {
                 Agents
               </Link>,
             ]}
-            title={agent.name}
+            title={title}
             tools={
               <>
                 <Favorite agent={agent} />
                 {found && editsIn(me, found) && (
                   <Link
                     to="/s/$space/agents/$agent/edit"
-                    params={{ space, agent: agent.id }}
+                    params={{ space, agent: name }}
                     {...looks()}
                   >
                     <Icon glyph={Pencil} size={14} />
@@ -84,7 +86,7 @@ export function AgentView() {
                 <Link
                   to="/s/$space/chat/new"
                   params={{ space }}
-                  state={{ agent: agent.id }}
+                  state={{ agent: name }}
                   {...looks("primary")}
                 >
                   <Icon glyph={SquarePen} />
@@ -96,37 +98,39 @@ export function AgentView() {
           <div className={styles.stage}>
             <div>
               {agent.description && <p>{agent.description}</p>}
-              <Now space={space} agent={id} counts={stats} />
+              <Now space={space} agent={name} counts={stats} />
             </div>
-            <Bird
-              name={agent.name}
-              size={136}
-              state={moodOf(stats, usage.now)}
-            />
+            <Bird name={name} size={136} state={moodOf(stats, usage.now)} />
           </div>
         </div>
         <div className={styles.both}>
-          <AgentSessions agent={id} space={space} />
+          <AgentSessions agent={name} space={space} />
           <div className={styles.about}>
             <Usage usage={usage} />
             <section aria-label="About">
               <h2>About</h2>
               <dl>
+                {agent.display_name && (
+                  <>
+                    <dt>Name</dt>
+                    <dd>{name}</dd>
+                  </>
+                )}
                 <dt>Harness</dt>
                 <dd>{agent.harness}</dd>
                 <dt>Model</dt>
                 <dd>
                   {agent.model}
-                  {provider && (
-                    <>
-                      {" · "}
-                      <Link
-                        to="/s/$space/manage/providers/$provider"
-                        params={{ space, provider: provider.id }}
-                      >
-                        {provider.name}
-                      </Link>
-                    </>
+                  {" · "}
+                  {lacks(providers, agent.provider) ? (
+                    <Missing name={agent.provider} />
+                  ) : (
+                    <Link
+                      to="/s/$space/manage/providers/$provider"
+                      params={{ space, provider: agent.provider }}
+                    >
+                      {agent.provider}
+                    </Link>
                   )}
                 </dd>
                 <dt>MCP servers</dt>
@@ -135,12 +139,16 @@ export function AgentView() {
                     ? agent.mcp_servers.map((server, nth) => (
                         <span key={server}>
                           {nth > 0 && ", "}
-                          <Link
-                            to="/s/$space/manage/mcp-servers/$server"
-                            params={{ space, server }}
-                          >
-                            {agent.mcp_server_names?.[nth] ?? server}
-                          </Link>
+                          {lacks(servers, server) ? (
+                            <Missing name={server} />
+                          ) : (
+                            <Link
+                              to="/s/$space/manage/mcp-servers/$server"
+                              params={{ space, server }}
+                            >
+                              {server}
+                            </Link>
+                          )}
                         </span>
                       ))
                     : "None"}
@@ -183,13 +191,22 @@ export function AgentView() {
               </section>
             )}
             <Connect
-              address={api.agentAddress(agent.id)}
+              address={api.agentAddress(agentPath({ space, agent: name }))}
               signedIn={me.kind === "person"}
             />
           </div>
         </div>
       </div>
     </section>
+  );
+}
+
+// What the agent names and its space does not have.
+function Missing({ name }: { name: string }) {
+  return (
+    <span className={styles.missing} title="The space has none of this name">
+      {name} (missing)
+    </span>
   );
 }
 

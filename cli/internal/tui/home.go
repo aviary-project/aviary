@@ -125,7 +125,7 @@ func (h *home) count() tea.Cmd {
 	var cmds []tea.Cmd
 	for _, space := range h.spaces[:min(len(h.spaces), spacesCounted)] {
 		cmds = append(cmds, func() tea.Msg {
-			agents, err := e.api.Agents(e.ctx, space.Name)
+			agents, err := e.api.Agents(space.Name).List(e.ctx)
 			return toMsg{h, agentsCounted{gen, space.Name, len(agents), err}}
 		})
 	}

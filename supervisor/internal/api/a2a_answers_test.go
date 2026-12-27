@@ -36,15 +36,9 @@ func recordedTurnIn(t *testing.T, database string) (context.Context, *store.Stor
 	ctx := t.Context()
 	st := storetest.Open(t, database)
 	space := storetest.Space(t, st, "default").ID
-	provider, err := st.CreateProvider(ctx, store.Provider{Space: space, Name: "provider", URL: "https://api.example.com/v1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agent, err := st.CreateAgent(ctx, store.Agent{Space: space, Name: "agent", Harness: "opencode", Provider: provider.ID, Model: "model"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx = context.WithValue(ctx, agentKey{}, agent)
+	storetest.Put(t, st, store.LockedSpace.PutProvider, store.Provider{Space: space, Name: "provider", URL: "https://api.example.com/v1"})
+	agent := storetest.Put(t, st, store.LockedSpace.PutAgent, store.Agent{Space: space, Name: "agent", Harness: "opencode", Provider: "provider", Model: "model"})
+	ctx = context.WithValue(context.WithValue(ctx, agentKey{}, agent), agentPathKey{}, "/a2a/spaces/default/agents/agent")
 	turn, cp := runningTurn(t, ctx, st)
 	return ctx, st, turn, cp
 }

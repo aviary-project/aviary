@@ -87,9 +87,7 @@ func TestATurnGoesOnAfterItsSandboxWasLeftInBetween(t *testing.T) {
 			t.Fatal(err)
 		}
 		agent.Instructions = "Answer in one word."
-		if _, err := i.store.ReplaceAgent(ctx, agent); err != nil {
-			t.Fatal(err)
-		}
+		storetest.Put(t, i.store, store.LockedSpace.PutAgent, agent)
 		i.service.Slow(true)
 		turn := i.send(driver, session, "two")
 		i.eventually("it leaves the queue", func() bool { return i.turn(turn.ID).State == store.TurnDispatching })

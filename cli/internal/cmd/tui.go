@@ -19,7 +19,7 @@ func tuiCommand(o *options) *cobra.Command {
 		Use:   "tui",
 		Short: "Go through the installation, register agents and talk to them in a terminal UI",
 		Long: `Open a terminal UI: the spaces that you see, and in each its agents, model
-providers, MCP servers and secret store. Editors of a space register and
+providers, MCP servers and secret stores. Editors of a space register and
 change what it holds, and everyone with a role talks to its agents, in new
 sessions or in those that go on.
 
@@ -33,8 +33,8 @@ With --space or $AVIARY_SPACE, the UI opens that space.`,
 			klog.SetOutput(io.Discard)
 			klog.LogToStderr(false)
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				talk := func(ctx context.Context, agent string) (tui.Remote, error) {
-					return o.remote(ctx, api, agent)
+				talk := func(ctx context.Context, space, agent string) (tui.Remote, error) {
+					return o.remote(ctx, api, space, agent)
 				}
 				connection := "API " + api.Address()
 				if api.Forwarded {
@@ -44,7 +44,7 @@ With --space or $AVIARY_SPACE, the UI opens that space.`,
 					}
 					connection = "kube context " + kubeContext + " · port-forward"
 				}
-				return tui.Run(ctx, tui.Config{API: api, Space: o.spaceName(), Talk: talk, Connection: connection})
+				return tui.Run(ctx, tui.Config{API: api, Space: o.namedSpace(), Talk: talk, Connection: connection})
 			})
 		},
 	}

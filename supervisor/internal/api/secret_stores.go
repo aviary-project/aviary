@@ -14,110 +14,44 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// secretStoreShown returns the secret store of the space as a response shows it:
-// without its token, unless that names a Kubernetes Secret.
-func secretStoreShown(from store.SecretStore, space store.Space) v1.SecretStore {
-	token := v1.Credential{Secret: &v1.Secret{Stored: true}}
-	if from.Token.Secret != nil {
-		token = credentialShown(from.Token)
-	}
-	return v1.SecretStore{
-		Name: from.Name, Vault: v1.VaultSecret{Address: from.Address, Mount: from.Mount, Path: from.Path, Token: &token},
-		Declared: from.Declared && space.Declared, CreatedAt: from.CreatedAt, UpdatedAt: from.UpdatedAt,
-	}
-}
-
-// secretStoreNamed returns the secret store of the name among the space's, or nil
-// if there is none.
-func secretStoreNamed(stores []store.SecretStore, name string) *store.SecretStore {
-	i := slices.IndexFunc(stores, func(from store.SecretStore) bool { return from.Name == name })
-	if i < 0 {
-		return nil
-	}
-	return &stores[i]
-}
-
-// listSecretStores lists the secret stores of the space, in the order of their
-// names.
-func (a *api) listSecretStores(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.spaceAs(r, memberRole)
-	if err != nil {
-		return err
-	}
-	stores, err := a.store.SecretStores(r.Context(), space.ID)
-	if err != nil {
-		return err
-	}
-	listed := v1.SecretStores{SecretStores: make([]v1.SecretStore, len(stores))}
-	for i, from := range stores {
-		listed.SecretStores[i] = secretStoreShown(from, space)
-	}
-	respond(w, http.StatusOK, listed)
-	return nil
-}
-
-func (a *api) getSecretStore(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.spaceAs(r, memberRole)
-	if err != nil {
-		return err
-	}
-	from, err := a.store.SecretStore(r.Context(), space.ID, r.PathValue("name"))
-	if err != nil {
-		return err
-	}
-	w.Header().Set("ETag", v1.ETag(from.UpdatedAt))
-	respond(w, http.StatusOK, secretStoreShown(from, space))
-	return nil
-}
-
-// putSecretStore creates the secret store that the path names, or replaces it.
-func (a *api) putSecretStore(w http.ResponseWriter, r *http.Request) error {
-	var request v1.SecretStore
-	if err := decode(w, r, &request); err != nil {
-		return err
-	}
-	name := r.PathValue("name")
-	if request.Name != "" && request.Name != name {
-		return invalid("name cannot change: it is the one in the path")
-	}
-	status := http.StatusCreated
-	var shown v1.SecretStore
-	if err := a.changeSpace(r, func(ctx context.Context, space store.Space, locked store.LockedSpace) error {
-		stores, err := locked.SecretStores(ctx, space.ID)
-		if err != nil {
-			return err
-		}
-		had := secretStoreNamed(stores, name)
-		var updated time.Time
-		if had != nil {
-			if had.Declared && space.Declared {
-				return errDeclaredThere
+var secretStores = held[store.SecretStore, v1.SecretStore]{
+	at: "secret-stores", reads: memberRole, names: spaces.CheckHeldName,
+	one: func(from holdings, ctx context.Context, space store.Space, name string) (store.SecretStore, error) {
+		return from.SecretStore(ctx, space.ID, name)
+	},
+	all: func(from holdings, ctx context.Context, space store.Space) ([]store.SecretStore, error) {
+		return from.SecretStores(ctx, space.ID)
+	},
+	facts: func(from store.SecretStore) (time.Time, bool) { return from.UpdatedAt, from.Declared },
+	given: (*api).secretStoreOf,
+	put:   store.LockedSpace.PutSecretStore, drop: store.LockedSpace.DeleteSecretStore,
+	shown: func(_ *api, _ context.Context, space store.Space, all []store.SecretStore) ([]v1.SecretStore, error) {
+		return each(all, func(from store.SecretStore) v1.SecretStore {
+			// The token is not shown, unless it names a Kubernetes Secret.
+			token := v1.Credential{Secret: &v1.Secret{Stored: true}}
+			if from.Token.Secret != nil {
+				token = credentialShown(from.Token)
 			}
-			status, updated = http.StatusOK, had.UpdatedAt
-		}
-		if err := mayReplace(r, had != nil, updated); err != nil {
-			return err
-		}
-		given, err := a.secretStoreOf(ctx, name, request.Vault, space, had)
-		if err != nil {
-			return err
-		}
-		put, err := locked.PutSecretStore(ctx, given)
-		shown = secretStoreShown(put, space)
-		return err
-	}); err != nil {
-		return err
-	}
-	respond(w, status, shown)
-	return nil
+			return v1.SecretStore{
+				Name: from.Name, Vault: v1.VaultSecret{Address: from.Address, Mount: from.Mount, Path: from.Path, Token: &token},
+				Declared: from.Declared && space.Declared, CreatedAt: from.CreatedAt, UpdatedAt: from.UpdatedAt,
+			}
+		}), nil
+	},
+	listed: func(all []v1.SecretStore) any { return v1.SecretStores{SecretStores: all} },
 }
 
-// secretStoreOf validates a secret store that a request gives, to create, or to
-// replace had. It keeps its token only while the rest stays the same, so that
-// the token goes to no other server and reads no other secret.
-func (a *api) secretStoreOf(ctx context.Context, name string, given v1.VaultSecret, space store.Space, had *store.SecretStore) (store.SecretStore, error) {
+// secretStoreOf validates a secret store that a request gives for the name in the
+// space, to create, or to replace had. It keeps its token only while the rest
+// stays the same, so that the token goes to no other server and reads no other
+// secret.
+func (a *api) secretStoreOf(ctx context.Context, request v1.SecretStore, space store.Space, name string, had *store.SecretStore) (store.SecretStore, error) {
+	given := request.Vault
 	from := store.SecretStore{
 		Space: space.ID, Name: name, Address: given.Address, Mount: cmp.Or(given.Mount, spaces.DefaultMount), Path: given.Path,
+	}
+	if err := sameNames("", request.Name, space, name); err != nil {
+		return from, err
 	}
 	if had == nil {
 		had = &store.SecretStore{}
@@ -137,27 +71,6 @@ func (a *api) secretStoreOf(ctx context.Context, name string, given v1.VaultSecr
 		return from, invalid(err.Error())
 	}
 	return from, nil
-}
-
-func (a *api) deleteSecretStore(w http.ResponseWriter, r *http.Request) error {
-	name := r.PathValue("name")
-	if err := a.changeSpace(r, func(ctx context.Context, space store.Space, locked store.LockedSpace) error {
-		stores, err := locked.SecretStores(ctx, space.ID)
-		if err != nil {
-			return err
-		}
-		switch had := secretStoreNamed(stores, name); {
-		case had == nil:
-			return errNotFound
-		case had.Declared && space.Declared:
-			return errDeclaredThere
-		}
-		return locked.DeleteSecretStore(ctx, space.ID, name)
-	}); err != nil {
-		return err
-	}
-	w.WriteHeader(http.StatusNoContent)
-	return nil
 }
 
 // checkSecretStore reads the secret store anew, as for a request that carries one

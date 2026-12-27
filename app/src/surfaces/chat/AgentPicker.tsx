@@ -1,6 +1,6 @@
 import { Combobox } from "@base-ui/react/combobox";
 import { Check, ChevronDown, Search, Star } from "lucide-react";
-import type { Agent } from "../../client/api.ts";
+import { type Agent, displayName } from "../../client/api.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { finds } from "../../ui/lists.ts";
@@ -23,7 +23,7 @@ export function AgentPicker({
   const starred = new Set(favorites[agent.space]);
   const ordered = starred.size
     ? agents.toSorted(
-        (a, b) => Number(starred.has(b.id)) - Number(starred.has(a.id)),
+        (a, b) => Number(starred.has(b.name)) - Number(starred.has(a.name)),
       )
     : agents;
   return (
@@ -32,25 +32,28 @@ export function AgentPicker({
       items={ordered}
       filter={(item, text) =>
         finds(text, [
+          item.display_name,
           item.name,
           item.description,
           item.harness,
           item.model,
-          ...(item.mcp_server_names ?? []),
+          ...(item.mcp_servers ?? []),
         ])
       }
       value={agent}
       onValueChange={(chosen: Agent | null) => chosen && onChange(chosen)}
-      itemToStringLabel={(item: Agent) => item.name}
-      itemToStringValue={(item: Agent) => item.id}
-      isItemEqualToValue={(item: Agent, value: Agent) => item.id === value.id}
+      itemToStringLabel={displayName}
+      itemToStringValue={(item: Agent) => item.name}
+      isItemEqualToValue={(item: Agent, value: Agent) =>
+        item.name === value.name
+      }
     >
       <Combobox.Trigger
         className={styles.trigger}
         aria-label="Agent"
-        aria-description={agent.name}
+        aria-description={displayName(agent)}
       >
-        <span>{agent.name}</span>
+        <span>{displayName(agent)}</span>
         <Icon glyph={ChevronDown} size={20} bold />
       </Combobox.Trigger>
       <Combobox.Portal>
@@ -69,16 +72,16 @@ export function AgentPicker({
             <Combobox.List className={styles.list}>
               {(item: Agent) => (
                 <Combobox.Item
-                  key={item.id}
+                  key={item.name}
                   value={item}
-                  title={`${item.name} · ${item.harness} · ${item.model}`}
+                  title={`${displayName(item)} · ${item.harness} · ${item.model}`}
                   className={styles.item}
                 >
                   <Mark size={20} name={item.name} />
                   <span className={styles.about}>
                     <span className={styles.summary}>
-                      <span className={styles.name}>{item.name}</span>
-                      {starred.has(item.id) && (
+                      <span className={styles.name}>{displayName(item)}</span>
+                      {starred.has(item.name) && (
                         <span
                           className={styles.favorite}
                           role="img"

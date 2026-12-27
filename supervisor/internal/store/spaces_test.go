@@ -14,7 +14,6 @@ import (
 	"aviary/supervisor/internal/store/storetest"
 )
 
-// The list of a space holds only what is in it.
 func TestSpaces(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -28,16 +27,6 @@ func TestSpaces(t *testing.T) {
 	}
 	if _, err := st.SpaceNamed(ctx, "nowhere"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("SpaceNamed(nowhere): %v, want ErrNotFound", err)
-	}
-	provider, err := st.CreateProvider(ctx, store.Provider{Space: st.space, Name: "models", URL: "https://models.example.com/v1"})
-	if err != nil || provider.Space != st.space {
-		t.Fatalf("CreateProvider = %+v, %v, want it in its space", provider, err)
-	}
-	if listed, err := st.Providers(ctx, st.space); err != nil || len(listed) != 1 || listed[0].ID != provider.ID {
-		t.Errorf("Providers of its space = %+v, %v", listed, err)
-	}
-	if listed, err := st.Providers(ctx, other.ID); err != nil || len(listed) != 0 {
-		t.Errorf("Providers of another space = %+v, %v, want none", listed, err)
 	}
 }
 
@@ -90,25 +79,18 @@ func TestLockSpace(t *testing.T) {
 	}
 }
 
-// A space is deleted with its agents, and is in use until their sessions have
-// ended. An agent that was registered meanwhile is deleted too.
+// A space is deleted with all that it holds, and is in use until the sessions of
+// its agents have ended.
 func TestDeleteSpace(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	team := storetest.Space(t, st.Store, "team")
-	agentIn := func(space uuid.UUID) store.Agent {
-		t.Helper()
-		provider, err := st.CreateProvider(ctx, store.Provider{Space: space, Name: "models", URL: "https://models.example.com/v1"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		agent, err := st.CreateAgent(ctx, store.Agent{Space: space, Name: "an agent", Harness: "codex", Provider: provider.ID, Model: "m"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return agent
+	agents := map[uuid.UUID]store.Agent{}
+	for _, space := range []uuid.UUID{st.space, team.ID} {
+		storetest.Put(t, st.Store, store.LockedSpace.PutProvider, store.Provider{Space: space, Name: "models", URL: "https://models.example.com/v1"})
+		storetest.Put(t, st.Store, store.LockedSpace.PutMcpServer, store.McpServer{Space: space, Name: "tools", Transport: store.TransportStdio, Command: "uvx"})
+		agents[space] = storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{Space: space, Name: "agent", Harness: "codex", Provider: "models", Model: "m"})
 	}
-	elsewhere, agent := agentIn(st.space), agentIn(team.ID)
 	if err := st.LockSpace(ctx, "team", func(ctx context.Context, locked store.LockedSpace) error {
 		return locked.Delete(ctx, team.ID)
 	}); err != nil {
@@ -117,22 +99,21 @@ func TestDeleteSpace(t *testing.T) {
 	if _, err := st.SpaceNamed(ctx, "team"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("SpaceNamed of a deleted space: %v, want ErrNotFound", err)
 	}
-	late := agentIn(team.ID)
-	if err := st.DeleteAgentsOf(ctx, team.ID); err != nil {
-		t.Fatal(err)
+	for space, want := range map[uuid.UUID]int{st.space: 1, team.ID: 0} {
+		providers, err := st.Providers(ctx, space)
+		servers, failure := st.McpServers(ctx, space)
+		listed, other := st.Agents(ctx, space)
+		if err := errors.Join(err, failure, other); err != nil || len(providers) != want || len(servers) != want || len(listed) != want {
+			t.Errorf("a space holds %d providers, %d servers and %d agents, %v, want %d of each", len(providers), len(servers), len(listed), err, want)
+		}
 	}
-	for _, id := range []uuid.UUID{agent.ID, late.ID} {
-		if used, err := st.SpaceInUse(ctx, team.ID); err != nil || !used {
-			t.Errorf("SpaceInUse = %t, %v, want true before its agents are emptied", used, err)
-		}
-		if _, err := st.EmptyAgent(ctx, id); err != nil {
-			t.Fatal(err)
-		}
+	if used, err := st.SpaceInUse(ctx, team.ID); err != nil || !used {
+		t.Errorf("SpaceInUse = %t, %v, want true before its agent is emptied", used, err)
+	}
+	if _, err := st.EmptyAgent(ctx, agents[team.ID].ID); err != nil {
+		t.Fatal(err)
 	}
 	if used, err := st.SpaceInUse(ctx, team.ID); err != nil || used {
 		t.Errorf("SpaceInUse = %t, %v, want false", used, err)
-	}
-	if kept, err := st.Agent(ctx, elsewhere.ID); err != nil || kept.DeletedAt != nil {
-		t.Errorf("the agent of another space = %+v, %v, want it as it was", kept, err)
 	}
 }

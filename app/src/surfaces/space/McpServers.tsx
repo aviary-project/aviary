@@ -21,6 +21,7 @@ import { Select } from "../../ui/Select.tsx";
 import { agentsQuery } from "../agents/queries.ts";
 import { serverCheckQuery } from "./checks.ts";
 import { Form } from "./Form.tsx";
+import { NameField } from "./NameField.tsx";
 import { latest, serverQuery, serversQuery, storesQuery } from "./queries.ts";
 import { Registry } from "./Registry.tsx";
 import styles from "./Registry.module.css";
@@ -30,6 +31,9 @@ import {
   headersFrom,
   headersOf,
   kindsOf,
+  longestServer,
+  misnamed,
+  without,
   wrongName,
   wrongWith,
 } from "./values.ts";
@@ -68,7 +72,7 @@ export function McpServers() {
       adds={
         edits
           ? linkOptions({
-              to: "/s/$space/manage/mcp-servers/new",
+              to: "/s/$space/manage/mcp-servers/-/new",
               params: { space },
             })
           : undefined
@@ -76,7 +80,7 @@ export function McpServers() {
       line={(server) => ({
         to: linkOptions({
           to: "/s/$space/manage/mcp-servers/$server",
-          params: { space, server: server.id },
+          params: { space, server: server.name },
         }),
         ...(server.transport === "stdio"
           ? {
@@ -101,7 +105,7 @@ export function McpServers() {
 }
 
 function usersOf(server: McpServer, agents: Agent[]): Agent[] {
-  return agents.filter((agent) => agent.mcp_servers?.includes(server.id));
+  return agents.filter((agent) => agent.mcp_servers?.includes(server.name));
 }
 
 // What the requests to a server at a URL carry, in a few words.
@@ -126,7 +130,7 @@ export function OneMcpServer() {
     from: "/window/s/$space/manage/mcp-servers/$server",
   });
   const api = useApi();
-  const read = useSuspenseQuery(serverQuery(api, server));
+  const read = useSuspenseQuery(serverQuery(api, space, server));
   const listed = useSuspenseQuery(serversQuery(api, space));
   // The route found the space.
   const edits = editsIn(useMe(), useSpace()!);
@@ -157,7 +161,6 @@ function ServerView({ server }: { server: McpServer }) {
         })
       }
       users={usersOf(server, agents)}
-      id={server.id}
       at={server.updated_at ?? ""}
     >
       <dt>Transport</dt>
@@ -237,8 +240,8 @@ function environment(text: string): Record<string, string> | { not: string } {
   return env;
 }
 
-// The form of an MCP server: its name, and where it is with what its
-// requests carry, or the command that runs it in the sandbox.
+// The form of an MCP server: the name of a new one, and where it is with what
+// its requests carry, or the command that runs it in the sandbox.
 function ServerForm({ read }: { read?: Versioned<McpServer> }) {
   // The route found the space.
   const space = useSpace()!;
@@ -248,6 +251,7 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
   const was = read?.value;
   const agents = useSuspenseQuery(agentsQuery(api, space.name)).data;
   const stores = useSuspenseQuery(storesQuery(api, space.name)).data;
+  const servers = useSuspenseQuery(serversQuery(api, space.name)).data;
   const users = was ? usersOf(was, agents) : [];
 
   const [name, setName] = useState(was?.name ?? "");
@@ -268,7 +272,6 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
   );
   const given = environment(env);
   const draft: McpServerDraft = {
-    ...(!was && { space: space.name }),
     name: name.trim(),
     ...(transport === "stdio"
       ? {
@@ -285,7 +288,7 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
         }),
   };
   const wrong = {
-    name: name.trim() ? undefined : "Give a name",
+    name: was ? undefined : misnamed(name, servers, longestServer),
     url: url.trim() ? undefined : "Give a URL",
     command: command.trim() ? undefined : "Give a command",
     env:
@@ -299,14 +302,9 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
         ? "The sender's token takes the place of the authorization header"
         : undefined,
   };
+  const kept = api.mcpServers(space.name);
   const listed = () =>
-    Promise.all(
-      [
-        ["mcp-servers", space.name],
-        // The agents name the servers that they use.
-        ["agents", space.name],
-      ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
-    );
+    queryClient.invalidateQueries({ queryKey: ["mcp-servers", space.name] });
   const at = transport === "http";
   return (
     <Form
@@ -331,29 +329,28 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
           ? serverCheckQuery(api, was)
           : undefined
       }
-      check={
-        at
-          ? () => api.checkMcpServer({ ...draft, ...(was && { id: was.id }) })
-          : undefined
-      }
+      check={at ? () => kept.checkDraft(draft) : undefined}
       save={async () => {
-        const saved = was
-          ? await api.replaceMcpServer(was.id, draft, read.version)
-          : await api.registerMcpServer(draft);
+        const saved = await (was
+          ? kept.replace(draft, read.version)
+          : kept.register(draft));
         await listed();
         return saved;
       }}
       remove={
         was &&
         (async () => {
-          await api.deleteMcpServer(was.id);
+          await kept.delete(was.name, read.version);
           await listed();
         })
       }
       reread={
         was &&
         (() =>
-          queryClient.fetchQuery({ ...serverQuery(api, was.id), staleTime: 0 }))
+          queryClient.fetchQuery({
+            ...serverQuery(api, space.name, was.name),
+            staleTime: 0,
+          }))
       }
       toList={() =>
         navigate({
@@ -361,32 +358,25 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
           params: { space: space.name },
         })
       }
-      toOne={(id) =>
+      toOne={(server) =>
         navigate({
           to: "/s/$space/manage/mcp-servers/$server",
-          params: { space: space.name, server: id },
+          params: { space: space.name, server },
         })
       }
-      users={users}
-      blocked={false}
-      removing={
-        users.length === 0
-          ? "No agent uses it."
-          : users.length === 1
-            ? `The agent ${users[0]!.name} loses it.`
-            : `The ${users.length} agents that use it lose it.`
-      }
+      removing={without(users, "go on")}
     >
       {(tried) => (
         <>
-          <Field name="Name" wrong={tried ? wrong.name : undefined}>
-            <TextInput
-              aria-invalid={(tried && !!wrong.name) || undefined}
-              placeholder="e.g. github"
+          {!was && (
+            <NameField
               value={name}
-              onChange={({ currentTarget }) => setName(currentTarget.value)}
+              onChange={setName}
+              wrong={tried ? wrong.name : undefined}
+              placeholder="e.g. github"
+              note="What agents name it by, and what its tools begin with"
             />
-          </Field>
+          )}
           <Field name="Transport" group>
             <div>
               <Segmented
@@ -466,7 +456,7 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
               </Field>
             </>
           )}
-          {was && <Facts users={users} id={was.id} at={was.updated_at ?? ""} />}
+          {was && <Facts users={users} at={was.updated_at ?? ""} />}
         </>
       )}
     </Form>

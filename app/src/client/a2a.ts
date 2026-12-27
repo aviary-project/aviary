@@ -186,6 +186,8 @@ export class A2A {
     this.#fetch = fetch;
   }
 
+  // Each request names the agent by its path, as agentPath gives it.
+  //
   // Sends the message to the agent: to the session, or else as the first
   // message of a new one. The message is a text, files that were uploaded
   // for the agent, or both, and may report a button that a person pressed
@@ -358,7 +360,7 @@ export class A2A {
     signal?: AbortSignal,
   ) {
     const response = await this.#fetch(
-      `${this.#server}/a2a/agents/${encodeURIComponent(agent)}/message:stream`,
+      `${this.#server}/a2a${agent}/message:stream`,
       {
         method: "POST",
         signal,
@@ -436,7 +438,7 @@ export class A2A {
   #client(agent: string): Promise<Client> {
     let client = this.#clients.get(agent);
     if (!client) {
-      const address = `${this.#server}/a2a/agents/${encodeURIComponent(agent)}`;
+      const address = `${this.#server}/a2a${agent}`;
       client = (async () => {
         const fetchImpl = this.#fetch;
         const card = await new DefaultAgentCardResolver({ fetchImpl }).resolve(

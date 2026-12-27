@@ -186,12 +186,12 @@ func TestPassesTheAPIOn(t *testing.T) {
 		!strings.Contains(body, `"admin": true`) {
 		t.Errorf("GET /v1/sessions = %d %q", response.StatusCode, body)
 	}
-	get(t, fronting+"/a2a/agents/a1/.well-known/agent-card.json")
+	get(t, fronting+"/a2a/spaces/default/agents/a1/.well-known/agent-card.json")
 	get(t, fronting+"/v2/sessions")
 	get(t, fronting+"/v1")
 	want := []asked{
 		{"GET", "fronting:8080", "/v1/sessions?limit=2&mine=true", "Bearer a-token"},
-		{"GET", "fronting:8080", "/a2a/agents/a1/.well-known/agent-card.json", ""},
+		{"GET", "fronting:8080", "/a2a/spaces/default/agents/a1/.well-known/agent-card.json", ""},
 	}
 	got := behind.got()
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"iter"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -168,7 +167,7 @@ func atReviewer(t *testing.T, responses map[string]any, agent *fakeAgent) (*api,
 func TestANewSession(t *testing.T) {
 	responses := installation()
 	sessions(responses)
-	responses["GET /v1/sessions/s9/events"] = sessionSaid(t, v1.Session{Owner: ada, ID: "s9", AgentID: "a1", Title: "The date", Sandbox: "awake"})
+	responses["GET /v1/sessions/s9/events"] = sessionSaid(t, v1.Session{Owner: ada, ID: "s9", Agent: "reviewer", Title: "The date", Sandbox: "awake"})
 	agent := newFakeAgent(map[string][]a2a.Event{
 		"What day is it?": {
 			taskOf("t9", "s9", 1, a2a.TaskStateSubmitted, "What day is it?", "ada"),
@@ -316,6 +315,46 @@ func sessionSaid(t *testing.T, session v1.Session) sse {
 	return sse("event: session\ndata: " + string(encoded) + "\n\n")
 }
 
+// The servers that a person picks for a session stay picked as a check of one ends,
+// and so do the agent's in their place.
+func TestPickingTheServersOfASessionWhileTheyAreChecked(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	on := v1.Session{Owner: ada, ID: "s1", Agent: "reviewer", Title: "Review the release notes", Sandbox: "awake", McpServers: []string{"web"}}
+	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, on)
+	web := docs
+	web.Name = "web"
+	responses["GET /v1/spaces/team-a/mcp-servers"] = v1.McpServers{McpServers: []v1.McpServer{docs, web}}
+	responses["POST /v1/spaces/team-a/mcp-servers/web/check"] = responses["POST /v1/spaces/team-a/mcp-servers/docs/check"]
+	const reset = "DELETE /v1/sessions/s1/mcp-servers"
+	for _, route := range []string{"PUT /v1/sessions/s1/mcp-servers/web", reset} {
+		responses[route] = on
+	}
+	fake, a := atReviewer(t, responses, newFakeAgent(nil))
+	press(t, a, "enter")
+	pick := func(keys ...string) {
+		t.Helper()
+		typing(t, a, "/mcp")
+		press(t, a, "enter")
+		shows(t, a, "MCP servers of the session", "• docs", "✓ web")
+		press(t, a, keys...)
+		form := a.top()
+		settle(t, a, func() tea.Msg { return toMsg{form, checkEnded{}} })
+	}
+	pick("x")
+	shows(t, a, "• docs", "• web")
+	press(t, a, "enter")
+	if got := strings.TrimSpace(fake.body("PUT /v1/sessions/s1/mcp-servers/web")); got != `{"enabled":false}` {
+		t.Errorf("the request for web = %q, want it off as the person left it", got)
+	}
+	pick("ctrl+r")
+	shows(t, a, "✓ docs", "• web")
+	press(t, a, "enter")
+	if !fake.called(reset) {
+		t.Error("the session was not given its agent's servers")
+	}
+}
+
 // The head of a conversation follows the session as its events tell it: its
 // sandbox as it sleeps, and its MCP servers, the first three by name and the
 // rest counted.
@@ -323,9 +362,7 @@ func TestTheSessionAsItChanges(t *testing.T) {
 	responses := installation()
 	sessions(responses)
 	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{
-		Owner: ada, ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "asleep", McpServers: []v1.SessionMcpServer{
-			{ID: "m1", Name: "docs"}, {ID: "m2", Name: "web"}, {ID: "m3", Name: "search"}, {ID: "m4", Name: "files"}, {ID: "m5", Name: "time"},
-		},
+		Owner: ada, ID: "s1", Agent: "reviewer", Title: "Review the release notes", Sandbox: "asleep", McpServers: []string{"docs", "web", "search", "files", "time"},
 	})
 	_, a := atReviewer(t, responses, newFakeAgent(nil))
 	press(t, a, "enter")
@@ -337,11 +374,12 @@ func TestTheSessionAsItChanges(t *testing.T) {
 func TestTheMcpServersOfTheSession(t *testing.T) {
 	responses := installation()
 	sessions(responses)
-	on := v1.Session{Owner: ada, ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "awake",
-		McpServers: []v1.SessionMcpServer{{ID: "m1", Name: "docs"}}}
+	on := v1.Session{Owner: ada, ID: "s1", Agent: "reviewer", Title: "Review the release notes", Sandbox: "awake",
+		McpServers: []string{"docs"}}
 	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, on)
-	responses["GET /v1/mcp-servers?space=team-a"] = v1.McpServers{McpServers: []v1.McpServer{docs, {ID: "m2", Name: "web", Transport: v1.TransportHTTP}}}
-	for _, route := range []string{"PUT /v1/sessions/s1/mcp-servers/m1", "PUT /v1/sessions/s1/mcp-servers/m2", "DELETE /v1/sessions/s1/mcp-servers"} {
+	responses["GET /v1/spaces/team-a/mcp-servers"] = v1.McpServers{McpServers: []v1.McpServer{docs, {Space: "team-a", Name: "web", Transport: v1.TransportHTTP}}}
+	responses["POST /v1/spaces/team-a/mcp-servers/web/check"] = responses["POST /v1/spaces/team-a/mcp-servers/docs/check"]
+	for _, route := range []string{"PUT /v1/sessions/s1/mcp-servers/docs", "PUT /v1/sessions/s1/mcp-servers/web", "DELETE /v1/sessions/s1/mcp-servers"} {
 		responses[route] = on
 	}
 	fake, a := atReviewer(t, responses, newFakeAgent(nil))
@@ -356,7 +394,7 @@ func TestTheMcpServersOfTheSession(t *testing.T) {
 	}
 	press(t, a, "x", "down", "x", "enter")
 	shows(t, a, "The session takes these MCP servers from its next message.")
-	off, turnedOn := strings.TrimSpace(fake.body("PUT /v1/sessions/s1/mcp-servers/m1")), strings.TrimSpace(fake.body("PUT /v1/sessions/s1/mcp-servers/m2"))
+	off, turnedOn := strings.TrimSpace(fake.body("PUT /v1/sessions/s1/mcp-servers/docs")), strings.TrimSpace(fake.body("PUT /v1/sessions/s1/mcp-servers/web"))
 	if off != `{"enabled":false}` || turnedOn != `{"enabled":true}` {
 		t.Errorf("the requests sent docs %s and web %s, want docs off and web on", off, turnedOn)
 	}
@@ -376,43 +414,6 @@ func TestTheMcpServersOfTheSession(t *testing.T) {
 	}
 }
 
-// Servers of the same name are told apart by the end of their IDs, in /mcp
-// and in an agent's form: picking one picks it alone.
-func TestServersOfTheSameName(t *testing.T) {
-	first, second := "0193a8b0-aaaa-7000-8000-00000000a111", "0193a8b0-bbbb-7000-8000-00000000b222"
-	responses := installation()
-	sessions(responses)
-	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{Owner: ada, ID: "s1", AgentID: "a1", Sandbox: "awake"})
-	responses["GET /v1/mcp-servers?space=team-a"] = v1.McpServers{McpServers: []v1.McpServer{
-		{ID: first, Space: "team-a", Name: "web", Transport: v1.TransportHTTP},
-		{ID: second, Space: "team-a", Name: "web", Transport: v1.TransportHTTP},
-	}}
-	for _, id := range []string{first, second} {
-		responses["PUT /v1/sessions/s1/mcp-servers/"+id] = v1.Session{Owner: ada, ID: "s1"}
-	}
-	responses["POST /v1/agents"] = v1.Agent{ID: "a2", Name: "writer"}
-	fake, a := atReviewer(t, responses, newFakeAgent(nil))
-	press(t, a, "enter")
-	typing(t, a, "/mcp")
-	press(t, a, "enter")
-	shows(t, a, "web #00a111", "web #00b222")
-	press(t, a, "x", "enter")
-	shows(t, a, "The session takes these MCP servers from its next message.")
-	if !fake.called("PUT /v1/sessions/s1/mcp-servers/"+first) || fake.called("PUT /v1/sessions/s1/mcp-servers/"+second) {
-		t.Error("picking the first of the servers named web did not turn on the first alone")
-	}
-
-	press(t, a, "esc", "esc", "n")
-	typing(t, a, "writer")
-	press(t, a, "enter", "enter", "enter", "enter", "enter")
-	shows(t, a, "MCP servers", "web #00a111", "web #00b222")
-	press(t, a, "x", "enter", "enter", "enter")
-	var sent v1.Agent
-	if err := json.Unmarshal([]byte(fake.body("POST /v1/agents")), &sent); err != nil || !slices.Equal(sent.McpServers, []string{first}) {
-		t.Errorf("the agent's servers = %v, %v, want the first web alone", sent.McpServers, err)
-	}
-}
-
 // To a member of the space, /mcp names the MCP servers of the session, which
 // the space's editors change.
 func TestTheMcpServersOfTheSessionForAMember(t *testing.T) {
@@ -421,8 +422,8 @@ func TestTheMcpServersOfTheSessionForAMember(t *testing.T) {
 	member := team
 	member.Role = "member"
 	responses["GET /v1/spaces"] = v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, member}}
-	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{Owner: ada, ID: "s1", AgentID: "a1", Sandbox: "awake",
-		McpServers: []v1.SessionMcpServer{{ID: "m1", Name: "docs"}, {ID: "m2", Name: "web"}}})
+	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{Owner: ada, ID: "s1", Agent: "reviewer", Sandbox: "awake",
+		McpServers: []string{"docs", "web"}})
 	_, a := atReviewer(t, responses, newFakeAgent(nil))
 	press(t, a, "enter")
 	typing(t, a, "/mcp")
@@ -604,7 +605,7 @@ func TestAnEndedSession(t *testing.T) {
 	responses := installation()
 	sessions(responses)
 	now := time.Now()
-	responses["GET /v1/sessions/s2"] = v1.Session{Owner: ada, ID: "s2", AgentID: "a1", Title: "Old talk", CreatedAt: now, EndedAt: &now}
+	responses["GET /v1/sessions/s2"] = v1.Session{Owner: ada, ID: "s2", Agent: "reviewer", Title: "Old talk", CreatedAt: now, EndedAt: &now}
 	responses["GET /v1/sessions/s2/turns?limit=50"] = v1.Turns{}
 	_, a := atReviewer(t, responses, newFakeAgent(nil))
 	press(t, a, "a", "down", "enter")
@@ -632,8 +633,8 @@ func TestASessionOfSomeoneElse(t *testing.T) {
 	responses := installation()
 	sessions(responses)
 	carol := &v1.Sender{Issuer: "https://idp.example.com", Subject: "carol", Name: "carol"}
-	responses["GET /v1/sessions/s1"] = v1.Session{Owner: carol, ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "awake"}
-	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{Owner: carol, ID: "s1", AgentID: "a1", Sandbox: "awake"})
+	responses["GET /v1/sessions/s1"] = v1.Session{Owner: carol, ID: "s1", Agent: "reviewer", Title: "Review the release notes", Sandbox: "awake"}
+	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{Owner: carol, ID: "s1", Agent: "reviewer", Sandbox: "awake"})
 	_, a := atReviewer(t, responses, newFakeAgent(nil))
 	press(t, a, "enter")
 	shows(t, a, "carol's session", "carol's session: only its owner can write here")
@@ -655,9 +656,9 @@ func TestTheAgentOfTheSessionChanges(t *testing.T) {
 		t.Helper()
 		settle(t, a, func() tea.Msg { return spaceChange{space: "team-a", event: event} })
 	}
-	change(&client.SpaceEvent{Agent: &v1.Agent{ID: "a1", Name: "reviewer"}})
+	change(&client.SpaceEvent{Agent: &v1.Agent{Name: "reviewer"}})
 	shows(t, a, "the agent changed")
-	change(&client.SpaceEvent{Deleted: &v1.Deleted{Kind: "agent", ID: "a1"}})
+	change(&client.SpaceEvent{Deleted: &v1.Deleted{Kind: "agent", Name: "reviewer"}})
 	shows(t, a, "the agent was deleted", "The session has ended: its agent was deleted.")
 	if strings.Contains(screenOf(a), "Begin another") {
 		t.Errorf("a session of a deleted agent suggests another:\n%s", screenOf(a))

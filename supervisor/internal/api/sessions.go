@@ -20,14 +20,15 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 )
 
-// sessionShown returns the session as a response shows it, with its newest
-// turn if it has one.
-func sessionShown(session store.Session, last *store.Turn) v1.Session {
+// sessionShown returns the session of the agent as a response shows it, with its
+// newest turn if it has one.
+func sessionShown(session store.Session, agent store.AgentName, last *store.Turn) v1.Session {
 	shown := v1.Session{
-		ID: session.ID.String(), AgentID: session.AgentID.String(), Title: session.Title,
+		ID: session.ID.String(), Space: agent.Space, Agent: agent.Name, Title: session.Title,
 		CreatedAt: session.CreatedAt, ActiveAt: session.ActiveAt, EndedAt: session.EndedAt, EndReason: session.EndReason,
 		Sandbox: session.SandboxState, Usage: v1.Usage(session.Usage),
 	}
@@ -111,6 +112,10 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 	if err != nil {
 		return nil, err
 	}
+	agents, err := a.store.AgentNames(ctx, each(sessions, func(session store.Session) uuid.UUID { return session.AgentID })...)
+	if err != nil {
+		return nil, err
+	}
 	names := map[store.Person]string{}
 	shown := make([]v1.Session, len(sessions))
 	for i, session := range sessions {
@@ -119,7 +124,7 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 		if ok {
 			turn = &found.Turn
 		}
-		shown[i] = sessionShown(session, turn)
+		shown[i] = sessionShown(session, agents[session.AgentID], turn)
 		if found.WaitingTurnID != nil {
 			shown[i].WaitingTurnID = found.WaitingTurnID.String()
 		}
@@ -145,9 +150,7 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 			asked = &goes.Asked
 		}
 		shown[i].WaitingFor = waitingForShown(asked)
-		for _, server := range on[session.ID] {
-			shown[i].McpServers = append(shown[i].McpServers, v1.SessionMcpServer{ID: server.ID.String(), Name: server.Name})
-		}
+		shown[i].McpServers = on[session.ID]
 	}
 	return shown, nil
 }
@@ -206,6 +209,9 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if agent.DeletedAt != nil {
+		return errNotFound
+	}
 	return a.respondSessions(w, r, []uuid.UUID{agent.ID})
 }
 
@@ -228,7 +234,7 @@ func (a *api) listSpaceSessions(w http.ResponseWriter, r *http.Request) error {
 // respondNamedSessions responds with the sessions of the space that the
 // request names by their IDs. One that is not there is left out.
 func (a *api) respondNamedSessions(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.sessionSpace(r)
+	space, err := a.spaceAs(r, memberRole)
 	if err != nil {
 		return err
 	}
@@ -242,38 +248,27 @@ func (a *api) respondNamedSessions(w http.ResponseWriter, r *http.Request) error
 	if len(ids) > maxListed {
 		return invalid(fmt.Sprintf("a request can name at most %d sessions", maxListed))
 	}
-	sessions, err := a.store.SpaceSessions(r.Context(), space, ids)
+	sessions, err := a.store.SpaceSessions(r.Context(), space.ID, ids)
 	if err != nil {
 		return err
 	}
 	return a.respondSessionList(w, r, sessions)
 }
 
-// sessionSpace returns the space that the path names, if the caller may read
-// its sessions.
-func (a *api) sessionSpace(r *http.Request) (uuid.UUID, error) {
-	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
-	if errors.Is(err, store.ErrNotFound) {
-		return uuid.Nil, noSpace(r.PathValue("space"))
-	}
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return space.ID, a.mayInNamed(r.Context(), space.ID, memberRole)
-}
-
 // sessionAgents restricts both the list and its statistics to the same
 // agents, after checking access to the space.
 func (a *api) sessionAgents(r *http.Request) ([]uuid.UUID, error) {
-	space, err := a.sessionSpace(r)
+	space, err := a.spaceAs(r, memberRole)
 	if err != nil {
 		return nil, err
 	}
-	asked, err := queryIDs(r, "agent")
-	if err != nil {
-		return nil, err
+	names := r.URL.Query()["agent"]
+	for _, name := range names {
+		if err := spaces.CheckHeldName(name); err != nil {
+			return nil, invalid("agent must be the name of an agent: " + err.Error())
+		}
 	}
-	return a.store.SessionAgentIDs(r.Context(), space, asked)
+	return a.store.SessionAgentIDs(r.Context(), space.ID, names)
 }
 
 // respondSessions responds with the sessions of the agents, newest first, a
@@ -540,10 +535,6 @@ func (a *api) setSessionMcpServer(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
-	server, err := pathID(r, "server")
-	if err != nil {
-		return err
-	}
 	var body v1.McpServerSwitch
 	if err := decode(w, r, &body); err != nil {
 		return err
@@ -551,7 +542,7 @@ func (a *api) setSessionMcpServer(w http.ResponseWriter, r *http.Request) error 
 	if body.Enabled == nil {
 		return invalid("enabled is required")
 	}
-	err = a.store.SetSessionMcpServer(r.Context(), session.ID, server, *body.Enabled)
+	err = a.store.SetSessionMcpServer(r.Context(), session.ID, r.PathValue("server"), *body.Enabled)
 	if errors.Is(err, store.ErrNoMcpServer) {
 		return errNotFound
 	}
@@ -664,7 +655,7 @@ func (a *api) queuedTurn(w http.ResponseWriter, r *http.Request) error {
 		if personOf(ctx) == turn.Sender {
 			for _, holder := range waiting.Holders {
 				shown.Sessions = append(shown.Sessions, v1.ActiveSession{
-					ID: holder.ID.String(), AgentID: holder.AgentID.String(), Space: holder.Space, Title: holder.Title, At: holder.By,
+					ID: holder.ID.String(), Space: holder.Agent.Space, Agent: holder.Agent.Name, Title: holder.Title, At: holder.By,
 				})
 			}
 		}

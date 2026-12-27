@@ -25,12 +25,15 @@ type Agent struct {
 	ID           uuid.UUID
 	SpaceID      uuid.UUID
 	Name         string
+	DisplayName  string
+	Searched     string
 	Description  string
 	Look         string
 	Examples     []string
 	Harness      string
-	ProviderID   *uuid.UUID
+	Provider     string
 	Model        string
+	McpServers   []string
 	Instructions string
 	A2UI         bool
 	CreatedAt    time.Time
@@ -53,7 +56,6 @@ type File struct {
 }
 
 type McpServer struct {
-	ID        uuid.UUID
 	SpaceID   uuid.UUID
 	Name      string
 	Transport string
@@ -68,7 +70,6 @@ type McpServer struct {
 }
 
 type Provider struct {
-	ID        uuid.UUID
 	SpaceID   uuid.UUID
 	Name      string
 	Url       string

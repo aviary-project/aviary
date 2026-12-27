@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -12,122 +11,81 @@ import (
 	"aviary/supervisor/internal/store/internal/db"
 )
 
-// agentsProvider is the foreign key of an agent's provider, as the schema
-// names it.
-const agentsProvider = "agents_provider_id_fkey"
-
-// CreateProvider creates the provider, with its ID if it has one, which the
-// places of its sealed values name.
-func (s *Store) CreateProvider(ctx context.Context, provider Provider) (Provider, error) {
-	id, err := idOf(provider.ID)
-	if err != nil {
-		return Provider{}, err
-	}
-	key, headers, err := valuesIn(provider)
-	if err != nil {
-		return Provider{}, err
-	}
-	row, err := s.queries.CreateProvider(ctx, db.CreateProviderParams{
-		ID: id, SpaceID: provider.Space, Name: provider.Name, Url: provider.URL, Headers: headers, ApiKey: key, Auth: authOr(provider.Auth),
-	})
-	if err != nil {
-		return Provider{}, err
-	}
-	return providerFrom(row)
+// holdings reads what spaces hold: in the database, or in the transaction that
+// has locked a space.
+type holdings struct {
+	queries *db.Queries
 }
 
-func (s *Store) Provider(ctx context.Context, id uuid.UUID) (Provider, error) {
-	row, err := s.queries.GetProvider(ctx, id)
+// Provider returns the model provider of the name in the space. It returns
+// ErrNotFound if there is none.
+func (h holdings) Provider(ctx context.Context, space uuid.UUID, name string) (Provider, error) {
+	return providerFrom(h.queries.GetProvider(ctx, db.GetProviderParams{SpaceID: space, Name: name}))
+}
+
+// Providers returns the model providers of the space, in the order of their
+// names.
+func (h holdings) Providers(ctx context.Context, space uuid.UUID) ([]Provider, error) {
+	rows, err := h.queries.ListProviders(ctx, space)
+	return each(rows, err, providerFrom)
+}
+
+// PutProvider creates the model provider in its space, or replaces the one of its
+// name.
+func (l LockedSpace) PutProvider(ctx context.Context, provider Provider) (Provider, error) {
+	var key []byte
+	if !provider.APIKey.IsZero() {
+		var err error
+		if key, err = json.Marshal(provider.APIKey); err != nil {
+			return Provider{}, err
+		}
+	}
+	headers, err := headersIn(provider.Headers)
+	if err != nil {
+		return Provider{}, err
+	}
+	return providerFrom(l.queries.PutProvider(ctx, db.PutProviderParams{
+		SpaceID: provider.Space, Name: provider.Name, Url: provider.URL, Headers: headers, ApiKey: key, Auth: authOr(provider.Auth),
+	}))
+}
+
+// DeleteProvider deletes the model provider of the name in the space. The agents
+// that name it have none then.
+func (l LockedSpace) DeleteProvider(ctx context.Context, space uuid.UUID, name string) error {
+	return l.queries.DeleteProvider(ctx, db.DeleteProviderParams{SpaceID: space, Name: name})
+}
+
+// each returns the rows of a query as from makes them of each.
+func each[Row, T any](rows []Row, err error, from func(Row, error) (T, error)) ([]T, error) {
+	if err != nil {
+		return nil, err
+	}
+	items := make([]T, len(rows))
+	for i, row := range rows {
+		if items[i], err = from(row, nil); err != nil {
+			return nil, err
+		}
+	}
+	return items, nil
+}
+
+func providerFrom(row db.Provider, err error) (Provider, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Provider{}, ErrNotFound
 	}
 	if err != nil {
 		return Provider{}, err
 	}
-	return providerFrom(row)
-}
-
-// Providers returns the providers of the space, or of every space if space
-// is uuid.Nil, in creation order.
-func (s *Store) Providers(ctx context.Context, space uuid.UUID) ([]Provider, error) {
-	rows, err := s.queries.ListProviders(ctx, optionalID(space))
-	if err != nil {
-		return nil, err
-	}
-	providers := make([]Provider, len(rows))
-	for i, row := range rows {
-		if providers[i], err = providerFrom(row); err != nil {
-			return nil, err
-		}
-	}
-	return providers, nil
-}
-
-// ReplaceProvider replaces the name, URL, headers and API key of the provider
-// with the same ID. If provider.UpdatedAt is not zero, it replaces the
-// provider only if it was last updated then. It returns ErrNotFound if there
-// is no such provider, and ErrChanged if it was updated at another time.
-func (s *Store) ReplaceProvider(ctx context.Context, provider Provider) (Provider, error) {
-	key, headers, err := valuesIn(provider)
-	if err != nil {
-		return Provider{}, err
-	}
-	row, err := s.queries.ReplaceProvider(ctx, db.ReplaceProviderParams{
-		ID: provider.ID, Name: provider.Name, Url: provider.URL, Headers: headers, ApiKey: key,
-		Auth: authOr(provider.Auth), IfUpdatedAt: optionalTime(provider.UpdatedAt),
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		if _, err := s.Provider(ctx, provider.ID); err != nil {
-			return Provider{}, err
-		}
-		return Provider{}, ErrChanged
-	}
-	if err != nil {
-		return Provider{}, err
-	}
-	return providerFrom(row)
-}
-
-// DeleteProvider deletes the provider. It returns ErrNotFound if there is no
-// such provider, and ErrInUse if an agent that is not deleted uses it.
-func (s *Store) DeleteProvider(ctx context.Context, id uuid.UUID) error {
-	deleted, err := s.queries.DeleteProvider(ctx, id)
-	switch {
-	case violates(err, agentsProvider):
-		return ErrInUse
-	case err != nil:
-		return err
-	case deleted == 0:
-		return ErrNotFound
-	}
-	return nil
-}
-
-func providerFrom(row db.Provider) (Provider, error) {
-	headers, err := headersFrom(row.Headers)
-	if err != nil {
-		return Provider{}, err
-	}
 	provider := Provider{
-		ID: row.ID, Space: row.SpaceID, Name: row.Name, URL: row.Url, Headers: headers, Auth: row.Auth,
-		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		Space: row.SpaceID, Name: row.Name, URL: row.Url, Auth: row.Auth, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 	if row.ApiKey != nil {
-		err = json.Unmarshal(row.ApiKey, &provider.APIKey)
-	}
-	return provider, err
-}
-
-// valuesIn returns the column values for the provider's key and headers: null
-// if it has none.
-func valuesIn(provider Provider) (key, headers []byte, err error) {
-	if !provider.APIKey.IsZero() {
-		if key, err = json.Marshal(provider.APIKey); err != nil {
-			return nil, nil, err
+		if err := json.Unmarshal(row.ApiKey, &provider.APIKey); err != nil {
+			return Provider{}, err
 		}
 	}
-	headers, err = headersIn(provider.Headers)
-	return key, headers, err
+	provider.Headers, err = headersFrom(row.Headers)
+	return provider, err
 }
 
 // headersIn returns the column value for the headers: null if there are
@@ -146,28 +104,4 @@ func headersFrom(column []byte) ([]Header, error) {
 	var headers []Header
 	err := json.Unmarshal(column, &headers)
 	return headers, err
-}
-
-// idOf returns the ID, or a new one if it is uuid.Nil.
-func idOf(id uuid.UUID) (uuid.UUID, error) {
-	if id != uuid.Nil {
-		return id, nil
-	}
-	return uuid.NewV7()
-}
-
-// optional returns the column value for a text that is null when empty.
-func optional(text string) *string {
-	if text == "" {
-		return nil
-	}
-	return &text
-}
-
-// optionalTime returns the column value for a time that is null when zero.
-func optionalTime(t time.Time) *time.Time {
-	if t.IsZero() {
-		return nil
-	}
-	return &t
 }

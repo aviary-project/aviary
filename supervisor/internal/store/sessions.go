@@ -23,9 +23,9 @@ func (s *Store) Session(ctx context.Context, id uuid.UUID) (Session, error) {
 	return sessionFrom(row), err
 }
 
-// SessionAgentIDs returns the space's current agents, restricted to the
-// selected IDs if given. Duplicates and IDs outside the space have no effect.
-func (s *Store) SessionAgentIDs(ctx context.Context, space uuid.UUID, selected []uuid.UUID) ([]uuid.UUID, error) {
+// SessionAgentIDs returns the space's current agents, restricted to those of the
+// selected names if any are given. A name that none has selects none.
+func (s *Store) SessionAgentIDs(ctx context.Context, space uuid.UUID, selected []string) ([]uuid.UUID, error) {
 	return s.queries.SessionAgentIDs(ctx, db.SessionAgentIDsParams{SpaceID: space, Selected: selected})
 }
 
@@ -420,35 +420,30 @@ func (s *Store) FinishSessionCleanup(ctx context.Context, ids []int64) error {
 	return s.queries.FinishSessionCleanup(ctx, ids)
 }
 
-// McpServerName is the ID and the name of an MCP server.
-type McpServerName struct {
-	ID   uuid.UUID
-	Name string
-}
-
 // SessionMcpServers returns, for each of the sessions that has not ended,
-// the MCP servers on for its next turns: those of its agent that it did not
-// turn off, and those that it turned on, in the order of the servers.
-func (s *Store) SessionMcpServers(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid.UUID][]McpServerName, error) {
+// the names of the MCP servers on for its next turns: those of its agent that it
+// did not turn off, and those that it turned on, of the servers that the space
+// has, in the order of their names.
+func (s *Store) SessionMcpServers(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid.UUID][]string, error) {
 	rows, err := s.queries.ListSessionMcpServers(ctx, sessionIDs)
 	if err != nil {
 		return nil, err
 	}
-	on := map[uuid.UUID][]McpServerName{}
+	on := map[uuid.UUID][]string{}
 	for _, row := range rows {
-		on[row.SessionID] = append(on[row.SessionID], McpServerName{ID: row.ID, Name: row.Name})
+		on[row.SessionID] = append(on[row.SessionID], row.Name)
 	}
 	return on, nil
 }
 
-// SetSessionMcpServer turns an MCP server of the space of the session's
+// SetSessionMcpServer turns the named MCP server of the space of the session's
 // agent on or off for the session's next turns. A server that the session
 // turns as its agent has it follows the agent again. It returns ErrNotFound
 // if there is no such session, ErrNoMcpServer if the server is not in the
 // agent's space, and ErrSessionEnded if the session has ended.
-func (s *Store) SetSessionMcpServer(ctx context.Context, sessionID, serverID uuid.UUID, enabled bool) error {
+func (s *Store) SetSessionMcpServer(ctx context.Context, sessionID uuid.UUID, server string, enabled bool) error {
 	return s.changeSessionMcpServers(ctx, sessionID, func(queries *db.Queries) error {
-		bound, err := queries.SessionMcpServerBound(ctx, db.SessionMcpServerBoundParams{SessionID: sessionID, McpServerID: serverID})
+		bound, err := queries.SessionMcpServerBound(ctx, db.SessionMcpServerBoundParams{SessionID: sessionID, McpServer: server})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoMcpServer
 		}
@@ -456,9 +451,9 @@ func (s *Store) SetSessionMcpServer(ctx context.Context, sessionID, serverID uui
 			return err
 		}
 		if bound == enabled {
-			return queries.ClearSessionMcpServer(ctx, db.ClearSessionMcpServerParams{SessionID: sessionID, McpServerID: serverID})
+			return queries.ClearSessionMcpServer(ctx, db.ClearSessionMcpServerParams{SessionID: sessionID, McpServer: server})
 		}
-		return queries.SetSessionMcpServer(ctx, db.SetSessionMcpServerParams{SessionID: sessionID, McpServerID: serverID, Enabled: enabled})
+		return queries.SetSessionMcpServer(ctx, db.SetSessionMcpServerParams{SessionID: sessionID, McpServer: server, Enabled: enabled})
 	})
 }
 

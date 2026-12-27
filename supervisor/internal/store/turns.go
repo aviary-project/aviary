@@ -627,6 +627,10 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 
 var nulEscape = []byte(`\u0000`)
 
+// HasNUL reports whether a string in the JSON value has a NUL character, which
+// PostgreSQL does not take.
+func HasNUL(value []byte) bool { return len(withoutNUL(value)) < len(value) }
+
 // withoutNUL returns the JSON value with the NUL characters removed from its
 // strings, as a harness may write them in what a tool printed.
 func withoutNUL(value json.RawMessage) json.RawMessage {
@@ -737,10 +741,10 @@ func forget(ctx context.Context, q *db.Queries, turn db.StartTurnRow, remembered
 type Origin struct {
 	TurnID    uuid.UUID
 	SessionID uuid.UUID
-	AgentID   uuid.UUID
-	Space     string
-	Sandbox   string
-	Owner     Person
+	// Agent and Space are the names of the agent and its space.
+	Agent, Space string
+	Sandbox      string
+	Owner        Person
 	// TokenURL is the URL of the harness's model provider if it takes the
 	// owner's token. Only SandboxOrigin tells it.
 	TokenURL string
@@ -766,9 +770,9 @@ func (s *Store) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Origi
 	if err != nil {
 		return Origin{}, Provider{}, err
 	}
-	provider, err := providerFrom(row.Provider)
+	provider, err := providerFrom(row.Provider, nil)
 	return Origin{
-		TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox,
+		TurnID: row.TurnID, SessionID: sessionID, Agent: row.Agent, Space: row.Space, Sandbox: row.Sandbox,
 		Owner: storedPerson(row.OwnerIssuer, row.OwnerSubject),
 	}, provider, err
 }
@@ -793,17 +797,17 @@ func (s *Store) HarnessAccess(ctx context.Context, sessionID uuid.UUID) (Harness
 }
 
 // RunningMcpServer also requires the server to be enabled for the session.
-func (s *Store) RunningMcpServer(ctx context.Context, sessionID, serverID uuid.UUID) (Origin, McpServer, error) {
-	row, err := s.queries.RunningMcpServer(ctx, db.RunningMcpServerParams{SessionID: sessionID, ServerID: serverID})
+func (s *Store) RunningMcpServer(ctx context.Context, sessionID uuid.UUID, name string) (Origin, McpServer, error) {
+	row, err := s.queries.RunningMcpServer(ctx, db.RunningMcpServerParams{SessionID: sessionID, Server: name})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Origin{}, McpServer{}, ErrNotFound
 	}
 	if err != nil {
 		return Origin{}, McpServer{}, err
 	}
-	server, err := mcpServerFrom(row.McpServer)
+	server, err := mcpServerFrom(row.McpServer, nil)
 	return Origin{
-		TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox,
+		TurnID: row.TurnID, SessionID: sessionID, Agent: row.Agent, Space: row.Space, Sandbox: row.Sandbox,
 		Owner: storedPerson(row.OwnerIssuer, row.OwnerSubject),
 	}, server, err
 }
@@ -818,7 +822,7 @@ func (s *Store) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (origin 
 	if err != nil {
 		return Origin{}, false, err
 	}
-	origin = Origin{SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox, TokenURL: row.TokenUrl}
+	origin = Origin{SessionID: sessionID, Agent: row.Agent, Space: row.Space, Sandbox: row.Sandbox, TokenURL: row.TokenUrl}
 	if row.Active {
 		origin.TurnID = row.TurnID
 		origin.Owner = storedPerson(row.OwnerIssuer, row.OwnerSubject)

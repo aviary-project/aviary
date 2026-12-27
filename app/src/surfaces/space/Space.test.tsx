@@ -238,7 +238,7 @@ test("shows the model providers of a space to its members, to read and not to ch
   );
 
   // Only the space's editors register one.
-  history.push("/s/default/manage/providers/new");
+  history.push("/s/default/manage/providers/-/new");
   await waitFor(() =>
     expect(history.location.pathname).toBe("/s/default/manage/providers"),
   );
@@ -284,7 +284,7 @@ test("shows the MCP servers of a space to its members: where each is with what i
   expect(has(command, "Arguments")).toBe("@example/browser");
   expect(has(command, "Environment")).toBe("None");
 
-  history.push("/s/support/manage/mcp-servers/new");
+  history.push("/s/support/manage/mcp-servers/-/new");
   await waitFor(() =>
     expect(history.location.pathname).toBe("/s/support/manage/mcp-servers"),
   );
@@ -342,8 +342,9 @@ test("registers a model provider after a check, changes it unless someone else d
   expect(within(list).queryByText("staging")).toBeNull();
   await user.click(within(form).getByRole("button", { name: "Save anyway" }));
   const saved = await screen.findByRole("region", { name: "staging" });
-  const id = history.location.pathname.split("/").at(-1)!;
-  expect(history.location.pathname).toBe(`/s/payments/manage/providers/${id}`);
+  expect(history.location.pathname).toBe(
+    "/s/payments/manage/providers/staging",
+  );
   const row = (name: RegExp) =>
     within(list).getByRole("link", { name }).closest('[role="row"]')!;
   await within(list).findByRole("link", { name: /staging/ });
@@ -360,17 +361,19 @@ test("registers a model provider after a check, changes it unless someone else d
     }).value,
   ).toBe("x-team");
 
-  // Someone else changes it while the person does.
-  const name = within(saved).getByRole("textbox", { name: "Name" });
-  await user.type(name, "-eu");
-  await exampleFetch(`http://example.invalid/v1/providers/${id}`, {
-    method: "PUT",
-    headers: { authorization: `Bearer ${accessToken}` },
-    body: JSON.stringify({
-      name: "staging-2",
-      url: "http://localhost:8000/v1",
-    }),
-  });
+  // Someone else changes it while the person does, but for its name, which
+  // stays.
+  expect(within(saved).queryByRole("textbox", { name: "Name" })).toBeNull();
+  const team = within(saved).getByRole("textbox", { name: "Header value" });
+  await user.type(team, "-eu");
+  await exampleFetch(
+    "http://example.invalid/v1/spaces/payments/model-providers/staging",
+    {
+      method: "PUT",
+      headers: { authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ url: "http://localhost:8000/v1" }),
+    },
+  );
   await user.click(within(saved).getByRole("button", { name: "Save" }));
   // As the person has it, it is still not reached.
   await user.click(
@@ -380,47 +383,47 @@ test("registers a model provider after a check, changes it unless someone else d
     await within(saved).findByText("Someone changed it since you opened it."),
   ).toBeTruthy();
   await user.click(within(saved).getByRole("button", { name: "See theirs" }));
-  const theirs = await screen.findByRole("region", { name: "staging-2" });
-  expect(
-    within(theirs).getByRole<HTMLInputElement>("textbox", { name: "URL" })
-      .value,
-  ).toBe("http://localhost:8000/v1");
+  // The form opens again on what is kept.
+  const form_ = () => within(screen.getByRole("region", { name: "staging" }));
+  const url = () => form_().getByRole("textbox", { name: "URL" });
+  await waitFor(() =>
+    expect(url()).toHaveProperty("value", "http://localhost:8000/v1"),
+  );
 
   // A change is checked and kept at once if the provider is well.
-  await user.type(within(theirs).getByRole("textbox", { name: "Name" }), "b");
-  await user.click(within(theirs).getByRole("button", { name: "Save" }));
-  const changed = await screen.findByRole("region", { name: "staging-2b" });
-  expect(
-    within(changed).getByRole<HTMLButtonElement>("button", { name: "Save" })
-      .disabled,
-  ).toBe(true);
+  await user.type(url(), "/");
+  const save = () => form_().getByRole("button", { name: "Save" });
+  await user.click(save());
   await waitFor(() =>
-    expect(row(/staging-2b/).textContent).toContain("2 models"),
+    expect(row(/staging/).textContent).toMatch(/v1\/No key.*2 models$/),
   );
+  await waitFor(() => expect(save()).toHaveProperty("disabled", true));
 
-  await user.click(within(changed).getByRole("button", { name: "Delete" }));
+  await user.click(form_().getByRole("button", { name: "Delete" }));
   const sure = await screen.findByRole("alertdialog");
   expect(
-    within(sure).getByText("Delete the model provider “staging-2b”?"),
+    within(sure).getByText("Delete the model provider “staging”?"),
   ).toBeTruthy();
   await user.click(within(sure).getByRole("button", { name: "Delete" }));
-  await waitFor(() =>
-    expect(within(list).queryByText("staging-2b")).toBeNull(),
-  );
+  await waitFor(() => expect(within(list).queryByText("staging")).toBeNull());
   expect(history.location.pathname).toBe("/s/payments/manage/providers");
 
-  // One that agents use is not deleted.
+  // Deleting one that agents use says what becomes of them.
   await user.click(within(list).getByRole("link", { name: /openai/ }));
   const used = await screen.findByRole("region", { name: "openai" });
+  await user.click(within(used).getByRole("button", { name: "Delete" }));
+  const warned = await screen.findByRole("alertdialog");
   expect(
-    within(used).getByRole<HTMLButtonElement>("button", { name: "Delete" })
-      .disabled,
-  ).toBe(true);
+    within(warned).getByText(
+      /^The turns of the 2 agents that use it fail without it\./,
+    ),
+  ).toBeTruthy();
+  await user.click(within(warned).getByRole("button", { name: "Cancel" }));
 });
 
 test("names a key of one of the space's secret stores in a model provider", async () => {
   const user = userEvent.setup();
-  open("/s/platform/manage/providers/new");
+  open("/s/platform/manage/providers/-/new");
   const form = await screen.findByRole("region", {
     name: "New model provider",
   });
@@ -454,7 +457,7 @@ test("names a key of one of the space's secret stores in a model provider", asyn
   );
 });
 
-test("registers an MCP server at a URL or as a command, and deletes one, which its agents lose", async () => {
+test("registers an MCP server at a URL or as a command, and deletes one, which its agents go on without", async () => {
   const user = userEvent.setup();
   const { history } = open("/s/payments/manage/mcp-servers");
   const list = await screen.findByRole("region", { name: "MCP servers" });
@@ -497,7 +500,9 @@ test("registers an MCP server at a URL or as a command, and deletes one, which i
   // One that lists its tools is kept at once.
   await user.click(within(form).getByRole("button", { name: "Register" }));
   const saved = await screen.findByRole("region", { name: "notes" });
-  expect(history.location.pathname).toMatch(/mcp-servers\/0193a8b0-0003/);
+  expect(history.location.pathname).toBe(
+    "/s/payments/manage/mcp-servers/notes",
+  );
   await waitFor(() =>
     expect(row(/notes/).textContent).toBe(
       "noteshttps://mcp.example.com/notesSender's tokenNo agents5 tools",
@@ -557,13 +562,13 @@ test("registers an MCP server at a URL or as a command, and deletes one, which i
     expect(within(list).queryByText("shell-tools")).toBeNull(),
   );
 
-  // Deleting one that agents use says who loses it.
+  // Deleting one that agents use says who goes on without it.
   await user.click(within(list).getByRole("link", { name: /zendesk/ }));
   const used = await screen.findByRole("region", { name: "zendesk" });
   await user.click(within(used).getByRole("button", { name: "Delete" }));
   const asked = await screen.findByRole("alertdialog");
   expect(
-    within(asked).getByText("The agent refund-helper loses it."),
+    within(asked).getByText("The turns of refund-helper go on without it."),
   ).toBeTruthy();
   await user.click(within(asked).getByRole("button", { name: "Cancel" }));
 });
@@ -574,7 +579,7 @@ test("follows a model provider that a member reads as the space's editors change
   )!;
   const at = providers.indexOf(kept);
   try {
-    open(`/s/default/manage/providers/${kept.id}`);
+    open("/s/default/manage/providers/local");
     const one = await screen.findByRole("region", { name: "local" });
     const has = (term: string) =>
       within(one).getByText(term).nextElementSibling!.textContent;
@@ -590,16 +595,17 @@ test("follows a model provider that a member reads as the space's editors change
       updated_at: new Date().toISOString(),
     };
     providers[at] = changed;
-    tell("default", "provider", changed);
+    tell("default", "model_provider", changed);
     await waitFor(() => expect(has("URL")).toBe("http://localhost:9000/v1"));
     expect(has("Key")).toBe("local-key");
 
     providers.splice(at, 1);
-    tell("default", "deleted", { kind: "provider", id: kept.id });
+    tell("default", "deleted", { kind: "model_provider", name: "local" });
     expect(await screen.findByText("No such model provider")).toBeTruthy();
   } finally {
     // The other tests have the provider as it was.
-    providers.splice(at, providers[at]?.id === kept.id ? 1 : 0, kept);
+    const there = providers[at]?.url === "http://localhost:9000/v1";
+    providers.splice(at, there ? 1 : 0, kept);
   }
 });
 

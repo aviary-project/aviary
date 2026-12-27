@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { ArrowUpRight, Bot, ChevronRight } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { Call, Work } from "../../../client/api.ts";
@@ -10,7 +10,7 @@ import { Icon } from "../../../ui/Icon.tsx";
 import { Mark } from "../../../ui/Mark.tsx";
 import { useNow } from "../../../ui/now.ts";
 import { lasted } from "../../../ui/when.ts";
-import { useAgent } from "../../agents/queries.ts";
+import { useAgentsName } from "../../agents/queries.ts";
 import { nameOf, unsure } from "../background.ts";
 import { askedQuery, stateOfCall } from "../called.ts";
 import styles from "./Called.module.css";
@@ -134,22 +134,20 @@ function Subagent({
 }
 
 function Asked({ call }: { call: Call }) {
-  const { space } = useParams({ from: "/window/s/$space/chat/$session" });
   const api = useApi();
   const me = useMe();
   const { turn, session } = call;
-  const agent = useAgent(session.agent_id);
-  const name = agent?.name ?? "Unknown agent";
+  const name = useAgentsName(session);
   const asked = useQuery(askedQuery(api, session.id, turn.id)).data;
   const state = stateOfCall(call, actsIn(me, session));
   return (
     <Link
       className={styles.line}
       to="/s/$space/chat/$session"
-      params={{ space: agent?.space ?? space, session: session.id }}
+      params={{ space: session.space, session: session.id }}
       title={`Go to the session with ${name}`}
     >
-      <Mark name={name} />
+      <Mark name={session.agent} />
       <b>{name}</b>
       <span className={styles.what}>{asked || session.title}</span>
       {state === "needs" ? (

@@ -8,7 +8,12 @@ import {
 } from "@tanstack/react-router";
 import { SquarePen, Star } from "lucide-react";
 import { useState } from "react";
-import { type Agent, fresh, type SessionCounts } from "../../client/api.ts";
+import {
+  type Agent,
+  displayName,
+  fresh,
+  type SessionCounts,
+} from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
 import page from "../../shell/Page.module.css";
@@ -79,13 +84,13 @@ export function Agents() {
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   const counts = useQuery(countsQuery(api, space));
   // An agent's page covers the list of them.
-  const covered = !useLocation().pathname.endsWith("/agents");
+  const covered = /^\/s\/[^/]+\/agents\/./.test(useLocation().pathname);
   const usage = useUsage(space, { covered });
   const [period] = usePeriod();
   const [{ agentsAs, favorites }, change] = useSettings();
   const starred = new Set(favorites[space]);
   const [onlyFavorites, setOnlyFavorites] = useState(false);
-  const total = agents.filter((agent) => starred.has(agent.id)).length;
+  const total = agents.filter((agent) => starred.has(agent.name)).length;
   const found = useSpace();
   const me = useMe();
   const edits = found && editsIn(me, found);
@@ -102,14 +107,15 @@ export function Agents() {
   const shown = counted(agents, byAgent(counts), usage.byAgent, [])
     .filter(
       ({ agent }) =>
-        (!onlyFavorites || starred.has(agent.id)) &&
+        (!onlyFavorites || starred.has(agent.name)) &&
         (!harness || agent.harness === harness) &&
         finds(sought, [
+          agent.display_name,
           agent.name,
           agent.description,
           agent.harness,
           agent.model,
-          ...(agent.mcp_server_names ?? []),
+          ...(agent.mcp_servers ?? []),
         ]),
     )
     .toSorted((a, b) =>
@@ -127,7 +133,7 @@ export function Agents() {
       pages
       adds={
         edits
-          ? linkOptions({ to: "/s/$space/agents/new", params: { space } })
+          ? linkOptions({ to: "/s/$space/agents/-/new", params: { space } })
           : undefined
       }
       tools={
@@ -199,7 +205,7 @@ export function Agents() {
       {cards ? (
         <ul className={cardStyles.list}>
           {shown.map((row) => (
-            <li key={row.agent.id}>
+            <li key={row.agent.name}>
               <Card row={row} order={order} now={usage.now} />
             </li>
           ))}
@@ -213,7 +219,7 @@ export function Agents() {
           className={styles.agents}
         >
           {shown.map((row) => (
-            <Row key={row.agent.id} row={row} />
+            <Row key={row.agent.name} row={row} />
           ))}
         </Table>
       )}
@@ -250,9 +256,9 @@ function Card({ row, order, now }: { row: Counted; order: Order; now: Date }) {
       name={
         <Link
           to="/s/$space/agents/$agent"
-          params={{ space: agent.space, agent: agent.id }}
+          params={{ space: agent.space, agent: agent.name }}
         >
-          {agent.name}
+          {displayName(agent)}
         </Link>
       }
       bird={agent.name}
@@ -297,10 +303,10 @@ function Chat({
   const link = (
     <Link
       className={className}
-      aria-label={`Chat with ${agent.name}`}
+      aria-label={`Chat with ${displayName(agent)}`}
       to="/s/$space/chat/new"
       params={{ space: agent.space }}
-      state={{ agent: agent.id }}
+      state={{ agent: agent.name }}
     >
       <Icon glyph={SquarePen} size={named ? 14 : 16} />
       {named && "New chat"}
@@ -313,7 +319,7 @@ const opened = (agent: Agent, stats?: SessionCounts) =>
   stats?.open ?? agent.open_sessions ?? 0;
 
 function Row({ row: { agent, stats, asked } }: { row: Counted }) {
-  const servers = agent.mcp_server_names ?? [];
+  const servers = agent.mcp_servers ?? [];
   const tokens = fresh(asked?.usage);
   const active = stats?.last_active_at;
   const open = opened(agent, stats);
@@ -331,9 +337,9 @@ function Row({ row: { agent, stats, asked } }: { row: Counted }) {
           <Link
             className={table.link}
             to="/s/$space/agents/$agent"
-            params={{ space: agent.space, agent: agent.id }}
+            params={{ space: agent.space, agent: agent.name }}
           >
-            {agent.name}
+            {displayName(agent)}
           </Link>
           {agent.description && (
             <small title={agent.description}>{agent.description}</small>

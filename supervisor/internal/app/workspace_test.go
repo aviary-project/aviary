@@ -427,7 +427,7 @@ func TestTheWorkspaceIsOfASandbox(t *testing.T) {
 	s.waitForSleep(session, sandbox)
 
 	// A session whose first turn has not run has no sandbox.
-	without, first, _, err := s.store.CreateSession(context.Background(), uuid.MustParse(s.agent()), uuid.New(), nil, 0, nil, store.Person{}, "")
+	without, first, _, err := s.store.CreateSession(context.Background(), s.idOf(s.agent()), uuid.New(), nil, 0, nil, store.Person{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

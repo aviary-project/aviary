@@ -102,11 +102,8 @@ func TestSessionActivity(t *testing.T) {
 	alice := store.Person{Issuer: "local", Subject: "alice"}
 	bob := store.Person{Issuer: "local", Subject: "bob"}
 	session := s.sessionAs(alice)
-	server, err := s.CreateMcpServer(ctx, store.McpServer{Space: s.space, Name: "docs", Transport: store.TransportHTTP, URL: "https://docs.example.com"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.SetSessionMcpServer(ctx, session, server.ID, true); err != nil {
+	storetest.Put(t, s.Store, store.LockedSpace.PutMcpServer, store.McpServer{Space: s.space, Name: "docs", Transport: store.TransportHTTP, URL: "https://docs.example.com"})
+	if err := s.SetSessionMcpServer(ctx, session, "docs", true); err != nil {
 		t.Fatal(err)
 	}
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
@@ -129,13 +126,13 @@ func TestSessionActivity(t *testing.T) {
 	if origin, _, err := s.RunningProvider(ctx, session); err != nil || origin.Owner != alice || origin.TurnID != first.ID {
 		t.Fatalf("caller %+v %v", origin, err)
 	}
-	if origin, _, err := s.RunningMcpServer(ctx, session, server.ID); err != nil || origin.Owner != alice || origin.TurnID != first.ID {
+	if origin, _, err := s.RunningMcpServer(ctx, session, "docs"); err != nil || origin.Owner != alice || origin.TurnID != first.ID {
 		t.Fatal(origin, err)
 	}
-	if err = s.SetSessionMcpServer(ctx, session, server.ID, false); err != nil {
+	if err := s.SetSessionMcpServer(ctx, session, "docs", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = s.RunningMcpServer(ctx, session, server.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := s.RunningMcpServer(ctx, session, "docs"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal(err)
 	}
 	if turn, err := s.SandboxCaller(ctx, session); err != nil || turn.Parent != first.ID {

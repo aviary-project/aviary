@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/google/uuid"
-
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
@@ -22,9 +20,6 @@ type Spaces struct {
 	Registry *spaces.Registry
 	Editable bool
 }
-
-// unnamed is the space of a request that names none.
-const unnamed = "default"
 
 var (
 	errOnlyDeclared = refusal(http.StatusConflict, "declared", "only Space resources make and delete this installation's spaces")
@@ -128,14 +123,8 @@ func (a *api) deleteSpace(w http.ResponseWriter, r *http.Request) error {
 // when its life is over, when the client falls behind or changes may have
 // been missed, and when the Supervisor stops.
 func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
-	if errors.Is(err, store.ErrNotFound) {
-		return noSpace(r.PathValue("space"))
-	}
+	space, err := a.spaceAs(r, memberRole)
 	if err != nil {
-		return err
-	}
-	if err := a.mayInNamed(r.Context(), space.ID, memberRole); err != nil {
 		return err
 	}
 	ctx, stop := a.untilStopping(r.Context())
@@ -191,87 +180,4 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 			return nil
 		}
 	}
-}
-
-// spaceOf returns the space of a resource that a request creates, or
-// replaces if had is the resource's space: the space that the request names.
-// A replacement keeps its space, which the request may leave out but cannot
-// change. Only the space's editors create in it.
-func (a *api) spaceOf(ctx context.Context, named string, had uuid.UUID) (uuid.UUID, error) {
-	if had != uuid.Nil {
-		if named == "" {
-			return had, nil
-		}
-		space, err := a.store.Space(ctx, had)
-		if err != nil {
-			return uuid.Nil, err
-		}
-		if named != space.Name {
-			return uuid.Nil, invalid("space cannot change: create another in the other space")
-		}
-		return had, nil
-	}
-	if named == "" {
-		named = unnamed
-	}
-	space, err := a.store.SpaceNamed(ctx, named)
-	if errors.Is(err, store.ErrNotFound) {
-		return uuid.Nil, noSpace(named)
-	}
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return space.ID, a.mayInNamed(ctx, space.ID, editorRole)
-}
-
-// mayInNamed is mayIn for a space that the request names, which is no space
-// for a caller that does not see it.
-func (a *api) mayInNamed(ctx context.Context, space uuid.UUID, need role) error {
-	err := a.mayIn(ctx, space, need)
-	if err == errNotFound {
-		name, err := a.spaceName(ctx, space)
-		if err != nil {
-			return err
-		}
-		return noSpace(name)
-	}
-	return err
-}
-
-// listedSpace returns the space whose resources a list asks for in its query
-// parameter space, in which the caller must have the role, or uuid.Nil for
-// every space.
-func (a *api) listedSpace(r *http.Request, need role) (uuid.UUID, error) {
-	named := r.URL.Query().Get("space")
-	if named == "" {
-		return uuid.Nil, nil
-	}
-	space, err := a.store.SpaceNamed(r.Context(), named)
-	if errors.Is(err, store.ErrNotFound) {
-		return uuid.Nil, noSpace(named)
-	}
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return space.ID, a.mayInNamed(r.Context(), space.ID, need)
-}
-
-// spaceNames returns the names of the spaces by their IDs, which responses
-// show in place of the IDs.
-func (a *api) spaceNames(ctx context.Context) (map[uuid.UUID]string, error) {
-	spaces, err := a.store.Spaces(ctx)
-	if err != nil {
-		return nil, err
-	}
-	names := make(map[uuid.UUID]string, len(spaces))
-	for _, space := range spaces {
-		names[space.ID] = space.Name
-	}
-	return names, nil
-}
-
-// spaceName returns the name of the space.
-func (a *api) spaceName(ctx context.Context, id uuid.UUID) (string, error) {
-	space, err := a.store.Space(ctx, id)
-	return space.Name, err
 }

@@ -115,31 +115,24 @@ func TestSpaceEvents(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
 	told := s.followSpace("", "default")
-	provider := s.provider()
-	if got := spaceTold(t, told, "provider", func(p v1.Provider) bool { return p.ID == provider }); got.Space != "default" || got.Name != "models" {
-		t.Errorf("the provider event = %+v", got)
-	}
-	if status := s.request("PUT", "/v1/spaces/default/secret-stores/vault", `{"vault": {"address": "https://vault.example.com", "path": "team", "token": {"value": "a-token"}}}`, nil); status != http.StatusCreated {
-		t.Fatalf("add a secret store: status %d", status)
-	}
+	s.create("model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
+	spaceTold(t, told, "model_provider", func(p v1.Provider) bool { return p.Space == "default" && p.Name == "models" })
+	s.create("secret-stores", `{"name": "vault", "vault": {"address": "https://vault.example.com", "path": "team", "token": {"value": "a-token"}}}`)
 	spaceTold(t, told, "space", func(space v1.Space) bool { return space.Name == "default" })
-	server := s.create("/v1/mcp-servers", `{"name": "web", "transport": "stdio", "command": "uvx"}`)
-	spaceTold(t, told, "mcp_server", func(m v1.McpServer) bool { return m.ID == server && m.Name == "web" })
-	agent := s.create("/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider+`"}`)
-	spaceTold(t, told, "agent", func(a v1.Agent) bool { return a.ID == agent && a.Name == "an agent" })
-	if status := s.request("PUT", "/v1/agents/"+agent, `{"name": "a renamed agent", "harness": "opencode", "model": "a-model", "provider": "`+provider+`", "mcp_servers": ["`+server+`"]}`, nil); status != http.StatusOK {
+	s.create("mcp-servers", `{"name": "web", "transport": "stdio", "command": "uvx"}`)
+	spaceTold(t, told, "mcp_server", func(m v1.McpServer) bool { return m.Name == "web" })
+	agent := s.create("agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+	spaceTold(t, told, "agent", func(a v1.Agent) bool { return a.Name == "an-agent" && a.DisplayName == "" })
+	if status := s.request("PUT", "/v1"+agent, `{"display_name": "An agent", "harness": "opencode", "model": "a-model", "provider": "models", "mcp_servers": ["web"]}`, nil); status != http.StatusOK {
 		t.Fatalf("PUT of the agent: status %d", status)
 	}
-	spaceTold(t, told, "agent", func(a v1.Agent) bool { return a.ID == agent && a.Name == "a renamed agent" && len(a.McpServers) == 1 })
-	// The agent names its server as the server is renamed.
-	if status := s.request("PUT", "/v1/mcp-servers/"+server, `{"name": "search", "transport": "stdio", "command": "uvx"}`, nil); status != http.StatusOK {
-		t.Fatalf("PUT of the MCP server: status %d", status)
-	}
-	spaceTold(t, told, "agent", func(a v1.Agent) bool { return a.ID == agent && slices.Equal(a.McpServerNames, []string{"search"}) })
+	spaceTold(t, told, "agent", func(a v1.Agent) bool {
+		return a.Name == "an-agent" && a.DisplayName == "An agent" && len(a.McpServers) == 1
+	})
 
 	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
 	sent := tell(t, remote, saying("", "hello"))
-	spaceTold(t, told, "session", func(session v1.Session) bool { return session.ID == sent.ContextID && session.AgentID == agent })
+	spaceTold(t, told, "session", func(session v1.Session) bool { return session.ID == sent.ContextID && session.Agent == "an-agent" })
 	given := s.service.TurnWith(t, string(sent.ID))
 	given.Tell("started", started)
 	given.Tell("finished", finished)
@@ -147,21 +140,21 @@ func TestSpaceEvents(t *testing.T) {
 		return session.ID == sent.ContextID && session.LastTurn != nil && session.LastTurn.State == "completed"
 	})
 
-	s.request("DELETE", "/v1/mcp-servers/"+server, "", nil)
-	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone == v1.Deleted{Kind: "mcp_server", ID: server} })
-	if status := s.request("DELETE", "/v1/agents/"+agent, "", nil); status != http.StatusNoContent {
+	s.request("DELETE", "/v1/spaces/default/mcp-servers/web", "", nil)
+	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone == v1.Deleted{Kind: "mcp_server", Name: "web"} })
+	if status := s.request("DELETE", "/v1"+agent, "", nil); status != http.StatusNoContent {
 		t.Fatalf("DELETE of the agent: status %d", status)
 	}
 	// The agent and its sessions end together.
 	spaceToldAll(t, told, func(event spaceEvent) bool {
 		var gone v1.Deleted
-		return event.name == "deleted" && json.Unmarshal(event.data, &gone) == nil && gone == v1.Deleted{Kind: "agent", ID: agent}
+		return event.name == "deleted" && json.Unmarshal(event.data, &gone) == nil && gone == v1.Deleted{Kind: "agent", Name: "an-agent"}
 	}, func(event spaceEvent) bool {
 		var session v1.Session
 		return event.name == "session" && json.Unmarshal(event.data, &session) == nil && session.ID == sent.ContextID && session.EndedAt != nil
 	})
-	s.request("DELETE", "/v1/providers/"+provider, "", nil)
-	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone == v1.Deleted{Kind: "provider", ID: provider} })
+	s.request("DELETE", "/v1/spaces/default/model-providers/models", "", nil)
+	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone == v1.Deleted{Kind: "model_provider", Name: "models"} })
 }
 
 // A space's events tell its editors and its members alike what it holds,
@@ -181,19 +174,17 @@ func TestSpaceEventsByRole(t *testing.T) {
 	}
 	leads, members, others := s.followSpace(lead, "default"), s.followSpace(member, "default"), s.followSpace(other, "default")
 
-	var provider v1.Provider
-	s.requestAs(lead, "POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1"}`, &provider)
-	var agent v1.Agent
-	s.requestAs(lead, "POST", "/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+`"}`, &agent)
+	s.createAs(lead, "model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
+	agent := s.createAs(lead, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
 	// Changes of a moment are told in any order.
 	for _, told := range []<-chan spaceEvent{leads, members, others} {
 		spaceToldAll(t, told, func(event spaceEvent) bool {
-			return event.name == "provider" && strings.Contains(string(event.data), provider.ID)
+			return event.name == "model_provider" && strings.Contains(string(event.data), `"models"`)
 		}, func(event spaceEvent) bool {
-			return event.name == "agent" && strings.Contains(string(event.data), agent.ID)
+			return event.name == "agent" && strings.Contains(string(event.data), `"an-agent"`)
 		})
 	}
-	sent := tell(t, s.remoteAs(agent.ID, member), saying("", "hello"))
+	sent := tell(t, s.remoteAs(agent, member), saying("", "hello"))
 	spaceTold(t, members, "session", func(session v1.Session) bool { return session.ID == sent.ContextID })
 	spaceTold(t, others, "session", func(session v1.Session) bool {
 		return session.ID == sent.ContextID && session.Owner != nil && session.Owner.Subject == "mia"

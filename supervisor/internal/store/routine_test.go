@@ -67,7 +67,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("SandboxCaller", err)
 	_, _, err = st.RunningProvider(ctx, session)
 	must("RunningProvider", err)
-	if _, _, err = st.RunningMcpServer(ctx, session, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err = st.RunningMcpServer(ctx, session, "docs"); !errors.Is(err, store.ErrNotFound) {
 		must("RunningMcpServer", err)
 	}
 	_, err = st.SessionMcpServers(ctx, []uuid.UUID{session})
@@ -276,12 +276,9 @@ func seedHistory(t *testing.T, database string, history int) uuid.UUID {
 	// average session length can otherwise pass by chance.
 	long := uuid.MustParse("80000000-0000-4000-8000-000000000001")
 	storetest.Exec(t, database, `
-		with provider as (
-			insert into providers (id, space_id, name, url)
-			select gen_random_uuid(), id, 'ended', 'https://api.example.com/v1' from spaces returning id, space_id
-		), agent as (
-			insert into agents (id, space_id, name, harness, provider_id, model)
-			select gen_random_uuid(), space_id, 'ended', 'opencode', id, 'a-model' from provider returning id
+		with agent as (
+			insert into agents (id, space_id, name, harness, provider, model)
+			select gen_random_uuid(), id, 'ended', 'opencode', 'models', 'a-model' from spaces returning id
 		), session as (
 			insert into sessions (id, agent_id, ended_at)
 			select gen_random_uuid(), agent.id, now() from agent, generate_series(1, 20000) returning id

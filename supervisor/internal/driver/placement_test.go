@@ -37,10 +37,7 @@ func TestWorkerRoomForDifferentHarnesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	large, err := i.store.CreateAgent(ctx, store.Agent{Space: i.space, Name: "large", Harness: "large", Provider: small.Provider, Model: small.Model})
-	if err != nil {
-		t.Fatal(err)
-	}
+	large := storetest.Put(t, i.store, store.LockedSpace.PutAgent, store.Agent{Space: i.space, Name: "large", Harness: "large", Provider: small.Provider, Model: small.Model})
 	d := i.driverWithLog(i.log)
 	pool := &mixedPool{Sandboxes: i.service}
 	d.sandboxes = pool

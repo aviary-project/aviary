@@ -13,7 +13,7 @@ import { Popover } from "@base-ui/react/popover";
 import { ArrowRight, ChevronDown, History } from "lucide-react";
 import { type CSSProperties, useLayoutEffect, useRef, useState } from "react";
 import type { Sent } from "../../client/a2a.ts";
-import type { Agent } from "../../client/api.ts";
+import { type Agent, agentPath, displayName } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { useNarrow } from "../../shell/narrow.ts";
 import { SpaceSwitcher } from "../../shell/SpaceSwitcher.tsx";
@@ -85,7 +85,7 @@ export function NewChat() {
         <Back />
         {found && editsIn(me, found) ? (
           <Link
-            to="/s/$space/agents/new"
+            to="/s/$space/agents/-/new"
             params={{ space }}
             {...looks("primary")}
           >
@@ -108,9 +108,7 @@ export function NewChat() {
       agents={agents}
       mine={mine}
       asked={asked}
-      recent={
-        newest.data?.pages[0]?.sessions.map(({ agent_id }) => agent_id) ?? []
-      }
+      recent={newest.data?.pages[0]?.sessions.map(({ agent }) => agent) ?? []}
     />
   );
 }
@@ -131,7 +129,7 @@ function Start({
   agents: Agent[];
   mine: boolean;
   asked?: string;
-  // The agents of the person's newest sessions, by their IDs, the newest
+  // The agents of the person's newest sessions, by their names, the newest
   // first.
   recent: string[];
 }) {
@@ -142,19 +140,20 @@ function Start({
   const [chosen, setChosen] = useState(() => {
     const saved = draft.read().recipient;
     return (
-      [asked, saved, recent[0]].find((id) => agents.some((a) => a.id === id)) ??
-      agents[0]!.id
+      [asked, saved, recent[0]].find((name) =>
+        agents.some((agent) => agent.name === name),
+      ) ?? agents[0]!.name
     );
   });
   // The agent, and those that the person talked to last or could: each has
   // its place, whichever is chosen.
   const [{ favorites }] = useSettings();
   const [first] = useState(() => [chosen, ...recent]);
-  const available = new Set(agents.map(({ id }) => id));
+  const available = new Set(agents.map(({ name }) => name));
   const flock = [
     ...new Set([...(favorites[space] ?? []), ...first, ...available]),
   ]
-    .filter((id) => id !== chosen && available.has(id))
+    .filter((name) => name !== chosen && available.has(name))
     .slice(0, beside);
   const [attached, setAttached] = useState(false);
   const [pending, request] = useState<Agent>();
@@ -165,7 +164,7 @@ function Start({
     },
     [chosen],
   );
-  const agent = agents.find((a) => a.id === chosen);
+  const agent = agents.find(({ name }) => name === chosen);
   const ground = groundOf(usePlumage(agent?.name));
   if (!agent)
     return (
@@ -179,7 +178,7 @@ function Start({
       </Notice>
     );
   const choose = (next: Agent) => {
-    if (next.id === chosen) return;
+    if (next.name === chosen) return;
     if (attached) request(next);
     else fly(() => turnTo(next));
   };
@@ -187,13 +186,14 @@ function Start({
   const turnTo = (next: Agent) => {
     if (agent.examples?.includes(draft.read().text))
       draft.update((now) => ({ ...now, text: "" }));
-    setChosen(next.id);
+    setChosen(next.name);
   };
+  const at = agentPath({ space, agent: chosen });
   const send = async (message: Sent) => {
     const opening = Symbol();
     latest.current = opening;
     const path = router.history.location.pathname;
-    const session = await talk.open(agent.id, message);
+    const session = await talk.open(at, message);
     // A route change can start before this form unmounts.
     if (latest.current !== opening || router.history.location.pathname !== path)
       return;
@@ -224,9 +224,9 @@ function Start({
         <div className={styles.flock}>
           <span
             className={styles.chosen}
-            style={{ viewTransitionName: `bird-${agent.id}` }}
+            style={{ viewTransitionName: `bird-${chosen}` }}
           >
-            <Bird name={agent.name} size={104} />
+            <Bird name={chosen} size={104} />
           </span>
           {flock.length > 0 && (
             <span
@@ -234,18 +234,18 @@ function Start({
               className={styles.others}
               aria-label="Other agents"
             >
-              {flock.map((id) => {
-                const other = agents.find((one) => one.id === id);
+              {flock.map((name) => {
+                const other = agents.find((one) => one.name === name);
                 return (
                   other && (
-                    <Caption key={id} name={other.name}>
+                    <Caption key={name} name={displayName(other)}>
                       <button
                         type="button"
                         className={styles.other}
-                        style={{ viewTransitionName: `bird-${id}` }}
+                        style={{ viewTransitionName: `bird-${name}` }}
                         onClick={() => choose(other)}
                       >
-                        <Bird name={other.name} size={46} />
+                        <Bird name={name} size={46} />
                       </button>
                     </Caption>
                   )
@@ -255,15 +255,15 @@ function Start({
           )}
         </div>
         <Composer
-          key={agent.id}
+          key={chosen}
           draft={draft}
-          recipient={agent.id}
-          agent={agent.name}
+          recipient={chosen}
+          agent={displayName(agent)}
           hint="Describe a task, paste an error or drop a file"
           rows={3}
           onSend={send}
           onAttachedChange={setAttached}
-          onAttach={(file, signal) => api.upload(agent.id, file, signal)}
+          onAttach={(file, signal) => api.upload(at, file, signal)}
           lead={<Environment agent={agent} space={space} />}
           offers={agent.examples}
         />
@@ -278,8 +278,9 @@ function Start({
             if (pending) turnTo(pending);
           }}
         >
-          Files are uploaded for {agent.name}. Your text will stay, but you'll
-          need to attach the files again for {pending?.name}.
+          Files are uploaded for {displayName(agent)}. Your text will stay, but
+          you'll need to attach the files again for{" "}
+          {pending && displayName(pending)}.
         </Confirm>
       </div>
     </section>
@@ -288,7 +289,7 @@ function Start({
 
 // What the first message runs on, as the agent is configured.
 function Environment({ agent, space }: { agent: Agent; space: string }) {
-  const servers = agent.mcp_server_names ?? [];
+  const servers = agent.mcp_servers ?? [];
   return (
     <Popover.Root>
       <Popover.Trigger
@@ -303,7 +304,7 @@ function Environment({ agent, space }: { agent: Agent; space: string }) {
       <Popover.Portal>
         <Popover.Positioner align="start" sideOffset={8}>
           <Popover.Popup className={styles.config}>
-            <Popover.Title>{agent.name}</Popover.Title>
+            <Popover.Title>{displayName(agent)}</Popover.Title>
             <dl>
               <dt>Harness</dt>
               <dd>{agent.harness}</dd>
@@ -314,7 +315,7 @@ function Environment({ agent, space }: { agent: Agent; space: string }) {
             </dl>
             <Link
               to="/s/$space/agents/$agent"
-              params={{ space, agent: agent.id }}
+              params={{ space, agent: agent.name }}
             >
               View agent
             </Link>
@@ -337,7 +338,9 @@ function Recent({
   mine: boolean;
 }) {
   const me = useMe();
-  const recent = useQuery(recentQuery(useApi(), agent.id, mine));
+  const recent = useQuery(
+    recentQuery(useApi(), { space, agent: agent.name }, mine),
+  );
   const sessions = recent.data ?? [];
   if (recent.isError)
     return (
@@ -350,7 +353,10 @@ function Recent({
     );
   if (!sessions.length) return null;
   return (
-    <section className={styles.recent} aria-label={`Recent with ${agent.name}`}>
+    <section
+      className={styles.recent}
+      aria-label={`Recent with ${displayName(agent)}`}
+    >
       <header>
         <h2>
           <Icon glyph={History} /> Recent chats
@@ -358,7 +364,7 @@ function Recent({
         <Link
           to="/s/$space/sessions"
           params={{ space }}
-          search={{ agent: [agent.id], mine: mine || undefined }}
+          search={{ agent: [agent.name], mine: mine || undefined }}
         >
           View sessions <Icon glyph={ArrowRight} size={14} />
         </Link>

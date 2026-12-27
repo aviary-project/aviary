@@ -9,7 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeAll, expect, onTestFinished, test, vi } from "vitest";
 import { decide, pacing, say } from "../../example/a2a.ts";
-import { me } from "../../example/installation.ts";
+import { agents, me } from "../../example/installation.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
@@ -269,6 +269,9 @@ test("says how a turn that did not complete is", async () => {
 
 test("turns the MCP servers of a session's next turns on and off, and gives it its agent's again", async () => {
   const user = userEvent.setup();
+  // The agent names one that the space does not have, too.
+  const agent = agents.find(({ name }) => name === "backend-engineer")!;
+  agent.mcp_servers = [...agent.mcp_servers!, "gone"];
   open("/s/platform/chat/new");
   await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
   const session = await screen.findByRole("region", {
@@ -294,6 +297,8 @@ test("turns the MCP servers of a session's next turns on and off, and gives it i
   const on = await within(list).findByRole("region", { name: "On" });
   expect(within(on).getAllByRole("switch")).toHaveLength(3);
   expect(on.textContent).toContain("githubAgent");
+  const reset = { name: "Reset to the agent's" };
+  expect(within(list).queryByRole("button", reset)).toBeNull();
   expect(
     within(within(list).getByRole("region", { name: "Off" })).getAllByRole(
       "switch",
@@ -327,15 +332,11 @@ test("turns the MCP servers of a session's next turns on and off, and gives it i
   await user.click(within(list).getByRole("switch", { name: "github" }));
   await waitFor(() => expect(named()).toEqual(["postgres", "sentry", "slack"]));
   // The agent's again, at once.
-  await user.click(
-    within(list).getByRole("button", { name: "Reset to the agent's" }),
-  );
+  await user.click(within(list).getByRole("button", reset));
   await waitFor(() =>
     expect(named()).toEqual(["github", "postgres", "sentry"]),
   );
-  expect(
-    within(list).queryByRole("button", { name: "Reset to the agent's" }),
-  ).toBeNull();
+  expect(within(list).queryByRole("button", reset)).toBeNull();
 });
 
 test("shows which MCP servers are on to those who may not change them", async () => {

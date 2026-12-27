@@ -28,9 +28,8 @@ export function useSpaceEvents() {
       }
     };
     // What a change or the deletion of each kind leaves out of date: a
-    // change of the space can be one of its secret stores, the providers' and
-    // the servers' values may name other keys of the stores, and the agents
-    // name the servers that they use.
+    // change of the space can be one of its secret stores, and the providers'
+    // and the servers' values may name other keys of the stores.
     const changed: Record<string, string[][]> = {
       space: [
         ["spaces"],
@@ -45,13 +44,12 @@ export function useSpaceEvents() {
         ["recent-sessions", space],
         ["response-count", space],
       ],
-      provider: [
+      model_provider: [
         ["providers", space],
         ["store-check", space],
       ],
       mcp_server: [
         ["mcp-servers", space],
-        ["agents", space],
         ["store-check", space],
       ],
     };
