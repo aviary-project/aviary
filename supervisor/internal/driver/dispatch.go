@@ -282,7 +282,8 @@ func (d *Driver) wakeUp(ctx context.Context, sessionID uuid.UUID, id, uid string
 }
 
 // Try the longest idle sandboxes first. Substrate can still be busy
-// with one of them. Bound the number of attempts per placement retry.
+// with one of them, or its node can hang. Bound the number of attempts per
+// placement retry.
 func (d *Driver) makeRoom(ctx context.Context) bool {
 	return d.makeRoomFor(ctx, store.Person{})
 }
@@ -295,17 +296,11 @@ func (d *Driver) makeRoomFor(ctx context.Context, sender store.Person) bool {
 		return false
 	}
 	for _, each := range idle {
-		switch err := d.sleepSandbox(ctx, each.SessionID, each.Sandbox, each.SandboxUID, true); {
+		switch err := d.putToSleep(ctx, each, true); {
 		case err == nil:
-			slog.InfoContext(ctx, "idle sandbox put to sleep to make room", "session", each.SessionID, "sandbox", each.Sandbox, "idle", each.Idle.String())
 			return true
-		case errors.Is(err, sandbox.ErrOperating), errors.Is(err, sandbox.ErrNotFound):
-			continue
 		case errors.Is(err, errNotIdle):
 			// Another Supervisor may already be freeing this place.
-			return false
-		default:
-			slog.ErrorContext(ctx, "put idle sandbox to sleep to make room", "session", each.SessionID, "sandbox", each.Sandbox, "error", err)
 			return false
 		}
 	}

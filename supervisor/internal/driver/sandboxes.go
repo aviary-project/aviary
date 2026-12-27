@@ -113,27 +113,34 @@ func (d *Driver) evacuate(ctx context.Context) {
 		return
 	}
 	for _, assignment := range assignments {
-		name := assignment.Name
-		current, err := d.lookupActor(ctx, name, assignment.UID)
-		if err != nil || current.Worker != assignment.Worker || current.State != sandbox.Running && current.State != sandbox.FallingAsleep {
-			continue
-		}
-		seen, err := d.sandboxes.Suspend(ctx, name, true)
-		if errors.Is(err, sandbox.ErrNotFound) || errors.Is(err, sandbox.ErrOperating) {
-			// It is gone, or the next pass looks at it again.
-			continue
-		}
-		if err != nil {
-			slog.ErrorContext(ctx, "put to sleep a sandbox whose worker goes away", "sandbox", name, "error", err)
-			continue
-		}
-		if id, err := uuid.Parse(current.Session); err == nil {
-			if err := d.recordSandbox(ctx, id, assignment.UID, seen); err != nil {
-				slog.ErrorContext(ctx, "record evacuated sandbox", "sandbox", name, "error", err)
-			}
-		}
-		slog.InfoContext(ctx, "sandbox put to sleep, since its worker goes away", "sandbox", name)
+		_ = shortly(func() error {
+			d.evacuateSandbox(ctx, assignment)
+			return nil
+		})
 	}
+}
+
+func (d *Driver) evacuateSandbox(ctx context.Context, assignment sandbox.Assignment) {
+	name := assignment.Name
+	current, err := d.lookupActor(ctx, name, assignment.UID)
+	if err != nil || current.Worker != assignment.Worker || current.State != sandbox.Running && current.State != sandbox.FallingAsleep {
+		return
+	}
+	seen, err := d.sandboxes.Suspend(ctx, name, true)
+	if errors.Is(err, sandbox.ErrNotFound) || errors.Is(err, sandbox.ErrOperating) {
+		// It is gone, or the next pass looks at it again.
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "put to sleep a sandbox whose worker goes away", "sandbox", name, "error", err)
+		return
+	}
+	if id, err := uuid.Parse(current.Session); err == nil {
+		if err := d.recordSandbox(ctx, id, assignment.UID, seen); err != nil {
+			slog.ErrorContext(ctx, "record evacuated sandbox", "sandbox", name, "error", err)
+		}
+	}
+	slog.InfoContext(ctx, "sandbox put to sleep, since its worker goes away", "sandbox", name)
 }
 
 func (d *Driver) sessionExpired(active time.Time) bool {
@@ -273,11 +280,14 @@ func (d *Driver) lose(ctx context.Context, session store.Session) {
 }
 
 // reap deletes a sandbox that its session does not reference: a Supervisor
-// stopped between creating it and recording it, or deleting it failed.
+// stopped between creating it and recording it, or deleting it failed. It
+// gives up after a while, as discard does.
 func (d *Driver) reap(ctx context.Context, sessionID uuid.UUID, made sandbox.Sandbox) {
 	if time.Since(made.Created) < d.orphaned() {
 		return
 	}
+	ctx, done := context.WithTimeout(ctx, max(storeTimeout, d.config.Sweep))
+	defer done()
 	slog.WarnContext(ctx, "deleting orphaned sandbox", "session", sessionID, "sandbox", made.Name)
 	// Only the listed sandbox: the session may have a new one with the same
 	// name by now.
@@ -302,16 +312,48 @@ func (d *Driver) lull(ctx context.Context) {
 		if each.Idle < d.config.Idle {
 			return
 		}
-		switch err := d.suspend(ctx, each.SessionID, each.Sandbox, each.SandboxUID); {
-		case err == nil:
-			slog.InfoContext(ctx, "idle sandbox put to sleep", "session", each.SessionID, "sandbox", each.Sandbox, "idle", each.Idle.String())
-		case !errors.Is(err, sandbox.ErrNotFound) && !errors.Is(err, errNotIdle) && !errors.Is(err, sandbox.ErrOperating):
-			slog.ErrorContext(ctx, "put idle sandbox to sleep", "session", each.SessionID, "sandbox", each.Sandbox, "error", err)
-		}
+		_ = d.putToSleep(ctx, each, false)
 	}
 }
 
-var errNotIdle = errors.New("sandbox is no longer idle")
+var (
+	errNotIdle = errors.New("sandbox is no longer idle")
+	errSlow    = errors.New("sandbox does not go to sleep in time")
+)
+
+// shortly runs the operation, which puts a sandbox to sleep, and waits for it
+// for up to sleeping. A node that hangs holds it up for as long as it does, so
+// after that it goes on beside the caller, which gets errSlow.
+func shortly(operation func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- operation() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(sleeping):
+		return errSlow
+	}
+}
+
+// putToSleep puts the idle sandbox to sleep, to make room if there is
+// pressure. One that takes longer than sleeping has the rest of its
+// reservation for that, during which it is not tried again.
+func (d *Driver) putToSleep(ctx context.Context, idle store.IdleSandbox, pressure bool) error {
+	return shortly(func() error {
+		err := d.sleepSandbox(ctx, idle.SessionID, idle.Sandbox, idle.SandboxUID, pressure)
+		log := slog.With("session", idle.SessionID, "sandbox", idle.Sandbox, "pressure", pressure)
+		switch {
+		case err == nil:
+			log.InfoContext(ctx, "idle sandbox put to sleep", "idle", idle.Idle.String())
+			if pressure {
+				d.Wake()
+			}
+		case !errors.Is(err, sandbox.ErrNotFound) && !errors.Is(err, errNotIdle) && !errors.Is(err, sandbox.ErrOperating):
+			log.ErrorContext(ctx, "put idle sandbox to sleep", "error", err)
+		}
+		return err
+	})
+}
 
 // Reserve only voluntary sleep. A worker evacuation or a forced stop
 // must still be able to interrupt a workspace.
