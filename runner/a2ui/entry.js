@@ -47,8 +47,8 @@ class Turn extends RendererState {
 }
 
 let processor;
-// What each turn has drawn: its surfaces, as the renderer holds them, and
-// how much of its limits it has used.
+// What each turn has drawn: its surfaces, as the renderer holds them, and how
+// many bytes the messages of each have.
 const turns = new Map();
 
 // bytes returns the length of a text in UTF-8.
@@ -74,14 +74,13 @@ globalThis.a2ui = {
   // draw takes what an agent's call draws in the turn, in A2UI Express with
   // or without the <a2ui> tags, and returns its messages as JSON. If any of
   // it is wrong, draw takes none of it and throws what is wrong. rules is
-  // JSON: the most bytes that a message and all of a turn's messages may
-  // have, how many surfaces a turn may create, and the surface that the call
-  // waits on, if any.
+  // JSON: the most bytes that a message and all messages of a surface may
+  // have, and the surface that the call waits on, if any.
   draw(turn, text, rules) {
-    const { message: largest, turn: most, surfaces, waits } = JSON.parse(rules);
+    const { message: largest, surface: most, waits } = JSON.parse(rules);
     let drawn = turns.get(turn);
     if (!drawn) {
-      drawn = { state: new Turn(processor.catalogs), bytes: 0, created: 0 };
+      drawn = { state: new Turn(processor.catalogs), bytes: new Map() };
       turns.set(turn, drawn);
     }
     if (/^\s*[[{]/.test(text)) {
@@ -100,36 +99,36 @@ globalThis.a2ui = {
           "ui draws nothing: write A2UI Express between <a2ui> and </a2ui>",
         );
       }
-      let total = drawn.bytes;
-      let created = drawn.created;
+      const grown = new Map();
       for (const message of messages) {
         const kind = DRAWING.find((name) => name in message);
         if (!kind) {
           throw new Error(`surfaces are drawn with ${DRAWING.join(", ")}`);
         }
+        const id = message[kind].surfaceId;
         const size = bytes(JSON.stringify(message));
         if (size > largest) {
-          const surface = JSON.stringify(message[kind].surfaceId);
           throw new Error(
-            `surface ${surface} has a message of ${size} bytes, and a message may have ${largest}`,
+            `surface ${JSON.stringify(id)} has a message of ${size} bytes, and a message may have ${largest}`,
           );
         }
-        total += size;
-        if (kind === "createSurface") created += 1;
+        const total = (grown.get(id) ?? drawn.bytes.get(id) ?? 0) + size;
+        // The conversation keeps every message of a surface.
+        if (total > most && kind !== "deleteSurface") {
+          throw new Error(
+            `the messages of surface ${JSON.stringify(id)} may have ${most} bytes in all: draw a new surface with all that it shows`,
+          );
+        }
+        grown.set(id, total);
       }
-      if (total > most)
-        throw new Error(`the messages of a turn may have ${most} bytes in all`);
-      if (created > surfaces)
-        throw new Error(`a turn may create ${surfaces} surfaces`);
       if (waits != null && !state.surfaceIds.includes(waits)) {
         throw new Error(
           `waits: this turn has no surface ${JSON.stringify(waits)}`,
         );
       }
-      return { messages, total, created };
+      return { messages, grown };
     });
-    drawn.bytes = kept.total;
-    drawn.created = kept.created;
+    for (const [id, total] of kept.grown) drawn.bytes.set(id, total);
     return JSON.stringify(kept.messages);
   },
 

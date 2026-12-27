@@ -438,6 +438,36 @@ test("opens a terminal in the session's sandbox under the conversation, and agai
   expect(sockets).toHaveLength(2);
 });
 
+test("says why the server opens no terminal, which can open later", async () => {
+  const user = userEvent.setup();
+  let full = true;
+  const { sockets } = open(`/s/default/chat/${lunch().id}`, {
+    send: async (input, init) =>
+      full && new URL(String(input)).pathname.endsWith("/workspace")
+        ? Response.json(
+            {
+              code: "sender_worker_full",
+              message: "your other sessions use all the places",
+            },
+            { status: 503 },
+          )
+        : exampleFetch(input, init),
+  });
+  const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  await user.click(within(session).getByRole("button", { name: "Terminal" }));
+  const terminal = await screen.findByRole("region", { name: "Terminal" });
+  expect(
+    await within(terminal).findByText("Your other sessions use all the places"),
+  ).toBeTruthy();
+  expect(sockets).toHaveLength(0);
+
+  full = false;
+  await user.click(
+    within(terminal).getByRole("button", { name: "Open a terminal" }),
+  );
+  expect(await within(terminal).findByText("Connected")).toBeTruthy();
+});
+
 test("opens no terminal for those who do not act in a session", async () => {
   const on = device();
   // The panel is open, as the person left it at a session of their own.

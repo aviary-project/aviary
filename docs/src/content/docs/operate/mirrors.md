@@ -17,6 +17,7 @@ ignores, with `NAME=value` lines without quotes.
 | `NPM_CONFIG_REGISTRY` | The npm registry. npm's own variable. |
 | `CRATES_IO` | crates.io. The value is a registry as Cargo names one, such as `sparse+https://mirror.example.com/crates/index/`. |
 | `DEB_DEBIAN_ORG` | `http://deb.debian.org`, for the Debian packages of the harness images. The value is an address that serves `debian` and `debian-security`, such as `https://mirror.example.com/deb`. The images keep it as their package source. |
+| `DL_CDN_ALPINELINUX_ORG` | `https://dl-cdn.alpinelinux.org`, for a package of the runner's build. The value is an address that serves `alpine`, such as `https://mirror.example.com/apk`. |
 | `SUBSTRATE_REPO` | The Agent Substrate repository, `https://github.com/agent-substrate/substrate`, for the source of its release, from which `make chart` builds the part of the chart that installs Substrate. |
 | `STORAGE_GOOGLEAPIS_COM` | `https://storage.googleapis.com`, for the [gVisor releases](#the-releases-of-gvisor) that the sandboxes run in. The value is an address that serves the bucket `gvisor`, such as `https://mirror.example.com/gcs`. `make deploy` copies the releases into the local cluster's store. |
 

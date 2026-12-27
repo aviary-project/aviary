@@ -76,9 +76,10 @@ HARNESS_IMAGES := $(addprefix aviary-harness-,$(addsuffix :dev,$(HARNESSES)))
 HOST_OS := $(shell uname -s | tr '[:upper:]' '[:lower:]')
 HOST_ARCH := $(patsubst x86_64,amd64,$(patsubst aarch64,arm64,$(shell uname -m)))
 # Image builds take the registry mirrors and, if set in the environment, the
-# package mirrors: GOPROXY, NPM_CONFIG_REGISTRY, CRATES_IO for crates.io and
-# DEB_DEBIAN_ORG for http://deb.debian.org.
-BUILD := docker build $(addprefix --build-arg ,DOCKER_IO GCR_IO GHCR_IO GOPROXY NPM_CONFIG_REGISTRY CRATES_IO DEB_DEBIAN_ORG)
+# package mirrors: GOPROXY, NPM_CONFIG_REGISTRY, CRATES_IO for crates.io,
+# DEB_DEBIAN_ORG for http://deb.debian.org and DL_CDN_ALPINELINUX_ORG for
+# https://dl-cdn.alpinelinux.org.
+BUILD := docker build $(addprefix --build-arg ,DOCKER_IO GCR_IO GHCR_IO GOPROXY NPM_CONFIG_REGISTRY CRATES_IO DEB_DEBIAN_ORG DL_CDN_ALPINELINUX_ORG)
 # With CRATES_IO, Cargo takes crates.io packages from that registry. It runs
 # in runner/, whose rust-toolchain.toml names the toolchain.
 CARGO := cargo$(if $(CRATES_IO), --config 'source.crates-io.replace-with="mirror"' --config 'source.mirror.registry="$(CRATES_IO)"')

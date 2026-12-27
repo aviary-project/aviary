@@ -166,7 +166,8 @@ func TestTheAPIAddressIsOptional(t *testing.T) {
 }
 
 func TestRunMigrates(t *testing.T) {
-	database := storetest.Empty(t)
+	// A setting of the pool in the address is none of PostgreSQL's.
+	database := storetest.Empty(t) + "?pool_max_conns=2"
 	t.Setenv(databaseURL, database)
 	ctx := context.Background()
 	if err := Run(ctx, []string{"migrate"}); err != nil {

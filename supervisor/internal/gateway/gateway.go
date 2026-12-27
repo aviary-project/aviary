@@ -158,17 +158,27 @@ func New(st *store.Store, atespace, localhost string, sources Sources) *Service 
 	return &Service{store: st, atespace: atespace, localhost: localhost, Sources: sources}
 }
 
-// userToken opens the session owner's token for an authorized request.
-func (s *Service) userToken(ctx context.Context, origin store.Origin) (string, error) {
+// sealedToken returns the session owner's token, or the reason for which a
+// request cannot carry it.
+func (s *Service) sealedToken(ctx context.Context, origin store.Origin) ([]byte, error) {
 	if origin.Owner.IsZero() || s.Tokens == nil || s.Keys == nil {
-		return "", status.Error(codes.PermissionDenied, "the turn has no sender whose token the request may carry")
+		return nil, status.Error(codes.PermissionDenied, "the turn has no sender whose token the request may carry")
 	}
 	sealed, found, err := s.Tokens.Token(ctx, origin.Owner)
 	switch {
 	case err != nil:
-		return "", failed(ctx, "read the token of a turn's sender", err)
+		return nil, failed(ctx, "read the token of a turn's sender", err)
 	case !found:
-		return "", status.Error(codes.PermissionDenied, "the token of the turn's sender has expired: a new one comes once they open Aviary or send a message")
+		return nil, status.Error(codes.PermissionDenied, "the token of the turn's sender has expired: a new one comes once they open Aviary or send a message")
+	}
+	return sealed, nil
+}
+
+// userToken opens the session owner's token for an authorized request.
+func (s *Service) userToken(ctx context.Context, origin store.Origin) (string, error) {
+	sealed, err := s.sealedToken(ctx, origin)
+	if err != nil {
+		return "", err
 	}
 	token, err := s.Keys.Open(sealed, origin.Owner.TokenPlace())
 	if err != nil {
@@ -253,6 +263,11 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 	}
 	if what.header == "" && provider.Auth == store.AuthUserToken {
 		token, err := s.userToken(ctx, origin)
+		if status.Code(err) == codes.PermissionDenied {
+			// The gateway answers what is refused here with a text of its own.
+			// Process, which it asks next, refuses the request with the reason.
+			return &credprovider.FetchSecretResponse{OpaqueBytes: []byte(Placeholder)}, nil
+		}
 		if err != nil {
 			return nil, err
 		}

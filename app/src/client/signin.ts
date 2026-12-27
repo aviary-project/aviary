@@ -362,12 +362,12 @@ export class SignIn {
   // The provider is that of the client which the server names for
   // command-line tools, or the first that it takes tokens of. The app asks
   // for the scopes of that client, but not for a token that outlives the
-  // person's session with the provider.
+  // person's session with the provider, unless the platform names it so.
   async #discover(): Promise<Provider> {
     const auth = await this.#ask();
     const named = await this.#platform.client();
     const issuer = auth.cli?.issuer ?? auth.issuers[0];
-    const id = named?.client_id ?? auth.cli?.client_id;
+    const id = named.client_id ?? auth.cli?.client_id;
     if (!issuer || !id) {
       throw new SignInError("The server names no client to sign in with.");
     }
@@ -383,9 +383,11 @@ export class SignIn {
         oauth,
         server: await oauth.processDiscoveryResponse(url, response),
         client: { client_id: id },
-        scope: (auth.cli?.scopes ?? ["openid"])
-          .filter((scope) => scope !== "offline_access")
-          .join(" "),
+        scope:
+          named.scopes ??
+          (auth.cli?.scopes ?? ["openid"])
+            .filter((scope) => scope !== "offline_access")
+            .join(" "),
         options,
       };
     } catch (error) {

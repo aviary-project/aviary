@@ -101,7 +101,7 @@ function world({
     settings: store(),
     secrets: store(),
     drafts: store(),
-    client: async () => null,
+    client: async () => ({}),
     redirectUri: "https://app.test/callback",
     leave: (url) => void left.push(url),
   };
@@ -196,7 +196,19 @@ test("has the person sign in with the client that the server names", async () =>
   expect(w.left).toHaveLength(1);
 });
 
-test("signs in with the client that the platform names, and the scopes of the server's", async () => {
+test.each([
+  {
+    named: { client_id: "aviary-app" },
+    asked: {
+      client_id: "aviary-app",
+      scope: "openid api://aviary/.default",
+    },
+  },
+  {
+    named: { scopes: "openid offline_access" },
+    asked: { client_id: "aviary-cli", scope: "openid offline_access" },
+  },
+])("signs in as the platform names, $named, and the server else", async (c) => {
   const w = world({
     auth: {
       issuers: [issuer],
@@ -207,12 +219,9 @@ test("signs in with the client that the platform names, and the scopes of the se
       },
     },
   });
-  w.platform.client = async () => ({ client_id: "aviary-app" });
+  w.platform.client = async () => c.named;
   await signedIn(w);
-  expect(Object.fromEntries(w.left[0]!.searchParams)).toMatchObject({
-    client_id: "aviary-app",
-    scope: "openid api://aviary/.default",
-  });
+  expect(Object.fromEntries(w.left[0]!.searchParams)).toMatchObject(c.asked);
 });
 
 test("renews a token that has expired", async () => {

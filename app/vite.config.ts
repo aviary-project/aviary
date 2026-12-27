@@ -15,7 +15,8 @@ import { viteStaticCopy } from "vite-plugin-static-copy";
 //
 // AVIARY_CLIENT_ID is the client of the identity provider with which people
 // sign in to the app, if it is not the one that the API names for
-// command-line tools.
+// command-line tools, and AVIARY_SCOPES are the scopes that the app then asks
+// for, separated by spaces, if not that client's without offline_access.
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), "AVIARY_");
   const api = env.AVIARY_API;
@@ -37,7 +38,11 @@ export default defineConfig(({ command, mode }) => {
       }),
   };
   return {
-    plugins: [react(), config(env.AVIARY_CLIENT_ID), pdfData()],
+    plugins: [
+      react(),
+      config({ client_id: env.AVIARY_CLIENT_ID, scopes: env.AVIARY_SCOPES }),
+      pdfData(),
+    ],
     define: { __EXAMPLE__: JSON.stringify(example) },
     build: {
       // Most licenses of the bundled packages, the typefaces included, must
@@ -139,11 +144,12 @@ function pdfData() {
   });
 }
 
-// Serves config.json, in which what serves the app names the client.
-function config(clientId: string | undefined): Plugin {
+// Serves config.json, in which what serves the app names the client and its
+// scopes.
+function config(named: Record<string, string | undefined>): Plugin {
   const serve: Connect.NextHandleFunction = (_request, response) => {
     response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify(clientId ? { client_id: clientId } : {}));
+    response.end(JSON.stringify(named));
   };
   return {
     name: "aviary-config",

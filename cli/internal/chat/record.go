@@ -14,6 +14,7 @@ import (
 // RecordReader reads from the configured installation. Never forward
 // credentials to URLs supplied by an agent.
 type RecordReader interface {
+	Queued(ctx context.Context, session, turn string) (v1.Queued, error)
 	Items(context.Context, string, string, int64, int) (v1.ItemPage, error)
 	WriteBody(context.Context, string, v1.Excerpt, int64, int64, io.Writer) error
 }

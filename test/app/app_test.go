@@ -166,13 +166,14 @@ func TestServesTheFilesOfABuild(t *testing.T) {
 	}
 }
 
-// The app is told the client that the environment names, or none.
+// The app is told the client and the scopes that the environment names, or
+// none.
 func TestTellsTheAppItsClient(t *testing.T) {
 	if response, body := get(t, fronting+"/config.json"); response.StatusCode != http.StatusOK ||
-		strings.TrimSpace(body) != `{"client_id": "aviary-app"}` || response.Header.Get("Cache-Control") != "no-cache" {
+		strings.TrimSpace(body) != `{"client_id": "aviary-app", "scopes": "openid offline_access"}` || response.Header.Get("Cache-Control") != "no-cache" {
 		t.Errorf("GET /config.json = %d %q, Cache-Control %q", response.StatusCode, body, response.Header.Get("Cache-Control"))
 	}
-	if _, body := get(t, alone+"/config.json"); strings.TrimSpace(body) != `{"client_id": ""}` {
+	if _, body := get(t, alone+"/config.json"); strings.TrimSpace(body) != `{"client_id": "", "scopes": ""}` {
 		t.Errorf("GET /config.json without a client = %q", body)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -333,6 +334,62 @@ func TestRecoverConversation(t *testing.T) {
 	if remote.sends != 1 || remote.gets != 2 || remote.subscriptions != 1 || out.String() != "Hi there\n" || !strings.Contains(notes.String(), "Outcome unknown") {
 		t.Fatal(remote, out, notes)
 	}
+}
+
+// waiting is an agent whose task is queued for a while, and what the server
+// tells of it meanwhile.
+type waiting struct {
+	Remote
+	RecordReader
+	queued time.Duration
+	why    []v1.Queued
+	asked  int
+}
+
+func (w *waiting) SendStreamingMessage(context.Context, *a2a.SendMessageRequest) iter.Seq2[a2a.Event, error] {
+	return func(yield func(a2a.Event, error) bool) {
+		task := &a2a.Task{ID: "t", ContextID: "s", Status: a2a.TaskStatus{State: a2a.TaskStateSubmitted}}
+		if !yield(task, nil) {
+			return
+		}
+		time.Sleep(w.queued)
+		if yield(a2a.NewStatusUpdateEvent(task, a2a.TaskStateWorking, nil), nil) {
+			time.Sleep(time.Minute)
+			yield(a2a.NewStatusUpdateEvent(task, a2a.TaskStateCompleted, nil), nil)
+		}
+	}
+}
+
+func (w *waiting) Queued(_ context.Context, session, turn string) (v1.Queued, error) {
+	w.asked++
+	if session != "s" || turn != "t" || w.asked > len(w.why) || w.why[w.asked-1].WaitsFor == "" {
+		return v1.Queued{}, errors.New("not now")
+	}
+	return w.why[w.asked-1], nil
+}
+
+func TestSayingWhatATurnWaitsFor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sessions := v1.Queued{WaitsFor: v1.WaitsForSender, Sessions: make([]v1.ActiveSession, 2)}
+		agent := &waiting{queued: 17 * time.Second, why: []v1.Queued{sessions, sessions, {}, {WaitsFor: v1.WaitsForWorker}}}
+		notes := new(lockedBuffer)
+		c := &Conversation{Remote: agent, Records: agent, Out: io.Discard, Notes: notes}
+		if err := c.Say(t.Context(), "hi"); err != nil {
+			t.Fatal(err)
+		}
+		want := "· session s\n· queued until one of your 2 sessions at work is done\n· queued until a worker has room\n"
+		if notes.String() != want || agent.asked != len(agent.why) {
+			t.Errorf("after %d questions the notes are\n%s\nwant\n%s", agent.asked, notes, want)
+		}
+
+		// Most turns do not wait for long enough to ask.
+		quick := &waiting{queued: time.Second / 2}
+		notes = new(lockedBuffer)
+		c = &Conversation{Remote: quick, Records: quick, Out: io.Discard, Notes: notes}
+		if err := c.Say(t.Context(), "hi"); err != nil || notes.String() != "· session s\n" || quick.asked != 0 {
+			t.Errorf("a turn that starts at once: %v, %d questions, %s", err, quick.asked, notes)
+		}
+	})
 }
 
 type sourceReader struct {

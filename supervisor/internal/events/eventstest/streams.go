@@ -34,7 +34,7 @@ func streams(t *testing.T, open func(*testing.T) events.Log) {
 		publish(log, a, first, events.ErrLeaseLost)
 		follow(t, log, id, a)
 		publish(other, b, first, events.ErrLeaseLost)
-		for _, kind := range []string{"turn.rewound", "approval.answered", "surface.replied", "context.update", "resources.update", "unknown"} {
+		for _, kind := range []string{"approval.answered", "surface.replied", "context.update", "resources.update", "unknown"} {
 			publish(log, a, events.Output{Seq: 1, Type: kind, Data: "{}"}, events.ErrConflict)
 		}
 		publish(log, a, next, events.ErrGap)

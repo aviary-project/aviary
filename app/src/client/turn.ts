@@ -114,8 +114,6 @@ export function after(
       };
     case "turn.started":
       return { ...turn, state: "running", started_at: turn.started_at ?? at };
-    case "turn.rewound":
-      return { ...turn, items: [] };
     case "message.delta":
     case "thought.delta": {
       const kind = type === "message.delta" ? "message" : "thought";

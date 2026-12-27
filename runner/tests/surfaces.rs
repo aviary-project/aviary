@@ -212,7 +212,7 @@ async fn only_a_harness_that_draws_has_the_server_and_the_skill() {
     assert!(skill.is_file() && read.is_file());
     let shown = std::fs::read_to_string(&skill).unwrap();
     assert!(
-        shown.contains("A turn creates at most 32 surfaces"),
+        shown.contains("A message has at most 262144 bytes of A2UI"),
         "{shown}"
     );
 

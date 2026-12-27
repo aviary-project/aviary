@@ -1,6 +1,7 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -24,6 +25,10 @@ const renewBefore = time.Minute
 // failed to.
 const retryRenewal = 10 * time.Second
 
+// attendAfter is the least time after which the client asks for the person's
+// work.
+const attendAfter = 30 * time.Second
+
 // Bearer sends each request with the token in File. It reads the file for
 // each request, so that a token renewed in the file is sent from then on.
 // With the refresh token that SignIn keeps next to the file, it renews the
@@ -35,13 +40,32 @@ type Bearer struct {
 	// exist.
 	Optional bool
 	Next     http.RoundTripper
+	// Working, if set, asks the API whether the person has work there. For
+	// as long as they do, Bearer renews the token ahead of time and has
+	// Working bring the API the new one: the API goes on with the work with
+	// the last token that they sent, and a client that waits for a turn
+	// sends none.
+	Working func(context.Context) (bool, error)
 
 	renewing sync.Mutex
 	// failed is when renewing the token failed last.
 	failed time.Time
+
+	scheduling sync.Mutex
+	// attending runs renewForWork, once there was a request.
+	attending *time.Timer
+	// after takes the place of attendAfter in tests.
+	after time.Duration
 }
 
 func (b *Bearer) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := b.send(request)
+	// What the person does can begin work, and they can have had some before.
+	b.attend(request.Method != http.MethodGet)
+	return response, err
+}
+
+func (b *Bearer) send(request *http.Request) (*http.Response, error) {
 	ctx := request.Context()
 	token, err := b.token(ctx)
 	if err != nil {
@@ -88,7 +112,7 @@ func (b *Bearer) token(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read the token: %w", err)
 	}
-	if expires := expiry(token); !expires.IsZero() && time.Until(expires) < renewBefore {
+	if _, expires := timesOf(token); !expires.IsZero() && time.Until(expires) < renewBefore {
 		if renewed := b.renew(ctx, token); renewed != "" {
 			return renewed, nil
 		}
@@ -128,6 +152,46 @@ func (b *Bearer) renew(ctx context.Context, stale string) string {
 	return renewed.AccessToken
 }
 
+// attend has renewForWork run once two thirds of the token's time are over.
+// If that is planned already, or was done, attend does so only if it is told
+// to do it again.
+func (b *Bearer) attend(again bool) {
+	b.scheduling.Lock()
+	defer b.scheduling.Unlock()
+	if b.Working == nil || b.attending != nil && !again {
+		return
+	}
+	token, err := readToken(b.File)
+	if err != nil {
+		return
+	}
+	due := dueOf(token)
+	if due.IsZero() {
+		return
+	}
+	if b.attending != nil {
+		b.attending.Stop()
+	}
+	b.attending = time.AfterFunc(max(time.Until(due), cmp.Or(b.after, attendAfter)), b.renewForWork)
+}
+
+// renewForWork renews the token for the person's work, if they have any. It
+// does not without: a provider can take that for a sign that they are there.
+func (b *Bearer) renewForWork() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	working, err := b.Working(ctx)
+	var refusal *Error
+	if err == nil && !working || errors.As(err, &refusal) && refusal.Status == http.StatusUnauthorized {
+		// It is asked again once the person does something.
+		return
+	}
+	if token, err := readToken(b.File); working && err == nil && !time.Now().Before(dueOf(token)) && b.renew(ctx, token) != "" {
+		_, _ = b.Working(ctx)
+	}
+	b.attend(true)
+}
+
 // readToken returns the token in the file.
 func readToken(file string) (string, error) {
 	read, err := os.ReadFile(file)
@@ -141,24 +205,46 @@ func readToken(file string) (string, error) {
 	return token, nil
 }
 
-// expiry returns when the token expires, as its claim exp says, or the zero
-// time if it is not a JWT with one.
-func expiry(token string) time.Time {
+// timesOf returns when the token was issued and when it expires, as its
+// claims iat and exp say. A time is zero if the token is not a JWT with its
+// claim.
+func timesOf(token string) (issued, expires time.Time) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return time.Time{}
+		return
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return time.Time{}
+		return
 	}
 	var claims struct {
+		Iat float64 `json:"iat"`
 		Exp float64 `json:"exp"`
 	}
-	if json.Unmarshal(payload, &claims) != nil || claims.Exp == 0 {
-		return time.Time{}
+	if json.Unmarshal(payload, &claims) != nil {
+		return
 	}
-	return time.Unix(int64(claims.Exp), 0)
+	if claims.Iat != 0 {
+		issued = time.Unix(int64(claims.Iat), 0)
+	}
+	if claims.Exp != 0 {
+		expires = time.Unix(int64(claims.Exp), 0)
+	}
+	return
+}
+
+// dueOf returns when two thirds of the token's time are over, or when the
+// client renews it at the latest if the token does not tell when it was
+// issued. It returns the zero time for a token that does not expire.
+func dueOf(token string) time.Time {
+	issued, expires := timesOf(token)
+	if issued.IsZero() || expires.IsZero() {
+		if expires.IsZero() {
+			return expires
+		}
+		return expires.Add(-renewBefore)
+	}
+	return issued.Add(expires.Sub(issued) * 2 / 3)
 }
 
 // refresh is the refresh token that SignIn keeps next to a token file, with

@@ -1516,10 +1516,12 @@ select coalesce(sessions.sandbox, '')::text as sandbox, sessions.agent_id, space
        coalesce(case when r.session_id is null then turns.id else aviary_caller(sessions.id) end,
                 '00000000-0000-0000-0000-000000000000')::uuid as turn_id,
        (turns.id is not null or r.session_id is not null)::boolean as active,
-       sessions.owner_issuer, sessions.owner_subject
+       sessions.owner_issuer, sessions.owner_subject,
+       (case providers.auth when 'user_token' then providers.url else '' end)::text as token_url
 from sessions
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
+join providers on providers.id = agents.provider_id
 left join turns on turns.session_id = sessions.id and turns.ended_at is null and turns.state <> 'queued'
 left join session_receivers r on r.session_id = sessions.id and r.listening and (r.busy or greatest(r.tail_until, r.model_until) > now())
 where sessions.id = @session_id;

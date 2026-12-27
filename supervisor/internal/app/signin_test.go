@@ -19,8 +19,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	credprovider "go.ate.dev/substrate/api/credprovider/v1"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/auth"
@@ -821,7 +819,8 @@ func TestNewerTokensForWork(t *testing.T) {
 		answer, err := s.gateway.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
 			Uri: gateway.ProviderKey(uuid.MustParse(provider.ID), gatewayHost), ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + atespace + "/" + session,
 		})
-		if got := names[string(answer.GetOpaqueBytes())]; got != want || (want == "") != (status.Code(err) == codes.PermissionDenied) {
+		given := string(answer.GetOpaqueBytes())
+		if got := names[given]; err != nil || got != want || (want == "") != (given == gateway.Placeholder) {
 			t.Errorf("%s: the model gets %q, %v, want %q", when, got, err, want)
 		}
 		_, err = s.sandboxRemote(child, actors.Token(t, "actor/"+atespace+"/"+session, sandboxURL)).SendMessage(t.Context(),
@@ -1024,8 +1023,8 @@ func TestSessionOwnerAcrossSignInChanges(t *testing.T) {
 		if got := task(t, s.remoteAs(agent.ID, token), sent.ID); got.Status.State != a2a.TaskStateInputRequired {
 			t.Fatal(got.Status)
 		}
-		if value, err := fetch(); value != "" || status.Code(err) != codes.PermissionDenied {
-			t.Errorf("provider received token after switch: %t, %v", value != "", err)
+		if value, err := fetch(); err != nil || value != gateway.Placeholder {
+			t.Errorf("provider received token after switch: %t, %v", value != gateway.Placeholder, err)
 		}
 		actor := actors.Token(t, "actor/"+atespace+"/"+given.Sandbox, sandboxURL)
 		s.sandboxRequest(http.StatusForbidden, actor, "GET", "/a2a/agents/"+agent.ID+"/.well-known/agent-card.json")
