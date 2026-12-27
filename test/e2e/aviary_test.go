@@ -25,6 +25,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/coder/websocket"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -118,9 +119,10 @@ func unique(prefix string) string {
 // than a turn waits for it, so the first turns are retried until one of each
 // harness completes.
 func installation(t *testing.T) {
-	if count := len(pods(t, system, "app.kubernetes.io/name=aviary,app.kubernetes.io/component=supervisor")); count != 2 {
-		t.Fatalf("the installation runs %d Supervisors, want 2; run `make e2e-up` to install Aviary", count)
-	}
+	// One that an update has just replaced may still be going.
+	eventually(t, time.Minute, "the installation does not run 2 Supervisors: run `make e2e-up` to install Aviary", func() bool {
+		return len(pods(t, system, "app.kubernetes.io/name=aviary,app.kubernetes.io/component=supervisor")) == 2
+	})
 	for _, harness := range harnesses {
 		t.Run(harness, func(t *testing.T) {
 			t.Parallel()
@@ -1142,32 +1144,52 @@ func workspace(t *testing.T) {
 	}
 }
 
-// space is the resource of the Space resources.
-var space = schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: "spaces"}
+// declare makes a namespace with a Space, which declares the space of the
+// namespace's name. condition returns the status and the message of the Space's
+// condition of the kind.
+func declare(t *testing.T, name string, spec map[string]any) (condition func(kind string) (status, message string)) {
+	t.Helper()
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	if _, err := cluster.CoreV1().Namespaces().Create(ctx, namespace, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cluster.CoreV1().Namespaces().Delete(context.Background(), name, metav1.DeleteOptions{}) })
+	spaces := resources.Resource(schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: "spaces"}).Namespace(name)
+	space := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "aviary.io/v1alpha1", "kind": "Space", "metadata": map[string]any{"name": name}, "spec": spec,
+	}}
+	// A namespace declares one space.
+	if _, err := spaces.Create(ctx, space, metav1.CreateOptions{}); !apierrors.IsInvalid(err) {
+		t.Fatalf("a Space that is not named space: %v, want the cluster to refuse it", err)
+	}
+	space.SetName("space")
+	if _, err := spaces.Create(ctx, space, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	return func(kind string) (string, string) {
+		t.Helper()
+		read, err := spaces.Get(ctx, "space", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed, _, _ := unstructured.NestedSlice(read.Object, "status", "conditions")
+		for _, condition := range listed {
+			if fields, _ := condition.(map[string]any); fields["type"] == kind {
+				return fmt.Sprint(fields["status"]), fmt.Sprint(fields["message"])
+			}
+		}
+		return "", ""
+	}
+}
 
 // A Space makes a space, whose agents' sessions run, sleep and wake in its
-// atespace. Deleting the Space deletes its agents and ends their sessions, and
-// the Space goes once a Supervisor has seen to that.
+// atespace. Deleting its namespace deletes the space's agents and ends their
+// sessions, and the namespace goes once a Supervisor has seen to that.
 func spacesFollowDeclarations(t *testing.T) {
 	ctx := context.Background()
 	name := unique("team")
-	declared := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "aviary.io/v1alpha1", "kind": "Space",
-		"metadata": map[string]any{"name": name}, "spec": map[string]any{},
-	}}
-	spaces := resources.Resource(space).Namespace(system)
-	if _, err := spaces.Create(ctx, declared, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = spaces.Delete(context.Background(), name, metav1.DeleteOptions{}) })
-	eventually(t, time.Minute, "the Space did not become ready", func() bool {
-		read, err := spaces.Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			return false
-		}
-		atespace, _, _ := unstructured.NestedString(read.Object, "status", "atespace")
-		return strings.HasPrefix(atespace, name+"-")
-	})
+	condition := declare(t, name, map[string]any{})
+	eventually(t, time.Minute, "the Space did not become ready", func() bool { status, _ := condition("Ready"); return status == "True" })
 
 	model := create(t, "/v1/providers", v1.Provider{Space: name, Name: "mock", URL: mockURL, APIKey: secret(mockKey)})
 	agent := agentOf(t, harnesses[0], func(agent *v1.Agent) { agent.Space, agent.Provider = name, model })
@@ -1183,11 +1205,12 @@ func spacesFollowDeclarations(t *testing.T) {
 		t.Errorf("the session of the space did not recall its turn before it slept: said %q", recalled.said())
 	}
 
-	if err := spaces.Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+	namespaces := cluster.CoreV1().Namespaces()
+	if err := namespaces.Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, time.Minute, "the deleted Space is still there", func() bool {
-		_, err := spaces.Get(ctx, name, metav1.GetOptions{})
+	eventually(t, time.Minute, "the deleted namespace is still there", func() bool {
+		_, err := namespaces.Get(ctx, name, metav1.GetOptions{})
 		return apierrors.IsNotFound(err)
 	})
 	if status := request(t, "GET", "/v1/agents/"+agent, "", nil); status != http.StatusNotFound {
@@ -1205,9 +1228,9 @@ func spacesFollowDeclarations(t *testing.T) {
 	}
 }
 
-// A Space's secret store, OpenBao with its token in a Secret, gives the
-// values of its space by their keys: a header of an MCP server that names
-// one carries its value.
+// A Space's secret store, OpenBao with its token in a Secret that a RoleBinding
+// lets the Supervisors read, gives the values of its space by their keys: a
+// header of an MCP server that names one carries its value.
 func secretStore(t *testing.T) {
 	name, value := unique("vault"), unique("region")
 	root, err := cluster.CoreV1().Secrets("openbao").Get(ctx, "openbao-root", metav1.GetOptions{})
@@ -1221,37 +1244,27 @@ func secretStore(t *testing.T) {
 	if err := put.Do(ctx).Error(); err != nil {
 		t.Fatalf("put the value into OpenBao: %v", err)
 	}
-	secrets := cluster.CoreV1().Secrets(system)
-	if _, err := secrets.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name}, StringData: map[string]string{"token": token}}, metav1.CreateOptions{}); err != nil {
+	condition := declare(t, name, map[string]any{"secretProvider": map[string]any{"vault": map[string]any{
+		"address": "http://openbao.openbao.svc.cluster.local:8200", "path": "e2e/" + name,
+		"token": map[string]any{"secretRef": map[string]any{"name": "openbao", "key": "token"}},
+	}}})
+	if _, err := cluster.CoreV1().Secrets(name).Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "openbao"}, StringData: map[string]string{"token": token},
+	}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = secrets.Delete(context.Background(), name, metav1.DeleteOptions{}) })
-	spaces := resources.Resource(space).Namespace(system)
-	declared := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "aviary.io/v1alpha1", "kind": "Space", "metadata": map[string]any{"name": name},
-		"spec": map[string]any{"secretProvider": map[string]any{"vault": map[string]any{
-			"address": "http://openbao.openbao.svc.cluster.local:8200", "path": "e2e/" + name,
-			"token": map[string]any{"secretRef": map[string]any{"name": name, "key": "token"}},
-		}}},
-	}}
-	if _, err := spaces.Create(ctx, declared, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = spaces.Delete(context.Background(), name, metav1.DeleteOptions{}) })
-	eventually(t, time.Minute, "the Space did not read its secret store", func() bool {
-		read, err := spaces.Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		conditions, _, _ := unstructured.NestedSlice(read.Object, "status", "conditions")
-		ready := map[string]bool{}
-		for _, condition := range conditions {
-			if fields, _ := condition.(map[string]any); fields["status"] == "True" {
-				ready[fmt.Sprint(fields["type"])] = true
-			}
-		}
-		return ready["Ready"] && ready["SecretProviderReady"]
+	eventually(t, time.Minute, "the Space did not say that the Supervisors may not read its Secret", func() bool {
+		_, message := condition("SecretProviderReady")
+		return strings.Contains(message, "a RoleBinding in the namespace "+name+" must let them")
 	})
+	if _, err := cluster.RbacV1().RoleBindings(name).Create(ctx, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "aviary-secrets"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "aviary-secrets"},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "aviary-supervisor", Namespace: system}},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, time.Minute, "the Space did not read its secret store", func() bool { status, _ := condition("SecretProviderReady"); return status == "True" })
 
 	web := create(t, "/v1/mcp-servers", v1.McpServer{
 		Space: name, Name: "web", Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",

@@ -39,11 +39,11 @@ func put(t *testing.T, address, path string, values map[string]any) {
 	}
 }
 
-// secrets holds a Kubernetes Secret's keys, as a fake of the cluster.
-type secrets map[string]string
+// secrets holds the keys of Kubernetes Secrets, as a fake of the cluster.
+type secrets map[vault.SecretRef]string
 
-func (s secrets) Secret(_ context.Context, name, key string) (string, error) {
-	value, found := s[name+"/"+key]
+func (s secrets) Secret(_ context.Context, ref vault.SecretRef) (string, error) {
+	value, found := s[ref]
 	if !found {
 		return "", errors.New("no such Secret")
 	}
@@ -58,8 +58,9 @@ func TestReader(t *testing.T) {
 	address := openbao(t)
 	path := "team-" + uuid.NewString()
 	put(t, address, path, map[string]any{"openai": "sk-1", "count": 1})
-	reader := vault.NewReader(secrets{"store/token": "test"}, 500*time.Millisecond)
-	store := vault.Store{Address: address, Path: path, Token: vault.Token{SecretRef: &vault.SecretRef{Name: "store", Key: "token"}}}
+	ref := vault.SecretRef{Namespace: "team-a", Name: "store", Key: "token"}
+	reader := vault.NewReader(secrets{ref: "test"}, 500*time.Millisecond)
+	store := vault.Store{Address: address, Path: path, Token: vault.Token{SecretRef: &ref}}
 
 	if value, err := reader.Value(ctx, store, "openai"); err != nil || value != "sk-1" {
 		t.Errorf("Value = %q, %v", value, err)
@@ -86,7 +87,8 @@ func TestReader(t *testing.T) {
 	}
 	for name, failing := range map[string]vault.Store{
 		"a wrong token":           {Address: address, Path: path, Token: vault.Token{Value: "wrong"}},
-		"a Secret that is not":    {Address: address, Path: path, Token: vault.Token{SecretRef: &vault.SecretRef{Name: "none", Key: "token"}}},
+		"a Secret that is not":    {Address: address, Path: path, Token: vault.Token{SecretRef: &vault.SecretRef{Namespace: "team-a", Name: "none", Key: "token"}}},
+		"another space's Secret":  {Address: address, Path: path, Token: vault.Token{SecretRef: &vault.SecretRef{Namespace: "team-b", Name: "store", Key: "token"}}},
 		"a path that has nothing": {Address: address, Path: "nothing-" + uuid.NewString(), Token: vault.Token{Value: "test"}},
 	} {
 		if _, err := reader.Values(ctx, failing); err == nil {

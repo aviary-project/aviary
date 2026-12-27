@@ -28,7 +28,7 @@ type Store struct {
 }
 
 // Token is the token with which the Supervisors read the store: from a
-// Kubernetes Secret in the installation's namespace, or in plain text.
+// Kubernetes Secret in the namespace of the Space, or in plain text.
 type Token struct {
 	SecretRef *SecretRef `json:"secretRef,omitempty"`
 	Value     string     `json:"value,omitempty"`
@@ -36,13 +36,15 @@ type Token struct {
 
 // SecretRef names a key of a Kubernetes Secret.
 type SecretRef struct {
-	Name string `json:"name"`
-	Key  string `json:"key"`
+	// Namespace is that of the Space, which does not name it.
+	Namespace string `json:"-"`
+	Name      string `json:"name"`
+	Key       string `json:"key"`
 }
 
-// Secrets reads the Kubernetes Secrets of the installation's namespace.
+// Secrets reads Kubernetes Secrets.
 type Secrets interface {
-	Secret(ctx context.Context, name, key string) (string, error)
+	Secret(ctx context.Context, ref SecretRef) (string, error)
 }
 
 // DefaultMount is the mount path of a store's secrets engine that the store
@@ -136,7 +138,7 @@ func (r *Reader) Read(ctx context.Context, store Store) (map[string]string, erro
 func (r *Reader) token(ctx context.Context, token Token) (string, error) {
 	switch {
 	case token.SecretRef != nil && r.secrets != nil:
-		return r.secrets.Secret(ctx, token.SecretRef.Name, token.SecretRef.Key)
+		return r.secrets.Secret(ctx, *token.SecretRef)
 	case token.SecretRef != nil:
 		return "", errors.New("the store's token is in a Kubernetes Secret, which the Supervisor cannot read here")
 	case token.Value == "":
@@ -154,7 +156,7 @@ func (r *Reader) name(store Store) string {
 		sum.Write([]byte{0})
 	}
 	if ref := store.Token.SecretRef; ref != nil {
-		sum.Write([]byte(ref.Name + "\x00" + ref.Key))
+		sum.Write([]byte(ref.Namespace + "\x00" + ref.Name + "\x00" + ref.Key))
 	}
 	return hex.EncodeToString(sum.Sum(nil))
 }

@@ -50,7 +50,7 @@ func declaring(t *testing.T) (*installation, *dynamicfake.FakeDynamicClient) {
 // Supervisors follow.
 func (i *installation) cluster() *dynamicfake.FakeDynamicClient {
 	client := cluster()
-	i.making.client, i.making.namespace = client, "aviary-system"
+	i.making.client = client
 	return client
 }
 
@@ -94,45 +94,45 @@ func cluster() *dynamicfake.FakeDynamicClient {
 	return client
 }
 
-// declare creates the Space, with the spec if one is given.
+// declare has a Space declare the space, with the spec if one is given.
 func declare(t *testing.T, client *dynamicfake.FakeDynamicClient, name string, spec ...map[string]any) {
 	t.Helper()
 	space := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "aviary.io/v1alpha1", "kind": "Space",
-		"metadata": map[string]any{"name": name, "namespace": "aviary-system"}, "spec": map[string]any{},
+		"metadata": map[string]any{"name": spaces.Name, "namespace": name}, "spec": map[string]any{},
 	}}
 	if len(spec) > 0 {
 		space.Object["spec"] = spec[0]
 	}
-	if _, err := client.Resource(spaces.Resource).Namespace("aviary-system").Create(context.Background(), space, metav1.CreateOptions{}); err != nil {
+	if _, err := client.Resource(spaces.Resource).Namespace(name).Create(context.Background(), space, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// undeclare deletes the Space.
+// undeclare deletes the space's Space.
 func undeclare(t *testing.T, client *dynamicfake.FakeDynamicClient, name string) {
 	t.Helper()
-	if err := client.Resource(spaces.Resource).Namespace("aviary-system").Delete(context.Background(), name, metav1.DeleteOptions{}); err != nil {
+	if err := client.Resource(spaces.Resource).Namespace(name).Delete(context.Background(), spaces.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// isDeclared reports whether the cluster has the Space, be it one that is
-// being deleted.
+// isDeclared reports whether the cluster has the space's Space, be it one that
+// is being deleted.
 func isDeclared(t *testing.T, client *dynamicfake.FakeDynamicClient, name string) bool {
 	t.Helper()
-	_, err := client.Resource(spaces.Resource).Namespace("aviary-system").Get(context.Background(), name, metav1.GetOptions{})
+	_, err := client.Resource(spaces.Resource).Namespace(name).Get(context.Background(), spaces.Name, metav1.GetOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		t.Fatal(err)
 	}
 	return err == nil
 }
 
-// atespaceOf returns the atespace that the Space's status names, if it is
-// ready.
+// atespaceOf returns the atespace that the status of the space's Space names,
+// if it is ready.
 func atespaceOf(t *testing.T, client *dynamicfake.FakeDynamicClient, name string) string {
 	t.Helper()
-	read, err := client.Resource(spaces.Resource).Namespace("aviary-system").Get(context.Background(), name, metav1.GetOptions{})
+	read, err := client.Resource(spaces.Resource).Namespace(name).Get(context.Background(), spaces.Name, metav1.GetOptions{})
 	if err != nil {
 		return ""
 	}
@@ -340,6 +340,23 @@ func TestASpaceTakesOverWhatWasMadeByHand(t *testing.T) {
 	}
 	undeclare(t, client, "team-a")
 	eventually(t, "the space is deleted with its Space", func() bool { return !i.service.Atespace(atespace) })
+}
+
+// A Space in a namespace whose name no space can have declares none, and says
+// so.
+func TestANamespaceWhoseNameNoSpaceCanHave(t *testing.T) {
+	t.Parallel()
+	i, client := declaring(t)
+	s := i.supervisor()
+	name := strings.Repeat("a", 57)
+	declare(t, client, name)
+	eventually(t, "the Space says why it declares no space", func() bool {
+		status, message := condition(t, client, name, "Ready")
+		return status == "False" && strings.Contains(message, "the name of this namespace") && strings.Contains(message, "at most 56 characters")
+	})
+	if got := s.spaces(); !maps.Equal(got, map[string]bool{"default": false}) {
+		t.Errorf("spaces = %v, want only default", got)
+	}
 }
 
 // A Space makes a space with an atespace of its own, in which the sessions
@@ -563,8 +580,8 @@ func TestASpaceGoesBeforeItTakesOver(t *testing.T) {
 	i, client := declaring(t)
 	made := storetest.Space(t, i.store, "team-a")
 	declare(t, client, "team-a")
-	declared := client.Resource(spaces.Resource).Namespace("aviary-system")
-	space, err := declared.Get(context.Background(), "team-a", metav1.GetOptions{})
+	declared := client.Resource(spaces.Resource).Namespace("team-a")
+	space, err := declared.Get(context.Background(), spaces.Name, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -588,15 +605,14 @@ func TestASpaceIsNotMadeFromAnOldCopy(t *testing.T) {
 	i, client := declaring(t)
 	read := make(chan struct{}, 1)
 	client.PrependReactor("get", spaces.Resource.Resource, func(action kubetesting.Action) (bool, runtime.Object, error) {
-		name := action.(kubetesting.GetAction).GetName()
-		if name != "team-a" {
+		if action.GetNamespace() != "team-a" {
 			return false, nil, nil
 		}
 		select {
 		case read <- struct{}{}:
 		default:
 		}
-		return true, nil, apierrors.NewNotFound(action.GetResource().GroupResource(), name)
+		return true, nil, apierrors.NewNotFound(action.GetResource().GroupResource(), spaces.Name)
 	})
 	s := i.supervisor()
 	declare(t, client, "team-a")
@@ -633,11 +649,11 @@ func openbao(t *testing.T, path string, values map[string]any) string {
 	return address
 }
 
-// condition returns the status of the Space's condition of the type, and
-// its message.
+// condition returns the status of the condition of the type of the space's
+// Space, and its message.
 func condition(t *testing.T, client *dynamicfake.FakeDynamicClient, name, kind string) (string, string) {
 	t.Helper()
-	read, err := client.Resource(spaces.Resource).Namespace("aviary-system").Get(context.Background(), name, metav1.GetOptions{})
+	read, err := client.Resource(spaces.Resource).Namespace(name).Get(context.Background(), spaces.Name, metav1.GetOptions{})
 	if err != nil {
 		return "", ""
 	}
@@ -652,30 +668,48 @@ func condition(t *testing.T, client *dynamicfake.FakeDynamicClient, name, kind s
 	return "", ""
 }
 
-// A Space's secret store, with its token in a Secret, gives the values of its
-// space by their keys: the API takes a key of the store that has a value, and
-// the egress gateway puts the value into the requests. The Space reports
-// whether the Supervisors read the store, and a check tells which keys that
-// the space's values name it has.
+// A Space's secret store, with its token in a Secret of the Space's namespace,
+// gives the values of its space by their keys: the API takes a key of the store
+// that has a value, and the egress gateway puts the value into the requests. The
+// Space reports whether the Supervisors read the store, and a check tells which
+// keys that the space's values name it has.
 func TestSecretStoresOfSpaces(t *testing.T) {
 	t.Parallel()
 	i, client := declaring(t)
 	path := "team-" + uuid.NewString()
 	address := openbao(t, path, map[string]any{"openai": "sk-from-the-store"})
+	// The cluster keeps the Secrets of team-d from the Supervisors.
+	client.PrependReactor("get", "secrets", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		if action.GetNamespace() != "team-d" {
+			return false, nil, nil
+		}
+		return true, nil, apierrors.NewForbidden(action.GetResource().GroupResource(), "store-token", nil)
+	})
 	s := i.supervisor()
 	token := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"name": "store-token", "namespace": "aviary-system"},
+		"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"name": "store-token", "namespace": "team-a"},
 		"data": map[string]any{"token": base64.StdEncoding.EncodeToString([]byte("test"))},
 	}}
-	if _, err := client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace("aviary-system").
+	if _, err := client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace("team-a").
 		Create(context.Background(), token, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	store := func(token map[string]any) map[string]any {
 		return map[string]any{"secretProvider": map[string]any{"vault": map[string]any{"address": address, "path": path, "token": token}}}
 	}
-	declare(t, client, "team-a", store(map[string]any{"secretRef": map[string]any{"name": "store-token", "key": "token"}}))
+	inSecret := store(map[string]any{"secretRef": map[string]any{"name": "store-token", "key": "token"}})
+	declare(t, client, "team-a", inSecret)
 	declare(t, client, "team-b", store(map[string]any{"value": "a-wrong-token"}))
+	// Neither what another space's Secret opens nor what the cluster keeps from
+	// the Supervisors is read.
+	declare(t, client, "team-c", inSecret)
+	declare(t, client, "team-d", inSecret)
+	for name, why := range map[string]string{"team-c": "not found", "team-d": "a RoleBinding in the namespace team-d must let them"} {
+		eventually(t, name+" reports why it cannot read its store", func() bool {
+			status, message := condition(t, client, name, "SecretProviderReady")
+			return status == "False" && strings.Contains(message, why)
+		})
+	}
 	eventually(t, "team-a reads its store", func() bool {
 		status, _ := condition(t, client, "team-a", "SecretProviderReady")
 		return status == "True"

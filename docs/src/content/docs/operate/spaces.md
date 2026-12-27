@@ -20,20 +20,26 @@ who else does.
 
 ## Declaring a space
 
-A `Space` resource in the release's namespace declares a space of its name:
+A declared space is a namespace. The `Space` resource in it, which is always
+named `space`, declares the space of the namespace's name:
 
 ```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: team-a
+---
 apiVersion: aviary.io/v1alpha1
 kind: Space
 metadata:
-  name: team-a
-  namespace: aviary-system
+  name: space
+  namespace: team-a
 spec: {}
 ```
 
 ```bash
 kubectl apply -f team-a.yaml
-kubectl get spaces -n aviary-system
+kubectl get spaces --all-namespaces
 ```
 
 The Supervisors create the space and its atespace, and set the Space's
@@ -42,9 +48,9 @@ it over with all that is in it. A declared space is changed and deleted only
 through its Space.
 
 Kubernetes RBAC on `spaces.aviary.io` decides who may declare and delete
-spaces, not Aviary. Whoever may create Spaces can take over any space that
-was created by hand, with its conversations, so give that only to the
-installation's administrators.
+spaces, not Aviary. Whoever may create a Space in a namespace can take over
+the space of the namespace's name, if one was created by hand, with its
+conversations, so give that only to the installation's administrators.
 To have all spaces declared, set `spaces.editable` to `false`: nobody can
 create or delete one by hand then.
 
@@ -57,8 +63,8 @@ members as rules that match claims:
 apiVersion: aviary.io/v1alpha1
 kind: Space
 metadata:
-  name: team-a
-  namespace: aviary-system
+  name: space
+  namespace: team-a
 spec:
   editors:
     - claim: groups
@@ -75,8 +81,7 @@ Changes apply to the next request.
 A space can keep the keys and header values of its providers and MCP
 servers in a Vault or OpenBao server of its own, as the keys of one secret
 in a KV version 2 secrets engine. The Space names the secret, and a
-Kubernetes Secret in the release's namespace that holds the token for
-reading it:
+Kubernetes Secret in its namespace that holds the token for reading it:
 
 ```yaml
 spec:
@@ -86,8 +91,32 @@ spec:
       mount: secret
       path: team-a/aviary
       token:
-        secretRef: {name: team-a-vault, key: token}
+        secretRef: {name: vault, key: token}
 ```
+
+The Supervisors read no Secrets until a RoleBinding in the namespace lets
+them:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aviary-secrets
+  namespace: team-a
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: aviary-secrets
+subjects:
+  - kind: ServiceAccount
+    name: aviary-supervisor
+    namespace: aviary-system
+```
+
+The chart's ClusterRole `aviary-secrets` covers every Secret of the
+namespace, and whoever can change the Space can have any of them sent, as the
+token, to an address of their own. To let the Supervisors read only some, bind
+a Role of your own that names them.
 
 `mount` defaults to `secret`, and the token can also be given in plain text
 as `token: {value: …}`. The space's providers and servers then name a value
@@ -113,11 +142,11 @@ agent's provider and MCP servers must be in the agent's space.
 
 ## Deleting a space
 
-`aviary spaces delete` deletes a space, and deleting its Space deletes a
-declared one. Everything in it goes: the Supervisors cancel the running
-turns, end the sessions and delete their sandboxes, delete the agents,
-providers and MCP servers, and then delete the atespace. This cannot be
-undone.
+`aviary spaces delete` deletes a space, and deleting its Space or its
+namespace deletes a declared one. Everything in it goes: the Supervisors
+cancel the running turns, end the sessions and delete their sandboxes,
+delete the agents, providers and MCP servers, and then delete the atespace.
+This cannot be undone.
 
 In a new cluster that continues with the database of another, the spaces
 are still there. Until you declare them again, they have no editors, members

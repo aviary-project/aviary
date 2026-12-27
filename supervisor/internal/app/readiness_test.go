@@ -61,7 +61,7 @@ func TestSupervisorReadinessDuringHandover(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	ev := events.New(i.log, i.retention)
 	d := driver.New(i.config, i.service, i.store, ev, metrics.New(nil))
-	r := spaces.Follow(spaces.New(i.store, i.service, d, spacesEvery), client, i.making.namespace, nil)
+	r := spaces.Follow(spaces.New(i.store, i.service, d, spacesEvery), client, nil)
 	h, wait := api.New(ctx, ctx, i.store, ev, d, "", api.Callers{}, api.Spaces{Declared: r}, api.Secrets{}, nil, metrics.New(nil))
 	var running sync.WaitGroup
 	defer running.Wait()

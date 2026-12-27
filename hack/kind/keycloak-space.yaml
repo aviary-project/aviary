@@ -3,8 +3,8 @@
 apiVersion: aviary.io/v1alpha1
 kind: Space
 metadata:
-  name: default
-  namespace: aviary-system
+  name: space
+  namespace: default
 spec:
   editors:
     - claim: groups

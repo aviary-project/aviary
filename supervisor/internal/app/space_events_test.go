@@ -206,8 +206,8 @@ func TestSpaceEventsFollowTheDeclaration(t *testing.T) {
 	declare(t, client, "team-a")
 	eventually(t, "team-a is ready", func() bool { return atespaceOf(t, client, "team-a") != "" })
 	told := s.followSpace("", "team-a")
-	declared := client.Resource(spaces.Resource).Namespace("aviary-system")
-	read, err := declared.Get(context.Background(), "team-a", metav1.GetOptions{})
+	declared := client.Resource(spaces.Resource).Namespace("team-a")
+	read, err := declared.Get(context.Background(), spaces.Name, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestSpaceEventsFollowTheDeclaration(t *testing.T) {
 	spaceTold(t, told, "space", func(space v1.Space) bool {
 		return space.Name == "team-a" && space.SecretProvider != nil && space.SecretProvider.Vault.Path == "team-a/aviary"
 	})
-	if err := declared.Delete(context.Background(), "team-a", metav1.DeleteOptions{}); err != nil {
+	if err := declared.Delete(context.Background(), spaces.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone.Kind == "space" })

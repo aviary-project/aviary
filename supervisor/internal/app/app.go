@@ -35,6 +35,7 @@ import (
 	"google.golang.org/grpc"
 	grpccredentials "google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -101,7 +102,6 @@ const (
 	substrateIdentity  = "AVIARY_SUBSTRATE_IDENTITY_FILE"
 	egressGateway      = "AVIARY_SUBSTRATE_EGRESS_GATEWAY"
 	actorIssuer        = "AVIARY_SUBSTRATE_ACTOR_ISSUER"
-	namespace          = "AVIARY_NAMESPACE"
 	authIssuers        = "AVIARY_AUTH_ISSUERS"
 	authAdmins         = "AVIARY_AUTH_ADMINS"
 	authCLI            = "AVIARY_AUTH_CLI"
@@ -464,51 +464,50 @@ func cliClient(people *auth.People) (*v1.AuthClient, error) {
 	return &v1.AuthClient{Issuer: client.Issuer, ClientID: client.ClientID, Scopes: client.Scopes}, nil
 }
 
-// kubeSecrets reads the Secrets of a namespace through the cluster's API,
-// for the tokens of the spaces' secret stores.
+// kubeSecrets reads Secrets through the cluster's API, for the tokens of the
+// spaces' secret stores.
 type kubeSecrets struct {
-	client    dynamic.Interface
-	namespace string
+	client dynamic.Interface
 }
 
-func (k kubeSecrets) Secret(ctx context.Context, name, key string) (string, error) {
-	read, err := k.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace(k.namespace).
-		Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return "", fmt.Errorf("read the Secret %s: %w", name, err)
+func (k kubeSecrets) Secret(ctx context.Context, ref vault.SecretRef) (string, error) {
+	read, err := k.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace(ref.Namespace).
+		Get(ctx, ref.Name, metav1.GetOptions{})
+	if apierrors.IsForbidden(err) {
+		return "", fmt.Errorf("the Supervisors may not read the Secret %s: a RoleBinding in the namespace %s must let them", ref.Name, ref.Namespace)
 	}
-	encoded, found, _ := unstructured.NestedString(read.Object, "data", key)
+	if err != nil {
+		return "", fmt.Errorf("read the Secret %s: %w", ref.Name, err)
+	}
+	encoded, found, _ := unstructured.NestedString(read.Object, "data", ref.Key)
 	if !found {
-		return "", fmt.Errorf("the Secret %s has no key %s", name, key)
+		return "", fmt.Errorf("the Secret %s has no key %s", ref.Name, ref.Key)
 	}
 	value, err := base64.StdEncoding.DecodeString(encoded)
 	return string(value), err
 }
 
 // spaceSettings say how the installation's spaces are made: by the Space
-// resources in the namespace, which client reads, unless it is nil, and by hand
-// if editable is set.
+// resources of the cluster that client reaches, unless it is nil, and by hand if
+// editable is set.
 type spaceSettings struct {
-	client    dynamic.Interface
-	namespace string
-	editable  bool
+	client   dynamic.Interface
+	editable bool
 }
 
 // readSpaceSettings reads how the installation's spaces are made. A Supervisor
-// that is told its namespace follows the Space resources there, with its service
-// account.
+// reads the Space resources of its cluster with its service account.
 func readSpaceSettings() (spaceSettings, error) {
-	settings := spaceSettings{namespace: os.Getenv(namespace)}
-	var err error
-	if settings.editable, err = boolean(spacesEditable, true); err != nil || settings.namespace == "" {
-		return settings, err
+	editable, err := boolean(spacesEditable, true)
+	if err != nil {
+		return spaceSettings{}, err
 	}
 	config, err := rest.InClusterConfig()
 	if err != nil {
-		return settings, fmt.Errorf("the cluster's API, to read Space resources: %w", err)
+		return spaceSettings{}, fmt.Errorf("the cluster's API, to read Space resources: %w", err)
 	}
-	settings.client, err = dynamic.NewForConfig(config)
-	return settings, err
+	client, err := dynamic.NewForConfig(config)
+	return spaceSettings{client: client, editable: editable}, err
 }
 
 // sandboxes are the sandboxes of the sessions, and the atespaces of the
@@ -533,11 +532,11 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	var reconciler *spaces.Reconciler
 	var readable vault.Secrets
 	if making.client != nil {
-		readable = kubeSecrets{client: making.client, namespace: making.namespace}
+		readable = kubeSecrets{making.client}
 	}
 	reader := vault.NewReader(readable, secretStoreKeep)
 	if making.client != nil {
-		reconciler = spaces.Follow(registry, making.client, making.namespace, reader)
+		reconciler = spaces.Follow(registry, making.client, reader)
 		made.Declared = reconciler
 	}
 	stores := vault.NewStores(reader, func(space string) (vault.Store, bool) {

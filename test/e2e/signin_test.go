@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -13,8 +12,6 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	v1 "aviary/api/v1"
 )
@@ -77,28 +74,8 @@ func TestSignIn(t *testing.T) {
 
 	// A Space makes carol an editor of its space.
 	name := unique("signed")
-	spaces := resources.Resource(space).Namespace(system)
-	declared := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "aviary.io/v1alpha1", "kind": "Space", "metadata": map[string]any{"name": name},
-		"spec": map[string]any{"editors": []any{map[string]any{"claim": "groups", "values": []any{"team-a"}}}},
-	}}
-	if _, err := spaces.Create(ctx, declared, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = spaces.Delete(context.Background(), name, metav1.DeleteOptions{}) })
-	eventually(t, time.Minute, "the Space did not become ready", func() bool {
-		read, err := spaces.Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		conditions, _, _ := unstructured.NestedSlice(read.Object, "status", "conditions")
-		for _, condition := range conditions {
-			if fields, _ := condition.(map[string]any); fields["type"] == "Ready" && fields["status"] == "True" {
-				return true
-			}
-		}
-		return false
-	})
+	condition := declare(t, name, map[string]any{"editors": []any{map[string]any{"claim": "groups", "values": []any{"team-a"}}}})
+	eventually(t, time.Minute, "the Space did not become ready", func() bool { status, _ := condition("Ready"); return status == "True" })
 	// Each Supervisor reads the roles from its own copy of the Spaces.
 	eventually(t, soon, "carol did not become an editor of the Space's space", func() bool {
 		return meOf(t, carol).Roles[name] == "editor"

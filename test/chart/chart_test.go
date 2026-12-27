@@ -5,6 +5,7 @@ package chart
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -612,9 +613,10 @@ func TestSubstrate(t *testing.T) {
 }
 
 // The chart declares the Space resource, whose definition outlives the
-// release, and lets the Supervisors read the Spaces of their namespace, hold
+// release, and lets the Supervisors read the Spaces of every namespace, hold
 // them until their spaces are deleted, and report their status, and nothing
-// else in the cluster.
+// else in the cluster. The Secrets of a namespace are theirs to read only once
+// the role for that is bound there.
 func TestSpaces(t *testing.T) {
 	objects := chart(t, "default")
 	definition := find(objects, "CustomResourceDefinition", "spaces.aviary.io")
@@ -636,28 +638,28 @@ func TestSpaces(t *testing.T) {
 			t.Errorf("the secret store of a Space has no %s: %v", field, vault)
 		}
 	}
-	role := find(objects, "Role", "aviary-supervisor", "aviary-system")
-	want := []any{
-		map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces"}, "verbs": []any{"get", "list", "watch", "patch"}},
-		map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces/status"}, "verbs": []any{"get", "patch", "update"}},
-		map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"get"}},
+	for name, want := range map[string][]any{
+		"aviary-supervisor": {
+			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces"}, "verbs": []any{"get", "list", "watch", "patch"}},
+			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces/status"}, "verbs": []any{"patch"}},
+		},
+		"aviary-secrets": {map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"get"}}},
+	} {
+		if role := find(objects, "ClusterRole", name); !reflect.DeepEqual(at(role, "rules"), want) {
+			t.Errorf("the rules of %s = %v, want %v", name, at(role, "rules"), want)
+		}
 	}
-	if !reflect.DeepEqual(at(role, "rules"), want) {
-		t.Errorf("the Supervisors' rules = %v, want %v", at(role, "rules"), want)
+	var roles []string
+	for _, object := range objects {
+		if at(object, "subjects", 0, "name") == "aviary-supervisor" {
+			roles = append(roles, fmt.Sprint(at(object, "kind"), " to ", at(object, "roleRef", "kind"), " ", at(object, "roleRef", "name")))
+		}
 	}
-	if bound := find(objects, "RoleBinding", "aviary-supervisor", "aviary-system"); at(bound, "roleRef", "name") != "aviary-supervisor" {
-		t.Errorf("the Supervisors' role binding = %v", bound)
-	}
-	if roles := find(objects, "ClusterRoleBinding", "aviary-supervisor"); roles != nil {
-		t.Errorf("the Supervisors have a cluster role: %v", roles)
+	if want := []string{"ClusterRoleBinding to ClusterRole aviary-supervisor"}; !slices.Equal(roles, want) {
+		t.Errorf("the roles of the Supervisors = %v, want %v", roles, want)
 	}
 	supervisor := find(objects, "Deployment", "aviary-supervisor", "aviary-system")
 	if at(supervisor, "spec", "template", "spec", "automountServiceAccountToken") != true {
 		t.Error("the Supervisors have no token for the cluster's API")
-	}
-	for _, variable := range at(container(supervisor, "supervisor"), "env").([]any) {
-		if at(variable, "name") == "AVIARY_NAMESPACE" && at(variable, "valueFrom", "fieldRef", "fieldPath") != "metadata.namespace" {
-			t.Errorf("AVIARY_NAMESPACE = %v, want the pod's namespace", variable)
-		}
 	}
 }
