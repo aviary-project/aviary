@@ -317,13 +317,12 @@ from (
     from turn_requests r
     where r.turn_id = any($1::uuid[]) and r.resolved_seq is null and r.answered_at is null
 ) as open
-where position = 1 or item_seq between $2::int and ($3::int[])[array_position($1::uuid[], turn_id)]
+where position = 1 or item_seq <= ($2::int[])[array_position($1::uuid[], turn_id)]
 order by turn_id, position
 `
 
 type CardRequestsParams struct {
 	TurnIds   []uuid.UUID
-	FirstItem int32
 	LastItems []int32
 }
 
@@ -336,7 +335,7 @@ type CardRequestsRow struct {
 
 // Return the first pending question even if its item falls outside this page.
 func (q *Queries) CardRequests(ctx context.Context, arg CardRequestsParams) ([]CardRequestsRow, error) {
-	rows, err := q.db.Query(ctx, cardRequests, arg.TurnIds, arg.FirstItem, arg.LastItems)
+	rows, err := q.db.Query(ctx, cardRequests, arg.TurnIds, arg.LastItems)
 	if err != nil {
 		return nil, err
 	}
@@ -5942,7 +5941,7 @@ with advanced as (
       and (last_output_seq = $12::bigint or recorded_seq < $12::bigint)
     returning id, record_revision
 )
-select record_revision from advanced where aviary_save_items(id,
+select record_revision from advanced where aviary_save_items(id, record_revision,
     $1::integer[], $2::json[], $3::text[], $4::jsonb[], $5::integer[],
     $6::text[], $7::bigint[], $8::bytea[], $9::bytea[])
 `
@@ -6731,13 +6730,14 @@ func (q *Queries) UpdateRequestWait(ctx context.Context, arg UpdateRequestWaitPa
 }
 
 const upsertTurnItems = `-- name: UpsertTurnItems :exec
-select aviary_save_items($1::uuid,
-    $2::integer[], $3::json[], $4::text[], $5::jsonb[], $6::integer[],
-    $7::text[], $8::bigint[], $9::bytea[], $10::bytea[])
+select aviary_save_items($1::uuid, $2::bigint,
+    $3::integer[], $4::json[], $5::text[], $6::jsonb[], $7::integer[],
+    $8::text[], $9::bigint[], $10::bytea[], $11::bytea[])
 `
 
 type UpsertTurnItemsParams struct {
 	TurnID     uuid.UUID
+	Revision   int64
 	Seqs       []int32
 	Items      [][]byte
 	MessageIds []string
@@ -6752,6 +6752,7 @@ type UpsertTurnItemsParams struct {
 func (q *Queries) UpsertTurnItems(ctx context.Context, arg UpsertTurnItemsParams) error {
 	_, err := q.db.Exec(ctx, upsertTurnItems,
 		arg.TurnID,
+		arg.Revision,
 		arg.Seqs,
 		arg.Items,
 		arg.MessageIds,

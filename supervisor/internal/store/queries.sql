@@ -871,12 +871,12 @@ with advanced as (
       and (last_output_seq = @last_output::bigint or recorded_seq < @last_output::bigint)
     returning id, record_revision
 )
-select record_revision from advanced where aviary_save_items(id,
+select record_revision from advanced where aviary_save_items(id, record_revision,
     @seqs::integer[], @items::json[], @message_ids::text[], @fields::jsonb[], @patches::integer[],
     @names::text[], @offsets::bigint[], @bodies::bytea[], @digests::bytea[]);
 
 -- name: UpsertTurnItems :exec
-select aviary_save_items(@turn_id::uuid,
+select aviary_save_items(@turn_id::uuid, @revision::bigint,
     @seqs::integer[], @items::json[], @message_ids::text[], @fields::jsonb[], @patches::integer[],
     @names::text[], @offsets::bigint[], @bodies::bytea[], @digests::bytea[]);
 
@@ -1151,7 +1151,7 @@ from (
     from turn_requests r
     where r.turn_id = any(@turn_ids::uuid[]) and r.resolved_seq is null and r.answered_at is null
 ) as open
-where position = 1 or item_seq between @first_item::int and (@last_items::int[])[array_position(@turn_ids::uuid[], turn_id)]
+where position = 1 or item_seq <= (@last_items::int[])[array_position(@turn_ids::uuid[], turn_id)]
 order by turn_id, position;
 
 -- name: GetTurnHarness :one

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -86,13 +87,13 @@ func (s *Store) Cards(ctx context.Context, session uuid.UUID, before, limit int,
 			}
 		}
 		cards := cardsFrom(rows)
-		if err := readCards(ctx, tx, cards, 0); err != nil {
+		if err := readCards(ctx, tx, cards, 0, nil); err != nil {
 			return nil, err
 		}
 		for i := range cards {
 			c := &cards[i]
 			if c.WaitingSince != nil && c.CancelRequestedAt == nil && c.Failure == nil {
-				if err := cardQuestions(ctx, q, 0, map[uuid.UUID]*Card{c.ID: c}); err != nil {
+				if err := cardQuestions(ctx, q, map[uuid.UUID]*Card{c.ID: c}, false); err != nil {
 					return nil, err
 				}
 			}
@@ -141,14 +142,20 @@ func cardsFrom(rows []db.ListTurnCardsRow) []Card {
 	return cards
 }
 
-func cardQuestions(ctx context.Context, q *db.Queries, after int, cards map[uuid.UUID]*Card) error {
+// cardQuestions adds each turn's open questions: all of them, or else those on
+// the card's items and the first.
+func cardQuestions(ctx context.Context, q *db.Queries, cards map[uuid.UUID]*Card, all bool) error {
 	if len(cards) == 0 {
 		return nil
 	}
-	params := db.CardRequestsParams{FirstItem: int32(after + 1)}
+	var params db.CardRequestsParams
 	for id, c := range cards {
+		last := len(c.Items)
+		if all {
+			last = math.MaxInt32
+		}
 		params.TurnIds = append(params.TurnIds, id)
-		params.LastItems = append(params.LastItems, int32(after+len(c.Items)))
+		params.LastItems = append(params.LastItems, int32(last))
 	}
 	rows, err := q.CardRequests(ctx, params)
 	if err != nil {
@@ -176,8 +183,21 @@ func (c *Card) detail(at, id string, size int32, isJSON bool) {
 	c.Excerpts = append(c.Excerpts, v1.Excerpt{TurnID: c.ID.String(), Body: v1.Body{At: at, ID: id, End: int64(size), JSON: isJSON}})
 }
 
-// CardItems continues a page only if no checkpoint or answer changed it.
-func (s *Store) CardItems(ctx context.Context, session, id uuid.UUID, revision int64, after int) (Card, error) {
+// ItemsQuery selects a page of a turn's items.
+type ItemsQuery struct {
+	// After is the position of the item before the page.
+	After int
+	// Since, if it is not nil, leaves out the items that did not change after
+	// this revision.
+	Since *int64
+	// Revision, if it is not nil, is the only one that the page may be of.
+	Revision *int64
+}
+
+// CardItems returns a page of the turn's items as they are now, with all of
+// its open questions. If a checkpoint or an answer changed the turn since the
+// revision that the query names, it returns ErrChanged.
+func (s *Store) CardItems(ctx context.Context, session, id uuid.UUID, query ItemsQuery) (Card, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return Card{}, err
@@ -192,15 +212,15 @@ func (s *Store) CardItems(ctx context.Context, session, id uuid.UUID, revision i
 	if err != nil {
 		return Card{}, err
 	}
-	if current != revision {
+	if query.Revision != nil && current != *query.Revision {
 		return Card{}, ErrChanged
 	}
-	cards := []Card{{Turn: Turn{ID: id}, Revision: revision}}
-	if err := readCards(ctx, tx, cards, after); err != nil {
+	cards := []Card{{Turn: Turn{ID: id}, Revision: current}}
+	if err := readCards(ctx, tx, cards, query.After, query.Since); err != nil {
 		return Card{}, err
 	}
-	if waiting && len(cards[0].Items) > 0 {
-		if err := cardQuestions(ctx, s.queries.WithTx(tx), after, map[uuid.UUID]*Card{id: &cards[0]}); err != nil {
+	if waiting {
+		if err := cardQuestions(ctx, s.queries.WithTx(tx), map[uuid.UUID]*Card{id: &cards[0]}, true); err != nil {
 			return Card{}, err
 		}
 	}
@@ -209,7 +229,7 @@ func (s *Store) CardItems(ctx context.Context, session, id uuid.UUID, revision i
 
 const CardItemLimit = 32
 
-func readCards(ctx context.Context, tx pgx.Tx, cards []Card, after int) error {
+func readCards(ctx context.Context, tx pgx.Tx, cards []Card, after int, since *int64) error {
 	if len(cards) == 0 {
 		return nil
 	}
@@ -217,16 +237,16 @@ func readCards(ctx context.Context, tx pgx.Tx, cards []Card, after int) error {
 	for i := range cards {
 		ids[i] = cards[i].ID
 	}
-	// Read one extra position per turn, leaving its payload for the next page.
+	// Read one extra item per turn, leaving its payload for the next page.
 	rows, err := tx.Query(ctx, `select k.n, i.seq,
-			case when i.seq <= $4::bigint then i.item end,
-			case when i.seq <= $4 then i.message_id else '' end,
-			case when i.seq <= $4 then i.fields end
+			case when i.nth < $3 then i.item end,
+			case when i.nth < $3 then i.message_id else '' end,
+			case when i.nth < $3 then i.fields end
 		from unnest($1::uuid[]) with ordinality k(id,n)
 		cross join lateral (
-			select seq, item, message_id, fields from turn_items
-			where turn_id=k.id and seq>$2 order by seq limit $3
-		) i order by k.n, i.seq`, ids, after, CardItemLimit+1, int64(after)+CardItemLimit)
+			select seq, item, message_id, fields, row_number() over (order by seq) as nth from turn_items
+			where turn_id=k.id and seq>$2 and ($4::bigint is null or revision>$4) order by seq limit $3
+		) i order by k.n, i.seq`, ids, after, CardItemLimit+1, since)
 	if err != nil {
 		return err
 	}
@@ -239,11 +259,11 @@ func readCards(ctx context.Context, tx pgx.Tx, cards []Card, after int) error {
 			return err
 		}
 		c := &cards[n-1]
-		if seq != after+len(c.Items)+1 {
+		if since == nil && seq != after+len(c.Items)+1 {
 			return turnrecord.ErrConflict
 		}
 		if len(c.Items) == CardItemLimit {
-			c.NextItem = seq - 1
+			c.NextItem = c.Items[CardItemLimit-1].Seq
 			continue
 		}
 		item, err := itemFrom(seq, message, header, fields)

@@ -23,6 +23,76 @@ func TestDiffSummaryAndPreview(t *testing.T) {
 	}
 }
 
+// What a command printed last tells how it went, and is all that the server
+// leaves of a long output. Another tool's output begins where it does. An output
+// that the tool shows too is there once.
+func TestCommandShowsItsLastLines(t *testing.T) {
+	var log strings.Builder
+	for i := range 40 {
+		fmt.Fprintf(&log, "line %d.\r\n", i+1)
+	}
+	text, _ := json.Marshal(log.String())
+	cut := []v1.Excerpt{{Item: 1, Body: v1.Body{At: "/output/stdout", ID: "7", End: 9000}}}
+	for name, tc := range map[string]struct {
+		call   string
+		cut    []v1.Excerpt
+		want   []string
+		hidden string
+	}{
+		"a command": {
+			call: `"kind":"execute","status":"completed","content":[{"type":"text","text":TEXT}],"output":{"stdout":TEXT}`,
+			want: []string{"out  … 28 earlier lines\n", "  line 29.\n", "  line 40."}, hidden: "line 28.",
+		},
+		"a command without an output field": {
+			call: `"kind":"execute","status":"failed","content":[{"type":"text","text":TEXT}]`,
+			want: []string{"txt  … 28 earlier lines\n", "  line 40."}, hidden: "line 28.",
+		},
+		// How many lines there are in all is not known.
+		"a command that runs": {
+			call: `"kind":"execute","status":"in_progress","content":[{"type":"terminal","terminal_id":"T"},{"type":"text","text":TEXT}]`,
+			want: []string{"txt  … earlier lines\n", "  line 29.\n", "  line 40."}, hidden: "line 28.",
+		},
+		"a command that has printed little": {
+			call: `"kind":"execute","status":"in_progress","content":[{"type":"text","text":"one\ntwo"}]`,
+			want: []string{"txt  one\n", "  two"}, hidden: "earlier",
+		},
+		"a command whose output the server cut": {
+			call: `"kind":"execute","status":"completed","output":{"stdout":TEXT}`, cut: cut,
+			want: []string{"out  … earlier lines\n", "  line 29.\n", "  line 40."}, hidden: "line 28.",
+		},
+		"another tool": {
+			call: `"kind":"read","status":"completed","content":[{"type":"text","text":TEXT}],"output":TEXT`,
+			want: []string{"out  line 1.\n", "  line 12.\n", "  … 28 more lines"}, hidden: "line 13.",
+		},
+		"another tool whose output the server cut": {
+			call: `"kind":"read","status":"completed","output":{"stdout":"one\ntwo"}`, cut: cut,
+			want: []string{"out  one\n", "  two\n", "  … more lines"}, hidden: "-10",
+		},
+	} {
+		if shown := callShown(tc.call, string(text), tc.cut, true); !hasAll(shown, tc.want) || strings.Contains(shown, tc.hidden) || strings.Contains(shown, "\r") {
+			t.Errorf("%s: want %q and not %q in\n%q", name, tc.want, tc.hidden, shown)
+		}
+	}
+	for kind, want := range map[string]string{"execute": "└ … line 40.\n", "read": "└ line 1. …\n"} {
+		if shown := callShown(`"kind":"`+kind+`","output":TEXT`, string(text), nil, false); !hasAll(shown+"\n", []string{want}) {
+			t.Errorf("in short, %s: want %q in\n%q", kind, want, shown)
+		}
+	}
+}
+
+// callShown returns how a turn that runs shows a tool call with the fields, in
+// which TEXT stands for the text.
+func callShown(fields, text string, cut []v1.Excerpt, full bool) string {
+	call := `{"type":"tool_call","id":"1","title":"call",` + strings.ReplaceAll(fields, "TEXT", text) + `}`
+	b := blockOf(v1.Turn{ID: "t1", State: v1.TurnRunning, Items: []json.RawMessage{json.RawMessage(call)}, Excerpts: cut})
+	return ansi.Strip(b.render(view{width: 80, full: full}))
+}
+
+// hasAll reports whether the text has each of the others once.
+func hasAll(text string, others []string) bool {
+	return !slices.ContainsFunc(others, func(other string) bool { return strings.Count(text, other) != 1 })
+}
+
 // What the agent says that is not text shows by its name or its type.
 func TestWhatTheAgentSaysBesidesText(t *testing.T) {
 	b := blockOf(v1.Turn{ID: "t1", State: v1.TurnCompleted})

@@ -14,17 +14,18 @@ const textIn = (value: unknown) => (typeof value === "string" ? value : "");
 const asText = (value: unknown) =>
   typeof value === "string" ? value : JSON.stringify(value, null, 2);
 
-// The long values of a field, of which value has the beginnings until they are
+// The long values of a field, of which value has only a part until they are
 // read: at once with automatic, or when the person asks. show takes the field
-// with all of them, or nothing to go back to the beginnings. read is how many
-// bytes of a text that goes on the value has already.
+// with all of them, and their texts, or nothing to go back to the parts. had is
+// what was read of a text that has gone on since, up to its end in bytes. The
+// rest of that follows by itself.
 export function Details({
   base,
   name,
   refs,
   item,
   value,
-  read = 0,
+  had,
   automatic = false,
   expanded,
   show,
@@ -34,10 +35,10 @@ export function Details({
   refs: Excerpt[];
   item?: Item;
   value?: unknown;
-  read?: number;
+  had?: { end: number; text: string };
   automatic?: boolean;
   expanded: boolean;
-  show: (value?: unknown) => void;
+  show: (value?: unknown, texts?: string[]) => void;
 }) {
   const api = useApi();
   const active = useRef<AbortController | undefined>(undefined);
@@ -47,10 +48,11 @@ export function Details({
     const { signal } = (active.current = new AbortController());
     try {
       const texts = await Promise.all(
-        refs.map((ref) => api.body(base, ref, read, signal)),
+        refs.map((ref) => api.body(base, ref, had?.end ?? 0, signal)),
       );
       signal.throwIfAborted();
-      show(read > 0 ? textIn(value) + texts[0]! : spliced(value, refs, texts));
+      if (had) texts[0] = had.text + texts[0]!;
+      show(spliced(value, refs, texts), texts);
     } catch (e) {
       if (!signal.aborted) setError(e instanceof Error ? e.message : String(e));
     }
@@ -62,10 +64,11 @@ export function Details({
     void load();
   };
   const start = useEffectEvent(() => void load());
+  const reads = !expanded && (automatic || !!had);
   useEffect(() => {
-    if (automatic && !expanded) start();
+    if (reads) start();
     return () => active.current?.abort();
-  }, [automatic, expanded]);
+  }, [reads]);
   if (automatic) {
     return expanded ? null : (
       <div className={styles.state}>
@@ -84,6 +87,7 @@ export function Details({
       </div>
     );
   }
+  const full = expanded || !!had;
   const tool = item?.type === "tool_call";
   const input = !item && name === "message";
   const approval = item?.type === "approval" && name === "tool_call";
@@ -92,20 +96,24 @@ export function Details({
   // What a call showed stands for what it gave.
   const sample =
     tool && name === "output" && !item.content?.length && textIn(value);
+  // A command leaves the end of it, which nothing may cover.
+  const ends = tool && item.kind === "execute";
   return (
     <>
-      {here && expanded && <pre className={styles.source}>{asText(value)}</pre>}
-      {!expanded && sample && <pre className={styles.sample}>{sample}</pre>}
+      {here && full && <pre className={styles.source}>{asText(value)}</pre>}
+      {!full && sample && (
+        <pre className={ends ? styles.source : styles.sample}>{sample}</pre>
+      )}
       <Expand
-        full={expanded}
+        full={full}
         busy={busy}
-        overlay={!!sample || input || name === "text"}
+        overlay={(!!sample && !ends) || input || name === "text"}
         bytes={
           tool || approval
             ? refs.reduce((sum, { end }) => sum + end, 0)
             : undefined
         }
-        onClick={() => (expanded ? show() : open())}
+        onClick={() => (full ? show() : open())}
         label={
           approval
             ? "Load full approval"

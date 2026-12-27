@@ -293,7 +293,8 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 		if err != nil {
 			return "", 0, err
 		}
-		params := db.UpsertTurnItemsParams{TurnID: turnID}
+		// Accepting the answer has raised the revision.
+		params := db.UpsertTurnItemsParams{TurnID: turnID, Revision: locked.RecordRevision + 1}
 		if err := addItem(&params, change); err != nil {
 			return "", 0, err
 		}

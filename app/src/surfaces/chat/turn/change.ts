@@ -3,13 +3,13 @@ import {
   type Api,
   type Excerpt,
   type Item,
-  type ItemPage,
   type ToolCall,
   type ToolContent,
   type Turn,
   turnPath,
 } from "../../../client/api.ts";
 import { fieldOf, spliced, stepsOf } from "../../../client/bodies.ts";
+import { wholeTurn } from "../items.ts";
 
 // A line of a change: taken out, put in, or beside what changed. It has
 // its number in the file that has it where the place of the change in the
@@ -363,8 +363,8 @@ export class ReviewSources {
   }
 }
 
-// Read one page at a time. Keep only edits, in order, so a later call
-// can change a line written by a call on a previous page.
+// The changes of the turn's files by all of its edits, in order: a later call
+// can change a line that an earlier one wrote.
 export async function reviewChanges(
   api: Api,
   session: string,
@@ -373,41 +373,38 @@ export async function reviewChanges(
   sources = new ReviewSources(),
 ) {
   const base = turnPath(session, turn.id);
+  const { items = [], excerpts = [] } = await wholeTurn(
+    api,
+    session,
+    turn,
+    signal,
+  );
+  const long = new Map<number, Excerpt[]>();
+  for (const ref of excerpts)
+    long.set(ref.item, [...(long.get(ref.item) ?? []), ref]);
   const edits: ToolCall[] = [];
   const used: Excerpt[] = [];
-  let page: ItemPage = turn;
-  let after = 0;
-  for (;;) {
-    const long = new Map<number, Excerpt[]>();
-    for (const ref of page.excerpts ?? [])
-      long.set(ref.item, [...(long.get(ref.item) ?? []), ref]);
-    for (const [index, item] of (page.items ?? []).entries()) {
-      if (item.type !== "tool_call" || item.status !== "completed") continue;
-      const refs = (long.get(after + index + 1) ?? []).filter((ref) =>
-        goesOn(item, ref),
+  for (const [index, item] of items.entries()) {
+    if (item.type !== "tool_call" || item.status !== "completed") continue;
+    const refs = (long.get(index + 1) ?? []).filter((ref) => goesOn(item, ref));
+    if (!refs.length && !changesFile(item)) continue;
+    const whole = async (field: "content" | "locations") => {
+      const of = refs.filter((ref) => fieldOf(ref) === field);
+      const texts = await Promise.all(
+        of.map((ref) => sources.read(api, base, ref)),
       );
-      if (!refs.length && !changesFile(item)) continue;
-      const whole = async (field: "content" | "locations") => {
-        const of = refs.filter((ref) => fieldOf(ref) === field);
-        const texts = await Promise.all(
-          of.map((ref) => sources.read(api, base, ref)),
-        );
-        signal.throwIfAborted();
-        return spliced(item[field], of, texts);
-      };
-      used.push(...refs);
-      const call = {
-        ...item,
-        content: (await whole("content")) as ToolContent[],
-      };
-      if (!changesFile(call)) continue;
-      call.locations = (await whole("locations")) as ToolCall["locations"];
-      call.content = call.content.filter(({ type }) => type === "diff");
-      edits.push(call);
-    }
-    if (page.next_item === undefined) break;
-    after = page.next_item;
-    page = await api.items(session, turn, after, signal);
+      signal.throwIfAborted();
+      return spliced(item[field], of, texts);
+    };
+    used.push(...refs);
+    const call = {
+      ...item,
+      content: (await whole("content")) as ToolContent[],
+    };
+    if (!changesFile(call)) continue;
+    call.locations = (await whole("locations")) as ToolCall["locations"];
+    call.content = call.content.filter(({ type }) => type === "diff");
+    edits.push(call);
   }
   sources.keep(base, used);
   return changedIn({ ...turn, items: edits });

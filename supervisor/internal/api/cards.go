@@ -6,7 +6,6 @@ import (
 	jsonv2 "encoding/json/v2"
 	"math"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -151,9 +150,13 @@ func (a *api) moreItems(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	revision, err := strconv.ParseInt(r.URL.Query().Get("revision"), 10, 64)
-	if err != nil || revision < 0 {
-		return invalid("revision is required")
+	since, err := queryRevision(r, "since")
+	if err != nil {
+		return err
+	}
+	revision, err := queryRevision(r, "revision")
+	if err != nil {
+		return err
 	}
 	ctx := r.Context()
 	done, err := a.responses.pages.Acquire(ctx, personOf(ctx), 256<<10, 0)
@@ -161,11 +164,17 @@ func (a *api) moreItems(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer done()
-	c, err := a.store.CardItems(ctx, session.ID, id, revision, after)
+	c, err := a.store.CardItems(ctx, session.ID, id, store.ItemsQuery{After: after, Since: since, Revision: revision})
 	if err != nil {
 		return err
 	}
+	page := itemPage(c)
+	if since != nil {
+		for _, it := range c.Items {
+			page.Positions = append(page.Positions, it.Seq)
+		}
+	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pageTimeout))
-	respond(w, http.StatusOK, itemPage(c))
+	respond(w, http.StatusOK, page)
 	return nil
 }

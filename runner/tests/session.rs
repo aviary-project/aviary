@@ -1238,7 +1238,46 @@ async fn v2_command_that_is_cut_short_keeps_what_it_printed() {
     assert_eq!(printed(&events).unwrap(), "xxx".repeat(401_000));
 }
 
-// The turn hears of what a command prints only at the end, or of a megabyte.
+// While a command runs, its tool shows the end of what it has printed by then.
+// Once it is over, the tool shows all of it.
+#[tokio::test]
+async fn v2_command_shows_its_latest_lines_while_it_runs() {
+    let home = Home::new();
+    let runner = start(with_terminals(&home)).await;
+    let lines =
+        |from: usize, to: usize| -> String { (from..to).map(|n| format!("line {n}\n")).collect() };
+    let print = |text: &str| {
+        let data = STANDARD.encode(text);
+        let update = json!({
+            "sessionUpdate": "terminal_output_chunk", "terminalId": "T", "data": data,
+        });
+        format!("update {update}")
+    };
+    let script = format!(
+        "{BUILD} ; {} ; ask-for one ; {} ; ask-for two ; {EXIT} ; say done",
+        print(&lines(0, 3)),
+        print(&lines(3, 5000)),
+    );
+    let turn = submit(&runner, 1, &script).await;
+    let mut stream = runner.replay(&turn, 0).await;
+    let mut shown = async || loop {
+        let content = stream.until("tool.update").await.data["content"].clone();
+        if let Some(text) = content[1]["text"].as_str() {
+            assert_eq!(content[0], json!({"type": "terminal", "terminal_id": "T"}));
+            return text.to_owned();
+        }
+    };
+    assert_eq!(shown().await, lines(0, 3));
+    runner.answer(&turn, "1", "once").await;
+    let end = shown().await;
+    assert!((1500..=2048).contains(&end.len()), "{}", end.len());
+    assert!(end.starts_with("line ") && lines(0, 5000).ends_with(&end));
+    runner.answer(&turn, "2", "once").await;
+    let events = runner.events(&turn).await;
+    assert_eq!(printed(&events).unwrap(), lines(0, 5000));
+}
+
+// A turn that waits for a command that prints is not one without progress.
 #[tokio::test]
 async fn v2_command_that_prints_is_progress() {
     let home = Home::new();

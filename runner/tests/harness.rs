@@ -1265,6 +1265,33 @@ async fn message_is_what_the_model_said() {
 /// A tool can return any byte. Some storage downstream cannot hold U+0000,
 /// but the runner reports it unchanged, in the tool call or in the agent's
 /// message.
+// Version 2 of the protocol has terminals for it. A harness of version 1 can
+// tell all of the output again and again, or nothing.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn output_shows_while_the_command_runs() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let command = "run for i in $(seq 8); do echo line-$i.; sleep 1; done";
+        let turn = session.say(command).await;
+        turn.completed();
+        let updates = turn
+            .events
+            .iter()
+            .filter(|event| event.name == "tool.update");
+        let shown: Vec<_> = updates
+            .filter_map(|event| event.data["content"].as_array()?.last()?["text"].as_str())
+            .collect();
+        let early = |text: &&str| text.contains("line-1.") && !text.contains("line-8.");
+        assert!(
+            shown.iter().any(early) || shown.is_empty() && !session.uses_v2().await,
+            "{}: {shown:?}",
+            turn.image
+        );
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
 async fn nul_in_tool_output_is_kept() {

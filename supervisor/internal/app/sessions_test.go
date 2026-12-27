@@ -1054,7 +1054,32 @@ func TestCardLastMessage(t *testing.T) {
 	target := fmt.Sprintf("%s/%s/items?revision=%d&after=%d", path, card.ID, *card.Revision, card.LastMessageItem-1)
 	if s.request("GET", target, "", &page) != 200 || len(page.Items) != 2 || page.NextItem != 0 ||
 		len(page.Excerpts) != 1 || page.Excerpts[0].Item != 2050 || page.Excerpts[0].End != 6000 ||
-		!strings.Contains(string(page.Items[1]), "cleanup") {
-		t.Fatal("last message", len(page.Items), page.Excerpts)
+		!strings.Contains(string(page.Items[1]), "cleanup") || page.Positions != nil {
+		t.Fatal("last message", len(page.Items), page.Excerpts, page.Positions)
+	}
+	// Without a revision the page is as the turn is now. With one that the
+	// reader has, it is what changed since, and where that is.
+	items := path + "/" + card.ID + "/items"
+	now := *card.Revision + 1
+	storetest.Exec(t, s.database, "update turns set record_revision=$2 where id=$1", id, now)
+	storetest.Exec(t, s.database, "update turn_items set revision=$2 where turn_id=$1 and seq in (7, 2050)", id, now)
+	changed := v1.ItemPage{}
+	if s.request("GET", fmt.Sprintf("%s?since=%d", items, *card.Revision), "", &changed) != 200 || changed.Revision != now ||
+		!slices.Equal(changed.Positions, []int{7, 2050}) || len(changed.Items) != 2 || changed.Excerpts[0].Item != 2050 {
+		t.Fatal("what changed", changed.Revision, changed.Positions, len(changed.Items))
+	}
+	changed = v1.ItemPage{}
+	if s.request("GET", fmt.Sprintf("%s?since=%d", items, now), "", &changed) != 200 || len(changed.Items) != 0 || changed.Items == nil {
+		t.Fatal("without a change", changed)
+	}
+	// Everything has changed since the turn had nothing.
+	changed = v1.ItemPage{}
+	if s.request("GET", items+"?since=0", "", &changed) != 200 || len(changed.Positions) != store.CardItemLimit || changed.Positions[31] != changed.NextItem {
+		t.Fatal("since the beginning", changed.Positions, changed.NextItem)
+	}
+	for query, want := range map[string]int{"revision=1": 412, "revision=x": 400, "since=-1": 400} {
+		if status := s.request("GET", items+"?"+query, "", nil); status != want {
+			t.Errorf("GET items?%s = %d, want %d", query, status, want)
+		}
 	}
 }

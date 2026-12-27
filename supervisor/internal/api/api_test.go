@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	v1 "aviary/api/v1"
 )
 
 // gone is the connection of a client that went away.
@@ -19,6 +22,16 @@ type gone struct{ http.ResponseWriter }
 
 func (gone) Write([]byte) (int, error) {
 	return 0, &net.OpError{Op: "write", Err: syscall.EPIPE}
+}
+
+// The characters of markup and code take a byte each.
+func TestResponseKeepsCode(t *testing.T) {
+	w := httptest.NewRecorder()
+	code := `if a < b && b > c {}`
+	respond(w, http.StatusOK, v1.WorkEvent{Type: code, Data: json.RawMessage(`{"text":"` + code + `"}`)})
+	if got := strings.Count(w.Body.String(), code); got != 2 {
+		t.Errorf("%d of 2 texts are as they were: %s", got, w.Body)
+	}
 }
 
 // A client that goes away is no failure of the server, as what fails for a

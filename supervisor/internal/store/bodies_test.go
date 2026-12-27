@@ -290,7 +290,7 @@ func TestLongSurface(t *testing.T) {
 	if want := `{"id":"s","messages":[{"n":1,"text":"` + long + `"},{"n":2},{"n":3,"text":"` + long + `"}],"type":"surface"}`; err != nil || len(items) != 2 || string(items[0]) != want {
 		t.Fatalf("the surface is %.200s: %v", items, err)
 	}
-	card, err := st.CardItems(ctx, turn.SessionID, turn.ID, st.record(turn.ID).Checkpoint.Revision(), 0)
+	card, err := st.CardItems(ctx, turn.SessionID, turn.ID, store.ItemsQuery{})
 	if err != nil || len(card.Items) != 2 || string(card.Items[0].Item) != `{"id":"s","messages":null,"type":"surface"}` || !card.Partial() {
 		t.Fatalf("the page has %+v: %v", card.Items, err)
 	}
@@ -305,11 +305,10 @@ func TestPagesNameBodies(t *testing.T) {
 		"bodies":[{"at":"/content/0/data","body":"1","end":8,"sha256":"00ff"}]}`
 	p := progress(2, 2, []turnrecord.Change{storetest.Change(1, picture)})
 	p.Bodies = []turnrecord.Body{piece("1", 0, "iVBORw0K")}
-	cp, err := st.SaveTurnCheckpoint(ctx, st.writer, turn.Checkpoint, p)
-	if err != nil {
+	if _, err := st.SaveTurnCheckpoint(ctx, st.writer, turn.Checkpoint, p); err != nil {
 		t.Fatal(err)
 	}
-	card, err := st.CardItems(ctx, turn.SessionID, turn.ID, cp.Revision(), 0)
+	card, err := st.CardItems(ctx, turn.SessionID, turn.ID, store.ItemsQuery{})
 	want := v1.Body{At: "/content/0/data", ID: "1", End: 8, SHA256: "00ff"}
 	if err != nil || len(card.Items) != 1 || len(card.Items[0].Bodies) != 1 || card.Items[0].Bodies[0] != want ||
 		string(card.Items[0].Item) != `{"content":[{"type":"image","data":"","mimeType":"image/png"}],"id":"t","title":"draw","type":"tool_call"}` {

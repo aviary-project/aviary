@@ -17,6 +17,14 @@ import (
 func TestSourceScreen(t *testing.T) {
 	text := strings.Repeat("x", 16383) + "🌙"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/items") {
+			// A turn that runs is at another revision by now.
+			if r.URL.Query().Has("revision") {
+				w.WriteHeader(http.StatusPreconditionFailed)
+			}
+			fmt.Fprint(w, `{"revision":9,"items":[{"type":"message","text":"goes on"}]}`)
+			return
+		}
 		start, end := 0, 16384
 		if r.Header.Get("Range") == "bytes=16383-16386" {
 			start, end = 16383, len(text)
@@ -29,6 +37,9 @@ func TestSourceScreen(t *testing.T) {
 	ref := v1.Excerpt{TurnID: "t", Item: 34, Body: v1.Body{At: "/text", ID: "9.said", End: int64(len(text))}}
 	s := &sourceScreen{ctx: t.Context(), api: client.New(server.URL, server.Client()), session: "s", scroll: viewport.New(), choices: []reading{{seq: 2, after: 32}}}
 	s.view(80, 10)
+	if rest := s.read(s.choices[0], 0); rest.err != nil || !strings.Contains(rest.text, "goes on") {
+		t.Fatal("the rest of the items", rest.text, rest.err)
+	}
 	s.update(sourceRead{text: "final items", page: v1.ItemPage{Excerpts: []v1.Excerpt{ref}}})
 	if len(s.choices) != 2 || s.update(pressOf("enter")) != nil {
 		t.Fatal("read past the last page")

@@ -13,7 +13,7 @@ import {
   Trash2,
   Wrench,
 } from "lucide-react";
-import { memo, type MouseEvent, useMemo, useState } from "react";
+import { memo, type MouseEvent, useCallback, useMemo, useState } from "react";
 import type {
   Api,
   Approval,
@@ -58,10 +58,11 @@ const room = 4;
 // it thought, called or asked, strung on a wire. A thought alone is its own
 // line, without its words. While the agent is at it, active, the latest lines
 // show under that line, which is there once they are more than there is room
-// for. The pictures that the calls showed are drawn whether anything is folded
-// or not: each under the line of its call, or all, each once, under the line
-// that the work is folded into. live tells that the last of the items is what
-// the turn tells now, and over that the turn has ended.
+// for. What the person opened of them stays beside the latest, and alone once
+// the agent goes on. The pictures that the calls showed are drawn whether
+// anything is folded or not: each under the line of its call, or all, each
+// once, under the line that the work is folded into. live tells that the last
+// of the items is what the turn tells now, and over that the turn has ended.
 export function Work({
   items,
   fields,
@@ -77,10 +78,23 @@ export function Work({
   live: boolean;
   over: boolean;
 }) {
-  // Whether all of the work shows, which the person chooses. What they
-  // opened while the agent was at it stays open.
+  // What the person chooses: whether all of the work shows, and which of its
+  // lines are open, by their places.
   const [shown, setShown] = useState(false);
-  const rolling = active && !shown;
+  const [opened, setOpened] = useState<ReadonlySet<number>>(new Set());
+  // Whether the line stands for the work, and whether some of its lines show
+  // under that.
+  const folded = !shown && !active;
+  const rolling = !shown && (active || opened.size > 0);
+  const onOpen = useCallback((place: number, open: boolean) => {
+    setOpened((others) => {
+      if (others.has(place) === open) return others;
+      const next = new Set(others);
+      if (open) next.add(place);
+      else next.delete(place);
+      return next;
+    });
+  }, []);
   const api = useApi();
   const pictures = useMemo(
     () =>
@@ -98,6 +112,9 @@ export function Work({
         live={live}
         alone
         details={fields?.get(only)}
+        place={0}
+        open={opened.has(0)}
+        onOpen={onOpen}
       />
     );
   }
@@ -117,24 +134,26 @@ export function Work({
   );
   // A single target or a failure is more useful than a count on its own.
   const focus =
-    !shown &&
-    !rolling &&
-    (now || (broke && last) || (steps === 1 && !pending && last));
+    folded && (now || (broke && last) || (steps === 1 && !pending && last));
   const detail =
     focus && about(focus)
       ? inShort(focus, refused.has(focus.id) ? "asked" : tenseOf(focus, over))
       : summed(calls.filter((call) => !refused.has(call.id)));
   const start = startsIn(items);
-  // What only the line tells: all but the latest, and what is there to see.
+  // What only the line tells: all but what is open and, while the agent is at
+  // it, the latest and what is there to see.
+  const latest = items.length > room ? items.length + 1 - room : 0;
   const before = new Set(
-    rolling && items.length > room
-      ? items
-          .slice(0, 1 - room)
-          .filter(
-            (item) =>
-              item.type !== "tool_call" ||
-              (!waiting.has(item.id) && !filesOf(api, item).pictures.length),
-          )
+    rolling
+      ? items.filter(
+          (item, index) =>
+            !opened.has(index) &&
+            (folded ||
+              (index < latest &&
+                (item.type !== "tool_call" ||
+                  (!waiting.has(item.id) &&
+                    !filesOf(api, item).pictures.length)))),
+        )
       : [],
   );
   return (
@@ -154,6 +173,8 @@ export function Work({
           onClick={(event) => {
             event.preventDefault();
             setShown(!shown);
+            // Then there is nothing but the line.
+            if (shown && !active) setOpened(new Set());
           }}
         >
           {/* They are counted by what they did, or beside the one told. */}
@@ -163,7 +184,7 @@ export function Work({
             <span
               className={styles.detail}
               title={detail}
-              data-live={(!!now && !shown && !rolling) || undefined}
+              data-live={(!!now && folded) || undefined}
             >
               {detail}
             </span>
@@ -197,11 +218,17 @@ export function Work({
                   text={item.text ?? ""}
                   details={fields?.get(item)}
                   live={live && index === items.length - 1}
+                  place={index}
+                  open={opened.has(index)}
+                  onOpen={onOpen}
                 />
               </div>
             ) : item.type === "tool_call" ? (
               <div key={index}>
                 <Step
+                  place={index}
+                  open={opened.has(index)}
+                  onOpen={onOpen}
                   call={item}
                   details={fields?.get(item)}
                   from={start(item)}
@@ -209,7 +236,7 @@ export function Work({
                   waiting={waiting.get(item.id)}
                   refused={refused.has(item.id)}
                 />
-                {(shown || rolling) && (
+                {!folded && (
                   <Pictures
                     files={filesOf(api, item).pictures}
                     distinct={distinct}
@@ -225,7 +252,7 @@ export function Work({
           )}
         </div>
       </details>
-      {!shown && !rolling && <Pictures files={distinct} />}
+      {folded && <Pictures files={distinct} />}
     </>
   );
 }
@@ -283,24 +310,30 @@ const told = 3;
 // thought that has been told names how it begins on its line, until it is
 // open. alone tells that it is all that the agent did between two things
 // that it said: its line is then as the one that such work folds into, which
-// tells no more than that it thought.
+// tells no more than that it thought. onOpen opens or closes the line, by its
+// place in the work.
 const Thought = memo(function Thought({
   text,
   live,
   alone = false,
   details,
+  place,
+  open,
+  onOpen,
 }: {
   text: string;
   live: boolean;
   alone?: boolean;
   details?: FieldDetails;
+  place: number;
+  open: boolean;
+  onOpen: (place: number, open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const lines = text.split("\n");
   // The line opens with what it holds drawn already.
   const toggle = (event: MouseEvent) => {
     event.preventDefault();
-    setOpen((was) => !was);
+    onOpen(place, !open);
   };
   const from = Math.max(lines.length - told, 0);
   return (
@@ -350,8 +383,9 @@ const Thought = memo(function Thought({
 // given. A line whose call shows something opens to show it, but for its
 // pictures, which are drawn apart. from is since when the call is at work, over
 // tells that the turn has ended, when a call that did not end is not going on,
-// and refused that a person did not allow the call. A call that is as it was is
-// not drawn again, which a turn that goes on is for every piece that it is told.
+// and refused that a person did not allow the call. onOpen is told as the line
+// opens or closes, by its place in the work. A call that is as it was is not
+// drawn again, which a turn that goes on is for every piece that it is told.
 export const Step = memo(function Step({
   call,
   details,
@@ -359,6 +393,9 @@ export const Step = memo(function Step({
   over,
   waiting,
   refused = false,
+  place = 0,
+  open,
+  onOpen,
 }: {
   call: ToolCall;
   details?: FieldDetails;
@@ -366,7 +403,12 @@ export const Step = memo(function Step({
   from?: string;
   over: boolean;
   refused?: boolean;
+  place?: number;
+  open?: boolean;
+  onOpen?: (place: number, open: boolean) => void;
 }) {
+  // Whether the call showed something while it ran.
+  const [followed, setFollowed] = useState(false);
   const shown =
     textOf(call) ||
     (!details?.has("output") && typeof call.output === "string"
@@ -417,6 +459,7 @@ export const Step = memo(function Step({
           : over
             ? "left"
             : "running";
+  if (state === "running" && shown && !followed) setFollowed(true);
   const line = (
     <>
       <StepMark call={call} state={state} />
@@ -454,7 +497,11 @@ export const Step = memo(function Step({
     return <div className={styles.step}>{line}</div>;
   }
   return (
-    <details className={styles.more}>
+    <details
+      className={styles.more}
+      open={open}
+      onToggle={(event) => onOpen?.(place, event.currentTarget.open)}
+    >
       <summary className={styles.step}>
         {line}
         <Icon glyph={ChevronRight} size={14} />
@@ -470,7 +517,11 @@ export const Step = memo(function Step({
             <Diff {...change} />
           </div>
         ))}
-        {shown && <pre className={styles.shown}>{shown}</pre>}
+        {shown && (
+          <pre className={styles.shown} data-followed={followed || undefined}>
+            {shown}
+          </pre>
+        )}
         {files.length > 0 && <Carried files={files} side="start" />}
         {detailNodes(details)}
       </div>

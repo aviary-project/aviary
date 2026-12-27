@@ -437,8 +437,8 @@ type pagedReply struct {
 	reads []int
 }
 
-func (p *pagedReply) Items(_ context.Context, session, id string, revision int64, after int) (v1.ItemPage, error) {
-	if session != "s" || id != "t" || revision != 4 {
+func (p *pagedReply) Items(_ context.Context, session, id string, revision *int64, after int) (v1.ItemPage, error) {
+	if session != "s" || id != "t" || *revision != 4 {
 		return v1.ItemPage{}, errors.New("unexpected page")
 	}
 	p.reads = append(p.reads, after)

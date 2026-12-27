@@ -1,17 +1,25 @@
 import {
   type QueryClient,
+  type QueryFunctionContext,
   skipToken,
   useQueries,
   useQuery,
   useQueryClient,
   useSuspenseInfiniteQuery,
 } from "@tanstack/react-query";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { ApiError, type ItemPage, type Turn } from "../../client/api.ts";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import type { Turn } from "../../client/api.ts";
 import { blocked } from "../../client/turn.ts";
 import { useApi, useTalk } from "../../shell/queries.ts";
 import { paced } from "./paced.ts";
-import { remainingItems, turnsQuery } from "./queries.ts";
+import { readItems, type TurnItems, withItems } from "./items.ts";
+import { turnsQuery } from "./queries.ts";
 
 const soughtKey = (session: string) => ["sought-turn", session];
 
@@ -47,6 +55,49 @@ export function useSoughtTurn(session: string): Sought | undefined {
   );
 }
 
+// Reads the items of the turns that have more than a page of them, by the turn:
+// all of them once, and from then on only what each snapshot of a turn's stream
+// has changed. A turn is behind until what was read is as new as the turn.
+function useItems(session: string, turns: Turn[]) {
+  const api = useApi();
+  const long = turns.filter((turn) => turn.next_item);
+  const results = useQueries({
+    queries: long.map((turn) => {
+      const queryKey = ["turn-items", session, turn.id];
+      return {
+        queryKey,
+        queryFn: ({ client, signal }: QueryFunctionContext) =>
+          readItems(
+            api,
+            session,
+            turn,
+            client.getQueryData<TurnItems>(queryKey),
+            signal,
+          ),
+        staleTime: Infinity,
+        gcTime: 0,
+        retry: false,
+      };
+    }),
+  });
+  const reads = long.map((turn, index) => {
+    const { data, isError, refetch } = results[index]!;
+    const behind = !data || data.revision < (turn.revision ?? 0);
+    return { turn, data, isError, refetch, behind };
+  });
+  const readOn = useEffectEvent(() => {
+    for (const { behind, refetch } of reads)
+      if (behind) void refetch({ cancelRefetch: false });
+  });
+  // This stays as it is after a read that failed, until the next snapshot.
+  const unread = reads
+    .filter(({ behind }) => behind)
+    .map(({ turn, data }) => [turn.id, turn.revision, data?.revision].join())
+    .join(" ");
+  useEffect(() => readOn(), [unread]);
+  return new Map(reads.map((read) => [read.turn.id, read]));
+}
+
 // The turns of a session as the window has them, the oldest first: what
 // the server has of them, read, and with what their streams tell of those
 // that the window follows in its place, shown.
@@ -77,81 +128,39 @@ export function useTurns(session: string) {
     ),
     ...followed.filter((turn) => !read.some((other) => other.id === turn.id)),
   ];
-  const pages = useQueries({
-    queries: first
-      .filter((turn) => turn.next_item)
-      .map((turn) => ({
-        queryKey: ["turn-items", session, turn.id, turn.revision],
-        queryFn: async ({ signal }: { signal: AbortSignal }) => {
-          try {
-            return await remainingItems(api, session, turn, signal);
-          } catch (error) {
-            // A superseded revision can never be fetched again. The live
-            // subscription will supply the next one, with its own cursor.
-            if (
-              turn.state === "running" &&
-              !turn.waiting &&
-              !blocked(turn) &&
-              error instanceof ApiError &&
-              error.status === 412
-            )
-              return null;
-            throw error;
-          }
-        },
-        // A live task and its history can share an item revision but carry
-        // different previews of the original user message.
-        select: (page: ItemPage | null) =>
-          page && {
-            ...turn,
-            ...page,
-            excerpts: [
-              ...(turn.excerpts ?? []).filter((ref) => !ref.item),
-              ...(page.excerpts ?? []).filter((ref) => ref.item),
-            ],
-          },
-        staleTime: Infinity,
-        gcTime: 0,
-        retry: false,
-      })),
-  });
-  // Keep the last complete view of the running turn until all pages of
-  // its next snapshot arrive. Never carry a pending question across revisions.
+  const reads = useItems(session, first);
+  // The turn as the window followed it stays until the rest of its first
+  // snapshot is read.
   const [previous, setPrevious] = useState<Turn>();
-  const retries = new Map<string, () => void>();
-  let page = 0;
-  const shown = first.map((turn) => {
-    if (!turn.next_item) return turn;
-    const rest = pages[page++]!;
-    if (rest.isError)
-      retries.set(turn.id, () => {
-        void rest.refetch();
-        void turns.refetch();
-      });
-    if (
-      !rest.data &&
-      previous?.id === turn.id &&
-      !turn.waiting &&
-      !blocked(turn) &&
-      (rest.isPending || rest.data === null)
-    )
-      return previous;
-    return rest.data ?? turn;
-  });
-  const complete = shown.find(
+  const asksNothing = (turn: Turn) => !blocked(turn) && !turn.waiting;
+  const live = first.find(
     (turn) =>
       turn.state === "running" &&
-      !blocked(turn) &&
-      !turn.waiting &&
+      asksNothing(turn) &&
       !turn.next_item &&
       !!turn.items?.length,
   );
-  if (
-    complete?.id !== previous?.id ||
-    complete?.revision !== previous?.revision ||
-    // Live pieces have no record revision until the first snapshot.
-    (complete?.revision === undefined && complete !== previous)
-  )
-    setPrevious(complete);
+  if (live && live !== previous) setPrevious(live);
+  const retries = new Map<string, () => void>();
+  const shown = first.map((turn) => {
+    const its = reads.get(turn.id);
+    if (!its) return turn;
+    const { data, isError, refetch, behind } = its;
+    if (isError)
+      retries.set(turn.id, () => {
+        void refetch();
+        void turns.refetch();
+      });
+    if (!data)
+      return previous?.id === turn.id && asksNothing(turn) && !isError
+        ? previous
+        : turn;
+    const whole = withItems(turn, data);
+    // The question that the turn waits with can still be missing, and one
+    // that was answered still be there.
+    if (behind) whole.waiting = false;
+    if (isError) whole.next_item = turn.next_item;
+    return whole;
+  });
   return { turns, read, shown, followed, retries };
 }

@@ -118,11 +118,15 @@ type Excerpt struct {
 	Media bool `json:"media,omitempty"`
 }
 
-// ItemPage continues the items of a single turn at the requested revision.
+// ItemPage continues the items of a single turn, as they were at Revision.
 type ItemPage struct {
+	// Surfaces and SurfaceRequests are the turn's, on whichever items.
 	Surfaces        []string          `json:"surfaces,omitempty"`
 	SurfaceRequests []SurfaceRequest  `json:"surface_requests,omitempty"`
 	Items           []json.RawMessage `json:"items"`
+	// Positions are the items' in the turn, from 1 on, on a page of only
+	// those that changed since an earlier revision.
+	Positions []int `json:"positions,omitempty"`
 	// Sources tell how much of each message and thought is saved, also of
 	// those that are whole.
 	Sources  []Excerpt `json:"sources,omitempty"`

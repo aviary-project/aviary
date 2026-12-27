@@ -51,7 +51,7 @@ func TestEventsShown(t *testing.T) {
 		data string
 	}{
 		{5, `{"text":"Looking","message_id":"a"}`},
-		{8, `{"text":"\u003cb\u003e","message_id":"a"}`},
+		{8, `{"text":"<b>","message_id":"a"}`},
 		{9, `{"text":"One","message_id":"b"}`},
 		{10, `{"content":{"type":"image"},"message_id":"b"}`},
 		{11, `{"text":"Two"}`},

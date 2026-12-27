@@ -132,9 +132,18 @@ func pad(text string, width int) string {
 func oneLine(text string) string {
 	line, rest, more := strings.Cut(strings.TrimSpace(text), "\n")
 	if more && strings.TrimSpace(rest) != "" {
-		return line + " …"
+		return strings.TrimRight(line, "\r") + " …"
 	}
 	return line
+}
+
+// lastLine returns the text's last line, after an ellipsis if more precedes it.
+func lastLine(text string) string {
+	text = strings.TrimSpace(text)
+	if at := strings.LastIndexByte(text, '\n'); at >= 0 {
+		return "… " + text[at+1:]
+	}
+	return text
 }
 
 // fit cuts each of the lines to width cells and keeps the first height of

@@ -298,7 +298,7 @@ its [long values](#long-values) is. For live output, subscribe to the task.
 | `message` | The A2A message that began the turn, or only its beginning if `excerpts` lists `/message`. |
 | `items` | What the agent said and did in the turn, in the order in which each began, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) describes them: what it said and thought, its tool calls, its plan and the approval requests of its harness, with who answered each. |
 | `sources` | How much of each message and thought is saved, as [long values](#long-values) at `/text`. Live text can go on after the `end`. |
-| `next_item`, `revision` | Continue reading this turn after `next_item` at the same `revision`. |
+| `next_item`, `revision` | Continue reading this turn after `next_item`. The `revision` rises whenever the turn changes. |
 | `waiting_item` | The item number of the first request that needs an answer. |
 | `last_message_item` | The last agent message’s item number when a finished turn has more than one page and at least one message. |
 | `excerpts` | The [long values](#long-values) that the turn has only in part, and where the rest is. |
@@ -337,17 +337,21 @@ the turn has left the queue.
 ### Reading more of a turn
 
 Each page holds up to 32 items. If `next_item` is present, request
-`GET …/turns/{turn}/items` with `after` set to `next_item` and `revision`
-set to the turn's revision. The response includes `items`, `revision` and
-any `next_item`, `sources`, `excerpts` and pending surface requests for that
-page. To jump to a question or the last agent message, set `after` to one
-less than `waiting_item` or `last_message_item`, respectively.
-Omit `after` for the first item. On `412 changed`, read the turn again.
+`GET …/turns/{turn}/items` with `after` set to `next_item`. The response
+includes `items`, `revision` and any `next_item`, `sources` and `excerpts` for
+that page, and the turn's pending surface requests. To jump to a question or
+the last agent message, set `after` to one less than `waiting_item` or
+`last_message_item`, respectively. Omit `after` for the first item.
+
+A running turn can change from page to page. With `since` set to the revision
+that you have, the response has only the items that changed after it, and
+`positions`, their places in the turn. To read all pages at one revision
+instead, set `revision`. On `412 changed`, read the turn again.
 
 ### Long values
 
 Of a long value, such as the output of a tool or the bytes of a picture, a
-turn has the beginning at most. `excerpts` lists these values, and where to
+turn has a short part at most. `excerpts` lists these values, and where to
 read them:
 
 ```json

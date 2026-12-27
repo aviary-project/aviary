@@ -891,12 +891,7 @@ test.each([false, true])(
             ],
           });
         if (url.pathname.endsWith("/long/items")) {
-          requests.push(
-            "items:" +
-              url.searchParams.get("after") +
-              ":" +
-              url.searchParams.get("revision"),
-          );
+          requests.push("items:" + url.searchParams.get("after"));
           return Response.json({
             revision: 9,
             excerpts: [long(3, "/content/0/old_text", "9")],
@@ -932,7 +927,7 @@ test.each([false, true])(
       },
     });
     await screen.findByText("Review my edits");
-    await waitFor(() => expect(requests).toEqual(["items:2:9"]));
+    await waitFor(() => expect(requests).toEqual(["items:2"]));
     await user.click(await screen.findByRole("button", { name: /^Changes/ }));
     const panel = within(
       await screen.findByRole("region", { name: "Changes" }),
@@ -955,7 +950,7 @@ test.each([false, true])(
       expect(panel.getByText(/original/)).toBeTruthy();
       expect(panel.getByText(/final/)).toBeTruthy();
       expect(panel.queryByText(/intermediate/)).toBeNull();
-      expect(requests).toEqual(["items:2:9", "body:7", "body:9"]);
+      expect(requests).toEqual(["items:2", "body:7", "body:9"]);
     }
     expect(panel.queryByText("No changes")).toBeNull();
   },

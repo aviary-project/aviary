@@ -6,7 +6,7 @@ import type {
   Message,
   Turn,
 } from "../../../client/api.ts";
-import { fieldOf } from "../../../client/bodies.ts";
+import { fieldOf, spliced } from "../../../client/bodies.ts";
 import { unanswered } from "../../../client/turn.ts";
 import { Details } from "./Details.tsx";
 
@@ -56,15 +56,34 @@ const sizeOf = (refs: Excerpt[]) => refs.reduce((sum, { end }) => sum + end, 0);
 // The longest request that is read without the person asking, in bytes.
 const largest = 1 << 20;
 
-// What was read of a field.
+// What was read of a field: its long values, and their texts.
 interface Opened {
   refs: Excerpt[];
-  value: unknown;
+  texts: string[];
 }
 
-// Whether the text goes on from the one that was read.
-const grew = ({ refs: [had] }: Opened, { name, refs: [now] }: Field) =>
-  name === "text" && had!.body === now!.body && had!.end < now!.end;
+// Whether the field has a long text that goes on from the one that was read.
+const grew = ({ refs: [had, second] }: Opened, { refs }: Field) =>
+  refs.length === 1 &&
+  !second &&
+  !refs[0]!.json &&
+  !refs[0]!.appends &&
+  had!.body === refs[0]!.body &&
+  had!.end < refs[0]!.end;
+
+// The field as the turn has it now, with the texts that were read in their
+// places. It stays the same for as long as the field does, so that what shows
+// it is not made again for each piece of the turn.
+const filled = new WeakMap<Opened, { from: unknown; value: unknown }>();
+
+function fill(from: unknown, refs: Excerpt[], opened: Opened) {
+  let last = filled.get(opened);
+  if (!last || last.from !== from) {
+    last = { from, value: spliced(from, refs, opened.texts) };
+    filled.set(opened, last);
+  }
+  return last.value;
+}
 
 // Keep the full reply on the screen that followed it. Reopening the
 // conversation starts with the saved previews. base is where the long values
@@ -88,12 +107,15 @@ export function useDetails(
       const had = opened.get(key);
       const whole = had && versionOf(had.refs) === versionOf(refs);
       if (!had || (!whole && !(live && grew(had, field)))) return false;
-      if (item > 0 && result.items?.[item - 1])
-        result.items[item - 1] = {
-          ...result.items[item - 1],
-          [name]: had.value,
+      const now = item > 0 ? result.items?.[item - 1] : undefined;
+      if (now) {
+        const from = (now as unknown as Record<string, unknown>)[name];
+        result.items![item - 1] = {
+          ...now,
+          [name]: fill(from, refs, had),
         } as Item;
-      else if (name === "message") result.message = had.value as Message;
+      } else if (name === "message")
+        result.message = fill(original.message, refs, had) as Message;
       return whole;
     });
     const read = new Set(open.flatMap(({ refs }) => refs));
@@ -130,6 +152,10 @@ export function useDetails(
       refs.some((ref) => ref.media);
     if (expanded && automatic) continue;
     const before = had && !expanded && grew(had, field) ? had : undefined;
+    // An item has what was read of it already.
+    let value = (item as Record<string, unknown> | undefined)?.[name];
+    if (!item && name === "failure")
+      value = expanded ? fill(turn.failure, refs, had) : turn.failure;
     const detail = (
       <Details
         key={`${key} ${versionOf(refs)}`}
@@ -137,20 +163,14 @@ export function useDetails(
         name={name}
         refs={refs}
         item={item}
-        value={
-          item
-            ? (item as unknown as Record<string, unknown>)[name]
-            : name === "failure"
-              ? (had?.value ?? turn.failure)
-              : undefined
-        }
-        read={before?.refs[0]!.end}
+        value={value}
+        had={before && { end: before.refs[0]!.end, text: before.texts[0]! }}
         automatic={automatic}
         expanded={expanded}
-        show={(value) => {
+        show={(value, texts = []) => {
           setOpened((others) => {
             const next = new Map(others);
-            if (value !== undefined) next.set(key, { refs, value });
+            if (value !== undefined) next.set(key, { refs, texts });
             else next.delete(key);
             return next;
           });

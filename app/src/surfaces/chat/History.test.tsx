@@ -833,18 +833,17 @@ test("a newer live checkpoint never replaces an assembled turn with its first pa
   let release!: (response: Response) => void;
   const next = new Promise<Response>((resolve) => (release = resolve));
   const live = liveTurn(async (url) => {
-    const revision = url.searchParams.get("revision")!;
-    pages.push(revision);
-    switch (revision) {
-      case "4":
+    pages.push(url.search);
+    switch (pages.length) {
+      case 1:
         return Response.json({
           revision: 4,
           items: [{ type: "message", text: "Original reply" }],
         });
-      case "5":
+      case 2:
         return Response.json(
-          { code: "changed", message: "Changed" },
-          { status: 412 },
+          { code: "internal", message: "Not now" },
+          { status: 500 },
         );
       default:
         return next;
@@ -864,21 +863,157 @@ test("a newer live checkpoint never replaces an assembled turn with its first pa
     });
   snapshot(4);
   const previous = await screen.findByText("Original reply");
+  const changes = "?since=4";
   snapshot(5);
-  await waitFor(() => expect(pages).toEqual(["4", "5"]));
+  await screen.findByRole("button", {
+    name: "Retry loading the rest of the turn",
+  });
   expect(previous.isConnected).toBe(true);
   snapshot(6);
-  await waitFor(() => expect(pages).toEqual(["4", "5", "6"]));
+  await waitFor(() => expect(pages).toEqual(["?after=1", changes, changes]));
   expect(previous.isConnected).toBe(true);
   release(
     Response.json({
       revision: 6,
+      positions: [2],
       items: [{ type: "message", text: "Latest reply" }],
     }),
   );
   await screen.findByText("Latest reply");
   expect(screen.queryByText("Original reply")).toBeNull();
+  expect(screen.queryByText(/the rest of the turn/)).toBeNull();
   await live.finish();
+});
+
+test("reads a turn that could not be read as it goes on", async () => {
+  const user = userEvent.setup();
+  const pages: string[] = [];
+  const live = liveTurn(async (url) => {
+    pages.push(url.search);
+    return pages.length === 1
+      ? Response.json({ code: "internal", message: "No" }, { status: 500 })
+      : Response.json({
+          revision: 5,
+          items: [{ type: "message", text: "The rest" }],
+        });
+  });
+  await user.click(
+    (await screen.findAllByRole("button", { name: "Save name" }))[0]!,
+  );
+  await waitFor(() => expect(live.presses).toHaveLength(1));
+  live.accept();
+  const snapshot = (revision: number) =>
+    live.tell("turn.snapshot", {
+      ...turn(2, [{ type: "message", text: "First page" }]),
+      state: "running",
+      revision,
+      next_item: 1,
+    });
+  snapshot(4);
+  await screen.findByText("Retry loading the rest of the turn");
+  expect(pages).toEqual(["?after=1"]);
+  snapshot(5);
+  await screen.findByText("The rest");
+  expect(screen.getByText("First page")).toBeTruthy();
+  // What was read is as new as the snapshot, so nothing is read again.
+  expect(pages).toEqual(["?after=1", "?after=1"]);
+  await live.finish();
+});
+
+test("offers no answer to a question that has changed until it is read again", async () => {
+  const user = userEvent.setup();
+  let release!: () => void;
+  const later = new Promise<void>((resolve) => (release = resolve));
+  const asks = (id: string, answered = false): Item => ({
+    type: "approval",
+    id,
+    tool_call: { id: "call-" + id, title: "Command " + id, kind: "execute" },
+    options: [{ id: "once", name: "Allow " + id, kind: "allow_once" }],
+    ...(answered && { outcome: "selected", option_id: "once" }),
+  });
+  const live = liveTurn(async (url) => {
+    if (!url.searchParams.has("since"))
+      return Response.json({ revision: 4, items: [asks("1")] });
+    await later;
+    return Response.json({
+      revision: 5,
+      positions: [2, 3],
+      items: [asks("1", true), asks("2")],
+    });
+  });
+  await user.click(
+    (await screen.findAllByRole("button", { name: "Save name" }))[0]!,
+  );
+  await waitFor(() => expect(live.presses).toHaveLength(1));
+  live.accept();
+  const snapshot = (revision: number, open: string) =>
+    live.tell("turn.snapshot", {
+      ...turn(2, [{ type: "message", text: "First page" }]),
+      state: "running",
+      approvals: [asks(open)],
+      revision,
+      next_item: 1,
+    });
+  const offered = (id: string) =>
+    screen.queryByRole("button", { name: "Allow " + id });
+  snapshot(4, "1");
+  await waitFor(() => expect(offered("1")).toBeTruthy());
+  snapshot(5, "2");
+  await waitFor(() => expect(offered("1")).toBeNull());
+  release();
+  await waitFor(() => expect(offered("2")).toBeTruthy());
+  expect(offered("1")).toBeNull();
+  await live.finish();
+});
+
+test("shows all of a turn that goes on faster than its pages are read", async () => {
+  const step = (n: number, status = "completed") => ({
+    type: "tool_call" as const,
+    id: String(n),
+    kind: "read",
+    title: "Read part-" + n,
+    status: status as "completed",
+  });
+  const steps = Array.from({ length: 70 }, (_, i) => step(i + 1));
+  const pages: string[] = [];
+  open(path, {
+    send: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/turns"))
+        return Response.json({
+          turns: [
+            {
+              ...turn(1, [step(1, "failed"), ...steps.slice(1, 32)]),
+              next_item: 32,
+            },
+          ],
+        });
+      if (!url.pathname.endsWith("/items")) return exampleFetch(input, init);
+      pages.push(url.search);
+      // The turn is at another revision each time.
+      const revision = 4 + pages.length;
+      switch (url.search) {
+        case "?after=32":
+          return Response.json({
+            revision,
+            items: steps.slice(32, 64),
+            next_item: 64,
+          });
+        case "?after=64":
+          return Response.json({ revision, items: steps.slice(64) });
+        default:
+          return Response.json({
+            revision,
+            positions: [1, 71],
+            items: [step(1), { type: "message", text: "All is read." }],
+          });
+      }
+    },
+  });
+  await screen.findByText("All is read.");
+  expect(pages).toEqual(["?after=32", "?after=64", "?since=4"]);
+  // What failed in the first page went well by the end.
+  expect(screen.getByText("Read 70 files")).toBeTruthy();
 });
 
 test("the final snapshot keeps streamed steps and text on screen until its last page arrives", async () => {

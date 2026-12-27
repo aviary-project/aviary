@@ -19,7 +19,6 @@ import (
 type reading struct {
 	seq, after, shown int
 	lastPage          string
-	revision          int64
 	ref               v1.Excerpt
 }
 
@@ -42,7 +41,7 @@ func (s *chatScreen) readSources() tea.Cmd {
 			choices = append(choices, reading{seq: b.seq, ref: ref})
 		}
 		if b.nextItem != 0 {
-			choices = append(choices, reading{seq: b.seq, revision: b.revision, after: b.nextItem, ref: v1.Excerpt{TurnID: b.id}})
+			choices = append(choices, reading{seq: b.seq, after: b.nextItem, ref: v1.Excerpt{TurnID: b.id}})
 		}
 	}
 	if len(choices) == 0 {
@@ -143,7 +142,7 @@ func (s *sourceScreen) show(text string) {
 
 func (s *sourceScreen) read(c reading, start int64) sourceRead {
 	if c.after != 0 {
-		page, err := s.api.Items(s.ctx, s.session, c.ref.TurnID, c.revision, c.after)
+		page, err := s.api.Items(s.ctx, s.session, c.ref.TurnID, nil, c.after)
 		text, _ := json.MarshalIndent(page.Items, "", "  ")
 		return sourceRead{text: string(text), page: page, err: err}
 	}

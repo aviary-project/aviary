@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"math"
 	"net/http"
@@ -406,7 +407,7 @@ func eventsShown(events []store.WorkEvent, more bool) (v1.WorkEvents, error) {
 			return nil
 		}
 		whole := text.String()
-		data, err := json.Marshal(piece{Text: &whole, Message: said.Message})
+		data, err := jsonv2.Marshal(piece{Text: &whole, Message: said.Message})
 		page.Events[len(page.Events)-1].Data = data
 		text.Reset()
 		said = piece{}
