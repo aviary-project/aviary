@@ -38,6 +38,32 @@ sum(aviary_turns{state="quarantined"}) > 0
 
 If you monitor several installations, filter by namespace.
 
+## Heavy use
+
+Aviary slows down a session that reports more than its
+[pace](../reference/configuration.md#output) lets through, and refuses a
+sender's messages beyond a
+[rate](../reference/configuration.md#storage-per-sender). Both are normal for
+a while, as with many large images or files. Alert when they go on:
+
+```promql
+min_over_time(sum(rate(aviary_output_held_seconds_total[5m]))[30m:1m]) > 0
+```
+
+```promql
+min_over_time(sum(rate(aviary_messages_refused_total{reason="storage_rate"}[5m]))[30m:1m]) > 0
+```
+
+The metrics do not tell whose use it is. For slow sessions, the Supervisors
+log `session output held back` once a minute with the session, its sender,
+and the turn or `background`. To end it, cancel the turn or stop the
+background work.
+
+A new session starts with a burst of its own, and the end of a turn is not
+held back. One new session or short turn after the other is therefore not
+slowed down. What all turns report is
+`sum(rate(aviary_turn_generated_bytes_sum[5m]))`.
+
 ## The egress log
 
 Substrate's egress gateway logs every connection and request that leaves a

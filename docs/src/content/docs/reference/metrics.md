@@ -21,7 +21,7 @@ Each Supervisor also serves Go runtime and process metrics.
 | Metric | Type | Labels | |
 | --- | --- | --- | --- |
 | `aviary_turn_queue_length` | Histogram | | Number of queued turns when a turn is accepted, including that turn. |
-| `aviary_messages_refused_total` | Counter | `reason` | Messages refused with [`queue_full`, `sender_queue_full`, `sender_worker_full`, `delegation_limit`, `storage_rate` or `storage_full`](./api/a2a.md#errors). |
+| `aviary_messages_refused_total` | Counter | `reason` | Messages refused with [`queue_full`, `sender_queue_full`, `delegation_limit`, `delegation_deadlock`, `storage_rate` or `storage_full`](./api/a2a.md#errors). |
 | `aviary_turns_followed` | Gauge | `harness` | Turns that this Supervisor follows. |
 | `aviary_turns_ended_total` | Counter | `harness`, `state`, `reason` | Turns that have ended, by state and, for failed turns, [reason](./extensions/activity/v1.md#the-turn-of-a-task). |
 | `aviary_turn_queue_duration_seconds` | Histogram | `harness` | Time from a turn's message, or from when the turns before it in its session ended, until it left the queue. |
@@ -29,8 +29,18 @@ Each Supervisor also serves Go runtime and process metrics.
 | `aviary_turn_run_duration_seconds` | Histogram | `harness`, `state` | Time from a turn's harness being ready until the turn ended. |
 | `aviary_turn_recorded_events` | Histogram | `harness`, `state` | Runner events per ended turn with at least one recorded event. Includes hidden reports and repeated updates. Replays count once. |
 | `aviary_turn_generated_bytes` | Histogram | `harness`, `state` | UTF-8 bytes in the names and JSON payloads of those events. Incomplete records cover only the saved portion. |
+| `aviary_output_held_seconds_total` | Counter | | Time for which turns and background work had more output than their [pace](./configuration.md#output) lets through. See [Heavy use](../operate/observability.md#heavy-use). |
 | `aviary_turn_tokens_total` | Counter | `harness`, `kind` | Tokens that turns used, as their harnesses report them: `input`, `output`, `thought`, `cached_read`, `cached_write`. Harnesses differ in what they count. |
 | `aviary_approval_wait_seconds` | Histogram | `harness`, `outcome` | Seconds waiting for answers. Overlapping requests count once. The last request determines the option kind, `cancelled` or `other`. Surface answers count as `other`. |
+| `aviary_sandboxes_crashed_total` | Counter | `reason` | Crashed sandboxes that went back to their last snapshot, with or without a turn running: [`out_of_memory`](../operate/troubleshooting.md#turns-fail-with-out_of_memory) or `other`. |
+
+## Requests
+
+| Metric | Type | Labels | |
+| --- | --- | --- | --- |
+| `aviary_open_connections` | Gauge | | Requests that this Supervisor [holds open](./api/overview.md#concurrent-requests): event streams, terminals, file transfers, calls that wait for their task and requests that wait for a sandbox. |
+| `aviary_requests_refused_total` | Counter | | Requests refused with [`request_busy`](./api/overview.md#errors). |
+| `aviary_database_wait_seconds_total` | Counter | | Time for which requests and the Supervisor's own work have waited for a [connection to the database](../operate/capacity.md#the-supervisors). |
 
 ## State
 

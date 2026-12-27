@@ -327,29 +327,29 @@ impl Updates {
         notification: acp::UpdateSessionNotification,
     ) -> Result<bool, Error> {
         use acp::SessionUpdate as U;
+        // As in v1. An agent can repeat its state, which is no more work.
+        if !matches!(
+            notification.update,
+            U::AvailableCommandsUpdate(_)
+                | U::ConfigOptionUpdate(_)
+                | U::Notice(_)
+                | U::SessionInfoUpdate(_)
+                | U::StateUpdate(_)
+                | U::UsageUpdate(_)
+        ) {
+            report.runner.progressed();
+        }
         let session = SessionId::new(notification.session_id.0);
         let parent = report.parent.get() == Some(&session);
         let foreground = report.origin(&session) == Origin::Prompt;
         let update = match notification.update {
             U::TerminalUpdate(update) => {
-                return Ok(report.runner.terminal(
-                    &session,
-                    update,
-                    false,
-                    &report.titles,
-                    foreground,
-                ));
+                return Ok(report.runner.terminal(&session, update, false, foreground));
             }
             U::TerminalOutputChunk(chunk) => {
                 let update = acp::TerminalUpdate::new(chunk.terminal_id)
                     .output(acp::TerminalOutput::new(chunk.data));
-                return Ok(report.runner.terminal(
-                    &session,
-                    update,
-                    true,
-                    &report.titles,
-                    foreground,
-                ));
+                return Ok(report.runner.terminal(&session, update, true, foreground));
             }
             U::UserMessage(message) if parent => {
                 report
@@ -413,14 +413,9 @@ impl Updates {
             U::ToolCallUpdate(tool) => {
                 if let Some(pieces) = tool.content.value() {
                     for piece in pieces {
-                        if let acp::ToolCallContent::Terminal(link) = piece
-                            && !report.runner.link_terminal(
-                                &session,
-                                &link.terminal_id,
-                                &tool.tool_call_id,
-                            )
-                        {
-                            return Ok(false);
+                        if let acp::ToolCallContent::Terminal(link) = piece {
+                            let (terminal, tool) = (&link.terminal_id, &tool.tool_call_id);
+                            report.runner.link_terminal(&session, terminal, tool);
                         }
                     }
                 }

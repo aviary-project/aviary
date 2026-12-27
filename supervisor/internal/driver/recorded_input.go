@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"aviary/supervisor/internal/sandbox"
@@ -28,7 +29,7 @@ func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 	if err != nil {
 		return err
 	}
-	r.turn.Clock, r.turn.Checkpoint = input.Clock, input.Checkpoint
+	r.turn.Clock, r.turn.Checkpoint, r.answered = input.Clock, input.Checkpoint, input.Answered
 	c.sleepExpiry = time.Time{}
 	if r.cancelled() {
 		c.parked = false
@@ -43,8 +44,14 @@ func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 		}
 		rec.saved = input.Checkpoint
 		rec.requestsChanged = false
-		if rec.stopping {
-			return d.boundRunnerWait(read, r, c)
+		err := d.settleRecovery(read, r, rec)
+		if errors.Is(err, store.ErrChanged) {
+			// An answer, a cancellation or the deadline itself came first.
+			c.input = true
+			return nil
+		}
+		if err != nil || rec.stopping {
+			return err
 		}
 	}
 	asked := r.classify(input.Requests)
@@ -52,19 +59,12 @@ func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 	if r.awaiting != awaitingUser {
 		c.parked = false
 	}
-	// MaxTurn can be paused by a different question. Start the absolute
-	// confirmation deadline before even attempting to wake the sandbox.
-	if r.awaiting == awaitingRunner {
-		if err := d.boundRunnerWait(read, r, c); err != nil {
-			return err
-		}
-		// Release signals an input check. If the reserving Supervisor
-		// disappears, recheck at expiry even when the stream stays open.
-		if input.SleepRemaining > 0 {
-			c.sleepExpiry = readAt.Add(input.SleepRemaining)
-			c.parked = c.runner == nil
-			return nil
-		}
+	// Release signals an input check. If the reserving Supervisor
+	// disappears, recheck at expiry even when the stream stays open.
+	if r.awaiting == awaitingRunner && input.SleepRemaining > 0 {
+		c.sleepExpiry = readAt.Add(input.SleepRemaining)
+		c.parked = c.runner == nil
+		return nil
 	}
 	if c.runner == nil || len(asked.pending) == 0 && !r.sleepDue(d.config) {
 		return nil
@@ -73,9 +73,9 @@ func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 	// for a queued resolution before one prompt retry, then let the sweep
 	// pick up any answer still unconfirmed.
 	for range 2 {
-		ready, err := d.checkRequests(ctx, r, c, input.Requests)
+		answers, ready, err := d.checkRequests(ctx, r, c, input.Requests, asked.pending)
 		if err == nil && ready {
-			err = d.actOnInput(ctx, r, c, asked.pending)
+			err = d.actOnInput(ctx, r, c, answers)
 		}
 		if !errors.Is(err, sandbox.ErrControlUnavailable) {
 			return err
@@ -89,61 +89,91 @@ func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 	return nil
 }
 
-func (d *Driver) boundRunnerWait(ctx context.Context, r *run, c *connection) error {
-	r.surface = time.Time{}
-	r.awaiting = awaitingRunner
-	if r.turn.Clock.Waiting == nil || r.turn.Clock.Deadline != nil {
+// settleRecovery ends the recovery of a runner that is back with all that it
+// told. One that stops by itself still owes how the turn ends, for which it
+// has as long as for a recovery.
+func (d *Driver) settleRecovery(ctx context.Context, r *run, rec *turnRecorder) error {
+	deadline := r.turn.Clock.Deadline
+	if rec.stopping {
+		r.surface = time.Time{}
+		r.awaiting = awaitingRunner
+	}
+	switch {
+	case rec.stopping && deadline == nil:
+		until := time.Now().Add(d.config.Recovery).Truncate(time.Microsecond)
+		deadline = &until
+	case !rec.stopping && deadline != nil:
+		deadline = nil
+	default:
 		return nil
 	}
-	until := time.Now().Add(d.config.CancelGrace).Truncate(time.Microsecond)
 	write, done := context.WithTimeout(ctx, storeTimeout)
 	defer done()
-	next, err := d.store.SetRecoveryDeadline(write, r.turn.Checkpoint, &until)
+	next, err := d.store.SetRecoveryDeadline(write, r.turn.Checkpoint, deadline)
 	if err != nil {
 		return err
 	}
-	r.turn.Checkpoint, r.turn.Clock.Deadline = next, &until
-	if c.recording != nil {
-		c.recording.saved = next
-	}
+	r.turn.Checkpoint, r.turn.Clock.Deadline, rec.saved = next, deadline, next
 	return nil
 }
 
-// A resolution can already be queued on SSE. If Inspect sees a newer
-// position, verify it before delivering an answer or suspending the actor.
-func (d *Driver) checkRequests(ctx context.Context, r *run, c *connection, open []turnrecord.Request) (bool, error) {
+// checkRequests returns which of the pending answers the runner can be given.
+// Without any, it reports whether the runner only waits for a person, so that
+// the actor can be suspended.
+func (d *Driver) checkRequests(ctx context.Context, r *run, c *connection, open, pending []turnrecord.Request) (answers []turnrecord.Request, ready bool, err error) {
+	rec := c.recording
 	var status sandbox.ExecutionStatus
-	err := d.command(ctx, r, func(cmd context.Context, state *run) error {
+	err = d.command(ctx, r, d.config.CancelGrace, func(cmd context.Context, state *run) error {
+		// The runner tells the digest of what it is told to let go of. If that
+		// is the one of the record, its requests are those of the record.
+		if err := c.runner.Confirm(cmd, state.execution(), int64(rec.saved.RecordedSeq)); err != nil {
+			return err
+		}
 		var err error
 		status, err = c.runner.Inspect(cmd, state.execution())
 		return err
 	})
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
-	rec := c.recording
+	c.confirmed = rec.saved
 	if err := status.CheckReplay(int64(rec.current.through)); err != nil {
-		return false, err
+		return nil, false, err
 	}
+	if status.Digest != rec.saved.Digest {
+		return nil, false, fmt.Errorf("%w: different history through event %d", turnrecord.ErrConflict, status.After)
+	}
+	if uint64(status.Through) > rec.current.through && len(pending) != 0 {
+		// There is always more to read of a harness that tells much, and no
+		// answer waits for that. What the runner does not wait for any more
+		// has its resolution on the way.
+		rec.expect(uint64(status.Through))
+		for _, q := range pending {
+			if slices.Contains(status.Waiting, q.ID) {
+				answers = append(answers, q)
+			}
+		}
+		return answers, true, nil
+	}
+	// If Inspect sees a newer position, verify it before suspending the actor.
 	rec.observe(status)
 	if rec.target.Through > rec.current.through {
-		rec.progressAt = time.Now()
 		c.input = true
 		write, done := context.WithTimeout(ctx, storeTimeout)
 		defer done()
-		return false, rec.beginReplay(write)
+		return nil, false, rec.beginReplay(write)
 	}
 	if rec.stopping {
-		// The Runner can exhaust its output before publishing the cancellations.
-		return false, d.boundRunnerWait(ctx, r, c)
+		// The Runner can stop by itself before it publishes the cancellations.
+		return nil, false, nil
 	}
 	if status.State != sandbox.Active || len(status.Waiting) != len(open) {
-		return false, fmt.Errorf("%w: inconsistent runner requests at event %d", turnrecord.ErrConflict, status.Through)
+		return nil, false, fmt.Errorf("%w: inconsistent runner requests at event %d", turnrecord.ErrConflict, status.Through)
 	}
 	for i, q := range open {
 		if status.Waiting[i] != q.ID {
-			return false, fmt.Errorf("%w: runner no longer awaits request %q", turnrecord.ErrConflict, q.ID)
+			return nil, false, fmt.Errorf("%w: runner no longer awaits request %q", turnrecord.ErrConflict, q.ID)
 		}
 	}
-	return true, nil
+	return pending, true, nil
 }

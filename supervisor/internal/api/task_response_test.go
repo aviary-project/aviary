@@ -19,13 +19,16 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events/memory"
+	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 func pageHeld(t *testing.T, q *taskResponses) bool {
@@ -244,7 +247,7 @@ func checkStreamWrite(t *testing.T, binding, stop string) {
 	defer peer.Close()
 	w := bufferedStream{blockedTaskWriter{httptest.NewRecorder(), server}, bufio.NewWriter(server)}
 	a := &api{
-		admission: newAdmission(8 << 20),
+		admission: newAdmission(8<<20, metrics.New(nil)),
 		driver:    driver.New(driver.Config{MaxMessageBytes: 8 << 20}, nil, nil, nil, nil),
 	}
 	a.calls = capacity.New[store.Person](2, 2, 0)
@@ -336,6 +339,186 @@ func checkStreamWrite(t *testing.T, binding, stop string) {
 	free()
 }
 
+// waitingCall answers once look is done, as SendMessage does.
+type waitingCall struct {
+	a2asrv.RequestHandler
+	closing <-chan struct{}
+	look    func(last bool) (bool, error)
+}
+
+func (c waitingCall) SendMessage(ctx context.Context, _ *a2a.SendMessageRequest) (a2a.SendMessageResult, error) {
+	if err := waitFor(ctx, c.closing, nil, c.look); err != nil {
+		return nil, err
+	}
+	return &a2a.Task{ID: "task", Status: a2a.TaskStatus{State: a2a.TaskStateCompleted}}, nil
+}
+
+// A call that waits sends a blank line now and then. From the first one on, it
+// answers with the task or not at all. What passes by does not end it.
+func TestWaitingCall(t *testing.T) {
+	busy, gone := busyTask(uuid.New()), store.ErrNotFound
+	for _, test := range []struct {
+		name string
+		// done is when the task is, and stops when the Supervisor does. fails
+		// is what looking for the task meets.
+		done, stops time.Duration
+		fails       func(after time.Duration) error
+		took        time.Duration
+		lines       int
+		want        error
+	}{
+		{"soon", 10 * time.Second, 0, nil, 15 * time.Second, 0, nil},
+		{"late", 40 * time.Second, 0, nil, 45 * time.Second, 2, nil},
+		{"stopped", time.Hour, 20 * time.Second, nil, 20 * time.Second, 1, nil},
+		{"busy at first", time.Minute, 0, func(time.Duration) error { return busy }, 0, 0, busy},
+		{"busy for ever", time.Hour, 0, func(after time.Duration) error {
+			if after > 0 {
+				return busy
+			}
+			return nil
+		}, retryFor + retryRead, 4, busy},
+		{"busy for a while", 25 * time.Second, 0, func(after time.Duration) error {
+			if after > 10*time.Second && after < 32*time.Second {
+				return busy
+			}
+			return nil
+		}, 32 * time.Second, 2, nil},
+		{"gone later", time.Hour, 0, func(after time.Duration) error {
+			if after > 20*time.Second {
+				return gone
+			}
+			return nil
+		}, 30 * time.Second, 1, gone},
+	} {
+		for _, binding := range []string{"rest", "rpc"} {
+			t.Run(test.name+"/"+binding, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					start := time.Now()
+					closing := make(chan struct{})
+					if test.stops > 0 {
+						time.AfterFunc(test.stops, func() { close(closing) })
+					}
+					call := waitingCall{closing: closing, look: func(last bool) (bool, error) {
+						if test.fails != nil {
+							if err := test.fails(time.Since(start)); err != nil {
+								return false, err
+							}
+						}
+						return last || time.Since(start) >= test.done, nil
+					}}
+					message := `{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"hi"}]}}`
+					handler, path := a2asrv.NewRESTHandler(call), "/message:send"
+					if binding == "rpc" {
+						handler, path = a2asrv.NewJSONRPCHandler(call), "/"
+						message = `{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":` + message + `}`
+					}
+					w, cut := httptest.NewRecorder(), false
+					func() {
+						defer func() { cut = recover() == http.ErrAbortHandler }()
+						newTaskResponses(t.Context()).wrap(handler).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), "POST", path, strings.NewReader(message)))
+					}()
+					told := w.Body.String()
+					if lines := len(told) - len(strings.TrimLeft(told, "\n")); lines != test.lines || time.Since(start) != test.took {
+						t.Errorf("%d blank lines in %v, want %d in %v", lines, time.Since(start), test.lines, test.took)
+					}
+					if test.want != nil && binding == "rest" && test.lines > 0 {
+						// Nothing after the status could tell the error.
+						if !cut || strings.TrimSpace(told) != "" {
+							t.Fatalf("cut off %v after %q", cut, told)
+						}
+						return
+					}
+					var answer struct {
+						Task   *a2a.Task
+						Result struct{ Task *a2a.Task }
+						Error  json.RawMessage
+					}
+					if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || cut || !strings.Contains(w.Header().Get("Content-Type"), "json") {
+						t.Fatalf("%v, cut off %v: %s %q", err, cut, w.Header(), told)
+					}
+					task := answer.Task
+					if binding == "rpc" {
+						task = answer.Result.Task
+					}
+					if (test.want == nil) != (task != nil && task.ID == "task") || (test.want != nil) != (answer.Error != nil) {
+						t.Fatalf("answered %q", told)
+					}
+				})
+			})
+		}
+	}
+}
+
+// A client that went away does not keep a call waiting.
+func TestWaitingCallWithoutClient(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, client := net.Pipe()
+		defer server.Close()
+		client.Close()
+		start := time.Now()
+		var err error
+		newTaskResponses(t.Context()).wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			err = waitFor(r.Context(), nil, nil, func(bool) (bool, error) { return false, nil })
+		})).ServeHTTP(blockedTaskWriter{httptest.NewRecorder(), server}, httptest.NewRequestWithContext(t.Context(), "POST", "/", nil))
+		if err == nil || time.Since(start) != keepalive {
+			t.Fatalf("waited %v: %v", time.Since(start), err)
+		}
+	})
+}
+
+// A call that waits looks for its task again if it could not read it, and
+// keeps no room until then: the turn may go on for hours before it is due.
+func TestDueTask(t *testing.T) {
+	database := storetest.New(t)
+	ctx, st, turn, cp := recordedTurnIn(t, database)
+	db, err := pgx.Connect(ctx, database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(context.Background())
+	change := func(sql string) {
+		if _, err := db.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, q := answerHandler(st, memory.New()), newTaskResponses(t.Context())
+	q.wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		due := func() (*a2a.Task, error) { return h.due(r.Context(), turn.ID, true, false, nil) }
+		empty := func() {
+			t.Helper()
+			if pageHeld(t, q) || responseOf(r.Context()).pageDeadline.Load() != nil {
+				t.Error("the call keeps room for a page, or its deadline")
+			}
+		}
+		if task, err := due(); task != nil || err != nil {
+			t.Fatalf("while the turn runs: %v, %v", task, err)
+		}
+		if _, err := st.FinishTurnRecord(ctx, cp.WriterID, cp, nil, store.Outcome{StopReason: "end_turn"}); err != nil {
+			t.Fatal(err)
+		}
+		free, err := q.pages.Acquire(ctx, store.Person{}, 2*historyBytes, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var refusal *a2a.Error
+		if task, err := due(); task != nil || !errors.As(err, &refusal) || !strings.Contains(refusal.Error(), turn.ID.String()) {
+			t.Errorf("without room: %v, %v", task, err)
+		}
+		free()
+		empty()
+		// The items are read last, once there is room for them.
+		change("alter table turn_items rename column fields to gone")
+		if task, err := due(); task != nil || err == nil {
+			t.Errorf("without its items: %v, %v", task, err)
+		}
+		empty()
+		change("alter table turn_items rename column gone to fields")
+		if task, err := due(); err != nil || task.Status.State != a2a.TaskStateCompleted {
+			t.Fatalf("with room: %v, %v", task, err)
+		}
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, "POST", "/", nil))
+}
+
 type admittedWriter struct {
 	*httptest.ResponseRecorder
 	admitted func()
@@ -348,7 +531,7 @@ func (w admittedWriter) SetWriteDeadline(time.Time) error {
 
 func TestLargeTaskBindings(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
-	progress := messageProgress(1, 0, strings.Repeat("x", historyBytes))
+	progress := messageProgress(1, "", strings.Repeat("x", historyBytes))
 	if _, err := st.FinishTurnRecord(ctx, cp.WriterID, cp, &progress, store.Outcome{StopReason: "end_turn"}); err != nil {
 		t.Fatal(err)
 	}
@@ -414,11 +597,11 @@ func TestLargeTaskBindings(t *testing.T) {
 
 func TestTaskContent(t *testing.T) {
 	turn := store.Turn{ID: uuid.New(), State: store.TurnCompleted}
-	v := &turnView{turn: turn, items: []json.RawMessage{
-		json.RawMessage(`{"type":"message","text":"first"}`),
-		json.RawMessage(`{"type":"thought","text":"hidden"}`),
-		json.RawMessage(`{"type":"message","text":"second"}`),
-		json.RawMessage(`{"type":"message","content":[{"type":"resource_link","uri":"https://example.org/file"}]}`),
+	v := &turnView{turn: turn, items: []turnrecord.Item{
+		{Seq: 1, Item: json.RawMessage(`{"type":"message","text":"first"}`)},
+		{Seq: 2, Item: json.RawMessage(`{"type":"thought","text":"hidden"}`)},
+		{Seq: 3, Item: json.RawMessage(`{"type":"message","text":"second"}`)},
+		{Seq: 4, Item: json.RawMessage(`{"type":"message","content":[{"type":"resource_link","uri":"https://example.org/file"}]}`)},
 	}}
 	limit := 2
 	task, err := taskOf(t.Context(), v, named{}, nil, true, &limit)
@@ -451,7 +634,7 @@ func TestLargeTaskSubscription(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	prefix := strings.Repeat("A", 4<<20)
-	cp, err := st.SaveTurnCheckpoint(ctx, cp.WriterID, cp, messageProgress(2, 0, prefix))
+	cp, err := st.SaveTurnCheckpoint(ctx, cp.WriterID, cp, messageProgress(2, "", prefix))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +720,7 @@ func TestLargeTaskCancelWhileBusy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		progress := messageProgress(2, 0, strings.Repeat("x", historyBytes))
+		progress := messageProgress(2, "", strings.Repeat("x", historyBytes))
 		end, err := st.FinishTurnRecord(ctx, cp.WriterID, saved.Checkpoint, &progress, store.Outcome{StopReason: "cancelled"})
 		if err != nil || end.State != store.TurnCancelled {
 			t.Fatal(end.State, err)
@@ -567,6 +750,40 @@ func TestLargeTaskCancelWhileBusy(t *testing.T) {
 	var task a2a.Task
 	if err := json.Unmarshal(w.Body.Bytes(), &task); err != nil || task.Status.State != a2a.TaskStateCanceled || len(task.Artifacts[0].Parts[0].Text()) != 1024 || !strings.Contains(w.Body.String(), "end=10485760") || pageHeld(t, q) {
 		t.Fatalf("lost cancellation result: %.200s, %v", w.Body.Bytes(), err)
+	}
+}
+
+// Whoever reads the task of an operation that has taken effect is told which
+// one it is, even if others keep it from the database for too long.
+func TestTaskBehindOthers(t *testing.T) {
+	database := storetest.New(t)
+	ctx, _, turn, _ := recordedTurnIn(t, database)
+	st := storetest.Open(t, database+"?pool_max_conns=1")
+	waiting, release := storetest.Stall(t, database, "providers")
+	read := make(chan error, 1)
+	go func() {
+		_, err := st.Providers(store.ByPerson(ctx, alice, time.Now), agentOf(ctx).Space)
+		read <- err
+	}()
+	for waiting() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		h := answerHandler(st, memory.New())
+		h.responses = newTaskResponses(t.Context())
+		start := time.Now()
+		var err error
+		h.responses.wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			_, _, err = h.snapshot(store.ByPerson(r.Context(), bob, time.Now), turn, nil)
+		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), "POST", "/", nil))
+		var refusal *a2a.Error
+		if !errors.As(err, &refusal) || !strings.Contains(refusal.Error(), turn.ID.String()) || time.Since(start) >= pageTimeout {
+			t.Errorf("after %v: %v", time.Since(start), err)
+		}
+	})
+	release()
+	if err := <-read; err != nil {
+		t.Error("the read before it:", err)
 	}
 }
 
@@ -605,14 +822,12 @@ func TestShortSessionUsesSelectedTurns(t *testing.T) {
 // must leave a page for someone else, across both protocols.
 func TestSharedHistoryBudget(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
-	progress := messageProgress(1, 0, "done")
+	progress := messageProgress(1, "", "done")
 	if _, err := st.FinishTurnRecord(ctx, cp.WriterID, cp, &progress, store.Outcome{StopReason: "end_turn"}); err != nil {
 		t.Fatal(err)
 	}
 	h := answerHandler(st, memory.New())
 	q := newTaskResponses(t.Context())
-	alice := store.Person{Issuer: "test", Subject: "alice"}
-	bob := store.Person{Issuer: "test", Subject: "bob"}
 	free, err := q.pages.Acquire(ctx, alice, historyBytes, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -655,13 +870,12 @@ func TestFollowUpsWithoutRoom(t *testing.T) {
 	database := storetest.New(t)
 	ctx, st, turn, _ := recordedTurnIn(t, database)
 	stream := uuid.New()
-	storetest.Exec(t, database, `insert into session_work (session_id, stream_id, start_seq, charged_to, parent, cancellable, state, id)
+	storetest.Exec(t, database, `insert into session_work (session_id, stream_id, start_seq, origin_id, parent, cancellable, state, id)
 		values ($1, $2, 1, $3, 's', false, 'running', gen_random_uuid())`, turn.SessionID, stream, turn.ID)
 	body := `{"data":{"text":"` + strings.Repeat("x", 200<<10) + `"}}`
 	storetest.Exec(t, database, `insert into session_events (session_id, stream_id, seq, harness_id, work, name, body)
 		values ($1, $2, 1, $2, 1, 'message.delta', $3)`, turn.SessionID, stream, []byte(body))
 	h := answerHandler(st, memory.New())
-	alice := store.Person{Issuer: "test", Subject: "alice"}
 	for _, test := range []struct {
 		name string
 		left int64

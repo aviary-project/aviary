@@ -32,10 +32,21 @@ create table session_events (
     name text not null,
     received_at timestamptz not null default now(),
     body bytea not null,
-    -- What lists show of an event that has more: without long fields and
-    -- the bytes of media.
-    brief bytea,
+    -- Where the rest of its long values is, if it has any.
+    bodies jsonb,
     primary key (session_id, stream_id, seq)
+);
+
+-- As turn_bodies, but any number of events of the stream can name a body, and
+-- none lets go of it.
+create table session_bodies (
+    session_id uuid not null references sessions (id) on delete cascade,
+    owner uuid not null,
+    body text not null check (body <> ''),
+    start_byte bigint not null check (start_byte >= 0),
+    data bytea not null check (octet_length(data) between 1 and 65536),
+    digest bytea not null check (octet_length(digest) = 32),
+    primary key (session_id, owner, body, start_byte)
 );
 
 -- Read the output of one command without the output recorded beside it.
@@ -62,7 +73,8 @@ create table session_work (
     -- so that a list can continue across Runner streams.
     id uuid not null,
     turn_id uuid,
-    charged_to uuid not null,
+    -- The turn that began it, or if that is not known the last one by then.
+    origin_id uuid not null,
     parent text,
     child text,
     terminal_session text,
@@ -73,8 +85,6 @@ create table session_work (
 
     state text not null,
     stop_reason text,
-    -- Its later output was not kept.
-    output_truncated boolean not null default false,
     started_at timestamptz not null default now(),
     ended_at timestamptz,
     cancel_issuer text,
@@ -100,7 +110,7 @@ create index session_work_ended on session_work (session_id, ended_at, id) where
 create index session_work_exits on session_work (session_id, stream_id, ended_at)
     where terminal_id is not null and state = 'idle';
 -- A response that the agent began by itself follows a turn.
-create index session_work_responses on session_work (session_id, charged_to, id) where parent is not null;
+create index session_work_responses on session_work (session_id, origin_id, id) where parent is not null;
 create index session_work_usage on session_work (started_at) where total_tokens is not null;
 
 create table session_questions (
@@ -125,14 +135,22 @@ create unique index session_questions_id on session_questions (session_id, id);
 create index session_questions_open on session_questions (session_id) where outcome is null;
 
 -- +goose StatementBegin
-create function aviary_lose_activity(target uuid) returns void language plpgsql as $$
+-- The reason tells why nobody can say how the work went, if anything does.
+create function aviary_lose_activity(target uuid, reason text) returns void language plpgsql as $$
 begin
-    update session_work set state = 'unknown', ended_at = now()
+    update session_work set state = 'unknown', stop_reason = reason, ended_at = now()
     where session_id = target and ended_at is null;
     update session_questions set outcome = 'unknown'
     where session_id = target and outcome is null;
     delete from session_children where session_id = target;
-    perform aviary_release_generation(target, true);
+    -- The sandbox may have died while it sent a body. A stream that goes on
+    -- can still name what it sent.
+    delete from session_bodies b using (
+        select distinct owner, body from session_bodies s where session_id = target and not exists (
+            select from session_receivers r where r.session_id = target and r.listening and r.stream_id = s.owner)
+        except select e.stream_id, n->>'body' from session_events e, jsonb_array_elements(e.bodies) n
+        where e.session_id = target and e.bodies is not null) unnamed
+    where b.session_id = target and b.owner = unnamed.owner and b.body = unnamed.body;
 end
 $$;
 -- +goose StatementEnd
@@ -143,7 +161,7 @@ begin
     update session_receivers set listening = false, busy = false, tail_until = null, model_until = null, lost_at = now()
     where session_id = new.id and listening;
     if found then
-        perform aviary_lose_activity(new.id);
+        perform aviary_lose_activity(new.id, null);
     end if;
     return null;
 end
@@ -200,9 +218,10 @@ $$;
 drop function aviary_caller(uuid);
 drop trigger end_receiver on sessions;
 drop function aviary_close_receiver();
-drop function aviary_lose_activity(uuid);
+drop function aviary_lose_activity(uuid, text);
 drop table session_questions;
 drop table session_work;
 drop table session_children;
+drop table session_bodies;
 drop table session_events;
 drop table session_receivers;

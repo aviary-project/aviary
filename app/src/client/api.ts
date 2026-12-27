@@ -2,6 +2,7 @@
 // responses, as its reference describes them.
 import { EventSourceParserStream } from "eventsource-parser/stream";
 import type { Fetch } from "../platform/platform.ts";
+import { addressed, bodyPath } from "./bodies.ts";
 import { limited } from "./limited.ts";
 
 // How callers sign in to the API.
@@ -25,6 +26,8 @@ export interface Me {
   admin: boolean;
   // The caller's roles, by the names of the spaces in which it has one.
   roles?: Record<string, Role>;
+  // Whether a turn of theirs has not ended, or background work goes on.
+  working?: boolean;
 }
 
 export type Role = "editor" | "member";
@@ -362,10 +365,13 @@ export function waits(session: Session): boolean {
 }
 
 // Whether a turn of the session is not over, which keeps it from being ended.
+// Ending it is the way out of a turn whose stop nobody could confirm.
 export function busy(session: Session): boolean {
   return (
     !!session.waiting_turn_id ||
-    (!!session.last_turn && !session.last_turn.ended_at)
+    (!!session.last_turn &&
+      !session.last_turn.ended_at &&
+      session.last_turn.execution !== "quarantined")
   );
 }
 
@@ -397,6 +403,27 @@ export interface TurnState {
   parent_turn?: string;
 }
 
+// What a turn in the queue waits for: an earlier turn of its session, one of
+// its sender's sessions that are at work, as many as limit lets be so at
+// once, or a worker with room. A turn that has left the queue waits for
+// nothing. Only the sender is told which sessions.
+export interface Queued {
+  waits_for?: "turn" | "sender" | "worker";
+  limit?: number;
+  sessions?: ActiveSession[];
+}
+
+// A session that is at work, by its agent and that one's space, and what keeps
+// it so: a turn, what goes on beside the turns, or a terminal, a command or a
+// transfer of files that a person has open.
+export interface ActiveSession {
+  id: string;
+  agent_id: string;
+  space: string;
+  title: string;
+  at: ("turn" | "background" | "workspace")[];
+}
+
 // What the agent of a session asked of another over A2A: the turn that its
 // message began, and the session of that turn.
 export interface Call {
@@ -404,26 +431,31 @@ export interface Call {
   session: Session;
 }
 
-export interface Source {
+// A long value, of which an item or an event has only the beginning, or
+// nothing: its place as a JSON Pointer, the text that has the whole of it, and
+// how many bytes of that text are of the value.
+export interface Body {
+  at: string;
+  body: string;
+  end: number;
+  sha256?: string;
+  // The text follows what is at the place, as the head of a data URL.
+  appends?: boolean;
+  // The text is the JSON of the value.
+  json?: boolean;
+}
+
+// A long value of a turn's item, by its number from 1. The turn itself, with
+// its message and why it failed, is 0.
+export interface Excerpt extends Body {
   turn_id: string;
   item: number;
-  field: string;
-  generation: number;
-  end: number;
-}
-export interface Excerpt extends Source {
-  format: "utf8" | "json" | "blocks" | "binary";
-  sha256?: string;
-  no_diff?: boolean;
-  preview?: string;
+  // Whether a message has files that its beginning does not tell of.
   media?: boolean;
-  // There is nothing to read: the server had no room to keep it.
-  dropped?: boolean;
 }
 export interface ItemPage {
   surface_requests?: SurfaceRequest[];
   items?: Item[];
-  sources?: Source[];
   excerpts?: Excerpt[];
   revision?: number;
   next_item?: number;
@@ -478,8 +510,6 @@ export interface Work {
   ended_at?: string;
   // Whether the harness can stop this work alone.
   cancellable?: boolean;
-  // Whether later output of a command was not kept.
-  output_truncated?: boolean;
   // Whether a response goes on with the turn that it follows, whose own work
   // ended right before it, and what it took, once it has ended.
   continues?: boolean;
@@ -492,17 +522,14 @@ export interface Work {
   events?: WorkEvents;
 }
 
-// An event of work, as those of a turn are. omitted has the size of each
-// field of a tool call that a list leaves out, and dropped that of each that
-// the server had no room to keep. A file in a long content has its size there
-// in place of its bytes.
+// An event of work, as those of a turn are, and the long values that its data
+// has not.
 export interface WorkEvent {
   seq: number;
   type: string;
   at: string;
   data: Record<string, unknown>;
-  omitted?: Record<string, number>;
-  dropped?: Record<string, number>;
+  bodies?: Body[];
 }
 
 // Events of work, in order, the positions that they cover, and whether
@@ -522,6 +549,7 @@ export interface WorkApproval extends Pick<
   "id" | "tool_call" | "options" | "option_id"
 > {
   work_id?: string;
+  bodies?: Body[];
   asked_at: string;
   answered_at?: string;
   confirm_by?: string;
@@ -689,7 +717,8 @@ export interface AnswerItem {
   surface: string;
   request?: string;
   text?: string;
-  action?: { name: string; context?: Record<string, unknown> };
+  // It is null where the button sent more than an item has.
+  action?: { name: string; context?: Record<string, unknown> } | null;
   answered_by?: Person;
 }
 
@@ -708,7 +737,6 @@ export interface Approval {
   type: "approval";
   id: string;
   tool_call?: Omit<ToolCall, "type">;
-  tool_call_json?: string;
   options?: ApprovalOption[];
   waiting?: boolean;
   answer?: Message;
@@ -767,13 +795,11 @@ export interface ToolCall {
 // picture or a sound with its bytes, in base64, what a file is named and
 // where it is, or a file with its text or its bytes.
 export interface Block {
-  bytes?: Blob;
-  // How large the block's file is, in bytes, and where the file is read, if
-  // the block may have come without it. The server had no room to keep one
-  // that was dropped.
+  // How large the block's file is, in bytes, where the file is read, and what
+  // tells it from others, if the block came without it.
   size?: number;
   url?: string;
-  dropped?: boolean;
+  digest?: string;
   // image, audio, resource_link, or resource.
   type: string;
   data?: string;
@@ -1065,7 +1091,9 @@ export class Api {
       `/v1/sessions/${encodeURIComponent(session)}/turns?${query}`,
       signal,
     );
-    return listed.turns;
+    return listed.turns.map((turn) =>
+      addressed(turn, turnPath(session, turn.id)),
+    );
   }
 
   // A page of what the session's agent asked of others, newest first: what
@@ -1086,7 +1114,13 @@ export class Api {
       `/v1/sessions/${encodeURIComponent(session)}/turns?turn=${encodeURIComponent(id)}`,
       signal,
     );
-    return page.turns.find((turn) => turn.id === id) ?? null;
+    const turn = page.turns.find((turn) => turn.id === id);
+    return turn ? addressed(turn, turnPath(session, id)) : null;
+  }
+
+  // What the turn waits for in the queue, as this moment has it.
+  queued(session: string, id: string, signal?: AbortSignal): Promise<Queued> {
+    return this.#get(`${turnPath(session, id)}/queue`, signal);
   }
 
   async items(
@@ -1097,54 +1131,44 @@ export class Api {
   ): Promise<ItemPage> {
     const query = new URLSearchParams({ revision: String(turn.revision ?? 0) });
     if (after) query.set("after", String(after));
-    const page = await this.#get<ItemPage>(
-      `/v1/sessions/${encodeURIComponent(session)}/turns/${encodeURIComponent(turn.id)}/items?${query}`,
-      signal,
-    );
+    const base = turnPath(session, turn.id);
+    const page = await this.#get<ItemPage>(`${base}/items?${query}`, signal);
     if (
       page.revision !== (turn.revision ?? 0) ||
       (page.next_item !== undefined &&
         (!page.items?.length || page.next_item !== after + page.items.length))
     )
       throw new Error("The turn changed. Reload the conversation.");
-    return page;
+    return addressed(page, base, after);
   }
 
-  // One field of a turn, or a part of it.
-  source(
-    session: string,
-    ref: Excerpt,
+  // The text of a long value of what is at the base, a turn, a work or a
+  // request, or the rest of it from a byte on.
+  body(
+    base: string,
+    ref: Body,
     start = 0,
-    end = ref.end,
     signal?: AbortSignal,
-  ): Promise<Blob> {
-    const query = new URLSearchParams({
-      item: String(ref.item),
-      field: ref.field,
-      generation: String(ref.generation),
-      end: String(ref.end),
-    });
-    const partial = start !== 0 || end !== ref.end;
+  ): Promise<string> {
     return this.#file(async () => {
-      const response = await this.#ask(
-        `/v1/sessions/${encodeURIComponent(session)}/turns/${encodeURIComponent(ref.turn_id)}/source?${query}`,
-        {
-          signal,
-          headers: partial ? { Range: `bytes=${start}-${end - 1}` } : undefined,
-        },
-      );
+      const response = await this.#ask(bodyPath(base, ref), {
+        signal,
+        headers: start > 0 ? { Range: `bytes=${start}-` } : undefined,
+      });
+      const range = `bytes ${start}-${ref.end - 1}/${ref.end}`;
       if (
-        (!partial && response.status !== 200) ||
-        (partial &&
-          (response.status !== 206 ||
-            response.headers.get("content-range") !==
-              `bytes ${start}-${end - 1}/${ref.end}`))
+        start > 0
+          ? response.status !== 206 ||
+            response.headers.get("content-range") !== range
+          : response.status !== 200
       )
-        throw new Error("Unexpected range of turn data.");
-      const body = await response.blob();
-      if (body.size !== end - start)
-        throw new Error("The full field could not be read.");
-      return body;
+        throw new Error("Unexpected range of the value.");
+      const bytes = await response.arrayBuffer();
+      if (bytes.byteLength !== ref.end - start)
+        throw new Error("The whole value could not be read.");
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        bytes,
+      );
     });
   }
 
@@ -1192,11 +1216,6 @@ export class Api {
     );
   }
 
-  // The event of the work with all that it has.
-  workEvent(session: string, work: string, seq: number): Promise<WorkEvent> {
-    return this.#get(`${workOf(session, work)}/events/${seq}`);
-  }
-
   // Asks the harness to stop the work alone. The work has ended only once
   // the session's stream tells so.
   cancelWork(session: string, work: string): Promise<Work> {
@@ -1209,11 +1228,9 @@ export class Api {
     approval: string,
     option: string,
   ): Promise<WorkApproval> {
-    return this.#send(
-      "POST",
-      `/v1/sessions/${encodeURIComponent(session)}/approvals/${encodeURIComponent(approval)}`,
-      { body: { option_id: option } },
-    );
+    return this.#send("POST", approvalPath(session, approval), {
+      body: { option_id: option },
+    });
   }
 
   // The responses that the agent began by itself after the turn, before the
@@ -1270,34 +1287,47 @@ export class Api {
   }
 
   // Keeps the file for a message to the agent to name. The API refuses a
-  // file that is larger than the installation allows.
+  // file that is larger than the installation allows. While it has too much
+  // to do, or the person has sent it a lot at once, the file goes again.
   async upload(
     agent: string,
     file: File,
     signal?: AbortSignal,
   ): Promise<Uploaded> {
     const query = new URLSearchParams({ name: file.name });
-    const response = await this.#ask(
-      `/v1/agents/${encodeURIComponent(agent)}/files?${query}`,
-      {
-        method: "POST",
-        headers: {
-          accept: "application/json",
-          "content-type": file.type || "application/octet-stream",
-        },
-        body: file,
-        signal,
-      },
-    );
-    return (await response.json()) as Uploaded;
+    for (let pause = 1000; ; pause = Math.min(2 * pause, 15_000)) {
+      signal?.throwIfAborted();
+      try {
+        const response = await this.#ask(
+          `/v1/agents/${encodeURIComponent(agent)}/files?${query}`,
+          {
+            method: "POST",
+            headers: {
+              accept: "application/json",
+              "content-type": file.type || "application/octet-stream",
+            },
+            body: file,
+            signal,
+          },
+        );
+        return (await response.json()) as Uploaded;
+      } catch (error) {
+        const later =
+          error instanceof ApiError &&
+          ["request_busy", "storage_rate"].includes(error.code);
+        if (!later) throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, pause));
+    }
   }
 
   // The bytes of a file that a message or an event names by the URL, or with
-  // first as many of them from its beginning. They are read at the API's
-  // address here, whichever address the URL has for it.
+  // first as many of them from its beginning, or from its end if that is
+  // negative. They are read at the API's address here, whichever address the
+  // URL has for it.
   read(url: string, first?: number, signal?: AbortSignal): Promise<Read> {
-    const { pathname } = new URL(url, "http://api.invalid");
-    return this.#file(() => this.#bytes(pathname, first, signal));
+    const { pathname, search } = new URL(url, "http://api.invalid");
+    return this.#file(() => this.#bytes(pathname + search, first, signal));
   }
 
   // A page of the directory at the path of the session's workspace, or of
@@ -1336,10 +1366,8 @@ export class Api {
     signal?: AbortSignal,
   ): Promise<Read & { version?: string }> {
     const query = new URLSearchParams({ path });
-    return this.#bytes(
-      `${workspaceOf(session)}/content?${query}`,
-      first,
-      signal,
+    return this.#patiently(() =>
+      this.#bytes(`${workspaceOf(session)}/content?${query}`, first, signal),
     );
   }
 
@@ -1604,20 +1632,28 @@ export class Api {
     })();
   }
 
-  // Reads a file of a conversation when few enough others are read. The API
-  // is asked again if it has no room, as when other windows read too.
-  #file<T>(read: () => Promise<T>): Promise<T> {
-    return this.#few(async () => {
-      for (let wait = 200; ; wait *= 2) {
-        try {
-          return await read();
-        } catch (error) {
-          const busy = error instanceof ApiError && error.status === 429;
-          if (!busy || wait > 2000) throw error;
-        }
-        await new Promise((resolve) => setTimeout(resolve, wait));
+  // Reads, and again after each of the pauses, in milliseconds, if the API has
+  // no room, as when many windows read at once. Nobody else tries a read again
+  // for that.
+  async #patiently<T>(
+    read: () => Promise<T>,
+    pauses = [1000, 2000, 4000],
+  ): Promise<T> {
+    for (const pause of pauses) {
+      try {
+        return await read();
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 429)) throw error;
       }
-    });
+      await new Promise((resolve) => setTimeout(resolve, pause));
+    }
+    return read();
+  }
+
+  // Reads a file of a conversation when few enough others are read. Those that
+  // other windows read are over soon.
+  #file<T>(read: () => Promise<T>): Promise<T> {
+    return this.#few(() => this.#patiently(read, [200, 400, 800, 1600]));
   }
 
   // Sends the request, and resolves with the answer if the API took it.
@@ -1641,7 +1677,7 @@ export class Api {
     const send = this.#fetch;
     const response = await send(this.#base + path, {
       ...(first !== undefined && {
-        headers: { range: `bytes=0-${first - 1}` },
+        headers: { range: `bytes=${first < 0 ? first : `0-${first - 1}`}` },
       }),
       signal,
     });
@@ -1656,23 +1692,21 @@ export class Api {
   }
 
   async #get<T>(path: string, signal?: AbortSignal): Promise<T> {
-    const response = await this.#ask(path, {
-      headers: { accept: "application/json" },
-      signal,
-    });
-    return (await response.json()) as T;
+    return (await this.#read<T>(path, signal)).value;
   }
 
   // Reads what is at the path, with the version that the answer names.
-  async #read<T>(path: string, signal?: AbortSignal): Promise<Versioned<T>> {
-    const response = await this.#ask(path, {
-      headers: { accept: "application/json" },
-      signal,
+  #read<T>(path: string, signal?: AbortSignal): Promise<Versioned<T>> {
+    return this.#patiently(async () => {
+      const response = await this.#ask(path, {
+        headers: { accept: "application/json" },
+        signal,
+      });
+      return {
+        value: (await response.json()) as T,
+        version: response.headers.get("etag") ?? undefined,
+      };
     });
-    return {
-      value: (await response.json()) as T,
-      version: response.headers.get("etag") ?? undefined,
-    };
   }
 
   // Sends a request that changes something, and resolves with the answer,
@@ -1704,6 +1738,15 @@ export class Api {
 // The path of the requests about the session's workspace.
 function workspaceOf(session: string): string {
   return `/v1/sessions/${encodeURIComponent(session)}/workspace`;
+}
+
+// The path of a turn of the session, and of an open request of its work, where
+// their long values are.
+export function turnPath(session: string, turn: string): string {
+  return `/v1/sessions/${encodeURIComponent(session)}/turns/${encodeURIComponent(turn)}`;
+}
+export function approvalPath(session: string, approval: string): string {
+  return `/v1/sessions/${encodeURIComponent(session)}/approvals/${encodeURIComponent(approval)}`;
 }
 
 // The path of the requests about a work of the session.

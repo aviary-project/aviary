@@ -403,7 +403,7 @@ func TestSessionsInTheBackground(t *testing.T) {
 	agent := st.agentOf("opencode")
 	work := func(session uuid.UUID, kind, name string, ended bool) {
 		t.Helper()
-		storetest.Exec(t, st.database, `insert into session_work (session_id, stream_id, start_seq, id, charged_to, `+kind+`, cancellable, state, ended_at)
+		storetest.Exec(t, st.database, `insert into session_work (session_id, stream_id, start_seq, id, origin_id, `+kind+`, cancellable, state, ended_at)
 			values ($1, gen_random_uuid(), 1, gen_random_uuid(), $1, $2, false, 'running', case when $3 then now() end)`, session, name, ended)
 	}
 	quiet, over, works, responds, failed := st.sessionOf(agent.ID), st.sessionOf(agent.ID), st.sessionOf(agent.ID), st.sessionOf(agent.ID), st.sessionOf(agent.ID)
@@ -478,7 +478,7 @@ func TestRequestStats(t *testing.T) {
 	asked(second, "completed", 48, 500, nil)
 	asked(quiet, "completed", -5, 2000, nil)
 	asked(waits, "queued", 40, 3, nil)
-	storetest.Exec(t, st.database, `insert into session_work (session_id, stream_id, start_seq, id, charged_to, parent, cancellable, state, started_at, ended_at, total_tokens, input_tokens, output_tokens, cached_read_tokens)
+	storetest.Exec(t, st.database, `insert into session_work (session_id, stream_id, start_seq, id, origin_id, parent, cancellable, state, started_at, ended_at, total_tokens, input_tokens, output_tokens, cached_read_tokens)
 		values ($1, $1, 1, gen_random_uuid(), $1, 'p', false, 'idle', $2, $2, 40, 40, 0, 30)`, quiet, at(30))
 
 	until := at(48)

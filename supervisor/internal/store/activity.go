@@ -58,7 +58,8 @@ func startReceiver(ctx context.Context, tx pgx.Tx, session, turn uuid.UUID, pos 
 		return ErrChanged
 	}
 	// StartTurn already holds the session lock. A replacement process
-	// cannot finish work accepted by its predecessor.
+	// cannot finish work accepted by its predecessor, and is not held back
+	// by a loss of what that one told.
 	var stream, harness uuid.UUID
 	var through int64
 	err := tx.QueryRow(ctx, `select stream_id, harness_id, through from session_receivers
@@ -67,7 +68,7 @@ func startReceiver(ctx context.Context, tx pgx.Tx, session, turn uuid.UUID, pos 
 		return err
 	}
 	if stream != uuid.Nil && (stream != pos.ID || harness != pos.Harness) {
-		if _, err = tx.Exec(ctx, `select aviary_lose_activity($1)`, session); err != nil {
+		if _, err = tx.Exec(ctx, `select aviary_lose_activity($1, null)`, session); err != nil {
 			return err
 		}
 	}
@@ -89,7 +90,7 @@ func startReceiver(ctx context.Context, tx pgx.Tx, session, turn uuid.UUID, pos 
 		tail_until = case when r.stream_id = $2 and r.harness_id = $3 then r.tail_until end,
 		model_until = case when r.stream_id = $2 and r.harness_id = $3 then r.model_until end,
 		lost_at = null, recover_by = least(excluded.recover_by, case when r.harness_id = $3 then r.recover_by end)
-		where r.lost_at is null or r.sandbox_uid is distinct from excluded.sandbox_uid`,
+		where r.lost_at is null or r.harness_id <> $3`,
 		session, pos.ID, pos.Harness, turn, pos.Through, through, until)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrSessionLost
@@ -137,8 +138,8 @@ func (s *Store) AwaitModel(ctx context.Context, session uuid.UUID) error {
 	return err
 }
 
-// A sleeping session may still need its last generation grant settled.
-// The receiver retires it before attempting to connect to the Runner.
+// The receiver of a session that sleeps with nothing left to receive is
+// among them too. It retires before connecting to the Runner.
 func (s *Store) Receiving(ctx context.Context) ([]uuid.UUID, error) {
 	rows, err := s.pool.Query(ctx, `select r.session_id from session_receivers r
 		join sessions s on s.id = r.session_id
@@ -190,10 +191,10 @@ func (s *Store) InterruptReceiver(ctx context.Context, r Receiver, until time.Ti
 			select id, sandbox_state, sandbox_sleep_lease_until from sessions where id = $1 for share
 		)
 		update session_receivers r set recover_by = least(recover_by, $4)
-		from actor s where r.session_id = s.id and r.stream_id = $2 and r.control_seq = $3 and r.listening
+		from actor s where r.session_id = s.id and r.stream_id = $2 and r.harness_id = $5 and r.control_seq = $3 and r.listening
 		and (r.busy or r.through < r.required_through or
 			(s.sandbox_state is distinct from 'asleep' and
-			(s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())))`, r.Session, r.ID, r.Control, until)
+			(s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())))`, r.Session, r.ID, r.Control, until, r.Harness)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrChanged
 	}
@@ -214,7 +215,7 @@ func (s *Store) LoseReceiver(ctx context.Context, r Receiver) error {
 	if tag.RowsAffected() != 1 {
 		return ErrChanged
 	}
-	if _, err = tx.Exec(ctx, `select aviary_lose_activity($1)`, r.Session); err != nil {
+	if _, err = tx.Exec(ctx, `select aviary_lose_activity($1, null)`, r.Session); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -222,8 +223,8 @@ func (s *Store) LoseReceiver(ctx context.Context, r Receiver) error {
 
 // LoseActivity gives up what the sandbox does between turns, before the
 // sandbox goes back to a snapshot: its processes then repeat a part of the
-// stream or have never had it.
-func (s *Store) LoseActivity(ctx context.Context, session uuid.UUID, uid string) error {
+// stream or have never had it. The work keeps the reason, if there is one.
+func (s *Store) LoseActivity(ctx context.Context, session uuid.UUID, uid, reason string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -234,7 +235,7 @@ func (s *Store) LoseActivity(ctx context.Context, session uuid.UUID, uid string)
 	if err != nil || tag.RowsAffected() == 0 {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `select aviary_lose_activity($1)`, session); err != nil {
+	if _, err = tx.Exec(ctx, `select aviary_lose_activity($1, nullif($2, ''))`, session, reason); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -243,20 +244,9 @@ func (s *Store) LoseActivity(ctx context.Context, session uuid.UUID, uid string)
 // A prompt can time out before the first event announcing its child arrives.
 // Recheck the prefix at retirement even if the receiver appeared idle.
 func (s *Store) RetireReceiver(ctx context.Context, r Receiver) (bool, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `update session_receivers r set listening = false, tail_until = null, model_until = null, recover_by = null
+	tag, err := s.pool.Exec(ctx, `update session_receivers r set listening = false, tail_until = null, model_until = null, recover_by = null
 		where session_id = $1 and stream_id = $2 and control_seq = $3 and listening and not busy
 		and through >= required_through and greatest(tail_until, model_until, '-infinity') <= now()
 		and exists (select from turns t where t.id = r.turn_id and t.ended_at is not null)`, r.Session, r.ID, r.Control)
-	if err != nil || tag.RowsAffected() == 0 {
-		return false, err
-	}
-	if _, err = tx.Exec(ctx, `select aviary_release_generation($1, false)`, r.Session); err != nil {
-		return false, err
-	}
-	return true, tx.Commit(ctx)
+	return err == nil && tag.RowsAffected() != 0, err
 }

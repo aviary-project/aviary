@@ -122,9 +122,10 @@ runner:
   # harnesses. Changes apply to new sessions.
   image: ""
   # Milliseconds for which the runner gathers what an agent says or thinks
-  # before it reports it as one event. Larger batches reduce the number
-  # of live updates. 0 reports each piece as it comes.
-  batchMilliseconds: 0
+  # before it reports it as one event, so that an agent that says a letter at
+  # a time costs no more than one that says a line. Larger batches reduce the
+  # number of live updates. 0 reports each piece as it comes.
+  batchMilliseconds: 50
 
 # Each session runs in a sandbox of its own: a Substrate actor that runs the
 # agent's harness in gVisor, with its own home at /home.
@@ -177,30 +178,44 @@ workers:
     limits: {cpu: "8", memory: 16Gi}
 
 limits:
-  # Maximum queued turns across all Supervisors. For queues of at least
-  # two, each signed-in sender must leave one place per 64 (rounded up)
-  # for others. With 500 places, one sender can use 492. 0 disables both
-  # limits.
+  # Sessions that the workers hold for one signed-in sender at once: those
+  # with a running turn, background work or an open terminal. Later turns
+  # wait in the queue. The sender also leaves the last place on the workers
+  # to others. 0 disables both, as for an application that sends the
+  # messages of all its users with one service token.
+  maxActiveSessionsPerSender: 10
+  # Queued turns across all Supervisors, and of one signed-in sender, who
+  # also leaves one place per 64 (rounded up) of the shared queue to others.
+  # 0 disables that limit alone, and for a sender the places left too.
   maxQueuedTurns: 500
+  maxQueuedTurnsPerSender: 100
   # Per sender across Supervisors. Without sign-in, callers share one
   # allowance. Set any limit to 0 to disable that check.
-  # New turns and uploads, and bytes written. Both refill continuously.
+  # New turns and uploads, and the bytes of their messages and files. Both
+  # refill continuously.
   storageActionsPerMinute: 1024
   storageBytesPerMinute: 1073741824
-  # Logical record bytes (including file metadata) and uploaded file bytes.
-  # Existing tasks can finish even if their output crosses a limit.
-  maxRecordBytesPerSender: 1073741824
-  maxFileBytesPerSender: 4294967296
+  # Logical record bytes (including file metadata) and uploaded file bytes
+  # that are kept. Existing tasks can finish even if their output crosses a
+  # limit.
+  maxRecordBytesPerSender: 0
+  maxFileBytesPerSender: 0
   # Seconds a turn may stay queued before it expires. 0 means no limit.
-  maxQueueWaitSeconds: 120
+  maxQueueWaitSeconds: 3600
   # Seconds a turn may take after it leaves the queue to reach its harness,
   # including waking the sandbox and pulling the harness image onto the
-  # worker. 0 means no limit.
+  # worker. Waking the sandbox later, such as for an approval, may take as
+  # long, and at least 30 seconds. 0 means no limit.
   maxStartupSeconds: 120
   # Seconds a turn may run after it leaves the queue, not counting the time
   # it waits for a person's answer. Recovery and stop confirmation have
-  # separate deadlines. Must be positive.
-  maxTurnSeconds: 1800
+  # separate deadlines. 0 means no limit.
+  maxTurnSeconds: 0
+  # Seconds a turn may go without progress: without anything that its harness
+  # tells of the agent, its subagents or its commands. The time does not count
+  # while a person is asked or another agent that the turn called is at work.
+  # 0 means no limit.
+  maxStallSeconds: 3600
   # Bytes of a request that sends an agent a message, at most, with the bytes
   # of the files and pictures in it. The database keeps each message. Larger
   # files are uploaded for a message to name.

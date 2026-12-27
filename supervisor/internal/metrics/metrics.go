@@ -30,20 +30,24 @@ type Metrics struct {
 	tokens   *prometheus.CounterVec
 	refused  *prometheus.CounterVec
 	approved *prometheus.HistogramVec
+	crashed  *prometheus.CounterVec
+	open     prometheus.Gauge
+	busy     prometheus.Counter
+	held     prometheus.Counter
 }
 
 // Reasons for Refused.
 const (
-	StorageFull      = "storage_full"
-	StorageRate      = "storage_rate"
-	QueueFull        = "queue_full"
-	SenderQueueFull  = "sender_queue_full"
-	DelegationLimit  = "delegation_limit"
-	SenderWorkerFull = "sender_worker_full"
+	StorageFull        = "storage_full"
+	StorageRate        = "storage_rate"
+	QueueFull          = "queue_full"
+	SenderQueueFull    = "sender_queue_full"
+	DelegationLimit    = "delegation_limit"
+	DelegationDeadlock = "delegation_deadlock"
 )
 
 var (
-	refusals = []string{QueueFull, SenderQueueFull, SenderWorkerFull, DelegationLimit, StorageFull, StorageRate}
+	refusals = []string{QueueFull, SenderQueueFull, DelegationLimit, DelegationDeadlock, StorageFull, StorageRate}
 	// The states in which a turn that ran can end.
 	ranStates  = []string{store.TurnCompleted, store.TurnFailed, store.TurnCancelled}
 	tokenKinds = []string{"input", "output", "thought", "cached_read", "cached_write"}
@@ -74,7 +78,7 @@ func New(harnesses []string) *Metrics {
 		waited: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "aviary_turn_queue_duration_seconds",
 			Help:    "Time that a turn waited in the queue, from its message or from the end of the turns before it in its session until dispatch, in seconds.",
-			Buckets: []float64{0.1, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600},
+			Buckets: []float64{0.1, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1200, 1800, 3600},
 		}, []string{"harness"}),
 		startup: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "aviary_turn_startup_duration_seconds",
@@ -109,14 +113,33 @@ func New(harnesses []string) *Metrics {
 			Help:    "Time that a turn waited for a person to answer the approval requests of its harness, in seconds. outcome is the kind of the option selected for the request that the wait ended with, cancelled if the request was cancelled before anyone answered, or other for a kind that the Agent Client Protocol does not define.",
 			Buckets: []float64{1, 5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600},
 		}, []string{"harness", "outcome"}),
+		crashed: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "aviary_sandboxes_crashed_total",
+			Help: "Number of crashed sandboxes that went back to their last snapshot, by reason: out_of_memory, or other.",
+		}, []string{"reason"}),
+		open: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "aviary_open_connections",
+			Help: "Number of event streams, terminals, file transfers, calls waiting for their task and requests waiting for a sandbox that this Supervisor holds open.",
+		}),
+		busy: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "aviary_requests_refused_total",
+			Help: "Number of requests that this Supervisor refused with request_busy.",
+		}),
+		held: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "aviary_output_held_seconds_total",
+			Help: "Time for which turns and background work that this Supervisor follows had more output than their pace lets through.",
+		}),
 	}
 	m.registry.MustRegister(
-		m.queue, m.followed, m.ended, m.waited, m.startup, m.ran, m.events, m.bytes, m.tokens, m.refused, m.approved,
+		m.queue, m.followed, m.ended, m.waited, m.startup, m.ran, m.events, m.bytes, m.tokens, m.refused, m.approved, m.crashed, m.open, m.busy, m.held,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
 	for _, reason := range refusals {
 		m.refused.WithLabelValues(reason)
+	}
+	for _, reason := range []string{store.FailureOutOfMemory, otherCrash} {
+		m.crashed.WithLabelValues(reason)
 	}
 	for _, harness := range harnesses {
 		m.followed.WithLabelValues(harness)
@@ -152,6 +175,17 @@ func (m *Metrics) Handler() http.Handler {
 // it.
 func (m *Metrics) Accepted(queued int) {
 	m.queue.Observe(float64(queued))
+}
+
+const otherCrash = "other"
+
+// Crashed counts a crashed sandbox that went back to its last snapshot.
+func (m *Metrics) Crashed(outOfMemory bool) {
+	reason := otherCrash
+	if outOfMemory {
+		reason = store.FailureOutOfMemory
+	}
+	m.crashed.WithLabelValues(reason).Inc()
 }
 
 // Following counts a turn that this Supervisor follows, until the returned
@@ -210,6 +244,32 @@ func (m *Metrics) Approved(harness, outcome string, waited time.Duration) {
 		outcome = "other"
 	}
 	m.approved.WithLabelValues(harness, outcome).Observe(waited.Seconds())
+}
+
+// Opened counts a connection that stays open, until the returned function is
+// called.
+func (m *Metrics) Opened() (closed func()) {
+	m.open.Inc()
+	return m.open.Dec
+}
+
+// DatabaseWait tells how long uses of the database have waited for a
+// connection, in all.
+func (m *Metrics) DatabaseWait(waited func() time.Duration) {
+	m.registry.MustRegister(prometheus.NewCounterFunc(prometheus.CounterOpts{
+		Name: "aviary_database_wait_seconds_total",
+		Help: "Time for which requests and the work of this Supervisor have waited for a connection to the database.",
+	}, func() float64 { return waited().Seconds() }))
+}
+
+// Busy counts a request that found no place.
+func (m *Metrics) Busy() {
+	m.busy.Inc()
+}
+
+// HeldBack adds a time for which the pace of a stream held back output.
+func (m *Metrics) HeldBack(held time.Duration) {
+	m.held.Add(held.Seconds())
 }
 
 // Refused records that a message was not accepted as a turn.

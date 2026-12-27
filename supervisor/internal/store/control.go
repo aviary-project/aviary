@@ -26,9 +26,11 @@ type TurnClock struct {
 	Started            bool
 	Waited             time.Duration
 	Waiting, Cancelled *time.Time
-	Deadline           *time.Time
-	StopControlSeq     int64
-	Replay             ReplayTarget
+	// Limit is the failure of a turn that a limit asked to stop, at Cancelled.
+	Limit          *Failure
+	Deadline       *time.Time
+	StopControlSeq int64
+	Replay         ReplayTarget
 }
 
 func clockOf(row db.Turn) TurnClock {
@@ -37,6 +39,9 @@ func clockOf(row db.Turn) TurnClock {
 		Replay: ReplayTarget{Through: uint64(row.ReplayThrough), Finished: row.ReplayFinished}}
 	if row.DispatchedAt != nil {
 		c.Dispatched = *row.DispatchedAt
+	}
+	if row.LimitReason != nil {
+		c.Limit = &Failure{Reason: *row.LimitReason, Message: *row.LimitMessage}
 	}
 	if row.StopControlSeq != nil {
 		c.StopControlSeq = *row.StopControlSeq
@@ -60,29 +65,41 @@ func (s *Store) TurnClock(ctx context.Context, turnID, writer uuid.UUID) (TurnCl
 }
 
 // BeginTurnReplay retains the advertised position across a disconnect or
-// writer change. Only a paused execution needs a recovery deadline.
-func (s *Store) BeginTurnReplay(ctx context.Context, from TurnCheckpoint, target ReplayTarget, deadline *time.Time) (TurnCheckpoint, error) {
+// writer change.
+func (s *Store) BeginTurnReplay(ctx context.Context, from TurnCheckpoint, target ReplayTarget) (TurnCheckpoint, error) {
 	return from.advanced(s.queries.BeginTurnReplay(ctx, db.BeginTurnReplayParams{
 		ID: from.turnID, Writer: from.WriterID, Revision: from.revision,
-		Through: int64(target.Through), Finished: target.Finished, Deadline: deadline,
+		Through: int64(target.Through), Finished: target.Finished,
 	}))
 }
 
-// CompleteTurnReplay releases the recovery deadline after verification,
-// unless an answer or the Runner's shutdown still needs confirmation.
-func (s *Store) CompleteTurnReplay(ctx context.Context, from TurnCheckpoint, runnerStopping bool) (TurnCheckpoint, *time.Time, error) {
-	row, err := s.queries.CompleteTurnReplay(ctx, db.CompleteTurnReplayParams{
-		ID: from.turnID, Writer: from.WriterID, Revision: from.revision, RunnerStopping: runnerStopping,
-	})
-	next, err := from.advanced(row.RecordRevision, err)
-	return next, row.ControlDeadline, err
-}
-
-// SetRecoveryDeadline starts a bounded recovery or clears it after progress.
+// SetRecoveryDeadline starts a bounded recovery or, with nil, ends it.
 func (s *Store) SetRecoveryDeadline(ctx context.Context, from TurnCheckpoint, deadline *time.Time) (TurnCheckpoint, error) {
 	return from.advanced(s.queries.SetRecoveryDeadline(ctx, db.SetRecoveryDeadlineParams{
 		ID: from.turnID, Writer: from.WriterID, Revision: from.revision, Deadline: deadline,
 	}))
+}
+
+// LimitTurn asks the turn to stop, as a person's cancellation does, and has
+// it fail with the limit once it has stopped. It returns when it asked.
+func (s *Store) LimitTurn(ctx context.Context, from TurnCheckpoint, limit Failure) (TurnCheckpoint, time.Time, error) {
+	row, err := s.queries.LimitTurn(ctx, db.LimitTurnParams{
+		ID: from.turnID, Writer: from.WriterID, Revision: from.revision,
+		Reason: limit.Reason, Message: strings.ReplaceAll(limit.Message, "\x00", ""),
+	})
+	next, err := from.advanced(row.RecordRevision, err)
+	if err != nil {
+		return next, time.Time{}, err
+	}
+	return next, *row.CancelRequestedAt, nil
+}
+
+// StalledFor returns for how long the turn has gone without progress, out of
+// the time that its runner counted. A runner does not know of the turns that
+// its own began: while one of them goes on, their result can still come.
+func (s *Store) StalledFor(ctx context.Context, id uuid.UUID, counted time.Duration) (time.Duration, error) {
+	stalled, err := s.queries.StalledFor(ctx, db.StalledForParams{ID: id, Counted: counted.Seconds()})
+	return seconds(stalled), err
 }
 
 type StopDecision struct {
@@ -107,6 +124,13 @@ func (s *Store) QuarantineTurn(ctx context.Context, from TurnCheckpoint) error {
 		return ErrChanged
 	}
 	return err
+}
+
+// FirstUnfinished returns the number of the session's first turn that has not
+// ended, or of the one after its last. The turns before it stay ended.
+func (s *Store) FirstUnfinished(ctx context.Context, session uuid.UUID) (int, error) {
+	seq, err := s.queries.FirstUnfinished(ctx, session)
+	return int(seq), err
 }
 
 func (s *Store) SessionStopping(ctx context.Context, session uuid.UUID) (bool, error) {

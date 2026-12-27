@@ -1,8 +1,11 @@
 package driver
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -11,34 +14,11 @@ import (
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/turnrecord"
 )
-
-func TestReplayByteLimit(t *testing.T) {
-	block := make([]byte, (1<<20)-len("hidden"))
-	for _, name := range []string{"finished", "failed", "hidden"} {
-		for _, extra := range []int{0, 1} {
-			var sent uint64
-			receive := limitedOutput(func(e sandbox.Event) error { sent = e.Seq; return nil })
-			const last = store.MaxTurnBytes >> 20
-			for seq := uint64(1); seq < last; seq++ {
-				if err := receive(sandbox.Event{Seq: seq, Name: "hidden", Data: block}); err != nil {
-					t.Fatal(seq, err)
-				}
-			}
-			err := receive(sandbox.Event{Seq: last, Name: name, Data: make([]byte, (1<<20)-len(name)+extra)})
-			if name == "hidden" || extra != 0 {
-				if !errors.Is(err, errOutputLimit) || sent != last-1 {
-					t.Fatal(name, extra, sent, err)
-				}
-			} else if err != nil || sent != last {
-				t.Fatal(name, sent, err)
-			}
-		}
-	}
-}
 
 // Count both calls into the reader's callback and completed sends. A full
 // stream can hold one more parsed event, but cannot read the following one.
@@ -92,6 +72,34 @@ func TestStreamReadAhead(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The metric has all of the time, and the log tells once a minute whose it is.
+func TestOutputHeldBack(t *testing.T) {
+	var logged bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	defer slog.SetDefault(before)
+	synctest.Test(t, func(t *testing.T) {
+		m := metrics.New(nil)
+		d := &Driver{metrics: m}
+		session, ada := uuid.New(), store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
+		held := d.heldBack(t.Context(), session, ada, "background")
+		for range 90 {
+			held(time.Second)
+			time.Sleep(time.Second)
+		}
+		response := httptest.NewRecorder()
+		m.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
+		if !strings.Contains(response.Body.String(), "\naviary_output_held_seconds_total 90\n") {
+			t.Error("the metric does not have all of the time")
+		}
+		lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
+		who := " session=" + session.String() + " turn=background sender=ada "
+		if len(lines) != 2 || !strings.Contains(lines[0], who+"held=1s") || !strings.Contains(lines[1], who+"held=1m0s") {
+			t.Errorf("logged %q", lines)
+		}
+	})
 }
 
 type blockedPublication struct {

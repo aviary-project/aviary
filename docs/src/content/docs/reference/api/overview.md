@@ -74,7 +74,8 @@ if the installation names one in `auth.cli`.
   "subject": "f3b1c2d4",
   "name": "ada",
   "admin": false,
-  "roles": {"default": "member", "team-a": "editor"}
+  "roles": {"default": "member", "team-a": "editor"},
+  "working": true
 }
 ```
 
@@ -85,6 +86,7 @@ if the installation names one in `auth.cli`.
 | `name` | The caller's name, from the claim that `auth.nameClaim` names, if the token has one. |
 | `admin` | True for administrators and when sign-in is disabled. |
 | `roles` | The caller's roles, `editor` or `member`, by the names of the spaces in which it has one. |
+| `working` | True while the caller has a turn that has not ended, queued turns included, or background work. A client that renews its token meanwhile and sends a request with it keeps that work [authorized](../../operate/sign-in.md#users-tokens). |
 
 ## Who may call what
 
@@ -113,14 +115,19 @@ lack permission to change it receive `403 forbidden`.
 
 ## Concurrent requests
 
-Each Supervisor handles up to 64 concurrent requests and up to 32 per
+Each Supervisor works on up to 64 requests at once, and up to 32 per
 signed-in caller. An agent calling on someone's behalf shares that
-caller's limit. The Supervisor reserves extra capacity for A2A answers
-and cancellations.
+caller's limit. Further requests wait a few seconds for their turn and are
+then refused with `429 request_busy`. A2A cancellations do not wait in this
+line, and neither do answers of up to 64 KiB.
 
-Open event streams count until they close. Each range request counts
-as a separate download. Large request bodies, history pages and downloads
-can reach their own limits sooner.
+Requests that stay open count apart from those: event streams, terminals,
+file transfers, A2A calls that wait for their task, and requests that wait
+for a sandbox to wake up. Each Supervisor holds up to 1,024, and up to 512
+per signed-in caller. Beyond that it refuses them without a wait.
+
+Each range request counts as a separate download. Large request bodies,
+history pages and downloads can reach their own limits sooner.
 
 ## Errors
 
@@ -144,11 +151,12 @@ for programs and a `message` for people:
 | 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |
 | 409 | `provider_in_use` | An agent uses the provider. |
-| 410 | `source_expired` | The requested [turn field](./sessions.md#reading-more-of-a-turn) version is unavailable. Read the turn again. |
+| 410 | `body_gone` | The [long value](./sessions.md#long-values) has changed. Read the turn again. |
 | 412 | `changed` | The resource changed since the caller read it: see [Changes by others](./registry.md#changes-by-others). |
 | 413 | `too_large` | The request's body is too large. |
 | 415 | `unsupported_media_type` | The request's body is not JSON, or does not say so. |
-| 416 | `invalid_range` | Request one byte range within the file or turn field. |
+| 416 | `invalid_range` | Request one byte range within the file or the long value. |
+| 422 | `not_base64` | The [long value](./sessions.md#long-values) is no file in base64. Read it without `decode`. |
 | 429 | `request_busy` | The request did not start. Reduce concurrency and retry later. |
 | 429 | `storage_rate` | The upload exceeds the sender's [creation rate](../configuration.md#storage-per-sender). Retry later. |
 | 429 | `storage_full` | The upload exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |

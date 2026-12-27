@@ -168,7 +168,7 @@ func (s *Service) userToken(ctx context.Context, origin store.Origin) (string, e
 	case err != nil:
 		return "", failed(ctx, "read the token of a turn's sender", err)
 	case !found:
-		return "", status.Error(codes.PermissionDenied, "the token of the turn's sender has expired: the sender's next message brings a new one")
+		return "", status.Error(codes.PermissionDenied, "the token of the turn's sender has expired: a new one comes once they open Aviary or send a message")
 	}
 	token, err := s.Keys.Open(sealed, origin.Owner.TokenPlace())
 	if err != nil {
@@ -278,17 +278,17 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 	return &credprovider.FetchSecretResponse{OpaqueBytes: []byte(value)}, nil
 }
 
-// Keep the lookup and any follow-up wait under the same admission.
-// Opening a credential can involve an external secret store.
 func (s *Service) providerFor(ctx context.Context, id string, sessionID uuid.UUID, what asked) (store.Origin, store.Provider, error) {
-	release, err := s.store.SandboxRequest(ctx, sessionID)
-	if err != nil {
-		return store.Origin{}, store.Provider{}, failed(ctx, "admit gateway lookup", err)
-	}
-	defer release()
+	ctx = store.BySandbox(ctx, sessionID)
 	origin, provider, err := s.store.RunningProvider(ctx, sessionID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
+		// A background command cannot use the provider by itself. When it ends,
+		// the agent asks its model about it, and that request can arrive before
+		// the Supervisor has read that it ended, behind all that it printed.
+		if r, err := s.store.Receiver(ctx, sessionID); err == nil && r.Busy {
+			return store.Origin{}, store.Provider{}, status.Error(codes.Unavailable, "only a background command runs in the session, as far as is known yet")
+		}
 		return store.Origin{}, store.Provider{}, status.Error(codes.PermissionDenied, "no turn runs in the session")
 	case err != nil:
 		return store.Origin{}, store.Provider{}, failed(ctx, "look up the running turn of a session", err)
@@ -315,12 +315,7 @@ func (s *Service) providerFor(ctx context.Context, id string, sessionID uuid.UUI
 // statuses: PermissionDenied and NotFound refuse the request, and Unavailable
 // means that it may succeed later.
 func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID uuid.UUID, to sandbox.Host) ([]store.Header, error) {
-	release, err := s.store.SandboxRequest(ctx, sessionID)
-	if err != nil {
-		return nil, failed(ctx, "admit gateway lookup", err)
-	}
-	origin, server, err := s.store.RunningMcpServer(ctx, sessionID, serverID)
-	release()
+	origin, server, err := s.store.RunningMcpServer(store.BySandbox(ctx, sessionID), sessionID, serverID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		slog.InfoContext(ctx, "request to an MCP server sent without its headers, since no turn with the server on runs in the session",

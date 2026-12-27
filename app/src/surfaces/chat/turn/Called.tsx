@@ -10,8 +10,8 @@ import { Icon } from "../../../ui/Icon.tsx";
 import { Mark } from "../../../ui/Mark.tsx";
 import { useNow } from "../../../ui/now.ts";
 import { lasted } from "../../../ui/when.ts";
-import { agentQuery, agentsQuery } from "../../agents/queries.ts";
-import { nameOf } from "../background.ts";
+import { useAgent } from "../../agents/queries.ts";
+import { nameOf, unsure } from "../background.ts";
 import { askedQuery, stateOfCall } from "../called.ts";
 import styles from "./Called.module.css";
 
@@ -122,7 +122,7 @@ function Subagent({
       ) : (
         <span className={styles.state}>
           {work.state === "unknown"
-            ? "Outcome unknown"
+            ? unsure(work)
             : work.stop_reason === "cancelled"
               ? "Stopped"
               : lasted(work.started_at, work.ended_at)}
@@ -138,13 +138,7 @@ function Asked({ call }: { call: Call }) {
   const api = useApi();
   const me = useMe();
   const { turn, session } = call;
-  const agents = useQuery(agentsQuery(api, space)).data;
-  const here = agents?.find((agent) => agent.id === session.agent_id);
-  const elsewhere = useQuery({
-    ...agentQuery(api, session.agent_id),
-    enabled: !!agents && !here,
-  }).data?.value;
-  const agent = here ?? elsewhere;
+  const agent = useAgent(session.agent_id);
   const name = agent?.name ?? "Unknown agent";
   const asked = useQuery(askedQuery(api, session.id, turn.id)).data;
   const state = stateOfCall(call, actsIn(me, session));

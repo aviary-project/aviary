@@ -17,12 +17,21 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
+	"golang.org/x/time/rate"
 )
 
 const (
 	// eventLimit is the most bytes of an event. Clients get each event of a
 	// turn in a line of a stream, and may not read a much longer one.
-	eventLimit = 8 << 20
+	eventLimit = 2 << 20
+	// fullSpeed is how many bytes of an event stream are read in a second at
+	// most, after as many at once. A runner keeps to a pace of its own, which
+	// is no faster. One that does not cannot take the Supervisor's time from
+	// other sessions.
+	fullSpeed = 8 << 20
+	// lineCost is what a line counts beside its bytes, so that the four lines
+	// of an event count a KiB more than those, as they do in the runner.
+	lineCost = 256
 	// told is the timeout of requests that the runner answers at once.
 	told = 30 * time.Second
 )
@@ -48,7 +57,7 @@ var ErrInvalidEvent = errors.New("invalid runner event")
 
 // ErrEventTooLarge is returned by Replay for an event that is larger than an
 // event may be. Reading the events again returns it again.
-var ErrEventTooLarge = errors.New("the runner sent an event larger than 8 MiB")
+var ErrEventTooLarge = errors.New("the runner sent an event larger than 2 MiB")
 
 // Runner is a client of the runner in a sandbox. Its responses come from the
 // sandbox, which the agent controls, so they are not trusted.
@@ -72,12 +81,6 @@ func RunnerAt(address string) *Runner {
 	return &Runner{address: address, http: stream, quiet: time.Minute}
 }
 
-// OutputLimit covers the entire replay log, including the terminal event.
-type OutputLimit struct {
-	Events int64 `json:"events"`
-	Bytes  int64 `json:"bytes"`
-}
-
 // Turn is a turn as the runner receives it. The runner starts a new harness
 // for a turn whose instructions, environment or MCP servers differ from those
 // that the running harness started with.
@@ -96,16 +99,15 @@ type Turn struct {
 	// agent's model.
 	Environment map[string]string `json:"environment"`
 	// McpServers are the MCP servers that the harness can use in the turn.
-	McpServers  []McpServer `json:"mcp_servers,omitempty"`
-	OutputLimit OutputLimit `json:"output_limit,omitzero"`
+	McpServers []McpServer `json:"mcp_servers,omitempty"`
 	// BatchMilliseconds is how long the runner gathers what the agent says
 	// or thinks before it reports it as one event. With zero, it reports
 	// each piece that the harness sends.
 	BatchMilliseconds int64 `json:"batch_milliseconds,omitempty"`
-	// ResourcesMilliseconds is how often the runner reports how much of the
-	// sandbox's CPU and memory is in use while the turn runs. With zero, it
-	// reports none.
-	ResourcesMilliseconds int64 `json:"resources_milliseconds,omitempty"`
+	// SampleMilliseconds is how often the runner reports how much of the
+	// sandbox's CPU and memory is in use while the turn runs, and counts how
+	// long the turn goes without progress. With zero, it does neither.
+	SampleMilliseconds int64 `json:"sample_milliseconds,omitempty"`
 	// Surfaces gives the harness the runner's MCP server, whose tool draws
 	// surfaces in the conversation, and the skill that teaches it to draw.
 	Surfaces bool `json:"surfaces,omitempty"`
@@ -221,7 +223,10 @@ func (r *Runner) Exec(ctx context.Context, query url.Values) (*websocket.Conn, e
 	return conn, nil
 }
 
-func (r *Runner) readEvents(ctx context.Context, after uint64, each func(Event) error, open func(context.Context) (*http.Response, error)) error {
+// readEvents passes on the events that follow the position. held is called
+// with the time for which more of them was held back, by the runner to keep to
+// its pace or here.
+func (r *Runner) readEvents(ctx context.Context, after uint64, each func(Event) error, held func(time.Duration), open func(context.Context) (*http.Response, error)) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	// The runner sends keepalives on an idle stream, so silence means that
@@ -236,16 +241,33 @@ func (r *Runner) readEvents(ctx context.Context, after uint64, each func(Event) 
 	defer answer.Body.Close()
 	lines := bufio.NewScanner(answer.Body)
 	lines.Buffer(nil, eventLimit)
+	speed, reported := rate.NewLimiter(fullSpeed, fullSpeed), time.Now()
 	var event Event
 	for lines.Scan() {
 		silence.Reset(r.quiet)
 		line := lines.Bytes()
+		// A timer for every line would take longer than most have to wait.
+		if wait := speed.ReserveN(time.Now(), len(line)+lineCost).Delay(); wait > 10*time.Millisecond {
+			select {
+			case <-ctx.Done():
+				return r.cut(ctx, ctx.Err())
+			case <-time.After(wait):
+			}
+			held(wait)
+		}
 		if len(line) == 0 {
 			// A blank line ends an event. Blocks without an event name, such
 			// as comments, are skipped.
 			whole := event
 			event = Event{}
-			if whole.Name == "" {
+			switch {
+			case whole.Name == "":
+				continue
+			case whole.Name == "held" && whole.Seq == 0:
+				// It cannot have been longer than since the last time.
+				milliseconds, _ := strconv.ParseInt(string(whole.Data), 10, 64)
+				held(min(max(0, time.Duration(milliseconds)*time.Millisecond), time.Since(reported)))
+				reported = time.Now()
 				continue
 			}
 			if whole.Seq != after+1 || whole.Seq == 0 || whole.Seq > math.MaxInt64 || !json.Valid(whole.Data) {

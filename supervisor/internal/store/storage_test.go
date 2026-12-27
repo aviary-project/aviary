@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -151,27 +150,23 @@ func TestStorageUntilFileCleanup(t *testing.T) {
 func TestStorageCheckpoint(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	st.Store = st.WithStorageLimits(store.StorageLimits{RecordBytes: 4 * 4096, BytesPerMinute: 4 * 4096})
+	st.Store = st.WithStorageLimits(store.StorageLimits{RecordBytes: 5 * 4096, BytesPerMinute: 4 * 4096})
 	turn := st.running(st.session())
 	writer := uuid.New()
 	before := st.claim(turn.ID, writer)
 	tool := func(n int) turnrecord.Change {
-		return turnrecord.Change{Seq: 1, Header: json.RawMessage(`{"id":"t","type":"tool_call"}`), Fields: map[string]turnrecord.Field{"output": {Format: turnrecord.UTF8, Data: []byte(strings.Repeat("a", n))}}}
+		return storetest.Change(1, `{"type":"tool_call","id":"t","output":"`+strings.Repeat("a", n)+`"}`)
 	}
-	large := tool(8192)
-	saved, err := st.SaveTurnCheckpoint(ctx, writer, before, progress(1, 1, []turnrecord.Change{large}))
+	saved, err := st.SaveTurnCheckpoint(ctx, writer, before, progress(1, 1, []turnrecord.Change{tool(3 * 4096)}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Person{}, "", 0); !errors.Is(err, store.ErrStorageFull) {
 		t.Fatal(err)
 	}
-	// Replacement reduces retained bytes, but is a new write. A retry with
-	// the old revision must not apply the delta twice.
-	small := tool(1024)
-	start := textChange(0, "", "a")
-	start.Seq = 2
-	delta := progress(2, 2, []turnrecord.Change{small, start})
+	// Replacement reduces retained bytes. A retry with the old revision
+	// must not apply the delta twice.
+	delta := progress(2, 2, []turnrecord.Change{tool(1024), textItem(2, "", "", "a")})
 	next, err := st.SaveTurnCheckpoint(ctx, writer, saved, delta)
 	if err != nil {
 		t.Fatal(err)
@@ -179,17 +174,20 @@ func TestStorageCheckpoint(t *testing.T) {
 	if _, err := st.SaveTurnCheckpoint(ctx, writer, saved, delta); !errors.Is(err, store.ErrChanged) {
 		t.Fatal(err)
 	}
-	part := textChange(1, "", "bc")
-	part.Seq = 2
-	if _, err := st.SaveTurnCheckpoint(ctx, writer, next, progress(3, 3, []turnrecord.Change{part})); err != nil {
+	if _, err := st.SaveTurnCheckpoint(ctx, writer, next, progress(3, 3, []turnrecord.Change{textItem(2, "a", "", "bc")})); err != nil {
 		t.Fatal(err)
 	}
-	got := rows(t, st.database, "select records from storage_accounts")
-	if len(got) != 1 || got[0] != fmt.Sprint(8192+len(small.Header)+1024+len(start.Header)+3) {
+	const kept = `(select sum(octet_length(item::text) + octet_length(fields::text)) from turn_items) + (select sum(octet_length(data)) from turn_bodies)`
+	if got := rows(t, st.database, "select records - 8192, records - 8192 = "+kept+", "+kept+" between 1027 and 2200 from storage_accounts"); len(got) != 1 || !strings.HasSuffix(got[0], " true true") {
 		t.Fatalf("retained after replacing and appending: %v", got)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Person{}, "", 0); !errors.Is(err, store.ErrStorageRate) {
-		t.Fatalf("replacing the large item refunded its writes: %v", err)
+	// Output took more than is left of the minute's allowance, which only
+	// what clients send counts toward: two turns before, and one more.
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Person{}, "", 0); err != nil {
+		t.Fatalf("output counted as written by the sender: %v", err)
+	}
+	if got := rows(t, st.database, "select written between 2 * 4096 and 3 * 4096 from storage_accounts"); got[0] != "true" {
+		t.Fatal("the sender's messages were not counted")
 	}
 }
 
@@ -198,19 +196,20 @@ func TestStorageRunnerMessageID(t *testing.T) {
 	st := open(t)
 	session := st.session()
 	turn := st.running(session)
-	id := `"` + strings.Repeat("가", 28000) + `"`
-	start := textChange(0, id, "a")
-	cp, err := st.SaveTurnCheckpoint(ctx, st.writer, turn.Checkpoint, progress(1, 1, []turnrecord.Change{start}))
+	id := `"` + strings.Repeat("가", 20000) + `"`
+	cp, err := st.SaveTurnCheckpoint(ctx, st.writer, turn.Checkpoint, progress(1, 1, []turnrecord.Change{textChange("", id, "a")}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	last := progress(2, 2, []turnrecord.Change{textChange(1, id, "bc")})
+	last := progress(2, 2, []turnrecord.Change{textChange("a", id, "bc")})
 	if _, err := st.FinishTurnRecord(ctx, st.writer, cp, &last, store.Outcome{StopReason: "end_turn"}); err != nil {
 		t.Fatal(err)
 	}
-	written := len(start.Header) + len(id) + len("abc")
-	if got := rows(t, st.database, "select written from turn_storage where written > 0"); fmt.Sprint(got) != fmt.Sprintf("[%d]", written) {
-		t.Fatalf("written after append = %v, want %d", got, written)
+	// Its ID and each part of the text are kept once.
+	once := len(id) + len("abc")
+	var item int
+	if _, err := fmt.Sscan(rows(t, st.database, "select octet_length(item::text) + octet_length(fields::text) from turn_items")[0], &item); err != nil {
+		t.Fatal(err)
 	}
 
 	check := func(want int) {
@@ -219,7 +218,7 @@ func TestStorageRunnerMessageID(t *testing.T) {
 			t.Fatalf("retained = %v, want %d", got, want)
 		}
 	}
-	check(2*4096 + written)
+	check(2*4096 + once + item)
 	if _, err := st.EndSession(ctx, session, ""); err != nil {
 		t.Fatal(err)
 	}

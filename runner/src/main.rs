@@ -34,7 +34,7 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::control::{Command, Rejection};
-use crate::turn::{Events, Outcome, Runner};
+use crate::turn::{Events, Next, Outcome, Runner};
 
 mod a2ui;
 mod confine;
@@ -187,12 +187,37 @@ impl IntoResponse for Rejection {
 
 fn stream(events: Events) -> Sse<impl Stream<Item = Result<sse::Event, Infallible>>> {
     let stream = futures::stream::unfold(events, |mut events| async move {
-        let (seq, event) = events.next().await?;
-        let sent = sse::Event::default()
-            .id(seq.to_string())
-            .event(event.name)
-            .data(event.data);
-        Some((Ok(sent), events))
+        let next = events.next().await?;
+        Some((Ok(sent(next)), events))
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+fn sent(next: Next) -> sse::Event {
+    match next {
+        Next::Event(seq, event) => sse::Event::default()
+            .id(seq.to_string())
+            .event(event.name)
+            .data(event.data),
+        // Not one of the numbered events.
+        Next::Held(time) => sse::Event::default()
+            .event("held")
+            .data(time.as_millis().to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn the_time_that_events_were_held_back_has_no_number() {
+        let held = sent(Next::Held(Duration::from_millis(1500)));
+        let events = futures::stream::iter([Ok::<_, Infallible>(held)]);
+        let body = Sse::new(events).into_response().into_body();
+        let sent = to_bytes(body, usize::MAX).await.unwrap();
+        assert_eq!(sent, "event: held\ndata: 1500\n\n");
+    }
 }

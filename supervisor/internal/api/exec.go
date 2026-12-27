@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/coder/websocket"
 
-	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/sandbox"
 )
 
@@ -51,6 +49,8 @@ var (
 		"the session has no sandbox: its next message gets one")
 	errNoRoom = refusal(http.StatusServiceUnavailable, "no_room",
 		"no worker has room for the session's sandbox; retry later")
+	errSenderFull = refusal(http.StatusServiceUnavailable, "sender_worker_full",
+		"your other sessions that are at work use all the places that you may have; wait for one of them, or stop its work")
 	errSandboxBusy = refusal(http.StatusServiceUnavailable, "sandbox_busy",
 		"the session's sandbox is busy, retry later")
 )
@@ -71,19 +71,15 @@ func (a *api) exec(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	workspace, err := a.driver.Workspace(ctx, session.ID, personOf(ctx))
-	switch {
-	case errors.Is(err, driver.ErrNoSandbox):
-		return errNoSandbox
-	case errors.Is(err, sandbox.ErrNoWorker):
-		return errNoRoom
-	case errors.Is(err, sandbox.ErrCrashed), errors.Is(err, sandbox.ErrOperating):
-		return errSandboxBusy
-	case err != nil:
+	// What the command says passes through.
+	if err := a.stayOpen(ctx); err != nil {
+		return err
+	}
+	workspace, err := a.workspaceOf(r, session)
+	if err != nil {
 		return err
 	}
 	defer workspace.Close()
-	finishLookup(ctx)
 	ctx = workspace.Context
 	asked := url.Values{}
 	for _, name := range []string{"command", "tty", "stdin"} {

@@ -16,23 +16,42 @@ Only the destination can confirm whether it took effect.
 
 ## A session is quarantined
 
-Aviary could not confirm that a turn stopped. Later turns stay queued.
-You cannot answer the turn or open its workspace.
+Aviary could not confirm that a turn stopped, as when it cannot reach the
+session's sandbox. The agent's files are kept. Later turns stay queued, and
+you cannot answer the turn or open its workspace.
 
 1. Find `stop unconfirmed, session quarantined` in the Supervisor logs.
    Identify the session, turn, reason and actor UID.
 2. Restore connectivity to PostgreSQL, the event log and Substrate.
-   Aviary checks again and releases the session once it confirms the stop
-   and saves the result.
-3. If the session stays blocked, compare the actor UID in Substrate with
-   `actor_uid` in the log. **If either UID is missing or they differ,
-   leave the actor alone.** Another sandbox can have the same name.
-   Ask the Substrate operator to locate the original actor.
+   Aviary keeps asking. Once the sandbox answers, Aviary ends what still
+   runs the turn, saves the result and releases the session.
+3. If the sandbox does not come back, cancel the queued turns and
+   [end the session](../reference/api/sessions.md). It ends at once. The
+   sandbox is deleted with its files as soon as Substrate can, and the turn
+   ends then. The owner of the session can do this too.
 
-Deleting the original sandbox can destroy its files and memory. If you
-accept that loss, require a matching UID on the delete request. Verify
-that the turn ended before retrying work. Never edit the database to
-release a session.
+If the turn does not end after that, compare the actor UID in Substrate with
+`actor_uid` in the log. If they differ, leave the actor alone and ask the
+Substrate operator to locate the original one. Verify that the turn ended
+before retrying work. Never edit the database to release a session.
+
+## Turns fail with `out_of_memory`
+
+The session's sandbox reached its memory limit, and Substrate ended it. The
+next turn wakes it as it was when it last slept: files that the agent wrote
+since are lost. Background work that ran in the sandbox ends with the same
+`stop_reason`, also while no turn ran.
+
+Have the agent do less at once, or give its harness a
+[larger sandbox](../reference/configuration.md#harnesses-and-sandboxes). To
+notice such crashes, watch
+[`aviary_sandboxes_crashed_total`](../reference/metrics.md#turns).
+
+The nodes of the workers need a kernel that reports
+[memory pressure](https://docs.kernel.org/accounting/psi.html) (PSI).
+Without it, a sandbox that runs out of memory can restart its worker. The
+other sandboxes on that worker then crash too, and turns fail with
+`sandbox_lost`.
 
 ## Messages are refused with `queue_full`
 
@@ -43,13 +62,21 @@ sleep sooner](./capacity.md).
 ## Messages are refused with `sender_queue_full`
 
 Wait for queued turns to start or cancel unneeded tasks. If users share
-a service credential, they share the [per-sender limit](../reference/configuration.md#per-sender-limit).
+a service credential, they share the [per-sender limit](../reference/configuration.md#per-sender-limits).
 Limit submissions per user in the application or have users sign in individually.
+
+## Turns stay queued
+
+The app shows below the message what it waits for. If it lists your other
+sessions, open one and wait for its turn, stop its [background
+work](../use/conversations.md#background-work), such as a development
+server, or close its terminal. If no worker has room, see
+[Capacity](./capacity.md).
 
 ## Turns end as `expired`
 
-The turn waited in the queue for longer than the installation allows,
-because no worker had room. See [Capacity](./capacity.md).
+The turn [stayed queued](#turns-stay-queued) for longer than the
+installation allows.
 
 ## Turns fail with `startup_timed_out`
 
@@ -61,6 +88,14 @@ pulls the first time it runs it. Raise the startup limit in
 "Waiting for session activity" means that the agent has changed while its
 [background work](../reference/api/sessions.md#background-work) goes on. Stop
 the work, or send the message again once it has ended.
+
+## Turns fail with `stalled`
+
+The harness reported nothing for as long as the installation allows, as when a
+command waits for input. The turn's last tool call shows where it stopped. The
+agent's files are kept, so a new message can go on from there. If commands
+take that long without printing anything, have them print their progress, or
+raise the limit in [Limits](../reference/configuration.md#limits).
 
 ## Turns fail with `harness_error`
 
@@ -101,6 +136,6 @@ session's turns stay in the database, marked as
 ## Turns fail partway where callers sign in
 
 A turn whose provider or MCP servers take [users' tokens](./sign-in.md#users-tokens)
-fails once its sender's token expires. The sender's next message brings a
-new token. Longer token lifetimes at the identity provider allow longer
-turns.
+fails once its sender's last token expires. Its requests to the model then get
+`403` with `egress denied`. Keep the app open while the turn runs, or give the
+provider or the server a key of its own.

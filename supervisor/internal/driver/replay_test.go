@@ -1,19 +1,25 @@
 package driver
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/sandbox/runnertest"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 	"aviary/supervisor/internal/turnrecord"
@@ -76,16 +82,228 @@ func TestRecordReplayHandoff(t *testing.T) {
 		t.Fatalf("end = %+v", got.ended)
 	}
 	s := checkpoint(t, i, owner, 6, 4)
-	status, err := runner.Inspect(ctx, owner.execution())
-	if err != nil || status.Through != int64(s.Checkpoint.RecordedSeq) ||
-		status.Generation.Bytes != s.Checkpoint.GeneratedBytes || status.Generation.Bytes <= before.Checkpoint.GeneratedBytes {
-		t.Fatalf("runner and checkpoint after handoff: %+v, %+v, %v", status, s.Checkpoint, err)
+	checkHistory(t, runner, owner, s.Checkpoint)
+	if s.Checkpoint.GeneratedBytes <= before.Checkpoint.GeneratedBytes {
+		t.Fatalf("counted %d bytes after %d", s.Checkpoint.GeneratedBytes, before.Checkpoint.GeneratedBytes)
 	}
-	if s.Turn.RecordIncomplete || len(s.Items) != 1 || string(s.Items[0].Item) != `{"type":"message","text":"he`+middle+`llo"}` || i.service.Activations() != 1 {
+	if s.Turn.RecordIncomplete || len(s.Items) != 1 || string(s.Items[0].Item) != `{"text":"he`+middle+`llo","type":"message"}` || i.service.Activations() != 1 {
 		t.Fatal("wrong replay or activation count")
 	}
 	if _, err := other.accept(ctx, packet(7, "resources.update", "{}"), time.Now()); !errors.Is(err, store.ErrTurnEnded) {
 		t.Fatal(err)
+	}
+}
+
+// checkHistory checks that the record is that of all that the runner told.
+func checkHistory(t *testing.T, runner *sandbox.Runner, r *run, saved store.TurnCheckpoint) {
+	t.Helper()
+	if err := runner.Confirm(ctx, r.execution(), int64(saved.RecordedSeq)); err != nil {
+		t.Fatal(err)
+	}
+	status, err := runner.Inspect(ctx, r.execution())
+	if err != nil || status.Through != int64(saved.RecordedSeq) || status.Digest != saved.Digest {
+		t.Fatalf("the runner has %+v, the record %+v, %v", status, saved, err)
+	}
+}
+
+// recordLong saves pieces of one message through the driver, and returns the
+// events that the runner has dropped then.
+func recordLong(t *testing.T, d *Driver, c *connection, given *runnertest.Turn, pieces int) int {
+	t.Helper()
+	for range pieces {
+		given.Tell("message.delta", map[string]string{"text": longPiece, "message_id": "m"})
+		applyNext(t, d, c)
+	}
+	return given.Confirmed()
+}
+
+// Each piece is saved by itself, and fifteen are more than confirmBytes.
+var longPiece = strings.Repeat("가", 24_000)
+
+// The runner drops what is saved, a part at a time. Whoever takes the turn
+// over is told only the rest again, and goes on from the database.
+func TestTakeoverAfterConfirmation(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	applyNext(t, d, c)
+	if n := recordLong(t, d, c, given, 14); n != 0 {
+		t.Fatalf("dropped %d events after less than a part", n)
+	}
+	if n := recordLong(t, d, c, given, 3); n != 16 {
+		t.Fatalf("dropped %d events, want what was saved with the fifteenth piece", n)
+	}
+	saved := checkpoint(t, i, r, 18, 18).Checkpoint
+	c.disconnect()
+
+	// Without the rest of the history the digest cannot match.
+	status, err := runner.Inspect(ctx, r.execution())
+	if err != nil || status.After != 16 {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+	status.Digest[0]++
+	other := &connection{}
+	if err := other.openRecord(t.Context(), d, r, runner, status, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	nextOutput(t, other)
+	if _, err := d.apply(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	nextOutput(t, other)
+	if _, err := d.apply(ctx, other); !errors.Is(err, turnrecord.ErrConflict) {
+		t.Fatalf("went on from another history: %v", err)
+	}
+	other.disconnect()
+	status.After, status.Through = 18, 18
+	if err := other.openRecord(t.Context(), d, r, runner, status, time.Minute); !errors.Is(err, turnrecord.ErrConflict) {
+		t.Fatalf("went on from another history with nothing left of it: %v", err)
+	}
+
+	if err := i.log.Leave(ctx, r.turn.ID, r.follower.id); err != nil {
+		t.Fatal(err)
+	}
+	next := i.driverWithLog(i.log)
+	owner := i.claim(next, r.turn.ID)
+	if _, err := runner.Adopt(ctx, owner.execution()); err != nil {
+		t.Fatal(err)
+	}
+	c = openRecording(t, next, owner, runner, time.Minute)
+	for range 2 {
+		if !readRecording(t, c, owner).replayed {
+			t.Fatal("took a saved event for a new one")
+		}
+	}
+	given.Tell("message.delta", map[string]string{"text": "end", "message_id": "m"})
+	if change := readRecording(t, c, owner); change.replayed || change.output == nil || change.output.Begins {
+		t.Fatalf("the next piece = %+v", change)
+	}
+	given.Tell("finished", finished)
+	if ended := readRecording(t, c, owner).ended; ended == nil || ended.State != store.TurnCompleted || ended.RecordIncomplete {
+		t.Fatalf("ended turn = %+v", ended)
+	}
+	got := checkpoint(t, i, owner, 20, 19)
+	if want := `{"text":"` + strings.Repeat(longPiece, 17) + `end","type":"message"}`; len(got.Items) != 1 || string(got.Items[0].Item) != want {
+		t.Fatal("the message is not whole")
+	}
+	if got.Checkpoint.GeneratedBytes <= saved.GeneratedBytes {
+		t.Fatal("the count of bytes did not go on")
+	}
+}
+
+// A runner keeps what it was not told is saved. However often writers stop
+// before they tell it, the next one does.
+func TestConfirmationAfterTakeovers(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	for attempt := range 3 {
+		c := openRecording(t, d, r, runner, time.Minute)
+		for c.recording.current.through < c.recording.target.Through || c.recording.repeated != nil {
+			applyNext(t, d, c)
+		}
+		if n := recordLong(t, d, c, given, 6); (n > 0) != (attempt == 2) {
+			t.Fatalf("writer %d left %d events dropped", attempt, n)
+		}
+		c.disconnect()
+	}
+}
+
+// Many small events fill a runner too, long before their bytes are many.
+func TestConfirmationOfSmallEvents(t *testing.T) {
+	for _, kind := range []string{"message.delta", "tool.call"} {
+		t.Run(kind, func(t *testing.T) {
+			i, d, r, runner := recordingTurn(t)
+			c := openRecording(t, d, r, runner, time.Minute)
+			given := i.service.Turn(t)
+			given.Tell("started", started)
+			const last = 4000
+			for n := 2; n <= last; n++ {
+				given.Tell(kind, map[string]string{"id": strconv.Itoa(n), "text": "x"})
+			}
+			for c.recording.current.through < last {
+				applyNext(t, d, c)
+			}
+			if n := given.Confirmed(); n < last/2 {
+				t.Fatalf("dropped %d of %d events", n, last)
+			}
+		})
+	}
+}
+
+// The log keeps the last outputs of a long turn. Whoever needs more reads
+// the record.
+func TestLogOfALongTurn(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	applyNext(t, d, c)
+	const pieces = 70 // about 5 MiB
+	recordLong(t, d, c, given, pieces)
+	next, err := i.events.Read(ctx, r.turn.ID, events.OutputID(1), 0)
+	if err != nil || len(next) == 0 {
+		t.Fatal(next, err)
+	}
+	if _, err := next[0].SequenceAfter(1); !errors.Is(err, events.ErrGap) {
+		t.Fatalf("the log still has output %s", next[0].ID)
+	}
+	if last, err := i.events.Tail(ctx, r.turn.ID); err != nil || last != events.OutputID(pieces+1) {
+		t.Fatal(last, err)
+	}
+}
+
+// A runner holds its harness back if nobody tells it what is saved, so a
+// lost confirmation counts as a lost runner. The next connection tells it
+// again. The lost one can still arrive, even while that opens.
+func TestLostConfirmation(t *testing.T) {
+	t.Run("never arrives", func(t *testing.T) { loseConfirmation(t, false) })
+	t.Run("arrives late", func(t *testing.T) { loseConfirmation(t, true) })
+}
+
+func loseConfirmation(t *testing.T, arrives bool) {
+	i := install(t)
+	target := i.service.Runners.Runner("actor")
+	var confirmations, streams atomic.Int32
+	var late atomic.Pointer[http.Request]
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.HasPrefix(body, []byte(`{"confirm"`)) && confirmations.Add(1) == 1 {
+			late.Store(req.Clone(ctx))
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if bytes.HasPrefix(body, []byte(`{"events"`)) {
+			streams.Add(1)
+			// The writer has read the status by now.
+			if lost := late.Swap(nil); lost != nil && arrives {
+				target.ServeHTTP(httptest.NewRecorder(), lost)
+			}
+		}
+		target.ServeHTTP(w, req)
+	}))
+	t.Cleanup(server.Close)
+	session := i.idle()
+	name := sandbox.ID("", session.ID)
+	driver := New(i.config, delayedRunner{i.service, name, sandbox.RunnerAt(server.URL)}, i.store, i.events, metrics.New(nil))
+	i.start(driver)
+	turn := i.send(driver, session, "a long answer")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	for range 20 {
+		given.Tell("message.delta", map[string]string{"text": longPiece})
+	}
+	given.Tell("finished", finished)
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted || ended.RecordIncomplete {
+		t.Fatalf("ended turn = %+v, failure = %+v", ended, ended.Failure)
+	}
+	if n := confirmations.Load(); n < 2 || streams.Load() < 2 || given.Confirmed() == 0 {
+		t.Fatalf("%d confirmations over %d streams, %d events dropped", n, streams.Load(), given.Confirmed())
+	}
+	if got := i.items(turn.ID); got != `[{"text":"`+strings.Repeat(longPiece, 20)+`","type":"message"}]` {
+		t.Fatal("the message is not whole")
 	}
 }
 
@@ -99,7 +317,7 @@ func TestRecordReplayRange(t *testing.T) {
 		after, through int64
 		reason         sandbox.Rejection
 	}{
-		{0, 1, sandbox.ReplayAhead}, {1, 3, sandbox.ReplayGap}, {3, 4, sandbox.ReplayGap},
+		{0, 1, sandbox.ReplayAhead}, {3, 4, sandbox.ReplayGap},
 	} {
 		status := sandbox.ExecutionStatus{Execution: r.execution(), State: sandbox.Active, After: test.after, Through: test.through}
 		if err := c.openRecord(ctx, d, r, runner, status, time.Minute); !refused(err, test.reason) {
@@ -345,19 +563,13 @@ data: {"id":"1","options":[{"id":"once"}]}
 		if c.recording.caughtUp() {
 			t.Fatal("missing advertised event")
 		}
-		if r.turn.Clock.Deadline == nil {
-			t.Fatal("no replay deadline")
-		}
-		if attempt == 0 {
-			first = *r.turn.Clock.Deadline
-		} else if c.recording.saved != before {
-			t.Fatalf("attempt %d wrote the same range again", attempt)
-		}
-		if step, at := c.plan(r, d.config, first.Add(-1)); step != waitForInput || !at.Equal(first) {
-			t.Fatalf("attempt %d: step %v, wake %v, want %v", attempt, step, at, first)
-		}
-		if step, at := c.plan(r, d.config, first); step != checkLimit {
-			t.Fatalf("attempt %d still waiting at original limit, next wake %v later", attempt, at.Sub(first))
+		if attempt > 0 {
+			if c.recording.saved != before {
+				t.Fatalf("attempt %d wrote the same range again", attempt)
+			}
+			if step, at := c.plan(r, d.config, first); step != checkLimit {
+				t.Fatalf("attempt %d still waiting at original limit, next wake %v later", attempt, at.Sub(first))
+			}
 		}
 		err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second))
 		if !errors.Is(err, errDisconnected) {
@@ -367,8 +579,15 @@ data: {"id":"1","options":[{"id":"once"}]}
 		if err := disconnected(r, err); err != nil {
 			t.Fatal(err)
 		}
-		if err := d.startRecovery(ctx, r, time.Now()); err != nil {
+		// The question can be over by the event that is missing.
+		since := time.Now()
+		if err := d.startRecovery(ctx, r, since); err != nil {
 			t.Fatal(err)
+		}
+		if attempt == 0 {
+			if first = since.Add(d.config.Recovery).Truncate(time.Microsecond); r.turn.Clock.Deadline == nil {
+				t.Fatal("no recovery deadline")
+			}
 		}
 		clock, err := i.store.TurnClock(ctx, r.turn.ID, r.follower.id)
 		if err != nil || clock.Deadline == nil || !clock.Deadline.Equal(first) || clock.Replay.Through != 3 {
@@ -395,10 +614,11 @@ func TestRecordReplayFinishBeforeCatchUp(t *testing.T) {
 	c = openRecording(t, d, r, runner, time.Minute)
 	readRecording(t, c, r)
 	readRecording(t, c, r)
-	if c.recording.prefix != nil || c.recording.caughtUp() {
+	if c.recording.repeated != nil || c.recording.caughtUp() {
 		t.Fatal("expected a verified prefix and an unread suffix")
 	}
 	c.disconnect()
+	d.config.CancelGrace, d.config.Sweep = 400*time.Millisecond, 50*time.Millisecond
 	d.giveUp(ctx, r, store.Failure{Reason: store.FailureTimedOut, Message: "expired"})
 	s := checkpoint(t, i, r, 2, 2)
 	if s.Checkpoint.GeneratedBytes != before.GeneratedBytes || s.Checkpoint.GeneratedBytes == 0 {
@@ -421,12 +641,15 @@ func TestRecordReplayWaitStartsDuringCatchUp(t *testing.T) {
 		t.Fatalf("running clock = %+v", s.Clock)
 	}
 	readRecording(t, c, r)
+	c.disconnect()
+	if err := d.startRecovery(ctx, r, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	waiting := checkpoint(t, i, r, 2, 2)
 	if waiting.Clock.Deadline == nil || waiting.Clock.Waiting == nil || waiting.Clock.Replay.Through != 3 {
 		t.Fatalf("paused clock = %+v", waiting.Clock)
 	}
 	first := *waiting.Clock.Deadline
-	c.disconnect()
 	given.Tell("context.update", map[string]int{"used": 45, "size": 200})
 	c = openRecording(t, d, r, runner, time.Minute)
 	revision := c.recording.saved.Revision()
@@ -440,30 +663,57 @@ func TestRecordReplayWaitStartsDuringCatchUp(t *testing.T) {
 		t.Fatal("partial replay bought more time", step)
 	}
 	readRecording(t, c, r)
-	done := checkpoint(t, i, r, 4, 2)
-	if done.Checkpoint.Revision() != revision+1 {
-		t.Fatal("expected one write for final output and replay completion")
+	if step, _ := c.plan(r, d.config, time.Now()); step != readInput || !c.recording.caughtUp() {
+		t.Fatal("did not settle the recovery", step)
 	}
-	if !c.recording.caughtUp() || done.Clock.Deadline != nil || done.Clock.Replay.Through != 0 || done.Clock.Waiting == nil {
+	readAnswers(t, d, r, c)
+	done := checkpoint(t, i, r, 4, 2)
+	if done.Checkpoint.Revision() != revision+2 {
+		t.Fatal("expected one write for the final output and one for the end of the recovery")
+	}
+	if done.Clock.Deadline != nil || done.Clock.Replay.Through != 0 || done.Clock.Waiting == nil {
 		t.Fatalf("caught up = %+v", done.Clock)
 	}
 	if at, _ := r.limit(d.config); !at.IsZero() {
 		t.Fatalf("timed a human wait: %v", at)
 	}
+	// The next time nothing is missing, and the turn only waits.
 	c.disconnect()
-	c = openRecording(t, d, r, runner, time.Minute)
-	if r.turn.Clock.Deadline == nil {
-		t.Fatal("unbounded prefix verification")
+	if err := d.startRecovery(ctx, r, time.Now()); err != nil {
+		t.Fatal(err)
 	}
+	c = openRecording(t, d, r, runner, time.Minute)
 	for range 4 {
 		readRecording(t, c, r)
 	}
-	if clock := checkpoint(t, i, r, 4, 2).Clock; clock.Deadline != nil || clock.Replay.Through != 0 {
-		t.Fatal("verified prefix still timed", clock)
+	readAnswers(t, d, r, c)
+	if checkpoint(t, i, r, 4, 2).Checkpoint != done.Checkpoint {
+		t.Fatal("wrote although nothing changed")
 	}
 }
 
-func TestRecordReplayKeepsAnswerDeadline(t *testing.T) {
+// A long replay goes on for as long as it gets nearer to its end.
+func TestALongReplayMakesProgress(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	for range 3 {
+		given.Tell("message.delta", map[string]string{"text": "more"})
+	}
+	c := openRecording(t, d, r, runner, time.Minute)
+	for range 2 {
+		c.recording.progressAt = c.recording.progressAt.Add(-d.config.CancelGrace)
+		if step, _ := c.plan(r, d.config, time.Now()); step != replayStalled {
+			t.Fatal("goes on without progress", step)
+		}
+		readRecording(t, c, r)
+		if step, _ := c.plan(r, d.config, time.Now()); step != waitForInput {
+			t.Fatal("gave up a replay that goes on", step)
+		}
+	}
+}
+
+func TestRecoveryDoesNotExtendAnAnswer(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
@@ -486,15 +736,19 @@ func TestRecordReplayKeepsAnswerDeadline(t *testing.T) {
 	for range 4 {
 		readRecording(t, c, r)
 	}
-	clock := checkpoint(t, i, r, 4, 3).Clock
-	if clock.Deadline == nil || !clock.Deadline.Equal(until) || clock.Replay.Through != 0 || !c.recording.caughtUp() {
-		t.Fatalf("unconfirmed answer = %+v", clock)
+	if clock := checkpoint(t, i, r, 4, 3).Clock; clock.Deadline == nil || !clock.Deadline.Equal(until) || clock.Replay.Through != 0 || !c.recording.caughtUp() {
+		t.Fatalf("recovery = %+v", clock)
 	}
+	// The runner is back, but has not confirmed the answer.
+	readAnswers(t, d, r, c)
+	checkConfirmBy(t, d, r, i.answeredAt(r.turn.ID, "1"))
 	c.disconnect()
 	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
 	c = openRecording(t, d, r, runner, time.Minute)
-	for range 5 {
-		readRecording(t, c, r)
+	catchUp(t, c, r)
+	readAnswers(t, d, r, c)
+	if at, _ := r.limit(d.config); !at.IsZero() {
+		t.Fatal("still timed after the resolution", at)
 	}
 	if clock := checkpoint(t, i, r, 5, 5).Clock; clock.Deadline != nil || clock.Replay.Through != 0 || clock.Waiting == nil {
 		t.Fatalf("after resolution = %+v", clock)
@@ -598,6 +852,7 @@ func TestRecordReplayTerminalState(t *testing.T) {
 	}
 }
 
+// A text whose saved bytes are gone cannot go on.
 func TestRecordReplayMissingLastPart(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
@@ -611,17 +866,20 @@ func TestRecordReplayMissingLastPart(t *testing.T) {
 	checkpoint(t, i, r, 3, 3)
 	c.disconnect()
 
-	// Damage outside the save transaction must fail before accepting a replay.
-	storetest.Exec(t, i.database, "delete from turn_segments where turn_id=$1 and start_byte>0", r.turn.ID)
-	status, err := runner.Inspect(ctx, r.execution())
-	if err != nil {
-		t.Fatal(err)
+	// Damage outside the save transaction.
+	storetest.Exec(t, i.database, "delete from turn_bodies where owner=$1 and start_byte>0", r.turn.ID)
+	c = openRecording(t, d, r, runner, time.Minute)
+	for range 3 {
+		if !readRecording(t, c, r).replayed {
+			t.Fatal("applied an event again")
+		}
 	}
-	c = &connection{}
-	if err := c.openRecord(ctx, d, r, runner, status, time.Minute); !errors.Is(err, turnrecord.ErrConflict) || c.runner != nil {
-		t.Fatalf("opened truncated history: %v", err)
+	given.Tell("message.delta", map[string]string{"text": strings.Repeat("b", 64<<10)})
+	nextOutput(t, c)
+	if _, err := d.apply(ctx, c); !errors.Is(err, turnrecord.ErrConflict) {
+		t.Fatalf("went on after a gap: %v", err)
 	}
 	if turn, err := i.store.Turn(ctx, r.turn.ID); err != nil || turn.EndedAt != nil || turn.LastOutputSeq != 3 {
-		t.Fatal("a replay conflict committed an outcome", err)
+		t.Fatal("a conflict committed an outcome", err)
 	}
 }

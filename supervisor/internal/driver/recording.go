@@ -2,8 +2,6 @@ package driver
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,27 +25,19 @@ const (
 // assembly is the state after the last contiguous event in memory. It can
 // be ahead of the database, but never authorizes a new execution.
 type assembly struct {
-	record          *turnrecord.Record
+	record *turnrecord.Record
+	// bodies are the pieces that the next save has to write.
+	bodies          []turnrecord.Body
 	through, output uint64
 	generatedBytes  int64
-	digest          [sha256.Size]byte
+	digest          sandbox.Digest
 	started         bool
 }
 
-// A snapshot can rewind a tool update that a later edit overwrites. The
-// runner replays the original serialized JSON, so include even hidden events.
-func extendDigest(previous [sha256.Size]byte, event sandbox.Event) [sha256.Size]byte {
-	h := sha256.New()
-	h.Write(previous[:])
-	var header [16]byte
-	binary.BigEndian.PutUint64(header[:8], event.Seq)
-	binary.BigEndian.PutUint64(header[8:], uint64(len(event.Name)))
-	h.Write(header[:])
-	h.Write([]byte(event.Name))
-	h.Write(event.Data)
-	var digest [sha256.Size]byte
-	h.Sum(digest[:0])
-	return digest
+// history is how far a runner told again what the record has.
+type history struct {
+	through uint64
+	digest  sandbox.Digest
 }
 
 type boundary struct {
@@ -103,46 +93,46 @@ func (a *assembly) add(event sandbox.Event) (boundary, error) {
 			return b, err
 		}
 		b.outcome, b.report = outcome, report
+	case turnrecord.BodyPiece:
+		piece, err := turnrecord.PieceOf(event.Data)
+		if err != nil {
+			return b, err
+		}
+		a.bodies = append(a.bodies, piece)
 	default:
 		if events.RunnerOutput(event.Name) {
-			delta, err := a.record.Add(event.Name, string(event.Data))
+			delta, err := a.record.Add(event.Seq, event.Name, string(event.Data))
 			if err != nil {
 				return b, err
 			}
-			if delta.ToolItem != 0 && len(event.Data) > store.InlineBytes {
-				b.toolItem, b.toolID = delta.ToolItem, delta.ToolID
-			}
 			b.request = delta.Request
 			b.begins = delta.Begins
-			b.flush = b.toolItem != 0 || delta.Begins || delta.ToolBoundary || delta.Request != nil
+			b.flush = delta.Names || delta.Begins || delta.ToolBoundary || delta.Request != nil
 			a.output = event.Seq
 		}
 	}
-	a.digest = extendDigest(a.digest, event)
+	a.digest = a.digest.Extend(event)
 	a.through = event.Seq
 	a.generatedBytes += size
 	return b, nil
 }
 
-type pendingTool struct {
-	seq      uint64
-	item     int
-	kind, id string
-}
-
 // The input loop owns one recorder per stream. After a failed write,
 // including a lost commit reply, resume from a fresh snapshot.
 type turnRecorder struct {
-	owner      *run
-	grace      time.Duration
-	db         *store.Store
-	writer     uuid.UUID
-	execution  sandbox.Execution
-	saved      store.TurnCheckpoint
-	current    assembly
-	prefix     *assembly
-	target     store.ReplayTarget
-	stopping   bool
+	owner     *run
+	grace     time.Duration
+	db        *store.Store
+	writer    uuid.UUID
+	execution sandbox.Execution
+	saved     store.TurnCheckpoint
+	current   assembly
+	repeated  *history
+	target    store.ReplayTarget
+	stopping  bool
+	// advertised is the last event that the runner is known to have, and
+	// progressAt when the stream last got nearer to it.
+	advertised uint64
 	progressAt time.Time
 	interval   time.Duration
 	flushAt    time.Time
@@ -152,7 +142,6 @@ type turnRecorder struct {
 
 	// Keep one bounded batch to reapply over an answer racing the save.
 	batch []sandbox.Event
-	tools []pendingTool
 	bytes int
 	err   error
 }
@@ -179,17 +168,19 @@ func (r *turnRecorder) restore(ctx context.Context) error {
 	return nil
 }
 
-func (r *turnRecorder) append(ctx context.Context, event sandbox.Event, now time.Time) (boundary, error) {
+func (r *turnRecorder) append(event sandbox.Event, now time.Time) (boundary, error) {
+	if event.Seq <= r.advertised {
+		r.progressAt = now
+	}
 	if event.Seq <= r.target.Through {
 		terminal := event.Name == "finished" || event.Name == "failed"
 		wantTerminal := r.target.Finished && event.Seq == r.target.Through
 		if terminal != wantTerminal {
 			return boundary{}, fmt.Errorf("%w: terminal status at event %d", turnrecord.ErrConflict, event.Seq)
 		}
-		r.progressAt = now
 	}
-	if r.prefix != nil {
-		return boundary{}, r.verify(ctx, event)
+	if r.repeated != nil {
+		return boundary{}, r.verify(event)
 	}
 	b, err := r.current.add(event)
 	if err != nil {
@@ -197,9 +188,6 @@ func (r *turnRecorder) append(ctx context.Context, event sandbox.Event, now time
 	}
 	if len(r.batch) == 0 {
 		r.flushAt = now.Add(r.interval)
-	}
-	if b.toolItem != 0 {
-		r.tools = append(r.tools, pendingTool{event.Seq, b.toolItem, event.Name, b.toolID})
 	}
 	r.batch = append(r.batch, event)
 	r.bytes += eventSize(event)
@@ -216,9 +204,9 @@ func (c *connection) accept(ctx context.Context, event sandbox.Event, now time.T
 	if r.err != nil {
 		return recordChange{}, r.err
 	}
-	replayed := r.prefix != nil
+	replayed := r.repeated != nil
 	prev := r.current.output
-	b, err := r.append(ctx, event, now)
+	b, err := r.append(event, now)
 	if err != nil || replayed {
 		r.err = err
 		return recordChange{replayed: replayed}, err
@@ -229,8 +217,8 @@ func (c *connection) accept(ctx context.Context, event sandbox.Event, now time.T
 	var change recordChange
 	output := r.current.output == event.Seq
 	if b.flush || r.atLimit(now) {
-		if toolEvent(event) {
-			c.appendTools(ctx, now)
+		if shared(event) {
+			c.appendTools(now)
 		}
 		change, err = r.save(ctx, b)
 		if err != nil {
@@ -239,49 +227,18 @@ func (c *connection) accept(ctx context.Context, event sandbox.Event, now time.T
 		}
 	}
 	if output {
-		kind := event.Name
-		var data string
-		switch {
-		case b.start:
+		kind, data := event.Name, string(event.Data)
+		if b.start {
 			kind, data = events.TurnStarted, "{}"
-		case b.toolItem != 0:
-			kind, data = events.ToolPreview, change.previews[event.Seq]
-		default:
-			data = string(event.Data)
 		}
 		change.output = &events.Output{Seq: event.Seq, Prev: prev, PrevSaved: prev <= r.saved.LastOutputSeq, Type: kind, Data: data, Begins: b.begins}
-		if len(change.previews) > 0 {
-			for i, out := range c.outputs {
-				if preview, ok := change.previews[out.Seq]; ok {
-					c.outputs[i].Type, c.outputs[i].Data = events.ToolPreview, preview
-				}
-			}
-		}
 	}
 	return change, nil
 }
 
-// A second edit to a linked tool would replace its version before the
-// checkpoint could commit it. Other tools can still share the write.
-func (r *turnRecorder) replacesPreview(e sandbox.Event) bool {
-	if len(r.tools) == 0 {
-		return false
-	}
-	var tool struct{ ID string }
-	if json.Unmarshal(e.Data, &tool) != nil {
-		return true
-	}
-	for _, prior := range r.tools {
-		if prior.id == tool.ID {
-			return true
-		}
-	}
-	return false
-}
-
 // Share a required checkpoint with consecutive tools already in the stream.
 // Leave the next boundary or invalid event for the normal input loop.
-func (c *connection) appendTools(ctx context.Context, now time.Time) {
+func (c *connection) appendTools(now time.Time) {
 	r := c.recording
 	// This is the sole receiver. Take at most what was already queued.
 	for range min(len(c.stream.events), toolBatchSize-1) {
@@ -289,28 +246,24 @@ func (c *connection) appendTools(ctx context.Context, now time.Time) {
 			return
 		}
 		e := <-c.stream.events
-		if !toolEvent(e) || r.bytes+eventSize(e) > checkpointBytes || r.replacesPreview(e) {
+		if !shared(e) || r.bytes+eventSize(e) > checkpointBytes {
 			c.next = e
 			return
 		}
 		prev := r.current.output
-		b, err := r.append(ctx, e, now)
-		if err != nil {
+		if _, err := r.append(e, now); err != nil {
 			c.next = e
 			return
 		}
 		c.stream.release(e)
-		out := events.Output{Seq: e.Seq, Prev: prev, PrevSaved: true, Type: e.Name}
-		if b.toolItem == 0 {
-			out.Data = string(e.Data)
+		if r.current.output == e.Seq {
+			c.outputs = append(c.outputs, events.Output{Seq: e.Seq, Prev: prev, PrevSaved: true, Type: e.Name, Data: string(e.Data)})
 		}
-		c.outputs = append(c.outputs, out)
 	}
 }
 
 type recordChange struct {
 	output    *events.Output
-	previews  map[uint64]string
 	replayed  bool
 	listening bool
 	startup   time.Duration
@@ -344,12 +297,10 @@ func (r *turnRecorder) save(ctx context.Context, b boundary) (recordChange, erro
 		r.err = err
 		return recordChange{}, err
 	}
-	r.current.record.MarkSaved()
-	r.current.record.ReleaseSavedText()
+	r.current.record.Release()
+	r.current.bodies = nil
 	clear(r.batch)
 	r.batch = r.batch[:0]
-	clear(r.tools)
-	r.tools = r.tools[:0]
 	r.bytes = 0
 	r.flushAt = time.Time{}
 	if change.ended != nil {
@@ -422,7 +373,7 @@ func (r *turnRecorder) commit(ctx context.Context, b boundary) (recordChange, er
 	}
 	p := store.TurnProgress{
 		SessionStream: b.stream, Through: r.current.through, LastOutput: r.current.output, GeneratedBytes: r.current.generatedBytes,
-		Digest: r.current.digest, Items: changed, RunnerStopping: r.stopping,
+		Digest: r.current.digest, Items: changed, Bodies: r.current.bodies,
 	}
 	var next store.TurnCheckpoint
 	var result recordChange
@@ -449,22 +400,12 @@ func (r *turnRecorder) commit(ctx context.Context, b boundary) (recordChange, er
 	case b.start:
 		if b.stream != nil && b.stream.Through > 0 {
 			until := time.Now().Add(r.grace)
-			p.RecoveryDeadline = &until
+			p.SessionDeadline = &until
 		}
 		result.listening = b.stream != nil
 		next, result.startup, err = r.db.StartTurnRecord(ctx, r.writer, r.saved, p, b.remembered)
 	case b.request != nil:
-		if b.request.Waiting() {
-			since := time.Now()
-			if p.Through < r.target.Through {
-				since = r.progressAt
-			}
-			until := since.Add(r.grace)
-			p.RecoveryDeadline = &until
-		}
 		next, result.waited, err = r.db.SaveTurnRequest(ctx, r.writer, r.saved, p, *b.request)
-	case len(r.tools) > 0:
-		next, result.previews, err = r.saveTools(ctx, p)
 	default:
 		next, err = r.db.SaveTurnCheckpoint(ctx, r.writer, r.saved, p)
 	}
@@ -472,33 +413,4 @@ func (r *turnRecorder) commit(ctx context.Context, b boundary) (recordChange, er
 		r.saved = next
 	}
 	return result, err
-}
-
-func (r *turnRecorder) saveTools(ctx context.Context, p store.TurnProgress) (store.TurnCheckpoint, map[uint64]string, error) {
-	items := make([]int, len(r.tools))
-	for i, tool := range r.tools {
-		items[i] = tool.item
-	}
-	next, patches, err := r.db.SaveToolCheckpoint(ctx, r.writer, r.saved, p, items)
-	if err != nil {
-		return store.TurnCheckpoint{}, nil, err
-	}
-	previews := make(map[uint64]string, len(r.tools))
-	for i, tool := range r.tools {
-		patch := patches[i]
-		var data any = patch.Data
-		if patch.Data == nil {
-			data = map[string]string{"id": tool.id}
-		}
-		event := map[string]any{"type": tool.kind, "data": data}
-		if len(patch.Excerpts) > 0 {
-			event["excerpts"] = patch.Excerpts
-		}
-		msg, err := json.Marshal(event)
-		if err != nil {
-			return store.TurnCheckpoint{}, nil, err
-		}
-		previews[tool.seq] = string(msg)
-	}
-	return next, previews, nil
 }

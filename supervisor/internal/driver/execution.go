@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
+
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
@@ -18,22 +20,39 @@ func (r *run) execution() sandbox.Execution {
 	return sandbox.Execution{Owner: r.owner(), ExecutionID: r.turn.ExecutionID}
 }
 
+// startupLimit returns how long a turn may take to start, or zero for any time.
 func (d *Driver) startupLimit() time.Duration {
-	limit := d.config.MaxTurn
-	if d.config.MaxStartup > 0 {
-		limit = min(limit, d.config.MaxStartup)
+	limit := d.config.MaxStartup
+	if d.config.MaxTurn > 0 && (limit == 0 || d.config.MaxTurn < limit) {
+		limit = d.config.MaxTurn
 	}
 	return limit
 }
 
-var errActorChanged = errors.New("the session's actor has changed")
+// waking returns how long a sandbox may take to wake up, whatever needs it: as
+// long as a turn may take to start, but no less than a command has. A restore
+// that is cut short begins again.
+func (d *Driver) waking() time.Duration {
+	limit := d.startupLimit()
+	if limit == 0 {
+		limit = d.config.Recovery
+	}
+	return max(limit, d.config.CancelGrace)
+}
+
+var (
+	errActorChanged = errors.New("the session's actor has changed")
+	errNotAwake     = errors.New("the session's sandbox is not running yet")
+)
 
 func (d *Driver) actor(ctx context.Context, r *run) (sandbox.Sandbox, error) {
 	return d.lookupActor(ctx, r.turn.Sandbox, r.turn.SandboxUID)
 }
 
 func (d *Driver) lookupActor(ctx context.Context, name, uid string) (sandbox.Sandbox, error) {
-	seen, err := d.sandboxes.Sandbox(ctx, name)
+	read, done := context.WithTimeout(ctx, storeTimeout)
+	defer done()
+	seen, err := d.sandboxes.Sandbox(read, name)
 	if err != nil {
 		return sandbox.Sandbox{}, err
 	}
@@ -84,7 +103,7 @@ func (d *Driver) prepare(ctx context.Context, r *run, runner *sandbox.Runner, ge
 		if errors.As(err, &refusal) {
 			switch refusal.Reason {
 			case sandbox.Busy:
-				if err := d.clearEarlier(ctx, r, runner, *refusal.Current); err != nil {
+				if err := d.endEarlier(ctx, r.turn.SessionID, r.turn.Sandbox); err != nil {
 					return nil, err
 				}
 			case sandbox.StaleTurn, sandbox.StaleControl:
@@ -93,6 +112,9 @@ func (d *Driver) prepare(ctx context.Context, r *run, runner *sandbox.Runner, ge
 				r.giveUp(store.Failure{Reason: store.FailureRunner, Message: err.Error()})
 				return nil, nil
 			}
+		}
+		if ctx.Err() != nil {
+			break
 		}
 		r.holdup = err.Error()
 		select {
@@ -125,31 +147,14 @@ func (d *Driver) activate(ctx context.Context, r *run, runner *sandbox.Runner, g
 	return &attachment{runner: runner, status: status}, nil
 }
 
-// Busy identifies a possible remnant, never permission to stop it. A turn
-// ended before grant can only have an unused reservation.
-func (d *Driver) clearEarlier(ctx context.Context, r *run, runner *sandbox.Runner, previous sandbox.Execution) error {
-	if previous.Owner.SessionID != r.turn.SessionID || int(previous.Owner.TurnSeq) >= r.turn.Seq {
-		return store.ErrChanged
-	}
-	status, err := runner.Inspect(ctx, previous)
+// endEarlier has the runner stop what it still runs of the session's turns that
+// have ended: see awaken. The harness then has as long to stop as for any stop.
+func (d *Driver) endEarlier(ctx context.Context, sessionID uuid.UUID, name string) error {
+	next, err := d.store.FirstUnfinished(ctx, sessionID)
 	if err != nil {
 		return err
 	}
-	ended, err := d.store.EndedExecution(ctx, r.turn.SessionID, previous.Owner.TurnID, previous.Owner.TurnSeq, previous.ExecutionID, status.State == sandbox.Prepared)
-	if err != nil {
-		return err
-	}
-	if !ended {
-		return errors.New("the runner is busy with an unverified execution")
-	}
-	if _, err := d.actor(ctx, r); err != nil {
-		return err
-	}
-	if err := d.checkLease(ctx, r.follower); err != nil {
-		return err
-	}
-	_, err = runner.Stop(ctx, previous)
-	return err
+	return d.sandboxes.Runner(name).StopEarlier(ctx, sessionID, next, d.config.CancelGrace/2)
 }
 
 func refused(err error, reason sandbox.Rejection) bool {

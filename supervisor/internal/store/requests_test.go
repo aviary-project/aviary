@@ -29,19 +29,18 @@ func (s supervisor) record(id uuid.UUID) storetest.Record {
 // Resume from the database at each request boundary, without an event log.
 func (s supervisor) request(id, writer uuid.UUID, input ...string) store.TurnCheckpoint {
 	s.t.Helper()
-	saved := s.record(id)
-	record, err := turnrecord.Restore(saved.Items, saved.Requests)
+	saved, record, err := s.RestoreTurn(ctx, id)
 	if err != nil {
 		s.t.Fatal(err)
 	}
 	seq := saved.Checkpoint.RecordedSeq
 	var delta turnrecord.Delta
 	for i := 0; i < len(input); i += 2 {
-		delta, err = record.Add(input[i], input[i+1])
+		seq++
+		delta, err = record.Add(seq, input[i], input[i+1])
 		if err != nil {
 			s.t.Fatal(err)
 		}
-		seq++
 	}
 	if delta.Request == nil {
 		s.t.Fatal("no request transition")
@@ -157,7 +156,7 @@ func TestAnswerDuringSleepRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	input, err := st.ReadTurnInput(check, saved, turn.ExecutionID)
-	if err != nil || input.SleepRemaining <= 0 || len(input.Requests) != 1 || !input.Requests[0].Pending() {
+	if err != nil || input.SleepRemaining <= 0 || len(input.Requests) != 1 || !input.Requests[0].Pending() || time.Since(input.Answered) > time.Minute {
 		t.Fatal("expected a held answer", input, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -483,10 +482,10 @@ func TestTurnRequestRollback(t *testing.T) {
 		t.Fatalf("partially accepted answer: %+v", got)
 	}
 	// A duplicate request ID must also roll back a new item and cursor.
-	item := turnrecord.Item{Seq: 2, Item: original.Items[0].Item}
+	item := storetest.Change(2, `{"type":"plan","entries":[]}`)
 	duplicate := original.Requests[0]
 	duplicate.ItemSeq = 2
-	if _, _, err := st.SaveTurnRequest(ctx, writer, before, progress(2, 2, changesOf(item)), duplicate); !errors.Is(err, store.ErrChanged) {
+	if _, _, err := st.SaveTurnRequest(ctx, writer, before, progress(2, 2, []turnrecord.Change{item}), duplicate); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("duplicate request: %v", err)
 	}
 	if got := st.record(id); !reflect.DeepEqual(got, original) {

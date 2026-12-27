@@ -117,12 +117,17 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 		UnnamedFile:     time.Hour,
 		Objects:         kept.Store(t, "s3://aviary/"),
 		Sweep:           50 * time.Millisecond,
+
+		MaxQueuedTurnsPerSender: 100, MaxActiveSessionsPerSender: 10,
 	}
 	for _, change := range changes {
 		change(&config)
 	}
+	// Requests have a single place among so few connections. One that used the
+	// pool with a transaction open would wait for itself.
+	few := storetest.Open(t, database+"?pool_max_conns=3")
 	return &installation{
-		t: t, database: database, store: storetest.Open(t, database), log: memorylog.New(), retention: time.Hour,
+		t: t, database: database, store: few, log: memorylog.New(), retention: time.Hour,
 		service: sandboxtest.New(t), objects: kept, config: config, keys: secrettest.Keys(t),
 	}
 }
@@ -259,6 +264,32 @@ func (s *supervisor) request(method, path, body string, into any) int {
 		}
 	}
 	return response.StatusCode
+}
+
+// exposes reports whether the Supervisor's metrics have each of the lines.
+func (s *supervisor) exposes(lines ...string) bool {
+	s.t.Helper()
+	told := s.exposed()
+	for _, line := range lines {
+		if !strings.Contains(told, "\n"+line+"\n") {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *supervisor) exposed() string {
+	s.t.Helper()
+	response, err := httpClient.Get(s.metrics + "/metrics")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	told, err := io.ReadAll(response.Body)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return string(told)
 }
 
 // refusal is the body of a response that refuses a request.

@@ -27,6 +27,7 @@ import (
 	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/vault"
@@ -56,6 +57,8 @@ type api struct {
 	address string
 	callers Callers
 	secrets Secrets
+	// kept remembers which tokens of callers were kept with them.
+	kept keptTokens
 	// reach sends the Supervisor's own requests to the model providers and
 	// the MCP servers, to check them.
 	reach   *http.Client
@@ -111,12 +114,14 @@ var (
 // address is where clients reach the API, such as
 // https://aviary.example.com, or empty: the API then names the address at
 // which each request reached it. callers says how the API knows who calls
-// it, secrets what it keeps secrets with, and reach sends the Supervisor's
-// own requests to the model providers and the MCP servers.
-func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets,
-	reach *http.Client) (http.Handler, func()) {
+// it, secrets what it keeps secrets with, reach sends the Supervisor's own
+// requests to the model providers and the MCP servers, and m counts the
+// connections that stay open. When ctx ends, whoever waits for a task is
+// answered, and when serving ends, nothing more is sent to clients of agents.
+func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets,
+	reach *http.Client, m *metrics.Metrics) (http.Handler, func()) {
 	a := &api{
-		admission: newAdmission(dr.MaxMessageBytes()), responses: newTaskResponses(ctx),
+		admission: newAdmission(dr.MaxMessageBytes(), m), responses: newTaskResponses(serving),
 		store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, reach: reach, closing: ctx.Done(),
 		watching: newWatching()}
 	var changes sync.WaitGroup
@@ -179,12 +184,13 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("GET /v1/sessions/{session}/calls", handler(a.listCalls))
 	mux.Handle("GET /v1/sessions/{session}/turns", handler(a.listTurns))
 	mux.Handle("GET /v1/sessions/{session}/turns/{turn}/items", handler(a.moreItems))
-	mux.Handle("GET /v1/sessions/{session}/turns/{turn}/source", handler(a.readSource))
+	mux.Handle("GET /v1/sessions/{session}/turns/{turn}/bodies/{body}", handler(a.readTurnBody))
 	mux.Handle("GET /v1/sessions/{session}/turns/{turn}/follow-ups", handler(a.listFollowUps))
+	mux.Handle("GET /v1/sessions/{session}/turns/{turn}/queue", handler(a.queuedTurn))
 	mux.Handle("GET /v1/sessions/{session}/work", handler(a.listWork))
 	mux.Handle("GET /v1/sessions/{session}/work/{work}/events", handler(a.workEvents))
-	mux.Handle("GET /v1/sessions/{session}/work/{work}/events/{seq}", handler(a.workEvent))
-	mux.Handle("GET /v1/sessions/{session}/work/{work}/events/{seq}/media/{n}", handler(a.workEventMedia))
+	mux.Handle("GET /v1/sessions/{session}/work/{work}/bodies/{body}", handler(a.readWorkBody))
+	mux.Handle("GET /v1/sessions/{session}/approvals/{approval}/bodies/{body}", handler(a.readApprovalBody))
 	mux.Handle("POST /v1/sessions/{session}/work/{work}/cancel", handler(a.cancelWork))
 	mux.Handle("POST /v1/sessions/{session}/approvals/{approval}", handler(a.answerApproval))
 	mux.Handle("GET /v1/sessions/{session}/events", handler(a.sessionEvents))
@@ -202,7 +208,7 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("DELETE /v1/sessions/{session}", handler(a.endSession))
 	mux.Handle("DELETE /v1/sessions/{session}/record", handler(a.deleteSession))
 	a.serveAgents(mux)
-	return a.logged(a.identify(a.admit(a.addressed(mux)))), changes.Wait
+	return a.logged(a.identify(a.admit(a.keepTokens(a.addressed(mux))))), changes.Wait
 }
 
 func (a *api) listHarnesses(w http.ResponseWriter, _ *http.Request) error {
@@ -228,6 +234,7 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.As(err, &failure):
 	case errors.Is(err, capacity.ErrBusy):
+		callerOf(r.Context()).busy.Store(true)
 		failure = errRequestBusy
 	case errors.Is(err, errTaskBusy):
 		failure = refusal(http.StatusTooManyRequests, "task_response_busy", "task history is busy, retry later")

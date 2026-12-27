@@ -10,6 +10,9 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"time"
+
+	"github.com/google/uuid"
 )
 
 // ErrControlUnavailable means the transport failed or returned a server
@@ -40,10 +43,29 @@ func (r *Runner) Adopt(ctx context.Context, e Execution) (ExecutionStatus, error
 	return r.command(ctx, e, command{Adopt: &e})
 }
 
-// Stop revokes a reservation or asks its execution to stop. Stopping
-// still requires following the execution to its terminal event.
-func (r *Runner) Stop(ctx context.Context, e Execution) (ExecutionStatus, error) {
-	return r.command(ctx, e, command{Stop: &e})
+// Stop revokes a reservation or asks its execution to stop. The runner ends
+// the harness, and only that, if the execution has not ended by killAfter.
+// Repeating a stop can bring that forward, never put it off. Stopping still
+// requires following the execution to its terminal event.
+func (r *Runner) Stop(ctx context.Context, e Execution, killAfter time.Duration) (ExecutionStatus, error) {
+	return r.command(ctx, e, command{Stop: &executionStop{e, max(0, killAfter.Milliseconds())}})
+}
+
+// Confirm tells the runner that the events through a position are saved. It
+// drops them, and holds back a harness of whose output too much is not.
+func (r *Runner) Confirm(ctx context.Context, e Execution, through int64) error {
+	if !e.valid() || through < 0 {
+		return &ControlError{Reason: InvalidRequest}
+	}
+	return r.acknowledge(ctx, command{Confirm: &confirmation{e, through}})
+}
+
+// StopEarlier tells the runner that the session's turns before seq have all
+// ended, and has it stop what it still runs of them, as Stop does. A snapshot
+// can bring that back. Repeating this is safe at any time, and for any
+// Supervisor, since what has ended stays so.
+func (r *Runner) StopEarlier(ctx context.Context, session uuid.UUID, seq int, killAfter time.Duration) error {
+	return r.acknowledge(ctx, command{StopEarlier: &earlierTurns{session, int32(seq), max(0, killAfter.Milliseconds())}})
 }
 
 // Answers are confirmed by their resolution events, even after a successful send.
@@ -110,16 +132,17 @@ func (r *Runner) command(ctx context.Context, want Execution, cmd command) (Exec
 }
 
 // Replay resumes strictly after the saved cursor. The writer can lose
-// the stream on adoption, so EOF alone does not establish completion.
-func (r *Runner) Replay(ctx context.Context, e Execution, after int64, each func(Event) error) error {
+// the stream on adoption, so EOF alone does not establish completion. held is
+// called with each time for which the pace of the stream held events back.
+func (r *Runner) Replay(ctx context.Context, e Execution, after int64, each func(Event) error, held func(time.Duration)) error {
 	if !e.valid() || after < 0 {
 		return &ControlError{Reason: InvalidRequest}
 	}
-	return r.stream(ctx, command{Events: &replay{e, after}}, after, nil, each)
+	return r.stream(ctx, command{Events: &replay{e, after}}, after, nil, each, held)
 }
 
-func (r *Runner) stream(ctx context.Context, cmd command, after int64, opened func(), each func(Event) error) error {
-	return r.readEvents(ctx, uint64(after), each, func(ctx context.Context) (*http.Response, error) {
+func (r *Runner) stream(ctx context.Context, cmd command, after int64, opened func(), each func(Event) error, held func(time.Duration)) error {
+	return r.readEvents(ctx, uint64(after), each, held, func(ctx context.Context) (*http.Response, error) {
 		answer, err := r.sendControl(ctx, cmd)
 		if err != nil {
 			return nil, err

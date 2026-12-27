@@ -16,28 +16,22 @@ import (
 	"aviary/supervisor/internal/turnrecord"
 )
 
-// Compare an uninterrupted record, a restart after every transaction,
-// and the runner's replay without the independently accepted messages.
+// Compare an uninterrupted record with a restart after every transaction.
 func TestTurnRequestRestore(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	id, writer := st.running(st.sessionAs(requestOwner)).ID, uuid.New()
 	cp := st.claim(id, writer)
-	live, resumed, replay := turnrecord.New(), turnrecord.New(), turnrecord.New()
+	live, resumed := turnrecord.New(), turnrecord.New()
 	restore := func(seq, output uint64) {
 		t.Helper()
-		saved := st.record(id)
-		if saved.Checkpoint.RecordedSeq != seq || saved.Checkpoint.LastOutputSeq != output || !reflect.DeepEqual(saved.Requests, live.Requests()) {
-			t.Fatalf("at %d: checkpoint %+v requests %+v, want %+v", seq, saved.Checkpoint, saved.Requests, live.Requests())
-		}
-		cp = saved.Checkpoint
-		var err error
-		resumed, err = turnrecord.Restore(saved.Items, saved.Requests)
+		saved, record, err := st.RestoreTurn(ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := resumed.CheckReplay(replay); err != nil {
-			t.Fatalf("at %d: %v", seq, err)
+		cp, resumed = saved.Checkpoint, record
+		if cp.RecordedSeq != seq || cp.LastOutputSeq != output || !reflect.DeepEqual(saved.Requests, live.Requests()) || !reflect.DeepEqual(resumed.Requests(), live.Requests()) {
+			t.Fatalf("at %d: checkpoint %+v requests %+v, want %+v", seq, cp, resumed.Requests(), live.Requests())
 		}
 		if edits, err := resumed.ChangedItems(); err != nil || len(edits) != 0 {
 			t.Fatalf("restored edits: %+v, %v", edits, err)
@@ -46,18 +40,23 @@ func TestTurnRequestRestore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := resumed.Items(); err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatalf("at %d: items %s, %v, want %s", seq, got, err, want)
+		got, err := st.TurnItems(ctx, id)
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("at %d: items %s, %v, want %+v", seq, got, err, want)
+		}
+		for i := range want {
+			if string(got[i]) != string(want[i].Item) {
+				t.Fatalf("at %d: item %d is %s, want %s", seq, i+1, got[i], want[i].Item)
+			}
 		}
 	}
 	event := func(kind, data string) {
 		t.Helper()
-		for _, r := range []*turnrecord.Record{live, replay} {
-			if _, err := r.Add(kind, data); err != nil {
-				t.Fatal(err)
-			}
+		seq := cp.RecordedSeq + 1
+		if _, err := live.Add(seq, kind, data); err != nil {
+			t.Fatal(err)
 		}
-		delta, err := resumed.Add(kind, data)
+		delta, err := resumed.Add(seq, kind, data)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,7 +64,6 @@ func TestTurnRequestRestore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		seq := cp.RecordedSeq + 1
 		output := seq
 		if kind == "resources.update" {
 			output = cp.LastOutputSeq
@@ -170,7 +168,7 @@ func TestTurnRequestDivergentApproval(t *testing.T) {
 	id, writer := st.running(st.session()).ID, uuid.New()
 	st.claim(id, writer)
 	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"1","options":[{"id":"once"}]}`)
-	storetest.Exec(t, st.database, `update turn_items set item='{"type":"approval","id":"1","options":[]}' where turn_id=$1`, id)
+	storetest.Exec(t, st.database, `update turn_items set fields='{"options":{"value":"W10="}}' where turn_id=$1`, id)
 	before := st.turn(id)
 	if _, _, err := st.RestoreTurn(ctx, id); !errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatalf("restored a different question: %v", err)

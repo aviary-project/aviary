@@ -69,6 +69,8 @@ const (
 	runnerImage        = "AVIARY_RUNNER_IMAGE"
 	runnerBatch        = "AVIARY_RUNNER_BATCH_MILLISECONDS"
 	maxQueuedTurns     = "AVIARY_MAX_QUEUED_TURNS"
+	maxSenderQueued    = "AVIARY_MAX_QUEUED_TURNS_PER_SENDER"
+	maxSenderSessions  = "AVIARY_MAX_ACTIVE_SESSIONS_PER_SENDER"
 	storageActions     = "AVIARY_STORAGE_ACTIONS_PER_MINUTE"
 	storageBytes       = "AVIARY_STORAGE_BYTES_PER_MINUTE"
 	maxSenderRecords   = "AVIARY_MAX_RECORD_BYTES_PER_SENDER"
@@ -76,6 +78,7 @@ const (
 	maxQueueWait       = "AVIARY_MAX_QUEUE_WAIT_SECONDS"
 	maxStartup         = "AVIARY_MAX_STARTUP_SECONDS"
 	maxTurn            = "AVIARY_MAX_TURN_SECONDS"
+	maxStall           = "AVIARY_MAX_STALL_SECONDS"
 	maxMessageBytes    = "AVIARY_MAX_MESSAGE_BYTES"
 	maxFileBytes       = "AVIARY_MAX_FILE_BYTES"
 	unnamedFile        = "AVIARY_UNNAMED_FILE_SECONDS"
@@ -527,6 +530,7 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	reach *http.Client) error {
 	atespace := callers.Atespace
 	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
+	m.DatabaseWait(st.DatabaseWait)
 	dr := driver.New(config, sandboxes, st, ev, m)
 	var reconciler *spaces.Reconciler
 	var readable vault.Secrets
@@ -547,7 +551,10 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 		}
 		return vault.Store{}, false
 	})
-	handler, waitChanges := api.New(ctx, st, ev, dr, address, callers, api.Secrets{Keys: keys, Stores: stores}, reach)
+	// Clients of agents are answered until the handover is over.
+	serving, drain := context.WithCancel(context.Background())
+	defer drain()
+	handler, waitChanges := api.New(ctx, serving, st, ev, dr, address, callers, api.Secrets{Keys: keys, Stores: stores}, reach, m)
 	apiServer := newHTTPServer(handler)
 	// The egress gateway asks on a port of its own. A peer that disappears
 	// does not close its connections, so the server sends keepalive pings
@@ -596,14 +603,17 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	case <-ctx.Done():
 	}
 	slog.Info("stopping")
-	// Keep serving during a planned handover. A failed listener instead
-	// starts the drain immediately.
+	// Keep serving during a planned handover, but have clients that keep their
+	// connections open others, to the Supervisors that stay. A failed listener
+	// instead starts the drain immediately.
+	apiServer.SetKeepAlivesEnabled(false)
 	if err == nil {
 		select {
 		case <-time.After(handover):
 		case err = <-failed:
 		}
 	}
+	drain()
 	stopping, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	var gatewayErr error
@@ -816,18 +826,28 @@ func driverConfig() (driver.Config, error) {
 		{sandboxRetention, &config.Retention, 0, "a number of seconds, or 0 to keep sandboxes until their session ends"},
 		{maxQueueWait, &config.MaxQueueWait, 0, "a number of seconds, or 0 for no limit"},
 		{maxStartup, &config.MaxStartup, 0, "a number of seconds, or 0 for no limit"},
-		{maxTurn, &config.MaxTurn, 1, "a positive number of seconds"},
+		{maxTurn, &config.MaxTurn, 0, "a number of seconds, or 0 for no limit"},
+		{maxStall, &config.MaxStall, 0, "a number of seconds, or 0 for no limit"},
 		{unnamedFile, &config.UnnamedFile, 1, "a positive number of seconds"},
 	} {
 		if *setting.into, err = duration(setting.name, setting.least, setting.what); err != nil {
 			return config, err
 		}
 	}
-	queued, err := number(maxQueuedTurns, 0, "a number, or 0 for no limit")
-	if err != nil {
-		return config, err
+	for _, limit := range []struct {
+		name string
+		into *int
+	}{
+		{maxQueuedTurns, &config.MaxQueuedTurns},
+		{maxSenderQueued, &config.MaxQueuedTurnsPerSender},
+		{maxSenderSessions, &config.MaxActiveSessionsPerSender},
+	} {
+		n, err := number(limit.name, 0, "a number, or 0 for no limit")
+		if err != nil {
+			return config, err
+		}
+		*limit.into = int(n)
 	}
-	config.MaxQueuedTurns = int(queued)
 	for _, limit := range []struct {
 		name string
 		into *int64

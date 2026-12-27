@@ -1,7 +1,7 @@
 //! Supervisor commands for a particular turn and its reserved execution.
 
 use axum::http::StatusCode;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use uuid::NonNilUuid;
@@ -46,6 +46,11 @@ pub enum Command {
         writer: SessionWriter,
         through: usize,
     },
+    /// Tells that nobody receives the session's events any more, and lets go
+    /// of them. A turn on the same harness goes on.
+    LeaveSession {
+        writer: SessionWriter,
+    },
     StopWork {
         writer: SessionWriter,
         work: usize,
@@ -69,7 +74,25 @@ pub enum Command {
     Activate(Execution),
     Inspect(Execution),
     Adopt(Execution),
-    Stop(Execution),
+    /// Tells the harness to stop, and ends it if the turn has not ended by
+    /// then.
+    Stop {
+        execution: Execution,
+        kill_after_milliseconds: u64,
+    },
+    /// Tells that the events through a position are saved.
+    Confirm {
+        execution: Execution,
+        through: i64,
+    },
+    /// Tells that the turns of the session before `turn_seq` have all ended,
+    /// and stops what still runs of them, as when the sandbox comes back from
+    /// a snapshot. Any Supervisor may send it: what has ended stays so.
+    StopEarlier {
+        session_id: NonNilUuid,
+        turn_seq: i32,
+        kill_after_milliseconds: u64,
+    },
     AnswerApproval {
         execution: Execution,
         request: String,
@@ -101,8 +124,16 @@ impl Command {
             Self::StopWork { writer, .. }
             | Self::SessionEvents { writer, .. }
             | Self::ConfirmSession { writer, .. }
+            | Self::LeaveSession { writer }
             | Self::AnswerSessionApproval { writer, .. } => {
                 return if writer.control_seq > 0 {
+                    Ok(command)
+                } else {
+                    Err(Rejection::InvalidRequest)
+                };
+            }
+            Self::StopEarlier { turn_seq, .. } => {
+                return if *turn_seq > 0 {
                     Ok(command)
                 } else {
                     Err(Rejection::InvalidRequest)
@@ -117,11 +148,21 @@ impl Command {
             Self::AnswerSurface { request, .. } if request_number(request).is_none() => {
                 return Err(Rejection::InvalidRequest);
             }
-            Self::Events { after, .. } if *after < 0 => return Err(Rejection::InvalidRequest),
+            Self::Events {
+                after: position, ..
+            }
+            | Self::Confirm {
+                through: position, ..
+            } if *position < 0 => return Err(Rejection::InvalidRequest),
             Self::Activate(target)
             | Self::Inspect(target)
             | Self::Adopt(target)
-            | Self::Stop(target)
+            | Self::Stop {
+                execution: target, ..
+            }
+            | Self::Confirm {
+                execution: target, ..
+            }
             | Self::AnswerApproval {
                 execution: target, ..
             }
@@ -158,11 +199,6 @@ impl<'de> Deserialize<'de> for Input {
         let raw = <&RawValue>::deserialize(deserializer)?.get();
         // Start drops unknown fields. They still count when comparing retries.
         let start: Start = serde_json::from_str(raw).map_err(serde::de::Error::custom)?;
-        if !start.output_limit.valid() {
-            return Err(serde::de::Error::custom(
-                "output limit leaves no room for termination",
-            ));
-        }
         Ok(Self {
             start,
             fingerprint: Sha256::digest(raw.as_bytes()).into(),
@@ -180,28 +216,25 @@ pub enum State {
     Aborted,
 }
 
-#[derive(Clone, Copy, Default, Serialize)]
-pub struct Rate {
-    pub events: u64,
-    pub bytes: u64,
-}
-
-#[derive(Default, Serialize)]
-pub struct Generation {
-    pub bytes: u64,
-    pub last_second: Rate,
-    pub peak: Rate,
-}
-
 #[derive(Serialize)]
 pub struct Status {
     pub execution: Execution,
     pub state: State,
     /// Events in (after, through] are available for replay.
     pub after: i64,
+    /// Tells the history through `after` from another.
+    #[serde(serialize_with = "hexadecimal")]
+    pub digest: [u8; 32],
     pub through: i64,
-    pub generation: Generation,
+    /// How long an active turn has gone without progress, not counting the
+    /// time that a person was asked or that the sandbox slept.
+    pub stalled_milliseconds: u64,
     pub waiting: Vec<String>,
+}
+
+fn hexadecimal<S: Serializer>(digest: &[u8; 32], to: S) -> Result<S::Ok, S::Error> {
+    let digits: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    to.serialize_str(&digits)
 }
 
 impl Status {

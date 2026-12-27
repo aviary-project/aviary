@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -51,7 +52,7 @@ func read(runner *Runner, turn Execution, after uint64) ([]string, error) {
 	err := runner.Replay(ctx, turn, int64(after), func(event Event) error {
 		events = append(events, fmt.Sprintf("%d %s %s", event.Seq, event.Name, event.Data))
 		return nil
-	})
+	}, nil)
 	return events, err
 }
 
@@ -131,7 +132,7 @@ func TestTheEventsOfATurnAreReadInTheirOrderUntilItEnds(t *testing.T) {
 		done <- runner.Replay(ctx, id, 0, func(event Event) error {
 			heard <- event
 			return nil
-		})
+		}, nil)
 	}()
 	// Events arrive as they are sent.
 	if event := <-heard; event.Seq != 1 || event.Name != "started" || string(event.Data) != `{"harness_session_id":"s-1"}` {
@@ -159,7 +160,7 @@ func TestTheEventsOfATurnAreReadInTheirOrderUntilItEnds(t *testing.T) {
 	}
 	// each can stop the reading.
 	enough := errors.New("enough")
-	err = runner.Replay(ctx, id, 0, func(Event) error { return enough })
+	err = runner.Replay(ctx, id, 0, func(Event) error { return enough }, nil)
 	if !errors.Is(err, enough) {
 		t.Errorf("Replay = %v, want the error from each", err)
 	}
@@ -178,7 +179,7 @@ func TestAReadingThatWasCutOffIsReadOnFromWhereItWas(t *testing.T) {
 		done <- runner.Replay(ctx, id, 0, func(event Event) error {
 			heard <- event
 			return nil
-		})
+		}, nil)
 	}()
 	<-heard
 	last := <-heard
@@ -205,7 +206,7 @@ func TestWhatATurnIsToldReachesItsRunner(t *testing.T) {
 	if request, option := turn.Answered(t); request != "1" || option != "allow-once" {
 		t.Errorf("answered request %q with option %q", request, option)
 	}
-	if _, err := runner.Stop(ctx, id); err != nil {
+	if _, err := runner.Stop(ctx, id, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	turn.Stopped(t)
@@ -214,7 +215,7 @@ func TestWhatATurnIsToldReachesItsRunner(t *testing.T) {
 	// another or restarted.
 	other := id
 	other.Owner.TurnID = uuid.New()
-	_, err := runner.Stop(ctx, other)
+	_, err := runner.Stop(ctx, other, time.Minute)
 	expectRefusal(t, err, ExecutionMissing)
 	expectRefusal(t, runner.AnswerApproval(ctx, other, "1", "allow-once"), ExecutionMissing)
 	_, err = read(runner, other, 0)
@@ -304,10 +305,70 @@ func TestARunnerThatSaysNothingIsGivenUp(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	time.AfterFunc(20*time.Millisecond, stop)
 	silent.quiet = time.Minute
-	err := silent.Replay(ctx, testExecution(), 0, func(Event) error { return nil })
+	err := silent.Replay(ctx, testExecution(), 0, func(Event) error { return nil }, nil)
 	if !errors.Is(err, context.Canceled) || errors.Is(err, errSilent) {
 		t.Errorf("Replay after cancel = %v, want context.Canceled", err)
 	}
+}
+
+// reading reads a stream with the body as the client of a runner, and returns
+// the number of its events, how long that took and how long it was held back.
+func reading(t *testing.T, body io.Reader) (events int, took, held time.Duration) {
+	t.Helper()
+	runner, began := &Runner{quiet: time.Minute}, time.Now()
+	err := runner.readEvents(t.Context(), 0, func(Event) error { events++; return nil }, func(d time.Duration) { held += d },
+		func(context.Context) (*http.Response, error) { return &http.Response{Body: io.NopCloser(body)}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return events, time.Since(began), held
+}
+
+func TestAStreamIsReadAtFullSpeedAtMost(t *testing.T) {
+	// 40 MiB as the runner counts them, in large events and in small ones, or
+	// in what is no event at all.
+	for name, stream := range map[string]struct {
+		events int
+		event  string
+	}{
+		"large":    {160, "event: tool.update\ndata: {\"text\":\"" + strings.Repeat("x", 255<<10) + "\"}\n\n"},
+		"small":    {40 << 10, "event: tool.update\ndata: {}\n\n"},
+		"comments": {0, strings.Repeat(": nothing\n", 40<<12)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var body strings.Builder
+			for n := range max(stream.events, 1) {
+				if stream.events > 0 {
+					fmt.Fprintf(&body, "id: %d\n", n+1)
+				}
+				body.WriteString(stream.event)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				events, took, held := reading(t, strings.NewReader(body.String()))
+				if events != stream.events || (took-4*time.Second).Abs() > time.Second/4 || held != took {
+					t.Errorf("read %d events in %s, held back for %s", events, took, held)
+				}
+			})
+		})
+	}
+}
+
+func TestARunnerTellsHowLongItHeldEventsBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		body, runner := io.Pipe()
+		go func() {
+			defer runner.Close()
+			time.Sleep(2 * time.Second)
+			// It is not trusted: more than has passed does not count.
+			for _, milliseconds := range []string{"1500", "1000000000000000000", "-5", "what"} {
+				fmt.Fprintf(runner, "event: held\ndata: %s\n\n", milliseconds)
+			}
+			fmt.Fprint(runner, "id: 1\nevent: held\ndata: {}\n\n")
+		}()
+		if events, _, held := reading(t, body); events != 1 || held != 1500*time.Millisecond {
+			t.Errorf("read %d events, held back for %s", events, held)
+		}
+	})
 }
 
 // said returns a prompt of one text block with the text.

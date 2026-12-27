@@ -25,6 +25,10 @@ type sessionCommit struct {
 	Through int64         `json:"through"`
 }
 
+type sessionLeave struct {
+	Writer SessionWriter `json:"writer"`
+}
+
 type sessionAnswer struct {
 	Writer   SessionWriter `json:"writer"`
 	Request  string        `json:"request"`
@@ -37,12 +41,20 @@ type workStop struct {
 	Attempt int64         `json:"attempt"`
 }
 
-func (r *Runner) SessionEvents(ctx context.Context, writer SessionWriter, after int64, opened func(), each func(Event) error) error {
-	return r.stream(ctx, command{SessionEvents: &sessionReplay{writer, after}}, after, opened, each)
+// SessionEvents reads what a session does beside its turns, as Replay reads a
+// turn.
+func (r *Runner) SessionEvents(ctx context.Context, writer SessionWriter, after int64, opened func(), each func(Event) error, held func(time.Duration)) error {
+	return r.stream(ctx, command{SessionEvents: &sessionReplay{writer, after}}, after, opened, each, held)
 }
 
 func (r *Runner) ConfirmSession(ctx context.Context, writer SessionWriter, through int64) error {
 	return r.acknowledge(ctx, command{ConfirmSession: &sessionCommit{writer, through}})
+}
+
+// LeaveSession tells that nobody receives the session's events any more. The
+// runner keeps none of them then, and goes on with the turn that it has.
+func (r *Runner) LeaveSession(ctx context.Context, writer SessionWriter) error {
+	return r.acknowledge(ctx, command{LeaveSession: &sessionLeave{writer}})
 }
 
 // StopWork asks the harness to stop the work. The command can be repeated

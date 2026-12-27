@@ -3,8 +3,9 @@
 
 use std::cmp::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
-use uuid::Uuid;
+use uuid::{NonNilUuid, Uuid};
 
 use super::{Events, Phase, Runner, Session, Source, Start, Told, Turn, request_number};
 use crate::control::{Command, Execution, Input, Owner, Rejection, State, Status};
@@ -39,8 +40,9 @@ impl Reservation {
                 State::Aborted
             },
             after: 0,
+            digest: [0; 32],
             through: 0,
-            generation: Default::default(),
+            stalled_milliseconds: 0,
             waiting: Vec::new(),
         }
     }
@@ -53,12 +55,17 @@ impl Turn {
             Phase::Stopping => State::Stopping,
             Phase::Ended => State::Finished,
         };
+        let stalled = match state {
+            State::Active => self.stalled.as_millis() as u64,
+            _ => 0,
+        };
         Status {
             execution: self.execution,
             state,
-            after: 0,
-            through: self.events.len() as i64,
-            generation: self.generated.read(self.phase == Phase::Ended),
+            after: self.log.after() as i64,
+            digest: self.digest,
+            through: self.log.through() as i64,
+            stalled_milliseconds: stalled,
             waiting: Vec::new(),
         }
     }
@@ -84,6 +91,13 @@ enum Preparation {
 }
 
 impl Owner {
+    fn precedes(self, session_id: NonNilUuid, turn_seq: i32) -> Result<bool, Rejection> {
+        if self.session_id != session_id {
+            return Err(Rejection::SessionMismatch);
+        }
+        Ok(self.turn_seq < turn_seq)
+    }
+
     fn compare_turn(self, current: Owner) -> Result<Ordering, Rejection> {
         if self.session_id != current.session_id {
             return Err(Rejection::SessionMismatch);
@@ -233,8 +247,19 @@ impl Execution {
 }
 
 impl Runner {
+    fn stop(self: &Arc<Self>, turn: &mut Turn, kill_after_milliseconds: u64) {
+        turn.tell(Told::Stop);
+        if turn.phase == Phase::Stopping {
+            let after = Duration::from_millis(kill_after_milliseconds);
+            self.end_unless_stopped(turn.execution.execution_id, after);
+        }
+    }
+
     pub fn control(self: &Arc<Self>, command: Command) -> Result<Outcome, Rejection> {
         let mut session = self.session.lock().expect("session lock poisoned");
+        // Whatever is confirmed or replaced can make room. The reader looks
+        // once this has the lock no more.
+        self.reader.wake();
         let blocked = session.blocked.is_some();
         let status = match command {
             Command::SessionEvents { writer, after } => {
@@ -248,6 +273,7 @@ impl Runner {
                     source: Source::Session(writer),
                     changed,
                     after,
+                    held: Duration::ZERO,
                 }));
             }
             Command::ConfirmSession { writer, through } => {
@@ -257,6 +283,14 @@ impl Runner {
                     .ok_or(Rejection::ExecutionMissing)?;
                 activity.authorize(writer)?;
                 activity.confirm(through)?;
+                return Ok(Outcome::Accepted);
+            }
+            Command::LeaveSession { writer } => {
+                let activity = session
+                    .activity
+                    .as_mut()
+                    .ok_or(Rejection::ExecutionMissing)?;
+                activity.leave(writer)?;
                 return Ok(Outcome::Accepted);
             }
             Command::StopWork {
@@ -273,6 +307,8 @@ impl Runner {
                     .as_mut()
                     .ok_or(Rejection::ExecutionMissing)?;
                 activity.authorize(writer)?;
+                // The events that wait can have its end already.
+                activity.log.hurry();
                 activity.cancel(work, attempt, prompting)?;
                 return Ok(Outcome::Accepted);
             }
@@ -327,18 +363,45 @@ impl Runner {
                 self.changed.send_replace(());
                 status
             }
-            Command::Stop(execution) => {
+            Command::Stop {
+                execution,
+                kill_after_milliseconds,
+            } => {
                 let mut target = session.target(execution, false)?;
                 match &mut target {
                     Target::Pending(pending) => pending.start = None,
-                    Target::Current(turn) => {
-                        if blocked && matches!(turn.phase, Phase::Starting | Phase::Running) {
-                            turn.left = Some(turn.before());
-                        }
-                        turn.tell(Told::Stop);
-                    }
+                    Target::Current(turn) => self.stop(turn, kill_after_milliseconds),
                 }
                 target.status()
+            }
+            Command::Confirm { execution, through } => {
+                let Target::Current(turn) = session.target(execution, false)? else {
+                    return Err(Rejection::NotActive);
+                };
+                turn.confirm(through as usize)?;
+                return Ok(Outcome::Accepted);
+            }
+            Command::StopEarlier {
+                session_id,
+                turn_seq,
+                kill_after_milliseconds,
+            } => {
+                if let Some(pending) = &mut session.pending
+                    && pending.execution.owner.precedes(session_id, turn_seq)?
+                {
+                    pending.start = None;
+                }
+                if let Some(turn) = &mut session.current
+                    && turn.execution.owner.precedes(session_id, turn_seq)?
+                {
+                    // Nobody records the rest, so the next turn tells how far
+                    // the harness had this one.
+                    if matches!(turn.phase, Phase::Starting | Phase::Running) {
+                        turn.left = Some(turn.before());
+                    }
+                    self.stop(turn, kill_after_milliseconds);
+                }
+                return Ok(Outcome::Accepted);
             }
             Command::AnswerApproval {
                 execution,

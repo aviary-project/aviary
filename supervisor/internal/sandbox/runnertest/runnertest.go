@@ -9,12 +9,16 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
+
+	v1 "aviary/api/v1"
 )
 
 // patience is how long the wait helpers wait before they fail the test.
@@ -141,15 +145,14 @@ type Turn struct {
 	Instructions string            `json:"instructions"`
 	// Text is the text of the prompt's text blocks, with a blank line
 	// between them.
-	Text        string                        `json:"-"`
-	Environment map[string]string             `json:"environment"`
-	McpServers  []McpServer                   `json:"mcp_servers"`
-	OutputLimit struct{ Events, Bytes int64 } `json:"output_limit"`
+	Text        string            `json:"-"`
+	Environment map[string]string `json:"environment"`
+	McpServers  []McpServer       `json:"mcp_servers"`
 	// BatchMilliseconds is how long the runner is to gather text.
 	BatchMilliseconds int64 `json:"batch_milliseconds"`
-	// ResourcesMilliseconds is how often the runner is to report the
-	// resources of its sandbox that are in use.
-	ResourcesMilliseconds int64 `json:"resources_milliseconds"`
+	// SampleMilliseconds is how often the runner is to report the resources
+	// of its sandbox that are in use, and to count time without progress.
+	SampleMilliseconds int64 `json:"sample_milliseconds"`
 	// Surfaces reports whether the agent draws surfaces in the turn.
 	Surfaces bool `json:"surfaces"`
 	// Action is the action of a button on a surface that the turn's message
@@ -161,13 +164,21 @@ type Turn struct {
 	fingerprint [sha256.Size]byte
 	mu          sync.Mutex
 	events      []event
-	ended       bool
-	waiting     []string
+	// The runner has only the events after those confirmed, and the digest of
+	// these.
+	confirmed int
+	digest    [sha256.Size]byte
+	ended     bool
+	waiting   []string
+	// progressed is when the harness last told of work or was answered.
+	progressed time.Time
 	// stops counts the cancellations, answers holds the request and the
 	// option of each answer, and replies the request and the body of each
 	// answer on a surface. seenStops, seenAnswers and seenReplies count those
-	// that the test has waited for.
+	// that the test has waited for. left tells whether a cancellation said
+	// that the turn's record had ended before.
 	stops, seenStops int
+	left             bool
 	answers          [][2]string
 	seenAnswers      int
 	replies          []reply
@@ -358,6 +369,11 @@ func (t *Turn) Tell(name string, data any) {
 	}
 	t.events = append(t.events, event{name, encoded})
 	switch name {
+	case "resources.update", "context.update", "session.update":
+	default:
+		t.progressed = time.Now()
+	}
+	switch name {
 	case "approval.requested", "approval.resolved", "surface.waiting", "surface.answered", "surface.cancelled":
 		var q struct{ ID, Request string }
 		if json.Unmarshal(encoded, &q) == nil {
@@ -376,12 +392,58 @@ func (t *Turn) Tell(name string, data any) {
 	t.change()
 }
 
+// Progress has the runner hear of work that it does not tell of yet, as when a
+// command prints.
+func (t *Turn) Progress() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.progressed = time.Now()
+}
+
+// Body tells the pieces of a long value, as the runner does ahead of the event
+// that names it, and returns how that event names it at the place.
+func (t *Turn) Body(at, value string) v1.Body {
+	t.mu.Lock()
+	id := strconv.Itoa(len(t.events) + 1)
+	t.mu.Unlock()
+	for start := 0; start < len(value); {
+		end := min(start+256<<10, len(value))
+		for end < len(value) && !utf8.RuneStart(value[end]) {
+			end--
+		}
+		t.Tell("body", map[string]any{"body": id, "start": start, "text": value[start:end]})
+		start = end
+	}
+	return v1.Body{At: at, ID: id, End: int64(len(value))}
+}
+
+// kill ends a turn whose harness did not stop in the time that it was given,
+// as the runner does.
+func (t *Turn) kill() {
+	t.Tell("failed", map[string]string{"reason": "harness_error", "message": "The harness did not stop in time, so it was ended."})
+}
+
 // Cut breaks the open event streams of the turn.
 func (t *Turn) Cut() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.cuts++
 	t.change()
+}
+
+// Confirmed returns how many events of the turn the runner has dropped.
+func (t *Turn) Confirmed() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.confirmed
+}
+
+// Left reports whether the runner was told to stop the turn after its record
+// had ended.
+func (t *Turn) Left() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.left
 }
 
 // Stopped waits for the next cancellation of the turn.

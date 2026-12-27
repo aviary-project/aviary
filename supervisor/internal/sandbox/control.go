@@ -1,11 +1,16 @@
 package sandbox
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -38,11 +43,14 @@ type command struct {
 	ConfirmSession        *sessionCommit  `json:"confirm_session,omitempty"`
 	AnswerSessionApproval *sessionAnswer  `json:"answer_session_approval,omitempty"`
 	StopWork              *workStop       `json:"stop_work,omitempty"`
+	LeaveSession          *sessionLeave   `json:"leave_session,omitempty"`
 	Prepare               *preparation    `json:"prepare,omitempty"`
 	Activate              *Execution      `json:"activate,omitempty"`
 	Inspect               *Execution      `json:"inspect,omitempty"`
 	Adopt                 *Execution      `json:"adopt,omitempty"`
-	Stop                  *Execution      `json:"stop,omitempty"`
+	Stop                  *executionStop  `json:"stop,omitempty"`
+	Confirm               *confirmation   `json:"confirm,omitempty"`
+	StopEarlier           *earlierTurns   `json:"stop_earlier,omitempty"`
 	AnswerApproval        *approvalAnswer `json:"answer_approval,omitempty"`
 	AnswerSurface         *surfaceAnswer  `json:"answer_surface,omitempty"`
 	Events                *replay         `json:"events,omitempty"`
@@ -52,6 +60,22 @@ type preparation struct {
 	Owner Owner `json:"owner"`
 	Input Turn  `json:"input"`
 	Fresh bool  `json:"fresh,omitempty"`
+}
+
+type executionStop struct {
+	Execution Execution `json:"execution"`
+	KillAfter int64     `json:"kill_after_milliseconds"`
+}
+
+type confirmation struct {
+	Execution Execution `json:"execution"`
+	Through   int64     `json:"through"`
+}
+
+type earlierTurns struct {
+	SessionID uuid.UUID `json:"session_id"`
+	TurnSeq   int32     `json:"turn_seq"`
+	KillAfter int64     `json:"kill_after_milliseconds"`
 }
 
 type approvalAnswer struct {
@@ -81,27 +105,45 @@ const (
 	Aborted  ExecutionState = "aborted"
 )
 
-// Generation counts serialized event names and JSON through the observed
-// position. The two peaks can occur in different one-second intervals.
-type Generation struct {
-	Bytes      int64 `json:"bytes"`
-	LastSecond Rate  `json:"last_second"`
-	Peak       Rate  `json:"peak"`
-}
-
-type Rate struct {
-	Events uint64 `json:"events"`
-	Bytes  uint64 `json:"bytes"`
-}
-
 // ExecutionStatus describes a single observation. Events in (After, Through]
-// are available for replay. Waiting lists open requests in issuance order.
+// are available for replay. Digest is that of the events through After.
+// Stalled is how long an active execution has gone without progress, not
+// counting the time that a person was asked or that the sandbox slept.
+// Waiting lists open requests in issuance order.
 type ExecutionStatus struct {
 	Execution      Execution
 	State          ExecutionState
 	After, Through int64
-	Generation     Generation
+	Digest         Digest
+	Stalled        time.Duration
 	Waiting        []string
+}
+
+// Digest tells one history of a turn's events from another. Its zero value is
+// that of no events.
+type Digest [sha256.Size]byte
+
+// Extend returns the digest of the history with the event, which is its next.
+// It covers the JSON as the runner sent it, and events that are not shown.
+func (d Digest) Extend(event Event) Digest {
+	h := sha256.New()
+	h.Write(d[:])
+	var header [16]byte
+	binary.BigEndian.PutUint64(header[:8], event.Seq)
+	binary.BigEndian.PutUint64(header[8:], uint64(len(event.Name)))
+	h.Write(header[:])
+	h.Write([]byte(event.Name))
+	h.Write(event.Data)
+	h.Sum(d[:0])
+	return d
+}
+
+func (d *Digest) UnmarshalText(text []byte) error {
+	if len(text) != hex.EncodedLen(len(d)) {
+		return errInvalidControl
+	}
+	_, err := hex.Decode(d[:], text)
+	return err
 }
 
 var errInvalidControl = errors.New("invalid runner control response")
@@ -110,22 +152,26 @@ var errInvalidControl = errors.New("invalid runner control response")
 // another writer, even if the runner reports the expected turn.
 func readStatus(body []byte, want Execution) (ExecutionStatus, error) {
 	var reply struct {
-		Execution  Execution      `json:"execution"`
-		State      ExecutionState `json:"state"`
-		After      *int64         `json:"after"`
-		Through    *int64         `json:"through"`
-		Generation *Generation    `json:"generation"`
-		Waiting    []string       `json:"waiting"`
+		Execution Execution      `json:"execution"`
+		State     ExecutionState `json:"state"`
+		After     *int64         `json:"after"`
+		Through   *int64         `json:"through"`
+		Digest    *Digest        `json:"digest"`
+		Stalled   *int64         `json:"stalled_milliseconds"`
+		Waiting   []string       `json:"waiting"`
 	}
 	if err := jsonv2.Unmarshal(body, &reply, jsonv2.RejectUnknownMembers(true)); err != nil ||
 		!reply.Execution.valid() || reply.Execution.Owner != want.Owner ||
 		(want.ExecutionID != uuid.Nil && reply.Execution.ExecutionID != want.ExecutionID) ||
 		reply.After == nil || reply.Through == nil || *reply.After < 0 || *reply.After > *reply.Through ||
-		reply.Generation == nil || reply.Generation.Bytes < *reply.Through ||
-		*reply.Through == 0 && reply.Generation.Bytes != 0 || reply.Waiting == nil {
+		reply.Digest == nil || (*reply.Digest == Digest{}) != (*reply.After == 0) || reply.Waiting == nil ||
+		reply.Stalled == nil || *reply.Stalled < 0 || *reply.Stalled > math.MaxInt64/int64(time.Millisecond) {
 		return ExecutionStatus{}, errInvalidControl
 	}
-	s := ExecutionStatus{reply.Execution, reply.State, *reply.After, *reply.Through, *reply.Generation, reply.Waiting}
+	s := ExecutionStatus{
+		reply.Execution, reply.State, *reply.After, *reply.Through, *reply.Digest,
+		time.Duration(*reply.Stalled) * time.Millisecond, reply.Waiting,
+	}
 	switch s.State {
 	case Prepared, Aborted:
 		if s.Through != 0 {
@@ -139,7 +185,7 @@ func readStatus(body []byte, want Execution) (ExecutionStatus, error) {
 	default:
 		return ExecutionStatus{}, errInvalidControl
 	}
-	if len(s.Waiting) != 0 && s.State != Active {
+	if (len(s.Waiting) != 0 || s.Stalled != 0) && s.State != Active {
 		return ExecutionStatus{}, errInvalidControl
 	}
 	var previous int64

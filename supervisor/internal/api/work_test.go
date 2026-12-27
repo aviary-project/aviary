@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -12,8 +13,10 @@ import (
 
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/events/memory"
+	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 )
@@ -32,7 +35,7 @@ func TestEventsShown(t *testing.T) {
 		{Seq: 10, Name: "message.delta", Data: json.RawMessage(`{"content":{"type":"image"},"message_id":"b"}`)},
 		{Seq: 11, Name: "message.delta", Data: json.RawMessage(`{"text":"Two"}`)},
 		{Seq: 12, Name: "message.delta", Data: json.RawMessage(`{"text":""}`)},
-		{Seq: 13, Name: "tool.call", Data: json.RawMessage(`{"id":"1","output":"ok"}`), Omitted: map[string]int{"input": 9000}},
+		{Seq: 13, Name: "tool.call", Data: json.RawMessage(`{"id":"1","input":"x","output":"ok"}`), Bodies: []v1.Body{{At: "/input", ID: "12", End: 9000}}},
 		{Seq: 14, Name: "message.delta", Data: json.RawMessage(`{"text":"Three"}`)},
 		{Seq: 15, Name: "parent.idle", Data: json.RawMessage(`{"stopReason":"end_turn"}`)},
 	}
@@ -52,7 +55,7 @@ func TestEventsShown(t *testing.T) {
 		{9, `{"text":"One","message_id":"b"}`},
 		{10, `{"content":{"type":"image"},"message_id":"b"}`},
 		{11, `{"text":"Two"}`},
-		{13, `{"id":"1","output":"ok"}`},
+		{13, `{"id":"1","input":"x","output":"ok"}`},
 		{14, `{"text":"Three"}`},
 	}
 	if len(page.Events) != len(want) {
@@ -63,8 +66,8 @@ func TestEventsShown(t *testing.T) {
 			t.Errorf("event %d is %d %s, want %d %s", i, got.Seq, got.Data, w.seq, w.data)
 		}
 	}
-	if omitted := page.Events[5].Omitted; len(omitted) != 1 || omitted["input"] != 9000 {
-		t.Errorf("omitted %v", omitted)
+	if bodies := page.Events[5].Bodies; len(bodies) != 1 || bodies[0].ID != "12" {
+		t.Errorf("bodies %v", bodies)
 	}
 	if empty, err := eventsShown(nil, false); err != nil || empty.Events == nil {
 		t.Errorf("no events are %+v: %v", empty, err)
@@ -86,29 +89,30 @@ func (w *stalled) Write(p []byte) (int, error) {
 
 // A client that reads a picture slowly takes a place among the downloads, and
 // none of the room in which lists are read.
-func TestWorkEventMediaStalled(t *testing.T) {
+func TestWorkBodyStalled(t *testing.T) {
 	t.Parallel()
 	database := storetest.New(t)
 	ctx, st, turn, _ := recordedTurnIn(t, database)
 	stream, work := uuid.New(), uuid.New()
-	storetest.Exec(t, database, `insert into session_work (session_id, stream_id, start_seq, charged_to, parent, cancellable, state, id)
+	storetest.Exec(t, database, `insert into session_work (session_id, stream_id, start_seq, origin_id, parent, cancellable, state, id)
 		values ($1, $2, 1, $3, 's', false, 'running', $4)`, turn.SessionID, stream, turn.ID, work)
 	picture := bytes.Repeat([]byte("robin"), 60<<10)
-	body := `{"data":{"content":[{"type":"image","mimeType":"image/png","data":"` + base64.StdEncoding.EncodeToString(picture) + `"}]}}`
-	storetest.Exec(t, database, `insert into session_events (session_id, stream_id, seq, harness_id, work, name, body)
-		values ($1, $2, 1, $2, 1, 'tool.update', $3)`, turn.SessionID, stream, []byte(body))
+	encoded := base64.StdEncoding.EncodeToString(picture)
+	storetest.Exec(t, database, `insert into session_bodies (session_id, owner, body, start_byte, data, digest)
+		select $1, $2, '2', n, part, sha256(int8send(n) || convert_to('2', 'UTF8') || '\x00' || part)
+		from generate_series(0::bigint, octet_length($3::bytea) - 1, 65536) n
+		cross join lateral (select substring($3::bytea from n::integer + 1 for 65536)) f(part)`, turn.SessionID, stream, []byte(encoded))
 	h := answerHandler(st, memory.New())
-	h.admission = newAdmission(1 << 20)
-	alice := store.Person{Issuer: "test", Subject: "alice"}
-	req := httptest.NewRequestWithContext(fromPerson(ctx, alice), "GET", "/", nil)
-	for name, value := range map[string]string{"session": turn.SessionID.String(), "work": work.String(), "seq": "1", "n": "1"} {
+	h.admission = newAdmission(1<<20, metrics.New(nil))
+	req := httptest.NewRequestWithContext(fromPerson(ctx, alice), "GET", fmt.Sprintf("/?end=%d&decode=base64", len(encoded)), nil)
+	for name, value := range map[string]string{"session": turn.SessionID.String(), "work": work.String(), "body": "2"} {
 		req.SetPathValue(name, value)
 	}
 	w := &stalled{ResponseRecorder: httptest.NewRecorder(), sent: make(chan struct{}), goOn: make(chan struct{})}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		handler(h.workEventMedia).ServeHTTP(w, req)
+		handler(h.readWorkBody).ServeHTTP(w, req)
 	}()
 	<-w.sent
 	all := func(limit *capacity.Limit[store.Person], cost int64) error {

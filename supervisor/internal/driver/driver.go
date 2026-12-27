@@ -37,13 +37,16 @@ const (
 	// booking is how often a dispatch checks whether a worker took a waking
 	// sandbox.
 	booking = 50 * time.Millisecond
-	// reporting is how often the runner of a turn reports how much of the
-	// sandbox's CPU and memory is in use.
-	reporting = 2 * time.Second
+	// sampling is how often the runner of a turn reports how much of the
+	// sandbox's CPU and memory is in use, and counts time without progress.
+	sampling = 2 * time.Second
 	// Sweep is the default interval for turn recovery and lease renewal.
 	Sweep = 10 * time.Second
-	// CancelGrace bounds cancellation, paused recovery and stop confirmation.
+	// CancelGrace bounds cancellation and stop confirmation.
 	CancelGrace = 30 * time.Second
+	// Recovery is how long a runner can be out of reach, or an answer without
+	// its confirmation, before the turn or the background work is given up.
+	Recovery = 30 * time.Minute
 )
 
 // Sandboxes manages the sandbox of each session. It is implemented by
@@ -86,8 +89,11 @@ type Config struct {
 	// no limit.
 	MaxStartup time.Duration
 	// MaxTurn limits the time a turn runs after it is dispatched, not
-	// counting the time that it waits for a person.
+	// counting the time that it waits for a person. Zero means no limit.
 	MaxTurn time.Duration
+	// MaxStall limits the time a turn goes without progress, which its runner
+	// counts. Zero means no limit.
+	MaxStall time.Duration
 	// Batch is how long a runner gathers what an agent says or thinks
 	// before it reports it as one event: a harness sends it a piece at a
 	// time, as its model does. Zero has each piece reported as it comes.
@@ -95,10 +101,14 @@ type Config struct {
 	// MaxQueueWait limits the time a turn may be queued before it expires.
 	// Zero means no limit.
 	MaxQueueWait time.Duration
-	// MaxQueuedTurns limits the number of queued turns. A signed-in sender
-	// can use only part of a queue with room for two or more. Zero means
-	// no limit.
-	MaxQueuedTurns int
+	// MaxQueuedTurns limits the number of queued turns, and
+	// MaxQueuedTurnsPerSender those of one signed-in sender, who then also
+	// leaves a part of the queue to others. Zero means no limit.
+	MaxQueuedTurns, MaxQueuedTurnsPerSender int
+	// MaxActiveSessionsPerSender limits the sandboxes that the work of one
+	// signed-in sender keeps on the workers at once. The sender then also
+	// leaves the last place to others. Zero means no limit.
+	MaxActiveSessionsPerSender int
 	// Storage limits new work by creation rate and retained bytes per sender.
 	Storage store.StorageLimits
 	// MaxMessageBytes limits the size of a request that sends an agent a
@@ -119,10 +129,11 @@ type Config struct {
 	// MaxAgentDepth limits how many agents a chain of agents that call each
 	// other may hold below the session that a client opened.
 	MaxAgentDepth int
-	// Sweep, CancelGrace and SurfaceAwake default to the constants of the
-	// same name.
+	// Sweep, CancelGrace, Recovery and SurfaceAwake default to the constants
+	// of the same name.
 	Sweep        time.Duration
 	CancelGrace  time.Duration
+	Recovery     time.Duration
 	SurfaceAwake time.Duration
 }
 
@@ -155,6 +166,9 @@ func New(config Config, sandboxes Sandboxes, st *store.Store, ev *events.Streams
 	}
 	if config.CancelGrace == 0 {
 		config.CancelGrace = CancelGrace
+	}
+	if config.Recovery == 0 {
+		config.Recovery = Recovery
 	}
 	if config.SurfaceAwake == 0 {
 		config.SurfaceAwake = SurfaceAwake
@@ -219,7 +233,13 @@ func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, e
 	if err != nil {
 		return store.Turn{}, err
 	}
-	_, turn, queued, err := d.store.Submit(ctx, id, in, d.config.MaxQueuedTurns)
+	limits := store.Limits{Queued: d.config.MaxQueuedTurns, QueuedPerSender: d.config.MaxQueuedTurnsPerSender}
+	if in.Waiter != uuid.Nil {
+		if limits.Places, limits.PlacesPerSender, err = d.places(ctx, in.Sender, ""); err != nil {
+			return store.Turn{}, err
+		}
+	}
+	_, turn, queued, err := d.store.Submit(ctx, id, in, limits)
 	if err != nil {
 		return store.Turn{}, err
 	}
@@ -239,10 +259,10 @@ func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, e
 // Refused counts admission failures after checking for an earlier submission.
 func (d *Driver) Refused(err error) {
 	switch {
-	case errors.Is(err, store.ErrDelegation):
+	case errors.Is(err, store.ErrDelegation), errors.Is(err, store.ErrDelegated), errors.Is(err, store.ErrDelegationDepth):
 		d.metrics.Refused(metrics.DelegationLimit)
-	case errors.Is(err, store.ErrWorkerLimit):
-		d.metrics.Refused(metrics.SenderWorkerFull)
+	case errors.Is(err, store.ErrDeadlock):
+		d.metrics.Refused(metrics.DelegationDeadlock)
 	case errors.Is(err, store.ErrStorageFull):
 		d.metrics.Refused(metrics.StorageFull)
 	case errors.Is(err, store.ErrStorageRate):
@@ -276,7 +296,8 @@ func (d *Driver) Cancel(ctx context.Context, id uuid.UUID, by store.Person, name
 
 // EndSession ends the session, deletes its sandbox and returns the session.
 // If the sandbox cannot be deleted, the session has still ended, and
-// maintenance deletes the sandbox later.
+// maintenance deletes the sandbox later. A quarantined turn does not keep the
+// session from ending, and ends itself once a sweep finds the sandbox gone.
 func (d *Driver) EndSession(ctx context.Context, id uuid.UUID) (store.Session, error) {
 	session, err := d.store.EndSession(ctx, id, "")
 	if err != nil {
@@ -306,7 +327,12 @@ func (d *Driver) DeleteAgent(ctx context.Context, id uuid.UUID) (store.Agent, er
 	return agent, nil
 }
 
+// discard deletes the sandbox of a session that has ended. It gives up after a
+// while, since a node out of reach can hold up the deletion for minutes, and
+// maintenance tries again.
 func (d *Driver) discard(ctx context.Context, session store.Session) error {
+	ctx, done := context.WithTimeout(ctx, max(storeTimeout, d.config.Sweep))
+	defer done()
 	// An idle suspension can still be finishing when the session ends.
 	return d.patiently(ctx, func() error {
 		_, err := d.deleteSandbox(ctx, session.ID, session.Sandbox, session.SandboxUID)
@@ -361,7 +387,7 @@ func (d *Driver) Run(ctx context.Context) {
 	d.lastRenewal.Store(time.Now().UnixNano())
 	every(ctx, d.config.Sweep, d.renew)
 	loops.Wait()
-	// Only dispatch and sweep start followers or background resumes.
+	// Only the loops start followers, or wake sandboxes up beside them.
 	d.inflight.Wait()
 }
 
@@ -420,7 +446,7 @@ func (d *Driver) sweep(ctx context.Context) {
 	}
 	d.mu.Unlock()
 	for _, turn := range turns {
-		if turn.Quarantined && !probe {
+		if turn.Rarely && !probe {
 			continue
 		}
 		d.follow(ctx, turn.ID)

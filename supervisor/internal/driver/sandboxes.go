@@ -75,7 +75,7 @@ func (d *Driver) compare(ctx context.Context, recorded map[string]store.SandboxS
 
 func (d *Driver) upToDate(row store.SandboxSession, made sandbox.Sandbox) bool {
 	return row.EndedAt == nil && !d.sessionExpired(row.ActiveAt) &&
-		made.UID == row.UID && made.Version <= row.Version && stateOf(made) != ""
+		made.UID == row.UID && made.Version <= row.Version && stateOf(made) != "" && made.State != sandbox.Waking
 }
 
 // A session may have attached its sandbox since the scan. Never reap
@@ -115,11 +115,12 @@ func (d *Driver) evacuate(ctx context.Context) {
 	for _, assignment := range assignments {
 		name := assignment.Name
 		current, err := d.lookupActor(ctx, name, assignment.UID)
-		if err != nil || current.Worker != assignment.Worker || current.State != sandbox.Running {
+		if err != nil || current.Worker != assignment.Worker || current.State != sandbox.Running && current.State != sandbox.FallingAsleep {
 			continue
 		}
 		seen, err := d.sandboxes.Suspend(ctx, name, true)
-		if errors.Is(err, sandbox.ErrNotFound) {
+		if errors.Is(err, sandbox.ErrNotFound) || errors.Is(err, sandbox.ErrOperating) {
+			// It is gone, or the next pass looks at it again.
 			continue
 		}
 		if err != nil {
@@ -154,6 +155,9 @@ func (d *Driver) tend(ctx context.Context, session store.Session, made sandbox.S
 		d.lose(ctx, session)
 	case made.State == sandbox.Crashed:
 		d.recover(ctx, session, made)
+	case made.State == sandbox.Waking:
+		// A restore can take long, and other sandboxes do not wait for it.
+		d.inflight.Go(func() { d.finishWaking(ctx, session, made) })
 	default:
 		d.correct(ctx, session, made)
 	}
@@ -194,6 +198,43 @@ func (d *Driver) canRepair(ctx context.Context, sessionID uuid.UUID) bool {
 	return !busy
 }
 
+// finishWaking goes on with waking the sandbox up. Whoever began that may be
+// gone, as a person who left or a Supervisor that ended, and until it is awake
+// nothing can put it back to sleep.
+func (d *Driver) finishWaking(ctx context.Context, session store.Session, made sandbox.Sandbox) {
+	seen, err := d.lookupActor(ctx, made.Name, session.SandboxUID)
+	if err != nil || seen.State != sandbox.Waking || seen.Version != made.Version {
+		return
+	}
+	switch _, err := d.awaken(ctx, session.ID, seen); {
+	case err == nil:
+		// A queued turn may wait for its place.
+		d.Wake()
+	case !errors.Is(err, sandbox.ErrOperating):
+		slog.WarnContext(ctx, "finish waking a sandbox up", "session", session.ID, "sandbox", made.Name, "error", err)
+	}
+}
+
+// awaken wakes the session's sandbox up, unless it was seen awake, and returns
+// it as it is then. Whatever needs a sandbox awake comes through here. A
+// snapshot can hold a turn that was stopped while it slept, so the runner hears
+// which turns have ended before anything uses the sandbox.
+func (d *Driver) awaken(ctx context.Context, sessionID uuid.UUID, seen sandbox.Sandbox) (sandbox.Sandbox, error) {
+	ctx, done := context.WithTimeout(ctx, d.waking())
+	defer done()
+	name, uid := seen.Name, seen.UID
+	if seen.State != sandbox.Running {
+		var err error
+		if seen, err = d.sandboxes.Resume(ctx, name); err != nil {
+			return sandbox.Sandbox{}, err
+		}
+	}
+	if err := d.recordSandbox(ctx, sessionID, uid, seen); err != nil {
+		return sandbox.Sandbox{}, err
+	}
+	return seen, d.endEarlier(ctx, sessionID, name)
+}
+
 // recover reverts a crashed sandbox so the next turn wakes it at its last snapshot.
 func (d *Driver) recover(ctx context.Context, session store.Session, made sandbox.Sandbox) {
 	if !d.canRepair(ctx, session.ID) {
@@ -203,11 +244,10 @@ func (d *Driver) recover(ctx context.Context, session store.Session, made sandbo
 	if err != nil || seen.State != sandbox.Crashed || seen.Version != made.Version {
 		return
 	}
-	if err := d.halt(ctx, session.ID, made.Name, session.SandboxUID); err != nil {
+	if err := d.revert(ctx, session.ID, seen); err != nil {
 		slog.ErrorContext(ctx, "revert crashed sandbox", "session", session.ID, "sandbox", made.Name, "error", err)
 		return
 	}
-	slog.WarnContext(ctx, "crashed sandbox reverted to its last snapshot", "session", session.ID, "sandbox", made.Name, "crash", made.Message)
 }
 
 func (d *Driver) lose(ctx context.Context, session store.Session) {
@@ -265,7 +305,7 @@ func (d *Driver) lull(ctx context.Context) {
 		switch err := d.suspend(ctx, each.SessionID, each.Sandbox, each.SandboxUID); {
 		case err == nil:
 			slog.InfoContext(ctx, "idle sandbox put to sleep", "session", each.SessionID, "sandbox", each.Sandbox, "idle", each.Idle.String())
-		case !errors.Is(err, sandbox.ErrNotFound) && !errors.Is(err, errNotIdle):
+		case !errors.Is(err, sandbox.ErrNotFound) && !errors.Is(err, errNotIdle) && !errors.Is(err, sandbox.ErrOperating):
 			slog.ErrorContext(ctx, "put idle sandbox to sleep", "session", each.SessionID, "sandbox", each.Sandbox, "error", err)
 		}
 	}
@@ -294,8 +334,11 @@ func (d *Driver) sleepSandbox(ctx context.Context, sessionID uuid.UUID, name, ui
 	if until.IsZero() {
 		return errNotIdle
 	}
+	// Nobody else can use the sandbox until this is over, so from here on it
+	// does not stand in line for the database.
+	sleep = store.Internal(sleep)
 	defer func() {
-		release, done := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+		release, done := toEnd(ctx)
 		defer done()
 		if next, err := d.store.EndSandboxSleep(release, sessionID, uid, until); err != nil {
 			slog.ErrorContext(ctx, "release sandbox sleep reservation", "sandbox", name, "error", err)
@@ -317,15 +360,38 @@ func (d *Driver) sleepSandbox(ctx context.Context, sessionID uuid.UUID, name, ui
 	return d.recordSandbox(sleep, sessionID, uid, seen)
 }
 
-func (d *Driver) halt(ctx context.Context, sessionID uuid.UUID, name, uid string) error {
-	if err := d.store.LoseActivity(ctx, sessionID, uid); err != nil {
+// revert takes a crashed sandbox back to its last snapshot, for which nothing
+// else is a reason: that undoes what the agent did since. Whatever ran in the
+// sandbox ends with why it crashed, as far as that is known.
+func (d *Driver) revert(ctx context.Context, sessionID uuid.UUID, crashed sandbox.Sandbox) error {
+	reason := ""
+	if crashed.OutOfMemory() {
+		reason = store.FailureOutOfMemory
+	}
+	if err := d.store.LoseActivity(ctx, sessionID, crashed.UID, reason); err != nil {
 		return err
 	}
-	seen, err := d.sandboxes.Revert(ctx, name)
+	seen, err := d.sandboxes.Revert(ctx, crashed.Name)
 	if err != nil {
 		return err
 	}
-	return d.recordSandbox(ctx, sessionID, uid, seen)
+	d.metrics.Crashed(crashed.OutOfMemory())
+	slog.WarnContext(ctx, "crashed sandbox reverted to its last snapshot", "session", sessionID, "sandbox", crashed.Name, "crash", crashed.Message)
+	return d.recordSandbox(ctx, sessionID, crashed.UID, seen)
+}
+
+// crash returns the failure of a turn whose sandbox crashed under it.
+func (d *Driver) crash(harness string, crashed sandbox.Sandbox) store.Failure {
+	if !crashed.OutOfMemory() {
+		return store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox crashed: " + crashed.Message}
+	}
+	size := "memory"
+	limits := d.config.Harnesses[harness].Resources.Limits
+	if memory := limits.Memory(); !memory.IsZero() {
+		size = memory.String() + " of memory"
+	}
+	return store.Failure{Reason: store.FailureOutOfMemory, Message: "the session's sandbox ran out of its " + size +
+		", and its files went back to when it last slept: have the agent do less at once, or give its harness a larger sandbox"}
 }
 
 // The result belongs to the actor that Substrate operated on, which
@@ -347,7 +413,7 @@ func stateOf(seen sandbox.Sandbox) string {
 	switch seen.State {
 	case sandbox.Asleep:
 		return store.SandboxAsleep
-	case sandbox.Running, sandbox.Starting:
+	case sandbox.Running, sandbox.Waking, sandbox.FallingAsleep:
 		return store.SandboxAwake
 	}
 	return ""

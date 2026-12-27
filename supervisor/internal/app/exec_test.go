@@ -125,6 +125,9 @@ func TestRunningCommandsInASandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the sandbox is used", func() bool { return !s.idleSandboxes()[id] })
+	if !s.exposes("aviary_open_connections 1") {
+		t.Error("the command does not count as a connection")
+	}
 	writeTo(t, cat, 0, "to do")
 	writeTo(t, cat, 255, "\x00")
 	if got := read(t, cat); got.output != "to do" || got.closed.Code != websocket.StatusNormalClosure {
@@ -148,6 +151,23 @@ func TestRunningCommandsInASandbox(t *testing.T) {
 		t.Errorf("a command whose sandbox's connection dropped closed with %+v", got.closed)
 	}
 	eventually(t, "the sandbox is idle again", func() bool { return s.idleSandboxes()[id] })
+}
+
+// Commands that run take no place of the requests at work.
+func TestReadDuringCommands(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	session := s.sessionThatRan()
+	for range 64 {
+		cat, err := s.opened(session, "command=cat&stdin=true")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cat.CloseNow()
+	}
+	if status := s.request("GET", "/v1/agents", "", nil); status != http.StatusOK {
+		t.Errorf("a page: %d", status)
+	}
 }
 
 // A command without input or output for as long as a sandbox may go unused

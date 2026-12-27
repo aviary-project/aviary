@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/url"
@@ -67,6 +69,7 @@ func TestAviary(t *testing.T) {
 				"%s agent uses MCP servers":               mcpServers,
 				"%s agent calls an agent":                 agentCalls,
 				"%s session turns MCP servers on and off": sessionMcpServers,
+				"%s harness that hangs is ended alone":    hung,
 			} {
 				t.Run(fmt.Sprintf(name, harness), func(t *testing.T) {
 					t.Parallel()
@@ -77,6 +80,7 @@ func TestAviary(t *testing.T) {
 		for name, test := range map[string]func(*testing.T){
 			"a sandbox reaches only the hosts that it may": egress,
 			"a turn is cancelled":                          cancel,
+			"a sandbox that runs out of memory says so":    outOfMemory,
 			"a failed turn says why":                       failure,
 			"a session is ended":                           ended,
 			"a client follows a turn again":                resubscribes,
@@ -87,6 +91,7 @@ func TestAviary(t *testing.T) {
 			"a client follows a space and a session":       follows,
 			"a message gives the agent a file":             files,
 			"a session's workspace is read and changed":    workspace,
+			"a picture and a request are whole":            longValues,
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -300,6 +305,83 @@ func files(t *testing.T) {
 	}
 }
 
+// What is too long for the record of a turn is at an address of its own: a
+// picture that the agent looks at, and a command that it asks a person to
+// allow, which runs as it was shown.
+func longValues(t *testing.T) {
+	// This harness gives a picture as its file has it, and asks before it runs
+	// a command if a file of the workspace says so.
+	const harness = "opencode"
+	if !slices.Contains(harnesses, harness) {
+		t.Skipf("the installation has no %s", harness)
+	}
+	agent := agentOf(t, harness)
+	c := talk(t, agent)
+	c.run("say ready")
+	write := func(name string, content []byte) {
+		t.Helper()
+		if status, _, answer := asked(t, "PUT", c.session, "/content?path="+name, bytes.NewReader(content)); status != http.StatusCreated {
+			t.Fatalf("write %s: %d %s", name, status, answer)
+		}
+	}
+	record := func(id string) v1.Turn {
+		t.Helper()
+		var listed v1.Turns
+		if status := request(t, "GET", "/v1/sessions/"+c.session+"/turns?turn="+id, "", &listed); status != http.StatusOK || len(listed.Turns) != 1 {
+			t.Fatalf("read turn %s: status %d, %d turns", id, status, len(listed.Turns))
+		}
+		return listed.Turns[0]
+	}
+	// The value at the place in one of the turn's items.
+	value := func(of v1.Turn, place, query string) []byte {
+		t.Helper()
+		for _, each := range of.Excerpts {
+			if strings.HasSuffix(each.At, place) {
+				status, body := exchange(t, "", "GET", fmt.Sprintf("/v1/sessions/%s/turns/%s/bodies/%s?end=%d%s", c.session, of.ID, each.ID, each.End, query), "")
+				if status != http.StatusOK {
+					t.Fatalf("read %+v: %d %.200s", each, status, body)
+				}
+				return body
+			}
+		}
+		t.Fatalf("the turn ended as %s with no long value at %s: %+v", of.State, place, of.Excerpts)
+		return nil
+	}
+
+	noise := image.NewNRGBA(image.Rect(0, 0, 800, 800))
+	if _, err := rand.Read(noise.Pix); err != nil {
+		t.Fatal(err)
+	}
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, noise); err != nil {
+		t.Fatal(err)
+	}
+	write("noise.png", picture.Bytes())
+	looked := c.run("read /home/workspace/noise.png")
+	if shown := value(record(looked.ID), "/data", "&decode=base64"); !bytes.Equal(shown, picture.Bytes()) {
+		t.Errorf("the turn shows a picture of %d bytes, want the file of %d", len(shown), picture.Len())
+	}
+
+	// A harness reads its settings as it starts, and other instructions of its
+	// agent start another one.
+	write("opencode.json", []byte(`{"permission": {"bash": "ask"}}`))
+	instruct(t, agent, "Ask first.")
+	command := "echo '" + strings.Repeat("a long line of a command\n", 4000) + "the end' | wc -c"
+	task := c.send("run " + command)
+	var asking v1.Turn
+	eventually(t, patience, "the agent did not ask before it ran the command", func() bool {
+		asking = record(string(task.ID))
+		return asking.Waiting || asking.EndedAt != nil
+	})
+	if shown := value(asking, "/tool_call/input/command", ""); string(shown) != command {
+		t.Errorf("the request shows %d bytes of the command, want %d", len(shown), len(command))
+	}
+	c.tell(a2a.NewMessageForTask(a2a.MessageRoleUser, task, a2a.NewTextPart("allow once")))
+	if allowed := c.end(task.ID); allowed.State != "completed" || !strings.Contains(allowed.said(), "100008") {
+		t.Errorf("the turn whose command was allowed ended as %s %v, and said %q", allowed.State, allowed.Failure, allowed.said())
+	}
+}
+
 // What a turn leaves running goes on beside the next turns, and keeps its
 // sandbox awake while that of an idle session sleeps. A client follows it
 // over the API and stops one piece alone. The agent goes on by itself when
@@ -318,12 +400,13 @@ func background(t *testing.T, harness string) {
 	if flag == "0\n" {
 		t.Skip("image does not declare ACP subagents")
 	}
+	runs := agentOf(t, harness)
 	var shell *conversation
 	var command v1.Work
 	var read int64
 	if flag == "2\n" {
-		shell = talk(t, agent)
-		began := shell.run("terminal echo up; until test -e ready; do sleep 0.2; done; echo down")
+		shell = talk(t, runs)
+		began := shell.run("terminal echo up; until test -e ready; do sleep 0.2; done; yes loud | head -c 50000000; echo down")
 		eventually(t, soon, "the output of the background command is not listed", func() bool {
 			work := workOf(t, shell.session, false).Work
 			if len(work) != 1 {
@@ -348,7 +431,8 @@ func background(t *testing.T, harness string) {
 		if sessionOf(t, shell.session).Sandbox != "awake" {
 			t.Fatal("the sandbox slept with a running terminal")
 		}
-		if reply := shell.run("say second"); strings.TrimSpace(reply.said()) != "second" {
+		reply := shell.run("say second")
+		if strings.TrimSpace(reply.said()) != "second" {
 			t.Fatalf("unexpected reply during terminal work: %+v", reply)
 		}
 		execute(t, shell.session, false, "touch", "ready")
@@ -357,7 +441,16 @@ func background(t *testing.T, harness string) {
 			return len(ended) == 1 && ended[0].ID == command.ID
 		})
 		if printed, _ := toldBy(t, shell.session, command, read); !strings.Contains(printed, "down") || strings.Contains(printed, "up") {
-			t.Errorf("the command then printed %q", printed)
+			t.Errorf("the command then printed %d bytes, up to %q", len(printed), printed[max(0, len(printed)-100):])
+		}
+		// The agent asks its model about the command as soon as that ends,
+		// while the last of what it printed is still on its way.
+		eventually(t, soon, "the agent did not go on after its command", func() bool { return wentOn(t, shell.session, reply.ID) })
+		// The next turn needs a new harness, which tells of the session as it
+		// starts, while the end of the command is still followed.
+		instruct(t, runs, "Go on.")
+		if reply := shell.run("say third"); strings.TrimSpace(reply.said()) != "third" {
+			t.Fatalf("unexpected reply of a new harness: %+v", reply)
 		}
 	}
 	if sessionOf(t, c.session).Sandbox != "awake" {
@@ -376,13 +469,7 @@ func background(t *testing.T, harness string) {
 	}
 	finishSecond(t, c, children, word)
 	if flag == "2\n" {
-		eventually(t, soon, "the agent did not go on after its subagent", func() bool {
-			var turns v1.Turns
-			request(t, "GET", "/v1/sessions/"+c.session+"/turns?turn="+string(task.ID), "", &turns)
-			return len(turns.Turns) == 1 && slices.ContainsFunc(turns.Turns[0].FollowUps, func(w v1.Work) bool {
-				return w.EndedAt != nil && w.StopReason == "end_turn" && w.Events != nil && len(w.Events.Events) > 0
-			})
-		})
+		eventually(t, soon, "the agent did not go on after its subagent", func() bool { return wentOn(t, c.session, string(task.ID)) })
 	}
 	eventually(t, 2*time.Minute, "a sandbox stayed awake after its work ended", func() bool {
 		return sessionOf(t, c.session).Sandbox == "asleep" && (shell == nil || sessionOf(t, shell.session).Sandbox == "asleep")
@@ -390,6 +477,17 @@ func background(t *testing.T, harness string) {
 	if session := sessionOf(t, c.session); session.Background != nil {
 		t.Errorf("work goes on in a session that sleeps: %+v", session.Background)
 	}
+}
+
+// wentOn reports whether the agent answered by itself after the turn, when
+// something that it had left running was over.
+func wentOn(t *testing.T, session, turn string) bool {
+	t.Helper()
+	var turns v1.Turns
+	request(t, "GET", "/v1/sessions/"+session+"/turns?turn="+turn, "", &turns)
+	return len(turns.Turns) == 1 && slices.ContainsFunc(turns.Turns[0].FollowUps, func(w v1.Work) bool {
+		return w.EndedAt != nil && w.StopReason == "end_turn" && w.Events != nil && len(w.Events.Events) > 0
+	})
 }
 
 // twoSubagents has the agent start a subagent in each of two turns, and
@@ -628,7 +726,8 @@ func agentCalls(t *testing.T, harness string) {
 }
 
 // The rest of the API refuses agents, a sandbox's request without the token
-// is refused, and a turn calls agents only so many times.
+// is refused, and a turn can leave its own session messages, but not wait for
+// their answers.
 func onlyCalls(t *testing.T) {
 	agent := agentOf(t, harnesses[0])
 	c := talk(t, agent)
@@ -639,19 +738,17 @@ func onlyCalls(t *testing.T) {
 		t.Errorf("a sandbox's request without the token: said %q, want status 401", said)
 	}
 
-	// Queue calls back into this session. None can release its reservation
-	// before the calling turn ends, whichever Supervisor handles each POST.
-	const delegate = `run node -e "(async () => {for (let id = 1; id <= 8; id++) {` +
+	const delegate = `run node -e "(async () => {for (let id = 0; id < 4; id++) {` +
 		`const message = {messageId: 'child-' + id, contextId: process.argv[2], role: 'ROLE_USER', parts: [{text: 'say child'}]};` +
 		`const reply = await fetch(process.env.AVIARY_A2A_URL + '/' + process.argv[1], {method: 'POST', ` +
 		`headers: {'content-type': 'application/json', 'a2a-version': '1.0', authorization: 'Bearer ' + process.env.AVIARY_A2A_TOKEN}, ` +
-		`body: JSON.stringify({jsonrpc: '2.0', id, method: 'SendMessage', params: {message, configuration: {returnImmediately: true}}})});` +
-		`const body = await reply.json(); if (body.error) {console.log('refused', id, JSON.stringify(body.error)); break}}})()" `
+		`body: JSON.stringify({jsonrpc: '2.0', id, method: 'SendMessage', params: {message, configuration: {returnImmediately: id > 0}}})});` +
+		`const body = await reply.json(); if (body.error) console.log('refused', id, JSON.stringify(body.error))}})()" `
 	parent := c.run(delegate + agent + " " + c.session)
-	if said := parent.said(); !strings.Contains(said, "refused 8") || !strings.Contains(said, "delegation_limit") {
+	if said := parent.said(); strings.Count(said, "refused") != 1 || !strings.Contains(said, "refused 0") || !strings.Contains(said, "delegation_deadlock") {
 		t.Fatalf("unexpected delegation result %q", said)
 	}
-	if next := c.run("say next"); next.Seq != parent.Seq+8 || strings.TrimSpace(next.said()) != "next" {
+	if next := c.run("say next"); next.Seq != parent.Seq+4 || strings.TrimSpace(next.said()) != "next" {
 		t.Fatalf("unexpected turn after delegated work: %+v", next)
 	}
 }
@@ -671,6 +768,48 @@ func cancel(t *testing.T) {
 	if next := c.run("say next"); !strings.Contains(next.said(), "next") {
 		t.Errorf("the turn after the cancelled one said %q", next.said())
 	}
+}
+
+// A harness that does not hear of a cancellation is ended with what it runs,
+// and only that: the session goes on with its files and its conversation.
+func hung(t *testing.T, harness string) {
+	c := talk(t, agentOf(t, harness))
+	c.run("run echo kept > kept.txt")
+	// The command stops every process of the harness but itself.
+	task := c.send("run kill -STOP -1; while sleep 0.2; do echo tick >> ticks.txt; done")
+	eventually(t, patience, "the command did not run", func() bool {
+		output, _ := execute(t, c.session, false, "ls")
+		return strings.Contains(output, "ticks.txt")
+	})
+	cancelled, err := c.remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: task.ID})
+	if err != nil || cancelled.Status.State != a2a.TaskStateCanceled {
+		t.Fatalf("cancel: %v, %v", cancelled, err)
+	}
+	if output, status := execute(t, c.session, false, "cat", "kept.txt"); output != "kept\n" {
+		t.Errorf("the file of the turn before is %q, %s", output, status)
+	}
+	const quiet = `before=$(wc -l < ticks.txt); sleep 1; test "$before" = "$(wc -l < ticks.txt)" && echo quiet`
+	if output, status := execute(t, c.session, false, "sh", "-c", quiet); output != "quiet\n" {
+		t.Errorf("what the harness ran goes on: %q, %s", output, status)
+	}
+	if next := c.run("recall"); !strings.Contains(next.said(), "kept.txt") {
+		t.Errorf("the next harness recalls %q", next.said())
+	}
+}
+
+// Only Substrate's words tell that a sandbox crashed at its memory limit.
+func outOfMemory(t *testing.T) {
+	const series = `aviary_sandboxes_crashed_total{reason="out_of_memory"}`
+	c := talk(t, agentOf(t, harnesses[0]))
+	before := total(metrics(t, "supervisor"), series)
+	failed := c.end(c.send(`run python3 -c "import time; held = b'x' * (3 << 30); time.sleep(600)"`).ID)
+	if failed.State != "failed" || failed.Failure["reason"] != "out_of_memory" {
+		t.Errorf("the turn ended as %s %v, want failed with out_of_memory", failed.State, failed.Failure)
+	}
+	if after := total(metrics(t, "supervisor"), series); after <= before {
+		t.Errorf("%s = %v, and %v before the crash", series, after, before)
+	}
+	c.run("say again")
 }
 
 // A turn whose model refuses fails with the harness's error, and the session

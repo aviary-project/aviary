@@ -6,7 +6,7 @@ mod support;
 use serde_json::{Value, json};
 use support::{
     Event, Home, PATIENCE, Session, ending, names, open_call, owner, prompt, refused, runner, said,
-    start, status,
+    start,
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::UnixStream;
@@ -55,40 +55,6 @@ async fn run(runner: &Session, id: u64, text: &str, surfaces: bool) -> Vec<Event
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn output_limit_during_startup_survives_stop_and_adoption() {
-    let home = Home::new();
-    let runner = start(runner(&home)).await;
-    let input = json!({
-        "prompt": prompt("say too late"), "surfaces": true,
-        "environment": {"FAKE_HARNESS_START_MS": "60000"},
-        "output_limit": {"events": 2, "bytes": 256},
-    });
-    let mut execution = runner.turn_with(1, input).await;
-    let result = reply(open_call(&runner, json!({"ui":DRAFT})).await).await;
-    assert!(
-        result["error"].as_str().unwrap().contains("output limit"),
-        "{result}"
-    );
-    for command in ["stop", "inspect", "stop", "adopt", "stop"] {
-        if command == "adopt" {
-            execution["owner"] = owner(1, 2);
-        }
-        let seen = status(&runner, json!({command: execution})).await;
-        assert!(
-            matches!(seen["state"].as_str(), Some("stopping" | "finished")),
-            "{command}: {seen}"
-        );
-    }
-    let events = runner.events(&execution).await;
-    assert_eq!(names(&events), ["failed"]);
-    assert_eq!(events[0].data["reason"], "output_limit");
-    let stopped = status(&runner, json!({"stop":execution})).await;
-    assert_eq!(stopped["state"], "finished");
-    assert_eq!(stopped["through"], 1);
-    assert_eq!(said(&runner.run(2, "say next").await), "next");
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn show_reports_belong_to_the_turn_that_made_them() {
     let home = Home::new();
     let mut command = runner(&home);
@@ -129,59 +95,18 @@ async fn show_reports_belong_to_the_turn_that_made_them() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn unfinished_show_calls_cannot_grow_without_limit() {
-    let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_MCP_TOOL_TITLE", "{server}: {tool}");
-    let runner = start(command).await;
-    let calls = ["a", "b"].map(|id| {
-        let call = json!({
-            "sessionUpdate": "tool_call", "toolCallId": id, "title": "aviary: show",
-            "rawInput": {"ui": "x".repeat(3000)},
-        });
-        format!("update {call}")
-    });
-    let input = json!({
-        "prompt": prompt(&format!("say before ; {}", calls.join(" ; "))),
-        "surfaces": true, "batch_milliseconds": 60000,
-        "output_limit": {"events": 32, "bytes": 4096}
-    });
-    let execution = runner.turn_with(1, input).await;
-    let events = runner.events(&execution).await;
-    assert_eq!(names(&events), ["started", "message.delta", "failed"]);
-    assert_eq!(said(&events), "before");
-    assert_eq!(events[2].data["reason"], "output_limit");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn output_limit_never_draws_a_question_without_its_wait() {
+async fn an_answer_that_is_too_long_to_record_is_not_delivered() {
     let home = Home::new();
     let mut command = runner(&home);
     command.env("AVIARY_MCP_TOOL_TITLE", "{server}: {tool}");
     let runner = start(command).await;
     let call = json!({"ui":DRAFT,"waits":"mail"});
-    let input = json!({"prompt":prompt(&format!("show {call}")), "surfaces":true,
-        "output_limit":{"events":4,"bytes":4096}});
-    let execution = runner.turn_with(1, input).await;
-    let events = runner.events(&execution).await;
-    assert_eq!(names(&events), ["started", "failed"]);
-    assert_eq!(events[1].data["reason"], "output_limit");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn output_limit_cancels_a_surface_instead_of_delivering_an_unrecordable_reply() {
-    let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_MCP_TOOL_TITLE", "{server}: {tool}");
-    let runner = start(command).await;
-    let call = json!({"ui":DRAFT,"waits":"mail"});
-    let input = json!({"prompt":prompt(&format!("show {call}")), "surfaces":true,
-        "output_limit":{"events":64,"bytes":4096}});
+    let input = json!({"prompt":prompt(&format!("show {call}")), "surfaces":true});
     let execution = runner.turn_with(1, input).await;
     let mut following = runner.replay(&execution, 0).await;
     following.until("surface.waiting").await;
     runner
-        .answer_surface(&execution, "1", json!({"text":"x".repeat(4096)}))
+        .answer_surface(&execution, "1", json!({"text":"x".repeat(3 << 20)}))
         .await;
     let tail = following.rest().await;
     assert_eq!(names(&tail), ["surface.cancelled", "failed"]);
@@ -323,6 +248,24 @@ async fn a_turn_that_does_not_draw_takes_no_call() {
     );
     runner.cancel(&execution).await;
     assert!(!names(&runner.events(&execution).await).contains(&"surface.update"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_does_not_stall_while_a_person_can_answer_on_a_surface() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let call = json!({"ui": DRAFT, "waits": "mail"});
+    let script = format!("sleep 300 ; show {call} ; sleep 60000");
+    let input = json!({"prompt": prompt(&script), "surfaces": true, "sample_milliseconds": 10});
+    let turn = runner.turn_with(1, input).await;
+    let mut log = runner.replay(&turn, 0).await;
+    log.until("surface.waiting").await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(runner.stalled(&turn).await < 100);
+    runner
+        .answer_surface(&turn, "1", json!({"text": "Send"}))
+        .await;
+    runner.stalls(&turn, 300).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -378,7 +378,9 @@ build: $(SUBSTRATE_OUT)/source/go.mod
 	$(BUILD) --file images/substrate-keys/Dockerfile --tag $(SUBSTRATE_KEYS_IMAGE) $(SUBSTRATE_OUT)/source
 	$(BUILD) --file images/mock-llm/Dockerfile --tag $(MOCK_LLM_IMAGE) .
 	$(BUILD) --file images/runner/Dockerfile --tag $(RUNNER_IMAGE) runner
-	$(BUILD) --tag $(HARNESS_BASE_IMAGE) images/harness-base
+# Docker adds an attestation to an image, with the time of the build. The base
+# would be another image each time, on which every harness is installed again.
+	BUILDX_NO_DEFAULT_ATTESTATIONS=1 $(BUILD) --tag $(HARNESS_BASE_IMAGE) images/harness-base
 	for harness in $(HARNESSES); do \
 		$(BUILD) --tag aviary-harness-$$harness:dev images/harness-$$harness || exit 1; \
 	done

@@ -20,16 +20,21 @@ const storeTimeout = 5 * time.Second
 var (
 	errParked       = errors.New("waiting for input with a sleeping sandbox")
 	errDisconnected = errors.New("sandbox is not running")
+	errUnreplayed   = errors.New("the runner did not replay its advertised history")
 )
 
 func (d *Driver) again() time.Duration { return d.config.Sweep / 10 }
 
 // Only the follower commits changes to this state. Commands receive a copy.
 type run struct {
-	turn             store.FollowedTurn
-	follower         *follower
-	holdup           string
-	givenUp          *store.Failure
+	turn     store.FollowedTurn
+	follower *follower
+	// holdup is why the last attempt to reach the runner failed, if it did.
+	holdup  string
+	givenUp *store.Failure
+	// answered is when the first of the answers was given that the runner has
+	// not confirmed, or zero without any.
+	answered         time.Time
 	surface          time.Time
 	awaiting         requestWait
 	stopAcknowledged bool
@@ -81,17 +86,24 @@ func (d *Driver) run(ctx context.Context, f *follower) {
 }
 
 type connection struct {
-	recording    *turnRecorder
-	runner       *sandbox.Runner
-	stream       stream
-	parked       bool
-	sleepExpiry  time.Time
-	retry        time.Time
-	backoff      time.Duration
+	recording   *turnRecorder
+	runner      *sandbox.Runner
+	stream      stream
+	parked      bool
+	sleepExpiry time.Time
+	retry       time.Time
+	backoff     time.Duration
+	// stallsAt is when to ask the runner again for how long the turn has gone
+	// without progress, or zero without a limit.
+	stallsAt     time.Time
 	input        bool
 	cancelNotice bool
 	next         sandbox.Event
 	outputs      []events.Output
+	// confirmed is what the runner was last told is saved. A connection
+	// begins with nothing, since it does not know.
+	confirmed store.TurnCheckpoint
+	window    events.Window
 }
 
 func (c *connection) disconnect() {
@@ -100,6 +112,7 @@ func (c *connection) disconnect() {
 	c.runner = nil
 	c.parked = false
 	c.sleepExpiry = time.Time{}
+	c.stallsAt = time.Time{}
 	c.next = sandbox.Event{}
 	c.outputs = nil
 }
@@ -112,7 +125,7 @@ func (c *connection) retryLater(d *Driver) {
 // The same path handles initial dispatch, takeover and a broken stream.
 func (d *Driver) connect(ctx context.Context, r *run, c *connection) error {
 	var attached *attachment
-	err := d.command(ctx, r, func(cmd context.Context, state *run) error {
+	err := d.command(ctx, r, d.waking(), func(cmd context.Context, state *run) error {
 		var err error
 		attached, err = d.attempt(cmd, state)
 		return err
@@ -181,17 +194,25 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Turn, error) {
 			if err := r.refresh(ctx, d); err != nil {
 				return nil, err
 			}
-			if deadline, failure := r.limit(d.config); due(time.Now(), deadline) {
+			deadline, failure := r.limit(d.config)
+			switch {
+			case !due(time.Now(), deadline):
+			case r.turn.State == store.TurnRunning && !r.cancelled() && failure.Reason != store.FailureRunner:
+				if err := d.stopAtLimit(ctx, r, failure); err != nil {
+					return nil, err
+				}
+				c.parked = false
+				c.retry = time.Time{}
+			default:
 				r.giveUp(failure)
-				break
 			}
 			continue
 		case cancelExecution:
-			err = d.command(ctx, r, func(cmd context.Context, state *run) error {
+			err = d.command(ctx, r, d.config.CancelGrace, func(cmd context.Context, state *run) error {
 				if err := d.canCommand(cmd, state); err != nil {
 					return err
 				}
-				status, err := c.runner.Stop(cmd, state.execution())
+				status, err := c.runner.Stop(cmd, state.execution(), d.killAfter(state.turn.Clock.Cancelled.Add(d.config.CancelGrace)))
 				if err == nil {
 					state.stopAcknowledged = status.State == sandbox.Stopping || status.State == sandbox.Finished
 				}
@@ -221,9 +242,12 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Turn, error) {
 			if err == nil && c.runner != nil {
 				c.retry = time.Time{}
 				c.input = true
+				r.holdup = ""
 			}
 		case replayStalled:
-			r.giveUp(store.Failure{Reason: store.FailureRunner, Message: "the runner did not replay its advertised history"})
+			err = errUnreplayed
+		case checkProgress:
+			err = d.checkProgress(ctx, r, &c)
 		case flushRecord:
 			err = c.recording.flush(ctx)
 		case waitForInput:
@@ -258,12 +282,16 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Turn, error) {
 		if err := disconnected(r, err); err != nil {
 			return nil, err
 		}
+		if errors.Is(err, sandbox.ErrNoWorker) && r.cancelled() && d.onlyWaits(ctx, r) {
+			// Its harness has nothing to stop, and hears of it once it wakes.
+			r.giveUp(store.Failure{Reason: store.FailureRunner, Message: "the turn was cancelled while no worker had room to wake its sandbox"})
+		}
 		if r.givenUp != nil {
 			break
 		}
-		// The startup deadline can interrupt the last retry. Keep the
-		// failure that prompted it for the timeout report.
-		if r.turn.State == store.TurnDispatching && !errors.Is(err, context.DeadlineExceeded) {
+		// A deadline can interrupt the last retry. Keep the failure that
+		// prompted it for the report.
+		if !errors.Is(err, context.DeadlineExceeded) {
 			r.holdup = err.Error()
 		}
 		if err := d.startRecovery(ctx, r, attempted); err != nil {

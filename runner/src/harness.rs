@@ -13,6 +13,7 @@ use std::process::Stdio;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::task::Context;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
@@ -76,7 +77,9 @@ use crate::event;
 use crate::mcp::Titles;
 use crate::show;
 use crate::surfaces;
-use crate::turn::{FAILED, FINISHED, Order, Origin, Runner, STARTED, Start, Told};
+use crate::turn::{
+    Cut, FAILED, FINISHED, OUTPUT_LIMIT, Order, Origin, Runner, STARTED, Start, Told,
+};
 
 const HARNESS_COMMAND: &str = "AVIARY_HARNESS_COMMAND";
 const INSTRUCTIONS_FILE: &str = "AVIARY_INSTRUCTIONS_FILE";
@@ -95,6 +98,8 @@ pub(crate) struct Failure {
     message: String,
     /// What the harness gave with its error, as it gave it.
     data: Option<Value>,
+    /// The runner ends the harness for it, with all that runs in it.
+    cut: bool,
 }
 
 impl Failure {
@@ -134,20 +139,52 @@ impl Failure {
             reason,
             message: error.to_string(),
             data: None,
+            cut: false,
         }
     }
 
-    pub(crate) fn limit() -> Self {
+    /// The harness told a value that has to stay whole, and is too long.
+    pub(crate) fn too_long() -> Self {
         Self::new(
-            "output_limit",
-            "Output limit exceeded. Ask for less output or split the work.",
+            OUTPUT_LIMIT,
+            "The harness sent a value that is too long to pass on, such as an ID.",
         )
     }
 
+    /// The harness told more at once than the runner takes.
+    fn overlong() -> Self {
+        Self::new(
+            OUTPUT_LIMIT,
+            format!(
+                "The harness sent more than {} MiB at once. Have large results written to files.",
+                pace::MAX_LINE >> 20
+            ),
+        )
+    }
+
+    fn cut(why: Cut) -> Self {
+        let failure = match why {
+            Cut::TooLong => Self::too_long(),
+            Cut::Unstopped => Self::harness("The harness did not stop in time, so it was ended."),
+        };
+        Self {
+            cut: true,
+            ..failure
+        }
+    }
+
+    /// Returns the data of a failed event. A harness can say any amount, of
+    /// which the beginning tells enough.
     pub(crate) fn to_json(&self) -> Value {
-        let mut failed = json!({"reason": self.reason, "message": self.message});
+        const MOST: usize = 256 << 10;
+        let beginning = |text: &str| text[..text.floor_char_boundary(MOST)].to_owned();
+        let mut failed = json!({"reason": self.reason, "message": beginning(&self.message)});
         if let Some(data) = &self.data {
-            failed["data"] = data.clone();
+            let encoded = data.to_string();
+            failed["data"] = match encoded.len() > MOST {
+                true => json!(beginning(&encoded)),
+                false => data.clone(),
+            };
         }
         failed
     }
@@ -178,7 +215,10 @@ pub async fn run_turns(runner: &Arc<Runner>, mut orders: mpsc::UnboundedReceiver
         };
         let mut assigned = true;
         let result = run_harness(runner, order, &mut orders, &mut session, &mut assigned).await;
-        runner.detach();
+        runner.detach(match &result {
+            Err(failure) if failure.reason == OUTPUT_LIMIT => OUTPUT_LIMIT,
+            _ => "disconnected",
+        });
         match result {
             Ok(next) => left = next,
             Err(failure) => {
@@ -210,16 +250,24 @@ async fn run_harness(
     }
     instruct(&first.start.instructions)?;
     let session_events = first.start.session_events;
-    let limit = session_events.then(|| runner.attach()).transpose()?;
-    let given_up = limit.as_ref().map(AbortRegistration::handle);
+    let stop = session_events.then(|| runner.attach());
+    let given_up = stop.as_ref().map(AbortRegistration::handle);
     let surfaces = first.start.surfaces;
     let drawing = drawing(surfaces)?;
     // Spawned here rather than by AcpAgent, to notice a harness that exits
     // between turns.
     let mut process = spawn(&first.start)?;
+    let overlong = Arc::<AtomicBool>::default();
     let harness = ByteStreams::new(
         process.stdin.take().expect("no stdin").compat_write(),
-        pace::Output::new(process.stdout.take().expect("no stdout").compat()),
+        pace::Output::new(
+            process.stdout.take().expect("no stdout").compat(),
+            {
+                let runner = Arc::clone(runner);
+                move |cx: &Context<'_>| runner.poll_room(cx)
+            },
+            Arc::clone(&overlong),
+        ),
     );
     let ended = process.wait().fuse();
     futures::pin_mut!(ended);
@@ -246,20 +294,21 @@ async fn run_harness(
     let unready = Cell::new(None);
 
     let serve = async |harness: Peer| {
-        // Cancellation before a prompt still reports the session. Exhaustion
-        // must also interrupt a harness stuck in initialize, new or resume.
+        // Cancellation before a prompt still reports the session. Ending the
+        // harness must also interrupt one stuck in initialize, new or resume.
         let mut cancelled = false;
         let ready = tokio::select! {
             result = open_session(&harness, session.clone(), cwd, drawing, &mcp_servers, &report) => result,
-            _ = async {
-                while let Some(command) = first.told.next().await {
-                    match command {
-                        Told::Exhausted => break,
-                        Told::Stop => cancelled = true,
-                        _ => {}
+            cut = async {
+                loop {
+                    match first.told.next().await {
+                        Some(Told::End(cut)) => break cut,
+                        Some(Told::Stop) => cancelled = true,
+                        Some(_) => {}
+                        None => break Cut::Unstopped,
                     }
                 }
-            } => Err(Failure::limit()),
+            } => Err(Failure::cut(cut)),
         };
         let (session_id, unsupported) = ready.map_err(|failure| {
             unready.set(Some(failure));
@@ -344,7 +393,7 @@ async fn run_harness(
             // harness may fail if it is cancelled just as it receives the
             // prompt.
             while let Ok(told) = told.try_recv() {
-                cancelled |= matches!(told, Told::Stop | Told::Exhausted);
+                cancelled |= matches!(told, Told::Stop | Told::End(_));
             }
             if std::mem::take(&mut cancelled) {
                 runner.emit(FINISHED, json!({"stop_reason": "cancelled"}));
@@ -371,6 +420,7 @@ async fn run_harness(
                 // does not end independent work on this connection.
                 Err(failure)
                     if runner.has_activity()
+                        && !failure.cut
                         && failure.reason == "harness_error"
                         && !harness.is_closed() =>
                 {
@@ -398,6 +448,9 @@ async fn run_harness(
                         let report = report.clone();
                         let mut follow_up = None;
                         async move |notification: SessionNotification, _| {
+                            if tells_of_work(&notification.update) {
+                                report.runner.progressed();
+                            }
                             dispatch(report.update(notification, &mut follow_up)).await
                         }
                     },
@@ -423,17 +476,18 @@ async fn run_harness(
                 .await
         }
     };
-    let ended = match limit {
-        Some(limit) => Abortable::new(connection, limit).await,
+    let ended = match stop {
+        Some(stop) => Abortable::new(connection, stop).await,
         None => Ok(connection.await),
     };
     match ended {
         Ok(result) => result.map_err(|error| match unready.take() {
+            _ if overlong.load(Ordering::Relaxed) => Failure::overlong(),
             Some(failure) => failure,
             None => Failure::answered(error),
         })?,
         Err(_) if left.is_some() => {}
-        Err(_) => return Err(Failure::limit()),
+        Err(_) => return Err(Failure::too_long()),
     }
     Ok(left)
 }
@@ -565,7 +619,7 @@ async fn run_turn(
             told = told.select_next_some() => match told {
                 // Drop this harness even if it ignores cancellation or is
                 // blocked writing to stdout. The turn owns the failure.
-                Told::Exhausted => return Err(Failure::limit()),
+                Told::End(cut) => return Err(Failure::cut(cut)),
                 Told::Stop => runner.stop_waiting(|| {
                     harness.cancel(session)
                 }).map_err(Failure::answered)?,
@@ -578,8 +632,22 @@ async fn run_turn(
     }
 }
 
-// A callback error alone does not stop dispatch. At the session limit
-// the connection has been aborted. Do not let any later messages through.
+/// Whether an update tells of work, rather than of the session itself. What
+/// the runner does not know counts: a turn that works must not seem stalled.
+fn tells_of_work(update: &SessionUpdate) -> bool {
+    !matches!(
+        update,
+        SessionUpdate::AvailableCommandsUpdate(_)
+            | SessionUpdate::ConfigOptionUpdate(_)
+            | SessionUpdate::CurrentModeUpdate(_)
+            | SessionUpdate::Notice(_)
+            | SessionUpdate::SessionInfoUpdate(_)
+            | SessionUpdate::UsageUpdate(_)
+    )
+}
+
+// A callback error alone does not stop dispatch. After a value that is too
+// long the connection has been aborted. Do not let any later messages through.
 async fn dispatch(accepted: bool) -> Result<(), agent_client_protocol::Error> {
     if accepted {
         Ok(())
@@ -626,7 +694,7 @@ impl Report {
                 .map(|description| format!(": {description}"))
                 .unwrap_or_default();
             eprintln!(
-                "harness {}: {}{description}",
+                "harness {}: {:.1000}{description:.1000}",
                 event::name(&notice.severity),
                 notice.title
             );
@@ -751,7 +819,9 @@ fn drawing(surfaces: bool) -> Result<Option<McpServer>, Failure> {
 }
 
 /// Starts the image's harness with the environment of the turn, confined as
-/// crate::confine tells.
+/// crate::confine tells. It gets a process group of its own: a signal to its
+/// group, which the kernel sends too when the group is left with stopped
+/// processes, would else end the runner, and the sandbox with it.
 fn spawn(start: &Start) -> Result<Child, Failure> {
     let command = variable(HARNESS_COMMAND)?;
     let command = AcpAgent::from_str(&command)
@@ -776,6 +846,7 @@ fn spawn(start: &Start) -> Result<Child, Failure> {
         .envs(&start.environment)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .process_group(0)
         .kill_on_drop(true)
         .spawn()
         .map_err(|error| Failure::harness(format!("start {}: {error}", program.display())))

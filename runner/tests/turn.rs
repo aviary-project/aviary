@@ -13,21 +13,37 @@ use tokio::time;
 
 use support::{
     Event, Home, PATIENCE, Session, at, ending, names, on_path, owner, prepare, prompt, refused,
-    runner, said, start, status,
+    runner, said, sent, start, status, stop, stop_within, whole,
 };
 
+/// The tests of the Supervisor read the same examples.
+#[test]
+fn the_values_of_the_contract_are_whole_with_their_bodies() {
+    let examples: Value =
+        serde_json::from_str(include_str!("../../test/turn-control/examples.json")).unwrap();
+    let told = examples["bodies"]["events"].as_array().unwrap().iter();
+    let events: Vec<Event> = (1..)
+        .zip(told)
+        .map(|(seq, event)| Event {
+            seq,
+            name: event["name"].as_str().unwrap().to_owned(),
+            data: event["data"].clone(),
+        })
+        .collect();
+    let whole: Vec<Value> = whole(&events).into_iter().map(|event| event.data).collect();
+    assert_eq!(json!(whole), examples["bodies"]["whole"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn idle_reports_cannot_exhaust_a_turn_waiting_for_approval() {
+async fn a_turn_that_waits_for_approval_reports_nothing() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    // Room for a second of reports, as they go on until the harness asks.
-    let input = json!({"prompt":prompt("ask"),"resources_milliseconds":20,
-        "output_limit":{"events":50,"bytes":65536}});
+    let input = json!({"prompt":prompt("ask"),"sample_milliseconds":20});
     let execution = runner.turn_with(1, input).await;
     let mut log = runner.replay(&execution, 0).await;
     log.until("approval.requested").await;
-    // More reporting intervals than the entire event allowance.
-    time::sleep(Duration::from_millis(1200)).await;
+    // Many reporting intervals.
+    time::sleep(Duration::from_millis(500)).await;
     let status = status(&runner, json!({"inspect":execution})).await;
     assert_eq!(status["waiting"], json!(["1"]));
     runner.answer(&execution, "1", "once").await;
@@ -36,41 +52,39 @@ async fn idle_reports_cannot_exhaust_a_turn_waiting_for_approval() {
     assert_eq!(ending(&tail).name, "finished");
 }
 
+/// A call with an ID that is too long to pass on, though it has to stay whole.
+fn too_long() -> String {
+    let call = json!({"sessionUpdate":"tool_call","toolCallId":"x".repeat(70_000),"title":"ls"});
+    format!("update {call}")
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn output_limit_stops_only_the_current_harness_and_keeps_the_prefix() {
+async fn a_value_that_is_too_long_ends_only_its_harness() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    for (seq, script, events, bytes) in [
-        (1, "say one two three ; deaf ; sleep 60000", 4, 4096),
-        (2, "say one two ; big 4096 ; sleep 60000", 100, 1024),
-    ] {
-        let input =
-            json!({"prompt": prompt(script), "output_limit":{"events":events, "bytes":bytes}});
-        let execution = runner.turn_with(seq, input).await;
+    let title = format!("title {}", "long ".repeat(600_000));
+    for (seq, value) in [(1, too_long()), (2, title)] {
+        let script = format!("deaf ; say one two ; {value} ; sleep 60000");
+        let execution = runner.turn(seq, &script).await;
         let log = runner.events(&execution).await;
-        let expected = if seq == 1 { "one two " } else { "one two" };
-        assert_eq!(said(&log), expected);
-        assert_eq!(log.last().unwrap().name, "failed");
-        assert_eq!(log.last().unwrap().data["reason"], "output_limit");
+        assert_eq!(said(&log), "one two");
+        assert_eq!(ending(&log).name, "failed");
+        assert_eq!(ending(&log).data["reason"], "output_limit");
+        let message = ending(&log).data["message"].as_str().unwrap();
+        assert!(message.contains("too long"), "{message}");
         let seen = status(&runner, json!({"inspect":execution})).await;
         assert_eq!(seen["state"], "finished");
         assert_eq!(seen["through"], log.len());
-        assert!(log.len() <= events);
-        assert!(seen["generation"]["bytes"].as_u64().unwrap() <= bytes);
-        let replay = runner.events(&execution).await;
-        assert_eq!(names(&log), names(&replay));
-        assert_eq!(said(&replay), expected);
+        assert_eq!(runner.events(&execution).await, log);
     }
     assert_eq!(said(&runner.run(3, "say next").await), "next");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn output_limit_keeps_room_to_cancel_published_requests_once() {
+async fn a_harness_that_is_ended_has_its_requests_cancelled_once() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let input = json!({"prompt": prompt("ask 3"), "output_limit":{"events":6,"bytes":8192}});
-    let execution = runner.turn_with(1, input).await;
-    let events = runner.events(&execution).await;
+    let events = runner.run(1, &format!("offer 2 ; {}", too_long())).await;
     assert_eq!(
         names(&events),
         [
@@ -265,7 +279,7 @@ async fn context_that_the_harness_tells_is_reported() {
 async fn resources_in_use_are_reported_as_often_as_the_turn_says() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let reports = json!({"prompt": prompt("sleep 500 ; say done"), "resources_milliseconds": 20});
+    let reports = json!({"prompt": prompt("sleep 500 ; say done"), "sample_milliseconds": 20});
     let execution = runner.turn_with(1, reports).await;
     let events = runner.events(&execution).await;
     let reported: Vec<&Event> = events
@@ -288,6 +302,117 @@ async fn resources_in_use_are_reported_as_often_as_the_turn_says() {
     // A turn that does not say reports none, also right after one that did.
     let events = runner.run(2, "sleep 100 ; say done").await;
     assert_eq!(names(&events), ["started", "message.delta", "finished"]);
+}
+
+/// A turn that counts how long it goes without progress.
+fn counted(script: &str) -> Value {
+    json!({"prompt": prompt(script), "sample_milliseconds": 10})
+}
+
+/// Says that the harness is quiet, does something, and is quiet for good.
+fn quiet_but_for(what: &str) -> String {
+    format!("sleep 300 ; {what} ; sleep 60000")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_work_that_the_harness_tells_of_is_progress() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let mut seq = 0;
+    for (what, progress) in [
+        ("say something", true),
+        ("think something", true),
+        ("tool ls", true),
+        (
+            r#"update {"sessionUpdate":"tool_call_update","toolCallId":"build","rawOutput":"more"}"#,
+            true,
+        ),
+        ("plan something", true),
+        ("title Something", false),
+        ("context 30 200", false),
+        ("notice Something", false),
+        (
+            r#"update {"sessionUpdate":"available_commands_update","availableCommands":[]}"#,
+            false,
+        ),
+        (
+            r#"update {"sessionUpdate":"current_mode_update","currentModeId":"ask"}"#,
+            false,
+        ),
+        (
+            r#"update {"sessionUpdate":"config_option_update","configOptions":[]}"#,
+            false,
+        ),
+    ] {
+        seq += 1;
+        let turn = runner.turn_with(seq, counted(&quiet_but_for(what))).await;
+        assert_eq!(runner.stalls(&turn, 500).await, progress, "{what}");
+        runner.cancel(&turn).await;
+        runner.events(&turn).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn time_to_start_the_harness_is_without_progress() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env("FAKE_HARNESS_START_MS", "60000");
+    let runner = start(command).await;
+    let turn = runner.turn_with(1, counted("say too late")).await;
+    assert!(!runner.stalls(&turn, 300).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn time_that_a_person_is_asked_is_not_without_progress() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    // The runner counts seldom enough to tell what the questions themselves do.
+    let input =
+        json!({"prompt": prompt("sleep 600 ; ask 2 ; sleep 60000"), "sample_milliseconds": 400});
+    let turn = runner.turn_with(1, input).await;
+    let mut log = runner.replay(&turn, 0).await;
+    for request in ["1", "2"] {
+        assert_eq!(log.until("approval.requested").await.data["id"], request);
+        assert_eq!(runner.stalled(&turn).await, 0);
+    }
+    for request in ["1", "2"] {
+        time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(runner.stalled(&turn).await, 0);
+        runner.answer(&turn, request, "once").await;
+    }
+    runner.stalls(&turn, 400).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn time_that_the_harness_is_not_read_is_not_without_progress() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let much = ["big 1000000"; 12].join(" ; ");
+    let turn = runner.turn_with(1, counted(&much)).await;
+    let (_, waiting) = runner.stuck(&turn).await;
+    assert_eq!(waiting["stalled_milliseconds"], 0, "{waiting}");
+}
+
+/// A sandbox that sleeps stops its processes, whose clock goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn time_that_the_sandbox_sleeps_is_not_without_progress() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let turn = runner.turn_with(1, counted("sleep 60000")).await;
+    runner.stalls(&turn, 100).await;
+    let id = runner.child.id().unwrap() as i32;
+    let signal = |signal| {
+        // SAFETY: the runner is a child that has not been waited for.
+        assert_eq!(unsafe { libc::kill(id, signal) }, 0);
+    };
+    signal(libc::SIGSTOP);
+    let before = time::Instant::now();
+    time::sleep(Duration::from_secs(2)).await;
+    signal(libc::SIGCONT);
+    let stalled = runner.stalled(&turn).await;
+    let asleep = before.elapsed().as_millis() as u64;
+    assert!(stalled >= 100 && stalled < asleep / 2, "{stalled} ms");
+    runner.stalls(&turn, stalled + 100).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -460,7 +585,7 @@ async fn missing_and_replaced_executions_are_distinct() {
     let missing = json!({"owner":owner(1,1), "execution_id":uuid::Uuid::new_v4()});
     for command in [
         json!({"events":{"execution":missing,"after":0}}),
-        json!({"stop":missing}),
+        stop(&missing),
         json!({"answer_approval":{"execution":missing,"request":"1","option_id":"once"}}),
     ] {
         refused(&runner, command, "execution_missing").await;
@@ -475,7 +600,7 @@ async fn missing_and_replaced_executions_are_distinct() {
         "stale_turn",
     )
     .await;
-    refused(&runner, json!({"stop":first}), "stale_turn").await;
+    refused(&runner, stop(&first), "stale_turn").await;
     runner.cancel(&second).await;
 }
 
@@ -675,7 +800,7 @@ async fn requests_from_own_sandbox_are_forbidden() {
         let execution = json!({"owner":owner(1,1), "execution_id":uuid::Uuid::new_v4()});
         for command in [
             prepare(1, 1, "say hello"),
-            json!({"stop":execution}),
+            stop(&execution),
             json!({"answer_approval":{"execution":execution,"request":"1","option_id":"once"}}),
             json!({}),
         ] {
@@ -995,8 +1120,181 @@ async fn tool_output_is_whole() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     let events = runner.run(1, "big 1000000").await;
-    let output = events[2].data["output"]["output"].as_str().unwrap();
-    assert_eq!(output, "x".repeat(1_000_000));
+    let output = &whole(&events)[2].data["output"]["output"];
+    assert_eq!(*output, "x".repeat(1_000_000));
+}
+
+/// A tool returns a picture and shows it too. It goes once, in pieces.
+#[tokio::test(flavor = "multi_thread")]
+async fn large_picture_goes_ahead_of_its_event() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let events = runner.run(1, "draw 6000000 ; say done").await;
+    let picture = "iVBORw0K".repeat(1_000_000);
+    assert_eq!(sent(&events), picture.len());
+    let told = whole(&events);
+    assert_eq!(
+        names(&told),
+        ["started", "tool.call", "message.delta", "finished"]
+    );
+    assert_eq!(told[1].data["output"]["result"], picture);
+    assert_eq!(told[1].data["content"][0]["data"], picture);
+    let call = events.iter().find(|e| e.name == "tool.call").unwrap();
+    assert!(call.data.to_string().len() < 1000, "{}", call.data);
+}
+
+/// A tool tells all of its output again as it grows. Only what is new goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn growing_output_goes_once() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let output = |lines: usize| "a line of a log\n".repeat(lines);
+    let update = |lines: usize| {
+        let update = json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t", "rawOutput": output(lines),
+        });
+        format!("update {update}")
+    };
+    let script = [1000, 1000, 5000, 100, 5000].map(update).join(" ; ");
+    let events = runner.run(1, &script).await;
+    let told = whole(&events);
+    for (event, lines) in told[1..].iter().zip([1000, 1000, 5000, 100, 5000]) {
+        assert_eq!(event.data["output"], output(lines));
+    }
+    // The short one took the place of the others, which are gone since.
+    assert_eq!(sent(&events), output(5000).len() + output(5000).len());
+}
+
+/// A plan is told whole each time. What it leaves out is gone, and goes again
+/// once the harness says it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn value_that_a_plan_leaves_out_is_gone() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let note = "why ".repeat(2000);
+    let plan = |meta: Value| {
+        let update = json!({"sessionUpdate": "plan", "entries": [], "_meta": meta});
+        format!("update {update}")
+    };
+    let long = json!({"note": note});
+    let script = [long.clone(), long.clone(), Value::Null, long.clone()].map(plan);
+    let events = runner.run(1, &script.join(" ; ")).await;
+    let told: Vec<Value> = whole(&events).into_iter().map(|event| event.data).collect();
+    let with_note = json!({"entries": [], "meta": long});
+    let plans = [
+        with_note.clone(),
+        with_note.clone(),
+        json!({"entries": []}),
+        with_note,
+    ];
+    assert_eq!(told[1..5], plans);
+    assert_eq!(sent(&events), 2 * note.len());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn long_text_is_many_events() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let text = "가나다 ".repeat(5_000);
+    for (seq, batch) in [(1, 0), (2, 50)] {
+        let script = format!("think {text} ; say {text}");
+        let input = json!({"prompt": prompt(&script), "batch_milliseconds": batch});
+        let execution = runner.turn_with(seq, input).await;
+        let events = runner.events(&execution).await;
+        let all = |name: &str| -> String {
+            let events = events.iter().filter(|event| event.name == name);
+            let texts = events.map(|event| event.data["text"].as_str().unwrap());
+            texts
+                .inspect(|text| assert!(text.len() <= 32 << 10))
+                .collect()
+        };
+        assert_eq!(all("thought.delta").trim_end(), text.trim_end());
+        assert_eq!(all("message.delta").trim_end(), text.trim_end());
+    }
+}
+
+/// What a person is asked can be long too. The answer goes by the request.
+#[tokio::test(flavor = "multi_thread")]
+async fn long_approval_request_goes_ahead_of_its_event() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let title = format!("write {}", "all of a file ".repeat(20_000));
+    let execution = runner.turn(1, &format!("ask-for {title}")).await;
+    let mut events = runner.replay(&execution, 0).await;
+    let mut seen = Vec::new();
+    while seen
+        .last()
+        .is_none_or(|e: &Event| e.name != "approval.requested")
+    {
+        seen.push(events.next().await.unwrap());
+    }
+    let asked = seen.last().unwrap();
+    assert!(asked.data.to_string().len() < 4096);
+    let told = whole(&seen);
+    let title = title.trim_end();
+    assert_eq!(told.last().unwrap().data["tool_call"]["title"], title);
+    runner.answer(&execution, "1", "once").await;
+    assert_eq!(said(&events.rest().await), "once");
+}
+
+/// No amount is too much for a turn, which goes at full speed at first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_can_tell_more_than_it_saves_up() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let results = 40;
+    let much = vec!["big 1000000"; results].join(" ; ");
+    let execution = runner.turn(1, &format!("{much} ; say done")).await;
+    let mut stream = runner.replay(&execution, 0).await;
+    let before = time::Instant::now();
+    let mut unsaved = 0;
+    let mut told = 0;
+    let end = loop {
+        let event = stream.next().await.expect("the end of the turn");
+        told += usize::from(event.name == "tool.update");
+        unsaved += event.data.to_string().len();
+        if unsaved > 1 << 20 {
+            runner.confirm(&execution, event.seq).await;
+            unsaved = 0;
+        }
+        if matches!(event.name.as_str(), "finished" | "failed") {
+            break event;
+        }
+    };
+    let took = before.elapsed();
+    assert_eq!((end.name.as_str(), told), ("finished", results));
+    assert!(took >= Duration::from_secs(4), "{took:?}");
+}
+
+/// One line of the harness has a limit. The turn says so, and the next one
+/// goes on with the same session.
+#[tokio::test(flavor = "multi_thread")]
+async fn too_much_at_once_ends_the_harness_and_says_why() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let events = runner
+        .run(1, "say before ; flood 67108864 ; say after")
+        .await;
+    assert_eq!(said(&events), "before");
+    let end = ending(&events);
+    assert_eq!(end.name, "failed");
+    assert_eq!(end.data["reason"], "output_limit");
+    let message = end.data["message"].as_str().unwrap();
+    assert!(message.contains("64 MiB"), "{message}");
+    let next = runner.run(2, "recall").await;
+    assert_eq!(said(&next), "say before ; flood 67108864 ; say after");
+}
+
+/// A harness can say any amount of what the turn has no use for.
+#[tokio::test(flavor = "multi_thread")]
+async fn long_errors_and_notices_take_no_room() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let long = "why ".repeat(500_000);
+    let events = runner.run(1, &format!("notice {long} ; fail {long}")).await;
+    assert_eq!(names(&events), ["started", "failed"]);
+    let message = ending(&events).data["message"].as_str().unwrap();
+    assert!(message.len() == 256 << 10 && message.starts_with("why why"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1188,6 +1486,81 @@ async fn cancelled_turn_is_stopped_by_the_harness() {
     let next = runner.run(2, "sleep 100 ; say on").await;
     assert_eq!(said(&next), "on");
     assert_eq!(ending(&next).data["stop_reason"], "end_turn");
+}
+
+/// Only the harness ends if it ignores a stop: the agent's files stay, and
+/// the next turn's harness resumes the session.
+#[tokio::test(flavor = "multi_thread")]
+async fn harness_that_ignores_a_stop_is_ended() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let script = "write kept.txt ; deaf ; sleep 60000";
+    let execution = runner.turn(1, script).await;
+    let mut log = runner.replay(&execution, 0).await;
+    let started = log.next().await.unwrap();
+    assert_eq!(log.until("message.delta").await.data["text"], "wrote");
+    // The first leaves it more time than the second, which counts.
+    for milliseconds in [60_000, 300] {
+        let told = status(&runner, stop_within(&execution, milliseconds)).await;
+        assert_eq!(told["state"], "stopping");
+    }
+    let rest = log.rest().await;
+    assert_eq!(names(&rest), ["failed"]);
+    assert_eq!(rest[0].data["reason"], "harness_error");
+    let message = rest[0].data["message"].as_str().unwrap();
+    assert!(message.contains("did not stop in time"), "{message}");
+    assert_eq!(
+        status(&runner, json!({"inspect":execution})).await["state"],
+        "finished"
+    );
+    assert!(home.path().join("workspace/kept.txt").is_file());
+
+    let next = runner.run(2, "recall").await;
+    assert_eq!(said(&next), script);
+    assert_eq!(
+        next[0].data["harness_session_id"],
+        started.data["harness_session_id"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signal_to_the_group_of_a_harness_spares_the_runner() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    // Were the runner in the harness's group, the test would be too.
+    command.process_group(0);
+    let runner = start(command).await;
+    let first = runner.run(1, "say before ; die-together").await;
+    assert_eq!(ending(&first).name, "failed");
+    assert_eq!(said(&runner.run(2, "say after").await), "after");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn harness_that_does_not_start_is_ended_by_a_stop() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env("FAKE_HARNESS_START_MS", "60000");
+    let runner = start(command).await;
+    let execution = runner.turn(1, "say never").await;
+    status(&runner, stop_within(&execution, 300)).await;
+    let events = runner.events(&execution).await;
+    assert_eq!(names(&events), ["failed"]);
+    assert_eq!(events[0].data["reason"], "harness_error");
+}
+
+/// The time that a stop left a harness ends with the turn that it stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn harness_that_stops_in_time_runs_the_next_turn() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let execution = runner.turn(1, "say on ; sleep 60000").await;
+    let mut log = runner.replay(&execution, 0).await;
+    log.until("message.delta").await;
+    status(&runner, stop_within(&execution, 500)).await;
+    assert_eq!(ending(&log.rest().await).data["stop_reason"], "cancelled");
+    let next = runner.run(2, "say one ; sleep 1000 ; say two").await;
+    assert_eq!(said(&next), "onetwo");
+    assert_eq!(ending(&next).name, "finished");
 }
 
 #[tokio::test(flavor = "multi_thread")]

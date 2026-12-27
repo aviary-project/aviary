@@ -24,7 +24,9 @@ to run. The Supervisor must commit that decision before activation.
 | `activate` | 200 status. Consume that reservation once. Repeating activation returns its status without starting again. |
 | `inspect` | 200 status for the named execution and owner, without changing either. |
 | `adopt` | 200 status. Supply the same execution ID with the new writer's sequence. Repeating the same adoption is harmless. |
-| `stop` | 200 status. Revoke an unused reservation or request cancellation of that execution. Wait for completion if activation won. |
+| `stop` | 200 status. Revoke an unused reservation or request cancellation of that execution. Wait for completion if activation won. If the execution has not ended after `kill_after_milliseconds`, the Runner ends the harness with all that runs in it. Repeating a stop can bring that forward, never put it off. |
+| `confirm` | 204, empty body. The events through `through` are saved. The Runner drops them and keeps their digest. Repeating it, or confirming less, changes nothing. |
+| `stop_earlier` | 204, empty body. The turns of the session before `turn_seq` have all ended in the record. Stop what the Runner still has of them, as `stop` does. It names no writer: any Supervisor can send it, also late, since what has ended stays so. |
 | `answer_approval`, `answer_surface` | 204, empty body. Only the matching resolution event confirms the outcome. |
 | `events` | 200 event stream, resuming strictly after the supplied position. Validate the execution and cursor before opening the stream. |
 
@@ -34,12 +36,6 @@ sending, including after losing the grant reply. A successor adopts the
 recorded execution. If it is still prepared, revoke it and report an
 unknown outcome. Never grant a replacement execution for this turn.
 
-The Supervisor grants `input.output_limit` in `prepare`. Its `events`
-and `bytes` cover the same prefix as `through` and `generation.bytes`.
-They include request cancellations and a terminal event. A failed turn
-with `reason: output_limit` has a replayable end. The rate observations
-are diagnostic and do not authorize more output.
-
 Retry prepare with the original bytes of the JSON value under `input`.
 The Runner compares SHA-256 fingerprints computed locally over that value,
 including unknown fields, internal whitespace and key order. The surrounding
@@ -47,16 +43,21 @@ command is excluded. The `retries` examples compare against the first
 command. Preserve the formatting inside each input when editing this file.
 
 The Runner keeps one reservation and the most recent started execution in
-memory. Only activation replaces that execution's replay buffer. Restarting
+memory. Only activation replaces that execution's replay buffer, which has
+the events that are not confirmed. Restarting
 with just the files loses both identities. A delayed activation cannot
 recreate a reservation.
 
 When a later prepare gets `busy`, the Runner remembers its owner and input
 fingerprint. Earlier prepares and delayed activation of an older unused
 reservation are stale. A running turn keeps running. Its owner can still
-inspect, answer or stop it. A targeted stop during this cleanup preserves
-the interrupted turn's oldest open request for the next `started` event.
-Adopting an execution closes the previous writer's event stream.
+inspect, answer or stop it. Adopting an execution closes the previous
+writer's event stream.
+
+A sandbox can come back from a snapshot in which a turn still runs whose
+record has ended since. Whoever wakes one sends `stop_earlier` before
+anything uses it. The next `started` event then tells how far the harness
+had that turn: up to its oldest open request, if it had one.
 
 ## Session events
 
@@ -100,7 +101,16 @@ Answer a session approval by its session event number with
 `answer_session_approval`.
 A 204 response acknowledges the command. Wait for `approval.resolved`.
 A `harness.ended` event closes any outstanding work and requests for that
-harness with an unknown outcome. Never replay the commands that started them.
+harness with an unknown outcome. Its `reason` is `output_limit` if the
+harness sent more at once than the Runner takes, and `disconnected`
+otherwise. Never replay the commands that started them.
+
+Send `leave_session` once nobody receives the stream any more, because
+events of it could not be saved in time. The Runner then keeps none of its
+events, cancels what it asks, and ends its reader. A turn on the same
+harness goes on, and would otherwise wait for room. A newer writer can send it
+without having opened the stream. Prepare the next turn with `fresh`.
+Repeating the command is harmless.
 
 Use `stop_work` with `work.start` to cancel one activity. A 204 response
 means the Runner sent the cancellation or already requested it. `attempt`
@@ -118,13 +128,54 @@ background work running. While a prompt is under way it gets
 For a background terminal use the same `work.start` across prompts and
 writer changes. The initial `terminal.update` identifies the terminal by
 `session_id` and `data.terminalId`. It can link the originating tool by
-`data.toolCallId`. Later updates patch the terminal. `data.output` replaces
+`data.toolCallId`, whose content has what the terminal printed until then.
+Later updates patch the terminal. `data.output` replaces
 the output and `terminal.output` appends the bytes in `data.data`. Decode
 each base64 segment separately. Send `stop_work` only when the terminal
 advertises `capabilities.cancel`. Wait for a non-null `exitStatus` even
 after cancellation. An empty status confirms exit without giving a cause.
 If the adapter refuses the request, the next delivery of the same attempt
 sends it again. An outstanding or accepted request suppresses that.
+
+## Long values
+
+The data of an event has at most 2 MiB. The Runner takes what is long out
+of it, and sends that ahead as bodies. A body is UTF-8 text. It comes in
+pieces of up to 256 KiB, each in an event of its own, in the log of the
+event that needs them:
+
+`body` `{"body":"7","start":0,"text":"..."}`
+
+The ID of a body is the number of its first event. A piece begins at the byte
+where the one before it ended. The event that needs a body then names it in
+`bodies`, which is part of the data of a turn's event and beside `data` in
+the session stream.
+
+| Field | Meaning |
+| --- | --- |
+| `at` | The place of the value in `data`, as a JSON Pointer. |
+| `body`, `end` | The value is the first `end` bytes of the body. |
+| `sha256` | The SHA-256 of those bytes, in hexadecimal. |
+| `appends` | The body goes on from the text at the place, such as the head of a data URL. Without it the body is all of the text, and the place has the beginning at most. |
+| `json` | The body is the JSON of the value, and the place has `null`. |
+
+A place inside another long value comes after that one. The `bodies`
+examples are events and what they say with each value in its place.
+
+A tool or a plan can have the same value again, or one that goes on from it.
+The Runner then names the same body again, and sends only the rest. An event
+of a tool has the values that changed, and one of a plan has all of them. A
+body that no value of its item names any more is gone: the Runner sends the
+text again if it needs it.
+
+How much stays in an event is up to the Runner: it takes long texts out of
+any field that has more than 4 KiB. The Supervisor keeps up to 64 KiB of
+a field as it is. What agents say and think, and what terminals print, has no
+bodies. It comes in events of up to 32 KiB, each of which appends.
+
+IDs, states and the options of a request always stay in the event. The
+Runner ends a harness with `output_limit` if one of them has more than 64 KiB,
+or if one message of the harness has more than 64 MiB.
 
 ## Status
 
@@ -141,15 +192,55 @@ The contiguous replay range is `(after, through]`. Both bounds are required,
 nonnegative signed 64-bit integers. A saved cursor may equal either bound.
 A prepared or revoked reservation has no stream. The `replay` examples
 use the active status. A matching range alone cannot
-establish that a restored history matches the database.
+establish that a restored history matches the database. The digest does.
 
-`through` also counts generated events. `generation.bytes` sums the UTF-8
-bytes of their names and serialized JSON after batching, including hidden
-and terminal events. Reading or replaying an event adds nothing.
-`generation.last_second` reports events and bytes in the last complete
-second since activation. `generation.peak` gives their independent maxima
-over those fixed intervals, including the current partial interval.
-Both readings freeze with the terminal event.
+`digest` covers the history through `after`, in hexadecimal. The digest
+through an event is the SHA-256 of the digest before it, the event's number
+and the length of its name as 8 big-endian bytes each, the name, and the data
+as it is sent. Before the first event it is 32 zero bytes. The `history`
+examples follow one another. A writer that takes over starts from `after`,
+extends the digest over the events through its saved position, and goes on
+only if the result is the digest that it saved there.
+
+Send `confirm` only after committing a contiguous prefix. While more than
+8 MiB of events, of the turn and of the session together, are not confirmed,
+the Runner reads nothing more from the harness, which then waits. Each event
+counts 1 KiB more than its name and data. A writer that does not confirm
+every save counts the same way, and confirms well before that. A turn that
+has ended holds nothing back.
+
+`stalled_milliseconds` tells how long an active turn has gone without the
+harness telling of work: text, thoughts, tool calls, plans, output of
+commands, subagents or background work. Titles, how full the context is,
+settings, repeated states and notices are no work. The Runner counts in
+samples, one per `input.sample_milliseconds`, which leaves out the time
+that a suspended sandbox slept. The count starts over once a person who was
+asked, also by a subagent, has answered, and once the Runner reads the
+harness again. Every state but `active` has zero.
+
+## Pace
+
+Nothing limits how much a turn or the work beside it tells in the end. Each of
+the two streams goes at 2 MiB a second, and at 8 MiB while it has some of the
+32 MiB left that it saves up when it sends less. Events count as they do
+for `confirm`, once for each time that they are sent. A new turn or a new
+reader goes on with what the stream has saved up. The Supervisor reads each
+stream at 8 MiB a second at most, whatever the Runner does.
+
+What somebody waits for goes at 8 MiB a second even with nothing saved up:
+everything from a `stop` until the turn has ended and is read, and the events
+of either stream until a question or its resolution. So do the events of the
+session until the position that a turn's `started` or terminal event tells,
+and until a `stop_work`, even if that is refused because the work has ended.
+Work that ends by itself keeps the pace, or one short task after the other
+would leave it behind.
+
+A stream that waits for its pace tells how long it did, about once a second:
+
+`held` `1250`
+
+The data is in milliseconds. The event has no ID, and is none of the numbered
+ones.
 
 ## Refusals
 
@@ -166,7 +257,7 @@ Never infer permission to prepare or activate from a refusal.
 | 409 | `stale_control`, `adopt_required` | A superseded writer, or a higher sequence supplied without adoption. |
 | 409 | `execution_mismatch` | The turn exists with another reservation. |
 | 409 | `input_conflict` | The same owner supplied different input. |
-| 409 | `busy` | Another execution blocks the command. Only this refusal includes `current`. Leave it running. The Supervisor must verify its identity and prior completion in the database before targeting it for cleanup. |
+| 409 | `busy` | Another execution blocks the command. Only this refusal includes `current`. Leave it running. If its turn has ended in the database, `stop_earlier` stops it. |
 | 409 | `aborted`, `not_active` | Activation of a revoked reservation, or an operation requiring a started execution. |
 | 409 | `cancel_unsupported` | The harness does not offer cancellation of this work. |
 | 409 | `replay_gap`, `replay_ahead` | The cursor precedes the retained range or exceeds its upper bound. |

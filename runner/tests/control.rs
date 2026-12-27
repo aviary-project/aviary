@@ -4,8 +4,10 @@ mod support;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use support::{
-    Home, ending, names, open_call, prepare, refused, reserve, runner, said, start, status,
+    Event, Home, confirm, ending, names, on, open_call, prepare, refused, reserve, runner, said,
+    sent, start, status, stop, stop_earlier, stop_within, whole,
 };
 use uuid::Uuid;
 
@@ -43,7 +45,7 @@ async fn only_the_owner_can_retry_replace_or_revoke_a_reservation() {
     let second = reserve(&runner, prepare(3, 9, "say new")).await;
     assert_ne!(first["execution_id"], second["execution_id"]);
     for op in ["activate", "adopt", "stop", "inspect"] {
-        refused(&runner, json!({(op):first}), "execution_mismatch").await;
+        refused(&runner, on(op, &first), "execution_mismatch").await;
     }
     let next = handoff(&second, 10);
     refused(&runner, json!({"activate":next}), "adopt_required").await;
@@ -52,7 +54,7 @@ async fn only_the_owner_can_retry_replace_or_revoke_a_reservation() {
     assert_eq!(adopted["state"], "prepared");
     refused(&runner, json!({"activate":second}), "stale_control").await;
     for _ in 0..2 {
-        let stopped = status(&runner, json!({"stop":next})).await;
+        let stopped = status(&runner, stop(&next)).await;
         assert_eq!(stopped["state"], "aborted");
         refused(&runner, json!({"activate":next}), "aborted").await;
     }
@@ -78,10 +80,7 @@ async fn a_later_prepare_prevents_delayed_execution_during_cleanup() {
         status(&runner, json!({"inspect":first})).await["state"],
         "prepared"
     );
-    assert_eq!(
-        status(&runner, json!({"stop":first})).await["state"],
-        "aborted"
-    );
+    assert_eq!(status(&runner, stop(&first)).await["state"], "aborted");
     refused(&runner, prepare(2, 1, "say late"), "stale_turn").await;
     refused(&runner, prepare(3, 7, "say late"), "stale_control").await;
     refused(&runner, prepare(3, 8, "say changed"), "input_conflict").await;
@@ -131,7 +130,7 @@ async fn activation_is_consumed_once_and_preserves_replay_until_the_next_activat
     assert!(ending(&rest).seq > pending.seq);
     assert_eq!(finished["through"], ending(&rest).seq);
     assert_eq!(finished, status(&runner, request).await);
-    assert_eq!(finished, status(&runner, json!({"stop":first})).await);
+    assert_eq!(finished, status(&runner, stop(&first)).await);
     refused(&runner, prepare(1, 1, "say changed"), "input_conflict").await;
 
     let second = reserve(&runner, prepare(4, 1, "recall")).await;
@@ -165,8 +164,10 @@ async fn replay_preserves_mixed_payloads_across_handoff() {
     let first = reserve(&runner, request).await;
     status(&runner, json!({"activate":first})).await;
     let events = runner.replay(&first, 0).await.rest().await;
+    let told = whole(&events);
+    assert_eq!(sent(&events), 262144);
     assert_eq!(
-        names(&events),
+        names(&told),
         [
             "started",
             "message.delta",
@@ -179,28 +180,142 @@ async fn replay_preserves_mixed_payloads_across_handoff() {
             "finished",
         ]
     );
-    assert_eq!(events[1].data["text"], r#""first" 한글"#);
-    assert_eq!(events[3].data["output"]["output"], "x".repeat(262144));
-    assert_eq!(events[4].data["text"], r#"a\b"#);
-    assert_eq!(events[6].data["output"]["output"], "x".repeat(1024));
-    assert_eq!(events[7].data["text"], "done");
+    assert_eq!(told[1].data["text"], r#""first" 한글"#);
+    assert_eq!(told[3].data["output"]["output"], "x".repeat(262144));
+    assert_eq!(told[4].data["text"], r#"a\b"#);
+    assert_eq!(told[6].data["output"]["output"], "x".repeat(1024));
+    assert_eq!(told[7].data["text"], "done");
 
     let next = handoff(&first, 2);
     let adopted = status(&runner, json!({"adopt":next})).await;
     assert_eq!(adopted["through"], events.len());
-    let bytes: usize = events
-        .iter()
-        .map(|e| e.name.len() + e.data.to_string().len())
-        .sum();
-    assert_eq!(adopted["generation"]["bytes"], bytes);
     let mut full = runner.replay(&next, 0).await;
     let mut tail = runner.replay(&next, events[2].seq).await;
     let (all, rest) = tokio::join!(full.rest(), tail.rest());
     assert_eq!(all, events);
     assert_eq!(rest, events[3..]);
-    let checked = status(&runner, json!({"inspect":next})).await;
-    assert_eq!(checked["generation"]["bytes"], bytes);
-    assert_eq!(checked["generation"]["peak"], adopted["generation"]["peak"]);
+}
+
+fn digest(events: &[Event]) -> String {
+    let mut digest = [0; 32];
+    for event in events {
+        digest = Sha256::new()
+            .chain_update(digest)
+            .chain_update(event.seq.to_be_bytes())
+            .chain_update((event.name.len() as u64).to_be_bytes())
+            .chain_update(&event.name)
+            .chain_update(event.data.to_string())
+            .finalize()
+            .into();
+    }
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[tokio::test]
+async fn what_is_confirmed_is_dropped_and_known_by_its_digest() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let reserved = reserve(&runner, prepare(1, 1, "say one ; ask ; say two")).await;
+    refused(&runner, confirm(&reserved, 0), "not_active").await;
+    let first = reserved;
+    status(&runner, json!({"activate":first})).await;
+    let mut stream = runner.replay(&first, 0).await;
+    let mut events = Vec::new();
+    while events
+        .last()
+        .is_none_or(|e: &Event| e.name != "approval.requested")
+    {
+        events.push(stream.next().await.unwrap());
+    }
+    let through = events.len() as u64;
+    let before = status(&runner, json!({"inspect":first})).await;
+    assert_eq!(
+        (&before["after"], &before["digest"]),
+        (&json!(0), &json!("0".repeat(64)))
+    );
+
+    // The last event is not saved. Saying less again changes nothing.
+    for saved in [through - 1, through - 1, 1] {
+        runner.confirm(&first, saved).await;
+    }
+    let after = status(&runner, json!({"inspect":first})).await;
+    let mut want = before.clone();
+    want["after"] = json!(through - 1);
+    want["digest"] = json!(digest(&events[..events.len() - 1]));
+    assert_eq!(after, want);
+    let gap = json!({"events":{"execution":first,"after":through - 2}});
+    refused(&runner, gap, "replay_gap").await;
+    refused(&runner, confirm(&first, through + 1), "replay_ahead").await;
+    let again = runner.replay(&first, through - 1).await.next().await;
+    assert_eq!(again.as_ref(), events.last());
+
+    // Only the writer knows what is saved.
+    let second = handoff(&first, 2);
+    refused(&runner, confirm(&second, through), "adopt_required").await;
+    assert_eq!(
+        status(&runner, json!({"adopt":second})).await["digest"],
+        want["digest"]
+    );
+    refused(&runner, confirm(&first, through), "stale_control").await;
+    runner.answer(&second, "1", "once").await;
+    events.extend(runner.replay(&second, through).await.rest().await);
+    let end = ending(&events).seq;
+    runner.confirm(&second, end).await;
+    let ended = status(&runner, json!({"inspect":second})).await;
+    assert_eq!(ended["state"], "finished");
+    assert_eq!(
+        (&ended["after"], &ended["through"]),
+        (&json!(end), &json!(end))
+    );
+    assert_eq!(ended["digest"], digest(&events));
+    assert!(runner.replay(&second, end).await.next().await.is_none());
+    assert_eq!(
+        said(&runner.run(2, "recall").await),
+        "say one ; ask ; say two"
+    );
+}
+
+/// Twelve results of a megabyte.
+fn much() -> String {
+    ["big 1000000"; 12].join(" ; ")
+}
+
+#[tokio::test]
+async fn a_harness_waits_until_enough_of_what_it_said_is_saved() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let turn = runner.turn(1, &much()).await;
+    let (mut seen, waiting) = runner.stuck(&turn).await;
+    assert_eq!(waiting["state"], "active");
+    let bytes = sent(&seen);
+    assert!(bytes < 10 << 20, "{bytes} bytes");
+
+    // Reading alone makes no room, and neither does another writer.
+    let next = handoff(&turn, 2);
+    status(&runner, json!({"adopt":next})).await;
+    let (again, still) = runner.stuck(&next).await;
+    assert_eq!((&again, &still["through"]), (&seen, &waiting["through"]));
+
+    runner.confirm(&next, seen.last().unwrap().seq).await;
+    seen.extend(runner.replay(&next, seen.len() as u64).await.rest().await);
+    assert_eq!(ending(&seen).name, "finished");
+    let told = whole(&seen);
+    let results = told.iter().filter(|e| e.data.to_string().len() > 1_000_000);
+    assert_eq!(results.count(), 12);
+}
+
+#[tokio::test]
+async fn a_harness_that_waits_can_be_ended() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let turn = runner.turn(1, &much()).await;
+    let (_, waiting) = runner.stuck(&turn).await;
+    status(&runner, stop_within(&turn, 100)).await;
+    let events = runner.replay(&turn, 0).await.rest().await;
+    assert_eq!(ending(&events).name, "failed");
+    assert!(ending(&events).seq > waiting["through"].as_u64().unwrap());
+    // Nobody confirms the rest of a turn that has ended. It takes no room.
+    assert_eq!(said(&runner.run(2, "say next").await), "next");
 }
 
 #[tokio::test]
@@ -228,13 +343,13 @@ async fn a_late_start_or_wrong_target_never_stops_another_execution() {
     )
     .await;
     refused(&runner, prepare(1, 9, "say one"), "stale_turn").await;
-    refused(&runner, json!({"stop":first}), "stale_turn").await;
+    refused(&runner, stop(&first), "stale_turn").await;
     let mut wrong = second.clone();
     wrong["owner"]["session_id"] = json!(Uuid::new_v4());
-    refused(&runner, json!({"stop":wrong}), "session_mismatch").await;
+    refused(&runner, stop(&wrong), "session_mismatch").await;
     wrong = second.clone();
     wrong["owner"]["turn_id"] = first["owner"]["turn_id"].clone();
-    refused(&runner, json!({"stop":wrong}), "turn_conflict").await;
+    refused(&runner, stop(&wrong), "turn_conflict").await;
     wrong = handoff(&second, 99);
     wrong["execution_id"] = first["execution_id"].clone();
     refused(&runner, json!({"adopt":wrong}), "execution_mismatch").await;
@@ -244,10 +359,21 @@ async fn a_late_start_or_wrong_target_never_stops_another_execution() {
     assert_eq!(current["state"], "active");
     assert_eq!(current["waiting"], json!(["1"]));
 
-    let stopping = status(&runner, json!({"stop":second})).await;
-    assert_eq!(stopping["state"], "stopping");
+    // The turns before the second have ended, and then the second has too.
+    for ended_before in [2, 3] {
+        let response = runner.control(stop_earlier(&second, ended_before)).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        // The harness can have stopped by the time that this asks.
+        let states: &[&str] = match ended_before {
+            2 => &["active"],
+            _ => &["stopping", "finished"],
+        };
+        let seen = status(&runner, json!({"inspect":second})).await;
+        assert!(states.contains(&seen["state"].as_str().unwrap()), "{seen}");
+    }
+    let stopping = status(&runner, stop(&second)).await;
     assert_eq!(stopping["waiting"], json!([]));
-    status(&runner, json!({"stop":second})).await;
+    status(&runner, stop(&second)).await;
     let rest = events.rest().await;
     assert_eq!(rest[0].data, json!({"id":"1","outcome":"cancelled"}));
     assert_eq!(ending(&rest).data["stop_reason"], "cancelled");
@@ -276,7 +402,7 @@ async fn adoption_moves_the_event_stream_and_both_kinds_of_answers() {
     let asked = old.until("approval.requested").await;
     let next = handoff(&first, 12);
     for op in ["activate", "inspect", "stop"] {
-        refused(&runner, json!({(op):next}), "adopt_required").await;
+        refused(&runner, on(op, &next), "adopt_required").await;
     }
     request["prepare"]["owner"] = next["owner"].clone();
     refused(&runner, request.clone(), "adopt_required").await;
@@ -289,7 +415,7 @@ async fn adoption_moves_the_event_stream_and_both_kinds_of_answers() {
     assert_eq!(status(&runner, json!({"adopt":next})).await, adopted);
     assert_eq!(status(&runner, request).await, adopted);
     for op in ["activate", "inspect", "stop", "adopt"] {
-        refused(&runner, json!({(op):first}), "stale_control").await;
+        refused(&runner, on(op, &first), "stale_control").await;
     }
     refused(
         &runner,
@@ -364,7 +490,7 @@ async fn adoption_lists_open_requests_in_issuance_order_across_kinds() {
     let adopted = status(&runner, json!({"adopt":next})).await;
     let expected: Vec<_> = (2..=13).map(|id| id.to_string()).collect();
     assert_eq!(adopted["waiting"], json!(expected));
-    status(&runner, json!({"stop":next})).await;
+    status(&runner, stop(&next)).await;
     let rest = runner
         .replay(&next, adopted["through"].as_u64().unwrap())
         .await
@@ -383,7 +509,7 @@ async fn a_restart_cannot_recreate_a_reservation_from_a_delayed_activation() {
     drop(first);
     let second = start(runner(&home)).await;
     for op in ["activate", "inspect", "adopt", "stop"] {
-        refused(&second, json!({(op):previous}), "execution_missing").await;
+        refused(&second, on(op, &previous), "execution_missing").await;
     }
     let current = reserve(&second, request).await;
     assert_ne!(current["execution_id"], previous["execution_id"]);
@@ -417,7 +543,7 @@ async fn concurrent_stop_and_activate_either_revoke_or_cancel_once() {
         let activate = json!({"activate":execution});
         let (start, stop) = tokio::join!(
             runner.control(activate.clone()),
-            status(&runner, json!({"stop":execution})),
+            status(&runner, stop(&execution)),
         );
         match stop["state"].as_str().unwrap() {
             "aborted" => {

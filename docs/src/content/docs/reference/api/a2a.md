@@ -79,6 +79,12 @@ on which it waits.
   ends, needs input or enters quarantine. Set `configuration.returnImmediately`
   to get the task on acceptance. A Supervisor shutting down can return
   the current task while the turn is still running.
+- **While the call waits**, it sends a blank line every 15 seconds, which
+  keeps the connection open and which JSON parsers skip. The status `200`
+  goes with the first. If the connection then closes without a task, the
+  turn goes on: the same message with the same `messageId` returns its
+  task, to read or [subscribe](#subscribe-to-a-task) to.
+  [`CancelTask`](#cancel-a-task) waits in the same way.
 
 ### Send a message for a stream
 
@@ -123,7 +129,8 @@ the stop, it can return a [quarantined task](#tasks) still in
 `TASK_STATE_WORKING`.
 
 [Background work](./sessions.md#background-work) goes on when its task is
-cancelled. It is lost if Aviary has to stop the turn by force.
+cancelled. It is lost if the harness does not
+[stop the turn](./sessions.md#how-a-turn-stops) in time.
 
 Cancelling a cancelled task returns it. Cancelling a task that ended
 another way returns `TaskNotCancelableError` (`turn_ended`).
@@ -161,20 +168,19 @@ reports the turn's [execution status](./sessions.md#execution).
 
 ### Reading a large reply
 
-An input preview keeps the sender's `messageId`.
-A preview includes a notice and a file part with a `url` and `mediaType`.
-Use the file in place of the preview. When messages between the first
+A large picture, audio or file of a reply is a file part with a `url` and
+`mediaType`. Of a long text there is a preview: its beginning, a notice, and
+a file part with all of the text. Use the file in place of the preview. An
+input preview keeps the sender's `messageId`. When messages between the first
 part of a reply and its last message are omitted, `messages.json` links
-to them in order. Each entry is an array of file parts for one message.
-For mixed media, read the [block descriptions and bytes](./sessions.md#reading-more-of-a-turn)
-together.
+to them in order. Each entry is an array of the parts of one message.
 
 Fetch Aviary files with the same credentials as the task. Never forward
-credentials to other origins. The link fixes the version and length at
-the time of the reply. If the version expires, read the task again.
-Text parts can also carry `metadata.aviarySource`, the
-[saved text range](./sessions.md#turns). The blank line between messages
-is outside that range.
+credentials to other origins. A link has what was said by the time of the
+reply. On `410 body_gone`, read the task again. Text parts can also carry
+`metadata.aviarySource`, which tells
+[how much of the text is saved](./sessions.md#turns). The blank line between
+messages is not part of it.
 
 ## Streams
 
@@ -309,9 +315,9 @@ reason.
 | `agent_deleted` | `UnsupportedOperationError` | The agent is deleted. |
 | `request_busy` | Server error | The operation could not start. Retry later. |
 | `queue_full` | Server error | The shared queue is full. |
-| `sender_queue_full` | Server error | The sender reached the [per-sender limit](../configuration.md#per-sender-limit). |
-| `delegation_limit` | Server error | The calling turn has stopped, cannot reserve another task within the [turn output limits](../configuration.md#turn-output), or cannot be told from the session's background work. Aviary has not created a task. |
-| `sender_worker_full` | Server error | An agent cannot wait for another task within the sender's [worker limit](../configuration.md#workers). Aviary has not created a task. |
+| `sender_queue_full` | Server error | The sender reached the [per-sender limit](../configuration.md#per-sender-limits). |
+| `delegation_limit` | Server error | An agent cannot begin this task. The request has reached a [limit on tasks](../configuration.md#calls-between-agents), or the calling turn has stopped or cannot be told from the session's background work. The message says which. Aviary has not created a task. |
+| `delegation_deadlock` | Server error | An agent cannot wait for this task, which might [never start](../configuration.md#calls-between-agents) while it waits. The next task of the agent's own context never does. Aviary has not created a task. |
 | `storage_rate` | Server error | The sender reached a [creation rate limit](../configuration.md#storage-per-sender). Retry the message later. |
 | `storage_full` | Server error | The message exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
 | `task_response_busy` | Server error | The Supervisor could not return the task data. Retry reads later. |
@@ -328,9 +334,9 @@ A new message ID can start a second task.
 If you receive either queue error, Aviary has not created a task.
 You can retry the send later.
 
-For `sender_worker_full`, send with `configuration.returnImmediately`
-and let the calling turn finish. Waiting for the new task in that turn
-can keep the worker it needs occupied.
+For `delegation_deadlock`, let the calling agent do the work itself, or
+send with `configuration.returnImmediately` and let the calling turn
+finish.
 
 A task that does not exist or is not the agent's is not found. Neither is
 such a context: a message to it is refused with `InvalidParamsError`.

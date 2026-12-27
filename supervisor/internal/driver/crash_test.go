@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/events/eventstest"
 	"aviary/supervisor/internal/events/resp"
@@ -97,7 +98,7 @@ func TestSupervisorCrash(t *testing.T) {
 	}
 	for _, point := range []string{
 		"prepared", "granted", "before claim", "before adopt", "activated",
-		"started", "first item", "unsaved suffix", "tool", "byte limit", "event limit", "time limit",
+		"started", "first item", "unsaved suffix", "tool", "pieces", "byte limit", "event limit", "time limit", "saved", "confirmed",
 		"waiting", "answer accepted", "answer sent", "answer confirmed", "finished", "committed",
 		"lost", "cancelled and lost",
 	} {
@@ -160,9 +161,11 @@ func (r *crashRunner) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case r.point == "prepared" && cmd["prepare"] != nil,
 		r.point == "activated" && cmd["activate"] != nil,
+		r.point == "confirmed" && cmd["confirm"] != nil,
 		r.point == "answer sent" && cmd["answer_approval"] != nil:
 		r.target.ServeHTTP(httptest.NewRecorder(), req)
 	case (r.point == "granted" || r.point == "before claim" || r.point == "before adopt") && cmd["activate"] != nil,
+		r.point == "saved" && cmd["confirm"] != nil,
 		r.point == "answer accepted" && cmd["answer_approval"] != nil:
 		r.delayed = body
 	default:
@@ -243,8 +246,11 @@ func crashAt(t *testing.T, point string) {
 		kill()
 		before := saved()
 		output := seq
-		if point == "committed" {
+		switch point {
+		case "committed":
 			output--
+		case "pieces":
+			output = 3 // They are not told by themselves.
 		}
 		if before.Checkpoint.RecordedSeq != seq || before.Checkpoint.LastOutputSeq != output || (before.Turn.ExecutionID != uuid.Nil) != (point != "prepared") {
 			t.Fatalf("before takeover: %+v", before.Checkpoint)
@@ -312,6 +318,7 @@ func crashAt(t *testing.T, point string) {
 	crash("unsaved suffix", 2)
 	seq := uint64(3)
 	text := "one two"
+	var dropped int
 	switch point {
 	case "time limit":
 		i.eventually("idle output is saved", func() bool { return i.turn(turn.ID).LastOutputSeq == seq })
@@ -319,6 +326,25 @@ func crashAt(t *testing.T, point string) {
 	case "tool":
 		given.Tell("tool.call", map[string]string{"id": "t1"})
 		seq++
+	case "pieces":
+		// The writer has saved a part of a body and nothing that names it.
+		output := strings.Repeat("abcd", checkpointBytes)
+		value := v1.Body{At: "/output", ID: "4", End: int64(len(output))}
+		piece := func(n int) {
+			given.Tell("body", map[string]any{"body": "4", "start": n * checkpointBytes, "text": output[n*checkpointBytes : (n+1)*checkpointBytes]})
+		}
+		piece(0)
+		piece(1)
+		i.eventually("pieces are saved", func() bool { return saved().Checkpoint.RecordedSeq == 5 })
+		crash(point, 5)
+		piece(2)
+		piece(3)
+		given.Tell("tool.call", map[string]any{"id": "t1", "output": "abcd", "bodies": []v1.Body{value}})
+		seq = 8
+		i.eventually("the tool is saved with its output", func() bool {
+			record := saved()
+			return len(record.Items) == 2 && strings.Contains(string(record.Items[1].Item), `"`+output+`"`)
+		})
 	case "byte limit":
 		suffix := strings.Repeat("x", checkpointBytes)
 		given.Tell("message.delta", map[string]string{"text": suffix})
@@ -330,14 +356,29 @@ func crashAt(t *testing.T, point string) {
 		}
 		text += strings.Repeat("z", checkpointEvents-1)
 		seq += checkpointEvents - 1
+	case "saved", "confirmed":
+		for range 15 {
+			given.Tell("message.delta", map[string]string{"text": longPiece})
+			text += longPiece
+			seq++
+		}
+		i.eventually("confirmation is in flight", r.blocked.Load)
+		dropped = int(seq)
 	}
 	if seq > 3 {
 		waitFor(seq)
-		crash(point, seq)
+		if !crashed {
+			crash(point, seq)
+		}
 	}
 	given.Tell("approval.requested", asks)
 	waitFor(seq + 1)
 	crash("waiting", seq+1)
+	// What is not worth a confirmation is read again after a takeover.
+	i.eventually("the runner drops what it was told is saved", func() bool {
+		n := given.Confirmed()
+		return n >= dropped && (n == 0) == (dropped == 0)
+	})
 	i.answer(turn.ID, "1", nil)
 	if point == "answer accepted" || point == "answer sent" {
 		i.eventually("answer is in flight", r.blocked.Load)
@@ -346,7 +387,7 @@ func crashAt(t *testing.T, point string) {
 	if request, option := given.Answered(t); request != "1" || option != "once" {
 		t.Fatal(request, option)
 	}
-	if point == "answer accepted" {
+	if point == "answer accepted" || point == "saved" {
 		r.release(409, "stale_control")
 	}
 	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})

@@ -18,14 +18,15 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}/calls` | Lists the [calls](#calls) of the session's agent to other agents, newest first. |
 | `GET /v1/sessions/{session}/turns` | Lists [turns](#turns) newest first in a `turns` array. |
 | `GET /v1/sessions/{session}/turns/{turn}/items` | [Continues the items](#reading-more-of-a-turn) in a turn. |
-| `GET /v1/sessions/{session}/turns/{turn}/source` | Reads [one field](#reading-more-of-a-turn) in full or by byte range. |
+| `GET /v1/sessions/{session}/turns/{turn}/bodies/{body}` | Reads a [long value](#long-values) of a turn, or the part that a `Range` header names. |
 | `GET /v1/sessions/{session}/turns/{turn}/follow-ups` | Lists the [follow-ups](#follow-ups) of a turn. |
+| `GET /v1/sessions/{session}/turns/{turn}/queue` | Tells what a [queued turn](#queued-turns) waits for. |
 | `GET /v1/sessions/{session}/work` | Lists the session's [background work](#background-work) and its open approval requests. |
 | `GET /v1/sessions/{session}/work/{work}/events` | Lists the [events](#events-of-background-work) of one piece of background work, such as what a command printed. |
-| `GET /v1/sessions/{session}/work/{work}/events/{seq}` | Returns one of those events in full. |
-| `GET /v1/sessions/{session}/work/{work}/events/{seq}/media/{n}` | Sends an [image, audio or file](#events-of-background-work) of one of those events, or the part that a `Range` header names. |
+| `GET /v1/sessions/{session}/work/{work}/bodies/{body}` | Reads a [long value](#events-of-background-work) of those events, as one of a turn. |
 | `POST /v1/sessions/{session}/work/{work}/cancel` | [Stops one piece of background work](#stopping-background-work), and returns it. |
 | `POST /v1/sessions/{session}/approvals/{approval}` | Answers an [approval request of background work](#approvals-of-background-work) with the body `{"option_id": "allow"}`, and returns the request. |
+| `GET /v1/sessions/{session}/approvals/{approval}/bodies/{body}` | Reads a [long value](#approvals-of-background-work) of such a request, as one of a turn. |
 | `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session and its background work as they change, its turns as they are queued, how full its harness's context is, the title that its harness gives the conversation, how its sandbox is readied for a turn, and how much of the sandbox's CPU and memory is in use. |
 | `PUT /v1/sessions/{session}/mcp-servers/{server}` | Turns an [MCP server](#mcp-servers) of the agent's space on, with the body `{"enabled": true}`, or off, with `{"enabled": false}`, for the session's next turns, and returns the session. |
 | `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
@@ -38,7 +39,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `POST /v1/sessions/{session}/workspace/move` | Moves a file or a directory of the workspace, and returns its entry. |
 | `DELETE /v1/sessions/{session}/workspace` | Deletes a file of the workspace, or a directory with everything in it. |
 | `GET /v1/sessions/{session}/workspace/archive` | Sends a directory of the workspace as a ZIP file. |
-| `DELETE /v1/sessions/{session}` | Ends the session and returns it. This stops all background work and deletes the session's sandbox, at once or as soon as the sandbox can be deleted. `409 session_busy` means a turn is still in progress. |
+| `DELETE /v1/sessions/{session}` | Ends the session and returns it. This stops all background work and deletes the session's sandbox, at once or as soon as the sandbox can be deleted. `409 session_busy` means a turn is still in progress. A [quarantined](../../operate/troubleshooting.md#a-session-is-quarantined) turn is no obstacle: it ends with the sandbox. |
 | `DELETE /v1/sessions/{session}/record` | Deletes the record of an ended session. At `204 No Content` the session, its turns and files are inaccessible through the API. [Storage cleanup](../../operate/storage.md#when-sessions-end) can finish later. A session that has not ended returns `409 session_not_ended`. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
@@ -253,8 +254,8 @@ find a question even when many newer messages are queued.
 
 To page through turns, omit `turn`. Set `limit` to 1 through 100 turns
 (default 20). Pass the last `seq` as `before` until you reach 1 or get an
-empty page. Each turn includes the first items and can have
-[previews](#reading-more-of-a-turn). For live output, subscribe to the task.
+empty page. Each turn includes the first items, and tells where the rest of
+its [long values](#long-values) is. For live output, subscribe to the task.
 
 ```json
 {
@@ -294,16 +295,44 @@ empty page. Each turn includes the first items and can have
 | `parent_turn`, `parent_session` | For a message that an agent sent over A2A, the turn from which it [called](#calls) and that turn's session. `parent_session` is absent once that session's record is deleted. |
 | `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, as the claim that `auth.nameClaim` names had it in the sender's latest message, if it had one. |
 | `cancelled_by` | Where callers sign in, who cancelled a `cancelled` turn, as `sender` has it. A turn that stopped because its space was deleted has none. |
-| `message` | The A2A message that began the turn, or a preview when `excerpts` lists `message`. |
+| `message` | The A2A message that began the turn, or only its beginning if `excerpts` lists `/message`. |
 | `items` | What the agent said and did in the turn, in the order in which each began, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) describes them: what it said and thought, its tool calls, its plan and the approval requests of its harness, with who answered each. |
-| `sources` | Saved text ranges for messages and thoughts. Each entry identifies a `turn_id`, an `item` (counting from 1 in the turn) and a `field` (`text`). Within a `generation`, `end` is the number of saved UTF-8 bytes. Live text may extend beyond it. |
+| `sources` | How much of each message and thought is saved, as [long values](#long-values) at `/text`. Live text can go on after the `end`. |
 | `next_item`, `revision` | Continue reading this turn after `next_item` at the same `revision`. |
 | `waiting_item` | The item number of the first request that needs an answer. |
 | `last_message_item` | The last agent message’s item number when a finished turn has more than one page and at least one message. |
-| `excerpts` | Fields shown only in part or omitted. Each entry identifies the [full field](#reading-more-of-a-turn). |
+| `excerpts` | The [long values](#long-values) that the turn has only in part, and where the rest is. |
 | `follow_ups`, `earlier_follow_ups` | The last [follow-ups](#follow-ups) of the turn, in order, and whether there are earlier ones. |
 | `incomplete` | `true` when the saved history has a gap. Any available `items` are kept. This field is independent of `execution`. |
 | `forgotten_at`, `forgotten_after` | When Aviary learned that the agent no longer [remembers](#what-the-agent-forgets) the turn, and, if the agent remembers a part of it, the `id` of the approval request up to which it does. |
+
+### Queued turns
+
+`GET …/turns/{turn}/queue` tells what a queued turn waits for. Ask again
+while you show it: no event reports a change. The response is empty once
+the turn has left the queue.
+
+```json
+{
+  "waits_for": "sender",
+  "limit": 10,
+  "sessions": [
+    {
+      "id": "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
+      "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+      "space": "default",
+      "title": "Clean the build.",
+      "at": ["background", "workspace"]
+    }
+  ]
+}
+```
+
+| `waits_for` | |
+| --- | --- |
+| `turn` | An earlier turn of the session. |
+| `sender` | One of the sender's sessions at work, which are as many as the [limit](../configuration.md#per-sender-limits) allows. The sender also gets the `sessions`, each with what keeps it at work: a `turn`, `background` work, or `workspace` for a terminal, a command or a file transfer. |
+| `worker` | A worker with room for the session's sandbox. |
 
 ### Reading more of a turn
 
@@ -315,38 +344,64 @@ page. To jump to a question or the last agent message, set `after` to one
 less than `waiting_item` or `last_message_item`, respectively.
 Omit `after` for the first item. On `412 changed`, read the turn again.
 
-Check `excerpts` before displaying an approval or sending a message again.
-When a preview names an earlier task in `referenceTaskIds`, the full
-message carries edits to that task's surfaces. Read the message before
-showing those surfaces again. Apply edits in turn order.
+### Long values
 
-An excerpt can include a text `preview`. If it has `media: true` or names
-a `content.data` field, read the corresponding fields to display the files.
-When a tool's `content` excerpt has `no_diff: true`, you can skip that
-field when listing file changes. Otherwise, check the full content.
+Of a long value, such as the output of a tool or the bytes of a picture, a
+turn has the beginning at most. `excerpts` lists these values, and where to
+read them:
 
-To read a field, use `turn_id` as `{turn}` in `GET …/turns/{turn}/source`.
-Pass `item`, `field`, `generation` and `end` from the entry as query
-parameters. Item numbers start at 1 across the turn. Item 0 identifies the
-initial `message`, `failure.message` or `failure.data`.
+```json
+{
+  "items": [
+    {
+      "type": "tool_call",
+      "id": "t1",
+      "title": "Draw a chart",
+      "status": "completed",
+      "content": [{"type": "image", "mimeType": "image/png", "data": ""}]
+    }
+  ],
+  "excerpts": [
+    {
+      "turn_id": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70",
+      "item": 1,
+      "at": "/content/0/data",
+      "body": "42",
+      "end": 481516,
+      "sha256": "95f2d0534170542be6b698607fb913e9d5287591f6919b2687ff32f128bb588b"
+    }
+  ]
+}
+```
 
-| `format` | Response body |
+| Field | |
 | --- | --- |
-| `utf8` | Text in UTF-8. |
-| `json` | A complete JSON value. |
-| `blocks` | One content block per line as JSON. A numeric `data` in an image or audio block gives its byte count in `content.data`. |
-| `binary` | The bytes of `content.data` in block order. |
+| `turn_id`, `item` | The item that has the value, counting from 1 in the turn. Item 0 is the turn itself, for its `message` and its `failure`. |
+| `at` | The place of the value in the item, as a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901). |
+| `body`, `end` | The value is the first `end` bytes of the UTF-8 text at `GET …/turns/{turn}/bodies/{body}?end={end}`. |
+| `sha256` | The SHA-256 of those bytes, in hexadecimal, if Aviary knows it. |
+| `appends` | `true` if the text goes on from the one that the item has, such as the head of a `data:` address. Otherwise it takes its place. |
+| `json` | `true` if the text is the JSON of the value, which is `null` in the item. |
+| `media` | `true` if a long `message` has files, which its beginning does not show. |
 
-A full read returns `200` and exactly `end` bytes, even if more text has
-arrived. Check the hexadecimal `sha256` when present. To resume, keep all
-four parameters and send a single range such as `Range: bytes=65536-`.
-A `206` response includes `Content-Range`. A range can split a UTF-8
-character. Join the bytes before decoding.
+Put the values in their places in the order of the list. One inside another
+comes after it.
 
-On `410 source_expired`, read the turn again for the current version.
-If a transfer ends early, discard the partial result or resume the same
-version. Access to a field requires access to the session throughout the
-transfer. The [attachment rules](./files.md#in-a-message) still apply.
+For a picture, audio or an embedded file, add `decode=base64` to get its
+bytes in place of their base64.
+
+The values that you have read stay as they are while the turn goes on. A
+request can take a single `Range`, such as `bytes=65536-` to resume, which
+can split a character. `410 body_gone` means that the item has another value
+by now: read the turn again. Access to a value requires access to the session
+throughout the transfer. The [attachment rules](./files.md#in-a-message)
+still apply.
+
+Read all of a request before you ask a person to approve it, and all of a
+message before you send it again. When the beginning of a message names an
+earlier task in `referenceTaskIds`, the whole message has edits to that task's
+surfaces. Read it before showing those surfaces again, and apply edits in turn
+order.
 
 ### Execution
 
@@ -361,10 +416,53 @@ transfer. The [attachment rules](./files.md#in-a-message) still apply.
 For an unknown outcome, [check external effects](../../operate/troubleshooting.md#before-retrying-a-turn)
 before retrying.
 
+### How a turn stops
+
+A person can [cancel](./a2a.md#cancel-a-task) a turn, and a
+[limit](../configuration.md#limits) can stop it. Either way, Aviary first
+asks the harness to stop. If it has not after 15 seconds, Aviary ends the
+harness, with the [background work](#background-work) that runs in it. The
+sandbox keeps the agent's files, and the next message starts a harness that
+continues the conversation. If Aviary cannot reach the sandbox for 30
+seconds, the session is
+[quarantined](../../operate/troubleshooting.md#a-session-is-quarantined).
+
+The sandbox of a turn that waits for an answer can be asleep, and nothing
+runs in it then. Aviary wakes it for the harness to stop. If no worker has
+room for it, the turn ends without that, and Aviary stops the harness in the
+same way once something else wakes the sandbox, such as a message or a
+terminal. The outcome is `unknown` only if the turn may have done more than
+wait, as when another tool call had not ended.
+
+### Turns without progress
+
+A turn stops and fails with `stalled` once its harness has reported nothing
+for [`limits.maxStallSeconds`](../configuration.md#limits). Messages,
+thoughts, tool calls, subagents, background work and the output of commands
+are progress. Titles and context usage are not. The time does not count while
+
+- a person is asked, by the turn or by a subagent
+- the sandbox sleeps
+- another agent that the turn [called](#calls) is at work, unless that agent
+  waits for a person or for an earlier turn of its session
+
+A command that prints nothing for that long is stopped with its turn. Have it
+print its progress, or raise the limit.
+
+### When the sandbox is out of reach
+
+A turn goes on while Aviary cannot reach its sandbox, as when the network
+fails, and Aviary keeps trying. After 30 minutes Aviary stops the turn, which
+fails with `runner_error`. The same applies when a sandbox does not wake up, or
+confirm what it was told, within 30 minutes of a person's answer.
+[Background work](#background-work) that Aviary cannot follow for 30 minutes
+ends as `unknown`. If the sandbox comes back without the turn or the work, they
+end without waiting that long.
+
 ### What the agent forgets
 
 An agent remembers its session in the sandbox. When the sandbox goes back to
-an earlier snapshot, as when a turn fails with `timed_out` or
+an earlier snapshot, as when a turn fails with `out_of_memory` or
 `sandbox_lost`, the agent no longer remembers what came after the snapshot,
 and in a new sandbox it remembers none of the session's earlier turns.
 Aviary learns this when the session's next turn starts, and each turn that
@@ -425,11 +523,11 @@ session goes on with other turns. The agent can also go on by itself after a
 turn, such as when a command that it waited for ends. The sandbox stays
 awake until all of this has ended.
 
-Background work is lost when the sandbox crashes or goes back to an earlier
-snapshot, or when it reports more than its
-[allowance](../configuration.md#turn-output). A command that only prints a
-lot goes on without its later output. The session's next turn after a loss
-restarts the harness, which continues the conversation, and stops any
+Background work is lost when the sandbox crashes or stays
+[out of reach](#when-the-sandbox-is-out-of-reach), when a turn
+[does not stop](#how-a-turn-stops) by itself, or when the harness sends
+[too much at once](../configuration.md#output). The session's next turn after
+a loss restarts the harness, which continues the conversation, and stops any
 command that still runs.
 
 A turn after a change of the agent's model, instructions or MCP servers needs
@@ -481,13 +579,12 @@ work, and absent before the session's first turn starts.
 | `kind` | `terminal` for a command, `subagent`, or `response` for a [follow-up](#follow-ups), which this list leaves out. |
 | `title`, `description` | The command, or the harness's title and description of a subagent, cut to 300 characters each. |
 | `state` | `running`, `waiting` while a subagent waits for an answer, `ended`, or `unknown`. Unknown work with an `ended_at` was lost with its harness or its sandbox. |
-| `stop_reason` | Why a subagent or a follow-up ended, such as `end_turn` or `cancelled`, if the harness says. |
+| `stop_reason` | Why a subagent or a follow-up ended, such as `end_turn` or `cancelled`, if the harness says. Of any work that was lost, `out_of_memory` if the sandbox [ran out of memory](../../operate/troubleshooting.md#turns-fail-with-out_of_memory), and `output_limit` if the harness sent [too much at once](../configuration.md#output). |
 | `turn_id`, `turn_seq` | The turn that started the work, if the harness says, or the turn that a follow-up comes after. |
 | `subagent_id` | The harness's ID of a subagent, by which its messages and the [turn that gave it work](../extensions/activity/v1.md#the-events-of-a-stream) name it. |
 | `terminal_id` | The harness's ID of a command, by which the `content` of the tool call that ran it names it. |
 | `started_at`, `ended_at` | When the harness reported the start and the end of the work. |
 | `cancellable` | Whether the work can be [stopped](#stopping-background-work) by itself. |
-| `output_truncated` | `true` once later output of a command was not kept, for lack of [room](../configuration.md#turn-output). |
 | `continues` | `true` for a follow-up that goes on with the turn it comes after: that turn, or a follow-up to it, started the work that ended right before. Absent if an earlier turn started it, or if that is not known. |
 | `usage` | The [usage](#turns) of a follow-up that has ended, if the harness reported it. |
 | `cancel` | The last request to stop the work. |
@@ -519,12 +616,9 @@ event with a new `id` as its start. A call's times are the `at` of its events
 in place of `started_at` and `ended_at`. Pieces of text with the same
 `message_id` belong to one message.
 
-A list leaves out the fields of a tool call that are over 8 KiB and gives
-their sizes in `omitted`. `GET …/work/{work}/events/{seq}` returns the event
-with these fields.
-
-In a long `content`, a list keeps each image, audio and embedded file, with
-its `size` in bytes in place of its data:
+The `bodies` of an event list the [long values](#long-values) that its `data`
+has only in part, as the `excerpts` of a turn do. `at` is the place in
+`data`. Read them at `GET …/work/{work}/bodies/{body}?end={end}`:
 
 ```json
 {
@@ -536,19 +630,14 @@ its `size` in bytes in place of its data:
     "status": "completed",
     "content": [
       {"type": "text", "text": "Saved to chart.png"},
-      {"type": "image", "mimeType": "image/png", "size": 361137}
+      {"type": "image", "mimeType": "image/png", "data": ""}
     ]
-  }
+  },
+  "bodies": [
+    {"at": "/content/1/data", "body": "50", "end": 481516, "sha256": "95f2d0534170542be6b698607fb913e9d5287591f6919b2687ff32f128bb588b"}
+  ]
 }
 ```
-
-`GET …/work/{work}/events/{seq}/media/{n}` sends the bytes of the nth of
-them, counted from 1.
-
-Once there is no more [room](../configuration.md#turn-output), long fields
-and the data of files are not kept and cannot be read. The event then has
-the sizes of the fields in `dropped`, and each file has `"dropped": true`
-with its `size`.
 
 Other events have the data of the harness's ACP message:
 
@@ -582,6 +671,7 @@ answers with `POST …/approvals/{approval}`.
 | `work_id` | The work that asks, if the harness says. |
 | `asked_at` | When the request came. |
 | `tool_call`, `options` | What the subagent is about to do and the possible answers, as an [`approval.requested`](../extensions/activity/v1.md#the-events-of-a-stream) event has them. |
+| `bodies` | The [long values](#long-values) of the `tool_call`, with `at` from the request. Read them at `GET …/approvals/{approval}/bodies/{body}?end={end}` before you show the request. |
 | `option_id`, `answered_at` | The owner's answer and when it came. |
 | `confirm_by` | Until when the harness has to take the answer. After that, the same answer can be sent again. |
 | `outcome` | How a closed request ended: `selected` if the harness took the answer, `cancelled` if it withdrew the request or the work was stopped, or `unknown` if the request was lost with the harness or its sandbox. |
@@ -701,8 +791,9 @@ the latest `resources` event after the first `session` event.
 To reconnect, send the last event ID in `Last-Event-ID`. The stream
 starts with the current session and its background work, then returns
 later `task`, `context`, `title`, `sandbox` and `resources` events still
-in the [event log](../configuration.md#event-log). If events are missing,
-check `last_turn` and read the session's [turns](#turns) again.
+in the [event log](../configuration.md#event-log). Of each kind but `task`,
+the log may keep only the newest. If events are missing, check `last_turn`
+and read the session's [turns](#turns) again.
 
 The stream sends comments during quiet periods. Reconnect when it closes.
 It closes after about five minutes to recheck the caller's token, or
@@ -781,6 +872,7 @@ upload may take longer.
 | 413 | `file_too_large` | The file is larger than `limits.maxFileBytes`. |
 | 416 | `invalid_range` | The file has nothing in the range. |
 | 503 | `no_room` | No worker has room for the sandbox. |
+| 503 | `sender_worker_full` | Your other sessions at work use all the places that [one sender](../configuration.md#per-sender-limits) may have. |
 | 503 | `sandbox_busy` | The sandbox cannot be woken now. |
 | 507 | `storage_full` | The sandbox has no room for the file. |
 
@@ -827,4 +919,5 @@ command's status says why in its close frame: with `1000` after that time,
 and with `1001` when the connection to the sandbox is lost or the Supervisor
 stops. When the client closes the WebSocket, the
 command and every process that it started end. The request is refused with `409 no_sandbox` if the
-session has no sandbox, and with `503 no_room` if no worker has room for it.
+session has no sandbox, and with `503 no_room` or `503 sender_worker_full`
+if there is [no place](#workspace) for it.

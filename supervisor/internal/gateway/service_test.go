@@ -197,11 +197,20 @@ func TestProviderLookupBeforeParentRunning(t *testing.T) {
 	in := install(t)
 	in.run()
 	in.finish(store.Outcome{StopReason: "end_turn"})
-	// Only the follow-up window remains after a terminal exits.
+	stream := uuid.New()
 	storetest.Exec(t, in.database, `insert into session_receivers
-		(session_id, sandbox_uid, stream_id, harness_id, turn_id, tail_until)
-		values ($1, 'uid', $2, $3, $4, now() + interval '2 seconds')`, in.session, uuid.New(), uuid.New(), in.turn)
+		(session_id, sandbox_uid, stream_id, harness_id, turn_id, busy)
+		values ($1, 'uid', $2, $3, $4, true)`, in.session, stream, uuid.New(), in.turn)
+	storetest.Exec(t, in.database, `insert into session_work
+		(session_id, stream_id, start_seq, id, origin_id, terminal_session, terminal_id, cancellable, state)
+		values ($1, $2, 1, $3, $4, 's-1', 'build', true, 'running')`, in.session, stream, uuid.New(), in.turn)
 	key := ProviderKey(in.provider.ID, sandbox.Host{TLS: true, Name: "api.example.com", Port: 443})
+	if _, err := in.fetch(key); status.Code(err) != codes.Unavailable {
+		t.Fatal("a model request while a terminal has not exited yet, as far as is known", err)
+	}
+	// Only the follow-up window remains after a terminal exits.
+	storetest.Exec(t, in.database, "update session_work set state = 'idle', ended_at = now()")
+	storetest.Exec(t, in.database, "update session_receivers set busy = false, tail_until = now() + interval '2 seconds'")
 	if value, err := in.fetch(key); err != nil || value != "sk-1" {
 		t.Fatal("follow-up model request", err)
 	}

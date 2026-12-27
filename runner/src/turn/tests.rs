@@ -1,0 +1,278 @@
+//! How the streams of a session go to the Supervisor together. No harness
+//! runs here: the tests put events into the logs.
+
+use agent_client_protocol::v1::schema::SessionId;
+
+use super::*;
+use crate::control::{Command, Owner};
+use uuid::Uuid;
+
+const MIB: usize = 1 << 20;
+
+fn id() -> NonNilUuid {
+    Uuid::new_v4().try_into().unwrap()
+}
+
+/// What came of a stream so far.
+#[derive(Clone, Copy, Default)]
+struct Came {
+    events: usize,
+    held: Duration,
+}
+
+/// Reads a stream as the Supervisor does.
+fn read(mut events: Events) -> watch::Receiver<Came> {
+    let (came, seen) = watch::channel(Came::default());
+    tokio::spawn(async move {
+        while let Some(next) = events.next().await {
+            came.send_modify(|came| match next {
+                Next::Event(seq, _) => came.events = seq,
+                Next::Held(time) => came.held += time,
+            });
+        }
+    });
+    seen
+}
+
+/// A turn that runs, with work beside it, and a reader of either stream.
+struct Running {
+    runner: Arc<Runner>,
+    turn: watch::Receiver<Came>,
+    beside: watch::Receiver<Came>,
+    event: Event,
+}
+
+impl Running {
+    fn new() -> Self {
+        let (runner, _) = Runner::new();
+        let owner = Owner {
+            session_id: id(),
+            turn_seq: 1,
+            turn_id: id(),
+            control_seq: 1,
+        };
+        let execution = Execution {
+            owner,
+            execution_id: id(),
+        };
+        let start = serde_json::from_value(json!({"prompt":[]})).unwrap();
+        let mut turn = Turn::new(execution, [0; 32], &start, mpsc::unbounded().0);
+        turn.phase = Phase::Running;
+        runner.session.lock().unwrap().current = Some(turn);
+        runner.attach();
+        let (writer, changed) = {
+            let mut session = runner.session.lock().unwrap();
+            let activity = session.activity.as_mut().unwrap();
+            let mut writer = activity.writer;
+            writer.control_seq = 1;
+            (writer, activity.follow(writer, 0).unwrap())
+        };
+        let follow = |source, changed| Events {
+            runner: Arc::clone(&runner),
+            source,
+            changed,
+            after: 0,
+            held: Duration::ZERO,
+        };
+        let turn = follow(Source::Turn(execution), runner.changed.subscribe());
+        let beside = follow(Source::Session(writer), changed);
+        // Each event counts a MiB.
+        let event = Event {
+            name: "test",
+            data: "x".repeat(MIB - OVERHEAD - 4).into(),
+        };
+        Self {
+            turn: read(turn),
+            beside: read(beside),
+            runner,
+            event,
+        }
+    }
+
+    fn with<T>(&self, use_it: impl FnOnce(&mut Session) -> T) -> T {
+        use_it(&mut self.runner.session.lock().unwrap())
+    }
+
+    /// Has the turn, and the work beside it, tell so many MiB.
+    fn tell(&self, turn: usize, beside: usize) {
+        self.with(|session| {
+            let log = &mut session.current.as_mut().unwrap().log;
+            (0..turn).for_each(|_| log.push(self.event.clone()));
+            let activity = session.activity.as_mut().unwrap();
+            (0..beside).for_each(|_| activity.log.push(self.event.clone()));
+            activity.changed.send_replace(());
+        });
+        self.runner.changed.send_replace(());
+    }
+
+    /// Returns how many MiB of either came within so many seconds.
+    async fn after(&self, seconds: u64) -> (usize, usize) {
+        let came = || (self.turn.borrow().events, self.beside.borrow().events);
+        let before = came();
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+        let now = came();
+        (now.0 - before.0, now.1 - before.1)
+    }
+
+    fn held(&self) -> Duration {
+        self.turn.borrow().held + self.beside.borrow().held
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn neither_a_turn_nor_the_work_beside_it_holds_up_the_other() {
+    let running = Running::new();
+    running.tell(0, 200);
+    // What is saved up goes at full speed, and nothing is held back.
+    let (_, beside) = running.after(5).await;
+    assert!((40..=43).contains(&beside), "{beside}");
+    assert_eq!(running.held(), Duration::ZERO);
+    running.after(1).await;
+    // Then the stream goes on steadily, and tells that it waits. The turn
+    // has all that it saved up.
+    let before = running.held();
+    running.tell(100, 0);
+    let (turn, beside) = running.after(5).await;
+    assert!((40..=43).contains(&turn), "{turn}");
+    assert!((9..=11).contains(&beside), "{beside}");
+    let held = running.held() - before;
+    assert!((4..=5).contains(&held.as_secs()), "{held:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_stops_does_not_wait_for_the_pace() {
+    let running = Running::new();
+    running.tell(100, 100);
+    running.after(10).await;
+    running.with(|session| session.current.as_mut().unwrap().tell(Told::Stop));
+    let came = running.after(3).await;
+    assert!(
+        (23..=26).contains(&came.0) && (23..=26).contains(&came.1),
+        "{came:?}"
+    );
+    // Once it has ended, neither do what it has left and what it waits for
+    // in the other stream. What comes later there does.
+    running.with(|session| {
+        session.current.as_mut().unwrap().phase = Phase::Ended;
+        session.activity.as_mut().unwrap().position();
+    });
+    running.tell(0, 100);
+    let came = running.after(4).await;
+    assert_eq!(running.turn.borrow().events, 100, "{came:?}");
+    let beside = running.beside.borrow().events;
+    assert!((100..=105).contains(&beside), "{beside}");
+    let (_, later) = running.after(10).await;
+    assert!((19..=21).contains(&later), "{later}");
+}
+
+/// A person who is asked waits for what comes before the question too, and one
+/// who has answered for what comes before that is known.
+#[tokio::test(start_paused = true)]
+async fn a_question_and_its_answer_do_not_wait_for_the_pace() {
+    for name in [
+        REQUESTED,
+        RESOLVED,
+        SURFACE_WAITING,
+        SURFACE_ANSWERED,
+        SURFACE_CANCELLED,
+    ] {
+        let mut running = Running::new();
+        running.tell(80, 80);
+        running.after(10).await;
+        let left = 80 - running.turn.borrow().events;
+        assert!(left > 25, "{left}");
+        running.event.name = name;
+        running.tell(1, 1);
+        running.event.name = "test";
+        running.tell(40, 40);
+        running.after(left as u64 / 8 + 1).await;
+        for stream in [&running.turn, &running.beside] {
+            let came = stream.borrow().events;
+            assert!((81..=84).contains(&came), "{came}");
+        }
+        let later = running.after(10).await;
+        assert!((19..=21).contains(&later.0), "{later:?}");
+    }
+}
+
+/// Has the harness tell that work of a kind begins, or that it ends.
+fn work(runner: &Arc<Runner>, kind: &str, begins: bool) {
+    let parent = SessionId::new("parent");
+    let terminal = |update: Value| {
+        let update = serde_json::from_value(update).unwrap();
+        runner.terminal(&parent, update, false, false)
+    };
+    let going = match (kind, begins) {
+        ("response", true) => runner.parent_running(&parent),
+        ("response", false) => runner.parent_idle(&parent, None, None),
+        ("command", true) => {
+            let listed = json!([{"type":"terminal","terminalId":"server"}]);
+            let state = json!({"state":"idle","background":listed});
+            terminal(json!({"terminalId":"server","command":"serve"}))
+                && runner.background(&parent, &serde_json::from_value(state).unwrap())
+        }
+        ("command", false) => terminal(json!({"terminalId":"server","exitStatus":{}})),
+        (_, begins) => {
+            let state = if begins { "running" } else { "idle" };
+            let update = json!({"sessionId":"worker","state":{"state":state}});
+            runner.subagent(&parent, serde_json::from_value(update).unwrap(), false)
+        }
+    };
+    assert!(going, "{kind}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn short_work_does_not_leave_the_pace_behind() {
+    for kind in ["subagent", "response", "command"] {
+        let running = Running::new();
+        for _ in 0..80 {
+            work(&running.runner, kind, true);
+            running.tell(0, 1);
+            work(&running.runner, kind, false);
+        }
+        running.after(10).await;
+        let before = running.held();
+        // Each has three events, and a MiB.
+        let (_, came) = running.after(10).await;
+        assert!((57..=63).contains(&came), "{kind}: {came}");
+        assert!((running.held() - before).as_secs() >= 9, "{kind}");
+    }
+}
+
+/// A person can stop work whose end is still on its way.
+#[tokio::test(start_paused = true)]
+async fn a_stop_of_work_that_has_ended_does_not_wait_for_the_pace() {
+    let running = Running::new();
+    work(&running.runner, "subagent", true);
+    running.tell(0, 80);
+    work(&running.runner, "subagent", false);
+    running.after(10).await;
+    let left = 82 - running.beside.borrow().events;
+    assert!(left > 25, "{left}");
+    let stop = Command::StopWork {
+        writer: running.with(|session| session.activity.as_ref().unwrap().writer),
+        work: 1,
+        attempt: 1,
+    };
+    let refused = running.runner.control(stop);
+    assert!(matches!(refused, Err(Rejection::NotActive)));
+    running.after(left as u64 / 8 + 1).await;
+    assert_eq!(running.beside.borrow().events, 82);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_does_not_wait_long_for_the_work_beside_it() {
+    let running = Running::new();
+    running.tell(0, 90);
+    running.after(10).await;
+    let left = 90 - running.beside.borrow().events;
+    assert!(left > 35, "{left}");
+    // Its start and its end wait for what the other stream has by then.
+    let through = running.with(|session| {
+        let activity = session.activity.as_mut().unwrap();
+        activity.position()["through"].clone()
+    });
+    assert_eq!(through, 90);
+    running.after(left as u64 / 8 + 1).await;
+    assert_eq!(running.beside.borrow().events, 90);
+}

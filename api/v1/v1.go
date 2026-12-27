@@ -59,6 +59,9 @@ type Me struct {
 	// Roles are the caller's roles in spaces, by the spaces' names: "editor"
 	// or "member". A space in which the caller has none is not named.
 	Roles map[string]string `json:"roles,omitempty"`
+	// Working is true while the caller has a turn that has not ended, queued
+	// ones included, or background work.
+	Working bool `json:"working,omitempty"`
 }
 
 // Auth is how callers sign in, as GET /v1/auth tells it to anyone.
@@ -425,7 +428,8 @@ type Work struct {
 	// State is one of the states of work.
 	State string `json:"state"`
 	// StopReason is why the harness says that a subagent or a response
-	// ended, such as "end_turn" or "cancelled".
+	// ended, such as "end_turn" or "cancelled". It is "out_of_memory" for any
+	// work that was lost because the sandbox ran out of memory.
 	StopReason string `json:"stop_reason,omitempty"`
 	// TurnID and TurnSeq are the turn that started the work, if it is known,
 	// or for a response the turn that it follows.
@@ -440,9 +444,6 @@ type Work struct {
 	EndedAt    *time.Time `json:"ended_at,omitempty"`
 	// Cancellable reports whether the harness can stop this work alone.
 	Cancellable bool `json:"cancellable,omitempty"`
-	// OutputTruncated reports that later output of a command was not kept,
-	// since the work of its turn had printed too much.
-	OutputTruncated bool `json:"output_truncated,omitempty"`
 	// Continues reports that a response goes on with the turn that it follows:
 	// that turn, or a response to it, started the work that ended right before.
 	Continues bool `json:"continues,omitempty"`
@@ -474,9 +475,11 @@ type WorkApproval struct {
 	// WorkID is the work that asks, if the harness says.
 	WorkID  string    `json:"work_id,omitempty"`
 	AskedAt time.Time `json:"asked_at"`
-	// ToolCall and Options are those of an approval.requested event.
+	// ToolCall and Options are those of an approval.requested event. Bodies
+	// have what the tool call is given without.
 	ToolCall json.RawMessage `json:"tool_call"`
 	Options  json.RawMessage `json:"options"`
+	Bodies   []Body          `json:"bodies,omitempty"`
 	// OptionID is the owner's answer. The harness has until ConfirmBy to
 	// take it. The same answer can be sent again after that.
 	OptionID   string     `json:"option_id,omitempty"`
@@ -519,15 +522,9 @@ type WorkEvent struct {
 	Seq  int64     `json:"seq"`
 	Type string    `json:"type"`
 	At   time.Time `json:"at"`
-	// Data is what happened. In a list, the images, audio and files of a long
-	// content have their size in bytes in place of their data.
-	Data json.RawMessage `json:"data"`
-	// Omitted has the size in bytes of each field of a tool call that a list
-	// leaves out. The event itself has them.
-	Omitted map[string]int `json:"omitted,omitempty"`
-	// Dropped has the size in bytes of each field of a tool call that was not
-	// kept, for lack of room. A file that was not kept says so itself.
-	Dropped map[string]int `json:"dropped,omitempty"`
+	// Data is what happened. Bodies have what it is given without.
+	Data   json.RawMessage `json:"data"`
+	Bodies []Body          `json:"bodies,omitempty"`
 }
 
 // WorkEvents is the response that lists events of work, in order.
@@ -855,7 +852,7 @@ type Turn struct {
 	// which each began: what the turn's events amount to, as the activity
 	// extension of A2A describes them.
 	Items    []json.RawMessage `json:"items,omitempty"`
-	Sources  []Source          `json:"sources,omitempty"`
+	Sources  []Excerpt         `json:"sources,omitempty"`
 	Excerpts []Excerpt         `json:"excerpts,omitempty"`
 	// Continue after NextItem at the same Revision while NextItem is set.
 	NextItem        int    `json:"next_item,omitempty"`
@@ -874,6 +871,50 @@ type Turn struct {
 	// which the agent remembers it, if it remembers a part.
 	ForgottenAt    *time.Time `json:"forgotten_at,omitempty"`
 	ForgottenAfter string     `json:"forgotten_after,omitempty"`
+}
+
+// What a queued turn waits for.
+const (
+	// WaitsForTurn is an earlier turn of its session, which has not ended.
+	WaitsForTurn = "turn"
+	// WaitsForSender is a place of its sender's: their sessions that are at
+	// work use as many as one sender may.
+	WaitsForSender = "sender"
+	// WaitsForWorker is a worker with room for the session's sandbox.
+	WaitsForWorker = "worker"
+)
+
+// Queued is why a turn is still in the queue.
+type Queued struct {
+	// WaitsFor is empty for a turn that is no longer queued.
+	WaitsFor string `json:"waits_for,omitempty"`
+	// Limit is how many sessions of one sender can be at work at once, and
+	// Sessions are the sender's that are, while the turn waits for one of
+	// them. Only the sender is told which.
+	Limit    int             `json:"limit,omitempty"`
+	Sessions []ActiveSession `json:"sessions,omitempty"`
+}
+
+// What keeps a session at work.
+const (
+	// AtTurn is a turn that runs.
+	AtTurn = "turn"
+	// AtBackground is work that goes on beside the turns.
+	AtBackground = "background"
+	// AtWorkspace is a terminal, a command or a transfer of files that a
+	// person has open.
+	AtWorkspace = "workspace"
+)
+
+// ActiveSession is a session that is at work.
+type ActiveSession struct {
+	ID      string `json:"id"`
+	AgentID string `json:"agent_id"`
+	// Space is the space of the session's agent.
+	Space string `json:"space"`
+	Title string `json:"title"`
+	// At is what keeps it at work.
+	At []string `json:"at"`
 }
 
 // Turns is the response that lists the turns of a session, newest first.

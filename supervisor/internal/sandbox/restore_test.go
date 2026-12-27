@@ -230,7 +230,7 @@ func testReservationRestore(t *testing.T, c *Client) {
 	if back.State != Prepared || back.Through != 0 {
 		t.Fatal("expected a rewind to the reservation")
 	}
-	if a.status(a.runner.Stop(ctx, held.Execution)).State != Aborted {
+	if a.status(a.runner.Stop(ctx, held.Execution, time.Minute)).State != Aborted {
 		t.Fatal("reservation not revoked")
 	}
 	a.check(c.Delete(ctx, a.id, after.UID))
@@ -268,7 +268,7 @@ func (a *restoreCase) replay(e Execution, after int64, until string) []Event {
 			return errors.New("turn ended early")
 		}
 		return nil
-	})
+	}, func(time.Duration) {})
 	if !errors.Is(err, done) {
 		a.t.Fatalf("replay until %s after %d: %d events, %v", until, after, len(events), err)
 	}
@@ -314,7 +314,7 @@ func testWaitingRestore(t *testing.T, c *Client) {
 	if !reflect.DeepEqual(prefix, a.replay(next, 0, "surface.waiting")) {
 		t.Fatal("restored history differs")
 	}
-	_, err := a.runner.Stop(ctx, e)
+	_, err := a.runner.Stop(ctx, e, time.Minute)
 	expectRefusal(t, err, StaleControl)
 	a.check(a.runner.ReplySurface(ctx, next, "1", json.RawMessage(`{"text":"Send"}`)))
 	rest := a.replay(next, adopted.Through, "finished")
@@ -327,14 +327,13 @@ func testWaitingRestore(t *testing.T, c *Client) {
 	a.resume()
 	back := a.status(a.runner.Inspect(ctx, e))
 	// The last complete second depends on when Inspect runs, even with no new events.
-	waiting.Generation.LastSecond = back.Generation.LastSecond
 	if !reflect.DeepEqual(back, waiting) {
 		t.Fatalf("expected a rewind to the previous writer and question, got %+v, want %+v", back, waiting)
 	}
 	expectRefusal(t, back.CheckReplay(end.Through), ReplayAhead)
-	expectRefusal(t, a.runner.Replay(ctx, e, end.Through, func(Event) error { return errors.New("unexpected event") }), ReplayAhead)
+	expectRefusal(t, a.runner.Replay(ctx, e, end.Through, func(Event) error { return errors.New("unexpected event") }, nil), ReplayAhead)
 	a.status(a.runner.Adopt(ctx, next))
-	a.status(a.runner.Stop(ctx, next))
+	a.status(a.runner.Stop(ctx, next, time.Minute))
 	alternate := a.replay(next, back.Through, "finished")
 	seq := rest[answered].Seq
 	if !slices.ContainsFunc(alternate, func(event Event) bool { return event.Seq == seq && event.Name == "surface.cancelled" }) {

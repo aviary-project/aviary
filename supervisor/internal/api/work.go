@@ -1,15 +1,11 @@
 package api
 
 import (
-	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"math"
-	"mime"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,7 +14,6 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/store"
-	"aviary/supervisor/internal/turnrecord"
 )
 
 const (
@@ -40,8 +35,8 @@ func (a *api) workShown(ctx context.Context, w store.Work, names map[store.Perso
 	shown := v1.Work{
 		ID: w.ID.String(), Kind: w.Kind, Title: w.Title, Description: w.Description, StopReason: w.StopReason,
 		SubagentID: w.Child, TerminalID: w.Terminal, StartedAt: w.StartedAt, EndedAt: w.EndedAt,
-		Cancellable: w.Cancellable && w.EndedAt == nil, OutputTruncated: w.OutputTruncated,
-		Continues: w.Continues, Usage: (*v1.Usage)(w.Usage),
+		Cancellable: w.Cancellable && w.EndedAt == nil,
+		Continues:   w.Continues, Usage: (*v1.Usage)(w.Usage),
 	}
 	switch {
 	case w.State == "idle":
@@ -90,7 +85,7 @@ func approvalShown(p store.WorkApproval) (v1.WorkApproval, error) {
 		Options  json.RawMessage `json:"options"`
 	}
 	err := json.Unmarshal(p.Request, &request)
-	shown.ToolCall, shown.Options = request.ToolCall, request.Options
+	shown.ToolCall, shown.Options, shown.Bodies = request.ToolCall, request.Options, p.Bodies
 	return shown, err
 }
 
@@ -368,7 +363,6 @@ func (a *api) workEvents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	finishLookup(ctx)
 	page, err := eventsShown(events, more)
 	if err != nil {
 		return err
@@ -376,73 +370,6 @@ func (a *api) workEvents(w http.ResponseWriter, r *http.Request) error {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pageTimeout))
 	respond(w, http.StatusOK, page)
 	return nil
-}
-
-// workEvent returns an event of the work with all that it has.
-func (a *api) workEvent(w http.ResponseWriter, r *http.Request) error {
-	var room pageReservation
-	defer room.freePage()
-	event, err := a.eventOf(r, &room)
-	if err != nil {
-		return err
-	}
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pageTimeout))
-	respond(w, http.StatusOK, v1.WorkEvent{Seq: event.Seq, Type: event.Name, At: event.At, Data: event.Data, Dropped: event.Dropped})
-	return nil
-}
-
-// workEventMedia sends the nth image, audio or file in the content of an event
-// of the work.
-func (a *api) workEventMedia(w http.ResponseWriter, r *http.Request) error {
-	media, err := a.mediaOf(r)
-	if err != nil {
-		return err
-	}
-	done, err := a.download(r.Context(), int64(len(media.Data)))
-	if err != nil {
-		return err
-	}
-	defer done()
-	if _, _, err := mime.ParseMediaType(media.Type); err != nil {
-		media.Type = "application/octet-stream"
-	}
-	w.Header().Set("Cache-Control", "private, no-store")
-	asDownload(w, cmp.Or(media.Name, "media"), media.Type)
-	http.ServeContent(transfer{w}, r, "", time.Time{}, bytes.NewReader(media.Data))
-	return nil
-}
-
-// mediaOf takes the file that the request names out of its event, which has
-// room among the pages only until then.
-func (a *api) mediaOf(r *http.Request) (turnrecord.Media, error) {
-	var room pageReservation
-	defer room.freePage()
-	event, err := a.eventOf(r, &room)
-	if err != nil {
-		return turnrecord.Media{}, err
-	}
-	n, err := strconv.Atoi(r.PathValue("n"))
-	media, ok := event.Media(n)
-	if err != nil || !ok {
-		return turnrecord.Media{}, errNotFound
-	}
-	return media, nil
-}
-
-// eventOf reads the event that the request names. room keeps what it takes
-// until the caller frees it.
-func (a *api) eventOf(r *http.Request, room *pageReservation) (store.WorkEvent, error) {
-	seq, err := strconv.ParseInt(r.PathValue("seq"), 10, 64)
-	if err != nil {
-		return store.WorkEvent{}, errNotFound
-	}
-	work, admit, err := a.workToRead(r, room)
-	if err != nil {
-		return store.WorkEvent{}, err
-	}
-	event, err := a.store.WorkEvent(r.Context(), work, seq, admit)
-	finishLookup(r.Context())
-	return event, err
 }
 
 // workToRead returns the work that the request names, and what reserves the
@@ -486,7 +413,7 @@ func eventsShown(events []store.WorkEvent, more bool) (v1.WorkEvents, error) {
 		return err
 	}
 	for _, e := range events {
-		shown := v1.WorkEvent{Seq: e.Seq, Type: e.Name, At: e.At, Data: e.Data, Omitted: e.Omitted, Dropped: e.Dropped}
+		shown := v1.WorkEvent{Seq: e.Seq, Type: e.Name, At: e.At, Data: e.Data, Bodies: e.Bodies}
 		switch e.Name {
 		case "parent.running", "parent.idle":
 			continue
@@ -594,7 +521,6 @@ func (a *api) listFollowUps(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	finishLookup(ctx)
 	shown := listed[turn]
 	if shown.FollowUps == nil {
 		shown.FollowUps = []v1.Work{}

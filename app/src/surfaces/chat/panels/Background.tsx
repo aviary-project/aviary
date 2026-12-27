@@ -21,7 +21,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Work, WorkApproval } from "../../../client/api.ts";
+import { type Work, type WorkApproval, workOf } from "../../../client/api.ts";
 import { Panel } from "../../../shell/Panel.tsx";
 import { useApi, useMe } from "../../../shell/queries.ts";
 import { actsIn, isMe, manages } from "../../../shell/roles.ts";
@@ -586,25 +586,17 @@ function Detail({
           Loading…
         </p>
       ) : terminal ? (
-        <>
-          <Output
-            read={read}
-            over={!!work.ended_at}
-            truncated={!!work.output_truncated}
-            finding={finding}
-            onFindClose={() => {
-              setFinding(false);
-              area.current?.focus();
-            }}
-            onScreen={setScreen}
-            onEarlier={more.earlier}
-          />
-          {work.output_truncated && (
-            <p className={styles.note} role="status">
-              Later output was not kept
-            </p>
-          )}
-        </>
+        <Output
+          read={read}
+          over={!!work.ended_at}
+          finding={finding}
+          onFindClose={() => {
+            setFinding(false);
+            area.current?.focus();
+          }}
+          onScreen={setScreen}
+          onEarlier={more.earlier}
+        />
       ) : (
         <Tail
           first={read.first}
@@ -612,8 +604,8 @@ function Detail({
         >
           <Transcript
             work={work}
+            base={workOf(session, work.id)}
             stretches={read.stretches}
-            onWhole={more.whole}
           />
           {read.events.length === 0 && approvals.length === 0 && (
             <p className={styles.note}>
@@ -622,7 +614,11 @@ function Detail({
           )}
           {approvals.map((approval) => (
             <div key={approval.id} className={styles.asks}>
-              <Asking approval={approval} onAnswer={onAnswer} />
+              <Asking
+                session={session}
+                approval={approval}
+                onAnswer={onAnswer}
+              />
             </div>
           ))}
         </Tail>

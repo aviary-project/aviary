@@ -38,6 +38,7 @@ import {
   type Turn,
   waitingTurn,
 } from "../../client/api.ts";
+import { cutsInput } from "../../client/bodies.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
 import {
@@ -330,8 +331,12 @@ export function Conversation() {
       jump(waiting, true);
   });
   const running = pinned ?? shown.find((turn) => turn.state === "running");
+  const next = shown.find((turn) => !ended(turn))?.id;
   const changed = useLastChanged(id, shown);
-  const busy = !!waiting || shown.some((turn) => !ended(turn));
+  const quarantined = shown.some((turn) => turn.execution === "quarantined");
+  const busy =
+    !!waiting ||
+    shown.some((turn) => !ended(turn) && turn.execution !== "quarantined");
   const [info, toggleInfo] = usePanel("session");
   const [changes, toggleChanges, showChanges] = usePanel("changes");
   const [background, toggleBackground, showBackground] = usePanel("background");
@@ -719,6 +724,7 @@ export function Conversation() {
                   missingEdit={missingEdits.get(turn.id)}
                   onShowEdit={missingEdits.has(turn.id) ? jump : undefined}
                   onMessage={restore}
+                  next={turn.id === next}
                   readying={
                     readying?.turn === turn.id ? readying.state : undefined
                   }
@@ -748,6 +754,7 @@ export function Conversation() {
                 {approvals.map((approval) => (
                   <Asking
                     key={approval.id}
+                    session={id}
                     approval={approval}
                     work={work.find((one) => one.id === approval.work_id)}
                     onAnswer={mine ? answerWork : undefined}
@@ -796,6 +803,12 @@ export function Conversation() {
           Not stopped: {refused.why}
         </p>
       )}
+      {quarantined && canStop && !session.ended_at && (
+        <p className={styles.closed}>
+          New messages wait until Aviary confirms that the turn stopped. You can
+          end the session instead, which deletes its files.
+        </p>
+      )}
       {!session.ended_at && (
         <Afoot session={id} work={beside} purposeOf={purposeOf} />
       )}
@@ -826,7 +839,9 @@ export function Conversation() {
             atEnd.current = true;
             await talk.send(session.agent_id, id, message);
           }}
-          onAttach={(file) => api.upload(session.agent_id, file)}
+          onAttach={(file, signal) =>
+            api.upload(session.agent_id, file, signal)
+          }
           onStop={stopping}
           lead={<Servers space={space} session={session} agent={agent} />}
         />
@@ -938,10 +953,7 @@ function leftOn(turns: readonly Turn[], opened: ReadonlyMap<string, unknown>) {
   for (const turn of turns) {
     const on = turn.message.referenceTaskIds?.[0];
     if (!on || turn.seq === 0) continue;
-    if (
-      !opened.has(turn.id) &&
-      turn.excerpts?.some((ref) => ref.item === 0 && ref.field === "message")
-    ) {
+    if (!opened.has(turn.id) && cutsInput(turn)) {
       if (!missingEdits.has(on)) missingEdits.set(on, turn);
       continue;
     }

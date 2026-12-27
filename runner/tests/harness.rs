@@ -25,7 +25,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time;
 
-use support::{Event, Following, Session, at, reserve, said, status};
+use support::{Event, Following, Session, at, reserve, said, status, stop};
 use uuid::Uuid;
 
 /// How long a test waits for a container to start or for the next event of a
@@ -572,7 +572,7 @@ impl Turn<'_> {
     }
 
     async fn cancel(&mut self) {
-        let told = status(&self.sitting.runner, json!({"stop":self.execution})).await;
+        let told = status(&self.sitting.runner, stop(&self.execution)).await;
         assert_eq!(told["state"], "stopping");
     }
 
@@ -1931,16 +1931,15 @@ async fn cancel_streaming_child(session: &Sitting) {
         .await;
     first.completed();
     let (writer, mut stream) = session.activity(&first).await;
-    // The registration, running state and cancellation capability
-    // arrive in separate updates.
-    let (child, work) = loop {
+    // The registration, the running state and the capability to cancel arrive
+    // in updates of their own, and not always in this order.
+    let (mut child, mut work, mut cancel) = (Value::Null, Value::Null, false);
+    while !cancel || !work["start"].is_number() {
         let event = stream.until("subagent.update").await;
-        if event.data["data"]["capabilities"]["cancel"].is_object() {
-            let child = event.data["data"]["sessionId"].clone();
-            break (child, event.data["work"].clone());
-        }
-    };
-    assert!(work["start"].is_number());
+        cancel |= event.data["data"]["capabilities"]["cancel"].is_object();
+        child = event.data["data"]["sessionId"].clone();
+        work = event.data["work"].clone();
+    }
     assert_eq!(first.subagents(), [&child]);
     loop {
         let event = stream.until("message.delta").await;

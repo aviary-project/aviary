@@ -19,12 +19,25 @@ Each session runs one turn at a time. A turn waits for earlier turns in
 its session and for a worker with room. Aviary takes turns among senders
 and can put idle sandboxes to sleep to make room.
 
-Allow for the [per-sender worker limit](../reference/configuration.md#workers)
-when several clients share a sign-in. They can have turns waiting even
-when a worker has room.
+One sender can use only a [part](../reference/configuration.md#per-sender-limits)
+of the workers and the queue, so others can still start turns. A sender's
+turns can thus wait even when a worker has room. The app shows what a turn
+waits for.
 
-Set [limits](../reference/configuration.md#limits) on queue length,
-queue time, startup time and run time.
+Turns that wait too long [expire](../reference/configuration.md#limits). To
+see how many can start in time, multiply the places on the workers by the
+wait and divide by how long a turn takes. With 8 places and an hour, that is
+48 turns of 10 minutes.
+
+A turn that hangs keeps its room until it has gone
+[without progress](../reference/api/sessions.md#turns-without-progress) for
+too long. You can also [limit](../reference/configuration.md#limits) how long
+a turn runs.
+
+More sessions at work also write more to the database. Size it along with
+the workers. A turn that goes on reporting a lot writes about 2 MiB
+[a second](../reference/configuration.md#output), and so does background
+work.
 
 ## Idle sessions
 
@@ -40,8 +53,9 @@ The session then ends with its work.
 ## Storage
 
 Size the database and object store for the number of active senders and
-the history you keep. Monitor free space in each, even with
-[per-sender limits](../reference/configuration.md#storage-per-sender).
+the history you keep. Monitor free space in each. By default, no limit
+applies to what [one sender](../reference/configuration.md#storage-per-sender)
+keeps.
 Allow for running tasks, database indexes, backups and sandbox snapshots.
 
 ## The Supervisors
@@ -54,6 +68,19 @@ With two or more replicas, the chart favors separate nodes and sets a
 disruption budget of one unavailable Supervisor. Leave room for one
 extra pod during rolling updates. The new pod must pass the
 [readiness check](../reference/api/overview.md) before an old one stops.
+
+Each Supervisor holds up to 1,024
+[open requests](../reference/api/overview.md#concurrent-requests). A window
+of the app takes two, and a third while its turn runs. Allow about 150 KiB
+of memory for each. Each stream of a session or a task also takes a
+connection to Valkey or Redis.
+
+Each Supervisor opens as many connections to PostgreSQL as its node has
+CPUs, and at least four. Requests wait for each other when all of them are
+in use. If
+[`aviary_database_wait_seconds_total`](../reference/metrics.md#requests)
+grows by more than a second per second, the database is slow or there are
+too few connections. Another Supervisor adds more.
 
 Allow memory for the largest task a client reads. A single response can
 include the same text in history, artifacts and activity. On cgroup v2,

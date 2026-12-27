@@ -5,8 +5,8 @@ import {
   type SurfaceReply,
   type Told,
 } from "./a2a.ts";
-import type { Turn } from "./api.ts";
-import { again, wait } from "./events.ts";
+import { type Turn, turnPath } from "./api.ts";
+import { pause, wait } from "./events.ts";
 import { Sight, view } from "./sight.ts";
 import { after, ended } from "./turn.ts";
 
@@ -222,7 +222,8 @@ export class Talk {
           if ("turn" in next) this.#put(session, id, next.turn);
           else if (turn) {
             const at = next.at ?? new Date().toISOString();
-            this.#put(session, id, after(turn, next.event, at));
+            const base = turnPath(session, id);
+            this.#put(session, id, after(turn, next.event, at, base));
           }
         }
       } catch {
@@ -248,7 +249,7 @@ export class Talk {
       }
       failed = turn ? 0 : failed + 1;
       if (turn && seen.aborted) continue;
-      await wait(again.ms * Math.min(2 ** failed, 30));
+      await wait(pause(failed));
     }
     if (!current()) return;
     const refreshed = await this.#read(session).then(

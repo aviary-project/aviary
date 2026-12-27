@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -158,6 +159,40 @@ pub fn prepare(seq: u64, writer: i64, script: &str) -> Value {
     }})
 }
 
+/// The command named op, one of those that take just an execution or stop it.
+pub fn on(op: &str, execution: &Value) -> Value {
+    match op {
+        "stop" => stop(execution),
+        _ => json!({(op):execution}),
+    }
+}
+
+/// A command that stops the execution, and leaves its harness time to do so.
+pub fn stop(execution: &Value) -> Value {
+    stop_within(execution, 60_000)
+}
+
+/// A command that tells that the turns before the given one have ended, for
+/// the session of the execution.
+pub fn stop_earlier(execution: &Value, turn_seq: u64) -> Value {
+    json!({"stop_earlier":{
+        "session_id":execution["owner"]["session_id"],
+        "turn_seq":turn_seq,
+        "kill_after_milliseconds":60_000,
+    }})
+}
+
+/// A command that tells that the events through a position are saved.
+pub fn confirm(execution: &Value, through: u64) -> Value {
+    json!({"confirm":{"execution":execution,"through":through}})
+}
+
+/// A command that stops the execution, and ends its harness if it has not
+/// stopped after the milliseconds.
+pub fn stop_within(execution: &Value, milliseconds: u64) -> Value {
+    json!({"stop":{"execution":execution,"kill_after_milliseconds":milliseconds}})
+}
+
 pub async fn refused(runner: &Session, command: Value, reason: &str) -> Value {
     let response = runner.control(command).await;
     let code = match reason {
@@ -202,12 +237,67 @@ impl Session {
     }
 
     pub async fn cancel(&self, execution: &Value) {
-        let stopped = status(self, json!({"stop":execution})).await;
+        let stopped = status(self, stop(execution)).await;
         assert_eq!(stopped["execution"], *execution);
+        assert_eq!(stopped["stalled_milliseconds"], 0);
         assert!(matches!(
             stopped["state"].as_str(),
             Some("stopping" | "finished")
         ));
+    }
+
+    pub async fn confirm(&self, execution: &Value, through: u64) {
+        let answer = self.control(confirm(execution, through)).await;
+        assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+    }
+
+    /// Reads the events of the turn until as much of them waits unsaved as
+    /// may, then waits for the harness to say more. Returns the events with
+    /// the status.
+    pub async fn stuck(&self, execution: &Value) -> (Vec<Event>, Value) {
+        const MOST: usize = 8 << 20;
+        let mut stream = self.replay(execution, 0).await;
+        let mut events = Vec::new();
+        let mut unsaved = 0;
+        while unsaved < MOST {
+            let event = stream.next().await.expect("more that the harness says");
+            unsaved += event.name.len() + event.data.to_string().len() + 1024;
+            events.push(event);
+        }
+        time::sleep(Duration::from_millis(500)).await;
+        let seen = status(self, json!({"inspect":execution})).await;
+        for _ in events.len()..seen["through"].as_u64().unwrap() as usize {
+            events.push(stream.next().await.unwrap());
+        }
+        (events, seen)
+    }
+
+    /// Returns how long the turn has gone without progress, in milliseconds.
+    pub async fn stalled(&self, execution: &Value) -> u64 {
+        let seen = status(self, json!({"inspect":execution})).await;
+        assert_eq!(seen["state"], "active", "{seen}");
+        seen["stalled_milliseconds"].as_u64().unwrap()
+    }
+
+    /// Waits until the turn has gone without progress for `most` milliseconds,
+    /// and returns whether it had less than that in between.
+    pub async fn stalls(&self, execution: &Value, most: u64) -> bool {
+        let deadline = time::Instant::now() + PATIENCE;
+        let mut progressed = false;
+        let mut before = 0;
+        loop {
+            let stalled = self.stalled(execution).await;
+            progressed |= stalled < before;
+            before = stalled;
+            if stalled >= most {
+                return progressed;
+            }
+            assert!(
+                time::Instant::now() < deadline,
+                "still at {stalled} ms of {most}"
+            );
+            time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     pub async fn answer(&self, execution: &Value, request: &str, option: &str) {
@@ -415,8 +505,8 @@ pub async fn reserve(runner: &Session, command: Value) -> Value {
     assert_eq!(
         prepared,
         json!({
-            "execution":execution, "state":"prepared", "after":0, "through":0, "waiting":[],
-            "generation":{"bytes":0,"last_second":{"events":0,"bytes":0},"peak":{"events":0,"bytes":0}},
+            "execution":execution, "state":"prepared", "after":0, "digest":"0".repeat(64), "through":0, "waiting":[],
+            "stalled_milliseconds":0,
         })
     );
     assert_eq!(
@@ -432,6 +522,10 @@ pub async fn reserve(runner: &Session, command: Value) -> Value {
 pub struct Following {
     bytes: std::pin::Pin<Box<dyn futures::Stream<Item = reqwest::Result<Vec<u8>>> + Send>>,
     read: String,
+    /// The beginning of a character whose rest is on its way.
+    begun: Vec<u8>,
+    /// How long its pace has held the stream back, as far as it told.
+    pub held: Duration,
 }
 
 impl Following {
@@ -443,11 +537,15 @@ impl Following {
                     .map(|bytes| bytes.map(|bytes| bytes.to_vec())),
             ),
             read: String::new(),
+            begun: Vec::new(),
+            held: Duration::ZERO,
         }
     }
 
     /// Returns the next event, or `None` when the stream ends.
     pub async fn next(&mut self) -> Option<Event> {
+        // Keep-alive comments do not make it wait any longer.
+        let deadline = time::Instant::now() + PATIENCE;
         loop {
             // An event ends with a blank line. Keep-alive comments, which
             // start with a colon, have no fields and are skipped.
@@ -459,21 +557,31 @@ impl Following {
                         .find_map(|line| line.strip_prefix(name))
                         .map(|value| value.trim_start().to_owned())
                 };
-                if let (Some(seq), Some(name), Some(data)) =
-                    (field("id:"), field("event:"), field("data:"))
-                {
-                    return Some(Event {
-                        seq: seq.parse().unwrap(),
-                        name,
-                        data: serde_json::from_str(&data).unwrap(),
-                    });
+                match (field("id:"), field("event:"), field("data:")) {
+                    (Some(seq), Some(name), Some(data)) => {
+                        return Some(Event {
+                            seq: seq.parse().unwrap(),
+                            name,
+                            data: serde_json::from_str(&data).unwrap(),
+                        });
+                    }
+                    (None, Some(name), Some(data)) if name == "held" => {
+                        self.held += Duration::from_millis(data.parse().unwrap());
+                    }
+                    _ => {}
                 }
             }
-            let bytes = time::timeout(PATIENCE, self.bytes.next())
+            let bytes = time::timeout_at(deadline, self.bytes.next())
                 .await
                 .expect("timed out waiting for an event")?;
-            self.read
-                .push_str(&String::from_utf8(bytes.unwrap()).unwrap());
+            self.begun.extend(bytes.unwrap());
+            let whole = match std::str::from_utf8(&self.begun) {
+                Ok(text) => text.len(),
+                Err(error) => error.valid_up_to(),
+            };
+            let rest = self.begun.split_off(whole);
+            let text = std::mem::replace(&mut self.begun, rest);
+            self.read.push_str(&String::from_utf8(text).unwrap());
         }
     }
 }
@@ -509,6 +617,80 @@ pub fn said(events: &[Event]) -> String {
         .filter(|event| event.name == "message.delta")
         .filter_map(|event| event.data["text"].as_str())
         .collect()
+}
+
+/// Returns the events with their bodies back in place, as whoever reads the
+/// record has them, and without the pieces. A body is gone once no value of
+/// its tool or plan names it, as it is for the Supervisor.
+pub fn whole(events: &[Event]) -> Vec<Event> {
+    let mut bodies: HashMap<String, String> = HashMap::new();
+    // Those that a tool or a plan names, each with the field that has it.
+    let mut named: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let mut whole = Vec::new();
+    for event in events {
+        assert!(event.data.to_string().len() <= 2 << 20, "{}", event.name);
+        let mut event = event.clone();
+        if event.name == "body" {
+            let (id, text) = (event.data["body"].as_str(), event.data["text"].as_str());
+            let (id, text) = (id.unwrap().to_owned(), text.unwrap());
+            assert!(text.len() <= 256 << 10);
+            assert!(bodies.contains_key(&id) || id == event.seq.to_string());
+            let body = bodies.entry(id).or_default();
+            assert_eq!(event.data["start"], body.len());
+            body.push_str(text);
+            continue;
+        }
+        let refs = event.data.as_object_mut().unwrap().remove("bodies");
+        let session = event.data["session_id"].to_string();
+        // The data of a session's event has the harness beside it.
+        let data = match event.data.get("harness_id").is_some() {
+            true => &mut event.data["data"],
+            false => &mut event.data,
+        };
+        let refs: Vec<Value> =
+            refs.map_or(Vec::new(), |refs| serde_json::from_value(refs).unwrap());
+        // An event of a tool has what changed of it, and one of a plan all.
+        let item = match event.name.as_str() {
+            "tool.call" | "tool.update" => Some(data["id"].to_string()),
+            "plan.update" => Some(String::new()),
+            _ => None,
+        };
+        if let Some(item) = item {
+            let named = named.entry(session + &item).or_default();
+            let before = named.clone();
+            named.retain(|(field, _)| event.name != "plan.update" && data.get(field).is_none());
+            named.extend(refs.iter().map(|named| {
+                let field = named["at"].as_str().unwrap().split('/').nth(1).unwrap();
+                let body = named["body"].as_str().unwrap();
+                (field.to_owned(), body.to_owned())
+            }));
+            for (_, body) in before {
+                if !named.iter().any(|(_, still)| *still == body) {
+                    bodies.remove(&body);
+                }
+            }
+        }
+        for named in refs {
+            let end = named["end"].as_u64().unwrap() as usize;
+            let body = &bodies[named["body"].as_str().unwrap()][..end];
+            let value = data.pointer_mut(named["at"].as_str().unwrap()).unwrap();
+            *value = match named["json"] == true {
+                true => serde_json::from_str(body).unwrap(),
+                false if named["appends"] == true => {
+                    json!(value.as_str().unwrap().to_owned() + body)
+                }
+                false => json!(body),
+            };
+        }
+        whole.push(event);
+    }
+    whole
+}
+
+/// Returns how much text the pieces of bodies have.
+pub fn sent(events: &[Event]) -> usize {
+    let pieces = events.iter().filter(|event| event.name == "body");
+    pieces.map(|e| e.data["text"].as_str().unwrap().len()).sum()
 }
 
 pub fn names(events: &[Event]) -> Vec<&str> {

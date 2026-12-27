@@ -18,7 +18,7 @@ func requestsFrom(rows []db.TurnRequest) ([]turnrecord.Request, error) {
 	requests := make([]turnrecord.Request, len(rows))
 	for i, row := range rows {
 		a := turnrecord.Request{
-			ID: row.RequestID, ItemSeq: int(row.ItemSeq), Question: row.Request,
+			ID: row.RequestID, Seq: uint64(row.RequestSeq), ItemSeq: int(row.ItemSeq), Question: row.Request,
 			Resolved: row.ResolvedSeq != nil, Cancelled: row.Cancelled,
 		}
 		if row.SurfaceID != nil {
@@ -61,13 +61,16 @@ func (s *Store) FirstWaitingRequest(ctx context.Context, id uuid.UUID) (*turnrec
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	return &turnrecord.Request{ID: r.RequestID, Surface: r.Surface, Question: r.Request}, r.StatusChangedAt, nil
+	return &turnrecord.Request{ID: r.RequestID, ItemSeq: int(r.ItemSeq), Surface: r.Surface, Question: r.Request}, r.StatusChangedAt, nil
 }
 
 type TurnInput struct {
-	Clock          TurnClock
-	Checkpoint     TurnCheckpoint
-	Requests       []turnrecord.Request
+	Clock      TurnClock
+	Checkpoint TurnCheckpoint
+	Requests   []turnrecord.Request
+	// Answered is when the first of the answers was given that the runner has
+	// not confirmed, or zero without any.
+	Answered       time.Time
 	SleepRemaining time.Duration
 }
 
@@ -94,7 +97,7 @@ func (s *Store) ReadTurnInput(ctx context.Context, from TurnCheckpoint, executio
 		return TurnInput{}, ErrChanged
 	}
 	from.revision = row.RecordRevision
-	if checkpointOf(row, from.count, from.prefix) != from {
+	if checkpointOf(row, from.count) != from {
 		return TurnInput{}, ErrChanged
 	}
 	rows, err := q.ListOpenTurnRequests(ctx, from.turnID)
@@ -104,8 +107,14 @@ func (s *Store) ReadTurnInput(ctx context.Context, from TurnCheckpoint, executio
 	if err := tx.Commit(ctx); err != nil {
 		return TurnInput{}, err
 	}
-	requests, err := requestsFrom(rows)
-	return TurnInput{Clock: clockOf(row), Checkpoint: from, Requests: requests, SleepRemaining: seconds(current.SleepRemaining)}, err
+	input := TurnInput{Clock: clockOf(row), Checkpoint: from, SleepRemaining: seconds(current.SleepRemaining)}
+	for _, asked := range rows {
+		if at := asked.AnsweredAt; at != nil && (input.Answered.IsZero() || at.Before(input.Answered)) {
+			input.Answered = *at
+		}
+	}
+	input.Requests, err = requestsFrom(rows)
+	return input, err
 }
 
 // SaveTurnRequest commits a runner request or its resolution at the same
@@ -121,11 +130,7 @@ func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from Turn
 	}
 	defer tx.Rollback(ctx)
 	q := s.queries.WithTx(tx)
-	var resolving string
-	if request.Resolved {
-		resolving = request.ID
-	}
-	next, err := saveTurnCheckpoint(ctx, q, writer, from, progress, resolving)
+	next, err := saveTurnCheckpoint(ctx, q, writer, from, progress)
 	if err != nil {
 		return TurnCheckpoint{}, 0, err
 	}
@@ -276,20 +281,25 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 		return "", 0, err
 	}
 	if answer.OptionID != "" {
-		var change turnrecord.Change
-		err := readItems(ctx, tx, []uuid.UUID{turnID}, accepted.ItemSeq, func(saved storedItem) error {
-			var err error
-			change, err = answer.ApplyApproval(requestID, accepted.Request, saved.change())
-			return err
-		})
+		var header, fields []byte
+		if err := tx.QueryRow(ctx, "select item, fields from turn_items where turn_id = $1 and seq = $2", turnID, accepted.ItemSeq).Scan(&header, &fields); err != nil {
+			return "", 0, err
+		}
+		saved, err := itemFrom(int(accepted.ItemSeq), "", header, fields)
+		if err != nil {
+			return "", 0, err
+		}
+		change, err := answer.ApplyApproval(turnrecord.Request{ID: requestID, Seq: uint64(accepted.RequestSeq), Question: accepted.Request}, saved)
 		if err != nil {
 			return "", 0, err
 		}
 		params := db.UpsertTurnItemsParams{TurnID: turnID}
-		cp := TurnCheckpoint{revision: locked.RecordRevision}
-		if err := cp.addItem(&params, change); err != nil {
+		if err := addItem(&params, change); err != nil {
 			return "", 0, err
 		}
+		var added segments
+		added.add(change.Bodies...)
+		added.to(&params)
 		if err := q.UpsertTurnItems(ctx, params); err != nil {
 			return "", 0, err
 		}

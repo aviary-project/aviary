@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
@@ -169,7 +170,7 @@ func TestSleepingTurnReclaimsSenderPlace(t *testing.T) {
 
 func reclaimSenderPlace(t *testing.T, handoff bool) {
 	i := install(t, func(c *Config) {
-		c.CancelGrace = time.Second
+		c.Recovery = time.Second
 		c.Idle = 10 * time.Second
 	})
 	i.service.Room(2)
@@ -198,7 +199,7 @@ func reclaimSenderPlace(t *testing.T, handoff bool) {
 		i.start(New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil)))
 	}
 
-	// The second approval keeps MaxTurn paused while the first answer needs confirmation.
+	// The first answer needs a sandbox, while the second question is still open.
 	i.answer(first.ID, "1", nil)
 	i.eventually("first answer delivered", func() bool {
 		if turn := i.turn(first.ID); turn.Quarantined || turn.EndedAt != nil {
@@ -278,6 +279,37 @@ func TestSleepingTurnReacquiresWorkerOnHandoff(t *testing.T) {
 	if len(saved.Items) != 1 || json.Unmarshal(saved.Items[0].Item, &approval) != nil ||
 		approval.Option != "once" || approval.Answer.MessageID != saved.Requests[0].AnswerMessageID {
 		t.Fatalf("saved approval: %+v", saved.Items)
+	}
+}
+
+// What a turn waits for follows from the places that its sender has left,
+// also between the attempts to place it.
+func TestWaitsForSenderOrWorker(t *testing.T) {
+	i := install(t, func(c *Config) { c.MaxActiveSessionsPerSender = 2 })
+	i.service.Room(4)
+	// Nothing dispatches by itself.
+	d := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+	alice := store.Person{Issuer: "test", Subject: "alice"}
+	agent := i.session(store.Agent{}).AgentID
+	for n, want := range []string{v1.WaitsForWorker, v1.WaitsForWorker, v1.WaitsForSender} {
+		turn, err := d.Accept(ctx, store.Submission{AgentID: agent, Message: sent("work"), Sender: alice})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := d.Waits(ctx, turn)
+		if err != nil || got.For != want || (want == v1.WaitsForSender) != (len(got.Holders) == 2 && got.Limit == 2) {
+			t.Fatalf("with %d places taken: %+v, %v", n, got, err)
+		}
+		if want == v1.WaitsForWorker {
+			storetest.Dispatch(t, i.store)
+			continue
+		}
+		// The limit is no reason once it is off.
+		i.config.MaxActiveSessionsPerSender = 0
+		unlimited := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+		if got, err := unlimited.Waits(ctx, turn); err != nil || got.For != v1.WaitsForWorker || got.Holders != nil {
+			t.Fatalf("without a limit: %+v, %v", got, err)
+		}
 	}
 }
 
@@ -364,5 +396,91 @@ func TestClosedWorkspacesLeaveRoomAcrossSupervisors(t *testing.T) {
 		if i.ended(z.ID).State != store.TurnCompleted {
 			t.Fatal("probe did not complete")
 		}
+	}
+}
+
+// Whoever used a sandbox for a request keeps it, and gives it back at once,
+// while that person's other requests wait for the database.
+func TestReservationDuringBlockedRead(t *testing.T) {
+	i, d, session := runningSandbox(t)
+	d.store = storetest.Open(t, i.database+"?pool_max_conns=4")
+	alice := store.Person{Issuer: "test", Subject: "alice"}
+	asked := store.ByPerson(ctx, alice, time.Now)
+	const lease = time.Second
+	until := time.Now().Add(lease)
+	token, err := d.store.ReserveWorkspace(asked, alice, session.ID, session.SandboxUID, 4, lease)
+	if err != nil || token == uuid.Nil {
+		t.Fatal(token, err)
+	}
+	waiting, release := storetest.Stall(t, i.database, "providers")
+	read := make(chan error, 1)
+	go func() {
+		_, err := d.store.Providers(asked, uuid.Nil)
+		read <- err
+	}()
+	for waiting() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	p := keepReservation(asked, token, lease, until, d.store.RenewWorkerPlace)
+	time.Sleep(lease + lease/5)
+	if p.ctx.Err() != nil {
+		t.Fatal("the reservation was lost")
+	}
+	if until, err := i.store.BeginSandboxSleep(ctx, session.ID, session.SandboxUID, time.Minute); err != nil || !until.IsZero() {
+		t.Fatal("the sandbox can sleep while it is used", until, err)
+	}
+	start := time.Now()
+	d.releasePlace(asked, p)
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("gave it back after %v", took)
+	}
+	if until, err := i.store.BeginSandboxSleep(ctx, session.ID, session.SandboxUID, time.Minute); err != nil || until.IsZero() {
+		t.Error("the sandbox is still in use", until, err)
+	}
+	release()
+	if err := <-read; err != nil {
+		t.Error(err)
+	}
+}
+
+// Whoever needs room puts someone else's idle sandbox to sleep, and keeps it
+// from its owner no longer than that takes. The database being busy with that
+// person's other requests is no reason to.
+func TestReclaimDuringBlockedRead(t *testing.T) {
+	i, d, session := runningSandbox(t)
+	d.store = storetest.Open(t, i.database+"?pool_max_conns=4")
+	s := blockedSleep{i.service, make(chan string, 1), make(chan struct{})}
+	d.sandboxes = s
+	asked := store.ByPerson(ctx, store.Person{Issuer: "test", Subject: "alice"}, time.Now)
+	made := make(chan bool, 1)
+	go func() { made <- d.makeRoom(asked) }()
+	s.expect(t, session.Sandbox)
+	waiting, release := storetest.Stall(t, i.database, "providers")
+	read := make(chan error, 1)
+	go func() {
+		_, err := d.store.Providers(asked, uuid.Nil)
+		read <- err
+	}()
+	for waiting() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	close(s.reply)
+	select {
+	case room := <-made:
+		if !room {
+			t.Error("made no room")
+		}
+	case <-time.After(storeTimeout):
+		t.Error("still puts the sandbox to sleep")
+	}
+	if used, err := i.store.UseSandbox(ctx, session.ID, session.SandboxUID, time.Second); err != nil || !used {
+		t.Error("its owner cannot use the sandbox", err)
+	}
+	if state := i.sessionOf(session.ID).SandboxState; state != store.SandboxAsleep {
+		t.Error("the sandbox is recorded", state)
+	}
+	release()
+	if err := <-read; err != nil {
+		t.Error(err)
 	}
 }

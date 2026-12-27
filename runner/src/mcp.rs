@@ -8,7 +8,7 @@ use agent_client_protocol::v1::schema::{
     EnvVariable, HttpHeader, McpCapabilities, McpServer, McpServerHttp, McpServerStdio,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::show;
 
@@ -94,20 +94,16 @@ pub struct Titles {
 #[derive(Default)]
 pub struct ShowCalls {
     calls: HashMap<String, ShowCall>,
-    bytes: usize,
 }
 
 enum ShowCall {
-    Pending(BTreeMap<String, Vec<u8>>),
+    /// What the harness told of it so far, by field.
+    Pending(Map<String, Value>),
     Completed,
     Failed,
 }
 
 impl ShowCalls {
-    pub fn fits(&self, events: usize, bytes: u64) -> bool {
-        self.calls.len() <= events && self.bytes as u64 <= bytes
-    }
-
     pub fn report(
         &mut self,
         titles: &Titles,
@@ -123,42 +119,28 @@ impl ShowCalls {
             titles.mark(&mut call);
             return Some((name, call));
         }
-        let state = self.calls.entry(id.to_owned()).or_insert_with(|| {
-            self.bytes += id.len();
-            ShowCall::Pending(BTreeMap::new())
-        });
+        let state = self
+            .calls
+            .entry(id.to_owned())
+            .or_insert_with(|| ShowCall::Pending(Map::new()));
         let fields = match state {
             ShowCall::Completed => return None,
             ShowCall::Failed => return Some(("tool.update", call)),
             ShowCall::Pending(fields) => fields,
         };
-        let failed = call["status"] == "failed";
-        if !failed && call["status"] != "completed" {
-            // Keep only the changed fields. A progress update need not
-            // decode or copy a large input again.
-            for (key, value) in std::mem::take(call.as_object_mut()?) {
-                let bytes = serde_json::to_vec(&value).expect("encode show field");
-                self.bytes += bytes.len();
-                if let Some(old) = fields.insert(key, bytes) {
-                    self.bytes -= old.len();
-                }
-            }
+        let ended = call["status"].clone();
+        fields.append(call.as_object_mut()?);
+        if ended == "completed" {
+            *state = ShowCall::Completed;
             return None;
         }
-        for (key, bytes) in std::mem::take(fields) {
-            self.bytes -= bytes.len();
-            if failed && !call.as_object()?.contains_key(&key) {
-                call[key] = serde_json::from_slice(&bytes).expect("stored show field");
-            }
+        if ended != "failed" {
+            return None;
         }
-        if failed {
-            *state = ShowCall::Failed;
-            call["mcp"] = json!({"server": show::SERVER, "slug": show::SERVER, "tool": show::SHOW});
-            Some(("tool.call", call))
-        } else {
-            *state = ShowCall::Completed;
-            None
-        }
+        let mut whole = Value::Object(std::mem::take(fields));
+        whole["mcp"] = json!({"server": show::SERVER, "slug": show::SERVER, "tool": show::SHOW});
+        *state = ShowCall::Failed;
+        Some(("tool.call", whole))
     }
 }
 
@@ -219,24 +201,27 @@ mod tests {
     }
 
     #[test]
-    fn show_releases_fields_and_routes_late_updates() {
+    fn only_a_failed_show_is_told_with_all_of_its_fields() {
         let titles = Titles::new("{server}: {tool}", &[], true);
         let mut shown = ShowCalls::default();
         for status in ["completed", "failed"] {
-            let call = json!({"id":status,"title":"aviary: show","input":{"ui":"x".repeat(65536)}});
+            let call = json!({"id":status,"title":"aviary: show","kind":"other","input":{"ui":""}});
             assert!(shown.report(&titles, "tool.call", call).is_none());
-            assert!(!shown.fits(10, 65536));
-            let update = json!({"id":status,"status":status,"output":{"output":"y".repeat(65536)}});
+            let input = json!({"id":status,"status":"in_progress","input":{"ui":"all"}});
+            assert!(shown.report(&titles, "tool.update", input).is_none());
+            let update = json!({"id":status,"status":status,"output":"why"});
             let event = shown.report(&titles, "tool.update", update);
-            assert_eq!(event.is_some(), status == "failed");
-            assert!(shown.fits(10, 32));
-            let late = shown.report(&titles, "tool.update", json!({"id":status,"output":"late"}));
-            assert_eq!(
-                late.map(|(name, _)| name),
-                (status == "failed").then_some("tool.update")
-            );
+            let whole = json!({
+                "id":"failed", "title":"aviary: show", "kind":"other", "status":"failed",
+                "input":{"ui":"all"}, "output":"why",
+                "mcp":{"server":"aviary","slug":"aviary","tool":"show"},
+            });
+            let failed = status == "failed";
+            assert_eq!(event, failed.then_some(("tool.call", whole)));
+            let late = json!({"id":status,"output":"late"});
+            let told = shown.report(&titles, "tool.update", late.clone());
+            assert_eq!(told, failed.then_some(("tool.update", late)));
         }
-        assert_eq!(shown.bytes, "completedfailed".len());
     }
 
     #[test]

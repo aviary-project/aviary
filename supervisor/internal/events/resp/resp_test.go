@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -46,6 +47,64 @@ func TestLog(t *testing.T) {
 	}
 }
 
+// Every stream that is open waits on a connection of its own, so what one of
+// them takes counts a thousand times.
+func TestMemoryOfWaitingReads(t *testing.T) {
+	const reads = 100
+	address := eventstest.URL(t, "valkey")
+	options, err := valkey.ParseURL(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options.DisableCache = true
+	admin, err := valkey.NewClient(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	// Other tests read from the server too.
+	name := uuid.NewString()
+	log, err := resp.Open(address + "?client_name=" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	blocked := func() (n int) {
+		clients, err := admin.Do(ctx, admin.B().ClientList().Build()).ToString()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for client := range strings.Lines(clients) {
+			if strings.Contains(client, " name="+name+" ") && strings.Contains(client, " cmd=xread ") {
+				n++
+			}
+		}
+		return
+	}
+	inUse := func() uint64 {
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return m.HeapInuse + m.StackInuse
+	}
+	waiting, stop := context.WithCancel(ctx)
+	var all sync.WaitGroup
+	defer all.Wait()
+	defer stop()
+	before := inUse()
+	for range reads {
+		all.Go(func() { _, _ = log.Read(waiting, uuid.New(), events.Start, time.Minute) })
+	}
+	for deadline := time.Now().Add(10 * time.Second); blocked() < reads; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d reads wait", blocked())
+		}
+	}
+	if each := (int64(inUse()) - int64(before)) / reads; each > 256<<10 {
+		t.Errorf("a read that waits takes %d KiB", each>>10)
+	}
+}
+
 // Limit only this test's account. Other tests share the server.
 func TestCheckWrites(t *testing.T) {
 	for _, scheme := range []string{"valkey", "redis"} {
@@ -69,7 +128,7 @@ func TestCheckWrites(t *testing.T) {
 				}
 			}
 			acl("SETUSER", "on", ">"+password, "~turn:*", "~{turn:*}:follower", "+@connection", "+cluster",
-				"+eval", "+evalsha", "+get", "+type", "+set", "+pexpire", "+xadd")
+				"+eval", "+evalsha", "+get", "+type", "+set", "+pexpire", "+xadd", "+xdel")
 			defer acl("DELUSER")
 			endpoint, err := url.Parse(address)
 			if err != nil {
@@ -84,7 +143,7 @@ func TestCheckWrites(t *testing.T) {
 			if err := log.CheckWrites(ctx); err != nil {
 				t.Fatal(err)
 			}
-			for _, command := range []string{"set", "pexpire", "xadd"} {
+			for _, command := range []string{"set", "pexpire", "xadd", "xdel"} {
 				acl("SETUSER", "-"+command)
 				if err := log.CheckWrites(ctx); err == nil {
 					t.Errorf("ready without %s", command)
@@ -208,7 +267,7 @@ func TestReadFailsWithoutTheServer(t *testing.T) {
 	}
 	t.Cleanup(log.Close)
 	turn := uuid.New()
-	if err := log.AppendSession(ctx, turn, "message.delta", `{"text":"hello"}`, time.Hour); err != nil {
+	if err := log.AppendSession(ctx, turn, "message.delta", `{"text":"hello"}`, false, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if recorded, err := log.Read(ctx, turn, events.Start, 0); err != nil || len(recorded) != 1 {

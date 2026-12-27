@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -399,16 +400,24 @@ const (
 	FailureResume = "resume_failed"
 	// FailureTimedOut means that the turn ran longer than a turn may.
 	FailureTimedOut = "timed_out"
+	// FailureStalled means that the turn went longer without progress than a
+	// turn may.
+	FailureStalled = "stalled"
 	// FailureSandboxLost means that the session's sandbox was lost with the
 	// agent's files, or crashed and went back to its last snapshot.
 	FailureSandboxLost = "sandbox_lost"
+	// FailureOutOfMemory means that the session's sandbox crashed at its
+	// memory limit and went back to its last snapshot. Background work that
+	// ran in it ends with the same reason.
+	FailureOutOfMemory = "out_of_memory"
 	// FailureSessionExpired means that the message arrived after the
 	// retention period and the session's sandbox was gone.
 	FailureSessionExpired = "session_expired"
 	// FailureMessageLost means that the store does not have the turn's
 	// message, so that the turn did not run: its sender sends it again.
 	FailureMessageLost = "message_lost"
-	// FailureOutputLimit means the turn exhausted its generation budget.
+	// FailureOutputLimit means the harness told more at once than the runner
+	// takes, which ended the harness.
 	FailureOutputLimit = "output_limit"
 	// FailureRunner means that the runner failed in some other way.
 	FailureRunner = "runner_error"
@@ -419,7 +428,7 @@ const (
 
 // FailureReasons are the failure reasons.
 var FailureReasons = []string{
-	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureSandboxLost,
+	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureOutOfMemory,
 	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner,
 }
 
@@ -444,8 +453,7 @@ type Usage struct {
 // before retrying a write.
 type Store struct {
 	storage StorageLimits
-	access  access
-	pool    *pgxpool.Pool
+	pool    *pool
 	queries *db.Queries
 }
 
@@ -453,19 +461,34 @@ type Store struct {
 // this build. The Supervisor's tables are in the schema that the connection
 // selects, by default the one named as its user.
 func Open(ctx context.Context, address string) (*Store, error) {
-	pool, err := pgxpool.New(ctx, address)
+	connections, err := connect(ctx, address)
 	if err != nil {
 		return nil, fmt.Errorf("connect to database: %w", err)
 	}
-	if err := checkSchema(ctx, pool); err != nil {
-		pool.Close()
+	if err := checkSchema(ctx, connections); err != nil {
+		connections.Close()
 		return nil, err
 	}
-	return &Store{pool: pool, queries: db.New(pool), access: newAccess(int64(pool.Config().MaxConns))}, nil
+	pool := &pool{connections: connections, access: newAccess(int64(connections.Config().MaxConns))}
+	return &Store{pool: pool, queries: db.New(pool)}, nil
+}
+
+func connect(ctx context.Context, address string) (*pgxpool.Pool, error) {
+	config, err := pgxpool.ParseConfig(address)
+	if err != nil {
+		return nil, err
+	}
+	// PostgreSQL compiles a statement that it expects to be expensive each
+	// time it runs. That can take a second, and none of ours runs so long.
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "set jit = off")
+		return err
+	}
+	return pgxpool.NewWithConfig(ctx, config)
 }
 
 func (s *Store) Close() {
-	s.pool.Close()
+	s.pool.connections.Close()
 }
 
 // violates reports whether err is a violation of the named constraint.

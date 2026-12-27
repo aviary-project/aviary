@@ -29,7 +29,7 @@ var (
 	errInvalidPath      = invalid("path must be a relative path below the workspace, such as src/main.go")
 	errIsADirectory     = refusal(http.StatusBadRequest, "is_a_directory", "the path names a directory")
 	errNotADirectory    = refusal(http.StatusBadRequest, "not_a_directory", "the path does not name a directory")
-	errNoSuchRange      = refusal(http.StatusRequestedRangeNotSatisfiable, "invalid_range", "the file has nothing in the range")
+	errNoSuchRange      = refusal(http.StatusRequestedRangeNotSatisfiable, "invalid_range", "there is nothing in the range")
 	errFileNotPermitted = refusal(http.StatusForbidden, "not_permitted", "the sandbox may not read or write the file")
 	errWorkspaceFull    = refusal(http.StatusInsufficientStorage, "storage_full", "the sandbox has no room for the file")
 	errPathTaken        = refusal(http.StatusConflict, "exists", "something is at the path already")
@@ -109,6 +109,8 @@ func workspaceRefusal(err error) error {
 	switch {
 	case errors.Is(err, driver.ErrNoSandbox):
 		return errNoSandbox
+	case errors.Is(err, store.ErrWorkerLimit):
+		return errSenderFull
 	case errors.Is(err, sandbox.ErrNoWorker):
 		return errNoRoom
 	case errors.Is(err, sandbox.ErrCrashed), errors.Is(err, sandbox.ErrOperating):
@@ -133,11 +135,19 @@ func workspaceRefusal(err error) error {
 	return err
 }
 
-// workspaceOf wakes the sandbox of the session for a request about its
-// workspace, and returns its runner, which the caller closes.
+// workspaceOf returns the runner of the session's sandbox for a request about
+// its workspace, which the caller closes. The sandbox may have to wake up
+// first, and wait for a worker with room.
 func (a *api) workspaceOf(r *http.Request, session store.Session) (*driver.Workspace, error) {
-	workspace, err := a.driver.Workspace(r.Context(), session.ID, personOf(r.Context()))
-	finishLookup(r.Context())
+	ctx := r.Context()
+	var workspace *driver.Workspace
+	err := a.aside(ctx, func() (err error) {
+		workspace, err = a.driver.Workspace(ctx, session.ID, personOf(ctx))
+		return err
+	})
+	if err != nil && workspace != nil {
+		workspace.Close()
+	}
 	return workspace, workspaceRefusal(err)
 }
 
@@ -338,6 +348,10 @@ func (a *api) writeWorkspaceFile(w http.ResponseWriter, r *http.Request) error {
 		return errLengthRequired
 	case size > a.driver.MaxFileBytes():
 		return errFileTooLarge
+	}
+	// The body passes through.
+	if err := a.stayOpen(r.Context()); err != nil {
+		return err
 	}
 	workspace, err := a.workspaceOf(r, session)
 	if err != nil {
