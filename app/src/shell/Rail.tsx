@@ -11,10 +11,11 @@ import {
   History,
   type LucideIcon,
   MessageCircle,
+  PanelLeftClose,
   PanelLeftOpen,
   Plug,
 } from "lucide-react";
-import type { ComponentProps, MouseEvent } from "react";
+import type { MouseEvent } from "react";
 import { useResponseCount } from "../surfaces/chat/queries.ts";
 import {
   SessionFinder,
@@ -116,17 +117,13 @@ export function Places({
 
 // The rail at the side of the window, which is there wherever the person
 // is: the app, what finds a session, the places of the space, and the
-// person. With expand, it brings back the sessions that were put away.
-export function Rail({
-  finder,
-  expand,
-}: {
-  finder: Dialog.Handle<SessionSearch>;
-  expand?: Pick<ComponentProps<"button">, "ref" | "onClick">;
-}) {
+// person. The same button puts the sessions away and brings them back.
+export function Rail({ finder }: { finder: Dialog.Handle<SessionSearch> }) {
   const space = useNearSpace();
   const here = useSpace();
-  const [settings] = useSettings();
+  const chats = usePlace() === "chat";
+  const [settings, change] = useSettings();
+  const collapsed = settings.sidebar === "collapsed";
   return (
     <div
       className={styles.rail}
@@ -136,16 +133,21 @@ export function Rail({
       <Link to="/" className={styles.app} aria-label="Aviary">
         <Tile />
       </Link>
-      {expand && (
+      {chats && (
         <IconButton
-          label="Expand sidebar"
-          glyph={PanelLeftOpen}
+          label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          glyph={collapsed ? PanelLeftOpen : PanelLeftClose}
           side="right"
-          {...expand}
+          onClick={() => change({ sidebar: collapsed ? "open" : "collapsed" })}
         />
       )}
-      {here && <SessionFinder handle={finder} space={here.name} side="right" />}
+      {here && !chats && (
+        <SessionFinder handle={finder} space={here.name} side="right" />
+      )}
       {space && <Places space={space.name} />}
+      {here && chats && collapsed && (
+        <SessionFinder handle={finder} space={here.name} side="right" />
+      )}
       <Who />
     </div>
   );

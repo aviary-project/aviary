@@ -17,6 +17,7 @@ export function AgentCard({
   state,
   badge,
   acts,
+  favorite,
 }: {
   // The name, or what leads to the agent by it.
   name: ReactNode;
@@ -29,6 +30,7 @@ export function AgentCard({
   state: "busy" | "awake" | "asleep";
   badge?: ReactNode;
   acts?: ReactNode;
+  favorite?: ReactNode;
 }) {
   const ground = groundOf(usePlumage(bird, look));
   return (
@@ -48,7 +50,10 @@ export function AgentCard({
         {acts}
       </div>
       <div className={styles.text}>
-        <h3>{name}</h3>
+        <div className={styles.identity}>
+          <h3>{name}</h3>
+          {favorite}
+        </div>
         <p>{description}</p>
         <footer>
           <code title={model}>{model}</code>

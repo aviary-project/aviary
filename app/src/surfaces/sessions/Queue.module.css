@@ -96,7 +96,7 @@
 
 .end {
   composes: end from "./SessionTable.module.css";
-  top: 8px;
+  top: 6px;
 }
 
 .menu {
@@ -110,16 +110,21 @@
 @container queue (width < 820px) {
   .line {
     grid-template-columns: auto minmax(0, 1fr) auto 14px;
-    padding-block: 8px;
+    padding-block: 12px;
+    row-gap: 4px;
+    padding-right: calc(var(--gutter) + 30px);
   }
 
   .agent {
-    display: none;
+    grid-row: 2;
+    grid-column: 2 / -1;
+    font: var(--text-small);
   }
 
   .asks {
-    grid-row: 2;
+    grid-row: 3;
     grid-column: 2 / -1;
+    color: var(--canary-ink);
 
     &:empty {
       display: none;
@@ -128,6 +133,20 @@
 
   .request {
     padding-left: var(--gutter);
+  }
+
+  .line > .title {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-weight: 600;
+  }
+  .queue .end {
+    right: 4px;
+  }
+  .queue .menu {
+    opacity: 1;
+    width: 36px;
+    height: 36px;
   }
 }
 

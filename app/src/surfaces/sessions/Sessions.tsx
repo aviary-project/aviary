@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Heading } from "../../shell/Heading.tsx";
+import { useNarrow } from "../../shell/narrow.ts";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { Wire } from "../../ui/Wire.tsx";
@@ -9,6 +10,7 @@ import { Button } from "../../ui/Button.tsx";
 import { Find } from "../../ui/Find.tsx";
 import { useSeen } from "../../ui/seen.ts";
 import { Segmented } from "../../ui/Segmented.tsx";
+import { Select } from "../../ui/Select.tsx";
 import table from "../../ui/Table.module.css";
 import { agentsQuery } from "../agents/queries.ts";
 import { AgentFilter } from "../chat/AgentFilter.tsx";
@@ -48,6 +50,11 @@ export function Sessions() {
     sessionsQuery(api, space, mine, chosen, which, filters),
   );
   const counts = useQuery(countsQuery(api, space, mine, chosen));
+  const compact = useNarrow();
+  const choices = views.map((choice) => ({
+    ...choice,
+    count: countOf(choice.value, counts.data),
+  }));
   const listed = listedSessions(sessions.data);
   const older = useSeen(() => {
     if (!sessions.isFetchingNextPage) void sessions.fetchNextPage();
@@ -78,30 +85,33 @@ export function Sessions() {
       </Button>
     </p>
   );
+  const scope = (
+    <>
+      <AgentFilter
+        agents={agents.data ?? []}
+        chosen={chosen}
+        onChange={(agent) => narrow({ agent })}
+      />
+      {me.kind === "person" && (
+        <Segmented
+          label="Whose sessions"
+          value={mine ? "mine" : "all"}
+          choices={[
+            { value: "all", name: "Everyone" },
+            { value: "mine", name: "Mine" },
+          ]}
+          onChange={(whose) => narrow({ mine: whose === "mine" || undefined })}
+        />
+      )}
+    </>
+  );
   return (
     <section className={page.page} aria-label="Sessions">
       <Heading
         title="Sessions"
         tools={
           <>
-            <AgentFilter
-              agents={agents.data ?? []}
-              chosen={chosen}
-              onChange={(agent) => narrow({ agent })}
-            />
-            {me.kind === "person" && (
-              <Segmented
-                label="Whose sessions"
-                value={mine ? "mine" : "all"}
-                choices={[
-                  { value: "all", name: "Everyone" },
-                  { value: "mine", name: "Mine" },
-                ]}
-                onChange={(whose) =>
-                  narrow({ mine: whose === "mine" || undefined })
-                }
-              />
-            )}
+            {!compact && scope}
             {ends && (
               <Button onClick={picks ? picking.stop : picking.start}>
                 {picks ? "Done" : "Select"}
@@ -110,25 +120,39 @@ export function Sessions() {
           </>
         }
       />
-      <div className={page.toolbar}>
+      {compact && <div className={styles.scope}>{scope}</div>}
+      <div className={`${page.toolbar} ${styles.filters}`}>
         <Find
           label="Find a session"
           placeholder={
-            anyone ? "Title, agent or ID" : "Title, agent, owner or ID"
+            compact
+              ? "Find a session"
+              : anyone
+                ? "Title, agent or ID"
+                : "Title, agent, owner or ID"
           }
           value={text}
           onChange={setText}
         />
-        <Segmented
-          plain
-          label="Session status"
-          value={view}
-          choices={views.map((choice) => ({
-            ...choice,
-            count: countOf(choice.value, counts.data),
-          }))}
-          onChange={(view) => narrow({ view })}
-        />
+        {compact ? (
+          <Select
+            label="Session status"
+            value={view}
+            choices={choices.map(({ value, name, count }) => ({
+              value,
+              name: count ? `${name} · ${count.toLocaleString("en-US")}` : name,
+            }))}
+            onChange={(view) => narrow({ view })}
+          />
+        ) : (
+          <Segmented
+            plain
+            label="Session status"
+            value={view}
+            choices={choices}
+            onChange={(view) => narrow({ view })}
+          />
+        )}
       </div>
       <div className={`${page.scroll} ${picks ? styles.under : ""}`}>
         {listed.length > 0 && view === "needs" ? (

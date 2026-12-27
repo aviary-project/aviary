@@ -123,15 +123,45 @@ test("tells what a session asks only where those that wait are first, if the ser
   const lines = (group: string) =>
     within(sidebar().getByRole("region", { name: group }))
       .getAllByRole("link")
-      .map((link) => link.textContent);
+      .map((link) => link.getAttribute("title")?.split("\n")[0]);
   await screen.findByRole("region", { name: "Needs you" });
   await fromLine(user, webhooks, "Pin");
   await screen.findByRole("region", { name: "Pinned" });
   expect(lines("Pinned")).toEqual([webhooks]);
-  expect(lines("Needs you")).toEqual([
-    `${webhooks}Run git push origin retry-backoff`,
-    credentials,
-  ]);
+  expect(lines("Needs you")).toEqual([webhooks, credentials]);
+  expect(
+    within(sidebar().getByRole("region", { name: "Needs you" })).getByText(
+      "Run git push origin retry-backoff",
+    ),
+  ).toBeTruthy();
+  expect(
+    within(sidebar().getByRole("region", { name: "Pinned" })).queryByText(
+      "Run git push origin retry-backoff",
+    ),
+  ).toBeNull();
+});
+
+test("compact rows keep requests, hide metadata and keep their layout on this device", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  const first = open("/s/platform/chat/new", { on });
+  const row = async () =>
+    within(await screen.findByRole("link", { name: /^Rotate the staging/ }));
+  expect((await row()).getByText("reviewer")).toBeTruthy();
+  await user.click(
+    (await filters(user)).getByRole("radio", { name: "Compact" }),
+  );
+  await user.keyboard("{Escape}");
+  expect((await row()).queryByText("reviewer")).toBeNull();
+  expect((await row()).getByText(/Run vault/)).toBeTruthy();
+  first.close();
+  open("/s/platform/chat/new", { on });
+  expect((await row()).queryByText("reviewer")).toBeNull();
+  await user.click(
+    (await filters(user)).getByRole("radio", { name: "Detailed" }),
+  );
+  await user.keyboard("{Escape}");
+  expect((await row()).getByText("reviewer")).toBeTruthy();
 });
 
 test("lists the person's own sessions, or everyone's, a page at a time", async () => {
@@ -248,7 +278,7 @@ test("reads what is pinned at once, and lets go only of what is gone", async () 
   const pinned = async () =>
     within(await sidebar().findByRole("region", { name: "Pinned" }))
       .getAllByRole("link")
-      .map((link) => link.textContent);
+      .map((link) => link.getAttribute("title")?.split("\n")[0]);
   open("/s/platform/chat/new", { on, send });
   await waitFor(async () => expect(await pinned()).toEqual(titles));
   await sidebar().findByText(/Could not load pinned sessions/);
@@ -378,7 +408,12 @@ test("lists the sessions of the agents that the person chooses, which the device
   await user.click(screen.getByRole("option", { name: /translator/ }));
   await user.keyboard("{Escape}{Escape}");
   await waitFor(() => expect(listed()).toHaveLength(1));
-  expect(sidebar().getByText("translator")).toBeTruthy();
+  expect(
+    sidebar().getByRole("button", {
+      name: "Filter sessions",
+      description: "translator",
+    }),
+  ).toBeTruthy();
   const clear = { name: "Clear the filters" };
   await user.click(sidebar().getByRole("button", clear));
   await waitFor(() => expect(listed()).toHaveLength(all));
@@ -558,10 +593,13 @@ test("has the newest sessions with the agent of a new chat to go back to", async
   const recent = await within(chat).findByRole("region", {
     name: "Recent with backend-engineer",
   });
+  const all = within(recent).getByRole("link", { name: "View sessions" });
+  expect(all.getAttribute("href")).toContain("/s/platform/sessions?");
+  expect(all.getAttribute("href")).toContain("mine=true");
   expect(
     within(recent)
       .getAllByRole("link")
-      .map((link) => link.textContent),
+      .filter((link) => link.getAttribute("href")?.includes("/chat/")),
   ).toHaveLength(5);
   await user.click(within(recent).getByRole("link", { name: /타입 오류/ }));
   expect(
@@ -799,7 +837,7 @@ test("keeps the sessions that have ended out of the list, and turns the list to 
     sidebar()
       .queryAllByRole("link")
       .filter((row) => /\/chat\/[0-9a-f-]{36}$/.test(row.getAttribute("href")!))
-      .map((row) => row.children[1]!.textContent);
+      .map((row) => row.getAttribute("title")?.split("\n")[0]);
 
   // The list turns to those that have ended, where the window stays: the
   // person's own, those that got a message last first.

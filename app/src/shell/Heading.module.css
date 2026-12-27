@@ -93,7 +93,12 @@
     padding-top: 12px;
   }
 
-  .line {
+  .line,
+  .tools {
     flex-wrap: wrap;
+  }
+
+  .tools {
+    max-width: 100%;
   }
 }

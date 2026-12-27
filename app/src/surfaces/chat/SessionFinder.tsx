@@ -68,7 +68,7 @@ function criteria(filter: Filter): SessionFilters {
 
 // A temporary view of this space, which a button or the keys open. Searching
 // other agents or owners here leaves the filters of the person's list and
-// where it is scrolled to intact. side is where the button is named.
+// where it is scrolled to intact. The rail shows just the icon.
 export function SessionFinder({
   space,
   handle,
@@ -120,17 +120,29 @@ export function SessionFinder({
     >
       {({ payload }) => (
         <>
-          <Dialog.Trigger
-            render={
-              <IconButton
-                label="Find a session"
-                glyph={Search}
-                keys={shortcut}
-                side={side}
-                aria-keyshortcuts="Control+K Meta+K"
-              />
-            }
-          />
+          {side === "bottom" ? (
+            <Dialog.Trigger
+              className={styles.trigger}
+              aria-label="Find a session"
+              aria-keyshortcuts="Control+K Meta+K"
+            >
+              <Icon glyph={Search} />
+              Search sessions
+              <kbd>{shortcut}</kbd>
+            </Dialog.Trigger>
+          ) : (
+            <Dialog.Trigger
+              render={
+                <IconButton
+                  label="Find a session"
+                  glyph={Search}
+                  keys={shortcut}
+                  side={side}
+                  aria-keyshortcuts="Control+K Meta+K"
+                />
+              }
+            />
+          )}
           <Dialog.Portal>
             <Dialog.Backdrop className={styles.shade} />
             <Dialog.Popup

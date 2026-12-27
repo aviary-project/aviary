@@ -1,8 +1,8 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { PanelLeftClose, SquarePen } from "lucide-react";
-import { type ComponentProps, useEffect, useState } from "react";
+import { SquarePen } from "lucide-react";
+import { useEffect, useState } from "react";
 import { ApiError, type Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
@@ -10,11 +10,9 @@ import { useSettings } from "../../shell/settings.ts";
 import { SpaceSwitcher } from "../../shell/SpaceSwitcher.tsx";
 import { Who } from "../../shell/Who.tsx";
 import { Icon } from "../../ui/Icon.tsx";
-import { IconButton } from "../../ui/IconButton.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { useSeen } from "../../ui/seen.ts";
-import { Tooltip } from "../../ui/Tooltip.tsx";
-import { dayAndTime, daysAgo } from "../../ui/when.ts";
+import { dayAndTime, daysAgo, when } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
 import { asks, asksTo, stateLabels, stateOf } from "../overview/counts.ts";
 import { CalledMark } from "./Caller.tsx";
@@ -39,18 +37,16 @@ const preview = 5;
 // then by the day of their newest message. It has the sessions of the agents
 // that the person chose, or of all, and where callers sign in the person's
 // own, or everyone's. Those that agents opened are left out unless the person
-// wants them: the conversation that each was called in leads to it. The list
-// turns to those that have ended. With collapse, it is beside a conversation
-// and can be put away. Otherwise it has the window to itself, and what the
-// rail would have.
+// wants them: the conversation that each was called in leads to it. In a
+// narrow window it has the window to itself, and what the rail would have.
 export function SessionList({
   space,
   finder,
-  collapse,
+  narrow,
 }: {
   space: string;
   finder: Dialog.Handle<SessionSearch>;
-  collapse?: Pick<ComponentProps<"button">, "ref" | "onClick">;
+  narrow: boolean;
 }) {
   const api = useApi();
   const current = useParams({
@@ -118,13 +114,27 @@ export function SessionList({
     if (!sessions.isFetchingNextPage) void sessions.fetchNextPage();
   });
   return (
-    <section className={styles.list} aria-label="Your sessions">
+    <section
+      className={styles.list}
+      aria-label="Your sessions"
+      data-density={settings.density}
+    >
       <header className={styles.head}>
         <SpaceSwitcher large />
         <span className={styles.tools}>
-          {!collapse && (
-            <SessionFinder handle={finder} space={space} side="bottom" />
-          )}
+          <Link
+            to="/s/$space/chat/new"
+            params={{ space }}
+            className={styles.compose}
+            activeOptions={{ exact: true }}
+          >
+            <Icon glyph={SquarePen} size={15} />
+            New chat
+          </Link>
+          {narrow && <Who below />}
+        </span>
+        <div className={styles.search}>
+          <SessionFinder handle={finder} space={space} side="bottom" />
           <ListFilters
             agents={agents.data ?? []}
             chosen={chosen}
@@ -138,27 +148,7 @@ export function SessionList({
             called={settings.called}
             onCalled={(called) => change({ called })}
           />
-          {collapse ? (
-            <IconButton
-              label="Collapse sidebar"
-              glyph={PanelLeftClose}
-              {...collapse}
-            />
-          ) : (
-            <Who below />
-          )}
-          <Tooltip label="New chat">
-            <Link
-              to="/s/$space/chat/new"
-              params={{ space }}
-              className={styles.compose}
-              // A session is not a new chat, though its address is beside it.
-              activeOptions={{ exact: true }}
-            >
-              <Icon glyph={SquarePen} />
-            </Link>
-          </Tooltip>
-        </span>
+        </div>
       </header>
       <div className={styles.scroll}>
         {sessions.isPending && (
@@ -241,6 +231,7 @@ export function SessionList({
                     params={{ space, session: session.id }}
                     ref={session.id === current ? reveal : undefined}
                     className={styles.row}
+                    aria-description={`${agent} · ${dayAndTime(session.active_at)}`}
                     title={[
                       session.title,
                       `${agent} · ${stateLabels[state]} · ${dayAndTime(session.active_at)}`,
@@ -256,7 +247,22 @@ export function SessionList({
                     )}
                     <span className={styles.what}>
                       <span className={styles.title}>{session.title}</span>
-                      {asked && <small>{asked}</small>}
+                      {asked && (
+                        <small className={styles.request}>{asked}</small>
+                      )}
+                      {settings.density === "detailed" && (
+                        <span className={styles.meta} aria-hidden="true">
+                          <span>
+                            {agent}
+                            {!mine &&
+                              session.owner?.name &&
+                              ` · ${session.owner.name}`}
+                          </span>
+                          <time dateTime={session.active_at}>
+                            {when(session.active_at)}
+                          </time>
+                        </span>
+                      )}
                     </span>
                     <SessionState state={state} />
                   </Link>

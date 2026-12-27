@@ -66,6 +66,17 @@
   font-weight: 600;
 }
 
+.identity {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-right: -7px;
+
+  & > button {
+    margin: -5px 0 -5px auto;
+  }
+}
+
 .text {
   display: flex;
   flex: 1;
@@ -75,7 +86,7 @@
   border-top: 1.5px solid
     light-dark(rgb(20 24 31 / 10%), rgb(255 255 255 / 12%));
 
-  & > h3 {
+  & h3 {
     margin: 0;
     overflow: hidden;
     font: var(--subheading);
@@ -98,7 +109,7 @@
   }
 
   /* The link of the name reaches over the card. */
-  & > h3 > a {
+  & h3 > a {
     color: inherit;
     text-decoration: none;
 
@@ -144,37 +155,44 @@
   /* The bird stands at the foot of the card, and the badge is at its top. */
   .list .sky {
     position: static;
-    width: 92px;
+    width: 84px;
     height: auto;
 
     & > svg {
-      left: 12px;
+      left: 9px;
       width: 66px;
       height: 63px;
     }
   }
 
   .list .text {
-    padding: 12px 14px 11px;
+    padding: 10px 12px 10px;
     border-top: 0;
 
     & > p {
       min-height: 0;
-      margin-bottom: 8px;
+      margin-bottom: 5px;
       -webkit-line-clamp: 1;
       line-clamp: 1;
+    }
+
+    & > footer {
+      align-items: center;
+      padding-right: 40px;
+      min-height: 30px;
     }
   }
 
   .list .badge {
-    top: 11px;
-    right: 14px;
+    top: 8px;
+    left: 3px;
+    right: auto;
+    justify-content: center;
+    width: 78px;
+    gap: 4px;
     padding: 0;
     background: none;
-  }
-
-  .list .card:has(.badge) h3 {
-    padding-right: 98px;
+    font-size: 11px;
   }
 }
 

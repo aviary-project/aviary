@@ -55,6 +55,14 @@ export function useSoughtTurn(session: string): Sought | undefined {
   );
 }
 
+class ItemReadError extends Error {
+  readonly revision: number;
+  constructor(revision: number, cause: unknown) {
+    super("Could not load the rest of the turn", { cause });
+    this.revision = revision;
+  }
+}
+
 // Reads the items of the turns that have more than a page of them, by the turn:
 // all of them once, and from then on only what each snapshot of a turn's stream
 // has changed. A turn is behind until what was read is as new as the turn.
@@ -73,7 +81,12 @@ function useItems(session: string, turns: Turn[]) {
             turn,
             client.getQueryData<TurnItems>(queryKey),
             signal,
-          ),
+          ).catch((cause: unknown) => {
+            throw new ItemReadError(turn.revision ?? 0, cause);
+          }),
+        // The conversation and workspace can observe the same page a frame
+        // apart. A second observer must not retry a failed snapshot on mount.
+        retryOnMount: false,
         staleTime: Infinity,
         gcTime: 0,
         retry: false,
@@ -81,18 +94,22 @@ function useItems(session: string, turns: Turn[]) {
     }),
   });
   const reads = long.map((turn, index) => {
-    const { data, isError, refetch } = results[index]!;
+    const { data, isError, error, refetch } = results[index]!;
     const behind = !data || data.revision < (turn.revision ?? 0);
-    return { turn, data, isError, refetch, behind };
+    const failed = error instanceof ItemReadError ? error.revision : undefined;
+    return { turn, data, isError, refetch, behind, failed };
   });
   const readOn = useEffectEvent(() => {
-    for (const { behind, refetch } of reads)
-      if (behind) void refetch({ cancelRefetch: false });
+    for (const { turn, behind, refetch, failed } of reads)
+      if (behind && (failed === undefined || failed < (turn.revision ?? 0)))
+        void refetch({ cancelRefetch: false });
   });
-  // This stays as it is after a read that failed, until the next snapshot.
+  // A newer snapshot can arrive while an older one is still being read.
   const unread = reads
     .filter(({ behind }) => behind)
-    .map(({ turn, data }) => [turn.id, turn.revision, data?.revision].join())
+    .map(({ turn, data, failed }) =>
+      [turn.id, turn.revision, data?.revision, failed].join(),
+    )
     .join(" ");
   useEffect(() => readOn(), [unread]);
   return new Map(reads.map((read) => [read.turn.id, read]));

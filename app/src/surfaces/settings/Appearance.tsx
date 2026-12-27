@@ -2,7 +2,10 @@ import { Radio } from "@base-ui/react/radio";
 import { RadioGroup } from "@base-ui/react/radio-group";
 import type { ReactNode } from "react";
 import styles from "./Appearance.module.css";
-import { type Settings, useSettings } from "../../shell/settings.ts";
+import { layouts, type Settings, useSettings } from "../../shell/settings.ts";
+import { Bird } from "../../ui/Bird.tsx";
+import { Mark } from "../../ui/Mark.tsx";
+import { Dot } from "../../ui/Dot.tsx";
 import { Segmented } from "../../ui/Segmented.tsx";
 import { Group, Row } from "../../shell/Page.tsx";
 import { SettingsPage } from "./SettingsPage.tsx";
@@ -15,6 +18,7 @@ const themes = [
 
 const airs = [
   { value: "paper", name: "Paper" },
+  { value: "linen", name: "Linen" },
   { value: "night", name: "Night" },
   { value: "sky", name: "Sky" },
 ] as const;
@@ -36,59 +40,133 @@ export function Appearance() {
   const { theme, air } = settings;
   return (
     <SettingsPage name="Appearance">
-      <Group title="Theme" note="System follows this device.">
-        <Looks
-          label="Theme"
-          value={theme}
-          choices={themes}
-          onChange={(theme) => change({ theme })}
-          preview={(of) => (
-            <>
-              {of !== "dark" && <Preview theme="light" air={air} />}
-              {of !== "light" && <Preview theme="dark" air={air} />}
-            </>
-          )}
-        />
-      </Group>
-      <Group title="Backdrop" note="What the window is set in.">
-        <Looks
-          label="Backdrop"
-          value={air}
-          choices={airs}
-          onChange={(air) => change({ air })}
-          preview={(of) => <Preview theme={theme} air={of} />}
-        />
-      </Group>
-      <Group title="Text">
-        <Row name="Size">
-          <Segmented
-            label="Text size"
-            value={settings.size}
-            choices={sizes}
-            onChange={(size) => change({ size })}
-          />
-        </Row>
-        <Row name="Font">
-          <Segmented
-            label="Font"
-            value={settings.font}
-            choices={fonts}
-            onChange={(font) => change({ font })}
-          />
-        </Row>
-        <Row name="Messages" note="How wide a conversation reads">
-          <Segmented
-            label="Message width"
-            value={settings.width}
-            choices={[
-              { value: "column", name: "Column" },
-              { value: "full", name: "Full width" },
-            ]}
-            onChange={(width) => change({ width })}
-          />
-        </Row>
-      </Group>
+      <div className={styles.appearance}>
+        <div className={styles.controls}>
+          <Group title="Theme">
+            <Looks
+              label="Theme"
+              value={theme}
+              choices={themes}
+              onChange={(theme) => change({ theme })}
+              preview={(of) => (
+                <>
+                  {of !== "dark" && <Preview theme="light" air={air} />}
+                  {of !== "light" && <Preview theme="dark" air={air} />}
+                </>
+              )}
+            />
+          </Group>
+          <Group title="Backdrop">
+            <Looks
+              label="Backdrop"
+              value={air}
+              choices={airs}
+              onChange={(air) => change({ air })}
+              preview={(of) => <Preview theme={theme} air={of} />}
+            />
+          </Group>
+          <Group title="Text and layout">
+            <Row name="Contrast">
+              <Segmented
+                label="Contrast"
+                value={settings.contrast}
+                choices={[
+                  { value: "standard", name: "Standard" },
+                  { value: "higher", name: "Higher" },
+                ]}
+                onChange={(contrast) => change({ contrast })}
+              />
+            </Row>
+            <Row name="Size">
+              <Segmented
+                label="Text size"
+                value={settings.size}
+                choices={sizes}
+                onChange={(size) => change({ size })}
+              />
+            </Row>
+            <Row name="Font">
+              <Segmented
+                label="Font"
+                value={settings.font}
+                choices={fonts}
+                onChange={(font) => change({ font })}
+              />
+            </Row>
+            <Row name="Messages">
+              <Segmented
+                label="Message width"
+                value={settings.width}
+                choices={[
+                  { value: "column", name: "Column" },
+                  { value: "full", name: "Full width" },
+                ]}
+                onChange={(width) => change({ width })}
+              />
+            </Row>
+            <Row name="Session list">
+              <Segmented
+                label="Session list layout"
+                value={settings.density}
+                choices={layouts}
+                onChange={(density) => change({ density })}
+              />
+            </Row>
+          </Group>
+        </div>
+        <Sample settings={settings} />
+      </div>
     </SettingsPage>
+  );
+}
+
+// Show the chosen type at reading size, with example content only.
+function Sample({ settings }: { settings: Settings }) {
+  return (
+    <section className={styles.sample} aria-label="Preview">
+      <h2>Preview</h2>
+      <div className={styles.window} aria-hidden>
+        <div className={styles.sessions}>
+          <b>Today</b>
+          {[
+            ["reviewer", "Review changes", "10:42"],
+            ["docs-writer", "Release notes", "09:16"],
+            ["qa-runner", "Run tests", "08:55"],
+          ].map(([name, title, time]) => (
+            <div key={name}>
+              <Mark name={name} />
+              <span>{title}</span>
+              {settings.density === "detailed" && (
+                <small>
+                  {name} · {time}
+                </small>
+              )}
+            </div>
+          ))}
+        </div>
+        <div className={styles.chat}>
+          <div className={styles.head}>
+            <Bird name="reviewer" size={44} />
+            <b>
+              Review changes<small>reviewer</small>
+            </b>
+          </div>
+          <div className={styles.messages} data-width={settings.width}>
+            <p>Is the fix ready to merge?</p>
+            <small>Read 2 files · 4s</small>
+            <p>
+              The retry logic looks good. I’d add one test for a timeout before
+              merging.
+            </p>
+            <code>retry.test.ts</code>
+            <span>
+              <Dot state="waiting" silent /> Needs you
+            </span>
+          </div>
+        </div>
+      </div>
+      <p>Changes are saved on this device.</p>
+    </section>
   );
 }
 
@@ -109,6 +187,7 @@ function Looks<Value extends string>({
   return (
     <RadioGroup
       className={styles.looks}
+      data-backdrops={label === "Backdrop" || undefined}
       aria-label={label}
       value={value}
       onValueChange={onChange}

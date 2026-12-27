@@ -6,7 +6,7 @@ import {
   useLocation,
   useParams,
 } from "@tanstack/react-router";
-import { SquarePen } from "lucide-react";
+import { SquarePen, Star } from "lucide-react";
 import { useState } from "react";
 import { type Agent, fresh, type SessionCounts } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
@@ -39,6 +39,7 @@ import { UsageError } from "../usage/Usage.tsx";
 import { periodName } from "../usage/period.ts";
 import { tokenDetails, usePeriod, useUsage } from "../usage/useUsage.ts";
 import { AgentCard } from "./AgentCard.tsx";
+import { Favorite } from "./Favorite.tsx";
 import cardStyles from "./AgentCard.module.css";
 import styles from "./Agents.module.css";
 import { moodOf } from "./mood.ts";
@@ -81,7 +82,10 @@ export function Agents() {
   const covered = !useLocation().pathname.endsWith("/agents");
   const usage = useUsage(space, { covered });
   const [period] = usePeriod();
-  const [{ agentsAs }, change] = useSettings();
+  const [{ agentsAs, favorites }, change] = useSettings();
+  const starred = new Set(favorites[space]);
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const total = agents.filter((agent) => starred.has(agent.id)).length;
   const found = useSpace();
   const me = useMe();
   const edits = found && editsIn(me, found);
@@ -98,6 +102,7 @@ export function Agents() {
   const shown = counted(agents, byAgent(counts), usage.byAgent, [])
     .filter(
       ({ agent }) =>
+        (!onlyFavorites || starred.has(agent.id)) &&
         (!harness || agent.harness === harness) &&
         finds(sought, [
           agent.name,
@@ -139,6 +144,7 @@ export function Agents() {
       reset={() => {
         setSought("");
         setHarness("");
+        setOnlyFavorites(false);
       }}
       filters={
         <>
@@ -165,6 +171,19 @@ export function Agents() {
             choices={orders}
             onChange={setOrder}
           />
+          {(total > 0 || onlyFavorites) && (
+            <button
+              type="button"
+              className={styles.favorites}
+              aria-label="Favorites"
+              aria-pressed={onlyFavorites}
+              onClick={() => setOnlyFavorites(!onlyFavorites)}
+            >
+              <Icon glyph={Star} size={15} />
+              <span>Favorites</span>
+              {total}
+            </button>
+          )}
           <span className={page.end}>
             {/* Of cards, only those in the order of it tell what was asked. */}
             {(!cards || ["requests", "failed", "tokens"].includes(order)) && (
@@ -238,6 +257,7 @@ function Card({ row, order, now }: { row: Counted; order: Order; now: Date }) {
       }
       bird={agent.name}
       description={agent.description}
+      favorite={<Favorite agent={agent} />}
       model={agent.model}
       aside={said(row, order)}
       state={moodOf(stats, now)}
@@ -305,6 +325,7 @@ function Row({ row: { agent, stats, asked } }: { row: Counted }) {
   return (
     <div role="row" className={table.row}>
       <span role="cell" className={table.name}>
+        <Favorite agent={agent} />
         <Mark name={agent.name} size={18} busy={!!stats?.running} />
         <span className={table.lines}>
           <Link

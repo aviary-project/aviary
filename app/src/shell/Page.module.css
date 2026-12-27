@@ -94,6 +94,10 @@
   padding: 12px var(--gutter) 64px;
   overflow-wrap: anywhere;
 
+  &[data-wide] {
+    max-width: 1460px;
+  }
+
   header:has(> nav) + .scroll > & {
     padding-top: 28px;
   }

@@ -42,6 +42,16 @@
   }
 }
 
+.portrait {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--ground);
+}
+
 /* What the session is about, over who is at it. */
 .title {
   display: grid;
@@ -75,7 +85,7 @@
   & > small {
     flex: 0 1 auto;
     overflow: hidden;
-    color: var(--ink-4);
+    color: var(--ink-3);
     font: inherit;
     text-overflow: ellipsis;
 
@@ -99,6 +109,9 @@
   flex: none;
   align-items: center;
   gap: 3px;
+  & > button:first-child {
+    margin-right: 5px;
+  }
 }
 
 .toggle {
@@ -112,7 +125,7 @@
   border: 0;
   border-radius: 9px;
   background: none;
-  color: var(--ink-3);
+  color: var(--ink-2);
   font: var(--text-row);
   font-weight: 500;
   transition:
@@ -126,8 +139,12 @@
   }
 
   & > b {
-    color: var(--ink-3);
-    font-weight: 500;
+    padding: 0 5px;
+    border-radius: 5px;
+    background: var(--fill-2);
+    color: var(--ink-2);
+    font: var(--text-small);
+    font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
 
@@ -320,6 +337,12 @@
   }
 }
 
+@container conversation (width < 956px) {
+  .toggle:not([data-counts]) > span {
+    display: none;
+  }
+}
+
 @container conversation (width < 760px) {
   .toggle > span {
     display: none;
@@ -347,6 +370,15 @@
 }
 
 @container conversation (width < 480px) {
+  .portrait {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    & svg {
+      width: 26px;
+      height: auto;
+    }
+  }
   .head {
     gap: 9px;
     padding: 0 6px 0 14px;

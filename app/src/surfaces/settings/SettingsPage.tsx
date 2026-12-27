@@ -33,6 +33,7 @@ export function SettingsPage({
   });
   return (
     <Page
+      wide={name === "Appearance"}
       label={name}
       title="Settings"
       tools={

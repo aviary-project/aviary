@@ -11,6 +11,7 @@ import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { editsIn } from "../../shell/roles.ts";
+import { Favorite } from "./Favorite.tsx";
 import { Bird } from "../../ui/Bird.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { CopyButton } from "../../ui/CopyButton.tsx";
@@ -69,6 +70,7 @@ export function AgentView() {
             title={agent.name}
             tools={
               <>
+                <Favorite agent={agent} />
                 {found && editsIn(me, found) && (
                   <Link
                     to="/s/$space/agents/$agent/edit"

@@ -1,4 +1,4 @@
-import { ArrowUp, Square } from "lucide-react";
+import { ArrowUp, ArrowUpLeft, Square } from "lucide-react";
 import {
   type ReactNode,
   useEffect,
@@ -78,13 +78,22 @@ export function Composer({
   useEffect(() => {
     const area = field.current!;
     let width = area.clientWidth;
+    let frame: number | undefined;
     const sized = new ResizeObserver(() => {
-      if (area.clientWidth === width) return;
-      width = area.clientWidth;
-      fit(area);
+      if (area.clientWidth === width || frame !== undefined) return;
+      // A change of height also resizes the thread. Let both observers
+      // finish measuring before applying the new height.
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        width = area.clientWidth;
+        fit(area);
+      });
     });
     sized.observe(area);
-    return () => sized.disconnect();
+    return () => {
+      sized.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
   }, []);
 
   // Whether files are dragged over the form, which takes them.
@@ -217,7 +226,8 @@ export function Composer({
                 write(offer);
               }}
             >
-              {offer}
+              <Icon glyph={ArrowUpLeft} size={14} />
+              <span>{offer}</span>
             </button>
           </li>
         ))}

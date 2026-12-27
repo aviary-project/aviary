@@ -64,4 +64,22 @@
       }
     }
   }
+  @media (max-width: 460px) {
+    gap: 12px;
+    justify-content: space-between;
+
+    & a {
+      gap: 4px;
+      font: var(--text-row);
+      font-weight: 500;
+    }
+  }
+
+  @media (max-width: 380px) {
+    gap: 8px;
+
+    & a > span {
+      display: none;
+    }
+  }
 }

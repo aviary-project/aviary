@@ -181,6 +181,33 @@
   );
 }
 
+/* A warm sheet for reading, even where no backdrop is visible. */
+[data-air="linen"] {
+  --air: light-dark(#e8e0cf, #191611);
+  --desk: light-dark(#f3ecdc, #302b24);
+  --sheet: light-dark(#fdf9ef, #24211d);
+  --raised: light-dark(#fffdf6, #322e28);
+  --line: light-dark(#e8e0cf, #3d3931);
+  --line-2: light-dark(#d5ccb8, #534c42);
+  --ink-3: light-dark(#615e55, #aaa59d);
+}
+
+/* Lift secondary text and boundaries without changing the agent colors
+   or the meaning of a status. Include sheets with their own scheme. */
+:root[data-contrast="higher"],
+:root[data-contrast="higher"] [data-theme] {
+  --ink-1: light-dark(#070b11, #fff);
+  --ink-2: light-dark(#1e2732, #f2f3f5);
+  --ink-3: light-dark(#333e4b, #d4d9e0);
+  --ink-4: light-dark(#4b5661, #bac0c8);
+  --line: light-dark(#b0b4b9, #666b74);
+  --line-2: light-dark(#757980, #939ba6);
+  --fill-2: light-dark(rgb(20 24 31 / 11%), rgb(255 255 255 / 15%));
+  --canary-ink: light-dark(#684200, #ffdf88);
+  --green-ink: light-dark(#075e42, #74e3b7);
+  --red-ink: light-dark(#992923, #ffa7a1);
+}
+
 /* A narrow window is one sheet from edge to edge. */
 @media (max-width: 760px) {
   :root {

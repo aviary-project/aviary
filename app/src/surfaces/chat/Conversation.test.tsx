@@ -215,7 +215,9 @@ test("finds a request in earlier pages and moves focus to its turn", async () =>
   expect(list.getByText("No matches in loaded turns")).toBeTruthy();
   await user.click(list.getByRole("button", { name: "Load earlier turns" }));
   expect(
-    await list.findByText("Summarize incident 3 of last week."),
+    await list.findByRole("button", {
+      name: /Summarize incident 3 of last week/,
+    }),
   ).toBeTruthy();
   await user.clear(search);
   await user.keyboard("{ArrowDown}{ArrowDown}");

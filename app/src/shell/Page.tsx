@@ -9,19 +9,23 @@ export function Page({
   title,
   tools,
   tabs,
+  wide,
   children,
 }: {
   label?: string;
   title: string;
   tools?: ReactNode;
   tabs?: ReactNode;
+  wide?: boolean;
   children: ReactNode;
 }) {
   return (
     <section className={styles.page} aria-label={label ?? title}>
       <Heading title={title} tools={tools} tabs={tabs} />
       <div className={styles.scroll}>
-        <div className={styles.column}>{children}</div>
+        <div className={styles.column} data-wide={wide || undefined}>
+          {children}
+        </div>
       </div>
     </section>
   );
