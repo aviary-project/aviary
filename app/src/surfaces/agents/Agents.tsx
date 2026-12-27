@@ -18,7 +18,7 @@ import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
-import { editsIn } from "../../shell/roles.ts";
+import { changedBy, changes, editsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { Dot } from "../../ui/Dot.tsx";
 import { Find } from "../../ui/Find.tsx";
@@ -93,7 +93,6 @@ export function Agents() {
   const total = agents.filter((agent) => starred.has(agent.name)).length;
   const found = useSpace();
   const me = useMe();
-  const edits = found && editsIn(me, found);
   const [sought, setSought] = useState("");
   const [harness, setHarness] = useState("");
   const [order, setOrder] = useState<Order>("active");
@@ -131,8 +130,9 @@ export function Agents() {
       count={agents.length}
       shown={shown.length}
       pages
+      by={found && editsIn(me, found) ? changedBy(found, "agents") : undefined}
       adds={
-        edits
+        found && changes(me, found, "agents")
           ? linkOptions({ to: "/s/$space/agents/-/new", params: { space } })
           : undefined
       }

@@ -90,7 +90,7 @@ export function misnamed(
   if (given.length > most || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(given))
     return `Give at most ${most} lowercase letters, digits and dashes, with a letter or digit at both ends`;
   return held.some((other) => other.name === given)
-    ? "The space has one of this name already"
+    ? "There is one of this name already"
     : undefined;
 }
 

@@ -14,11 +14,11 @@ import type {
   Versioned,
 } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
-import { editsIn } from "../../shell/roles.ts";
+import { changedBy, changes, editsIn } from "../../shell/roles.ts";
 import { Field, TextInput } from "../../ui/Field.tsx";
 import { agentsQuery } from "../agents/queries.ts";
 import { providerCheckQuery } from "./checks.ts";
-import { Form } from "./Form.tsx";
+import { Form, Inventory } from "./Form.tsx";
 import { NameField } from "./NameField.tsx";
 import {
   latest,
@@ -49,8 +49,10 @@ export function Providers() {
   const { space } = useParams({ from: "/window/s/$space/manage/providers" });
   const { provider: chosen } = useParams({ strict: false });
   const api = useApi();
+  const me = useMe();
   // The route found the space.
-  const edits = editsIn(useMe(), useSpace()!);
+  const of = useSpace()!;
+  const edits = editsIn(me, of);
   const providers = useSuspenseQuery(providersQuery(api, space)).data;
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   return (
@@ -63,8 +65,9 @@ export function Providers() {
       items={providers}
       known={(provider) => [provider.name, provider.url]}
       chosen={chosen}
+      by={edits ? changedBy(of, "model_providers") : undefined}
       adds={
-        edits
+        changes(me, of, "model_providers")
           ? linkOptions({
               to: "/s/$space/manage/providers/-/new",
               params: { space },
@@ -105,14 +108,15 @@ export function OneProvider() {
   const api = useApi();
   const read = useSuspenseQuery(providerQuery(api, space, provider));
   const listed = useSuspenseQuery(providersQuery(api, space));
+  const me = useMe();
   // The route found the space.
-  const edits = editsIn(useMe(), useSpace()!);
-  if (edits) {
+  const of = useSpace()!;
+  const now = latest(listed, read);
+  if (changes(me, of, "model_providers", now ?? read.data.value)) {
     return (
       <ProviderForm key={`${provider}:${read.data.version}`} read={read.data} />
     );
   }
-  const now = latest(listed, read);
   // It was deleted while it was read.
   if (!now) throw notFound();
   return <ProviderView provider={now} />;
@@ -122,7 +126,10 @@ export function OneProvider() {
 // it carry.
 function ProviderView({ provider }: { provider: Provider }) {
   const navigate = useNavigate();
-  const agents = useSuspenseQuery(agentsQuery(useApi(), provider.space)).data;
+  const api = useApi();
+  const agents = useSuspenseQuery(agentsQuery(api, provider.space)).data;
+  const space = useSpace()!;
+  const edits = editsIn(useMe(), space);
   return (
     <View
       title={provider.name}
@@ -134,6 +141,15 @@ function ProviderView({ provider }: { provider: Provider }) {
       }
       users={usersOf(provider, agents)}
       at={provider.updated_at}
+      by={edits ? changedBy(space, "model_providers", provider) : undefined}
+      over={
+        edits && (
+          <Inventory
+            listed="models"
+            stored={providerCheckQuery(api, provider)}
+          />
+        )
+      }
     >
       <dt>URL</dt>
       <dd>

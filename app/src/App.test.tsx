@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, expect, test } from "vitest";
 import { exampleFetch } from "./example/fetch.ts";
+import { accessRules, me, spaces } from "./example/installation.ts";
 import { approve } from "./example/provider.ts";
 import type { Fetch } from "./platform/platform.ts";
 import { device, open, openToAnyone, sidebar } from "./testing.tsx";
@@ -184,16 +185,29 @@ test("tells an administrator where only Space resources make spaces", async () =
   expect(await screen.findByText(/Declare the first one/)).toBeTruthy();
 });
 
-test("tells whoever may create spaces how, and goes to the first one", async () => {
-  let created = false;
-  const send: Fetch = async (input, init) =>
-    String(input).endsWith("/v1/spaces") && !created
-      ? Response.json({ spaces: [], editable: true })
-      : exampleFetch(input, init);
-  const { history } = open("/", { send });
-  expect(await screen.findByText("aviary spaces create default")).toBeTruthy();
-  created = true;
-  // The person comes back from the terminal. What was read is not read again
+test("has whoever may create spaces create the first one", async () => {
+  const user = userEvent.setup();
+  me.admin = true;
+  spaces.splice(0);
+  accessRules.splice(0);
+  const { history } = open("/");
+  await user.click(await screen.findByRole("button", { name: "New space" }));
+  await user.type(
+    await screen.findByRole("textbox", { name: "Name" }),
+    "default{Enter}",
+  );
+  // It has no members yet.
+  expect(await screen.findByText("No access rules yet")).toBeTruthy();
+  expect(history.location.pathname).toBe("/s/default/manage/members");
+  expect(screen.getByRole("combobox", { name: /default/ })).toBeTruthy();
+});
+
+test("goes on to the first space that is made while there is none", async () => {
+  const had = spaces.splice(0);
+  const { history } = open("/");
+  expect(await screen.findByText("No spaces")).toBeTruthy();
+  spaces.push(...had);
+  // The person comes back to the window. What was read is not read again
   // within its first second.
   await waitFor(
     () => {
@@ -202,7 +216,6 @@ test("tells whoever may create spaces how, and goes to the first one", async () 
     },
     { timeout: 5000 },
   );
-  expect(screen.getByRole("combobox", { name: /default/ })).toBeTruthy();
 });
 
 test("opens to anyone where callers do not sign in, and names no one", async () => {

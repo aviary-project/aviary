@@ -86,6 +86,9 @@ type Space struct {
 	Atespace string
 	// Declared is set if a Space declares the space.
 	Declared bool
+	// Editable are the kinds of what the space holds that can be changed by hand
+	// while it is declared, such as "agents": all if it is nil.
+	Editable []string
 	// Access are the rules that give callers roles in the space, in the order
 	// of their names. A deleted space has none.
 	Access    []AccessRule

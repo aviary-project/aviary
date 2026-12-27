@@ -1,0 +1,21 @@
+.table {
+  --columns: minmax(0, 1fr) max-content;
+
+  & > [role="row"]:not(:first-child) {
+    min-height: 60px;
+  }
+}
+
+/* Who has the role, under the name of the rule. */
+.who {
+  overflow: hidden;
+  color: var(--ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  & code {
+    margin-right: 6px;
+    font: var(--text-code);
+    letter-spacing: 0;
+  }
+}

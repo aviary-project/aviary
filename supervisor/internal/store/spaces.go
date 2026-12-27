@@ -85,9 +85,10 @@ func (l LockedSpace) Create(ctx context.Context, atespace string, declared bool)
 	return spaceFrom(row), err
 }
 
-// Declare records whether a Space declares the space.
-func (l LockedSpace) Declare(ctx context.Context, id uuid.UUID, declared bool) error {
-	return l.queries.DeclareSpace(ctx, db.DeclareSpaceParams{ID: id, Declared: declared})
+// Declare records whether a Space declares the space, and as it says, which kinds
+// of what the space holds can be changed by hand: all if editable is nil.
+func (l LockedSpace) Declare(ctx context.Context, id uuid.UUID, declared bool, editable []string) error {
+	return l.queries.DeclareSpace(ctx, db.DeclareSpaceParams{ID: id, Declared: declared, Editable: editable})
 }
 
 // PutAccessRule creates the access rule in its space, or replaces the one of its
@@ -197,7 +198,8 @@ func (s *Store) SpaceInUse(ctx context.Context, id uuid.UUID) (bool, error) {
 
 func spaceFrom(row db.Space) Space {
 	return Space{
-		ID: row.ID, Name: row.Name, Atespace: row.Atespace, Declared: row.Declared, CreatedAt: row.CreatedAt, DeletedAt: row.DeletedAt,
+		ID: row.ID, Name: row.Name, Atespace: row.Atespace, Declared: row.Declared, Editable: row.Editable,
+		CreatedAt: row.CreatedAt, DeletedAt: row.DeletedAt,
 	}
 }
 
@@ -211,7 +213,8 @@ func spaceWithAccess(row db.SpaceAccess, err error) (Space, error) {
 		return Space{}, err
 	}
 	space := Space{
-		ID: row.ID, Name: row.Name, Atespace: row.Atespace, Declared: row.Declared, CreatedAt: row.CreatedAt, DeletedAt: row.DeletedAt,
+		ID: row.ID, Name: row.Name, Atespace: row.Atespace, Declared: row.Declared, Editable: row.Editable,
+		CreatedAt: row.CreatedAt, DeletedAt: row.DeletedAt,
 	}
 	return space, json.Unmarshal(row.Access, &space.Access)
 }

@@ -241,7 +241,8 @@ func manages(me v1.Me, session v1.Session) bool {
 	return me.Admin || actsOn(me, session)
 }
 
-// edits reports whether the caller may register what the space holds.
+// edits reports whether the caller may register what the space holds, but for what
+// only resources change: see refusal.
 func edits(me v1.Me, space v1.Space) bool {
 	return me.Admin || space.Role == "editor"
 }

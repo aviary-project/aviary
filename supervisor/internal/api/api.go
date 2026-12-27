@@ -96,20 +96,19 @@ func refusal(status int, code, message string) *apiError {
 }
 
 var (
-	errNotFound      = refusal(http.StatusNotFound, "not_found", "no such resource")
-	errStorageFull   = refusal(http.StatusTooManyRequests, "storage_full", "storage limit reached, free space before retrying")
-	errStorageRate   = refusal(http.StatusTooManyRequests, "storage_rate", "storage creation rate reached, retry later")
-	errSessionBusy   = refusal(http.StatusConflict, "session_busy", "the session has an unfinished turn")
-	errSessionOver   = refusal(http.StatusConflict, "session_ended", "the session has ended")
-	errSessionOpen   = refusal(http.StatusConflict, "session_not_ended", "the session has not ended: end it first")
-	errAgentGone     = refusal(http.StatusConflict, "agent_deleted", "the agent is deleted")
-	errInternal      = refusal(http.StatusInternalServerError, "internal", "internal error")
-	errNoBody        = refusal(http.StatusBadRequest, "invalid_request", "request body is required")
-	errNotJSON       = refusal(http.StatusUnsupportedMediaType, "unsupported_media_type", "the request body must be application/json")
-	errChanged       = refusal(http.StatusPreconditionFailed, "changed", "it changed since you read it: read it again")
-	errExists        = refusal(http.StatusPreconditionFailed, "exists", "there is one of the name already")
-	errDeclaredThere = refusal(http.StatusConflict, "declared", "a resource of the space's namespace declares it: change that instead")
-	errClientLeft    = refusal(statusClientLeft, "client_left", "the client went away before the answer")
+	errNotFound    = refusal(http.StatusNotFound, "not_found", "no such resource")
+	errStorageFull = refusal(http.StatusTooManyRequests, "storage_full", "storage limit reached, free space before retrying")
+	errStorageRate = refusal(http.StatusTooManyRequests, "storage_rate", "storage creation rate reached, retry later")
+	errSessionBusy = refusal(http.StatusConflict, "session_busy", "the session has an unfinished turn")
+	errSessionOver = refusal(http.StatusConflict, "session_ended", "the session has ended")
+	errSessionOpen = refusal(http.StatusConflict, "session_not_ended", "the session has not ended: end it first")
+	errAgentGone   = refusal(http.StatusConflict, "agent_deleted", "the agent is deleted")
+	errInternal    = refusal(http.StatusInternalServerError, "internal", "internal error")
+	errNoBody      = refusal(http.StatusBadRequest, "invalid_request", "request body is required")
+	errNotJSON     = refusal(http.StatusUnsupportedMediaType, "unsupported_media_type", "the request body must be application/json")
+	errChanged     = refusal(http.StatusPreconditionFailed, "changed", "it changed since you read it: read it again")
+	errExists      = refusal(http.StatusPreconditionFailed, "exists", "there is one of the name already")
+	errClientLeft  = refusal(statusClientLeft, "client_left", "the client went away before the answer")
 )
 
 // New returns the API handler and a function that waits for its change

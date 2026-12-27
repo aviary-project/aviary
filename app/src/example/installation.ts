@@ -1,13 +1,16 @@
 // An example of an installation, for development without one and for tests.
-import type {
-  Agent,
-  McpServer,
-  Me,
-  Provider,
-  SecretStore,
-  Space,
+import {
+  type AccessRule,
+  type Agent,
+  type Kind,
+  kinds,
+  type McpServer,
+  type Me,
+  type Provider,
+  type SecretStore,
+  type Space,
 } from "../client/api.ts";
-import type { Handler } from "./answer.ts";
+import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { issuer } from "./provider.ts";
 
 export const me: Me = {
@@ -26,30 +29,62 @@ export const me: Me = {
   },
 };
 
+// Every kind of what a space holds can be changed by hand.
+export const editable = Object.keys(kinds) as Kind[];
+
+const at = {
+  created_at: "2026-12-01T09:00:00Z",
+  updated_at: "2026-12-01T09:00:00Z",
+};
+
 export const spaces: Space[] = Object.entries(me.roles ?? {}).map(
-  ([name, role]) => ({ name, created_at: "2026-12-01T09:00:00Z", role }),
+  ([name, role]) => ({ name, created_at: at.created_at, role, editable }),
+);
+
+// Who has a role in each space: the groups of its name.
+export const accessRules: (AccessRule & { space: string })[] = spaces.flatMap(
+  ({ name: space }) => [
+    {
+      space,
+      name: "leads",
+      role: "editor",
+      claim: "groups",
+      values: [`${space}-leads`],
+      ...at,
+    },
+    {
+      space,
+      name: "team",
+      role: "member",
+      claim: "groups",
+      values: [space, "contractors"],
+      ...at,
+    },
+  ],
 );
 
 // The secret stores of the spaces that have one, of which the person edits two.
 // One has another besides.
-export const secretStores: Record<string, SecretStore[]> = Object.fromEntries(
-  ["payments", "platform", "support"].map((space) => [
-    space,
-    [
-      ...(space === "platform" ? [storeAt("shared", "shared/models")] : []),
-      storeAt("vault", `${space}/aviary`),
-    ],
-  ]),
-);
+export const secretStores: (SecretStore & { space: string })[] = [
+  storeAt("payments", "vault"),
+  storeAt("platform", "shared", "shared/models"),
+  storeAt("platform", "vault"),
+  storeAt("support", "vault"),
+];
 
-function storeAt(name: string, path: string): SecretStore {
+function storeAt(space: string, name: string, path = `${space}/aviary`) {
+  const address = "https://vault.example.com";
+  // Of the token, it tells that there is one.
+  const token = { secret: { stored: true as const } };
   return {
+    space,
     name,
-    vault: { address: "https://vault.example.com", mount: "secret", path },
-    created_at: "2026-12-01T09:00:00Z",
-    updated_at: "2026-12-01T09:00:00Z",
+    vault: { address, mount: "secret", path, token },
+    ...at,
   };
 }
+
+const stores = new Set(secretStores.map(({ space }) => space));
 
 // An agent's name, description, harness, model and MCP servers.
 type Registered = [string, string, string, string, string[]];
@@ -226,7 +261,7 @@ export const mcpServers: McpServer[] = Object.entries(registered).flatMap(
             headers: [
               {
                 name: "authorization",
-                ...(space in secretStores
+                ...(stores.has(space)
                   ? { store_ref: { name: "vault", key: name } }
                   : { secret: { stored: true as const } }),
               },
@@ -242,7 +277,7 @@ export const mcpServers: McpServer[] = Object.entries(registered).flatMap(
 export const providers: Provider[] = Object.entries(registered).flatMap(
   ([space, rows]) => {
     if (rows.length === 0) return [];
-    const stored = space in secretStores;
+    const stored = stores.has(space);
     const at = { created_at: "2026-12-01T09:00:00Z" };
     const listed: Omit<Provider, "space" | "updated_at">[] = [
       {
@@ -291,10 +326,30 @@ export const providers: Provider[] = Object.entries(registered).flatMap(
 // name.
 export const missingKeys = ["pagerduty"];
 
-// Answers who the caller is and the spaces that they see.
+// Answers who the caller is and the spaces that they see, and creates and
+// deletes spaces for an administrator.
 export const introduce: Handler = (url, init) => {
-  if ((init?.method ?? "GET") !== "GET") return null;
-  if (url.pathname === "/v1/me") return Response.json(me);
-  if (url.pathname === "/v1/spaces") return Response.json({ spaces });
-  return null;
+  const method = init?.method ?? "GET";
+  if (method === "GET") {
+    if (url.pathname === "/v1/me") return Response.json(me);
+    if (url.pathname === "/v1/spaces")
+      return Response.json({ spaces, editable: me.admin });
+    return null;
+  }
+  const asked = /^\/v1\/spaces\/([^/]+)$/.exec(url.pathname);
+  if (!asked) return null;
+  if (!me.admin) return forbidden();
+  const name = decodeURIComponent(asked[1]!);
+  const had = spaces.findIndex((space) => space.name === name);
+  if (method === "DELETE") {
+    if (had < 0) return notFound(`no space named "${name}"`);
+    if (spaces[had]!.declared)
+      return refused(409, "declared", "a Space resource declares the space");
+    spaces.splice(had, 1);
+    return new Response(null, { status: 204 });
+  }
+  if (had >= 0) return refused(412, "exists", "there is one of the name");
+  const space = { name, created_at: new Date().toISOString(), editable };
+  spaces.push(space);
+  return Response.json(space, { status: 201 });
 };

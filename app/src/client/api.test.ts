@@ -328,7 +328,7 @@ test("lists the model providers and the secret stores of a space, and checks a s
   ];
   const stores = answering(() => Response.json({ secret_stores }));
   expect(
-    await new Api("http://api.test", stores.send).secretStores("team a"),
+    await new Api("http://api.test", stores.send).secretStores("team a").list(),
   ).toEqual(secret_stores);
   expect(stores.requests[0]!.url).toBe(
     "http://api.test/v1/spaces/team%20a/secret-stores",
@@ -337,10 +337,9 @@ test("lists the model providers and the secret stores of a space, and checks a s
   const check = { reached: true, keys: [{ key: "openai", present: false }] };
   const checking = answering(() => Response.json(check));
   expect(
-    await new Api("http://api.test", checking.send).checkStore(
-      "team a",
-      "vault",
-    ),
+    await new Api("http://api.test", checking.send)
+      .secretStores("team a")
+      .check("vault"),
   ).toEqual(check);
   const [request] = checking.requests;
   expect(request!.method).toBe("POST");

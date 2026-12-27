@@ -15,6 +15,9 @@ create table spaces (
     atespace text not null unique,
     -- Whether a Space declares the space. The others are managed by hand.
     declared boolean not null,
+    -- The kinds of what a declared space holds that can be changed by hand, too:
+    -- all if it is null.
+    editable text[],
     created_at timestamptz not null default now(),
     deleted_at timestamptz,
     -- Set once the space's resources and atespace have been removed.

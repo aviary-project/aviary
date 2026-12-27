@@ -449,7 +449,7 @@ test("takes a name that the space can have and has not, whatever people call the
   await user.clear(name);
   await user.type(name, "refund-helper");
   expect(
-    within(form).getByText("The space has one of this name already"),
+    within(form).getByText("There is one of this name already"),
   ).toBeTruthy();
   // A name of the app's own paths is one as any other.
   await user.clear(name);

@@ -15,13 +15,14 @@ import table from "../../ui/Table.module.css";
 import { outcome, type providerCheckQuery } from "./checks.ts";
 import { Answers, Used } from "./Form.tsx";
 import { ConnectionTabs } from "./ConnectionTabs.tsx";
+import { Declared } from "./Declared.tsx";
 import { Directory } from "./Directory.tsx";
 import styles from "./Registry.module.css";
 
 // What a space has registered of a kind, in a table: where each is, what
 // goes with the requests to it, how many agents use it, and for the space's
 // editors, who check it, how it answers.
-export function Registry<Item extends { name: string }>({
+export function Registry<Item extends { name: string; declared?: boolean }>({
   title,
   none,
   about,
@@ -30,6 +31,7 @@ export function Registry<Item extends { name: string }>({
   known,
   chosen,
   adds,
+  by,
   line,
   listed,
 }: {
@@ -41,6 +43,7 @@ export function Registry<Item extends { name: string }>({
   known: (item: Item) => (string | undefined)[];
   chosen?: string;
   adds?: LinkOptions;
+  by?: string;
   listed: "models" | "tools";
   line: (item: Item) => {
     to: LinkOptions;
@@ -86,6 +89,7 @@ export function Registry<Item extends { name: string }>({
       about={about}
       kind={providers ? "provider" : "server"}
       adds={adds}
+      by={by}
       reset={() => {
         setSought("");
         setFilter("all");
@@ -150,13 +154,20 @@ export function Registry<Item extends { name: string }>({
                     <Icon glyph={glyph} />
                   </span>
                   <span className={table.lines}>
-                    <Link
-                      {...to}
-                      className={table.link}
-                      aria-current={item.name === chosen ? "true" : undefined}
-                    >
-                      {item.name}
-                    </Link>
+                    <span className={styles.named}>
+                      <Link
+                        {...to}
+                        className={table.link}
+                        aria-current={item.name === chosen ? "true" : undefined}
+                      >
+                        {item.name}
+                      </Link>
+                      {item.declared && (
+                        <Declared
+                          kind={providers ? "model_providers" : "mcp_servers"}
+                        />
+                      )}
+                    </span>
                     <code title={where}>{where}</code>
                   </span>
                 </span>

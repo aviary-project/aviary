@@ -11,6 +11,12 @@
   }
 }
 
+/* What changes the list in place of the person. */
+.by {
+  color: var(--ink-3);
+  font: var(--text-row);
+}
+
 /* So does what would be beside the list, where there is no room for both. */
 @container work (width < 900px) {
   .both > :first-child:has(+ *) {

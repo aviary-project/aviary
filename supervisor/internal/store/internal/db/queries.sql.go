@@ -746,7 +746,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 }
 
 const createSpace = `-- name: CreateSpace :one
-insert into spaces (id, name, atespace, declared) values ($1, $2, $3, $4) returning id, name, atespace, declared, created_at, deleted_at, emptied_at
+insert into spaces (id, name, atespace, declared) values ($1, $2, $3, $4) returning id, name, atespace, declared, editable, created_at, deleted_at, emptied_at
 `
 
 type CreateSpaceParams struct {
@@ -769,6 +769,7 @@ func (q *Queries) CreateSpace(ctx context.Context, arg CreateSpaceParams) (Space
 		&i.Name,
 		&i.Atespace,
 		&i.Declared,
+		&i.Editable,
 		&i.CreatedAt,
 		&i.DeletedAt,
 		&i.EmptiedAt,
@@ -957,16 +958,17 @@ func (q *Queries) CreateTurnRequest(ctx context.Context, arg CreateTurnRequestPa
 }
 
 const declareSpace = `-- name: DeclareSpace :exec
-update spaces set declared = $1 where id = $2
+update spaces set declared = $1, editable = $2 where id = $3
 `
 
 type DeclareSpaceParams struct {
 	Declared bool
+	Editable []string
 	ID       uuid.UUID
 }
 
 func (q *Queries) DeclareSpace(ctx context.Context, arg DeclareSpaceParams) error {
-	_, err := q.db.Exec(ctx, declareSpace, arg.Declared, arg.ID)
+	_, err := q.db.Exec(ctx, declareSpace, arg.Declared, arg.Editable, arg.ID)
 	return err
 }
 
@@ -1212,7 +1214,7 @@ func (q *Queries) DeletedAgents(ctx context.Context) ([]uuid.UUID, error) {
 }
 
 const deletedSpaces = `-- name: DeletedSpaces :many
-select id, name, atespace, declared, created_at, deleted_at, emptied_at from spaces where deleted_at is not null and emptied_at is null order by deleted_at
+select id, name, atespace, declared, editable, created_at, deleted_at, emptied_at from spaces where deleted_at is not null and emptied_at is null order by deleted_at
 `
 
 // Lists the deleted spaces in which something may be left.
@@ -1230,6 +1232,7 @@ func (q *Queries) DeletedSpaces(ctx context.Context) ([]Space, error) {
 			&i.Name,
 			&i.Atespace,
 			&i.Declared,
+			&i.Editable,
 			&i.CreatedAt,
 			&i.DeletedAt,
 			&i.EmptiedAt,
@@ -2399,7 +2402,7 @@ func (q *Queries) GetSession(ctx context.Context, id uuid.UUID) (Session, error)
 }
 
 const getSpace = `-- name: GetSpace :one
-select id, name, atespace, declared, created_at, deleted_at, emptied_at, access from space_access where id = $1
+select id, name, atespace, declared, editable, created_at, deleted_at, emptied_at, access from space_access where id = $1
 `
 
 func (q *Queries) GetSpace(ctx context.Context, id uuid.UUID) (SpaceAccess, error) {
@@ -2410,6 +2413,7 @@ func (q *Queries) GetSpace(ctx context.Context, id uuid.UUID) (SpaceAccess, erro
 		&i.Name,
 		&i.Atespace,
 		&i.Declared,
+		&i.Editable,
 		&i.CreatedAt,
 		&i.DeletedAt,
 		&i.EmptiedAt,
@@ -2419,7 +2423,7 @@ func (q *Queries) GetSpace(ctx context.Context, id uuid.UUID) (SpaceAccess, erro
 }
 
 const getSpaceNamed = `-- name: GetSpaceNamed :one
-select id, name, atespace, declared, created_at, deleted_at, emptied_at, access from space_access where name = $1 and deleted_at is null
+select id, name, atespace, declared, editable, created_at, deleted_at, emptied_at, access from space_access where name = $1 and deleted_at is null
 `
 
 func (q *Queries) GetSpaceNamed(ctx context.Context, name string) (SpaceAccess, error) {
@@ -2430,6 +2434,7 @@ func (q *Queries) GetSpaceNamed(ctx context.Context, name string) (SpaceAccess, 
 		&i.Name,
 		&i.Atespace,
 		&i.Declared,
+		&i.Editable,
 		&i.CreatedAt,
 		&i.DeletedAt,
 		&i.EmptiedAt,
@@ -4255,7 +4260,7 @@ func (q *Queries) ListSortedSessions(ctx context.Context, arg ListSortedSessions
 }
 
 const listSpaces = `-- name: ListSpaces :many
-select id, name, atespace, declared, created_at, deleted_at, emptied_at, access from space_access where deleted_at is null order by name
+select id, name, atespace, declared, editable, created_at, deleted_at, emptied_at, access from space_access where deleted_at is null order by name
 `
 
 func (q *Queries) ListSpaces(ctx context.Context) ([]SpaceAccess, error) {
@@ -4272,6 +4277,7 @@ func (q *Queries) ListSpaces(ctx context.Context) ([]SpaceAccess, error) {
 			&i.Name,
 			&i.Atespace,
 			&i.Declared,
+			&i.Editable,
 			&i.CreatedAt,
 			&i.DeletedAt,
 			&i.EmptiedAt,

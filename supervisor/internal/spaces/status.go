@@ -37,6 +37,9 @@ const (
 	reasonNoSpace    = "NoSpace"
 	// Something failed, and is tried again.
 	reasonFailed = "Failed"
+	// The space holds something that no resource declares, of a kind that only
+	// resources change.
+	reasonUndeclared = "Undeclared"
 )
 
 // errNoSpace means that a resource is in a namespace without a Space, which
@@ -53,20 +56,33 @@ func unready(reason string, why error) metav1.Condition {
 	return metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: reason, Message: why.Error()}
 }
 
-// maxListed limits the resources that the condition of a Space names.
-const maxListed = 20
+// contentReady is the condition of a Space that the space holds what the other
+// resources of its namespace declare, and of the kinds that only resources change
+// nothing else. lacking are the resources that are not Ready, and undeclared what
+// else the space holds.
+func contentReady(lacking, undeclared []string) metav1.Condition {
+	condition := metav1.Condition{Type: "ContentReady", Status: metav1.ConditionFalse, Reason: reasonDependency}
+	switch {
+	case len(lacking) > 0:
+		condition.Message = "not ready: " + listed(lacking)
+	case len(undeclared) > 0:
+		condition.Reason = reasonUndeclared
+	default:
+		condition.Status, condition.Reason = metav1.ConditionTrue, "Ready"
+	}
+	if len(undeclared) > 0 {
+		condition.Message = strings.TrimPrefix(condition.Message+"; no resource declares: "+listed(undeclared), "; ")
+	}
+	return condition
+}
 
-// contentReady is the condition of a Space that all other resources of its
-// namespace are Ready but those that lack something.
-func contentReady(lacking []string) metav1.Condition {
-	if len(lacking) == 0 {
-		return metav1.Condition{Type: "ContentReady", Status: metav1.ConditionTrue, Reason: "Ready"}
+// listed names the first few of the things.
+func listed(things []string) string {
+	const most = 20
+	if more := len(things) - most; more > 0 {
+		things = append(slices.Clone(things[:most]), fmt.Sprintf("%d more", more))
 	}
-	message := "not ready: " + strings.Join(lacking[:min(len(lacking), maxListed)], ", ")
-	if more := len(lacking) - maxListed; more > 0 {
-		message += fmt.Sprintf(" and %d more", more)
-	}
-	return metav1.Condition{Type: "ContentReady", Status: metav1.ConditionFalse, Reason: reasonDependency, Message: message}
+	return strings.Join(things, ", ")
 }
 
 // outcome is what came of making a space what the resources of its namespace
@@ -127,8 +143,23 @@ func (r *Reconciler) tell(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.record(ctx, Resource, declares, last.space.Atespace, contentReady(lacking))
+	_, err = r.record(ctx, Resource, declares, last.space.Atespace, contentReady(lacking, last.undeclared()))
 	return err
+}
+
+// undeclared returns what the space holds of the kinds that only resources change,
+// and that none declares.
+func (o outcome) undeclared() []string {
+	var undeclared []string
+	for _, kind := range kinds {
+		if o.space.Editable == nil || slices.Contains(o.space.Editable, kind.named().Listed) {
+			continue
+		}
+		for _, name := range o.differs[kind.resource()].others {
+			undeclared = append(undeclared, kind.named().Resource+" "+name)
+		}
+	}
+	return undeclared
 }
 
 // report records on the resources that declare what the space holds whether they

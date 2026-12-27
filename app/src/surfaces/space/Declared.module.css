@@ -1,0 +1,8 @@
+/* Over the link of the row, for the pointer to rest on it. */
+.declared {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  flex: none;
+  color: var(--ink-4);
+}

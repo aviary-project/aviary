@@ -19,7 +19,14 @@ export const serversQuery = (api: Api, space: string) =>
 export const storesQuery = (api: Api, space: string) =>
   queryOptions({
     queryKey: ["secret-stores", space],
-    queryFn: ({ signal }) => api.secretStores(space, signal),
+    queryFn: ({ signal }) => api.secretStores(space).list(signal),
+  });
+
+// The rules that give callers their roles in a space, which its editors read.
+export const rulesQuery = (api: Api, space: string) =>
+  queryOptions({
+    queryKey: ["access-rules", space],
+    queryFn: ({ signal }) => api.accessRules(space).list(signal),
   });
 
 // What a check of a secret store finds, which the space's editors ask for. It
@@ -27,7 +34,7 @@ export const storesQuery = (api: Api, space: string) =>
 export const storeCheckQuery = (api: Api, space: string, store: string) =>
   queryOptions({
     queryKey: ["store-check", space, store],
-    queryFn: ({ signal }) => api.checkStore(space, store, signal),
+    queryFn: ({ signal }) => api.secretStores(space).check(store, signal),
     gcTime: 0,
   });
 
@@ -47,6 +54,24 @@ export const serverQuery = (api: Api, space: string, name: string) =>
   queryOptions({
     queryKey: ["mcp-server", space, name],
     queryFn: ({ signal }) => api.mcpServers(space).read(name, signal),
+    staleTime: Infinity,
+    gcTime: 0,
+  });
+
+// A secret store and an access rule as they are when a form of them opens,
+// likewise.
+export const storeQuery = (api: Api, space: string, name: string) =>
+  queryOptions({
+    queryKey: ["secret-store", space, name],
+    queryFn: ({ signal }) => api.secretStores(space).read(name, signal),
+    staleTime: Infinity,
+    gcTime: 0,
+  });
+
+export const ruleQuery = (api: Api, space: string, name: string) =>
+  queryOptions({
+    queryKey: ["access-rule", space, name],
+    queryFn: ({ signal }) => api.accessRules(space).read(name, signal),
     staleTime: Infinity,
     gcTime: 0,
   });

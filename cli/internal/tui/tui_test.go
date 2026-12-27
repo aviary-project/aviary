@@ -239,7 +239,7 @@ func shows(t *testing.T, a *app, texts ...string) {
 }
 
 var (
-	team  = v1.Space{Name: "team-a", Role: "editor"}
+	team  = v1.Space{Name: "team-a", Role: "editor", Editable: []string{"access_rules", "secret_stores", "model_providers", "mcp_servers", "agents"}}
 	vault = v1.SecretStore{Name: "vault", Vault: v1.VaultSecret{
 		Address: "https://vault.example.com", Mount: "secret", Path: "team-a/aviary", Token: &v1.Credential{Secret: &v1.Secret{Stored: true}},
 	}}
@@ -625,6 +625,40 @@ func TestTheAnswerIsForWhatWasAsked(t *testing.T) {
 	shows(t, a, "The agent was deleted.")
 	press(t, a, "esc")
 	shows(t, a, "translator")
+}
+
+// What a resource declares is changed there, and so is every one of a kind that the
+// space's editors do not change by hand.
+func TestWhatOnlyResourcesChange(t *testing.T) {
+	declared, space := reviewer, team
+	declared.Declared, space.Editable = true, []string{"agents"}
+	responses := installation()
+	responses["GET /v1/spaces"] = v1.Spaces{Spaces: []v1.Space{space}}
+	responses["GET /v1/spaces/team-a/agents"] = v1.Agents{Agents: []v1.Agent{declared}}
+	responses["GET /v1/spaces/team-a/agents/reviewer"] = declared
+	responses["GET /v1/spaces/team-a/secret-stores"] = v1.SecretStores{}
+	_, api := serve(t, responses)
+	a := open(t, api, "team-a")
+	press(t, a, "a")
+	shows(t, a, "by its Agent resource")
+	for _, key := range []string{"e", "d"} {
+		press(t, a, key)
+		shows(t, a, "Refused: its Agent resource declares it: change that instead.")
+	}
+	press(t, a, "n")
+	shows(t, a, "New agent")
+	press(t, a, "esc", "enter", "e")
+	shows(t, a, "Refused: its Agent resource declares it")
+	press(t, a, "esc", "esc", "p")
+	for _, key := range []string{"n", "e", "d"} {
+		press(t, a, key)
+		shows(t, a, "Refused: only ModelProvider resources change the space's model providers.")
+	}
+	if press(t, a, "?"); strings.Contains(screenOf(a), "register one") {
+		t.Errorf("the help tells how to register one:\n%s", screenOf(a))
+	}
+	press(t, a, "esc", "esc", "s")
+	shows(t, a, "Only SecretStore resources change the space's secret stores.")
 }
 
 // A space can have no secret store, or no longer the one that a value names. Its

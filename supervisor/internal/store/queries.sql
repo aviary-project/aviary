@@ -1673,7 +1673,7 @@ select * from space_access where name = @name and deleted_at is null;
 insert into spaces (id, name, atespace, declared) values (@id, @name, @atespace, @declared) returning *;
 
 -- name: DeclareSpace :exec
-update spaces set declared = @declared where id = @id;
+update spaces set declared = @declared, editable = sqlc.narg(editable) where id = @id;
 
 -- name: PutAccessRule :one
 insert into access_rules (space_id, name, role, claim, claim_values, declared)

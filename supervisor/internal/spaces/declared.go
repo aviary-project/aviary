@@ -267,8 +267,14 @@ func (d declaration) matches(space store.Space, found bool) bool {
 	case going(declares):
 		return true
 	default:
-		return found && space.Declared && marked(declares)
+		return found && space.Declared && marked(declares) && lockedAs(space, editableOf(declares))
 	}
+}
+
+// lockedAs reports whether the kinds that can be changed by hand in the space are
+// these.
+func lockedAs(space store.Space, editable []string) bool {
+	return (space.Editable == nil) == (editable == nil) && slices.Equal(space.Editable, editable)
 }
 
 // differences are how what a space holds differs from what the resources declare,
@@ -371,7 +377,7 @@ func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, s
 			return err
 		case declares == nil && found && space.Declared:
 			did, space.Declared = released, false
-			return locked.Declare(ctx, space.ID, false)
+			return locked.Declare(ctx, space.ID, false, nil)
 		case declares == nil:
 			// What has the name was made by hand, if anything has.
 			return nil
@@ -397,8 +403,11 @@ func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, s
 		case isNew:
 			did = created
 		case !space.Declared:
-			did, space.Declared = taken, true
-			if err := locked.Declare(ctx, space.ID, true); err != nil {
+			did = taken
+		}
+		if editable := editableOf(declares); !space.Declared || !lockedAs(space, editable) {
+			space.Declared, space.Editable = true, editable
+			if err := locked.Declare(ctx, space.ID, true, editable); err != nil {
 				return err
 			}
 		}

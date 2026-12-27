@@ -35,9 +35,41 @@ func declaring(plural string) schema.GroupVersionResource {
 // kinds are the kinds of what spaces hold.
 var kinds = []kind{accessRules, secretStores, modelProviders, mcpServers, agents}
 
+// Kind names a kind of what spaces hold: by the kind of its resources, as in
+// "ModelProvider", and as the API lists it, as in "model_providers".
+type Kind struct {
+	Resource, Listed string
+}
+
+// Kinds are the kinds of what spaces hold.
+func Kinds() []Kind {
+	named := make([]Kind, len(kinds))
+	for i, kind := range kinds {
+		named[i] = kind.named()
+	}
+	return named
+}
+
+// editableOf returns the kinds that the Space lets be changed by hand too, as the
+// API lists them, or nil for all.
+func editableOf(space *unstructured.Unstructured) []string {
+	named, found, _ := unstructured.NestedStringSlice(space.Object, "spec", "editable")
+	if !found {
+		return nil
+	}
+	editable := []string{}
+	for _, kind := range Kinds() {
+		if slices.Contains(named, kind.Resource) {
+			editable = append(editable, kind.Listed)
+		}
+	}
+	return editable
+}
+
 // kind is a kind of what spaces hold, which resources of a kind declare. It is
 // implemented by kindOf.
 type kind interface {
+	named() Kind
 	resource() schema.GroupVersionResource
 	// compare compares what the resources declare with what the space holds of the
 	// kind.
@@ -58,6 +90,8 @@ type difference struct {
 	// refused says why some of the resources cannot be, by their names. What the
 	// space holds for them stays as it is.
 	refused map[string]error
+	// others are the names of what the space holds that no resource declares.
+	others []string
 }
 
 // change is a change of what a space holds of the name, with what it does for the
@@ -78,7 +112,8 @@ type holder interface {
 
 // kindOf is the kind of what is a T in the store.
 type kindOf[T any] struct {
-	of schema.GroupVersionResource
+	of   schema.GroupVersionResource
+	kind Kind
 	// names returns why none can have the name, if none can.
 	names func(name string) error
 	// declares returns what the resource declares in the space, or why it cannot be
@@ -103,6 +138,8 @@ type kindOf[T any] struct {
 	// cannot. It is nil for a kind that needs nothing.
 	needs func(ctx context.Context, rules Rules, values *credentials.Opener, holds holder, space store.Space) (func(T) error, error)
 }
+
+func (k kindOf[T]) named() Kind { return k.kind }
 
 func (k kindOf[T]) resource() schema.GroupVersionResource { return k.of }
 
@@ -169,8 +206,15 @@ func (k kindOf[T]) compare(ctx context.Context, rules Rules, holds holder, space
 		dropped = "released"
 	}
 	for _, each := range held {
-		if name, declared := k.facts(each); declared && !kept[name] {
+		name, declared := k.facts(each)
+		if kept[name] {
+			continue
+		}
+		if declared {
 			changes(dropped, name, func(ctx context.Context, locked store.LockedSpace) error { return k.drop(locked, ctx, space.ID, name) })
+		}
+		if !declared || k.deletes != nil {
+			differs.others = append(differs.others, name)
 		}
 	}
 	return differs, nil
@@ -253,7 +297,7 @@ func (a auth) kept() string {
 }
 
 var accessRules = kindOf[store.AccessRule]{
-	of: AccessRules, names: CheckHeldName, check: Rules.CheckAccessRule,
+	of: AccessRules, kind: Kind{"AccessRule", "access_rules"}, names: CheckHeldName, check: Rules.CheckAccessRule,
 	declares: func(space store.Space, resource *unstructured.Unstructured) (store.AccessRule, error) {
 		var spec struct {
 			Role   string   `json:"role"`
@@ -277,7 +321,7 @@ var accessRules = kindOf[store.AccessRule]{
 const DefaultMount = "secret"
 
 var secretStores = kindOf[store.SecretStore]{
-	of: SecretStores, names: CheckHeldName, check: Rules.CheckSecretStore,
+	of: SecretStores, kind: Kind{"SecretStore", "secret_stores"}, names: CheckHeldName, check: Rules.CheckSecretStore,
 	declares: func(space store.Space, resource *unstructured.Unstructured) (store.SecretStore, error) {
 		var spec struct {
 			Vault struct {
@@ -304,7 +348,7 @@ var secretStores = kindOf[store.SecretStore]{
 }
 
 var modelProviders = kindOf[store.Provider]{
-	of: ModelProviders, names: CheckHeldName, check: Rules.CheckProvider,
+	of: ModelProviders, kind: Kind{"ModelProvider", "model_providers"}, names: CheckHeldName, check: Rules.CheckProvider,
 	declares: func(space store.Space, resource *unstructured.Unstructured) (store.Provider, error) {
 		var spec struct {
 			URL     string  `json:"url"`
@@ -332,7 +376,7 @@ var modelProviders = kindOf[store.Provider]{
 }
 
 var mcpServers = kindOf[store.McpServer]{
-	of: McpServers, names: CheckServerName, check: Rules.CheckMcpServer,
+	of: McpServers, kind: Kind{"MCPServer", "mcp_servers"}, names: CheckServerName, check: Rules.CheckMcpServer,
 	declares: func(space store.Space, resource *unstructured.Unstructured) (store.McpServer, error) {
 		var spec struct {
 			HTTP *struct {
@@ -372,7 +416,7 @@ var mcpServers = kindOf[store.McpServer]{
 }
 
 var agents = kindOf[store.Agent]{
-	of: Agents, names: CheckHeldName, check: Rules.CheckAgent, fits: Rules.CheckHarness,
+	of: Agents, kind: Kind{"Agent", "agents"}, names: CheckHeldName, check: Rules.CheckAgent, fits: Rules.CheckHarness,
 	declares: func(space store.Space, resource *unstructured.Unstructured) (store.Agent, error) {
 		var spec struct {
 			DisplayName  string   `json:"displayName"`

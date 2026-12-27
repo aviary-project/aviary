@@ -25,6 +25,42 @@ const (
 	serversKind
 )
 
+// noun names one of the kind, listed the kind as the API does, and resource the
+// kind of the resources that declare one.
+func (k kind) noun() string {
+	return [...]string{"agent", "model provider", "MCP server"}[k]
+}
+
+func (k kind) listed() string {
+	return [...]string{"agents", "model_providers", "mcp_servers"}[k]
+}
+
+func (k kind) resource() string {
+	return [...]string{"Agent", "ModelProvider", "MCPServer"}[k]
+}
+
+// refusal says why the caller cannot register one of the kind in the space, or if
+// it is declared, change it. It is empty if the caller can.
+func (k kind) refusal(me v1.Me, space v1.Space, declared bool) string {
+	switch {
+	case !edits(me, space):
+		return "only the space's editors register and change its " + k.noun() + "s."
+	case declared:
+		return "its " + k.resource() + " resource declares it: change that instead."
+	case !slices.Contains(space.Editable, k.listed()):
+		return "only " + k.resource() + " resources change the space's " + k.noun() + "s."
+	}
+	return ""
+}
+
+// declaredBy adds to the fields of one of the kind that a resource declares it.
+func (k kind) declaredBy(fields []field, declared bool) []field {
+	if !declared {
+		return fields
+	}
+	return append(fields, field{"Declared", "by its " + k.resource() + " resource"})
+}
+
 // listing is a screen that lists what a space holds of a kind, with the
 // details of the one under the cursor.
 type listing struct {
@@ -312,8 +348,8 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 			if l.list.index() < 0 {
 				return nil
 			}
-			if !edits(l.env.me, l.space) {
-				return l.refuse()
+			if why := l.refusal(true); why != "" {
+				return refuse(why)
 			}
 			l.confirming = l.delete()
 			return asked("Delete " + l.name() + "?" + l.ends() + " y deletes it, any other key keeps it.")
@@ -322,9 +358,24 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-// noun names the kind of resource.
-func (l *listing) noun() string {
-	return [...]string{"agent", "model provider", "MCP server"}[l.kind]
+// refusal says why the caller cannot register one, or change the one under the
+// cursor.
+func (l *listing) refusal(existing bool) string {
+	return l.kind.refusal(l.env.me, l.space, existing && l.declared())
+}
+
+// declared reports whether a resource declares the one under the cursor.
+func (l *listing) declared() bool {
+	at := l.list.index()
+	switch {
+	case at < 0:
+		return false
+	case l.kind == agentsKind:
+		return l.held.agents[at].Declared
+	case l.kind == providersKind:
+		return l.held.providers[at].Declared
+	}
+	return l.held.servers[at].Declared
 }
 
 // ends tells what ends with the resource under the cursor: the sessions of an
@@ -361,7 +412,7 @@ func turnsOf(agents []string, do string) string {
 
 // name names the resource under the cursor.
 func (l *listing) name() string {
-	return "the " + l.noun() + ` "` + l.names()[l.list.index()] + `"`
+	return "the " + l.kind.noun() + ` "` + l.names()[l.list.index()] + `"`
 }
 
 // usersOfProvider and usersOfServer return the names of the agents that use the
@@ -385,12 +436,9 @@ func (h held) agentsOf(match func(v1.Agent) bool) []string {
 	return names
 }
 
-// refuse tells a caller who does not edit the space that it may not change
-// what the space holds.
-func (l *listing) refuse() tea.Cmd {
-	return func() tea.Msg {
-		return statusMsg{text: "Refused: only the space's editors register and change its " + l.noun() + "s.", failed: true}
-	}
+// refuse tells why something is refused.
+func refuse(why string) tea.Cmd {
+	return func() tea.Msg { return statusMsg{text: "Refused: " + why, failed: true} }
 }
 
 const noProviders = "Register a model provider in the space first: an agent's model is a provider's."
@@ -401,8 +449,8 @@ func (l *listing) change(existing bool) tea.Cmd {
 	if existing && l.list.index() < 0 {
 		return nil
 	}
-	if !edits(l.env.me, l.space) {
-		return l.refuse()
+	if why := l.refusal(existing); why != "" {
+		return refuse(why)
 	}
 	at := l.list.index()
 	switch l.kind {
@@ -429,8 +477,8 @@ func (l *listing) change(existing bool) tea.Cmd {
 // fromFile picks a file of an agent, in YAML or JSON as aviary agents create
 // -f takes it, and opens the form of a new agent with what the file gives.
 func (l *listing) fromFile() tea.Cmd {
-	if !edits(l.env.me, l.space) {
-		return l.refuse()
+	if why := l.refusal(false); why != "" {
+		return refuse(why)
 	}
 	return push(newFilePicker("an agent in YAML or JSON", func(path string) tea.Cmd {
 		var agent v1.Agent
@@ -557,11 +605,14 @@ func (l *listing) hints() []hint {
 		hints = append([]hint{{"enter", "open"}}, hints...)
 		hints = append(hints, hint{"c", "call it"}, hint{"y", "copy A2A address"})
 	}
-	if edits(l.env.me, l.space) {
-		hints = append(hints, hint{"n", "new"}, hint{"e", "edit"}, hint{"d", "delete"})
-		if l.kind == agentsKind {
-			hints = append(hints, hint{"@", "from a file"})
-		}
+	if l.refusal(false) == "" {
+		hints = append(hints, hint{"n", "new"})
+	}
+	if l.refusal(true) == "" {
+		hints = append(hints, hint{"e", "edit"}, hint{"d", "delete"})
+	}
+	if l.refusal(false) == "" && l.kind == agentsKind {
+		hints = append(hints, hint{"@", "from a file"})
 	}
 	return append(hints, hint{"r", "reload"})
 }
@@ -571,7 +622,7 @@ func (l *listing) help() []helpSection {
 	if l.kind == agentsKind {
 		keys = append([]hint{{"enter", "open the agent under the cursor"}, {"c", "how to call the agent over A2A"}, {"y", "copy the agent's A2A address"}}, keys...)
 	}
-	if edits(l.env.me, l.space) {
+	if l.refusal(false) == "" {
 		keys = append(keys, hint{"n", "register one"}, hint{"e", "change the one under the cursor"}, hint{"d", "delete the one under the cursor"})
 		if l.kind == agentsKind {
 			keys = append(keys, hint{"@", "register an agent from a YAML or JSON file"})
@@ -743,10 +794,10 @@ func usedByNames(names []string) string {
 }
 
 func providerFields(h held, p v1.Provider) []field {
-	return []field{
+	return providersKind.declaredBy([]field{
 		{"Name", headingStyle.Render(p.Name)}, {"URL", p.URL}, {"Key", keyOf(p)},
 		{"Headers", headersOf(p.Headers)}, {"Used by", usedByNames(h.usersOfProvider(p.Name))}, {"Created", when(p.CreatedAt)}, {"Updated", when(p.UpdatedAt)},
-	}
+	}, p.Declared)
 }
 
 func serverFields(h held, s v1.McpServer) []field {
@@ -765,7 +816,8 @@ func serverFields(h held, s v1.McpServer) []field {
 		}
 		fields = append(fields, field{"URL", s.URL}, field{"Headers", headersOf(s.Headers)}, field{"Authorization", auth})
 	}
-	return append(fields, field{"Used by", usedByNames(h.usersOfServer(s.Name))}, field{"Created", when(s.CreatedAt)}, field{"Updated", when(s.UpdatedAt)})
+	fields = append(fields, field{"Used by", usedByNames(h.usersOfServer(s.Name))}, field{"Created", when(s.CreatedAt)}, field{"Updated", when(s.UpdatedAt)})
+	return serversKind.declaredBy(fields, s.Declared)
 }
 
 // instructionsShown is how many lines of an agent's instructions its details
@@ -791,14 +843,14 @@ func agentFields(h held, a v1.Agent, a2a string) []field {
 	if a.A2UI {
 		surfaces = "on"
 	}
-	return []field{
+	return agentsKind.declaredBy([]field{
 		{"Name", headingStyle.Render(a.Name)}, {"Display name", orDash(a.DisplayName)}, {"A2A address", address},
 		{"Description", orDash(a.Description)},
 		{"Harness", a.Harness}, {"Model", a.Model + mutedStyle.Render(" · provider ") + h.providerOf(a)},
 		{"MCP servers", orDash(strings.Join(h.serversOf(a), ", "))},
 		{"A2UI surfaces", surfaces},
 		{"Instructions", instructions}, {"Created", when(a.CreatedAt)},
-	}
+	}, a.Declared)
 }
 
 // secretStores are the secret stores of a space: where each is, and which of its
@@ -880,13 +932,16 @@ func (s *secretStores) view(width, height int) string {
 	case !s.loaded:
 		return " " + mutedStyle.Render("Loading…")
 	case len(s.held.stores) == 0:
+		if !slices.Contains(s.space.Editable, "secret_stores") {
+			return " " + mutedStyle.Render("None. Only SecretStore resources change the space's secret stores.")
+		}
 		return " " + mutedStyle.Render("None. An editor of the space registers one with aviary secret-stores create.")
 	}
 	var lines []string
 	for _, from := range s.held.stores {
 		declared := ""
 		if from.Declared {
-			declared = mutedStyle.Render("  declared by a SecretStore resource")
+			declared = mutedStyle.Render("  declared by its SecretStore resource")
 		}
 		lines = append(lines, " "+headingStyle.Render(from.Name)+declared, boxed(fieldsView([]field{
 			{"Kind", "Vault or OpenBao, KV version 2"}, {"Address", from.Vault.Address}, {"Mount", from.Vault.Mount}, {"Path", from.Vault.Path},

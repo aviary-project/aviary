@@ -3,14 +3,14 @@ import {
   useQuery,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, notFound, useParams } from "@tanstack/react-router";
 import { Pencil, SquarePen } from "lucide-react";
 import { type CSSProperties, useState } from "react";
 import { agentPath, displayName, fresh } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
-import { editsIn } from "../../shell/roles.ts";
+import { changedBy, changes, editsIn } from "../../shell/roles.ts";
 import { Favorite } from "./Favorite.tsx";
 import { Bird } from "../../ui/Bird.tsx";
 import { Button } from "../../ui/Button.tsx";
@@ -26,12 +26,12 @@ import { useEnding } from "../chat/useEnding.tsx";
 import { Now } from "../overview/Figures.tsx";
 import type { TableOrder } from "../sessions/search.ts";
 import { SessionTable } from "../sessions/SessionTable.tsx";
-import { providersQuery, serversQuery } from "../space/queries.ts";
+import { latest, providersQuery, serversQuery } from "../space/queries.ts";
 import { Usage } from "../usage/Usage.tsx";
 import { useUsage } from "../usage/useUsage.ts";
 import styles from "./AgentView.module.css";
 import { moodOf } from "./mood.ts";
-import { agentQuery, byAgent, countsQuery } from "./queries.ts";
+import { agentQuery, agentsQuery, byAgent, countsQuery } from "./queries.ts";
 
 // An agent of a space, with its bird before the ground of its plumage: how
 // its sessions are, what was asked of it, what it is and runs on, and how to
@@ -45,7 +45,15 @@ export function AgentView() {
   const api = useApi();
   const me = useMe();
   const found = useSpace();
-  const agent = useSuspenseQuery(agentQuery(api, space, name)).data.value;
+  const read = useSuspenseQuery(agentQuery(api, space, name));
+  const now = latest(useSuspenseQuery(agentsQuery(api, space)), read);
+  // It was deleted while it was open.
+  if (!now) throw notFound();
+  // The list follows its changes, and does not have what its sessions used.
+  const agent = { ...now, usage: read.data.value.usage };
+  // What changes it in place of an editor.
+  const by =
+    found && editsIn(me, found) ? changedBy(found, "agents", agent) : undefined;
   const title = displayName(agent);
   // Once the space's are read, those that it lacks are known.
   const providers = useQuery(providersQuery(api, space)).data;
@@ -73,7 +81,7 @@ export function AgentView() {
             tools={
               <>
                 <Favorite agent={agent} />
-                {found && editsIn(me, found) && (
+                {found && changes(me, found, "agents", agent) && (
                   <Link
                     to="/s/$space/agents/$agent/edit"
                     params={{ space, agent: name }}
@@ -114,6 +122,12 @@ export function AgentView() {
                   <>
                     <dt>Name</dt>
                     <dd>{name}</dd>
+                  </>
+                )}
+                {by && (
+                  <>
+                    <dt>Changed by</dt>
+                    <dd>{by}</dd>
                   </>
                 )}
                 <dt>Harness</dt>

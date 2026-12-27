@@ -90,6 +90,10 @@ type Space struct {
 	// Declared is set if a Space resource declares the space, which is then
 	// changed and deleted only there.
 	Declared bool `json:"declared,omitempty"`
+	// Editable are the kinds of what the space holds that its editors can change:
+	// "access_rules", "secret_stores", "model_providers", "mcp_servers" and
+	// "agents", but for those that only resources change.
+	Editable []string `json:"editable"`
 	// Role is the caller's role in the space where callers sign in: "editor"
 	// or "member", or empty for an administrator without one.
 	Role string `json:"role,omitempty"`

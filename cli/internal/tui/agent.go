@@ -154,7 +154,7 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		case "t":
 			if at := s.list.index(); at >= 0 {
 				if !actsOn(s.env.me, s.shown[at]) {
-					return s.refuse("only the session's owner can rename it.")
+					return refuse("only the session's owner can rename it.")
 				}
 				return push(titleForm(s.env, s.shown[at]))
 			}
@@ -183,16 +183,14 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		case "x":
 			if at := s.list.index(); at >= 0 && s.shown[at].EndedAt == nil {
 				if !manages(s.env.me, s.shown[at]) {
-					return s.refuse("only the session's owner and administrators end it.")
+					return refuse("only the session's owner and administrators end it.")
 				}
 				s.confirming = s.end()
 				return asked(`End the session "` + s.shown[at].Title + `" and delete its sandbox? y ends it, any other key keeps it.`)
 			}
 		case "e":
-			if !edits(s.env.me, s.space) {
-				return func() tea.Msg {
-					return statusMsg{text: "Refused: only the space's editors change its agents.", failed: true}
-				}
+			if why := agentsKind.refusal(s.env.me, s.space, s.agent.Declared); why != "" {
+				return refuse(why)
 			}
 			return push(agentForm(s.env, s.space, s.held, s.harnesses, &s.agent, nil))
 		case "r":
@@ -200,10 +198,6 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		}
 	}
 	return nil
-}
-
-func (s *agentScreen) refuse(reason string) tea.Cmd {
-	return func() tea.Msg { return statusMsg{text: "Refused: " + reason, failed: true} }
 }
 
 // next loads the sessions after the last that the screen has.
@@ -442,7 +436,7 @@ func (s *agentScreen) hints() []hint {
 		hints = append(hints, hint{"m", "mine or all"})
 	}
 	hints = append(hints, hint{"o", "order"}, hint{"t", "title"}, hint{"y", "copy ID"})
-	if edits(s.env.me, s.space) {
+	if agentsKind.refusal(s.env.me, s.space, s.agent.Declared) == "" {
 		hints = append(hints, hint{"e", "edit agent"})
 	}
 	return append(hints, hint{"r", "reload"})

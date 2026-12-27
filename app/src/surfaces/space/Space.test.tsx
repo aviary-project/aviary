@@ -30,6 +30,8 @@ test("opens the settings of a space beside its name: what it is, and what it has
   await waitFor(() => expect(row("Model providers")).toBe("Model providers4"));
   await waitFor(() => expect(row("MCP servers")).toBe("MCP servers24"));
 
+  expect(row("Members")).toBe("Members2 rules");
+
   // Its secret stores have a page of their own.
   await user.click(within(page).getByRole("link", { name: "2" }));
   await screen.findByRole("region", { name: "Secret stores" });
@@ -40,60 +42,6 @@ test("opens the settings of a space beside its name: what it is, and what it has
       .getByRole("link", { name: "Connections" })
       .getAttribute("aria-current"),
   ).toBe("page");
-});
-
-test("lists the keys of a secret store that a space names, those that it lacks first", async () => {
-  const user = userEvent.setup();
-  open("/s/platform/manage/secret-stores");
-  const store = await screen.findByRole("region", { name: "Secret stores" });
-  expect(within(store).getByText("https://vault.example.com")).toBeTruthy();
-  // The space has two, of which one shows.
-  expect(within(store).getByText("shared/models")).toBeTruthy();
-  expect(await within(store).findByText("Reached")).toBeTruthy();
-  expect(rows(store).map(cells)).toEqual([
-    ["gateway", "gatewayx-gateway-key header", "Found"],
-  ]);
-  await user.click(
-    within(store).getByRole("combobox", { name: "Secret store" }),
-  );
-  await user.click(await screen.findByRole("option", { name: "vault" }));
-  expect(within(store).getByText("platform/aviary")).toBeTruthy();
-  expect(await within(store).findByText("Reached")).toBeTruthy();
-  const keys = () => rows(store).map(cells);
-  expect(keys()).toHaveLength(24);
-  expect(keys()[0]).toEqual([
-    "pagerduty",
-    "pagerdutyauthorization header",
-    "Missing",
-  ]);
-  expect(keys()).toContainEqual(["openai", "openai", "Found"]);
-  await user.click(within(store).getByRole("radio", { name: /^Missing/ }));
-  expect(keys()).toHaveLength(1);
-  // What names a key is a press away.
-  await user.click(within(store).getByRole("link", { name: "pagerduty" }));
-  expect(await screen.findByRole("region", { name: "pagerduty" })).toBeTruthy();
-});
-
-test("does not tell a key as missing while the secret store is not reached", async () => {
-  open("/s/payments/manage/secret-stores", {
-    send: async (input, init) => {
-      const response = await exampleFetch(input, init);
-      if (!String(input).endsWith("/secret-stores/vault/check"))
-        return response;
-      const { keys } = (await response.json()) as { keys: { key: string }[] };
-      return Response.json({
-        reached: false,
-        reason: "permission denied",
-        keys: keys.map(({ key }) => ({ key, present: false })),
-      });
-    },
-  });
-  const store = await screen.findByRole("region", { name: "Secret stores" });
-  expect(await within(store).findByText("Not reached")).toBeTruthy();
-  expect(within(store).getByText("permission denied")).toBeTruthy();
-  expect(new Set(rows(store).map((row) => cells(row)[2]))).toEqual(
-    new Set(["Unknown"]),
-  );
 });
 
 test("shows a member what a space is, without what only its editors check", async () => {
@@ -108,6 +56,8 @@ test("shows a member what a space is, without what only its editors check", asyn
   expect(within(page).getByText("Name").parentElement!.textContent).toBe(
     "Namedefault",
   );
+  // Who else uses it is for its editors to know.
+  expect(within(page).queryByText("Members")).toBeNull();
   expect(within(page).getByText("Member")).toBeTruthy();
   expect(await within(page).findByText("None")).toBeTruthy();
   await user.click(sidebar().getByRole("link", { name: "Connections" }));
@@ -119,10 +69,28 @@ test("shows a member what a space is, without what only its editors check", asyn
   // keys, and does not check it.
   first.close();
   open("/s/support/manage/secret-stores", { send });
-  const store = await screen.findByRole("region", { name: "Secret stores" });
+  const stores = await screen.findByRole("region", { name: "Secret stores" });
+  expect(rows(stores).map(cells)).toEqual([
+    [
+      "vaulthttps://vault.example.com",
+      "secret/support/aviary",
+      expect.stringMatching(/^\d+ keys$/),
+      "—",
+    ],
+  ]);
+  expect(
+    within(stores).queryByRole("link", { name: "New secret store" }),
+  ).toBeNull();
+  await user.click(within(stores).getByRole("link", { name: "vault" }));
+  const store = await screen.findByRole("region", { name: "vault" });
   expect(within(store).getByText("support/aviary")).toBeTruthy();
-  expect(within(store).queryByRole("button")).toBeNull();
-  expect(rows(store).map(cells)).toContainEqual(["openai", "openai"]);
+  expect(within(store).queryByRole("textbox")).toBeNull();
+  await user.click(within(store).getByText(/keys in use$/));
+  expect(
+    within(store)
+      .getAllByRole("listitem")
+      .map((key) => key.textContent),
+  ).toContain("openaiopenai");
   // The app asks for nothing that the server would refuse.
   expect(requests.filter((path) => path.includes("check"))).toEqual([]);
 });

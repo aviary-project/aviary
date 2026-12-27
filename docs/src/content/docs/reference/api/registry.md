@@ -27,8 +27,8 @@ installation's values name them:
 
 ```json
 {"editable": true, "spaces": [
-  {"name": "default", "created_at": "2026-12-01T09:00:00Z", "role": "member"},
-  {"name": "team-a", "created_at": "2026-12-01T09:00:00Z", "declared": true, "role": "editor"}
+  {"name": "default", "created_at": "2026-12-01T09:00:00Z", "editable": ["access_rules", "secret_stores", "model_providers", "mcp_servers", "agents"], "role": "member"},
+  {"name": "team-a", "created_at": "2026-12-01T09:00:00Z", "declared": true, "editable": ["agents"], "role": "editor"}
 ]}
 ```
 
@@ -36,6 +36,7 @@ installation's values name them:
 | --- | --- |
 | `editable` | Of the list: whether the caller may create spaces, and delete those that are not declared. |
 | `name` | Lowercase letters, digits and hyphens, at most 56 characters. |
+| `editable` | Of a space: the kinds of what it holds that its editors [change by hand](../../operate/spaces.md#changes-by-hand). A request that changes another kind, or checks what its body gives of one, is refused with `409 declared`. |
 | `declared` | `true` if a [Space resource](../../operate/spaces.md#declaring-a-space) declares the space, which is then deleted only there. |
 | `role` | The caller's role, `editor` or `member`, where callers sign in. |
 

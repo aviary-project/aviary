@@ -355,7 +355,7 @@ export function Answers({
 }
 // The saved connection shares its check with the directory. A draft
 // has its own check and must never update the saved connection's status.
-function Inventory({
+export function Inventory({
   stored,
   listed,
 }: {

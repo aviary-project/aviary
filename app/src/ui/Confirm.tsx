@@ -2,10 +2,13 @@ import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { type ReactNode, useState } from "react";
 import { Button } from "./Button.tsx";
 import styles from "./Confirm.module.css";
+import type { Tone } from "./looks.ts";
 
 // Asks whether the person means what cannot be taken back: title asks,
 // children say what it does, and action names the button that does it. It
-// closes once that is done, and says why if it was not, after failed.
+// closes once that is done, and says why if it was not, after failed. field is
+// what the person fills in first, until which it is not ready, and tone that of
+// the button where it does nothing dangerous.
 export function Confirm({
   open,
   onClose,
@@ -13,6 +16,9 @@ export function Confirm({
   action,
   failed,
   onConfirm,
+  field,
+  ready = true,
+  tone = "danger",
   children,
 }: {
   open: boolean;
@@ -21,6 +27,9 @@ export function Confirm({
   action: string;
   failed: string;
   onConfirm: () => Promise<unknown>;
+  field?: ReactNode;
+  ready?: boolean;
+  tone?: Tone;
   children: ReactNode;
 }) {
   const [doing, setDoing] = useState(false);
@@ -55,17 +64,25 @@ export function Confirm({
           <AlertDialog.Description className={styles.says}>
             {children}
           </AlertDialog.Description>
-          {refused && (
-            <p className={styles.refused}>
-              {failed}: {refused}
-            </p>
-          )}
-          <div className={styles.actions}>
-            <AlertDialog.Close render={<Button />}>Cancel</AlertDialog.Close>
-            <Button tone="danger" disabled={doing} onClick={confirm}>
-              {action}
-            </Button>
-          </div>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (ready && !doing) void confirm();
+            }}
+          >
+            {field && <div className={styles.field}>{field}</div>}
+            {refused && (
+              <p className={styles.refused} role="alert">
+                {failed}: {refused}
+              </p>
+            )}
+            <div className={styles.actions}>
+              <AlertDialog.Close render={<Button />}>Cancel</AlertDialog.Close>
+              <Button tone={tone} type="submit" disabled={doing || !ready}>
+                {action}
+              </Button>
+            </div>
+          </form>
         </AlertDialog.Popup>
       </AlertDialog.Portal>
     </AlertDialog.Root>

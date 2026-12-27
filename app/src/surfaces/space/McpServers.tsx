@@ -14,13 +14,13 @@ import type {
   Versioned,
 } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
-import { editsIn } from "../../shell/roles.ts";
+import { changedBy, changes, editsIn } from "../../shell/roles.ts";
 import { Field, TextArea, TextInput } from "../../ui/Field.tsx";
 import { Segmented } from "../../ui/Segmented.tsx";
 import { Select } from "../../ui/Select.tsx";
 import { agentsQuery } from "../agents/queries.ts";
 import { serverCheckQuery } from "./checks.ts";
-import { Form } from "./Form.tsx";
+import { Form, Inventory } from "./Form.tsx";
 import { NameField } from "./NameField.tsx";
 import { latest, serverQuery, serversQuery, storesQuery } from "./queries.ts";
 import { Registry } from "./Registry.tsx";
@@ -55,8 +55,10 @@ export function McpServers() {
   const { space } = useParams({ from: "/window/s/$space/manage/mcp-servers" });
   const { server: chosen } = useParams({ strict: false });
   const api = useApi();
+  const me = useMe();
   // The route found the space.
-  const edits = editsIn(useMe(), useSpace()!);
+  const of = useSpace()!;
+  const edits = editsIn(me, of);
   const servers = useSuspenseQuery(serversQuery(api, space)).data;
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   return (
@@ -69,8 +71,9 @@ export function McpServers() {
       items={servers}
       known={(server) => [server.name, server.url ?? server.command]}
       chosen={chosen}
+      by={edits ? changedBy(of, "mcp_servers") : undefined}
       adds={
-        edits
+        changes(me, of, "mcp_servers")
           ? linkOptions({
               to: "/s/$space/manage/mcp-servers/-/new",
               params: { space },
@@ -132,14 +135,15 @@ export function OneMcpServer() {
   const api = useApi();
   const read = useSuspenseQuery(serverQuery(api, space, server));
   const listed = useSuspenseQuery(serversQuery(api, space));
+  const me = useMe();
   // The route found the space.
-  const edits = editsIn(useMe(), useSpace()!);
-  if (edits) {
+  const of = useSpace()!;
+  const now = latest(listed, read);
+  if (changes(me, of, "mcp_servers", now ?? read.data.value)) {
     return (
       <ServerForm key={`${server}:${read.data.version}`} read={read.data} />
     );
   }
-  const now = latest(listed, read);
   // It was deleted while it was read.
   if (!now) throw notFound();
   return <ServerView server={now} />;
@@ -149,7 +153,10 @@ export function OneMcpServer() {
 // carry, or the command that runs it in the sandbox.
 function ServerView({ server }: { server: McpServer }) {
   const navigate = useNavigate();
-  const agents = useSuspenseQuery(agentsQuery(useApi(), server.space)).data;
+  const api = useApi();
+  const agents = useSuspenseQuery(agentsQuery(api, server.space)).data;
+  const space = useSpace()!;
+  const edits = editsIn(useMe(), space);
   const command = server.transport === "stdio";
   return (
     <View
@@ -161,7 +168,14 @@ function ServerView({ server }: { server: McpServer }) {
         })
       }
       users={usersOf(server, agents)}
-      at={server.updated_at ?? ""}
+      at={server.updated_at}
+      by={edits ? changedBy(space, "mcp_servers", server) : undefined}
+      over={
+        edits &&
+        !command && (
+          <Inventory listed="tools" stored={serverCheckQuery(api, server)} />
+        )
+      }
     >
       <dt>Transport</dt>
       <dd>

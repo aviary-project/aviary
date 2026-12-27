@@ -137,6 +137,7 @@ type Space struct {
 	Name      string
 	Atespace  string
 	Declared  bool
+	Editable  []string
 	CreatedAt time.Time
 	DeletedAt *time.Time
 	EmptiedAt *time.Time
@@ -147,6 +148,7 @@ type SpaceAccess struct {
 	Name      string
 	Atespace  string
 	Declared  bool
+	Editable  []string
 	CreatedAt time.Time
 	DeletedAt *time.Time
 	EmptiedAt *time.Time

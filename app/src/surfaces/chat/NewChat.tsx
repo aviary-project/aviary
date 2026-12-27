@@ -17,7 +17,13 @@ import { type Agent, agentPath, displayName } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { useNarrow } from "../../shell/narrow.ts";
 import { SpaceSwitcher } from "../../shell/SpaceSwitcher.tsx";
-import { actsIn, editsIn } from "../../shell/roles.ts";
+import {
+  actsIn,
+  addedBy,
+  changedBy,
+  changes,
+  editsIn,
+} from "../../shell/roles.ts";
 import {
   useApi,
   useDraft,
@@ -83,7 +89,7 @@ export function NewChat() {
     return (
       <Notice title="No agents" empty>
         <Back />
-        {found && editsIn(me, found) ? (
+        {found && changes(me, found, "agents") ? (
           <Link
             to="/s/$space/agents/-/new"
             params={{ space }}
@@ -93,8 +99,9 @@ export function NewChat() {
           </Link>
         ) : (
           <p>
-            Ask a space editor to register an agent, or switch to a space that
-            already has one.
+            {found && editsIn(me, found)
+              ? addedBy(changedBy(found, "agents"))
+              : "Ask a space editor to register an agent, or switch to a space that already has one."}
           </p>
         )}
       </Notice>

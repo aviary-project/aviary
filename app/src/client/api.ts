@@ -32,28 +32,60 @@ export interface Me {
 
 export type Role = "editor" | "member";
 
+// The kinds of what a space holds, each with that of the Kubernetes resources
+// that can declare one.
+export const kinds = {
+  access_rules: "AccessRule",
+  secret_stores: "SecretStore",
+  model_providers: "ModelProvider",
+  mcp_servers: "MCPServer",
+  agents: "Agent",
+} as const;
+export type Kind = keyof typeof kinds;
+
 export interface Space {
   name: string;
   created_at: string;
   // Whether a Space resource declares the space, which is then changed and
   // deleted only there.
   declared?: boolean;
+  // The kinds that the space's editors change. Only resources change the others.
+  editable: Kind[];
   // The caller's role in the space. An administrator may have none.
   role?: Role;
 }
 
-// A secret store of a space, whose keys the values of the space's providers
-// and MCP servers can name: where the server is, the mount of its secrets
-// engine, and the path of the secret.
-export interface SecretStore {
+// What a space holds of any kind, with a name of its own there.
+interface Registered {
   name: string;
-  vault: { address: string; mount: string; path: string };
-  // Whether a SecretStore resource declares it, which is then changed only
-  // there.
+  // Whether a resource declares it, which is then changed only there.
   declared?: boolean;
   created_at: string;
   updated_at: string;
 }
+
+// Who has a role in a space where callers sign in: those whose token has one of
+// the values in the claim.
+export interface AccessRule extends Registered {
+  role: Role;
+  claim: string;
+  values: string[];
+}
+
+export type AccessRuleDraft = Pick<
+  AccessRule,
+  "name" | "role" | "claim" | "values"
+>;
+
+// A secret store of a space, whose keys the values of the space's providers
+// and MCP servers can name: where the server is, the mount of its secrets
+// engine, and the path of the secret. Of its token it tells only that there is one,
+// or the Kubernetes Secret that has it.
+export interface SecretStore extends Registered {
+  vault: { address: string; mount: string; path: string; token?: Value };
+}
+
+export type SecretStoreDraft = Pick<SecretStore, "name" | "vault">;
 
 // The spaces that the caller sees, in the order of their names.
 export interface Spaces {
@@ -79,15 +111,12 @@ export type Header = { name: string } & Value;
 // A model provider that a space registered for its agents: an endpoint
 // with its key, or with auth "user_token" one that takes the token of
 // each turn's sender.
-export interface Provider {
+export interface Provider extends Registered {
   space: string;
-  name: string;
   url: string;
   headers?: Header[];
   api_key?: Value;
   auth?: string;
-  created_at: string;
-  updated_at: string;
 }
 
 // A provider as a request registers it, or replaces the one of its name.
@@ -127,9 +156,8 @@ export interface StoreCheck {
 }
 
 // An agent: a harness with a model, instructions and MCP servers.
-export interface Agent {
+export interface Agent extends Registered {
   space: string;
-  name: string;
   // What people call it, if not by its name.
   display_name?: string;
   description?: string;
@@ -152,8 +180,6 @@ export interface Agent {
   open_sessions?: number;
   // What its sessions used, summed, where the agent is read alone.
   usage?: Usage;
-  created_at: string;
-  updated_at: string;
 }
 
 // What people call the agent.
@@ -183,9 +209,8 @@ export type AgentDraft = Pick<
 
 // An MCP server that a space registered for its agents: a server at a URL,
 // or with the transport stdio a command that runs in the sandbox.
-export interface McpServer {
+export interface McpServer extends Registered {
   space: string;
-  name: string;
   transport?: string;
   url?: string;
   headers?: Header[];
@@ -193,8 +218,6 @@ export interface McpServer {
   command?: string;
   args?: string[];
   env?: Record<string, string>;
-  created_at?: string;
-  updated_at?: string;
 }
 
 // An MCP server as a request registers it, or replaces the one of its name.
@@ -218,9 +241,9 @@ interface Held<Kept, Draft> {
 
 // Those that are endpoints, which are checked by their names, and as a draft has
 // them, with the secrets that the API keeps for the one of its name.
-interface Endpoints<Kept, Draft> extends Held<Kept, Draft> {
-  check(name: string, signal?: AbortSignal): Promise<Check>;
-  checkDraft(draft: Draft): Promise<Check>;
+interface Endpoints<Kept, Draft, Found = Check> extends Held<Kept, Draft> {
+  check(name: string, signal?: AbortSignal): Promise<Found>;
+  checkDraft(draft: Draft): Promise<Found>;
 }
 
 // The tokens that a harness reported, as it counts them.
@@ -956,7 +979,26 @@ export class Api {
     return this.#get("/v1/spaces", signal);
   }
 
+  // Creates a space, unless there is one of the name.
+  createSpace(name: string): Promise<Space> {
+    const path = `/v1/spaces/${encodeURIComponent(name)}`;
+    return this.#send("PUT", path, { unless: true });
+  }
+
+  // Deletes the space with all that it holds.
+  deleteSpace(name: string): Promise<void> {
+    return this.#send("DELETE", `/v1/spaces/${encodeURIComponent(name)}`);
+  }
+
   // What a space holds. Deleting an agent stops its turns and ends its sessions.
+  accessRules(space: string): Held<AccessRule, AccessRuleDraft> {
+    return this.#held(space, "access-rules");
+  }
+  secretStores(
+    space: string,
+  ): Omit<Endpoints<SecretStore, SecretStoreDraft, StoreCheck>, "checkDraft"> {
+    return this.#held(space, "secret-stores");
+  }
   agents(space: string): Held<Agent, AgentDraft> {
     return this.#held(space, "agents");
   }
@@ -967,10 +1009,10 @@ export class Api {
     return this.#held(space, "mcp-servers");
   }
 
-  #held<Kept, Draft extends { name: string }>(
+  #held<Kept, Draft extends { name: string }, Found>(
     space: string,
     kind: string,
-  ): Endpoints<Kept, Draft> {
+  ): Endpoints<Kept, Draft, Found> {
     const all = `/v1/spaces/${encodeURIComponent(space)}/${kind}`;
     const one = (name: string) => `${all}/${encodeURIComponent(name)}`;
     return {
@@ -1488,32 +1530,6 @@ export class Api {
       },
     );
     return response.blob();
-  }
-
-  // The secret stores of the space, in the order of their names.
-  async secretStores(
-    space: string,
-    signal?: AbortSignal,
-  ): Promise<SecretStore[]> {
-    const listed = await this.#get<{ secret_stores: SecretStore[] }>(
-      `/v1/spaces/${encodeURIComponent(space)}/secret-stores`,
-      signal,
-    );
-    return listed.secret_stores;
-  }
-
-  // Checks a secret store of the space: for the space's editors and for
-  // administrators.
-  checkStore(
-    space: string,
-    store: string,
-    signal?: AbortSignal,
-  ): Promise<StoreCheck> {
-    return this.#send(
-      "POST",
-      `/v1/spaces/${encodeURIComponent(space)}/secret-stores/${encodeURIComponent(store)}/check`,
-      { signal },
-    );
   }
 
   // Opens the stream of what changes in the space, and resolves once it

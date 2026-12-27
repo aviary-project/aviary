@@ -31,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 
 	v1 "aviary/api/v1"
@@ -1258,6 +1259,19 @@ func spacesFollowDeclarations(t *testing.T) {
 	}
 	if status := request(t, "DELETE", "/v1"+agent, "", nil); status != http.StatusConflict {
 		t.Errorf("DELETE of the declared agent: status %d, want 409", status)
+	}
+	// People change by hand only what the Space leaves to them.
+	spaces := resources.Resource(schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: "spaces"}).Namespace(name)
+	for editable, refused := range map[string]bool{`["agents"]`: true, `["Agent"]`: false} {
+		if _, err := spaces.Patch(ctx, "space", types.MergePatchType, []byte(`{"spec": {"editable": `+editable+`}}`), metav1.PatchOptions{}); apierrors.IsInvalid(err) != refused {
+			t.Fatalf("a Space with editable %s: %v, want it refused: %t", editable, err, refused)
+		}
+	}
+	eventually(t, time.Minute, "the space's providers can still be changed by hand", func() bool {
+		return request(t, "PUT", "/v1/spaces/"+name+"/model-providers/by-hand", `{"url": "`+mockURL+`"}`, nil) == http.StatusConflict
+	})
+	if status := request(t, "PUT", "/v1"+agentPath(name, "by-hand"), `{"harness": "`+harnesses[0]+`", "provider": "mock", "model": "mock"}`, nil); status != http.StatusCreated {
+		t.Errorf("PUT of an agent by hand: status %d, want 201", status)
 	}
 	said := "say " + unique("before")
 	if answered := c.run(said); !strings.Contains(answered.said(), strings.TrimPrefix(said, "say ")) {

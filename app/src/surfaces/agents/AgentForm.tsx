@@ -12,7 +12,8 @@ import {
   type Versioned,
 } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
-import { useApi, useSpace } from "../../shell/queries.ts";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import { addedBy, changedBy, changes } from "../../shell/roles.ts";
 import { Field, TextArea, TextInput } from "../../ui/Field.tsx";
 import { byName, few, finds } from "../../ui/lists.ts";
 import {
@@ -60,6 +61,7 @@ export function EditAgent() {
 function AgentForm({ read }: { read?: Versioned<Agent> }) {
   // The route found the space.
   const space = useSpace()!;
+  const me = useMe();
   const api = useApi();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -142,13 +144,19 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
   if (!was && providers.length === 0) {
     return (
       <Notice title="No model provider">
-        <p>Connect a model provider before creating an agent.</p>
-        <Link
-          to="/s/$space/manage/providers/-/new"
-          params={{ space: space.name }}
-        >
-          Register a model provider
-        </Link>
+        <p>
+          Connect a model provider before creating an agent.
+          {!changes(me, space, "model_providers") &&
+            ` ${addedBy(changedBy(space, "model_providers"))}`}
+        </p>
+        {changes(me, space, "model_providers") && (
+          <Link
+            to="/s/$space/manage/providers/-/new"
+            params={{ space: space.name }}
+          >
+            Register a model provider
+          </Link>
+        )}
         {back}
       </Notice>
     );

@@ -48,6 +48,16 @@ spec:
           properties:
             spec:
               type: object
+              properties:
+                editable:
+                  description: >-
+                    The kinds of what the space holds that its editors can also change by
+                    hand: all if it is left out, and none if it is empty.
+                  type: array
+                  x-kubernetes-list-type: set
+                  items:
+                    type: string
+                    enum: [AccessRule, SecretStore, ModelProvider, MCPServer, Agent]
             status:
               {{- include "aviary.status" . | nindent 14 }}
                 atespace:

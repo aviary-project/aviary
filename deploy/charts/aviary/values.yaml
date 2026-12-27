@@ -62,7 +62,7 @@ auth:
 
 # The spaces, which hold the agents. An installation begins without any. Space
 # resources declare them, and as long as editable is true, administrators also
-# create and delete spaces by hand, over the API or with the aviary command.
+# create and delete spaces by hand, and people change what those hold.
 spaces:
   editable: true
 

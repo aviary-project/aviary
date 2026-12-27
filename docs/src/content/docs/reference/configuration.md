@@ -35,7 +35,7 @@ seconds or bytes is a whole number.
 
 | Value | Default | |
 | --- | --- | --- |
-| `spaces.editable` | `true` | Whether administrators, or anyone where callers do not sign in, create and delete [spaces](../operate/spaces.md) by hand. `false`: only Space resources do. |
+| `spaces.editable` | `true` | Whether administrators, or anyone where callers do not sign in, create and delete [spaces](../operate/spaces.md) by hand. `false`: only Space resources do, and nobody changes by hand what an undeclared space holds. |
 
 ## Encryption
 

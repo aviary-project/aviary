@@ -14,18 +14,24 @@ import { keyIn } from "./values.ts";
 
 // Something that a space has registered, for those who read it and do not
 // change it: its name, what closes it, and what there is to know of it,
-// which ends with the agents that use it and when it was changed last.
+// which ends with the agents that use it, if any can, when it was changed last,
+// and what changes it, for those who would if it were not for that. over stands
+// over all of it.
 export function View({
   title,
   close,
   users,
   at,
+  by,
+  over,
   children,
 }: {
   title: string;
   close: () => void;
-  users: Agent[];
+  users?: Agent[];
   at: string;
+  by?: string;
+  over?: ReactNode;
   // What it is, as the terms and descriptions of a list.
   children: ReactNode;
 }) {
@@ -38,10 +44,13 @@ export function View({
         </span>
       </header>
       <div className={styles.fields}>
-        <dl className={styles.shown}>
-          {children}
-          <Known users={users} at={at} />
-        </dl>
+        <div>
+          {over}
+          <dl className={styles.shown}>
+            {children}
+            <Known users={users} at={at} by={by} />
+          </dl>
+        </div>
       </div>
     </section>
   );
@@ -49,7 +58,7 @@ export function View({
 
 // What there is to know of something that is kept, under its form: the
 // agents that use it, and when it was changed last.
-export function Facts(known: { users: Agent[]; at: string }) {
+export function Facts(known: { users?: Agent[]; at: string }) {
   return (
     <dl className={styles.facts}>
       <Known {...known} />
@@ -57,31 +66,49 @@ export function Facts(known: { users: Agent[]; at: string }) {
   );
 }
 
-// The agents that use something that is kept, and when it was changed last, as
-// the terms and descriptions of a list.
-function Known({ users, at }: { users: Agent[]; at: string }) {
+// The agents that use something that is kept, when it was changed last, and what
+// changes it, as the terms and descriptions of a list.
+function Known({
+  users,
+  at,
+  by,
+}: {
+  users?: Agent[];
+  at: string;
+  by?: string;
+}) {
   return (
     <>
-      <dt>Used by</dt>
-      <dd>
-        {users.length === 0 ? (
-          "No agents"
-        ) : (
-          <span className={styles.users}>
-            {users.map((agent) => (
-              <Link
-                key={agent.name}
-                to="/s/$space/agents/$agent"
-                params={{ space: agent.space, agent: agent.name }}
-              >
-                {displayName(agent)}
-              </Link>
-            ))}
-          </span>
-        )}
-      </dd>
+      {users && (
+        <>
+          <dt>Used by</dt>
+          <dd>
+            {users.length === 0 ? (
+              "No agents"
+            ) : (
+              <span className={styles.users}>
+                {users.map((agent) => (
+                  <Link
+                    key={agent.name}
+                    to="/s/$space/agents/$agent"
+                    params={{ space: agent.space, agent: agent.name }}
+                  >
+                    {displayName(agent)}
+                  </Link>
+                ))}
+              </span>
+            )}
+          </dd>
+        </>
+      )}
       <dt>Updated</dt>
       <dd>{dayAndTime(at)}</dd>
+      {by && (
+        <>
+          <dt>Changed by</dt>
+          <dd>{by}</dd>
+        </>
+      )}
     </>
   );
 }

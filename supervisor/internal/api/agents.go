@@ -17,7 +17,7 @@ import (
 // agents are the agents that are not deleted. Deleting one stops its turns, ends
 // its sessions and deletes their sandboxes.
 var agents = held[store.Agent, v1.Agent]{
-	at: "agents", reads: memberRole, names: spaces.CheckHeldName,
+	at: "agents", resource: "Agent", reads: memberRole, names: spaces.CheckHeldName,
 	one: func(from holdings, ctx context.Context, space store.Space, name string) (store.Agent, error) {
 		agent, err := from.AgentNamed(ctx, space.ID, name)
 		if err == nil && agent.DeletedAt != nil {

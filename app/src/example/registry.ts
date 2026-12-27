@@ -2,11 +2,17 @@
 // API lists, registers, replaces, deletes and checks it for a space's
 // editors, and the secret stores of the spaces.
 import {
+  type AccessRuleDraft,
   type AgentDraft,
   type Check,
   type Header,
+  type Kind as KindName,
+  kinds as resources,
   type McpServerDraft,
   type ProviderDraft,
+  type SecretStore,
+  type SecretStoreDraft,
+  type StoreCheck,
   together,
   type Value,
 } from "../client/api.ts";
@@ -14,6 +20,7 @@ import { stopped } from "./a2a.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { tell } from "./events.ts";
 import {
+  accessRules,
   agents,
   mcpServers,
   me,
@@ -28,6 +35,11 @@ import { sessions, turns } from "./sessions.ts";
 interface Kept {
   space: string;
   name: string;
+  declared?: boolean;
+  role?: string;
+  claim?: string;
+  values?: string[];
+  vault?: SecretStore["vault"];
   transport?: string;
   url?: string;
   headers?: Header[];
@@ -40,19 +52,58 @@ interface Kept {
 // what is the kind's own.
 interface Kind<Draft> {
   all: Kept[];
-  // The name of its events, and of their list with an s.
+  // The name of its events, unless the space tells of it, and of their list with
+  // an s.
   event: string;
+  ofSpace?: boolean;
   // What the API keeps of a draft beside its names, or its refusal of the draft.
   taken: (draft: Draft) => Omit<Kept, "space" | "name"> | Response;
   // What deleting one does besides.
   gone?: (kept: Kept) => void;
+  // What a check of a draft finds, and of one that is kept if that is another.
   checked?: (draft: Draft) => Check | Response;
+  checkedAs?: (kept: Kept) => StoreCheck;
 }
 
 const kinds: Record<
   string,
-  Kind<ProviderDraft> | Kind<McpServerDraft> | Kind<AgentDraft>
+  | Kind<ProviderDraft>
+  | Kind<McpServerDraft>
+  | Kind<AgentDraft>
+  | Kind<AccessRuleDraft>
+  | Kind<SecretStoreDraft>
 > = {
+  "access-rules": {
+    all: accessRules,
+    event: "access_rule",
+    ofSpace: true,
+    taken: ({ role, claim, values }: AccessRuleDraft) => {
+      if (!claim || !values.length)
+        return refused(400, "invalid", "a rule needs a claim and values");
+      return { role, claim, values };
+    },
+  } satisfies Kind<AccessRuleDraft>,
+  "secret-stores": {
+    all: secretStores,
+    event: "secret_store",
+    ofSpace: true,
+    taken: ({ vault }: SecretStoreDraft) => {
+      if (!vault.token)
+        return refused(400, "invalid", "vault.token has no value");
+      const { address, mount, path } = vault;
+      return (
+        taken({ url: address }) ?? {
+          vault: {
+            address,
+            mount: mount || "secret",
+            path,
+            token: { secret: { stored: true } },
+          },
+        }
+      );
+    },
+    checkedAs: checkStore,
+  } satisfies Kind<SecretStoreDraft>,
   "model-providers": {
     all: providers,
     event: "model_provider",
@@ -159,28 +210,20 @@ export const register: Handler = (url, init) => {
       harnesses: harnesses.map((name) => ({ name })),
     });
   }
-  const stores =
-    /^\/v1\/spaces\/([^/]+)\/secret-stores(?:\/([^/]+)\/check)?$/.exec(
-      url.pathname,
-    );
-  if (stores) {
-    const space = decodeURIComponent(stores[1]!);
-    if (method === "POST" && stores[2]) return checkStore(space, stores[2]);
-    if (method === "GET" && !stores[2]) {
-      return Response.json({ secret_stores: secretStores[space] ?? [] });
-    }
-  }
   const asked =
-    /^\/v1\/spaces\/([^/]+)\/(model-providers|mcp-servers|agents)(?:\/([^/]+))?(\/check)?$/.exec(
+    /^\/v1\/spaces\/([^/]+)\/(access-rules|secret-stores|model-providers|mcp-servers|agents)(?:\/([^/]+?))?(\/check)?$/.exec(
       url.pathname,
     );
   if (!asked) return null;
   const space = decodeURIComponent(asked[1]!);
-  const name = decodeURIComponent(asked[3] ?? "");
-  if (!spaces.some((other) => other.name === space)) {
-    return notFound(`no space named "${space}" that you may use`);
-  }
-  const agent = asked[2] === "agents";
+  // A draft is checked without its name.
+  const draft = asked[3] === "check" && !asked[4];
+  const name = draft ? "" : decodeURIComponent(asked[3] ?? "");
+  const of = spaces.find((other) => other.name === space);
+  if (!of) return notFound(`no space named "${space}" that you may use`);
+  const listed = asked[2]!.replaceAll("-", "_") as KindName;
+  const agent = listed === "agents";
+  if (listed === "access_rules" && !edits(space)) return forbidden();
   const kind = kinds[asked[2]!] as Kind<ProviderDraft & McpServerDraft>;
   if (method === "GET" && !name) {
     const all = kind.all
@@ -210,20 +253,38 @@ export const register: Handler = (url, init) => {
   if (!edits(space)) return forbidden();
   const body = () =>
     JSON.parse(String(init?.body)) as ProviderDraft &
-      McpServerDraft & { harness?: string };
+      McpServerDraft &
+      Partial<SecretStoreDraft> & { harness?: string };
   const conditions = new Headers(init?.headers);
   const match = conditions.get("if-match");
   const changed =
     match !== null && (!had || match !== version(had))
       ? refused(412, "changed", "it changed since you read it")
       : undefined;
-  if (method === "POST" && kind.checked) {
-    // The one of the name, or else what the request has.
-    const one = asked[4] ? had : body();
+  // What only resources change, no request does, nor checks as it would be.
+  const locked =
+    had?.declared || !of.editable.includes(listed)
+      ? refused(409, "declared", `only ${resources[listed]} resources do that`)
+      : undefined;
+  if (method === "POST") {
+    if (draft && locked) return locked;
+    const one = draft ? body() : had;
     if (!one) return notFound("no such resource");
-    const found = kind.checked(one as ProviderDraft & McpServerDraft);
+    if (kind.checkedAs) return Response.json(kind.checkedAs(one as Kept));
+    const found = kind.checked!(one as ProviderDraft & McpServerDraft);
     return found instanceof Response ? found : Response.json(found);
   }
+  if (locked) return locked;
+  if (
+    listed === "access_rules" &&
+    !me.admin &&
+    [had, method === "PUT" ? body() : undefined].some(
+      (rule) => (rule as Kept | undefined)?.role === "editor",
+    )
+  )
+    return refused(403, "forbidden", "only administrators decide on editors");
+  const told = (event: string, data: object) =>
+    kind.ofSpace ? tell(space, "space", of) : tell(space, event, data);
   if (method === "PUT") {
     if (had && conditions.get("if-none-match") === "*") {
       return refused(412, "exists", "there is one of the name already");
@@ -233,16 +294,17 @@ export const register: Handler = (url, init) => {
       return refused(400, "invalid", "a name has letters, digits and dashes");
     }
     const draft = body();
-    // A stored secret goes to no other endpoint than the one that it was
-    // stored for.
-    const stored = [draft.api_key, ...(draft.headers ?? [])].some(
-      (value) => value && "secret" in value && "stored" in value.secret,
-    );
-    if (stored && had?.url !== draft.url) {
+    // A stored secret goes nowhere else than where it was stored for.
+    const stored = [
+      draft.api_key,
+      draft.vault?.token,
+      ...(draft.headers ?? []),
+    ].some((value) => value && "secret" in value && "stored" in value.secret);
+    if (stored && (!had || placeOf(had) !== placeOf(draft))) {
       return refused(
         400,
         "invalid",
-        "the URL changed: give the value of each stored secret again",
+        "a stored value must be given again: where it goes has changed",
       );
     }
     const kept = kind.taken(draft);
@@ -262,7 +324,7 @@ export const register: Handler = (url, init) => {
     };
     if (had) kind.all[at] = put;
     else kind.all.push(put);
-    tell(space, kind.event, put);
+    told(kind.event, put);
     return Response.json(agent ? withSessions(put) : put, {
       status: had ? 200 : 201,
     });
@@ -272,19 +334,15 @@ export const register: Handler = (url, init) => {
     if (changed) return changed;
     kind.gone?.(had);
     kind.all.splice(at, 1);
-    tell(space, "deleted", { kind: kind.event, name });
+    told("deleted", { kind: kind.event, name });
     return new Response(null, { status: 204 });
   }
   return null;
 };
 
-// What a check of a secret store of the space finds: whether it has the keys
-// that the values of the space's providers and MCP servers name.
-function checkStore(space: string, store: string): Response {
-  if (!edits(space)) return forbidden();
-  if (!secretStores[space]?.some(({ name }) => name === store)) {
-    return notFound("no such resource");
-  }
+// What a check of a secret store finds: whether it has the keys that the values
+// of its space's providers and MCP servers name.
+function checkStore({ space, name: store }: Kept): StoreCheck {
   const named = [
     ...providers.filter((provider) => provider.space === space),
     ...mcpServers.filter((server) => server.space === space),
@@ -298,12 +356,18 @@ function checkStore(space: string, store: string): Response {
         : [],
     ),
   );
-  return Response.json({
+  return {
     reached: true,
     keys: [...new Set(named)]
       .toSorted()
       .map((key) => ({ key, present: !missingKeys.includes(key) })),
-  });
+  };
+}
+
+// Where the secrets of something that is kept go.
+function placeOf({ url, vault }: Pick<Kept, "url" | "vault">): string {
+  const { address, mount, path } = vault ?? {};
+  return JSON.stringify([url, address, mount || "secret", path]);
 }
 
 // The version of something that is kept, as the API tells it: when it was

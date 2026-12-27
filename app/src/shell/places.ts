@@ -18,7 +18,8 @@ export function useArea(): Area {
 }
 
 // The places that a space has, one of which an address is at. What the
-// agents connect to is one place, however many pages it has.
+// agents connect to is one place, however many pages it has. The settings of the
+// space, and who its members are, are at none of them.
 export type Place =
   "chat" | "overview" | "agents" | "sessions" | "connections" | undefined;
 
@@ -28,7 +29,7 @@ export function placeOf(pathname: string): Place {
       pathname,
     ) ?? [];
   if (place !== "manage") return place as Place;
-  return page ? "connections" : undefined;
+  return page && page !== "members" ? "connections" : undefined;
 }
 
 export function usePlace(): Place {

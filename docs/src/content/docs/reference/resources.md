@@ -17,8 +17,13 @@ marked as optional are required.
 ```yaml
 metadata:
   name: space # always
-spec: {}
+spec:
+  editable: [AccessRule, Agent] # optional
 ```
+
+`editable` names the kinds below that people may also
+[change by hand](../operate/spaces.md#changes-by-hand): none of them if it is
+`[]`, and all if it is left out.
 
 `status.atespace` is the atespace of the space's sandboxes.
 
@@ -134,4 +139,6 @@ the reason, and a message that says more:
 | `Failed` | Something else failed. The Supervisors try again. |
 
 A Space also has the condition `ContentReady`, whose message names the
-namespace's resources that are not ready.
+namespace's resources that are not ready, for the reason
+`DependencyNotReady`, or what no resource declares of the kinds that are not
+`editable`, for the reason `Undeclared`.

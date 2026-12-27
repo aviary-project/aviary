@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,8 +35,9 @@ type holdings interface {
 // in a space: T is one in the store, and S one as a request gives it and a
 // response shows it.
 type held[T, S any] struct {
-	// at is the kind's part of the paths, such as "agents".
-	at string
+	// at is the kind's part of the paths, such as "agents", and resource the kind
+	// of the resources that declare one, such as "Agent".
+	at, resource string
 	// reads is the role that reads the kind. Editors change it.
 	reads role
 	// names returns why none can have the name, or nil.
@@ -171,10 +174,8 @@ func (k held[T, S]) change(a *api, w http.ResponseWriter, r *http.Request) error
 		}
 		// Before the request's values: the caller may not know those that a resource
 		// gave.
-		if had != nil {
-			if err := k.refuses(a, ctx, space, *had); err != nil {
-				return given, had, err
-			}
+		if err := k.refuses(a, ctx, space, had); err != nil {
+			return given, had, err
 		}
 		if given, err = k.read(a, request, space, name, had); err == nil && k.may != nil {
 			err = k.may(a, ctx, given)
@@ -241,7 +242,7 @@ func (k held[T, S]) delete(a *api, w http.ResponseWriter, r *http.Request) error
 		if had, err = k.one(locked, ctx, space, name); err != nil {
 			return err
 		}
-		if err := k.refuses(a, ctx, space, had); err != nil {
+		if err := k.refuses(a, ctx, space, &had); err != nil {
 			return err
 		}
 		if updated, _ := k.facts(had); ifMatch(r, updated) != nil {
@@ -258,18 +259,32 @@ func (k held[T, S]) delete(a *api, w http.ResponseWriter, r *http.Request) error
 	return nil
 }
 
-// refuses refuses to change or delete one that the space has, for a caller who may
-// not, or because a resource declares it.
-func (k held[T, S]) refuses(a *api, ctx context.Context, space store.Space, had T) error {
-	if k.may != nil {
-		if err := k.may(a, ctx, had); err != nil {
-			return err
+// refuses refuses to change by hand what the space has of a name, which is nothing if
+// had is nil: for a caller who may not, because a resource declares it, or because
+// only resources change the kind there.
+func (k held[T, S]) refuses(a *api, ctx context.Context, space store.Space, had *T) error {
+	if had != nil {
+		if k.may != nil {
+			if err := k.may(a, ctx, *had); err != nil {
+				return err
+			}
+		}
+		if _, declared := k.facts(*had); declared && space.Declared {
+			return refusal(http.StatusConflict, "declared", "its "+k.resource+" resource declares it: change that instead")
 		}
 	}
-	if _, declared := k.facts(had); declared && space.Declared {
-		return errDeclaredThere
+	return k.locked(a, space)
+}
+
+// locked refuses to change the kind by hand in a space where only resources do.
+func (k held[T, S]) locked(a *api, space store.Space) error {
+	switch {
+	case slices.Contains(a.spaces.editable(space), strings.ReplaceAll(k.at, "-", "_")):
+		return nil
+	case !space.Declared:
+		return refusal(http.StatusConflict, "declared", "only resources change what this installation's spaces hold: declare the space with them")
 	}
-	return nil
+	return refusal(http.StatusConflict, "declared", fmt.Sprintf("only %s resources change this, since spec.editable of the space's Space does not name the kind", k.resource))
 }
 
 // spaceAs returns the space that the path names, in which the caller must have
@@ -334,7 +349,7 @@ func each[T, S any](items []T, show func(T) S) []S {
 // editors read them, since they can name people, and only administrators change
 // those of editors.
 var accessRules = held[store.AccessRule, v1.AccessRule]{
-	at: "access-rules", reads: editorRole, names: spaces.CheckHeldName,
+	at: "access-rules", resource: "AccessRule", reads: editorRole, names: spaces.CheckHeldName,
 	one: func(_ holdings, _ context.Context, space store.Space, name string) (store.AccessRule, error) {
 		i := slices.IndexFunc(space.Access, func(rule store.AccessRule) bool { return rule.Name == name })
 		if i < 0 {

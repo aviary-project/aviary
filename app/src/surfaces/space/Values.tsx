@@ -26,6 +26,13 @@ const keyKinds: { value: Kind; name: string }[] = [
   { value: "sender", name: "The sender's own token" },
 ];
 
+// Those of the token of a secret store, which is in none.
+const tokenKinds: { value: Kind; name: string }[] = [
+  { value: "secret", name: "Secret" },
+  { value: "plain", name: "Plain text" },
+  { value: "stored", name: "Keep the stored token" },
+];
+
 const headerKinds: { value: Kind; name: string }[] = [
   { value: "plain", name: "Plain text" },
   { value: "secret", name: "Secret" },
@@ -161,6 +168,55 @@ export function KeyField({
             onChange={(text) => onChange({ ...value, text })}
           />
         )}
+      </div>
+    </Field>
+  );
+}
+
+// The token that reads a secret store, likewise: moved is whether the store is
+// elsewhere since.
+export function TokenField({
+  value,
+  onChange,
+  was,
+  moved,
+  tried,
+}: {
+  value: Filled;
+  onChange: (value: Filled) => void;
+  was?: Kind;
+  moved: boolean;
+  tried: boolean;
+}) {
+  const wrong = tried ? wrongWith(value) : undefined;
+  return (
+    <Field
+      name="Token"
+      group
+      wrong={wrong}
+      note={
+        value.kind === "stored" && moved
+          ? "A token stays with its secret. Give it again for the new one."
+          : value.kind === "plain"
+            ? "Kept as it is, and never shown again."
+            : "It reads the secret, and no more if it can. It is never shown again."
+      }
+    >
+      <div className={styles.key}>
+        <How
+          label="How the token is kept"
+          kinds={tokenKinds}
+          value={value}
+          was={was}
+          stores={[]}
+          onChange={onChange}
+        />
+        <Text
+          label="Token"
+          value={value}
+          invalid={wrong !== undefined}
+          onChange={(text) => onChange({ ...value, text })}
+        />
       </div>
     </Field>
   );

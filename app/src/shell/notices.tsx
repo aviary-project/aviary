@@ -2,6 +2,7 @@ import {
   type ErrorComponentProps,
   Link,
   Navigate,
+  Outlet,
   useRouter,
 } from "@tanstack/react-router";
 import { useState } from "react";
@@ -13,7 +14,15 @@ import { Wordmark } from "../ui/Logo.tsx";
 import { Mark } from "../ui/Mark.tsx";
 import { Notice } from "./Notice.tsx";
 import notice from "./Notice.module.css";
-import { useMakesSpaces, useMe, useSignIn, useSpaces } from "./queries.ts";
+import { NewSpace } from "../surfaces/space/NewSpace.tsx";
+import {
+  OpenSpace,
+  useMakesSpaces,
+  useMe,
+  useSignIn,
+  useSpace,
+  useSpaces,
+} from "./queries.ts";
 import frame from "./Window.module.css";
 
 // What the window says where an address has nothing to show.
@@ -115,12 +124,14 @@ export function NotSignedIn({ error }: ErrorComponentProps) {
   );
 }
 
-// The window goes on by itself once it learns of a space.
+// The window goes on by itself once it learns of a space, unless the person makes
+// it here: then it goes where that leads.
 export function NoSpaces() {
   const [first] = useSpaces();
   const makes = useMakesSpaces();
   const { admin } = useMe();
-  if (first) {
+  const [making, setMaking] = useState(false);
+  if (first && !making) {
     return (
       <Navigate to="/s/$space" params={{ space: first.name }} replace={true} />
     );
@@ -129,8 +140,11 @@ export function NoSpaces() {
     <Notice title="No spaces" empty>
       {makes ? (
         <>
-          <p>Create the first one with the command line:</p>
-          <code>aviary spaces create default</code>
+          <p>Agents live in spaces. Create the first one.</p>
+          <Button tone="primary" onClick={() => setMaking(true)}>
+            New space
+          </Button>
+          <NewSpace open={making} onClose={setMaking} />
         </>
       ) : admin ? (
         <p>Declare the first one with a Space resource.</p>
@@ -138,6 +152,19 @@ export function NoSpaces() {
         <p>You have no role in a space on this server.</p>
       )}
     </Notice>
+  );
+}
+
+// The pages of the space of the address, for as long as the person sees the space:
+// it can be deleted while it is open, or they can lose their role in it. The pages
+// have the space from here, so that none is drawn without it before they go.
+export function InSpace() {
+  const space = useSpace();
+  if (!space) return <NoSuchSpace />;
+  return (
+    <OpenSpace value={space}>
+      <Outlet />
+    </OpenSpace>
   );
 }
 

@@ -37,12 +37,17 @@ const (
 // serveChecks registers the requests that check a model provider or an MCP server
 // as the turns' requests would reach it: one of the space, by its name, and one
 // that a request gives, without keeping it. The second is checked with the values
-// that the one of its name keeps, if it names one that there is.
+// that the one of its name keeps, if it names one that there is. Since it can send
+// the values of the space's secret stores anywhere, only who could register it can
+// have it checked.
 func serveChecks[T, S any](mux *http.ServeMux, a *api, kind held[T, S], nameOf func(S) string,
 	check func(a *api, r *http.Request, space store.Space, one T) (v1.Check, error)) {
 	at := "POST /v1/spaces/{space}/" + kind.at
 	mux.Handle(at+"/check", handler(func(w http.ResponseWriter, r *http.Request) error {
 		space, err := a.spaceAs(r, editorRole)
+		if err == nil {
+			err = kind.locked(a, space)
+		}
 		if err != nil {
 			return err
 		}

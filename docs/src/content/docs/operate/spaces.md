@@ -91,9 +91,28 @@ Kubernetes RBAC decides who may declare what, not Aviary: a platform team can
 keep Spaces and AccessRules to itself, and let a team declare the rest in its
 own namespace. Whoever may create a Space in a namespace can take over the
 space of the namespace's name, if one was created by hand, with its
-conversations, so give that only to the installation's administrators. To have
-all spaces declared, set `spaces.editable` to `false`: nobody can create or
-delete one by hand then.
+conversations, so give that only to the installation's administrators.
+
+### Changes by hand
+
+`editable` in a Space names the kinds that people may still register and
+change by hand in the space. Here, only resources change its members, secret
+stores, providers and MCP servers:
+
+```yaml
+spec:
+  editable: [Agent]
+```
+
+`editable: []` leaves nothing to change by hand. Without the field, or with
+nothing after its colon, people may change all.
+
+What was registered by hand before stays in use. `ContentReady` names it until
+a resource declares it, or until you make its kind editable and delete it.
+
+To have only resources change a whole installation, put `editable: []` in every
+Space and set `spaces.editable` to `false`. Nobody then creates or deletes a
+space by hand, or changes what an undeclared one holds.
 
 ### Secrets
 
@@ -196,8 +215,8 @@ This cannot be undone.
 
 In a new cluster that continues with the database of another, the spaces
 are still there with what is in them. Until you declare them again, they are
-changed and deleted by hand. What you then leave out goes, but for agents,
-which stay and are managed by hand.
+changed and deleted by hand, unless `spaces.editable` is `false`. What you then
+leave out goes, but for agents, which stay and are managed by hand.
 
 Uninstalling the chart keeps the definitions of the resources, so
 uninstalling does not delete spaces. To delete them as well, do that first:

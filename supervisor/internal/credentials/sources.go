@@ -48,7 +48,7 @@ func readVault(ctx context.Context, reach *http.Client, from store.SecretStore, 
 	case errors.Is(err, errTooMuch):
 		return nil, errTooMuch
 	case errors.As(err, &unreached), ctx.Err() != nil:
-		return nil, errors.New(outbound.Unreached(ctx, err, "it"))
+		return nil, errors.New(outbound.Unreached(ctx, err, "the server"))
 	case err != nil:
 		return nil, errors.New("its answer is not a secret of a KV version 2 secrets engine")
 	}

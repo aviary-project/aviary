@@ -27,6 +27,22 @@ var (
 	errDeclared     = refusal(http.StatusConflict, "declared", "a Space resource declares the space: delete that instead")
 )
 
+// editable returns the kinds of what the space holds that can be changed by hand,
+// as the API lists them: all, unless its Space or the installation has only
+// resources change some.
+func (s Spaces) editable(space store.Space) []string {
+	if space.Declared && space.Editable != nil {
+		return space.Editable
+	}
+	kinds := []string{}
+	if space.Declared || s.Editable {
+		for _, kind := range spaces.Kinds() {
+			kinds = append(kinds, kind.Listed)
+		}
+	}
+	return kinds
+}
+
 // noSpace refuses a request that names a space which does not exist, or in
 // which the caller has no role.
 func noSpace(name string) error {
@@ -55,7 +71,9 @@ func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
 // do everything.
 func (a *api) spaceShown(ctx context.Context, space store.Space) (v1.Space, bool) {
 	role := a.roleIn(ctx, space)
-	shown := v1.Space{Name: space.Name, CreatedAt: space.CreatedAt, Declared: space.Declared, Role: role.String()}
+	shown := v1.Space{
+		Name: space.Name, CreatedAt: space.CreatedAt, Declared: space.Declared, Editable: a.spaces.editable(space), Role: role.String(),
+	}
 	return shown, role != noRole || a.allSpaces(ctx)
 }
 

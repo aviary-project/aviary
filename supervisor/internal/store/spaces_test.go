@@ -54,11 +54,11 @@ func TestLockSpace(t *testing.T) {
 		t.Fatalf("the space = %+v, %v, created %d times, want once", team, err, created.Load())
 	}
 	if err := st.LockSpace(ctx, "team", func(ctx context.Context, locked store.LockedSpace) error {
-		return locked.Declare(ctx, team.ID, true)
+		return locked.Declare(ctx, team.ID, true, []string{})
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if declared, err := st.SpaceNamed(ctx, "team"); err != nil || declared.ID != team.ID || !declared.Declared {
+	if declared, err := st.SpaceNamed(ctx, "team"); err != nil || declared.ID != team.ID || !declared.Declared || declared.Editable == nil {
 		t.Errorf("the space once a Space declares it = %+v, %v", declared, err)
 	}
 	// Another does not wait for long.
