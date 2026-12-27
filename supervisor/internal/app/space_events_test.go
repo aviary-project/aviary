@@ -15,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	v1 "aviary/api/v1"
-	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/spaces"
 )
 
@@ -168,10 +167,7 @@ func TestSpaceEvents(t *testing.T) {
 func TestSpaceEventsByRole(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	i.defaultSpace = auth.Roles{
-		Editors: []auth.Rule{{Claim: "groups", Values: []string{"team-a-leads"}}},
-		Members: []auth.Rule{{Claim: "groups", Values: []string{"team-a"}}},
-	}
+	declare(t, i.cluster(), "default", map[string]any{"editors": groups("team-a-leads"), "members": groups("team-a")})
 	s := i.supervisor()
 	lead := issuer.TokenWith(t, map[string]any{"sub": "lee", "groups": []string{"team-a-leads"}})
 	member := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})

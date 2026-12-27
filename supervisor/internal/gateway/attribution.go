@@ -68,7 +68,7 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 		if request.GetRequestHeaders() == nil {
 			return status.Error(codes.InvalidArgument, "only the headers of a request are processed")
 		}
-		id, sessionID, known := s.sandboxOf(attribute(request, actorAttribute))
+		id, sessionID, known := sandboxOf(attribute(request, actorAttribute))
 		if !known {
 			return errNotTheSandbox
 		}

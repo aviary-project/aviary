@@ -15,9 +15,11 @@ import (
 type home struct {
 	env    *env
 	spaces []v1.Space
-	list   list
-	loaded bool
-	err    error
+	// editable is set if the caller may create spaces.
+	editable bool
+	list     list
+	loaded   bool
+	err      error
 	// agents counts the agents of each space by its name, as they load, and
 	// gen counts the loads of the spaces, so that a count of an earlier load
 	// is dropped.
@@ -39,7 +41,7 @@ const spacesCounted = 20
 
 type homeLoaded struct {
 	me     v1.Me
-	spaces []v1.Space
+	spaces v1.Spaces
 	err    error
 }
 
@@ -57,7 +59,7 @@ func (h *home) load() tea.Cmd {
 	e := h.env
 	return func() tea.Msg {
 		me, err := e.api.Me(e.ctx)
-		var spaces []v1.Space
+		var spaces v1.Spaces
 		if err == nil {
 			spaces, err = e.api.Spaces(e.ctx)
 		}
@@ -72,7 +74,7 @@ func (h *home) update(msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			return nil
 		}
-		h.env.me, h.spaces = msg.me, msg.spaces
+		h.env.me, h.spaces, h.editable = msg.me, msg.spaces.Spaces, msg.spaces.Editable
 		h.gen++
 		h.agents = map[string]int{}
 		h.fill()
@@ -148,11 +150,22 @@ func (h *home) view(width, height int) string {
 	}
 	lines = append(lines, "", " "+headingStyle.Render("Spaces"))
 	if len(h.spaces) == 0 {
-		lines = append(lines, " "+mutedStyle.Render("You have no role in any space. Ask an administrator for access."))
+		lines = append(lines, " "+mutedStyle.Render(h.none()))
 		return strings.Join(lines, "\n")
 	}
 	lines = append(lines, h.list.view(width-1, height-len(lines)))
 	return strings.Join(lines, "\n")
+}
+
+// none says why there are no spaces to show, and how to get one.
+func (h *home) none() string {
+	switch {
+	case h.editable:
+		return "There are no spaces yet. Create one with aviary spaces create NAME."
+	case h.env.me.Admin:
+		return "There are no spaces yet. Declare one with a Space resource."
+	}
+	return "You have no role in any space. Ask an administrator for access."
 }
 
 // unreached returns the body for a failed request: why, and, if the API could

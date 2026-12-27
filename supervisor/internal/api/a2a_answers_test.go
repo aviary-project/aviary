@@ -35,11 +35,12 @@ func recordedTurnIn(t *testing.T, database string) (context.Context, *store.Stor
 	t.Helper()
 	ctx := t.Context()
 	st := storetest.Open(t, database)
-	provider, err := st.CreateProvider(ctx, store.Provider{Name: "provider", URL: "https://api.example.com/v1"})
+	space := storetest.Space(t, st, "default").ID
+	provider, err := st.CreateProvider(ctx, store.Provider{Space: space, Name: "provider", URL: "https://api.example.com/v1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent, err := st.CreateAgent(ctx, store.Agent{Name: "agent", Harness: "opencode", Provider: provider.ID, Model: "model"})
+	agent, err := st.CreateAgent(ctx, store.Agent{Space: space, Name: "agent", Harness: "opencode", Provider: provider.ID, Model: "model"})
 	if err != nil {
 		t.Fatal(err)
 	}

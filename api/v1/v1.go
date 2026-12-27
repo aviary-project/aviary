@@ -83,10 +83,13 @@ type AuthClient struct {
 }
 
 // Space holds agents, model providers and MCP servers, and the sessions of
-// its agents. The installation declares its spaces.
+// its agents.
 type Space struct {
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"created_at"`
+	// Declared is set if a Space resource declares the space, which is then
+	// changed and deleted only there.
+	Declared bool `json:"declared,omitempty"`
 	// Role is the caller's role in the space where callers sign in: "editor"
 	// or "member", or empty for an administrator without one.
 	Role string `json:"role,omitempty"`
@@ -136,6 +139,9 @@ type SecretKey struct {
 // Spaces is the response that lists the spaces, in the order of their names.
 type Spaces struct {
 	Spaces []Space `json:"spaces"`
+	// Editable is set if the caller may create spaces, and delete those that no
+	// Space resource declares.
+	Editable bool `json:"editable,omitempty"`
 }
 
 // Header is a header of the requests to a model provider or an MCP server.

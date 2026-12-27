@@ -153,7 +153,7 @@ func (s *spaceScreen) load() tea.Cmd {
 			if err != nil {
 				return toMsg{s, spaceLoaded{err: err}}
 			}
-			for _, each := range spaces {
+			for _, each := range spaces.Spaces {
 				if each.Name == space.Name {
 					loaded.space = &each
 				}

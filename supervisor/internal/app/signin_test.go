@@ -215,12 +215,9 @@ func TestRolesInSpaces(t *testing.T) {
 	t.Parallel()
 	i, client := declaring(t)
 	issuer := signInTo(t, i)
-	i.defaultSpace = auth.Roles{Members: []auth.Rule{{Claim: "groups", Values: []string{"team-a"}}}}
+	declare(t, client, "default", map[string]any{"members": groups("team-a")})
 	s := i.supervisor()
-	declare(t, client, "team-a", map[string]any{
-		"editors": []any{map[string]any{"claim": "groups", "values": []any{"team-a-leads"}}},
-		"members": []any{map[string]any{"claim": "groups", "values": []any{"team-a"}}},
-	})
+	declare(t, client, "team-a", map[string]any{"editors": groups("team-a-leads"), "members": groups("team-a")})
 	eventually(t, "team-a is ready", func() bool { return atespaceOf(t, client, "team-a") != "" })
 	type caller struct{ name, token string }
 	as := func(name string, groups ...string) caller {
@@ -538,7 +535,7 @@ func TestRolesInSpaces(t *testing.T) {
 func TestSessionAnswersAndCancellation(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	i.defaultSpace = auth.Roles{Members: []auth.Rule{{Claim: "groups", Values: []string{"team-a"}}}}
+	declare(t, i.cluster(), "default", map[string]any{"members": groups("team-a")})
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
@@ -756,7 +753,7 @@ func TestUserTokens(t *testing.T) {
 		return string(answer.GetOpaqueBytes()), err
 	}
 	sent, given := begin(admin, "")
-	actor := "spiffe://substrate-actor.local/actor/" + atespace + "/" + given.Sandbox
+	actor := "spiffe://substrate-actor.local/actor/" + given.Sandbox
 	if value, err := fetch(actor); err != nil || value != admin {
 		t.Errorf("the key of the provider = %q, %v, want the token of the turn's sender", value, err)
 	}
@@ -817,13 +814,13 @@ func TestNewerTokensForWork(t *testing.T) {
 	acts := func(when, session, want string, calls bool) {
 		t.Helper()
 		answer, err := s.gateway.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
-			Uri: gateway.ModelKey(gatewayHost), ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + atespace + "/" + session,
+			Uri: gateway.ModelKey(gatewayHost), ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + session,
 		})
 		given := string(answer.GetOpaqueBytes())
 		if got := names[given]; err != nil || got != want || (want == "") != (given == gateway.Placeholder) {
 			t.Errorf("%s: the model gets %q, %v, want %q", when, got, err, want)
 		}
-		_, err = s.sandboxRemote(child, actors.Token(t, "actor/"+atespace+"/"+session, sandboxURL)).SendMessage(t.Context(),
+		_, err = s.sandboxRemote(child, actors.Token(t, "actor/"+session, sandboxURL)).SendMessage(t.Context(),
 			&a2a.SendMessageRequest{Message: saying("", "help"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
 		if (err == nil) != calls {
 			t.Errorf("%s: the agent calls another: %v", when, err)
@@ -895,7 +892,7 @@ func TestKeptTokenThatIsNoLongerTaken(t *testing.T) {
 	changed.people, changed.store = people, storetest.Open(t, i.database)
 	next := changed.supervisor()
 	call := func() error {
-		_, err := next.sandboxRemote(child, actors.Token(t, "actor/"+atespace+"/"+given.Sandbox, sandboxURL)).SendMessage(t.Context(),
+		_, err := next.sandboxRemote(child, actors.Token(t, "actor/"+given.Sandbox, sandboxURL)).SendMessage(t.Context(),
 			&a2a.SendMessageRequest{Message: saying("", "help"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
 		return err
 	}
@@ -1002,7 +999,7 @@ func TestSessionOwnerAcrossSignInChanges(t *testing.T) {
 			return asked.Status.State == a2a.TaskStateInputRequired
 		})
 		fetch := func() (string, error) {
-			answer, err := s.gateway.FetchSecret(t.Context(), &credprovider.FetchSecretRequest{Uri: key, ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + atespace + "/" + given.Sandbox})
+			answer, err := s.gateway.FetchSecret(t.Context(), &credprovider.FetchSecretRequest{Uri: key, ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + given.Sandbox})
 			return string(answer.GetOpaqueBytes()), err
 		}
 		if signedIn {
@@ -1026,7 +1023,7 @@ func TestSessionOwnerAcrossSignInChanges(t *testing.T) {
 		if value, err := fetch(); err != nil || value != gateway.Placeholder {
 			t.Errorf("provider received token after switch: %t, %v", value != gateway.Placeholder, err)
 		}
-		actor := actors.Token(t, "actor/"+atespace+"/"+given.Sandbox, sandboxURL)
+		actor := actors.Token(t, "actor/"+given.Sandbox, sandboxURL)
 		s.sandboxRequest(http.StatusForbidden, actor, "GET", "/a2a/agents/"+agent.ID+"/.well-known/agent-card.json")
 		delegate := s.sandboxRemote(agent.ID, actor)
 		if _, err := delegate.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: saying("", "child"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}}); !errors.Is(err, a2a.ErrUnauthorized) {
@@ -1075,16 +1072,14 @@ func TestTaskQuarantineScope(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
 	i, issuer := signingIn(t)
-	i.defaultSpace = auth.Roles{Members: []auth.Rule{{Claim: "groups", Values: []string{"members"}}}}
+	declare(t, i.cluster(), "default", map[string]any{"members": groups("members")})
 	// Keep the driver from probing the overdue stops during the requests.
 	i.config.Sweep = time.Hour
-	var private store.Space
-	if err := i.store.LockSpace(ctx, "private", func(ctx context.Context, locked store.LockedSpace) (err error) {
-		private, err = locked.Create(ctx, "private")
-		return err
-	}); err != nil {
+	open, err := i.store.SpaceNamed(ctx, "default")
+	if err != nil {
 		t.Fatal(err)
 	}
+	private := storetest.Space(t, i.store, "private")
 	createAgent := func(space uuid.UUID) string {
 		t.Helper()
 		provider, err := i.store.CreateProvider(ctx, store.Provider{Space: space, Name: "provider", URL: "https://api.example.com/v1"})
@@ -1097,7 +1092,7 @@ func TestTaskQuarantineScope(t *testing.T) {
 		}
 		return agent.ID.String()
 	}
-	visible, hidden := createAgent(store.DefaultSpace), createAgent(private.ID)
+	visible, hidden := createAgent(open.ID), createAgent(private.ID)
 	s := i.supervisor()
 	member := issuer.TokenWith(t, map[string]any{"sub": "member", "groups": []string{"members"}})
 	admin := issuer.TokenWith(t, map[string]any{"sub": "admin", "groups": []string{"aviary-admins"}})

@@ -40,9 +40,11 @@ type installation struct {
 	// use.
 	used, unused store.McpServer
 	agent        store.Agent
-	session      uuid.UUID
-	turn         uuid.UUID
-	writer       uuid.UUID
+	// space is the space of the agent.
+	space   uuid.UUID
+	session uuid.UUID
+	turn    uuid.UUID
+	writer  uuid.UUID
 	// keys seal the provider's key and the servers' authorization headers.
 	keys *secret.Keys
 	// tokens holds the tokens of the turns' senders.
@@ -64,11 +66,11 @@ func install(t *testing.T) *installation {
 	st := storetest.Open(t, database)
 	keys, held := secrettest.Keys(t), tokens{}
 	in := &installation{
-		Service: New(st, "aviary", "host.example.com", Sources{Keys: keys, Tokens: held}),
-		t:       t, store: st, database: database, turn: uuid.New(), keys: keys, tokens: held,
+		Service: New(st, "host.example.com", Sources{Keys: keys, Tokens: held}),
+		t:       t, store: st, database: database, turn: uuid.New(), keys: keys, tokens: held, space: storetest.Space(t, st, "default").ID,
 	}
 	provider := store.Provider{
-		ID: uuid.New(), Name: "Example", URL: "https://api.example.com/v1",
+		ID: uuid.New(), Space: in.space, Name: "Example", URL: "https://api.example.com/v1",
 		Headers: []store.Header{{Name: "x-team", Credential: store.Credential{Plain: "birds"}}},
 	}
 	provider.APIKey = secrettest.Sealed(t, keys, "sk-1", provider.KeyPlace())
@@ -77,7 +79,7 @@ func install(t *testing.T) *installation {
 		t.Fatal(err)
 	}
 	for name, server := range map[string]*store.McpServer{"used": &in.used, "unused": &in.unused} {
-		made := store.McpServer{ID: uuid.New(), Name: name, Transport: store.TransportHTTP, URL: "https://mcp.example.com/" + name}
+		made := store.McpServer{ID: uuid.New(), Space: in.space, Name: name, Transport: store.TransportHTTP, URL: "https://mcp.example.com/" + name}
 		made.Headers = []store.Header{
 			{Name: "authorization", Credential: secrettest.Sealed(t, keys, "Bearer "+name, made.HeaderPlace("authorization"))},
 			{Name: "x-org", Credential: store.Credential{Plain: "aviary"}},
@@ -87,7 +89,7 @@ func install(t *testing.T) *installation {
 		}
 	}
 	in.agent, err = st.CreateAgent(ctx, store.Agent{
-		Name: "an agent", Harness: "opencode", Provider: in.provider.ID, Model: "a-model", McpServers: []uuid.UUID{in.used.ID},
+		Space: in.space, Name: "an agent", Harness: "opencode", Provider: in.provider.ID, Model: "a-model", McpServers: []uuid.UUID{in.used.ID},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +99,7 @@ func install(t *testing.T) *installation {
 		t.Fatal(err)
 	}
 	in.session = session.ID
-	if _, err := st.SetSandbox(ctx, session.ID, "session-"+session.ID.String(), "uid"); err != nil {
+	if _, err := st.SetSandbox(ctx, session.ID, sandbox.ID("default", session.ID), "uid"); err != nil {
 		t.Fatal(err)
 	}
 	return in
@@ -136,7 +138,7 @@ func (in *installation) claim(setup []byte) (store.TurnCheckpoint, bool) {
 }
 
 func (in *installation) grant() store.Grant {
-	return store.Grant{SessionID: in.session, Sandbox: "session-" + in.session.String(), SandboxUID: "uid", ExecutionID: uuid.New()}
+	return store.Grant{SessionID: in.session, Sandbox: sandbox.ID("default", in.session), SandboxUID: "uid", ExecutionID: uuid.New()}
 }
 
 func (in *installation) finish(outcome store.Outcome) {
@@ -179,7 +181,7 @@ func (in *installation) send() {
 
 // actor returns the SPIFFE ID of the session's sandbox.
 func (in *installation) actor() string {
-	return "spiffe://substrate-actor.local/actor/aviary/session-" + in.session.String()
+	return "spiffe://substrate-actor.local/actor/" + sandbox.ID("default", in.session)
 }
 
 // fetch asks for the value that the URI names, as the gateway does for the
@@ -288,7 +290,7 @@ func TestFetchSecret(t *testing.T) {
 	}
 	for _, actor := range []string{
 		"spiffe://substrate-actor.local/actor/other/session-" + in.session.String(),
-		"spiffe://substrate-actor.local/actor/aviary/session-" + uuid.NewString(),
+		"spiffe://substrate-actor.local/actor/" + sandbox.ID("default", uuid.New()),
 		"spiffe://cluster.local/ns/ate-system/sa/atenet-egress",
 	} {
 		_, err := in.FetchSecret(ctx, &credprovider.FetchSecretRequest{Uri: key, ActorSpiffeId: actor})
@@ -363,7 +365,7 @@ func TestTheProviderOfATurn(t *testing.T) {
 	in.run()
 	// The other is at the same endpoint. It takes the token of the turn's
 	// sender, who has none.
-	other, err := in.store.CreateProvider(ctx, store.Provider{Name: "Other", URL: in.provider.URL, Auth: store.AuthUserToken})
+	other, err := in.store.CreateProvider(ctx, store.Provider{Space: in.space, Name: "Other", URL: in.provider.URL, Auth: store.AuthUserToken})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +417,7 @@ func TestTheProviderOfBackgroundWork(t *testing.T) {
 	storetest.Exec(t, in.database, `insert into session_work
 		(session_id, stream_id, start_seq, id, turn_id, origin_id, child, cancellable, state)
 		values ($1, $2, 1, $3, $4, $4, 'subagent', true, 'running')`, in.session, stream, uuid.New(), in.turn)
-	other, err := in.store.CreateProvider(ctx, store.Provider{Name: "Other", URL: "https://other.example.com/v1", APIKey: store.Credential{Plain: "sk-2"}})
+	other, err := in.store.CreateProvider(ctx, store.Provider{Space: in.space, Name: "Other", URL: "https://other.example.com/v1", APIKey: store.Credential{Plain: "sk-2"}})
 	if err != nil {
 		t.Fatal(err)
 	}

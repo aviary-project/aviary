@@ -138,10 +138,10 @@ func TestATurnThatCannotWakeEnds(t *testing.T) {
 	given.Tell("started", started)
 	i.eventually("it runs", func() bool { return i.turn(turn.ID).StartedAt != nil })
 	other := uuid.New()
-	if _, err := i.service.Create(ctx, sandbox.Request{Session: other}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: other, Atespace: atespace}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := i.service.Resume(ctx, sandbox.Name(other)); err != nil {
+	if _, err := i.service.Resume(ctx, sandboxOf(other)); err != nil {
 		t.Fatal(err)
 	}
 	i.service.Room(1)
@@ -263,10 +263,10 @@ func TestBackgroundWorkWhoseRunnerIsOutOfReach(t *testing.T) {
 	t.Run("finds no worker for a while", func(t *testing.T) {
 		b, _, _, _ := begin(t, time.Minute)
 		other := uuid.New()
-		if _, err := b.service.Create(ctx, sandbox.Request{Session: other}); err != nil {
+		if _, err := b.service.Create(ctx, sandbox.Request{Session: other, Atespace: atespace}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := b.service.Resume(ctx, sandbox.Name(other)); err != nil {
+		if _, err := b.service.Resume(ctx, sandboxOf(other)); err != nil {
 			t.Fatal(err)
 		}
 		b.service.Room(1)

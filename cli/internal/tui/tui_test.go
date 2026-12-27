@@ -978,6 +978,17 @@ func TestSomeoneChangedIt(t *testing.T) {
 	shows(t, a, "Someone changed it since you opened it. esc, then open it again to see their version.", "Change reviewer")
 }
 
+// Whoever may create spaces is told how while there are none, and an
+// administrator who may not, what makes them.
+func TestNoSpaces(t *testing.T) {
+	fake, api := serve(t, installation())
+	fake.set("GET /v1/spaces", v1.Spaces{Editable: true})
+	shows(t, open(t, api, ""), "There are no spaces yet. Create one with aviary spaces create NAME.")
+	fake.set("GET /v1/spaces", v1.Spaces{})
+	fake.set("GET /v1/me", v1.Me{Kind: "anyone", Admin: true})
+	shows(t, open(t, api, ""), "There are no spaces yet. Declare one with a Space resource.")
+}
+
 // A space that the caller lost its role in takes the caller back to the
 // spaces.
 func TestAccessToASpaceIsLost(t *testing.T) {

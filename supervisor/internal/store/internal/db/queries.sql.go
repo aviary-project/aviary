@@ -891,22 +891,29 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 }
 
 const createSpace = `-- name: CreateSpace :one
-insert into spaces (id, name, atespace) values ($1, $2, $3) returning id, name, atespace, created_at, deleted_at, emptied_at
+insert into spaces (id, name, atespace, declared) values ($1, $2, $3, $4) returning id, name, atespace, declared, created_at, deleted_at, emptied_at
 `
 
 type CreateSpaceParams struct {
 	ID       uuid.UUID
 	Name     string
-	Atespace *string
+	Atespace string
+	Declared bool
 }
 
 func (q *Queries) CreateSpace(ctx context.Context, arg CreateSpaceParams) (Space, error) {
-	row := q.db.QueryRow(ctx, createSpace, arg.ID, arg.Name, arg.Atespace)
+	row := q.db.QueryRow(ctx, createSpace,
+		arg.ID,
+		arg.Name,
+		arg.Atespace,
+		arg.Declared,
+	)
 	var i Space
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
 		&i.Atespace,
+		&i.Declared,
 		&i.CreatedAt,
 		&i.DeletedAt,
 		&i.EmptiedAt,
@@ -1092,6 +1099,20 @@ func (q *Queries) CreateTurnRequest(ctx context.Context, arg CreateTurnRequestPa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const declareSpace = `-- name: DeclareSpace :exec
+update spaces set declared = $1 where id = $2
+`
+
+type DeclareSpaceParams struct {
+	Declared bool
+	ID       uuid.UUID
+}
+
+func (q *Queries) DeclareSpace(ctx context.Context, arg DeclareSpaceParams) error {
+	_, err := q.db.Exec(ctx, declareSpace, arg.Declared, arg.ID)
+	return err
 }
 
 const delegationDepth = `-- name: DelegationDepth :one
@@ -1286,7 +1307,7 @@ func (q *Queries) DeletedAgents(ctx context.Context) ([]uuid.UUID, error) {
 }
 
 const deletedSpaces = `-- name: DeletedSpaces :many
-select id, name, atespace, created_at, deleted_at, emptied_at from spaces where deleted_at is not null and emptied_at is null order by deleted_at
+select id, name, atespace, declared, created_at, deleted_at, emptied_at from spaces where deleted_at is not null and emptied_at is null order by deleted_at
 `
 
 // Lists the deleted spaces in which something may be left.
@@ -1303,6 +1324,7 @@ func (q *Queries) DeletedSpaces(ctx context.Context) ([]Space, error) {
 			&i.ID,
 			&i.Name,
 			&i.Atespace,
+			&i.Declared,
 			&i.CreatedAt,
 			&i.DeletedAt,
 			&i.EmptiedAt,
@@ -2002,7 +2024,7 @@ func (q *Queries) FirstWaitingRequest(ctx context.Context, turnID uuid.UUID) (Fi
 const followedTurn = `-- name: FollowedTurn :one
 select turns.id, turns.session_id, turns.seq, turns.parent_turn_id, turns.root_turn_id, turns.depth, turns.sender_issuer, turns.sender_subject, turns.state, turns.status_changed_at, turns.created_at, turns.dispatched_at, turns.dispatched_awake, turns.started_at, turns.ended_at, turns.waiting_since, turns.waited, turns.execution_id, turns.cancel_requested_at, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.limit_reason, turns.limit_message, turns.control_deadline, turns.stop_control_seq, turns.writer_id, turns.record_revision, turns.record_digest, turns.record_incomplete, turns.recorded_seq, turns.last_output_seq, turns.generated_bytes, turns.replay_through, turns.replay_finished, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.failure_data, turns.outcome_unknown, turns.forgotten_at, turns.forgotten_after, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, agents.id as agent_id, agents.harness,
        coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
-       sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
+       sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, spaces.atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
        turn_messages.message
 from turns
@@ -2396,7 +2418,7 @@ func (q *Queries) GetSession(ctx context.Context, id uuid.UUID) (Session, error)
 }
 
 const getSpace = `-- name: GetSpace :one
-select id, name, atespace, created_at, deleted_at, emptied_at from spaces where id = $1
+select id, name, atespace, declared, created_at, deleted_at, emptied_at from spaces where id = $1
 `
 
 func (q *Queries) GetSpace(ctx context.Context, id uuid.UUID) (Space, error) {
@@ -2406,6 +2428,7 @@ func (q *Queries) GetSpace(ctx context.Context, id uuid.UUID) (Space, error) {
 		&i.ID,
 		&i.Name,
 		&i.Atespace,
+		&i.Declared,
 		&i.CreatedAt,
 		&i.DeletedAt,
 		&i.EmptiedAt,
@@ -2414,7 +2437,7 @@ func (q *Queries) GetSpace(ctx context.Context, id uuid.UUID) (Space, error) {
 }
 
 const getSpaceNamed = `-- name: GetSpaceNamed :one
-select id, name, atespace, created_at, deleted_at, emptied_at from spaces where name = $1 and deleted_at is null
+select id, name, atespace, declared, created_at, deleted_at, emptied_at from spaces where name = $1 and deleted_at is null
 `
 
 func (q *Queries) GetSpaceNamed(ctx context.Context, name string) (Space, error) {
@@ -2424,6 +2447,7 @@ func (q *Queries) GetSpaceNamed(ctx context.Context, name string) (Space, error)
 		&i.ID,
 		&i.Name,
 		&i.Atespace,
+		&i.Declared,
 		&i.CreatedAt,
 		&i.DeletedAt,
 		&i.EmptiedAt,
@@ -4263,7 +4287,7 @@ func (q *Queries) ListSortedSessions(ctx context.Context, arg ListSortedSessions
 }
 
 const listSpaces = `-- name: ListSpaces :many
-select id, name, atespace, created_at, deleted_at, emptied_at from spaces where deleted_at is null order by name
+select id, name, atespace, declared, created_at, deleted_at, emptied_at from spaces where deleted_at is null order by name
 `
 
 func (q *Queries) ListSpaces(ctx context.Context) ([]Space, error) {
@@ -4279,6 +4303,7 @@ func (q *Queries) ListSpaces(ctx context.Context) ([]Space, error) {
 			&i.ID,
 			&i.Name,
 			&i.Atespace,
+			&i.Declared,
 			&i.CreatedAt,
 			&i.DeletedAt,
 			&i.EmptiedAt,
@@ -5000,7 +5025,7 @@ with used as materialized (
 ), eligible as (
     select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
            coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
-           coalesce(spaces.atespace, '')::text as atespace, next.since::timestamptz as queued_since,
+           spaces.atespace, next.since::timestamptz as queued_since,
            turns.sender_issuer, turns.sender_subject, coalesce(sessions.sandbox_state = 'awake', false) as awake,
            -- Dispatch skips a sender after a refusal. Try its reusable places first.
            row_number() over (
@@ -5191,7 +5216,7 @@ const queueLateSandbox = `-- name: QueueLateSandbox :exec
 insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid)
 select $1::uuid, spaces.id, $2::text, $3::text
 from spaces
-where spaces.atespace is not distinct from nullif($4::text, '')
+where spaces.atespace = $4
   and not exists (select from sessions where sessions.id = $1 and (ended_at is null or sessions.sandbox_uid = $3))
 `
 
@@ -6383,7 +6408,7 @@ func (q *Queries) SetSessionTitle(ctx context.Context, arg SetSessionTitleParams
 }
 
 const spaceAtespaces = `-- name: SpaceAtespaces :many
-select atespace::text from spaces where atespace is not null and emptied_at is null order by atespace
+select atespace from spaces where emptied_at is null order by atespace
 `
 
 // Lists the atespaces in which a space may have sandboxes.

@@ -47,7 +47,7 @@ show the API's fields.
 | Command | Does |
 | --- | --- |
 | `aviary harnesses list` | Lists the harnesses that agents can use. |
-| `aviary spaces list` | Lists the spaces that you see, with your role in each. |
+| `aviary spaces list`, `create`, `delete` | Lists the [spaces](../operate/spaces.md) that you see, with your role in each, creates one, or deletes one with all that is in it. |
 | `aviary providers list`, `get`, `create`, `update`, `delete` | Registers [model providers](../use/model-providers.md). |
 | `aviary mcp list`, `get`, `create`, `update`, `delete` | Registers [MCP servers](../use/mcp-servers.md). |
 | `aviary agents list`, `get`, `create`, `update`, `delete` | Registers [agents](../use/agents.md). |

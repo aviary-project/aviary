@@ -1,6 +1,7 @@
 import {
   type ErrorComponentProps,
   Link,
+  Navigate,
   useRouter,
 } from "@tanstack/react-router";
 import { useState } from "react";
@@ -12,7 +13,7 @@ import { Wordmark } from "../ui/Logo.tsx";
 import { Mark } from "../ui/Mark.tsx";
 import { Notice } from "./Notice.tsx";
 import notice from "./Notice.module.css";
-import { useSignIn } from "./queries.ts";
+import { useMakesSpaces, useMe, useSignIn, useSpaces } from "./queries.ts";
 import frame from "./Window.module.css";
 
 // What the window says where an address has nothing to show.
@@ -114,10 +115,28 @@ export function NotSignedIn({ error }: ErrorComponentProps) {
   );
 }
 
+// The window goes on by itself once it learns of a space.
 export function NoSpaces() {
+  const [first] = useSpaces();
+  const makes = useMakesSpaces();
+  const { admin } = useMe();
+  if (first) {
+    return (
+      <Navigate to="/s/$space" params={{ space: first.name }} replace={true} />
+    );
+  }
   return (
     <Notice title="No spaces" empty>
-      <p>You have no role in a space on this server.</p>
+      {makes ? (
+        <>
+          <p>Create the first one with the command line:</p>
+          <code>aviary spaces create default</code>
+        </>
+      ) : admin ? (
+        <p>Declare the first one with a Space resource.</p>
+      ) : (
+        <p>You have no role in a space on this server.</p>
+      )}
     </Notice>
   );
 }

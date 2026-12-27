@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, expect, test } from "vitest";
 import { exampleFetch } from "./example/fetch.ts";
@@ -167,7 +167,42 @@ test("says that the caller has no space", async () => {
       : exampleFetch(input, init);
   open("/", { send });
   expect(await screen.findByText("No spaces")).toBeTruthy();
+  expect(screen.getByText(/You have no role in a space/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Aviary/ })).toBeNull();
+});
+
+test("tells an administrator where only Space resources make spaces", async () => {
+  const send: Fetch = async (input, init) => {
+    const { pathname } = new URL(String(input));
+    if (pathname === "/v1/spaces") return Response.json({ spaces: [] });
+    const answer = await exampleFetch(input, init);
+    return pathname === "/v1/me"
+      ? Response.json({ ...(await answer.json()), admin: true, roles: {} })
+      : answer;
+  };
+  open("/", { send });
+  expect(await screen.findByText(/Declare the first one/)).toBeTruthy();
+});
+
+test("tells whoever may create spaces how, and goes to the first one", async () => {
+  let created = false;
+  const send: Fetch = async (input, init) =>
+    String(input).endsWith("/v1/spaces") && !created
+      ? Response.json({ spaces: [], editable: true })
+      : exampleFetch(input, init);
+  const { history } = open("/", { send });
+  expect(await screen.findByText("aviary spaces create default")).toBeTruthy();
+  created = true;
+  // The person comes back from the terminal. What was read is not read again
+  // within its first second.
+  await waitFor(
+    () => {
+      act(() => void window.dispatchEvent(new Event("visibilitychange")));
+      expect(history.location.pathname).toMatch(/^\/s\/default\/chat/);
+    },
+    { timeout: 5000 },
+  );
+  expect(screen.getByRole("combobox", { name: /default/ })).toBeTruthy();
 });
 
 test("opens to anyone where callers do not sign in, and names no one", async () => {

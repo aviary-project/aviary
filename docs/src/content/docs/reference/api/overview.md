@@ -97,6 +97,7 @@ a role:
 | --- | --- |
 | `GET /v1/auth` | Anyone, without a token. |
 | `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Anyone who signs in. `GET /v1/spaces` lists the spaces in which the caller has a role. |
+| Creating and deleting spaces | Administrators. |
 | Agents, model providers and MCP servers: reading and listing | The space's editors and members. |
 | Agents, model providers and MCP servers: registering, changing and deleting | The space's editors. |
 | Checking a model provider, an MCP server or the space's secret store | The space's editors. |
@@ -143,7 +144,7 @@ for programs and a `message` for people:
 | 400 | `invalid_request` | The request is not as the API takes it. The message says why. |
 | 400 | `host_not_allowed` | A model provider's or an MCP server's URL is at a host that `egress.allowedHosts` does not allow, so sandboxes would not reach it. |
 | 401 | `unauthenticated` | Where callers sign in, the request has no token that the API takes. The response's `WWW-Authenticate` asks for a bearer token. A request from a sandbox has no valid token from the egress gateway. |
-| 403 | `forbidden` | The caller may not do this: only an editor of the space or the session's owner may, or the request is from a sandbox and is not for an agent, the agent is not working in its session, or the token of the person for whom the agent works has expired. |
+| 403 | `forbidden` | The caller may not do this: only an administrator, an editor of the space or the session's owner may, or the request is from a sandbox and is not for an agent, the agent is not working in its session, or the token of the person for whom the agent works has expired. |
 | 404 | `not_found` | No such resource, or none that the caller sees. |
 | 409 | `session_busy` | A turn of the session has not ended. |
 | 409 | `session_ended` | The session has ended. |
@@ -151,8 +152,10 @@ for programs and a `message` for people:
 | 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |
 | 409 | `provider_in_use` | An agent uses the provider. |
+| 409 | `declared` | A [Space resource](../../operate/spaces.md#declaring-a-space) declares the space, or only such resources make spaces in this installation. |
 | 410 | `body_gone` | The [long value](./sessions.md#long-values) has changed. Read the turn again. |
 | 412 | `changed` | The resource changed since the caller read it: see [Changes by others](./registry.md#changes-by-others). |
+| 412 | `exists` | The request has `If-None-Match: *`, and there is a space of the name. |
 | 413 | `too_large` | The request's body is too large. |
 | 415 | `unsupported_media_type` | The request's body is not JSON, or does not say so. |
 | 416 | `invalid_range` | Request one byte range within the file or the long value. |

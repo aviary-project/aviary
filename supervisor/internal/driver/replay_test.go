@@ -292,7 +292,7 @@ func loseConfirmation(t *testing.T, arrives bool) {
 	}))
 	t.Cleanup(server.Close)
 	session := i.idle()
-	name := sandbox.ID("", session.ID)
+	name := sandboxOf(session.ID)
 	driver := New(i.config, delayedRunner{i.service, name, sandbox.RunnerAt(server.URL)}, i.store, i.events, metrics.New(nil))
 	i.start(driver)
 	turn := i.send(driver, session, "a long answer")

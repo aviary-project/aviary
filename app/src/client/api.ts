@@ -35,6 +35,9 @@ export type Role = "editor" | "member";
 export interface Space {
   name: string;
   created_at: string;
+  // Whether a Space resource declares the space, which is then changed and
+  // deleted only there.
+  declared?: boolean;
   // The caller's role in the space. An administrator may have none.
   role?: Role;
   // The secret store that the space declares, if it declares one: where
@@ -43,6 +46,14 @@ export interface Space {
   secret_provider?: {
     vault?: { address: string; mount: string; path: string };
   };
+}
+
+// The spaces that the caller sees, in the order of their names.
+export interface Spaces {
+  spaces: Space[];
+  // Whether the caller may create spaces, and delete those that no Space
+  // resource declares.
+  editable?: boolean;
 }
 
 // The value of a key or of a header: in plain text, a secret that is
@@ -895,10 +906,8 @@ export class Api {
     return this.#get("/v1/me", signal);
   }
 
-  // The spaces that the caller sees, in the order of their names.
-  async spaces(signal?: AbortSignal): Promise<Space[]> {
-    const listed = await this.#get<{ spaces: Space[] }>("/v1/spaces", signal);
-    return listed.spaces;
+  spaces(signal?: AbortSignal): Promise<Spaces> {
+    return this.#get("/v1/spaces", signal);
   }
 
   // The agents of the space, oldest first.

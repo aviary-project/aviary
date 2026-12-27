@@ -130,7 +130,8 @@ const index = createRoute({
   getParentRoute: () => frame,
   path: "/",
   loader: async ({ context: { api, queryClient } }) => {
-    const [first] = await queryClient.ensureQueryData(spacesQuery(api));
+    const { spaces } = await queryClient.ensureQueryData(spacesQuery(api));
+    const [first] = spaces;
     if (first) {
       throw redirect({
         to: "/s/$space",
@@ -146,7 +147,7 @@ const space = createRoute({
   getParentRoute: () => frame,
   path: "/s/$space",
   loader: async ({ context: { api, queryClient }, params }) => {
-    const spaces = await queryClient.ensureQueryData(spacesQuery(api));
+    const { spaces } = await queryClient.ensureQueryData(spacesQuery(api));
     if (!spaces.some((other) => other.name === params.space)) throw notFound();
   },
   notFoundComponent: NoSuchSpace,
@@ -391,7 +392,7 @@ async function editing(
     | "/s/$space/manage/providers"
     | "/s/$space/manage/mcp-servers",
 ) {
-  const [me, spaces] = await Promise.all([
+  const [me, { spaces }] = await Promise.all([
     queryClient.ensureQueryData(meQuery(api)),
     queryClient.ensureQueryData(spacesQuery(api)),
   ]);

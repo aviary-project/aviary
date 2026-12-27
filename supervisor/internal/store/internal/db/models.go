@@ -110,7 +110,8 @@ type SessionCleanup struct {
 type Space struct {
 	ID        uuid.UUID
 	Name      string
-	Atespace  *string
+	Atespace  string
+	Declared  bool
 	CreatedAt time.Time
 	DeletedAt *time.Time
 	EmptiedAt *time.Time

@@ -22,19 +22,24 @@ type supervisor struct {
 	t        *testing.T
 	database string
 	writer   uuid.UUID
+	// space is the space of what the tests register, unless they say
+	// otherwise.
+	space uuid.UUID
 }
 
 // open returns a Supervisor on a database of the test's own.
 func open(t *testing.T) supervisor {
 	t.Helper()
 	database := storetest.New(t)
-	return supervisor{Store: storetest.Open(t, database), t: t, database: database, writer: uuid.New()}
+	st := storetest.Open(t, database)
+	return supervisor{Store: st, t: t, database: database, writer: uuid.New(), space: storetest.Space(t, st, "default").ID}
 }
 
 // another returns one more Supervisor on the same database.
 func (s supervisor) another() supervisor {
 	s.t.Helper()
-	return supervisor{Store: storetest.Open(s.t, s.database), t: s.t, database: s.database, writer: uuid.New()}
+	s.Store, s.writer = storetest.Open(s.t, s.database), uuid.New()
+	return s
 }
 
 // supervisors returns count Supervisors on the same database.
@@ -49,30 +54,18 @@ func (s supervisor) supervisors(count int) []supervisor {
 
 func (s supervisor) provider() store.Provider {
 	s.t.Helper()
-	provider, err := s.CreateProvider(ctx, store.Provider{Name: "a provider", URL: "https://api.example.com/v1"})
+	provider, err := s.CreateProvider(ctx, store.Provider{Space: s.space, Name: "a provider", URL: "https://api.example.com/v1"})
 	if err != nil {
 		s.t.Fatal(err)
 	}
 	return provider
 }
 
-// space returns a new space, whose atespace has its name.
-func (s supervisor) space(name string) (space store.Space) {
-	s.t.Helper()
-	if err := s.LockSpace(ctx, name, func(ctx context.Context, locked store.LockedSpace) (err error) {
-		space, err = locked.Create(ctx, name)
-		return err
-	}); err != nil {
-		s.t.Fatal(err)
-	}
-	return space
-}
-
 // agentOf returns a new agent of the harness.
 func (s supervisor) agentOf(harness string) store.Agent {
 	s.t.Helper()
 	agent, err := s.CreateAgent(ctx, store.Agent{
-		Name: "an agent", Harness: harness, Provider: s.provider().ID, Model: "a-model",
+		Space: s.space, Name: "an agent", Harness: harness, Provider: s.provider().ID, Model: "a-model",
 	})
 	if err != nil {
 		s.t.Fatal(err)

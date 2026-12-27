@@ -93,7 +93,7 @@ func TestSandboxesCallOnlyAgents(t *testing.T) {
 	sent := tell(t, s.remote(agent, a2a.TransportProtocolHTTPJSON), saying("", "hello"))
 	given := s.service.TurnWith(t, string(sent.ID))
 	given.Tell("started", started)
-	token := issuer.Token(t, "actor/"+atespace+"/"+given.Sandbox, sandboxURL)
+	token := issuer.Token(t, "actor/"+given.Sandbox, sandboxURL)
 
 	// The sandbox reaches the API with a token for it in place of the
 	// placeholder that its harness is given.
@@ -111,10 +111,10 @@ func TestSandboxesCallOnlyAgents(t *testing.T) {
 	if code := s.sandboxRequest(http.StatusUnauthorized, "", "GET", "/v1/agents"); code != "unauthenticated" {
 		t.Errorf("a request from a sandbox without a token: %s, want unauthenticated", code)
 	}
-	if code := s.sandboxRequest(http.StatusUnauthorized, issuer.Token(t, "actor/"+atespace+"/"+given.Sandbox, "http://elsewhere.example.com"), "GET", "/v1/agents"); code != "unauthenticated" {
+	if code := s.sandboxRequest(http.StatusUnauthorized, issuer.Token(t, "actor/"+given.Sandbox, "http://elsewhere.example.com"), "GET", "/v1/agents"); code != "unauthenticated" {
 		t.Errorf("a token for another audience: %s, want unauthenticated", code)
 	}
-	if code := s.sandboxRequest(http.StatusUnauthorized, issuer.Token(t, "actor/elsewhere/"+given.Sandbox, sandboxURL), "GET", "/v1/agents"); code != "unauthenticated" {
+	if code := s.sandboxRequest(http.StatusUnauthorized, issuer.Token(t, "actor/elsewhere/"+strings.TrimPrefix(given.Sandbox, atespace+"/"), sandboxURL), "GET", "/v1/agents"); code != "unauthenticated" {
 		t.Errorf("a token of a sandbox in another atespace: %s, want unauthenticated", code)
 	}
 	if code := s.sandboxRequest(http.StatusForbidden, token, "GET", "/v1/agents"); code != "forbidden" {
@@ -135,7 +135,7 @@ func TestSandboxesCallOnlyAgents(t *testing.T) {
 	// may go.
 	deeper := s.service.TurnWith(t, string(opened.ID))
 	deeper.Tell("started", started)
-	_, err := s.sandboxRemote(agent, issuer.Token(t, "actor/"+atespace+"/"+deeper.Sandbox, sandboxURL)).SendMessage(context.Background(),
+	_, err := s.sandboxRemote(agent, issuer.Token(t, "actor/"+deeper.Sandbox, sandboxURL)).SendMessage(context.Background(),
 		&a2a.SendMessageRequest{Message: saying("", "and further"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
 	if code := codeOf(err); code != "chain_too_deep" {
 		t.Errorf("a session opened from the deepest session: %v, want chain_too_deep", err)
@@ -188,9 +188,9 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 	people := signInTo(t, i)
 	i.config.SandboxAPI, i.config.MaxAgentDepth = sandboxURL, 2
 	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
-	i.defaultSpace = auth.Roles{Members: []auth.Rule{{Claim: "groups", Values: []string{"team-a"}}}}
+	declare(t, client, "default", map[string]any{"members": groups("team-a")})
 	s := i.supervisor()
-	declare(t, client, "team-b", map[string]any{"members": []any{map[string]any{"claim": "groups", "values": []any{"team-b"}}}})
+	declare(t, client, "team-b", map[string]any{"members": groups("team-b")})
 	eventually(t, "team-b is ready", func() bool { return atespaceOf(t, client, "team-b") != "" })
 	as := func(name string, claims map[string]any) string {
 		claims["sub"] = name
@@ -213,7 +213,7 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 		sent := tell(t, s.remoteAs(caller.ID, token), saying(contextID, "hello"))
 		given := s.service.TurnWith(t, string(sent.ID))
 		given.Tell("started", started)
-		return sent, given, actors.Token(t, "actor/"+atespace+"/"+given.Sandbox, sandboxURL)
+		return sent, given, actors.Token(t, "actor/"+given.Sandbox, sandboxURL)
 	}
 
 	sent, given, actor := begin(both, "")

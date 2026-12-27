@@ -20,21 +20,15 @@ import (
 
 // Callers says how the API knows who calls it.
 type Callers struct {
-	// Sandboxes checks the tokens with which the sandboxes in Atespace, the
-	// installation's, and in the spaces' atespaces call the API. It is nil if
-	// sandboxes do not call the API.
+	// Sandboxes checks the tokens with which sandboxes call the API. It is nil
+	// if they do not call it.
 	Sandboxes *auth.Sandboxes
-	Atespace  string
 	// People checks the tokens with which people and services call the API,
-	// if they sign in. Admins match the administrators of the installation,
-	// and DefaultSpace the editors and members of the default space. Spaces
-	// tells the roles of the other spaces by their names, or is nil if the
-	// installation has only the default space. Without People, callers administer
-	// the installation and share sessions opened without sign-in.
-	People       *auth.People
-	Admins       []auth.Rule
-	DefaultSpace auth.Roles
-	Spaces       Spaces
+	// if they sign in, and Admins match the administrators of the
+	// installation. Without People, callers administer the installation and
+	// share sessions opened without sign-in.
+	People *auth.People
+	Admins []auth.Rule
 	// NameClaim names the claim of a token that holds its caller's name, as
 	// a rule names one. The name goes with the turns that the caller sends.
 	NameClaim string
@@ -45,16 +39,6 @@ type Callers struct {
 	// CLI is the client of one of the issuers with which command-line tools
 	// sign people in, or nil if the installation names none.
 	CLI *v1.AuthClient
-}
-
-// Spaces tells the roles of spaces, and when their declarations change. It
-// is implemented by *spaces.Reconciler.
-type Spaces interface {
-	HasSynced() bool
-	Roles(space string) auth.Roles
-	// Watch calls changed with the name of each space whose declaration
-	// comes, changes or goes.
-	Watch(changed func(name string))
 }
 
 // caller is who sends a request: an agent from its session's sandbox, a

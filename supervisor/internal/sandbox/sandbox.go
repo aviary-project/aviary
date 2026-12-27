@@ -151,7 +151,7 @@ type Harness struct {
 // Request describes the sandbox to create for a session.
 type Request struct {
 	Session uuid.UUID
-	// Atespace holds the sandbox, or is empty for the installation's.
+	// Atespace holds the sandbox.
 	Atespace string
 	Harness  string
 	// Egress is where the sandbox may connect.
@@ -169,7 +169,7 @@ type Settings struct {
 	// sign. IdentityFile holds the Supervisor's client certificate and key,
 	// which the router requires.
 	Router, RouterName, IdentityFile string
-	// Atespace holds the sandboxes and their templates.
+	// Atespace holds the templates of the sandboxes.
 	Atespace string
 	// Pool selects the sandboxes' workers by the labels of their pool.
 	Pool map[string]string
@@ -281,13 +281,9 @@ func Name(session uuid.UUID) string {
 	return prefix + session.String()
 }
 
-// ID returns the ID of the session's sandbox in the atespace: its name, and
-// the atespace before it unless the atespace is empty, for the
-// installation's.
+// ID returns the ID of the session's sandbox in the atespace: its name, with
+// the atespace before it.
 func ID(atespace string, session uuid.UUID) string {
-	if atespace == "" {
-		return Name(session)
-	}
 	return atespace + "/" + Name(session)
 }
 
@@ -301,13 +297,9 @@ func SessionOf(name string) (uuid.UUID, bool) {
 	return session, err == nil
 }
 
-// AtespaceOf returns the atespace in the ID of a sandbox, as ID makes it: ""
-// for the installation's.
+// AtespaceOf returns the atespace in the ID of a sandbox.
 func AtespaceOf(id string) string {
-	atespace, _, found := strings.Cut(id, "/")
-	if !found {
-		return ""
-	}
+	atespace, _, _ := strings.Cut(id, "/")
 	return atespace
 }
 
@@ -372,7 +364,7 @@ func (c *Client) template(name string, harness Harness) (*ateapi.ActorTemplate, 
 	return template, nil
 }
 
-// prepare creates the atespace and the harness's template unless they exist,
+// prepare creates the harness's template and its atespace unless they exist,
 // and returns the template's name.
 func (c *Client) prepare(ctx context.Context, harness string) (string, error) {
 	template, found := c.templates[harness]
@@ -386,13 +378,10 @@ func (c *Client) prepare(ctx context.Context, harness string) (string, error) {
 	if made {
 		return name, nil
 	}
-	// PermissionDenied is not an error: an installation that lets the
-	// Supervisor own only its atespace creates the atespace itself.
-	_, err := c.control.CreateAtespace(ctx, &ateapi.CreateAtespaceRequest{Atespace: &ateapi.Atespace{Metadata: &ateapi.ResourceMetadata{Name: c.settings.Atespace}}})
-	if err != nil && status.Code(err) != codes.AlreadyExists && status.Code(err) != codes.PermissionDenied {
-		return "", fmt.Errorf("create atespace %s: %w", c.settings.Atespace, err)
+	if err := c.CreateAtespace(ctx, c.settings.Atespace); err != nil {
+		return "", err
 	}
-	_, err = c.control.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: template})
+	_, err := c.control.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: template})
 	if err != nil && status.Code(err) != codes.AlreadyExists {
 		return "", fmt.Errorf("create actor template %s: %w", name, err)
 	}
@@ -403,25 +392,27 @@ func (c *Client) prepare(ctx context.Context, harness string) (string, error) {
 }
 
 // ref returns the reference to the sandbox with the ID.
-func (c *Client) ref(id string) *ateapi.ObjectRef {
-	atespace, name, found := strings.Cut(id, "/")
-	if !found {
-		return &ateapi.ObjectRef{Atespace: c.settings.Atespace, Name: id}
-	}
+func ref(id string) *ateapi.ObjectRef {
+	atespace, name, _ := strings.Cut(id, "/")
 	return &ateapi.ObjectRef{Atespace: atespace, Name: name}
 }
 
-// idOf returns the ID of the named sandbox in the atespace.
-func (c *Client) idOf(atespace, name string) string {
-	if atespace == c.settings.Atespace {
-		return name
-	}
-	return atespace + "/" + name
-}
+// atespaceWait limits a call about an atespace.
+const atespaceWait = 10 * time.Second
 
-// CreateAtespace creates the atespace of a space unless it exists.
+// CreateAtespace creates the atespace unless it exists. It looks first, since
+// Substrate's database logs an error for each that exists already.
 func (c *Client) CreateAtespace(ctx context.Context, atespace string) error {
-	_, err := c.control.CreateAtespace(ctx, &ateapi.CreateAtespaceRequest{Atespace: &ateapi.Atespace{Metadata: &ateapi.ResourceMetadata{Name: atespace}}})
+	ctx, done := context.WithTimeout(ctx, atespaceWait)
+	defer done()
+	_, err := c.control.GetAtespace(ctx, &ateapi.GetAtespaceRequest{Atespace: &ateapi.ObjectRef{Name: atespace}})
+	if err == nil {
+		return nil
+	}
+	if status.Code(err) != codes.NotFound {
+		return fmt.Errorf("look for atespace %s: %w", atespace, err)
+	}
+	_, err = c.control.CreateAtespace(ctx, &ateapi.CreateAtespaceRequest{Atespace: &ateapi.Atespace{Metadata: &ateapi.ResourceMetadata{Name: atespace}}})
 	if err != nil && status.Code(err) != codes.AlreadyExists {
 		return fmt.Errorf("create atespace %s: %w", atespace, err)
 	}
@@ -432,6 +423,8 @@ func (c *Client) CreateAtespace(ctx context.Context, atespace string) error {
 // is no such atespace. It returns ErrNotEmpty while the atespace holds
 // sandboxes.
 func (c *Client) DeleteAtespace(ctx context.Context, atespace string) error {
+	ctx, done := context.WithTimeout(ctx, atespaceWait)
+	defer done()
 	_, err := c.control.DeleteAtespace(ctx, &ateapi.DeleteAtespaceRequest{Atespace: &ateapi.ObjectRef{Name: atespace}})
 	switch status.Code(err) {
 	case codes.OK, codes.NotFound:
@@ -452,7 +445,7 @@ func (c *Client) Create(ctx context.Context, request Request) (string, error) {
 		return "", err
 	}
 	id := ID(request.Atespace, request.Session)
-	at := c.ref(id)
+	at := ref(id)
 	actor, err := c.control.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
 		Metadata:      &ateapi.ResourceMetadata{Atespace: at.GetAtespace(), Name: at.GetName()},
 		ActorTemplate: &ateapi.ObjectRef{Atespace: c.settings.Atespace, Name: template},
@@ -484,15 +477,15 @@ func (c *Client) setEgress(ctx context.Context, name string, egress Egress, repl
 	if err != nil {
 		return err
 	}
-	policy := &ateapi.EgressPolicy{Metadata: &ateapi.ResourceMetadata{Atespace: c.ref(name).GetAtespace(), Name: "default"}, Rules: rules}
-	_, err = c.control.CreateActorEgressPolicy(ctx, &ateapi.CreateActorEgressPolicyRequest{Actor: c.ref(name), EgressPolicy: policy})
+	policy := &ateapi.EgressPolicy{Metadata: &ateapi.ResourceMetadata{Atespace: ref(name).GetAtespace(), Name: "default"}, Rules: rules}
+	_, err = c.control.CreateActorEgressPolicy(ctx, &ateapi.CreateActorEgressPolicyRequest{Actor: ref(name), EgressPolicy: policy})
 	if status.Code(err) != codes.AlreadyExists {
 		return found(name, err)
 	}
 	if !replace {
 		return nil
 	}
-	current, err := c.control.GetActorEgressPolicy(ctx, &ateapi.GetActorEgressPolicyRequest{Actor: c.ref(name), Name: "default"})
+	current, err := c.control.GetActorEgressPolicy(ctx, &ateapi.GetActorEgressPolicyRequest{Actor: ref(name), Name: "default"})
 	if err != nil {
 		return found(name, err)
 	}
@@ -500,7 +493,7 @@ func (c *Client) setEgress(ctx context.Context, name string, egress Egress, repl
 		return nil
 	}
 	policy.Metadata.Uid, policy.Metadata.Version = current.GetMetadata().GetUid(), current.GetMetadata().GetVersion()
-	_, err = c.control.UpdateActorEgressPolicy(ctx, &ateapi.UpdateActorEgressPolicyRequest{Actor: c.ref(name), EgressPolicy: policy})
+	_, err = c.control.UpdateActorEgressPolicy(ctx, &ateapi.UpdateActorEgressPolicyRequest{Actor: ref(name), EgressPolicy: policy})
 	return found(name, err)
 }
 
@@ -518,25 +511,24 @@ func found(name string, err error) error {
 
 // Sandbox returns the sandbox with the ID, or ErrNotFound.
 func (c *Client) Sandbox(ctx context.Context, id string) (Sandbox, error) {
-	actor, err := c.control.GetActor(ctx, &ateapi.GetActorRequest{Actor: c.ref(id)})
+	actor, err := c.control.GetActor(ctx, &ateapi.GetActorRequest{Actor: ref(id)})
 	if err != nil {
 		return Sandbox{}, found(id, err)
 	}
 	return c.seen(actor), nil
 }
 
-// WalkSandboxes visits the installation's sandboxes and those of its spaces.
-// It omits snapshot histories. Only a successful walk establishes which
-// sandboxes were absent.
+// WalkSandboxes visits the sandboxes in the atespaces. It omits snapshot
+// histories. Only a successful walk establishes which sandboxes were absent.
 func (c *Client) WalkSandboxes(ctx context.Context, atespaces []string, visit func(Sandbox)) error {
-	for _, atespace := range append([]string{c.settings.Atespace}, atespaces...) {
+	for _, atespace := range atespaces {
 		page := ""
 		for {
 			listed, err := c.control.ListActors(ctx, &ateapi.ListActorsRequest{
 				Atespace: atespace, Options: &ateapi.ListOptions{PageSize: pageSize, PageToken: page},
 			})
 			if page == "" && status.Code(err) == codes.NotFound {
-				// The atespace is made with the first sandbox, or is gone.
+				// The atespace is not made yet, or is gone.
 				break
 			}
 			if err != nil {
@@ -560,7 +552,7 @@ func (c *Client) summary(actor *ateapi.Actor) Sandbox {
 	status := actor.GetStatus()
 	assignment := status.GetWorkerAssignment()
 	sandbox := Sandbox{
-		Name: c.idOf(metadata.GetAtespace(), metadata.GetName()), UID: metadata.GetUid(), Version: metadata.GetVersion(),
+		Name: metadata.GetAtespace() + "/" + metadata.GetName(), UID: metadata.GetUid(), Version: metadata.GetVersion(),
 		Session: strings.TrimPrefix(metadata.GetName(), prefix), Created: metadata.GetCreateTime().AsTime(),
 		LastAssignedGeneration: status.GetLastAssignedGeneration(),
 		Node:                   status.GetAssignedNode(),
@@ -629,7 +621,7 @@ func (c *Client) Resume(ctx context.Context, name string) (Sandbox, error) {
 }
 
 func (c *Client) resume(ctx context.Context, name string) (Sandbox, error) {
-	response, err := c.control.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: c.ref(name)})
+	response, err := c.control.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: ref(name)})
 	switch status.Code(err) {
 	case codes.OK:
 		return c.seen(response.GetActor()), nil
@@ -671,7 +663,7 @@ func (c *Client) Suspend(ctx context.Context, name string, durable bool) (Sandbo
 	if durable {
 		mode = ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS
 	}
-	response, err := c.control.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: c.ref(name), Options: &ateapi.SuspendOptions{Mode: mode}})
+	response, err := c.control.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: ref(name), Options: &ateapi.SuspendOptions{Mode: mode}})
 	switch status.Code(err) {
 	case codes.OK:
 		return c.seen(response.GetActor()), nil
@@ -686,7 +678,7 @@ func (c *Client) Suspend(ctx context.Context, name string, durable bool) (Sandbo
 // Revert stops whatever runs in the sandbox, and puts it to sleep at its last
 // snapshot in object storage. What the sandbox did since is lost.
 func (c *Client) Revert(ctx context.Context, name string) (Sandbox, error) {
-	response, err := c.control.RevertActor(ctx, &ateapi.RevertActorRequest{Actor: c.ref(name)})
+	response, err := c.control.RevertActor(ctx, &ateapi.RevertActorRequest{Actor: ref(name)})
 	if err != nil {
 		return Sandbox{}, found(name, err)
 	}
@@ -700,7 +692,7 @@ func (c *Client) Revert(ctx context.Context, name string) (Sandbox, error) {
 func (c *Client) Delete(ctx context.Context, name, uid string) error {
 	deadline := time.Now().Add(busyWait)
 	for {
-		_, err := c.control.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: c.ref(name), Options: &ateapi.DeleteOptions{Uid: uid}})
+		_, err := c.control.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: ref(name), Options: &ateapi.DeleteOptions{Uid: uid}})
 		switch code := status.Code(err); {
 		case code == codes.OK || code == codes.NotFound:
 			return nil
@@ -828,11 +820,9 @@ func sandboxCount(capacity *ateapi.WorkerResources, overhead *ateapi.RuntimeOver
 	return n
 }
 
-// Draining returns the sandboxes that run on workers that are going away, in
-// the installation's atespace and in the atespaces of the spaces. Each is to
-// be put to sleep, durably, before its worker goes.
+// Draining returns the sandboxes in the atespaces that run on workers that are
+// going away. Each is to be put to sleep, durably, before its worker goes.
 func (c *Client) Draining(ctx context.Context, atespaces []string) ([]Assignment, error) {
-	ours := append([]string{c.settings.Atespace}, atespaces...)
 	var assignments []Assignment
 	page := ""
 	for {
@@ -844,7 +834,7 @@ func (c *Client) Draining(ctx context.Context, atespaces []string) ([]Assignment
 			if worker.GetStatus().GetState() != ateapi.WorkerState_WORKER_STATE_DRAINING {
 				continue
 			}
-			hosted, err := c.hosted(ctx, worker.GetMetadata().GetName(), ours)
+			hosted, err := c.hosted(ctx, worker.GetMetadata().GetName(), atespaces)
 			if err != nil {
 				return nil, err
 			}
@@ -872,7 +862,7 @@ func (c *Client) hosted(ctx context.Context, worker string, atespaces []string) 
 			if slices.Contains(atespaces, actor.GetAtespace()) && strings.HasPrefix(actor.GetName(), prefix) {
 				// Substrate names the assignment after the actor UID.
 				assignments = append(assignments, Assignment{
-					Name: c.idOf(actor.GetAtespace(), actor.GetName()),
+					Name: actor.GetAtespace() + "/" + actor.GetName(),
 					UID:  assigned.GetMetadata().GetName(), Worker: worker,
 				})
 			}
@@ -886,6 +876,5 @@ func (c *Client) hosted(ctx context.Context, worker string, atespaces []string) 
 // Runner returns a client of the runner of the sandbox with the ID, which
 // reaches it through the router.
 func (c *Client) Runner(id string) *Runner {
-	at := c.ref(id)
-	return &Runner{address: strings.TrimSuffix(c.settings.Router, "/"), target: at.GetAtespace() + "/" + at.GetName(), http: c.router, quiet: time.Minute}
+	return &Runner{address: strings.TrimSuffix(c.settings.Router, "/"), target: id, http: c.router, quiet: time.Minute}
 }

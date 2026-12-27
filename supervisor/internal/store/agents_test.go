@@ -23,14 +23,14 @@ func TestAgents(t *testing.T) {
 	// the agent names them.
 	var servers []uuid.UUID
 	for _, name := range []string{"one", "two"} {
-		server, err := st.CreateMcpServer(ctx, store.McpServer{Name: name, Transport: store.TransportStdio, Command: name})
+		server, err := st.CreateMcpServer(ctx, store.McpServer{Space: st.space, Name: name, Transport: store.TransportStdio, Command: name})
 		if err != nil {
 			t.Fatal(err)
 		}
 		servers = append(servers, server.ID)
 	}
 	created, err := st.CreateAgent(ctx, store.Agent{
-		Name: "Reviewer", Description: "Reviews changes", Harness: "codex", Instructions: "Be brief.",
+		Space: st.space, Name: "Reviewer", Description: "Reviews changes", Harness: "codex", Instructions: "Be brief.",
 		Provider: provider.ID, Model: "a-model", McpServers: []uuid.UUID{servers[1], servers[0]}, A2UI: true,
 		Look: "wren", Examples: []string{"Review this", "Say hello"},
 	})
@@ -48,7 +48,7 @@ func TestAgents(t *testing.T) {
 	}
 
 	// Two agents may have the same name.
-	twin, err := st.CreateAgent(ctx, store.Agent{Name: "Reviewer", Harness: "opencode", Provider: provider.ID, Model: "a-model"})
+	twin, err := st.CreateAgent(ctx, store.Agent{Space: st.space, Name: "Reviewer", Harness: "opencode", Provider: provider.ID, Model: "a-model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,11 +58,11 @@ func TestAgents(t *testing.T) {
 		t.Errorf("Agents = %+v, %v, want the two in creation order with their servers", listed, err)
 	}
 
-	if _, err := st.CreateAgent(ctx, store.Agent{Name: "x", Harness: "codex", Provider: uuid.New(), Model: "m"}); !errors.Is(err, store.ErrNoProvider) {
+	if _, err := st.CreateAgent(ctx, store.Agent{Space: st.space, Name: "x", Harness: "codex", Provider: uuid.New(), Model: "m"}); !errors.Is(err, store.ErrNoProvider) {
 		t.Errorf("CreateAgent with an unknown provider: %v, want ErrNoProvider", err)
 	}
 	if _, err := st.CreateAgent(ctx, store.Agent{
-		Name: "x", Harness: "codex", Provider: provider.ID, Model: "m", McpServers: []uuid.UUID{uuid.New()},
+		Space: st.space, Name: "x", Harness: "codex", Provider: provider.ID, Model: "m", McpServers: []uuid.UUID{uuid.New()},
 	}); !errors.Is(err, store.ErrNoMcpServer) {
 		t.Errorf("CreateAgent with an unknown MCP server: %v, want ErrNoMcpServer", err)
 	}
@@ -79,7 +79,7 @@ func TestReplaceAgent(t *testing.T) {
 	st := open(t)
 	agent := st.agentOf("codex")
 	other := st.provider()
-	server, err := st.CreateMcpServer(ctx, store.McpServer{Name: "one", Transport: store.TransportStdio, Command: "one"})
+	server, err := st.CreateMcpServer(ctx, store.McpServer{Space: st.space, Name: "one", Transport: store.TransportStdio, Command: "one"})
 	if err != nil {
 		t.Fatal(err)
 	}

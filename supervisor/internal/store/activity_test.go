@@ -102,7 +102,7 @@ func TestSessionActivity(t *testing.T) {
 	alice := store.Person{Issuer: "local", Subject: "alice"}
 	bob := store.Person{Issuer: "local", Subject: "bob"}
 	session := s.sessionAs(alice)
-	server, err := s.CreateMcpServer(ctx, store.McpServer{Name: "docs", Transport: store.TransportHTTP, URL: "https://docs.example.com"})
+	server, err := s.CreateMcpServer(ctx, store.McpServer{Space: s.space, Name: "docs", Transport: store.TransportHTTP, URL: "https://docs.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}

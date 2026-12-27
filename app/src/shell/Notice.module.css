@@ -37,6 +37,15 @@
   & > :is(button, a) {
     margin-top: 14px;
   }
+
+  & > code {
+    margin-top: 6px;
+    padding: 6px 12px;
+    border-radius: 8px;
+    background: var(--fill-2);
+    font: var(--text-code);
+    user-select: all;
+  }
 }
 
 /* The mark of the window that opens, in the middle of the page, and what it

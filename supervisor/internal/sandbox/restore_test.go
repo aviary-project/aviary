@@ -65,7 +65,7 @@ func TestSubstrateRestore(t *testing.T) {
 	check(c.CreateAtespace(ctx, settings.Atespace))
 	defer func() {
 		for name := range c.made {
-			if _, err := c.control.DeleteActorTemplate(ctx, &ateapi.DeleteActorTemplateRequest{ActorTemplate: c.ref(name)}); err != nil {
+			if _, err := c.control.DeleteActorTemplate(ctx, &ateapi.DeleteActorTemplateRequest{ActorTemplate: &ateapi.ObjectRef{Atespace: settings.Atespace, Name: name}}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -111,9 +111,9 @@ type restoreCase struct {
 func restoreActor(t *testing.T, c *Client, harness string) *restoreCase {
 	t.Helper()
 	id := uuid.New()
-	a := &restoreCase{t: t, c: c, id: Name(id), owner: Owner{SessionID: id, TurnID: uuid.New(), TurnSeq: 1, ControlSeq: 1}}
+	a := &restoreCase{t: t, c: c, id: ID(c.settings.Atespace, id), owner: Owner{SessionID: id, TurnID: uuid.New(), TurnSeq: 1, ControlSeq: 1}}
 	a.runner = c.Runner(a.id)
-	_, err := c.Create(t.Context(), Request{Session: id, Harness: harness})
+	_, err := c.Create(t.Context(), Request{Session: id, Atespace: c.settings.Atespace, Harness: harness})
 	a.check(err)
 	t.Cleanup(func() {
 		if err := c.Delete(context.Background(), a.id, ""); err != nil {
@@ -234,7 +234,7 @@ func testReservationRestore(t *testing.T, c *Client) {
 		t.Fatal("reservation not revoked")
 	}
 	a.check(c.Delete(ctx, a.id, after.UID))
-	_, err := c.Create(ctx, Request{Session: a.owner.SessionID, Harness: "memory"})
+	_, err := c.Create(ctx, Request{Session: a.owner.SessionID, Atespace: c.settings.Atespace, Harness: "memory"})
 	a.check(err)
 	a.last = Sandbox{}
 	if a.resume().UID == initial.UID {

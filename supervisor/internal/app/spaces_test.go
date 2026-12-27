@@ -3,10 +3,13 @@ package app
 import (
 	"context"
 	"encoding/base64"
+	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +31,7 @@ import (
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/spaces"
+	"aviary/supervisor/internal/store/storetest"
 )
 
 func init() {
@@ -39,9 +43,25 @@ func init() {
 func declaring(t *testing.T) (*installation, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
 	i := install(t)
+	return i, i.cluster()
+}
+
+// cluster gives the installation a fake cluster, whose Space resources its
+// Supervisors follow.
+func (i *installation) cluster() *dynamicfake.FakeDynamicClient {
 	client := cluster()
-	i.declared = &declared{client: client, namespace: "aviary-system"}
-	return i, client
+	i.making.client, i.making.namespace = client, "aviary-system"
+	return client
+}
+
+// groups are the rules that match the callers in one of the groups, as a Space
+// has them.
+func groups(names ...string) []any {
+	values := make([]any, len(names))
+	for i, name := range names {
+		values[i] = name
+	}
+	return []any{map[string]any{"claim": "groups", "values": values}}
 }
 
 // cluster returns a fake cluster. As a real one does, it keeps a Space that
@@ -126,16 +146,211 @@ func atespaceOf(t *testing.T, client *dynamicfake.FakeDynamicClient, name string
 	return ""
 }
 
+// spaces returns the names of the spaces, each with whether a Space declares it.
+func (s *supervisor) spaces() map[string]bool {
+	s.t.Helper()
+	var listed v1.Spaces
+	if status := s.request("GET", "/v1/spaces", "", &listed); status != http.StatusOK {
+		s.t.Fatalf("list the spaces: status %d", status)
+	}
+	declared := map[string]bool{}
+	for _, space := range listed.Spaces {
+		declared[space.Name] = space.Declared
+	}
+	return declared
+}
+
+// atespace returns the atespace of the space.
+func (i *installation) atespace(name string) string {
+	i.t.Helper()
+	space, err := i.store.SpaceNamed(context.Background(), name)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	return space.Atespace
+}
+
+// Spaces can be made and deleted by hand, without a cluster that declares any.
+// Deleting one deletes all that is in it, as for a Space.
+func TestSpacesMadeByHand(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	s := i.supervisor()
+	for _, wrong := range []string{"Team-A", "team_a", "-team", strings.Repeat("a", 57), "team%2Fa"} {
+		if code := s.refused(http.StatusBadRequest, "PUT", "/v1/spaces/"+wrong, ""); code != "invalid_request" {
+			t.Errorf("create the space %s: %s, want invalid_request", wrong, code)
+		}
+	}
+	// However many create it at once, there is one.
+	statuses := make(chan int)
+	for range 4 {
+		go func() { statuses <- s.request("PUT", "/v1/spaces/team-a", "", nil) }()
+	}
+	created := map[int]int{}
+	for range 4 {
+		created[<-statuses]++
+	}
+	if !maps.Equal(created, map[int]int{http.StatusCreated: 1, http.StatusOK: 3}) {
+		t.Errorf("creating a space at once four times: statuses %v, want one 201 and 200 for the rest", created)
+	}
+	if got := s.spaces(); !maps.Equal(got, map[string]bool{"default": false, "team-a": false}) {
+		t.Errorf("spaces = %v, want default and team-a, which no Space declares", got)
+	}
+	request, err := http.NewRequest("PUT", s.api+"/v1/spaces/team-a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("If-None-Match", "*")
+	response, err := httpClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusPreconditionFailed {
+		t.Errorf("create a space that there is, unless there is one: status %d, want 412", response.StatusCode)
+	}
+
+	atespace := i.atespace("team-a")
+	agent := s.inSpace("team-a")
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	given := s.service.TurnWith(t, string(tell(t, remote, saying("", "hello")).ID))
+	if !strings.HasPrefix(atespace, "team-a-") || !strings.HasPrefix(given.Sandbox, atespace+"/session-") {
+		t.Errorf("the sandbox = %s, want it in the space's atespace %s, which begins with its name", given.Sandbox, atespace)
+	}
+	given.Tell("started", started)
+	if status := s.request("DELETE", "/v1/spaces/team-a", "", nil); status != http.StatusNoContent {
+		t.Fatalf("delete the space: status %d, want 204", status)
+	}
+	given.Stopped(t)
+	s.refused(http.StatusNotFound, "DELETE", "/v1/spaces/team-a", "")
+	s.refused(http.StatusNotFound, "GET", "/v1/agents/"+agent, "")
+	if _, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying("", "another")}); codeOf(err) != "agent_deleted" {
+		t.Errorf("a message to the agent of the deleted space: %v, want agent_deleted", err)
+	}
+	// A space of the same name is a new one, before the old one is emptied.
+	if status := s.request("PUT", "/v1/spaces/team-a", "", nil); status != http.StatusCreated || i.atespace("team-a") == atespace {
+		t.Errorf("create the space again: status %d, in the atespace %s, want 201 in a new one", status, i.atespace("team-a"))
+	}
+	given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+	eventually(t, "the deleted space is emptied", func() bool { return !i.service.Atespace(atespace) })
+	if !i.service.Atespace(i.atespace("team-a")) {
+		t.Error("the atespace of the new space is gone")
+	}
+}
+
+// unanswering is a Substrate that makes no atespaces until answers is set.
+type unanswering struct {
+	sandboxes
+	answers *atomic.Bool
+}
+
+func (s unanswering) CreateAtespace(ctx context.Context, atespace string) error {
+	if !s.answers.Load() {
+		return errors.New("Substrate does not answer")
+	}
+	return s.sandboxes.CreateAtespace(ctx, atespace)
+}
+
+// A space that is made while Substrate does not answer gets its atespace once
+// it does.
+func TestASpaceMadeWithoutSubstrate(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	var answers atomic.Bool
+	s, stop, stopped := i.start(i.listen(), unanswering{i.service, &answers})
+	defer func() { stop(); <-stopped }()
+	if status := s.request("PUT", "/v1/spaces/team-a", "", nil); status != http.StatusCreated {
+		t.Fatalf("create the space: status %d, want 201", status)
+	}
+	atespace := i.atespace("team-a")
+	if i.service.Atespace(atespace) {
+		t.Fatal("the atespace exists although Substrate does not answer")
+	}
+	answers.Store(true)
+	eventually(t, "the atespace is made", func() bool { return i.service.Atespace(atespace) })
+}
+
+// Only administrators make and delete spaces by hand, and nobody does where
+// spaces are only declared.
+func TestWhoMakesSpaces(t *testing.T) {
+	t.Parallel()
+	i, client := declaring(t)
+	issuer := signInTo(t, i)
+	declare(t, client, "team-a", map[string]any{"editors": groups("team-a-leads")})
+	s := i.supervisor()
+	eventually(t, "team-a is ready", func() bool { return atespaceOf(t, client, "team-a") != "" })
+	locked := *i
+	locked.making.editable = false
+	only := locked.supervisor()
+	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
+	lead := issuer.TokenWith(t, map[string]any{"sub": "lee", "groups": []string{"team-a-leads"}})
+	for _, test := range []struct {
+		what         string
+		s            *supervisor
+		token        string
+		method, name string
+		status       int
+		code         string
+	}{
+		{"an editor creates a space", s, lead, "PUT", "team-b", http.StatusForbidden, "forbidden"},
+		{"an editor deletes their space", s, lead, "DELETE", "team-a", http.StatusForbidden, "forbidden"},
+		{"an editor deletes a space that they do not see", s, lead, "DELETE", "default", http.StatusForbidden, "forbidden"},
+		{"an administrator deletes a declared space", s, admin, "DELETE", "team-a", http.StatusConflict, "declared"},
+		{"an administrator creates a space where they are only declared", only, admin, "PUT", "team-b", http.StatusConflict, "declared"},
+		{"an administrator deletes a space where they are only declared", only, admin, "DELETE", "default", http.StatusConflict, "declared"},
+	} {
+		if status, code := test.s.refusedAs(test.token, test.method, "/v1/spaces/"+test.name, ""); status != test.status || code != test.code {
+			t.Errorf("%s: %d %s, want %d %s", test.what, status, code, test.status, test.code)
+		}
+	}
+	if status, _ := s.requestAs(admin, "PUT", "/v1/spaces/team-b", "", nil); status != http.StatusCreated {
+		t.Errorf("an administrator creates a space: status %d, want 201", status)
+	}
+	for _, test := range []struct {
+		what     string
+		s        *supervisor
+		token    string
+		editable bool
+	}{{"an administrator", s, admin, true}, {"an editor", s, lead, false}, {"an administrator where spaces are only declared", only, admin, false}} {
+		var listed v1.Spaces
+		if test.s.requestAs(test.token, "GET", "/v1/spaces", "", &listed); listed.Editable != test.editable {
+			t.Errorf("the spaces are editable for %s: %t, want %t", test.what, listed.Editable, test.editable)
+		}
+	}
+}
+
+// A Space takes over the space of its name that was made by hand, with all that
+// is in it.
+func TestASpaceTakesOverWhatWasMadeByHand(t *testing.T) {
+	t.Parallel()
+	i, client := declaring(t)
+	s := i.supervisor()
+	s.request("PUT", "/v1/spaces/team-a", "", nil)
+	atespace, agent := i.atespace("team-a"), s.inSpace("team-a")
+	declare(t, client, "team-a")
+	eventually(t, "the Space is ready with the space's atespace", func() bool { return atespaceOf(t, client, "team-a") == atespace })
+	if got := s.spaces(); !got["team-a"] {
+		t.Errorf("spaces = %v, want team-a to be declared", got)
+	}
+	if code := s.refused(http.StatusConflict, "DELETE", "/v1/spaces/team-a", ""); code != "declared" {
+		t.Errorf("delete the declared space by hand: %s, want declared", code)
+	}
+	if status := s.request("GET", "/v1/agents/"+agent, "", nil); status != http.StatusOK {
+		t.Errorf("GET the agent of the space: status %d, want 200", status)
+	}
+	undeclare(t, client, "team-a")
+	eventually(t, "the space is deleted with its Space", func() bool { return !i.service.Atespace(atespace) })
+}
+
 // A Space makes a space with an atespace of its own, in which the sessions
 // of the space's agents have their sandboxes. Deleting the Space deletes the
 // space with all that is in it: its agents take no message from then on, and
-// what is left goes once their turns have stopped. The default space stays.
+// what is left goes once their turns have stopped.
 func TestSpacesFollowTheirDeclarations(t *testing.T) {
 	t.Parallel()
 	i, client := declaring(t)
 	s := i.supervisor()
 	declare(t, client, "team-a")
-	declare(t, client, spaces.DefaultName)
 	var atespace string
 	eventually(t, "team-a is ready", func() bool {
 		atespace = atespaceOf(t, client, "team-a")
@@ -144,10 +359,8 @@ func TestSpacesFollowTheirDeclarations(t *testing.T) {
 	if !strings.HasPrefix(atespace, "team-a-") || !i.service.Atespace(atespace) {
 		t.Errorf("the atespace of team-a = %q, want team-a- and a suffix, and to exist", atespace)
 	}
-	eventually(t, "the default Space is ready", func() bool { return atespaceOf(t, client, spaces.DefaultName) == "aviary" })
-	var listed v1.Spaces
-	if s.request("GET", "/v1/spaces", "", &listed); len(listed.Spaces) != 2 || listed.Spaces[1].Name != "team-a" {
-		t.Errorf("spaces = %+v, want default and team-a", listed)
+	if got := s.spaces(); !maps.Equal(got, map[string]bool{"default": false, "team-a": true}) {
+		t.Errorf("spaces = %v, want default, and team-a, which a Space declares", got)
 	}
 
 	provider := s.create("/v1/providers", `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"value": "sk-a-key"}}}`)
@@ -178,7 +391,7 @@ func TestSpacesFollowTheirDeclarations(t *testing.T) {
 		t.Errorf("FetchSecret for the space's sandbox = %v, %v", answer, err)
 	}
 	if _, err := s.gateway.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
-		Uri: key, ActorSpiffeId: "spiffe://substrate-actor.local/actor/aviary/" + strings.TrimPrefix(given.Sandbox, atespace+"/"),
+		Uri: key, ActorSpiffeId: "spiffe://substrate-actor.local/actor/default/" + strings.TrimPrefix(given.Sandbox, atespace+"/"),
 	}); status.Code(err) != codes.PermissionDenied {
 		t.Errorf("FetchSecret for a sandbox of that name in another atespace: %v, want PermissionDenied", err)
 	}
@@ -206,8 +419,8 @@ func TestSpacesFollowTheirDeclarations(t *testing.T) {
 	if status := s.request("GET", "/v1/providers/"+provider, "", nil); status != http.StatusNotFound {
 		t.Errorf("GET the provider of the deleted space: status %d, want 404", status)
 	}
-	if s.request("GET", "/v1/spaces", "", &listed); len(listed.Spaces) != 1 || listed.Spaces[0].Name != spaces.DefaultName {
-		t.Errorf("spaces after team-a is deleted = %+v, want only the default space", listed)
+	if got := s.spaces(); !maps.Equal(got, map[string]bool{"default": false}) {
+		t.Errorf("spaces after team-a is deleted = %v, want only default", got)
 	}
 
 	// A space of the same name later has an atespace of a new name.
@@ -226,37 +439,67 @@ func (s *supervisor) inSpace(name string) string {
 }
 
 // That a cluster has no Space of a space deletes nothing: it may be a new one
-// with the database of another, or the Supervisor's copy of it behind.
+// with the database of another. The space is managed by hand then, until a
+// Space declares it again.
 func TestASpaceThatNothingDeclaresStays(t *testing.T) {
+	t.Parallel()
+	i, client := declaring(t)
+	s := i.supervisor()
+	for _, name := range []string{"team-a", "team-b"} {
+		declare(t, client, name)
+		eventually(t, name+" is ready", func() bool { return atespaceOf(t, client, name) != "" })
+	}
+	atespace, agent := i.atespace("team-a"), s.inSpace("team-a")
+	s.stop()
+
+	client = i.cluster()
+	s = i.supervisor()
+	eventually(t, "no Space declares the spaces", func() bool {
+		return maps.Equal(s.spaces(), map[string]bool{"default": false, "team-a": false, "team-b": false})
+	})
+	if status := s.request("GET", "/v1/agents/"+agent, "", nil); status != http.StatusOK {
+		t.Errorf("GET the agent of team-a: status %d, want 200", status)
+	}
+	if status := s.request("DELETE", "/v1/spaces/team-b", "", nil); status != http.StatusNoContent {
+		t.Errorf("delete the space that nothing declares: status %d, want 204", status)
+	}
+	declare(t, client, "team-a")
+	eventually(t, "team-a is declared again", func() bool { return atespaceOf(t, client, "team-a") == atespace })
+	if got := s.spaces(); !maps.Equal(got, map[string]bool{"default": false, "team-a": true}) {
+		t.Errorf("spaces = %v, want default, and team-a, which a Space declares", got)
+	}
+}
+
+// A Supervisor whose copy lacks a Space reads the cluster anew before it takes
+// the space for one that nothing declares.
+func TestASpaceThatACopyLacks(t *testing.T) {
 	t.Parallel()
 	i, client := declaring(t)
 	s := i.supervisor()
 	declare(t, client, "team-a")
 	eventually(t, "team-a is ready", func() bool { return atespaceOf(t, client, "team-a") != "" })
-	agent := s.inSpace("team-a")
-
-	elsewhere, another := *i, cluster()
-	elsewhere.declared = &declared{client: another, namespace: "aviary-system"}
-	elsewhere.supervisor()
-	// It has looked at every space it knows of by the time that it is done with
-	// Spaces that came later.
-	for _, name := range []string{"team-b", "team-c"} {
-		declare(t, another, name)
-		eventually(t, name+" is ready", func() bool { return atespaceOf(t, another, name) != "" })
+	s.stop()
+	read := make(chan struct{}, 1)
+	behind := i.cluster()
+	behind.PrependReactor("get", spaces.Resource.Resource, func(action kubetesting.Action) (bool, runtime.Object, error) {
+		select {
+		case read <- struct{}{}:
+		default:
+		}
+		space, err := client.Tracker().Get(action.GetResource(), action.GetNamespace(), action.(kubetesting.GetAction).GetName())
+		return true, space, err
+	})
+	s = i.supervisor()
+	// Once it reads the Space for the second time, it is done with the first.
+	for range 2 {
+		select {
+		case <-read:
+		case <-time.After(patience):
+			t.Fatal("the Space was not read anew")
+		}
 	}
-	undeclare(t, another, "team-b")
-	eventually(t, "team-b goes", func() bool { return !isDeclared(t, another, "team-b") })
-	var listed v1.Spaces
-	var names []string
-	s.request("GET", "/v1/spaces", "", &listed)
-	for _, space := range listed.Spaces {
-		names = append(names, space.Name)
-	}
-	if !slices.Equal(names, []string{"default", "team-a", "team-c"}) {
-		t.Errorf("spaces = %v, want all but the one that was deleted", names)
-	}
-	if status := s.request("GET", "/v1/agents/"+agent, "", nil); status != http.StatusOK {
-		t.Errorf("GET the agent of team-a: status %d, want 200", status)
+	if got := s.spaces(); !got["team-a"] {
+		t.Errorf("spaces = %v, want team-a still to be declared", got)
 	}
 }
 
@@ -281,6 +524,61 @@ func TestASpaceDeletedWhileNoSupervisorRuns(t *testing.T) {
 	s = i.supervisor()
 	eventually(t, "team-a goes and is emptied", func() bool { return !isDeclared(t, client, "team-a") && !i.service.Atespace(atespace) })
 	s.refused(http.StatusNotFound, "GET", "/v1/agents/"+agent, "")
+}
+
+// A Space that goes takes only the space that it declared: not one of the name
+// that was made by hand after that was deleted, while the Space waited for the
+// cluster's API to let it go.
+func TestASpaceMadeByHandWhileItsSpaceGoes(t *testing.T) {
+	t.Parallel()
+	i, client := declaring(t)
+	var away atomic.Bool
+	client.PrependReactor("patch", spaces.Resource.Resource, func(action kubetesting.Action) (bool, runtime.Object, error) {
+		if !away.Load() || action.GetSubresource() != "" {
+			return false, nil, nil
+		}
+		return true, nil, apierrors.NewServiceUnavailable("the cluster's API is away")
+	})
+	s := i.supervisor()
+	declare(t, client, "team-a")
+	eventually(t, "team-a is ready", func() bool { return atespaceOf(t, client, "team-a") != "" })
+	away.Store(true)
+	undeclare(t, client, "team-a")
+	eventually(t, "the declared space is deleted", func() bool { _, there := s.spaces()["team-a"]; return !there })
+	if status := s.request("PUT", "/v1/spaces/team-a", "", nil); status != http.StatusCreated {
+		t.Fatalf("create the space by hand: status %d, want 201", status)
+	}
+	agent := s.inSpace("team-a")
+	away.Store(false)
+	eventually(t, "the Space goes", func() bool { return !isDeclared(t, client, "team-a") })
+	if status := s.request("GET", "/v1/agents/"+agent, "", nil); status != http.StatusOK {
+		t.Errorf("GET the agent of the space that was made by hand: status %d, want 200", status)
+	}
+}
+
+// A Space that is deleted before a Supervisor has taken the space of its name
+// over leaves the space as it was made by hand.
+func TestASpaceGoesBeforeItTakesOver(t *testing.T) {
+	t.Parallel()
+	i, client := declaring(t)
+	made := storetest.Space(t, i.store, "team-a")
+	declare(t, client, "team-a")
+	declared := client.Resource(spaces.Resource).Namespace("aviary-system")
+	space, err := declared.Get(context.Background(), "team-a", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A Supervisor stopped right after this.
+	space.SetFinalizers([]string{spaces.Finalizer})
+	if _, err := declared.Update(context.Background(), space, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	undeclare(t, client, "team-a")
+	i.supervisor()
+	eventually(t, "the Space goes", func() bool { return !isDeclared(t, client, "team-a") })
+	if kept, err := i.store.SpaceNamed(context.Background(), "team-a"); err != nil || kept.ID != made.ID || kept.Declared {
+		t.Errorf("the space = %+v, %v, want it as it was made by hand", kept, err)
+	}
 }
 
 // A Supervisor whose copy still has a Space that is gone does not make its
@@ -309,9 +607,8 @@ func TestASpaceIsNotMadeFromAnOldCopy(t *testing.T) {
 	}
 	declare(t, client, "team-b")
 	eventually(t, "team-b is ready", func() bool { return atespaceOf(t, client, "team-b") != "" })
-	var listed v1.Spaces
-	if s.request("GET", "/v1/spaces", "", &listed); len(listed.Spaces) != 2 || listed.Spaces[1].Name != "team-b" {
-		t.Errorf("spaces = %+v, want default and team-b", listed)
+	if got := s.spaces(); !maps.Equal(got, map[string]bool{"default": false, "team-b": true}) {
+		t.Errorf("spaces = %v, want default and team-b", got)
 	}
 }
 
@@ -414,7 +711,7 @@ func TestSecretStoresOfSpaces(t *testing.T) {
 		}
 	}
 	if store := vaultOf("default"); store != nil {
-		t.Errorf("the default space has a secret store: %+v", store)
+		t.Errorf("the space default has a secret store: %+v", store)
 	}
 	provider := s.create("/v1/providers", `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1",
 		"api_key": {"secret": {"key": "openai"}}}`)

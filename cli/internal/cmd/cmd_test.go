@@ -51,6 +51,15 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		r.mu.Unlock()
 	}
 	switch request.Method + " " + request.URL.Path {
+	case "PUT /v1/spaces/team-b":
+		if request.Header.Get("If-None-Match") != "*" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(v1.Space{Name: "team-b"})
+	case "DELETE /v1/spaces/team-b":
+		w.WriteHeader(http.StatusNoContent)
 	case "GET /v1/spaces":
 		json.NewEncoder(w).Encode(v1.Spaces{Spaces: []v1.Space{{Name: "default"}, {Name: "team-a"}}})
 	case "GET /v1/providers":
@@ -308,8 +317,21 @@ func TestListingSessions(t *testing.T) {
 	}
 }
 
+// spaces create asks for a space that there is not yet, and shows it.
+func TestSpaces(t *testing.T) {
+	server := httptest.NewServer(&registry{})
+	defer server.Close()
+	if out, err := run(t, server.URL, "spaces", "create", "team-b"); err != nil || !strings.Contains(out, "team-b") {
+		t.Errorf("spaces create: %q, %v", out, err)
+	}
+	if out, err := run(t, server.URL, "spaces", "delete", "team-b"); err != nil || out != "deleted team-b\n" {
+		t.Errorf("spaces delete: %q, %v", out, err)
+	}
+}
+
 // --space or $AVIARY_SPACE names the space that commands list and create in.
-// Without either, they list from every space and create in the default one.
+// Without either, they list from every space, and leave it to the API where
+// they create.
 func TestTheSpace(t *testing.T) {
 	fake := &registry{sent: map[string]json.RawMessage{}, asked: map[string]string{}}
 	server := httptest.NewServer(fake)

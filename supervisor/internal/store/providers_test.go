@@ -15,7 +15,7 @@ func TestProviders(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	created, err := st.CreateProvider(ctx, store.Provider{
-		Name: "Example", URL: "https://api.example.com/v1", APIKey: store.Credential{Plain: "sk-1"},
+		Space: st.space, Name: "Example", URL: "https://api.example.com/v1", APIKey: store.Credential{Plain: "sk-1"},
 		Headers: []store.Header{{Name: "x-team", Credential: store.Credential{Plain: "birds"}}},
 	})
 	if err != nil {
@@ -28,7 +28,7 @@ func TestProviders(t *testing.T) {
 		t.Errorf("Provider = %+v, %v, want %+v", kept, err, created)
 	}
 
-	bare, err := st.CreateProvider(ctx, store.Provider{Name: "Local", URL: "http://localhost:11434/v1"})
+	bare, err := st.CreateProvider(ctx, store.Provider{Space: st.space, Name: "Local", URL: "http://localhost:11434/v1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,14 +98,14 @@ func TestMcpServers(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	remote, err := st.CreateMcpServer(ctx, store.McpServer{
-		Name: "Docs", Transport: store.TransportHTTP, URL: "https://mcp.example.com/mcp",
+		Space: st.space, Name: "Docs", Transport: store.TransportHTTP, URL: "https://mcp.example.com/mcp",
 		Headers: []store.Header{{Name: "authorization", Credential: store.Credential{Plain: "Bearer t"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	local, err := st.CreateMcpServer(ctx, store.McpServer{
-		Name: "Files", Transport: store.TransportStdio, Command: "npx",
+		Space: st.space, Name: "Files", Transport: store.TransportStdio, Command: "npx",
 		Args: []string{"-y", "@example/files"}, Env: map[string]string{"ROOT": "/home/workspace"},
 	})
 	if err != nil {
@@ -150,14 +150,14 @@ func TestDeleteMcpServer(t *testing.T) {
 	st := open(t)
 	var servers []uuid.UUID
 	for _, name := range []string{"one", "two"} {
-		server, err := st.CreateMcpServer(ctx, store.McpServer{Name: name, Transport: store.TransportHTTP, URL: "https://" + name + ".example.com"})
+		server, err := st.CreateMcpServer(ctx, store.McpServer{Space: st.space, Name: name, Transport: store.TransportHTTP, URL: "https://" + name + ".example.com"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		servers = append(servers, server.ID)
 	}
 	agent, err := st.CreateAgent(ctx, store.Agent{
-		Name: "an agent", Harness: "opencode", Provider: st.provider().ID, Model: "a-model", McpServers: servers,
+		Space: st.space, Name: "an agent", Harness: "opencode", Provider: st.provider().ID, Model: "a-model", McpServers: servers,
 	})
 	if err != nil {
 		t.Fatal(err)

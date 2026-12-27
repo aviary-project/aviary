@@ -28,7 +28,7 @@ func (s *Store) CreateProvider(ctx context.Context, provider Provider) (Provider
 		return Provider{}, err
 	}
 	row, err := s.queries.CreateProvider(ctx, db.CreateProviderParams{
-		ID: id, SpaceID: spaceOr(provider.Space), Name: provider.Name, Url: provider.URL, Headers: headers,
+		ID: id, SpaceID: provider.Space, Name: provider.Name, Url: provider.URL, Headers: headers,
 		ApiKey: optional(provider.APIKey.Plain), ApiKeySealed: provider.APIKey.Sealed, ApiKeyRef: optional(provider.APIKey.Ref),
 		Auth: authOr(provider.Auth),
 	})

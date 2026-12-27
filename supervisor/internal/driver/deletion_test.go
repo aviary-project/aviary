@@ -43,10 +43,10 @@ func (i *installation) sessionWithFiles(d *Driver) (store.Session, []uuid.UUID) 
 	if _, err := d.Cancel(ctx, turn.ID, store.Person{}, ""); err != nil {
 		i.t.Fatal(err)
 	}
-	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 		i.t.Fatal(err)
 	}
-	if ok, err := i.store.SetSandbox(ctx, session.ID, sandbox.Name(session.ID), i.service.UID(sandbox.Name(session.ID))); err != nil || !ok {
+	if ok, err := i.store.SetSandbox(ctx, session.ID, sandboxOf(session.ID), i.service.UID(sandboxOf(session.ID))); err != nil || !ok {
 		i.t.Fatalf("set sandbox = %t, %v", ok, err)
 	}
 	ended, err := d.EndSession(ctx, session.ID)
@@ -117,8 +117,8 @@ func TestSessionDeletionLeavesAReplacementAlone(t *testing.T) {
 	t.Parallel()
 	i := install(t)
 	session := i.idle()
-	req := sandbox.Request{Session: session.ID}
-	name := sandbox.Name(session.ID)
+	req := sandbox.Request{Session: session.ID, Atespace: atespace}
+	name := sandboxOf(session.ID)
 	if _, err := i.service.Create(ctx, req); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestSandboxCreatedAfterSessionDeletion(t *testing.T) {
 	}
 	close(block.resume)
 	<-done
-	name := sandbox.Name(turn.SessionID)
+	name := sandboxOf(turn.SessionID)
 	if i.service.UID(name) == "" {
 		t.Fatal("expected a late creation")
 	}

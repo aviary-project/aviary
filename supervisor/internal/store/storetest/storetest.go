@@ -113,6 +113,18 @@ func Open(t testing.TB, database string) *store.Store {
 	return st
 }
 
+// Space creates a space, whose atespace has its name.
+func Space(t testing.TB, st *store.Store, name string) (space store.Space) {
+	t.Helper()
+	if err := st.LockSpace(context.Background(), name, func(ctx context.Context, locked store.LockedSpace) (err error) {
+		space, err = locked.Create(ctx, name, false)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return space
+}
+
 // Stall locks the table until release is called or the test ends, so that
 // whoever reads it keeps a connection. waiting returns how many do.
 func Stall(t testing.TB, database, table string) (waiting func() int, release func()) {

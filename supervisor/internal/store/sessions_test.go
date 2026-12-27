@@ -590,7 +590,7 @@ func TestLongestWaitingReads(t *testing.T) {
 	storetest.Exec(t, st.database, `update session_status st set waiting_since = $1::timestamptz + n * interval '1 second'
 		from (select session_id, row_number() over () as n from session_status) counted where counted.session_id = st.session_id`, noon)
 	storetest.Exec(t, st.database, "vacuum analyze session_status")
-	reads := indexReads(t, st.database, []string{"session_status"}, func(reader supervisor) {
+	reads := indexReads(t, st, []string{"session_status"}, func(reader supervisor) {
 		for _, before := range []time.Time{{}, noon.Add(4000 * time.Second)} {
 			page, err := reader.Sessions(ctx, []uuid.UUID{agent}, store.Listing{Order: store.LongestWaitingFirst, BeforeAt: before, Limit: 20})
 			if err != nil || len(page) != 20 {
@@ -770,7 +770,7 @@ func TestLateSandboxCleanupRespectsAdoption(t *testing.T) {
 	id := st.session()
 	queue := func(uid string) {
 		t.Helper()
-		if err := st.QueueLateSandbox(ctx, id, "", "actor", uid); err != nil {
+		if err := st.QueueLateSandbox(ctx, id, "default", "actor", uid); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -800,11 +800,11 @@ func TestSessionCleanupClaims(t *testing.T) {
 	}
 	inUse := func(want bool) {
 		t.Helper()
-		if used, err := st.SpaceInUse(ctx, store.DefaultSpace); err != nil || used != want {
+		if used, err := st.SpaceInUse(ctx, st.space); err != nil || used != want {
 			t.Fatalf("SpaceInUse = %t, %v, want %t", used, err, want)
 		}
 	}
-	if err := st.DeleteAgentsOf(ctx, store.DefaultSpace); err != nil {
+	if err := st.DeleteAgentsOf(ctx, st.space); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.EmptyAgent(ctx, ended.AgentID); err != nil {
@@ -883,8 +883,8 @@ func TestSessionMcpServers(t *testing.T) {
 		}
 		return made
 	}
-	a, b, c := server("a", uuid.Nil), server("b", uuid.Nil), server("c", uuid.Nil)
-	elsewhere := server("elsewhere", st.space("other").ID)
+	a, b, c := server("a", st.space), server("b", st.space), server("c", st.space)
+	elsewhere := server("elsewhere", storetest.Space(t, st.Store, "other").ID)
 	agent := st.agentOf("codex")
 	uses := func(servers ...store.McpServer) {
 		t.Helper()

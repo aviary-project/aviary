@@ -105,7 +105,7 @@ const (
 	authIssuers        = "AVIARY_AUTH_ISSUERS"
 	authAdmins         = "AVIARY_AUTH_ADMINS"
 	authCLI            = "AVIARY_AUTH_CLI"
-	defaultSpace       = "AVIARY_DEFAULT_SPACE"
+	spacesEditable     = "AVIARY_SPACES_EDITABLE"
 	userTokenHosts     = "AVIARY_AUTH_USER_TOKEN_HOSTS"
 	authNameClaim      = "AVIARY_AUTH_NAME_CLAIM"
 	encryptionKeys     = "AVIARY_ENCRYPTION_KEYS"
@@ -131,7 +131,7 @@ const (
 var handover = 5 * time.Second
 
 // spacesEvery is how often the Supervisor looks at every space again, and
-// deletes what is left of deleted spaces. It is a variable for tests.
+// deletes what is left of deleted ones. It is a variable for tests.
 var spacesEvery = 10 * time.Second
 
 // secretStoreKeep is how long the Supervisor keeps what it read from a
@@ -344,11 +344,11 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 	if err != nil {
 		return err
 	}
-	declared, err := declaredSpaces()
+	making, err := readSpaceSettings()
 	if err != nil {
 		return err
 	}
-	people, admins, space, err := signIn()
+	people, admins, err := signIn()
 	if err != nil {
 		return err
 	}
@@ -387,10 +387,9 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 		nameClaim = "preferred_username"
 	}
 	callers := api.Callers{
-		Sandboxes: tokens, Atespace: settings.Atespace, People: people, Admins: admins, DefaultSpace: space.Roles,
-		NameClaim: nameClaim, UserTokenHosts: tokenHosts, CLI: cli,
+		Sandboxes: tokens, People: people, Admins: admins, NameClaim: nameClaim, UserTokenHosts: tokenHosts, CLI: cli,
 	}
-	return serveOn(ctx, stop, on, st, ev, client, config, address, secured, callers, declared, keys, space, outbound.Client(config.Localhost))
+	return serveOn(ctx, stop, on, st, ev, client, config, address, secured, callers, making, keys, outbound.Client(config.Localhost))
 }
 
 // encryption reads the keys that seal the secrets that the API takes: the
@@ -411,31 +410,27 @@ func encryption() (*secret.Keys, error) {
 // API takes, as a JSON array such as [{"url": "https://idp.example.com",
 // "audiences": ["aviary"]}], and the rules that match the installation's
 // administrators, such as [{"claim": "groups", "values": ["aviary-admins"]}].
-// It also reads what the chart's values declare for the default space, as a
-// Space declares it for another, such as {"editors": [...], "members": [...],
-// "secretProvider": {...}}. Without identity providers, callers do not sign
-// in.
-func signIn() (*auth.People, []auth.Rule, spaces.Spec, error) {
+// Without identity providers, callers do not sign in.
+func signIn() (*auth.People, []auth.Rule, error) {
 	var issuers []auth.Issuer
 	var admins []auth.Rule
-	var space spaces.Spec
-	for name, into := range map[string]any{authIssuers: &issuers, authAdmins: &admins, defaultSpace: &space} {
+	for name, into := range map[string]any{authIssuers: &issuers, authAdmins: &admins} {
 		if value := os.Getenv(name); value != "" {
 			decoder := json.NewDecoder(strings.NewReader(value))
 			decoder.DisallowUnknownFields()
 			if err := decoder.Decode(into); err != nil {
-				return nil, nil, spaces.Spec{}, fmt.Errorf("%s is not valid: %w", name, err)
+				return nil, nil, fmt.Errorf("%s is not valid: %w", name, err)
 			}
 		}
 	}
 	if len(issuers) == 0 {
-		return nil, nil, space, nil
+		return nil, nil, nil
 	}
 	people, err := auth.NewPeople(issuers)
 	if err != nil {
-		return nil, nil, spaces.Spec{}, fmt.Errorf("%s: %w", authIssuers, err)
+		return nil, nil, fmt.Errorf("%s: %w", authIssuers, err)
 	}
-	return people, admins, space, nil
+	return people, admins, nil
 }
 
 // cliClient reads the client of one of the issuers of people with which
@@ -490,30 +485,30 @@ func (k kubeSecrets) Secret(ctx context.Context, name, key string) (string, erro
 	return string(value), err
 }
 
-// declared is where the Supervisor reads the Space resources that declare
-// the spaces: in a namespace, through a client of the cluster's API.
-type declared struct {
+// spaceSettings say how the installation's spaces are made: by the Space
+// resources in the namespace, which client reads, unless it is nil, and by hand
+// if editable is set.
+type spaceSettings struct {
 	client    dynamic.Interface
 	namespace string
+	editable  bool
 }
 
-// declaredSpaces returns where the Supervisor reads the Space resources: in
-// its namespace, with its service account. A Supervisor that is told no
-// namespace has only the default space.
-func declaredSpaces() (*declared, error) {
-	in := os.Getenv(namespace)
-	if in == "" {
-		return nil, nil
+// readSpaceSettings reads how the installation's spaces are made. A Supervisor
+// that is told its namespace follows the Space resources there, with its service
+// account.
+func readSpaceSettings() (spaceSettings, error) {
+	settings := spaceSettings{namespace: os.Getenv(namespace)}
+	var err error
+	if settings.editable, err = boolean(spacesEditable, true); err != nil || settings.namespace == "" {
+		return settings, err
 	}
 	config, err := rest.InClusterConfig()
 	if err != nil {
-		return nil, fmt.Errorf("the cluster's API, to read Space resources: %w", err)
+		return settings, fmt.Errorf("the cluster's API, to read Space resources: %w", err)
 	}
-	client, err := dynamic.NewForConfig(config)
-	if err != nil {
-		return nil, err
-	}
-	return &declared{client: client, namespace: in}, nil
+	settings.client, err = dynamic.NewForConfig(config)
+	return settings, err
 }
 
 // sandboxes are the sandboxes of the sessions, and the atespaces of the
@@ -526,41 +521,35 @@ type sandboxes interface {
 // serveOn serves on the listeners until ctx is done. address is where
 // clients reach the API, if the installation says. The gateway server uses
 // TLS with secured, or no TLS if it is nil. callers says how the API knows
-// who calls it, and its atespace holds the sandboxes of the default space.
-// The Supervisor follows the Space resources where declared says, or has
-// only the default space if it is nil. keys seal and open secrets, or are
-// nil if the installation has no encryption key, and the default space has
-// the secret store of its spec, if it declares one.
+// who calls it, and making how spaces are made. keys seal and open secrets, or
+// are nil if the installation has no encryption key.
 func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *store.Store, ev *events.Streams, sandboxes sandboxes, config driver.Config,
-	address string, secured *tls.Config, callers api.Callers, declared *declared, keys *secret.Keys, defaultSpace spaces.Spec,
-	reach *http.Client) error {
-	atespace := callers.Atespace
+	address string, secured *tls.Config, callers api.Callers, making spaceSettings, keys *secret.Keys, reach *http.Client) error {
 	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
 	m.DatabaseWait(st.DatabaseWait)
 	dr := driver.New(config, sandboxes, st, ev, m)
+	registry := spaces.New(st, sandboxes, dr, spacesEvery)
+	made := api.Spaces{Registry: registry, Editable: making.editable}
 	var reconciler *spaces.Reconciler
 	var readable vault.Secrets
-	if declared != nil {
-		readable = kubeSecrets{client: declared.client, namespace: declared.namespace}
+	if making.client != nil {
+		readable = kubeSecrets{client: making.client, namespace: making.namespace}
 	}
 	reader := vault.NewReader(readable, secretStoreKeep)
-	if declared != nil {
-		reconciler = spaces.New(st, sandboxes, dr, declared.client, declared.namespace, atespace, spacesEvery, reader)
-		callers.Spaces = reconciler
+	if making.client != nil {
+		reconciler = spaces.Follow(registry, making.client, making.namespace, reader)
+		made.Declared = reconciler
 	}
 	stores := vault.NewStores(reader, func(space string) (vault.Store, bool) {
-		switch {
-		case space == spaces.DefaultName:
-			return defaultSpace.Store()
-		case reconciler != nil:
-			return reconciler.Store(space)
+		if reconciler == nil {
+			return vault.Store{}, false
 		}
-		return vault.Store{}, false
+		return reconciler.Store(space)
 	})
 	// Clients of agents are answered until the handover is over.
 	serving, drain := context.WithCancel(context.Background())
 	defer drain()
-	handler, waitChanges := api.New(ctx, serving, st, ev, dr, address, callers, api.Secrets{Keys: keys, Stores: stores}, reach, m)
+	handler, waitChanges := api.New(ctx, serving, st, ev, dr, address, callers, made, api.Secrets{Keys: keys, Stores: stores}, reach, m)
 	apiServer := newHTTPServer(handler)
 	// The egress gateway asks on a port of its own. A peer that disappears
 	// does not close its connections, so the server sends keepalive pings
@@ -582,7 +571,7 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	if callers.People != nil {
 		sources.Tokens = ev
 	}
-	answers := gateway.New(st, atespace, config.Localhost, sources)
+	answers := gateway.New(st, config.Localhost, sources)
 	credprovider.RegisterCredentialProviderServer(gatewayServer, answers)
 	extprocv3.RegisterExternalProcessorServer(gatewayServer, answers)
 	// Metrics have a port of their own, so that they are not exposed with the
@@ -596,6 +585,7 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	workers.Go(func() { failed <- gatewayServer.Serve(on.gateway) })
 	workers.Go(func() { failed <- metricsServer.Serve(on.metrics) })
 	workers.Go(func() { dr.Run(ctx) })
+	workers.Go(func() { registry.Run(ctx) })
 	if reconciler != nil {
 		workers.Go(func() { reconciler.Run(ctx) })
 	}
@@ -812,12 +802,10 @@ func driverConfig() (driver.Config, error) {
 	if config.Hosts, err = sandboxHostsOf(); err != nil {
 		return config, err
 	}
-	switch value := os.Getenv(sandboxAnyHTTPPort); value {
-	case "", "false":
-	case "true":
+	if anyPort, err := boolean(sandboxAnyHTTPPort, false); err != nil {
+		return config, err
+	} else if anyPort {
 		config.Hosts = append(config.Hosts, sandbox.AnyHTTP)
-	default:
-		return config, fmt.Errorf("%s must be true or false, not %q", sandboxAnyHTTPPort, value)
 	}
 	if config.Localhost, err = localhostOf(); err != nil {
 		return config, err
@@ -938,6 +926,19 @@ func sandboxTokens(audience string) (*auth.Sandboxes, error) {
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}},
 	}
 	return auth.NewSandboxes(settings[actorIssuer], settings[actorKeys], audience, client), nil
+}
+
+// boolean reads true or false from the environment variable, or returns unset if
+// it is not set.
+func boolean(name string, unset bool) (bool, error) {
+	switch value := os.Getenv(name); value {
+	case "":
+		return unset, nil
+	case "true", "false":
+		return value == "true", nil
+	default:
+		return false, fmt.Errorf("%s must be true or false, not %q", name, value)
+	}
 }
 
 // number reads a whole number of at least least from the environment

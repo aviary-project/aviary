@@ -409,7 +409,7 @@ func TestWorkReads(t *testing.T) {
 		select $1, $2, n, ('00000000-0000-7000-8000-' || lpad(n::text, 12, '0'))::uuid, 2, 'selected' from generate_series(10, 3000) n`, session, r.ID)
 	storetest.Exec(t, s.database, "vacuum analyze session_work, session_events, session_questions")
 	command := store.ActivityID{Session: session, Stream: r.ID, Seq: 1}
-	reads := indexReads(t, s.database, []string{"session_work", "session_events", "session_questions"}, func(reader supervisor) {
+	reads := indexReads(t, s, []string{"session_work", "session_events", "session_questions"}, func(reader supervisor) {
 		if open, err := reader.OpenWork(ctx, session); err != nil || len(open) != 2 {
 			t.Fatal(len(open), err)
 		}

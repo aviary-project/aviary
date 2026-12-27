@@ -13,6 +13,7 @@ import (
 
 // Sandboxes are the calls that Contract is about.
 type Sandboxes interface {
+	CreateAtespace(ctx context.Context, atespace string) error
 	Create(ctx context.Context, request sandbox.Request) (string, error)
 	Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error)
 	Resume(ctx context.Context, name string) (sandbox.Sandbox, error)
@@ -26,6 +27,10 @@ type Sandboxes interface {
 // keeps such calls from getting to their end.
 func Contract(t *testing.T, sandboxes Sandboxes, slow func(bool)) {
 	ctx := context.Background()
+	const atespace = "team-a"
+	if err := sandboxes.CreateAtespace(ctx, atespace); err != nil {
+		t.Fatal(err)
+	}
 	wake := sandboxes.Resume
 	sleep := func(ctx context.Context, name string) (sandbox.Sandbox, error) {
 		return sandboxes.Suspend(ctx, name, false)
@@ -45,8 +50,8 @@ func Contract(t *testing.T, sandboxes Sandboxes, slow func(bool)) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			session := uuid.New()
-			name := sandbox.Name(session)
-			if _, err := sandboxes.Create(ctx, sandbox.Request{Session: session, Harness: "opencode"}); err != nil {
+			name := sandbox.ID(atespace, session)
+			if _, err := sandboxes.Create(ctx, sandbox.Request{Session: session, Atespace: atespace, Harness: "opencode"}); err != nil {
 				t.Fatal(err)
 			}
 			if test.awake {

@@ -849,18 +849,21 @@ func resubscribes(t *testing.T) {
 	}
 }
 
-// The CLI registers an agent, talks to it, runs commands in its session's
-// sandbox and copies a folder out of it.
+// The CLI makes a space, registers an agent in it, talks to the agent, runs
+// commands in its session's sandbox, copies a folder out of it, and deletes the
+// space.
 func commandLine(t *testing.T) {
 	command := filepath.Join(t.TempDir(), "aviary")
 	build := exec.Command("go", "build", "-o", command, "aviary/cli")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the CLI: %v: %s", err, out)
 	}
+	team := unique("team")
+	environment := append(os.Environ(), "AVIARY_SERVER=", "AVIARY_SPACE="+team)
 	aviary := func(args ...string) string {
 		t.Helper()
 		run := exec.CommandContext(context.WithoutCancel(ctx), command, append([]string{"--server", apiURL}, args...)...)
-		run.Env = append(os.Environ(), "AVIARY_SERVER=")
+		run.Env = environment
 		out, err := run.Output()
 		if err != nil {
 			var stderr []byte
@@ -875,6 +878,8 @@ func commandLine(t *testing.T) {
 	if err := os.WriteFile(key, []byte(mockKey+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	aviary("spaces", "create", team)
+	t.Cleanup(func() { request(t, "DELETE", "/v1/spaces/"+team, "", nil) })
 	name := unique("cli")
 	aviary("providers", "create", "--name", name, "--url", mockURL, "--api-key-file", key)
 	agent := strings.TrimSpace(aviary("agents", "create", "--name", name, "--harness", harnesses[0], "--provider", name, "--model", "mock", "-o", "yaml"))
@@ -910,7 +915,7 @@ func commandLine(t *testing.T) {
 		t.Errorf("a confined command printed %q", ran)
 	}
 	shell := exec.CommandContext(context.WithoutCancel(ctx), command, "--server", apiURL, "shell", session, "--", "sh", "-c", "cat; exit 3")
-	shell.Env = append(os.Environ(), "AVIARY_SERVER=")
+	shell.Env = environment
 	shell.Stdin = strings.NewReader("typed")
 	var exited *exec.ExitError
 	if out, err := shell.Output(); string(out) != "typed" || !errors.As(err, &exited) || exited.ExitCode() != 3 {
@@ -927,6 +932,10 @@ func commandLine(t *testing.T) {
 		t.Errorf("cp copied %q and %q, and the link (%v)", a, b, link)
 	}
 	aviary("sessions", "delete", session)
+	aviary("spaces", "delete", team)
+	if left := aviary("spaces", "list"); strings.Contains(left, team) {
+		t.Errorf("the deleted space is still listed:\n%s", left)
+	}
 }
 
 // A command in a terminal wakes up the sandbox of a session that sleeps, and

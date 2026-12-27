@@ -1,6 +1,6 @@
 ---
 title: Registry
-description: The requests that register model providers, MCP servers and agents, and list the harnesses and the spaces.
+description: The requests that create and delete spaces, register model providers, MCP servers and agents, and list the harnesses.
 ---
 
 Every model provider, MCP server and agent is in a space, and is named by
@@ -18,23 +18,28 @@ installation's values name them:
 
 ## Spaces
 
-The installation declares its [spaces](../../operate/spaces.md) with Space
-resources. `GET /v1/spaces` lists them, in the order of their names: where
-callers [sign in](../../operate/sign-in.md#roles), those in which the caller
-has a `role`, `editor` or `member`, and every space for an administrator.
-A space that declares a
-[secret store](../../operate/spaces.md#a-spaces-secret-store) has it in
-`secret_provider`: the server's `address`, the `mount` of its secrets engine
-and the `path` of the secret.
+| Request | Does |
+| --- | --- |
+| `GET /v1/spaces` | Lists the [spaces](../../operate/spaces.md), in the order of their names: where callers [sign in](../../operate/sign-in.md#roles), those in which the caller has a role, and every space for an administrator. |
+| `PUT /v1/spaces/{space}` | Creates the space of the name. `201 Created` with the space, or `200 OK` if there is one already. With `If-None-Match: *`, that is refused with `412 exists`. |
+| `DELETE /v1/spaces/{space}` | Deletes the space with [all that is in it](../../operate/spaces.md#deleting-a-space). `204 No Content`. |
 
 ```json
-{"spaces": [
+{"editable": true, "spaces": [
   {"name": "default", "created_at": "2026-12-01T09:00:00Z", "role": "member"},
-  {"name": "team-a", "created_at": "2026-12-01T09:00:00Z", "role": "editor", "secret_provider": {"vault": {
+  {"name": "team-a", "created_at": "2026-12-01T09:00:00Z", "declared": true, "role": "editor", "secret_provider": {"vault": {
     "address": "https://vault.example.com", "mount": "secret", "path": "team-a/aviary"
   }}}
 ]}
 ```
+
+| Field | |
+| --- | --- |
+| `editable` | Of the list: whether the caller may create spaces, and delete those that are not declared. |
+| `name` | Lowercase letters, digits and hyphens, at most 56 characters. |
+| `declared` | `true` if a [Space resource](../../operate/spaces.md#declaring-a-space) declares the space, which is then deleted only there. |
+| `role` | The caller's role, `editor` or `member`, where callers sign in. |
+| `secret_provider` | The [secret store](../../operate/spaces.md#a-spaces-secret-store) that the space declares, if it declares one: the server's `address`, the `mount` of its secrets engine and the `path` of the secret. |
 
 ### Check a space's secret store
 
@@ -69,7 +74,7 @@ data: {"kind": "mcp_server", "id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c"}
 
 | Event | |
 | --- | --- |
-| `space` | The space as `GET /v1/spaces` lists it to the caller, as its declaration changes. |
+| `space` | The space as `GET /v1/spaces` lists it to the caller, as it or its declaration changes. |
 | `agent` | An agent as `GET /v1/agents/{agent}` returns it but without `open_sessions` and `usage`, as it is registered or changes, also when one of its MCP servers is renamed. |
 | `provider`, `mcp_server` | A provider or an MCP server as the requests that read them return it. |
 | `session` | A session of the space's agents, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |

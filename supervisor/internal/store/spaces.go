@@ -81,13 +81,18 @@ func (l LockedSpace) Space(ctx context.Context) (Space, error) {
 
 // Create creates the space, if there is none, with an atespace that no space
 // has had.
-func (l LockedSpace) Create(ctx context.Context, atespace string) (Space, error) {
+func (l LockedSpace) Create(ctx context.Context, atespace string, declared bool) (Space, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Space{}, err
 	}
-	row, err := l.queries.CreateSpace(ctx, db.CreateSpaceParams{ID: id, Name: l.name, Atespace: &atespace})
+	row, err := l.queries.CreateSpace(ctx, db.CreateSpaceParams{ID: id, Name: l.name, Atespace: atespace, Declared: declared})
 	return spaceFrom(row), err
+}
+
+// Declare records whether a Space declares the space.
+func (l LockedSpace) Declare(ctx context.Context, id uuid.UUID, declared bool) error {
+	return l.queries.DeclareSpace(ctx, db.DeclareSpaceParams{ID: id, Declared: declared})
 }
 
 // Delete deletes the space with its agents, as DeleteAgent does. What is left
@@ -123,8 +128,7 @@ func (s *Store) EmptySpace(ctx context.Context, id uuid.UUID) error {
 	return s.queries.EmptySpace(ctx, id)
 }
 
-// SpaceAtespaces returns the atespaces in which spaces may have sandboxes,
-// besides the installation's.
+// SpaceAtespaces returns the atespaces in which spaces may have sandboxes.
 func (s *Store) SpaceAtespaces(ctx context.Context) ([]string, error) {
 	return s.queries.SpaceAtespaces(ctx)
 }
@@ -136,20 +140,9 @@ func (s *Store) SpaceInUse(ctx context.Context, id uuid.UUID) (bool, error) {
 }
 
 func spaceFrom(row db.Space) Space {
-	space := Space{ID: row.ID, Name: row.Name, CreatedAt: row.CreatedAt, DeletedAt: row.DeletedAt}
-	if row.Atespace != nil {
-		space.Atespace = *row.Atespace
+	return Space{
+		ID: row.ID, Name: row.Name, Atespace: row.Atespace, Declared: row.Declared, CreatedAt: row.CreatedAt, DeletedAt: row.DeletedAt,
 	}
-	return space
-}
-
-// spaceOr returns the space, or the default space if it is uuid.Nil, as the
-// columns default to.
-func spaceOr(space uuid.UUID) uuid.UUID {
-	if space == uuid.Nil {
-		return DefaultSpace
-	}
-	return space
 }
 
 // optionalID returns the column value for an ID that may be uuid.Nil: null

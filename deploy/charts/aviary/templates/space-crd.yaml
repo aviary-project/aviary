@@ -1,9 +1,8 @@
 # Space declares a space of agents, model providers and MCP servers, in the
 # release's namespace, who may use it where callers sign in, and its secret
-# store. The
-# Supervisors give each space an atespace of its own and report it in the
-# status. Deleting a Space deletes its space and all that is in it. The CRD
-# outlives the release, so that uninstalling the chart does not delete the
+# store. The Supervisors give each space an atespace of its own and report it
+# in the status. Deleting a Space deletes its space and all that is in it. The
+# CRD outlives the release, so that uninstalling the chart does not delete the
 # spaces.
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition

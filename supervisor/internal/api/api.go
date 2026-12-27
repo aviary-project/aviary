@@ -56,6 +56,7 @@ type api struct {
 	// does not say.
 	address string
 	callers Callers
+	spaces  Spaces
 	secrets Secrets
 	// kept remembers which tokens of callers were kept with them.
 	kept keptTokens
@@ -106,6 +107,7 @@ var (
 	errNoBody      = refusal(http.StatusBadRequest, "invalid_request", "request body is required")
 	errNotJSON     = refusal(http.StatusUnsupportedMediaType, "unsupported_media_type", "the request body must be application/json")
 	errChanged     = refusal(http.StatusPreconditionFailed, "changed", "it changed since you read it: read it again")
+	errExists      = refusal(http.StatusPreconditionFailed, "exists", "there is one of the name already")
 	errClientLeft  = refusal(statusClientLeft, "client_left", "the client went away before the answer")
 )
 
@@ -114,15 +116,16 @@ var (
 // address is where clients reach the API, such as
 // https://aviary.example.com, or empty: the API then names the address at
 // which each request reached it. callers says how the API knows who calls
-// it, secrets what it keeps secrets with, reach sends the Supervisor's own
-// requests to the model providers and the MCP servers, and m counts the
-// connections that stay open. When ctx ends, whoever waits for a task is
-// answered, and when serving ends, nothing more is sent to clients of agents.
-func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets,
-	reach *http.Client, m *metrics.Metrics) (http.Handler, func()) {
+// it, made how spaces are made, secrets what the API keeps secrets with, reach
+// sends the Supervisor's own requests to the model providers and the MCP
+// servers, and m counts the connections that stay open. When ctx ends, whoever
+// waits for a task is answered, and when serving ends, nothing more is sent to
+// clients of agents.
+func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, made Spaces,
+	secrets Secrets, reach *http.Client, m *metrics.Metrics) (http.Handler, func()) {
 	a := &api{
 		admission: newAdmission(dr.MaxMessageBytes(), m), responses: newTaskResponses(serving),
-		store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, reach: reach, closing: ctx.Done(),
+		store: st, events: ev, driver: dr, address: address, callers: callers, spaces: made, secrets: secrets, reach: reach, closing: ctx.Done(),
 		watching: newWatching()}
 	var changes sync.WaitGroup
 	changes.Go(func() { st.WatchChanges(ctx, a.watching.note, a.watching.listening) })
@@ -132,8 +135,8 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 			a.watching.note(store.Change{Kind: outputKind, ID: session, Session: session})
 		})
 	})
-	if callers.Spaces != nil {
-		callers.Spaces.Watch(func(name string) { a.spaceDeclared(ctx, name) })
+	if made.Declared != nil {
+		made.Declared.Watch(func(name string) { a.spaceDeclared(ctx, name) })
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -142,7 +145,7 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
 		select {
 		case <-a.watching.listened:
-			if ctx.Err() == nil && (callers.Spaces == nil || callers.Spaces.HasSynced()) && dr.Ready() {
+			if ctx.Err() == nil && (made.Declared == nil || made.Declared.HasSynced()) && dr.Ready() {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -154,6 +157,8 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.Handle("GET /v1/me", handler(a.me))
 	mux.Handle("GET /v1/harnesses", handler(a.listHarnesses))
 	mux.Handle("GET /v1/spaces", handler(a.listSpaces))
+	mux.Handle("PUT /v1/spaces/{space}", handler(a.createSpace))
+	mux.Handle("DELETE /v1/spaces/{space}", handler(a.deleteSpace))
 	mux.Handle("POST /v1/providers", handler(a.createProvider))
 	mux.Handle("POST /v1/providers/check", handler(a.checkProvider))
 	mux.Handle("GET /v1/providers", handler(a.listProviders))

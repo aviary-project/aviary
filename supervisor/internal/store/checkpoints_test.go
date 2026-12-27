@@ -581,7 +581,7 @@ func TestQuarantineRevokesTurnAccess(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	session := st.session()
-	server, err := st.CreateMcpServer(ctx, store.McpServer{Name: "tools", Transport: store.TransportHTTP, URL: "https://tools.example.com"})
+	server, err := st.CreateMcpServer(ctx, store.McpServer{Space: st.space, Name: "tools", Transport: store.TransportHTTP, URL: "https://tools.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}

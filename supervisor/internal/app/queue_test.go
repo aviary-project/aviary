@@ -94,7 +94,7 @@ func TestQueueSharedAcrossSupervisors(t *testing.T) {
 		}
 	}
 	// An agent calling on Alice's behalf cannot use the remaining places.
-	actor := actors.Token(t, "actor/"+atespace+"/"+first.Sandbox, sandboxURL)
+	actor := actors.Token(t, "actor/"+first.Sandbox, sandboxURL)
 	refuse(b.sandboxRemote(agent.ID, actor), "sender_queue_full")
 
 	// Other owners can still use the reserved places.

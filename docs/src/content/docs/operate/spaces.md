@@ -1,12 +1,22 @@
 ---
 title: Spaces
-description: How an installation declares the spaces of its agents with Space resources, who uses each, its secret store, and what deleting one deletes.
+description: How to create the spaces that hold agents or declare them with Space resources, who uses each, its secret store, and what deleting one deletes.
 ---
 
 A space holds agents, model providers and MCP servers, and the sessions of
 its agents. Each space's sandboxes run in an
 [Agent Substrate](https://github.com/agent-substrate/substrate) atespace of
-its own. Every installation has the space `default`.
+its own. An installation begins without a space.
+
+## Creating a space
+
+```bash
+aviary spaces create team-a
+```
+
+Where callers [sign in](./sign-in.md#roles), only administrators create
+spaces, and only they use a space until you [declare](#declaring-a-space)
+who else does.
 
 ## Declaring a space
 
@@ -27,10 +37,16 @@ kubectl get spaces -n aviary-system
 ```
 
 The Supervisors create the space and its atespace, and set the Space's
-condition `Ready`. A space's name is a DNS label of at most 56 characters.
+condition `Ready`. If there is a space of the name already, the Space takes
+it over with all that is in it. A declared space is changed and deleted only
+through its Space.
 
 Kubernetes RBAC on `spaces.aviary.io` decides who may declare and delete
-spaces, not Aviary.
+spaces, not Aviary. Whoever may create Spaces can take over any space that
+was created by hand, with its conversations, so give that only to the
+installation's administrators.
+To have all spaces declared, set `spaces.editable` to `false`: nobody can
+create or delete one by hand then.
 
 ## Who uses a space
 
@@ -52,8 +68,7 @@ spec:
       values: [team-a]
 ```
 
-Changes apply to the next request. The space `default` takes its editors and
-members from the chart's values `spaces.default`.
+Changes apply to the next request.
 
 ## A space's secret store
 
@@ -81,9 +96,7 @@ by its key, such as
 so a changed value takes effect within that time. The Space's condition
 `SecretProviderReady` tells whether the store can be read, and the space's
 editors can [check](../reference/api/registry.md#check-a-spaces-secret-store)
-which of the keys that its values name the store has. The chart's
-values `spaces.default.secretProvider` declare the store of the space
-`default`.
+which of the keys that its values name the store has.
 
 :::caution
 An editor of the space can send any value of the secret to any endpoint, by
@@ -100,14 +113,15 @@ agent's provider and MCP servers must be in the agent's space.
 
 ## Deleting a space
 
-Deleting the Space deletes everything in it: the Supervisors cancel the
-running turns, end the sessions and delete their sandboxes, delete the
-agents, providers and MCP servers, and then delete the atespace. This cannot
-be undone.
+`aviary spaces delete` deletes a space, and deleting its Space deletes a
+declared one. Everything in it goes: the Supervisors cancel the running
+turns, end the sessions and delete their sandboxes, delete the agents,
+providers and MCP servers, and then delete the atespace. This cannot be
+undone.
 
-A space stays until you delete its Space. In a new cluster that continues
-with the database of another, the spaces are still there, but have no
-editors, members or secret store until you declare them again.
+In a new cluster that continues with the database of another, the spaces
+are still there. Until you declare them again, they have no editors, members
+or secret store, and administrators can delete them by hand.
 
 Uninstalling the chart keeps the `Space` definition, so uninstalling does not
 delete spaces. To delete them as well, do that first: without a Supervisor, a

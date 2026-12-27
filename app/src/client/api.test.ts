@@ -51,7 +51,7 @@ test("lists the spaces", async () => {
     { name: "team-a", created_at: "2026-12-01T09:00:00Z", role: "editor" },
   ];
   const { send } = answering(() => Response.json({ spaces }));
-  expect(await new Api("http://api.test", send).spaces()).toEqual(spaces);
+  expect(await new Api("http://api.test", send).spaces()).toEqual({ spaces });
 });
 
 test("lists the agents of a space", async () => {

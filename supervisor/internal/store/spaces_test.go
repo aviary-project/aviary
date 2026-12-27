@@ -10,31 +10,32 @@ import (
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
 )
 
-// The default space holds what is registered without a space, and the list
-// of a space holds only what is in it.
+// The list of a space holds only what is in it.
 func TestSpaces(t *testing.T) {
 	t.Parallel()
 	st := open(t)
+	other := storetest.Space(t, st.Store, "other")
 	spaces, err := st.Spaces(ctx)
-	if err != nil || len(spaces) != 1 || spaces[0].ID != store.DefaultSpace || spaces[0].Name != "default" || spaces[0].Atespace != "" {
-		t.Errorf("Spaces = %+v, %v, want only the default space, in the installation's atespace", spaces, err)
+	if err != nil || len(spaces) != 2 || spaces[0].ID != st.space || spaces[1].ID != other.ID || spaces[1].Atespace != "other" {
+		t.Errorf("Spaces = %+v, %v, want both by name", spaces, err)
 	}
-	if named, err := st.SpaceNamed(ctx, "default"); err != nil || named.ID != store.DefaultSpace {
-		t.Errorf("SpaceNamed(default) = %+v, %v", named, err)
+	if named, err := st.SpaceNamed(ctx, "other"); err != nil || named.ID != other.ID {
+		t.Errorf("SpaceNamed(other) = %+v, %v", named, err)
 	}
 	if _, err := st.SpaceNamed(ctx, "nowhere"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("SpaceNamed(nowhere): %v, want ErrNotFound", err)
 	}
-	provider, err := st.CreateProvider(ctx, store.Provider{Name: "models", URL: "https://models.example.com/v1"})
-	if err != nil || provider.Space != store.DefaultSpace {
-		t.Fatalf("CreateProvider = %+v, %v, want it in the default space", provider, err)
+	provider, err := st.CreateProvider(ctx, store.Provider{Space: st.space, Name: "models", URL: "https://models.example.com/v1"})
+	if err != nil || provider.Space != st.space {
+		t.Fatalf("CreateProvider = %+v, %v, want it in its space", provider, err)
 	}
-	if listed, err := st.Providers(ctx, store.DefaultSpace); err != nil || len(listed) != 1 || listed[0].ID != provider.ID {
-		t.Errorf("Providers of the default space = %+v, %v", listed, err)
+	if listed, err := st.Providers(ctx, st.space); err != nil || len(listed) != 1 || listed[0].ID != provider.ID {
+		t.Errorf("Providers of its space = %+v, %v", listed, err)
 	}
-	if listed, err := st.Providers(ctx, uuid.New()); err != nil || len(listed) != 0 {
+	if listed, err := st.Providers(ctx, other.ID); err != nil || len(listed) != 0 {
 		t.Errorf("Providers of another space = %+v, %v, want none", listed, err)
 	}
 }
@@ -51,7 +52,7 @@ func TestLockSpace(t *testing.T) {
 			_, err := locked.Space(ctx)
 			if errors.Is(err, store.ErrNotFound) {
 				created.Add(1)
-				_, err = locked.Create(ctx, fmt.Sprintf("team-%d", i))
+				_, err = locked.Create(ctx, fmt.Sprintf("team-%d", i), false)
 			}
 			return err
 		}); err != nil {
@@ -59,8 +60,16 @@ func TestLockSpace(t *testing.T) {
 		}
 	})
 	team, err := st.SpaceNamed(ctx, "team")
-	if err != nil || created.Load() != 1 {
+	if err != nil || team.Declared || created.Load() != 1 {
 		t.Fatalf("the space = %+v, %v, created %d times, want once", team, err, created.Load())
+	}
+	if err := st.LockSpace(ctx, "team", func(ctx context.Context, locked store.LockedSpace) error {
+		return locked.Declare(ctx, team.ID, true)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if declared, err := st.SpaceNamed(ctx, "team"); err != nil || declared.ID != team.ID || !declared.Declared {
+		t.Errorf("the space once a Space declares it = %+v, %v", declared, err)
 	}
 	// Nothing of a change that fails is kept.
 	failure := errors.New("the cluster does not answer")
@@ -79,7 +88,7 @@ func TestLockSpace(t *testing.T) {
 func TestDeleteSpace(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	team := st.space("team")
+	team := storetest.Space(t, st.Store, "team")
 	agentIn := func(space uuid.UUID) store.Agent {
 		t.Helper()
 		provider, err := st.CreateProvider(ctx, store.Provider{Space: space, Name: "models", URL: "https://models.example.com/v1"})
@@ -92,7 +101,7 @@ func TestDeleteSpace(t *testing.T) {
 		}
 		return agent
 	}
-	elsewhere, agent := agentIn(uuid.Nil), agentIn(team.ID)
+	elsewhere, agent := agentIn(st.space), agentIn(team.ID)
 	if err := st.LockSpace(ctx, "team", func(ctx context.Context, locked store.LockedSpace) error {
 		return locked.Delete(ctx, team.ID)
 	}); err != nil {

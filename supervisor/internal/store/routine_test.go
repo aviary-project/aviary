@@ -178,7 +178,7 @@ func TestRoutineSkipsEndedRecords(t *testing.T) {
 	if _, err := tx.Exec(ctx, "select pg_current_snapshot()"); err != nil {
 		t.Fatal(err)
 	}
-	reads := indexReads(t, st.database, []string{"sessions", "turns"}, func(reader supervisor) { routine(t, reader, session) })
+	reads := indexReads(t, st, []string{"sessions", "turns"}, func(reader supervisor) { routine(t, reader, session) })
 	if reads > 520 {
 		t.Errorf("the routine read %d index entries, want at most 520", reads)
 	}
@@ -203,7 +203,7 @@ func testTaskPageReads(t *testing.T, held bool) {
 	}
 	pages := func(label string, total, completed, waiting int) int {
 		t.Helper()
-		reads := indexReads(t, st.database, []string{"sessions", "turns"}, func(reader supervisor) {
+		reads := indexReads(t, st, []string{"sessions", "turns"}, func(reader supervisor) {
 			checkTaskPage(t, reader, opened, nil, total)
 			checkTaskPage(t, reader, opened, []string{store.TurnCompleted}, completed)
 			checkTaskPage(t, reader, opened, []string{store.Waiting}, waiting)
@@ -297,11 +297,11 @@ func seedHistory(t *testing.T, database string, history int) uuid.UUID {
 	return long
 }
 
-// indexReads returns how many index entries of the tables run reads. It must
-// use an index of each and scan none of them.
-func indexReads(t *testing.T, database string, tables []string, run func(supervisor)) int {
+// indexReads returns how many index entries of the tables run reads, with
+// another Supervisor. It must use an index of each and scan none of them.
+func indexReads(t *testing.T, st supervisor, tables []string, run func(supervisor)) int {
 	t.Helper()
-	stats, err := pgx.Connect(ctx, database)
+	stats, err := pgx.Connect(ctx, st.database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,8 +336,8 @@ func indexReads(t *testing.T, database string, tables []string, run func(supervi
 		}
 	}
 	wait(true)
-	st := storetest.Open(t, database)
-	run(supervisor{Store: st, t: t, database: database})
-	st.Close()
+	reader := st.another()
+	run(reader)
+	reader.Close()
 	return wait(false)
 }

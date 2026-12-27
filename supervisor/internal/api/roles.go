@@ -43,13 +43,10 @@ func (a *api) allSpaces(ctx context.Context) bool {
 
 // rolesOf returns the rules of the space's roles.
 func (a *api) rolesOf(space store.Space) auth.Roles {
-	if space.ID == store.DefaultSpace {
-		return a.callers.DefaultSpace
-	}
-	if a.callers.Spaces == nil {
+	if a.spaces.Declared == nil {
 		return auth.Roles{}
 	}
-	return a.callers.Spaces.Roles(space.Name)
+	return a.spaces.Declared.Roles(space.Name)
 }
 
 // roleIn returns the role that the space's rules give the caller.

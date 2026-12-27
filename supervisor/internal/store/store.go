@@ -85,16 +85,14 @@ const (
 type Space struct {
 	ID   uuid.UUID
 	Name string
-	// Atespace holds the sandboxes of the space's sessions. It is empty for
-	// the default space, whose sandboxes are in the installation's atespace.
-	Atespace  string
+	// Atespace holds the sandboxes of the space's sessions.
+	Atespace string
+	// Declared is set if a Space declares the space.
+	Declared  bool
 	CreatedAt time.Time
 	// DeletedAt is set if the space is deleted.
 	DeletedAt *time.Time
 }
-
-// DefaultSpace is the ID of the default space.
-var DefaultSpace = uuid.MustParse("00000000-0000-0000-0000-000000000001")
 
 // Provider is a model provider: a model endpoint and what the requests to it
 // carry.

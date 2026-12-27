@@ -656,7 +656,7 @@ func TestFollowTurn(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent, err := st.CreateAgent(ctx, store.Agent{
-		Name: "an agent", Harness: "codex", Instructions: "Be brief.", Provider: st.provider().ID, Model: "a-model",
+		Space: st.space, Name: "an agent", Harness: "codex", Instructions: "Be brief.", Provider: st.provider().ID, Model: "a-model",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1342,14 +1342,14 @@ func TestOrigins(t *testing.T) {
 	provider := st.provider()
 	var servers []uuid.UUID
 	for _, name := range []string{"used", "unused"} {
-		server, err := st.CreateMcpServer(ctx, store.McpServer{Name: name, Transport: store.TransportHTTP, URL: "https://" + name + ".example.com"})
+		server, err := st.CreateMcpServer(ctx, store.McpServer{Space: st.space, Name: name, Transport: store.TransportHTTP, URL: "https://" + name + ".example.com"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		servers = append(servers, server.ID)
 	}
 	agent, err := st.CreateAgent(ctx, store.Agent{
-		Name: "an agent", Harness: "opencode", Provider: provider.ID, Model: "a-model", McpServers: servers[:1],
+		Space: st.space, Name: "an agent", Harness: "opencode", Provider: provider.ID, Model: "a-model", McpServers: servers[:1],
 	})
 	if err != nil {
 		t.Fatal(err)

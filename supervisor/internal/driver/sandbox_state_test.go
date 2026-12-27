@@ -35,7 +35,7 @@ func runningSandboxAs(t *testing.T, owner store.Person) (*installation, *Driver,
 	i := install(t, func(c *Config) { c.Sweep = Sweep })
 	d := i.driverWithLog(i.log)
 	session := i.idleAs(owner)
-	name, _, err := d.create(ctx, session.ID, "", "opencode", sandbox.Egress{})
+	name, _, err := d.create(ctx, session.ID, atespace, "opencode", sandbox.Egress{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,17 +240,17 @@ func TestSandboxMaintenanceRequiresCompleteListing(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing := i.idle()
-	name, _, err := d.create(ctx, missing.ID, "", "opencode", sandbox.Egress{})
+	name, _, err := d.create(ctx, missing.ID, atespace, "opencode", sandbox.Egress{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	i.service.Lose(name)
 	stray := i.idle()
-	if _, err := i.service.Create(ctx, sandbox.Request{Session: stray.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: stray.ID, Atespace: atespace}); err != nil {
 		t.Fatal(err)
 	}
-	i.service.Age(sandbox.Name(stray.ID), time.Hour)
-	orphan, err := i.service.Sandbox(ctx, sandbox.Name(stray.ID))
+	i.service.Age(sandboxOf(stray.ID), time.Hour)
+	orphan, err := i.service.Sandbox(ctx, sandboxOf(stray.ID))
 	if err != nil {
 		t.Fatal(err)
 	}

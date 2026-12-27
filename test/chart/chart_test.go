@@ -176,7 +176,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_API_URL":                        "",
 			"AVIARY_AUTH_ISSUERS":                   "[]",
 			"AVIARY_AUTH_ADMINS":                    "[]",
-			"AVIARY_DEFAULT_SPACE":                  `{"editors":[],"members":[]}`,
+			"AVIARY_SPACES_EDITABLE":                "true",
 			"AVIARY_AUTH_NAME_CLAIM":                "preferred_username",
 			"AVIARY_AUTH_USER_TOKEN_HOSTS":          "[]",
 			"AVIARY_AUTH_CLI":                       `{"clientId":"","issuer":"","scopes":["openid","offline_access"]}`,
@@ -211,13 +211,12 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_API_URL":                  "https://api.aviary.example.com",
 			"AVIARY_AUTH_ISSUERS":             `[{"audiences":["aviary"],"url":"https://idp.example.com/realms/company"},{"url":"https://other.example.com"}]`,
 			"AVIARY_AUTH_ADMINS":              `[{"claim":"groups","values":["aviary-admins"]}]`,
-			"AVIARY_DEFAULT_SPACE": `{"editors":[],"members":[{"claim":"realm_access.roles","values":["engineer","lead"]}],` +
-				`"secretProvider":{"vault":{"address":"https://vault.example.com","path":"platform/aviary","token":{"secretRef":{"key":"token","name":"vault-token"}}}}}`,
-			"AVIARY_ENCRYPTION_KEYS":       "/var/run/aviary/encryption",
-			"AVIARY_AUTH_USER_TOKEN_HOSTS": `["https://ai-gateway.example.com"]`,
-			"AVIARY_AUTH_CLI":              `{"clientId":"aviary-cli","issuer":"https://idp.example.com/realms/company","scopes":["openid","offline_access"]}`,
-			"AVIARY_AUTH_NAME_CLAIM":       "email",
-			"AVIARY_ENCRYPTION_KEY":        "k2",
+			"AVIARY_SPACES_EDITABLE":          "false",
+			"AVIARY_ENCRYPTION_KEYS":          "/var/run/aviary/encryption",
+			"AVIARY_AUTH_USER_TOKEN_HOSTS":    `["https://ai-gateway.example.com"]`,
+			"AVIARY_AUTH_CLI":                 `{"clientId":"aviary-cli","issuer":"https://idp.example.com/realms/company","scopes":["openid","offline_access"]}`,
+			"AVIARY_AUTH_NAME_CLAIM":          "email",
+			"AVIARY_ENCRYPTION_KEY":           "k2",
 			// A harness without resources has the sandboxes', and one with
 			// some has the rest of the sandboxes'.
 			"AVIARY_HARNESSES": `{"codex":{"image":"registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333",` +

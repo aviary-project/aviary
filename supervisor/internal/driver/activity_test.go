@@ -229,7 +229,7 @@ func TestNobodyTellsAnAsleepRunner(t *testing.T) {
 	i := install(t, func(c *Config) { c.CancelGrace = 5 * time.Second })
 	d := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.idle()
-	if _, _, err := d.create(ctx, session.ID, "", "opencode", sandbox.Egress{}); err != nil {
+	if _, _, err := d.create(ctx, session.ID, atespace, "opencode", sandbox.Egress{}); err != nil {
 		t.Fatal(err)
 	}
 	began := time.Now()
@@ -957,12 +957,12 @@ func delayedParent(t *testing.T, child bool) {
 	i.service.KeepProcesses()
 	events := i.holdSessionEvents()
 	provider, err := i.store.CreateProvider(ctx, store.Provider{
-		Name: "models", URL: "https://models.example.com/v1", APIKey: store.Credential{Plain: "sk-1"},
+		Space: i.space, Name: "models", URL: "https://models.example.com/v1", APIKey: store.Credential{Plain: "sk-1"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent, err := i.store.CreateAgent(ctx, store.Agent{Name: "agent", Harness: "opencode", Provider: provider.ID, Model: "model"})
+	agent, err := i.store.CreateAgent(ctx, store.Agent{Space: i.space, Name: "agent", Harness: "opencode", Provider: provider.ID, Model: "model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1011,9 +1011,9 @@ func delayedParent(t *testing.T, child bool) {
 			t.Fatalf("accepted a new delegation for A after B exited: %v", err)
 		}
 	}
-	service := gateway.New(i.store, "aviary", "", gateway.Sources{})
+	service := gateway.New(i.store, "", gateway.Sources{})
 	key := gateway.ModelKey(sandbox.Host{TLS: true, Name: "models.example.com", Port: 443})
-	answer, err := service.FetchSecret(ctx, &credprovider.FetchSecretRequest{Uri: key, ActorSpiffeId: "spiffe://substrate-actor.local/actor/aviary/" + i.sandbox(session)})
+	answer, err := service.FetchSecret(ctx, &credprovider.FetchSecretRequest{Uri: key, ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + i.sandbox(session)})
 	if err != nil || string(answer.GetOpaqueBytes()) != "sk-1" {
 		t.Fatal("model request", err)
 	}
@@ -1130,10 +1130,10 @@ func evacuatedWait(t *testing.T, cutFirst, inTime bool) {
 
 	// Another sandbox takes the last place.
 	other := uuid.New()
-	if _, err := b.service.Create(ctx, sandbox.Request{Session: other}); err != nil {
+	if _, err := b.service.Create(ctx, sandbox.Request{Session: other, Atespace: atespace}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.service.Resume(ctx, sandbox.Name(other)); err != nil {
+	if _, err := b.service.Resume(ctx, sandboxOf(other)); err != nil {
 		t.Fatal(err)
 	}
 	b.service.Room(1)
@@ -1182,10 +1182,10 @@ func TestBackgroundWorkAfterAStoppedTurn(t *testing.T) {
 	given.Tell("approval.requested", asks)
 	b.eventually("the turn waits", func() bool { return b.turn(turn.ID).WaitingSince != nil })
 	other := uuid.New()
-	if _, err := b.service.Create(ctx, sandbox.Request{Session: other}); err != nil {
+	if _, err := b.service.Create(ctx, sandbox.Request{Session: other, Atespace: atespace}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.service.Resume(ctx, sandbox.Name(other)); err != nil {
+	if _, err := b.service.Resume(ctx, sandboxOf(other)); err != nil {
 		t.Fatal(err)
 	}
 	b.service.Room(1)

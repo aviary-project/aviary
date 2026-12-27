@@ -448,8 +448,7 @@ type QueuedTurn struct {
 	Harness           string
 	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox, SandboxUID, SandboxState string
-	// Atespace holds the sandboxes of the agent's space, or is empty for the
-	// installation's atespace.
+	// Atespace holds the sandboxes of the agent's space.
 	Atespace string
 	// QueuedSince is the later of the message and the end of earlier
 	// turns in the session, on the database clock.
@@ -577,8 +576,7 @@ type FollowedTurn struct {
 	Sandbox      string
 	SandboxUID   string
 	SandboxState string
-	// Atespace holds the sandboxes of the agent's space, or is empty for the
-	// installation's atespace.
+	// Atespace holds the sandboxes of the agent's space.
 	Atespace string
 	// Dispatched is how long ago the turn was dispatched.
 	Dispatched time.Duration

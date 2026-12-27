@@ -54,7 +54,7 @@ func TestWatchChanges(t *testing.T) {
 	}
 	provider := st.provider()
 	told(store.Change{Kind: store.KindProvider, ID: provider.ID, Space: provider.Space})
-	server, err := st.CreateMcpServer(ctx, store.McpServer{Name: "tools", Transport: store.TransportStdio, Command: "uvx"})
+	server, err := st.CreateMcpServer(ctx, store.McpServer{Space: st.space, Name: "tools", Transport: store.TransportStdio, Command: "uvx"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -79,7 +79,7 @@ func (o *options) transport() http.RoundTripper {
 }
 
 // spaceName returns the space that the command works in, or empty for the
-// default space when it creates, and for every space when it lists.
+// space default when it creates, and for every space when it lists.
 func (o *options) spaceName() string {
 	if o.space != "" {
 		return o.space
@@ -112,7 +112,7 @@ beginning of its ID, or its name, as long as these name one.
 
 What is registered is in a space. With --space or $AVIARY_SPACE, commands
 create in that space, list only what is in it, and find names in it.
-Without either, they create in the default space and list from every
+Without either, they create in the space default and list from every
 space.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,

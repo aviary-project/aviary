@@ -37,7 +37,7 @@ func TestWorkerRoomForDifferentHarnesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	large, err := i.store.CreateAgent(ctx, store.Agent{Name: "large", Harness: "large", Provider: small.Provider, Model: small.Model})
+	large, err := i.store.CreateAgent(ctx, store.Agent{Space: i.space, Name: "large", Harness: "large", Provider: small.Provider, Model: small.Model})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestClosedWorkspacesLeaveRoomAcrossSupervisors(t *testing.T) {
 	var sessions [4]uuid.UUID
 	for j := range sessions {
 		id := i.idle().ID
-		if _, _, err := a.create(ctx, id, "", "opencode", sandbox.Egress{}); err != nil {
+		if _, _, err := a.create(ctx, id, atespace, "opencode", sandbox.Egress{}); err != nil {
 			t.Fatal(err)
 		}
 		sessions[j] = id

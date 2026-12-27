@@ -586,7 +586,7 @@ func TestTheSessionsOfASpaceByAgent(t *testing.T) {
 	if got := listed("?id=" + opened[0]); !slices.Equal(got, opened[:1]) {
 		t.Errorf("the session of a deleted agent by its ID = %v, want it", got)
 	}
-	storetest.Exec(t, s.database, "insert into spaces (id, name) values (gen_random_uuid(), 'elsewhere')")
+	storetest.Space(t, s.store, "elsewhere")
 	var page v1.Sessions
 	if status := s.request("GET", "/v1/spaces/elsewhere/sessions?id="+opened[1], "", &page); status != http.StatusOK || len(page.Sessions) != 0 {
 		t.Errorf("a session by its ID in another space: %d, %+v, want none", status, page.Sessions)
@@ -817,7 +817,7 @@ func TestATurnKeepsItsProvider(t *testing.T) {
 		t.Helper()
 		answer, err := s.gateway.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
 			Uri:           gateway.ModelKey(sandbox.Host{TLS: true, Name: provider + ".example.com", Port: 443}),
-			ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + atespace + "/" + given.Sandbox,
+			ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + given.Sandbox,
 		})
 		if code := grpcstatus.Code(err); code != codes.OK && code != codes.PermissionDenied {
 			t.Fatalf("FetchSecret: %v", err)
@@ -871,7 +871,7 @@ func TestTheGatewayAndMetricsAreServed(t *testing.T) {
 	if !found {
 		t.Fatalf("the egress of the sandbox has no key %s: %+v", key, made.Egress.Secrets)
 	}
-	actor := "spiffe://substrate-actor.local/actor/" + atespace + "/" + given.Sandbox
+	actor := "spiffe://substrate-actor.local/actor/" + given.Sandbox
 	answer, err := s.gateway.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{Uri: key, ActorSpiffeId: actor})
 	if err != nil || string(answer.GetOpaqueBytes()) != "sk-a-key" {
 		t.Errorf("FetchSecret = %v, %v", answer, err)

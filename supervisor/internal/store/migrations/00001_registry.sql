@@ -11,8 +11,10 @@ insert into schema_floor (version) values (1);
 create table spaces (
     id uuid primary key,
     name text not null,
-    -- The default space uses the installation's atespace.
-    atespace text unique,
+    -- Holds the sandboxes of the space's sessions.
+    atespace text not null unique,
+    -- Whether a Space declares the space. The others are managed by hand.
+    declared boolean not null,
     created_at timestamptz not null default now(),
     deleted_at timestamptz,
     -- Set once the space's resources and atespace have been removed.
@@ -20,7 +22,6 @@ create table spaces (
 );
 
 create unique index spaces_name on spaces (name) where deleted_at is null;
-insert into spaces (id, name) values ('00000000-0000-0000-0000-000000000001', 'default');
 
 -- The display name comes from the person's latest token.
 create table people (

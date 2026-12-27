@@ -1,0 +1,14 @@
+# Who may use the space default once make keycloak has callers sign in. The
+# Space takes over the space that make deploy created.
+apiVersion: aviary.io/v1alpha1
+kind: Space
+metadata:
+  name: default
+  namespace: aviary-system
+spec:
+  editors:
+    - claim: groups
+      values: [platform-users]
+  members:
+    - claim: groups
+      values: [team-a]

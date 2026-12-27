@@ -657,7 +657,7 @@ where removed.sandbox is not null;
 insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid)
 select @session_id::uuid, spaces.id, @name::text, @uid::text
 from spaces
-where spaces.atespace is not distinct from nullif(@atespace::text, '')
+where spaces.atespace = @atespace
   and not exists (select from sessions where sessions.id = @session_id and (ended_at is null or sessions.sandbox_uid = @uid));
 
 -- name: ClaimSessionCleanup :many
@@ -1326,7 +1326,7 @@ with used as materialized (
 ), eligible as (
     select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
            coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
-           coalesce(spaces.atespace, '')::text as atespace, next.since::timestamptz as queued_since,
+           spaces.atespace, next.since::timestamptz as queued_since,
            turns.sender_issuer, turns.sender_subject, coalesce(sessions.sandbox_state = 'awake', false) as awake,
            -- Dispatch skips a sender after a refusal. Try its reusable places first.
            row_number() over (
@@ -1475,7 +1475,7 @@ where turns.ended_at is null;
 -- name: FollowedTurn :one
 select sqlc.embed(turns), agents.id as agent_id, agents.harness,
        coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
-       sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
+       sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, spaces.atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
        turn_messages.message
 from turns
@@ -1707,7 +1707,10 @@ select * from spaces where id = @id;
 select * from spaces where name = @name and deleted_at is null;
 
 -- name: CreateSpace :one
-insert into spaces (id, name, atespace) values (@id, @name, @atespace) returning *;
+insert into spaces (id, name, atespace, declared) values (@id, @name, @atespace, @declared) returning *;
+
+-- name: DeclareSpace :exec
+update spaces set declared = @declared where id = @id;
 
 -- name: LockSpace :exec
 -- Holds the space of the name, whether there is one or not, until the
@@ -1730,7 +1733,7 @@ update spaces set emptied_at = now() where id = @id;
 
 -- name: SpaceAtespaces :many
 -- Lists the atespaces in which a space may have sandboxes.
-select atespace::text from spaces where atespace is not null and emptied_at is null order by atespace;
+select atespace from spaces where emptied_at is null order by atespace;
 
 -- name: IsSpaceInUse :one
 -- Reports whether the deleted space has an agent whose sessions have not all

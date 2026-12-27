@@ -188,9 +188,20 @@ func (c *Client) Me(ctx context.Context) (v1.Me, error) {
 	return me, c.do(ctx, http.MethodGet, "/v1/me", nil, &me)
 }
 
-func (c *Client) Spaces(ctx context.Context) ([]v1.Space, error) {
+func (c *Client) Spaces(ctx context.Context) (v1.Spaces, error) {
 	var listed v1.Spaces
-	return listed.Spaces, c.do(ctx, http.MethodGet, "/v1/spaces", nil, &listed)
+	return listed, c.do(ctx, http.MethodGet, "/v1/spaces", nil, &listed)
+}
+
+// CreateSpace creates the space, which must not exist yet.
+func (c *Client) CreateSpace(ctx context.Context, name string) (v1.Space, error) {
+	var created v1.Space
+	return created, c.send(ctx, http.MethodPut, "/v1/spaces/"+url.PathEscape(name), http.Header{"If-None-Match": {"*"}}, nil, &created)
+}
+
+// DeleteSpace deletes the space with all that is in it.
+func (c *Client) DeleteSpace(ctx context.Context, name string) error {
+	return c.do(ctx, http.MethodDelete, "/v1/spaces/"+url.PathEscape(name), nil, nil)
 }
 
 // CheckSecretStore reads the secret store of the space by its name: whether

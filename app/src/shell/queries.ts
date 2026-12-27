@@ -57,7 +57,12 @@ export function useMe() {
 }
 
 export function useSpaces() {
-  return useSuspenseQuery(spacesQuery(useApi())).data;
+  return useSuspenseQuery(spacesQuery(useApi())).data.spaces;
+}
+
+// Whether the caller may create spaces.
+export function useMakesSpaces() {
+  return useSuspenseQuery(spacesQuery(useApi())).data.editable ?? false;
 }
 
 // The space of the address, among those that the caller sees.

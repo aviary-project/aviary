@@ -666,13 +666,45 @@ of its examples.`
 }
 
 func spacesCommand(o *options) *cobra.Command {
-	command := &cobra.Command{Use: "spaces", Short: "List the spaces that the installation declares"}
+	command := &cobra.Command{Use: "spaces", Short: "Create, list and delete spaces, which hold the agents"}
+	table := func(spaces []v1.Space) [][]string {
+		var rows [][]string
+		for _, space := range spaces {
+			store, declared := "-", "-"
+			if provider := space.SecretProvider; provider != nil && provider.Vault != nil {
+				store = provider.Vault.Address + " " + provider.Vault.Mount + "/" + provider.Vault.Path
+			}
+			if space.Declared {
+				declared = "yes"
+			}
+			rows = append(rows, []string{space.Name, orNone(space.Role), declared, store, space.CreatedAt.Local().Format(time.DateTime)})
+		}
+		return rows
+	}
+	columns := []string{"NAME", "ROLE", "DECLARED", "SECRET STORE", "CREATED"}
 	command.AddCommand(&cobra.Command{
+		Use:   "create NAME",
+		Short: "Create a space",
+		Long: `Create a space. Where callers sign in, only administrators do.
+
+The name has lowercase letters, digits and hyphens, and does not change.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(command *cobra.Command, args []string) error {
+			return o.run(command, func(ctx context.Context, api *client.Client) error {
+				created, err := api.CreateSpace(ctx, args[0])
+				if err != nil {
+					return err
+				}
+				return o.show(command.OutOrStdout(), created, columns, table([]v1.Space{created}))
+			})
+		},
+	}, &cobra.Command{
 		Use:   "list",
 		Short: "List the spaces",
 		Long: `List the spaces that you see. Where callers sign in, these are the spaces
 in which you have a role, whose ROLE is editor or member, and every space
-for an administrator.`,
+for an administrator. DECLARED spaces come from Space resources, and are
+changed and deleted there.`,
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
@@ -680,15 +712,23 @@ for an administrator.`,
 				if err != nil {
 					return err
 				}
-				var rows [][]string
-				for _, space := range spaces {
-					store := "-"
-					if provider := space.SecretProvider; provider != nil && provider.Vault != nil {
-						store = provider.Vault.Address + " " + provider.Vault.Mount + "/" + provider.Vault.Path
-					}
-					rows = append(rows, []string{space.Name, orNone(space.Role), store, space.CreatedAt.Local().Format(time.DateTime)})
+				return o.show(command.OutOrStdout(), spaces, columns, table(spaces.Spaces))
+			})
+		},
+	}, &cobra.Command{
+		Use:   "delete NAME",
+		Short: "Delete a space with all that is in it",
+		Long: `Delete a space, which no Space resource declares, with its agents, model
+providers and MCP servers. Running turns are stopped, and the sessions end and
+lose their sandboxes and files. Where callers sign in, only administrators do.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(command *cobra.Command, args []string) error {
+			return o.run(command, func(ctx context.Context, api *client.Client) error {
+				if err := api.DeleteSpace(ctx, args[0]); err != nil {
+					return err
 				}
-				return o.show(command.OutOrStdout(), v1.Spaces{Spaces: spaces}, []string{"NAME", "ROLE", "SECRET STORE", "CREATED"}, rows)
+				fmt.Fprintln(command.OutOrStdout(), "deleted", args[0])
+				return nil
 			})
 		},
 	})

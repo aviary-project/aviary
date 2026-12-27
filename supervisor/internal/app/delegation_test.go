@@ -55,7 +55,7 @@ func TestDelegationAcrossContexts(t *testing.T) {
 	checkDelegation(t, s, first, nil, nil)
 	parent := s.service.TurnWith(t, string(first.ID))
 	parent.Tell("started", started)
-	token := actors.Token(t, "actor/"+atespace+"/"+parent.Sandbox, sandboxURL)
+	token := actors.Token(t, "actor/"+parent.Sandbox, sandboxURL)
 	child := tell(t, s.sandboxRemote(b, token), saying("", "open a new session"))
 	checkDelegation(t, s, child, first, first)
 	parent.Tell("finished", finished)
@@ -64,7 +64,7 @@ func TestDelegationAcrossContexts(t *testing.T) {
 	// Call back into the original session after the parent has ended.
 	runner := s.service.TurnWith(t, string(child.ID))
 	runner.Tell("started", started)
-	actor := actors.Token(t, "actor/"+atespace+"/"+runner.Sandbox, sandboxURL)
+	actor := actors.Token(t, "actor/"+runner.Sandbox, sandboxURL)
 	remote := s.remoteVia(a, a2a.TransportProtocolJSONRPC, fromSandbox{actor, httpClient.Transport})
 	sent := saying(first.ContextID, "follow up")
 	next := tell(t, remote, sent)
@@ -150,7 +150,7 @@ func TestDelegationLimitAndRetry(t *testing.T) {
 	first := tell(t, s.remote(a, a2a.TransportProtocolHTTPJSON), saying("", "start"))
 	parent := i.service.TurnWith(t, string(first.ID))
 	parent.Tell("started", started)
-	token := actors.Token(t, "actor/"+atespace+"/"+parent.Sandbox, sandboxURL)
+	token := actors.Token(t, "actor/"+parent.Sandbox, sandboxURL)
 	client := s.sandboxRemote(b, token)
 	message := saying("", "first")
 	child := tell(t, client, message)
@@ -202,7 +202,7 @@ func TestRetryThatWaitsInTheOnlyPlace(t *testing.T) {
 	first := tell(t, direct, saying("", "one"))
 	running := i.service.TurnWith(t, string(first.ID))
 	running.Tell("started", started)
-	client := s.sandboxRemote(child, actors.Token(t, "actor/"+atespace+"/"+running.Sandbox, sandboxURL))
+	client := s.sandboxRemote(child, actors.Token(t, "actor/"+running.Sandbox, sandboxURL))
 	message := saying("", "work")
 	queued := tell(t, client, message)
 	// The task stays in the queue, as if others were before it.
@@ -276,7 +276,7 @@ func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 		t.Fatal("unexpected parent", running.ID)
 	}
 	running.Tell("started", started)
-	actor := actors.Token(t, "actor/"+atespace+"/"+running.Sandbox, sandboxURL)
+	actor := actors.Token(t, "actor/"+running.Sandbox, sandboxURL)
 	remote := b.sandboxRemote(child, actor)
 	for _, binding := range []a2a.TransportProtocol{a2a.TransportProtocolHTTPJSON, a2a.TransportProtocolJSONRPC} {
 		client := b.remoteVia(child, binding, fromSandbox{actor, httpClient.Transport})
@@ -364,7 +364,7 @@ func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 		t.Fatal("unexpected second parent", running.ID)
 	}
 	running.Tell("started", started)
-	remote = b.sandboxRemote(child, actors.Token(t, "actor/"+atespace+"/"+running.Sandbox, sandboxURL))
+	remote = b.sandboxRemote(child, actors.Token(t, "actor/"+running.Sandbox, sandboxURL))
 	done := make(chan error, 1)
 	go func() {
 		result, err := remote.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: saying("", "blocking")})
@@ -430,7 +430,7 @@ func TestDelegationsThatWaitForPlaces(t *testing.T) {
 			}
 			outcomes := make(chan outcome, places)
 			for n, caller := range callers {
-				client := supervisors[n%2].sandboxRemote(child, actors.Token(t, "actor/"+atespace+"/"+caller.Sandbox, sandboxURL))
+				client := supervisors[n%2].sandboxRemote(child, actors.Token(t, "actor/"+caller.Sandbox, sandboxURL))
 				go func() {
 					got := outcome{caller: n}
 					if n%2 == 0 {
@@ -521,7 +521,7 @@ func overlappingDelegation(t *testing.T, queued bool) {
 	first := tell(t, direct, saying("", "start"))
 	parent := i.service.TurnWith(t, string(first.ID))
 	parent.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
-	token := actors.Token(t, "actor/"+atespace+"/"+parent.Sandbox, sandboxURL)
+	token := actors.Token(t, "actor/"+parent.Sandbox, sandboxURL)
 	message := saying("", "delegate")
 	child := tell(t, s.sandboxRemote(b, token), message)
 	if !queued {

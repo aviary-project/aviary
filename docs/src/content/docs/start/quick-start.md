@@ -33,8 +33,9 @@ make cluster-up images deploy cli
 
 - `make cluster-up` creates the kind cluster `aviary`.
 - `make images` builds the images and loads them into the cluster.
-- `make deploy` installs Aviary with Agent Substrate. The API is then at
-  http://localhost:8080.
+- `make deploy` installs Aviary with Agent Substrate, and creates the
+  [space](../operate/spaces.md) `default` for your agents. The API is then
+  at http://localhost:8080.
 - `make cli` builds the `aviary` command as `.out/aviary`.
 
 The first run takes several minutes, most of it to build the harness images.

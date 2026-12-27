@@ -115,7 +115,7 @@ func parse(address string) (asked, error) {
 	return asked{}, fmt.Errorf("%q is not the URI of a value of %s", address, Class)
 }
 
-// Service answers the egress gateway for the sandboxes of an atespace. It
+// Service answers the egress gateway for the sandboxes of the sessions. It
 // gives a value only to the sandbox of a session with a running turn, only a
 // value of the model provider that the harness was set up with or of an MCP
 // server on in the session, and only while that provider's or server's URL is
@@ -124,8 +124,6 @@ type Service struct {
 	credprovider.UnimplementedCredentialProviderServer
 	extprocv3.UnimplementedExternalProcessorServer
 	store *store.Store
-	// atespace holds the sandboxes.
-	atespace string
 	// localhost, if not empty, is the host that sandboxes reach in place of
 	// a local host.
 	localhost string
@@ -149,10 +147,10 @@ type Tokens interface {
 	Token(ctx context.Context, person store.Person) ([]byte, bool, error)
 }
 
-// New returns the service for the sandboxes of the atespace. localhost, if
-// not empty, is the host that sandboxes reach in place of a local host.
-func New(st *store.Store, atespace, localhost string, sources Sources) *Service {
-	return &Service{store: st, atespace: atespace, localhost: localhost, Sources: sources}
+// New returns the service. localhost, if not empty, is the host that sandboxes
+// reach in place of a local host.
+func New(st *store.Store, localhost string, sources Sources) *Service {
+	return &Service{store: st, localhost: localhost, Sources: sources}
 }
 
 // sealedToken returns the session owner's token, or the reason for which a
@@ -216,7 +214,7 @@ const actorDomain = "substrate-actor.local"
 // and its session. The kind is worker-for-actor for the certificate of the
 // actor's tunnel, and actor otherwise. The ID has the actor's atespace: the
 // actor is the session's sandbox only if the session records that ID.
-func (s *Service) sandboxOf(actor string) (string, uuid.UUID, bool) {
+func sandboxOf(actor string) (string, uuid.UUID, bool) {
 	at, err := url.Parse(actor)
 	if err != nil || at.Scheme != "spiffe" || at.Host != actorDomain {
 		return "", uuid.Nil, false
@@ -230,9 +228,6 @@ func (s *Service) sandboxOf(actor string) (string, uuid.UUID, bool) {
 		session, isSession := sandbox.SessionOf(name)
 		if !named || !isSession {
 			return "", uuid.Nil, false
-		}
-		if atespace == s.atespace {
-			atespace = ""
 		}
 		return sandbox.ID(atespace, session), session, true
 	}
@@ -257,7 +252,7 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 }
 
 func (s *Service) fetchSecret(ctx context.Context, request *credprovider.FetchSecretRequest) (*credprovider.FetchSecretResponse, error) {
-	id, sessionID, known := s.sandboxOf(request.GetActorSpiffeId())
+	id, sessionID, known := sandboxOf(request.GetActorSpiffeId())
 	if !known {
 		return nil, errNotTheSandbox
 	}

@@ -122,7 +122,7 @@ func TestATurnStartsWithItsAgentAsItIsThen(t *testing.T) {
 	turn := i.send(d, session, "hello")
 	storetest.Dispatch(t, i.store)
 	r := i.claim(d, turn.ID)
-	provider, err := i.store.CreateProvider(ctx, store.Provider{Name: "others", URL: "https://others.example.com/v1"})
+	provider, err := i.store.CreateProvider(ctx, store.Provider{Space: i.space, Name: "others", URL: "https://others.example.com/v1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +460,7 @@ func TestReplacementCannotReceiveGrantedCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	i.service.Lose(g.Sandbox)
-	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 		t.Fatal(err)
 	}
 	i.send(d, session, "queued")
@@ -501,7 +501,7 @@ func TestQueuedTurnNeverWakesAReplacement(t *testing.T) {
 	t.Parallel()
 	i, d, session := runningSandbox(t)
 	i.service.Lose(session.Sandbox)
-	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 		t.Fatal(err)
 	}
 	next := i.send(d, &session, "new turn")

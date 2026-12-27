@@ -13,8 +13,39 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/auth"
+	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/vault"
+)
+
+// Spaces says how the installation's spaces are made, and with which roles.
+type Spaces struct {
+	// Registry creates and deletes spaces for administrators, if Editable is
+	// set.
+	Registry *spaces.Registry
+	Editable bool
+	// Declared tells the roles in the spaces that Spaces declare, or is nil if
+	// the installation follows no Spaces.
+	Declared Declared
+}
+
+// Declared tells the roles in spaces, and when their declarations change. It
+// is implemented by *spaces.Reconciler.
+type Declared interface {
+	HasSynced() bool
+	Roles(space string) auth.Roles
+	// Watch calls changed with the name of each space whose declaration
+	// comes, changes or goes.
+	Watch(changed func(name string))
+}
+
+// unnamed is the space of a request that names none.
+const unnamed = "default"
+
+var (
+	errOnlyDeclared = refusal(http.StatusConflict, "declared", "only Space resources make and delete this installation's spaces")
+	errDeclared     = refusal(http.StatusConflict, "declared", "a Space resource declares the space: delete that instead")
 )
 
 // noSpace refuses a request that names a space which does not exist, or in
@@ -30,7 +61,7 @@ func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	listed := v1.Spaces{Spaces: []v1.Space{}}
+	listed := v1.Spaces{Spaces: []v1.Space{}, Editable: a.mayMakeSpaces(r.Context()) == nil}
 	for _, space := range spaces {
 		if shown, sees := a.spaceShown(r.Context(), space); sees {
 			listed.Spaces = append(listed.Spaces, shown)
@@ -45,8 +76,67 @@ func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
 // do everything.
 func (a *api) spaceShown(ctx context.Context, space store.Space) (v1.Space, bool) {
 	role := a.roleIn(ctx, space)
-	shown := v1.Space{Name: space.Name, CreatedAt: space.CreatedAt, Role: role.String(), SecretProvider: a.secretProviderOf(space.Name)}
+	shown := v1.Space{
+		Name: space.Name, CreatedAt: space.CreatedAt, Declared: space.Declared, Role: role.String(),
+		SecretProvider: a.secretProviderOf(space.Name),
+	}
 	return shown, role != noRole || a.allSpaces(ctx)
+}
+
+// mayMakeSpaces refuses to create or delete a space by hand for a caller that
+// does not administer the installation, and in one whose spaces are only
+// declared.
+func (a *api) mayMakeSpaces(ctx context.Context) error {
+	switch {
+	case !callerOf(ctx).admin:
+		return errForbidden
+	case !a.spaces.Editable:
+		return errOnlyDeclared
+	}
+	return nil
+}
+
+// createSpace creates the space that the path names, or returns the one that
+// there is, which a request with If-None-Match: * refuses.
+func (a *api) createSpace(w http.ResponseWriter, r *http.Request) error {
+	if err := a.mayMakeSpaces(r.Context()); err != nil {
+		return err
+	}
+	space, created, err := a.spaces.Registry.Create(r.Context(), r.PathValue("space"))
+	switch {
+	case errors.Is(err, spaces.ErrName):
+		return invalid(err.Error())
+	case err != nil:
+		return err
+	case !created && r.Header.Get("If-None-Match") == "*":
+		return errExists
+	}
+	shown, _ := a.spaceShown(r.Context(), space)
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	respond(w, status, shown)
+	return nil
+}
+
+// deleteSpace deletes the space, which no Space declares, with all that is in
+// it.
+func (a *api) deleteSpace(w http.ResponseWriter, r *http.Request) error {
+	if err := a.mayMakeSpaces(r.Context()); err != nil {
+		return err
+	}
+	err := a.spaces.Registry.Delete(r.Context(), r.PathValue("space"))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return noSpace(r.PathValue("space"))
+	case errors.Is(err, spaces.ErrDeclared):
+		return errDeclared
+	case err != nil:
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 // spaceEvents streams what changes in the space, as server-sent events, each
@@ -212,10 +302,9 @@ func (a *api) secretKeys(ctx context.Context, space uuid.UUID) ([]string, error)
 }
 
 // spaceOf returns the space of a resource that a request creates, or
-// replaces if had is the resource's space: the space that the request names,
-// or the default space if it names none. A replacement keeps its space,
-// which the request may leave out but cannot change. Only the space's
-// editors create in it.
+// replaces if had is the resource's space: the space that the request names.
+// A replacement keeps its space, which the request may leave out but cannot
+// change. Only the space's editors create in it.
 func (a *api) spaceOf(ctx context.Context, named string, had uuid.UUID) (uuid.UUID, error) {
 	if had != uuid.Nil {
 		if named == "" {
@@ -230,18 +319,17 @@ func (a *api) spaceOf(ctx context.Context, named string, had uuid.UUID) (uuid.UU
 		}
 		return had, nil
 	}
-	space := store.DefaultSpace
-	if named != "" {
-		found, err := a.store.SpaceNamed(ctx, named)
-		if errors.Is(err, store.ErrNotFound) {
-			return uuid.Nil, noSpace(named)
-		}
-		if err != nil {
-			return uuid.Nil, err
-		}
-		space = found.ID
+	if named == "" {
+		named = unnamed
 	}
-	return space, a.mayInNamed(ctx, space, editorRole)
+	space, err := a.store.SpaceNamed(ctx, named)
+	if errors.Is(err, store.ErrNotFound) {
+		return uuid.Nil, noSpace(named)
+	}
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return space.ID, a.mayInNamed(ctx, space.ID, editorRole)
 }
 
 // mayInNamed is mayIn for a space that the request names, which is no space

@@ -33,18 +33,17 @@ import (
 	"aviary/supervisor/internal/sandbox/sandboxtest"
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/secret/secrettest"
-	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
-	"aviary/supervisor/internal/vault"
 )
 
 // The tests of this package run whole Supervisors through serveOn, with a
 // database of their own, an event log in memory and fake sandboxes in which
 // nothing runs. A test plays the runner of each turn.
 
-// atespace holds the sandboxes of the tests.
-const atespace = "aviary"
+// atespace is that of the space default, which every installation of the tests
+// has.
+const atespace = "default"
 
 // patience bounds waits for the Supervisor.
 const patience = 10 * time.Second
@@ -76,14 +75,13 @@ type installation struct {
 	// tokens checks the tokens of sandboxes, if a test lets sandboxes call
 	// the API.
 	tokens *auth.Sandboxes
-	// declared holds the Space resources, if a test declares spaces.
-	declared *declared
-	// people checks the tokens of people, if a test has callers sign in,
-	// admins match the administrators, and defaultSpace has the roles of the
-	// default space.
-	people       *auth.People
-	admins       []auth.Rule
-	defaultSpace auth.Roles
+	// making reads the Space resources of a fake cluster, if a test declares
+	// spaces.
+	making spaceSettings
+	// people checks the tokens of people, if a test has callers sign in, and
+	// admins match the administrators.
+	people *auth.People
+	admins []auth.Rule
 	// keys seal the secrets that the API takes, unless a test takes them
 	// away.
 	keys *secret.Keys
@@ -91,9 +89,6 @@ type installation struct {
 	userTokenHosts []sandbox.Host
 	// cli is the client of command-line tools, if a test names one.
 	cli *v1.AuthClient
-	// defaultStore is the secret store of the default space, if a test
-	// gives it one.
-	defaultStore *vault.Store
 }
 
 // install returns an installation without Supervisors, with the harnesses
@@ -126,10 +121,15 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 	// Requests have a single place among so few connections. One that used the
 	// pool with a transaction open would wait for itself.
 	few := storetest.Open(t, database+"?pool_max_conns=3")
-	return &installation{
+	i := &installation{
 		t: t, database: database, store: few, log: memorylog.New(), retention: time.Hour,
-		service: sandboxtest.New(t), objects: kept, config: config, keys: secrettest.Keys(t),
+		service: sandboxtest.New(t), objects: kept, config: config, keys: secrettest.Keys(t), making: spaceSettings{editable: true},
 	}
+	storetest.Space(t, few, atespace)
+	if err := i.service.CreateAtespace(t.Context(), atespace); err != nil {
+		t.Fatal(err)
+	}
+	return i
 }
 
 // supervisor is a running Supervisor and its clients.
@@ -177,18 +177,14 @@ func (i *installation) start(on ports, service sandboxes) (*supervisor, context.
 	ev := events.New(i.log, i.retention)
 	go func() {
 		callers := api.Callers{
-			Sandboxes: i.tokens, Atespace: atespace, People: i.people, Admins: i.admins, DefaultSpace: i.defaultSpace,
+			Sandboxes: i.tokens, People: i.people, Admins: i.admins,
 			NameClaim: "preferred_username", UserTokenHosts: i.userTokenHosts, CLI: i.cli,
-		}
-		space := spaces.Spec{Roles: i.defaultSpace}
-		if i.defaultStore != nil {
-			space.SecretProvider = &spaces.SecretProvider{Vault: i.defaultStore}
 		}
 		// The tests' model providers are on the loopback address, which the
 		// installation's client refuses.
 		reach := outbound.Through("", http.DefaultTransport)
 		stopped <- runServer(ctx, handover, func(ctx context.Context, stop context.CancelCauseFunc) error {
-			return serveOn(ctx, stop, on, i.store, ev, service, i.config, i.address, nil, callers, i.declared, i.keys, space, reach)
+			return serveOn(ctx, stop, on, i.store, ev, service, i.config, i.address, nil, callers, i.making, i.keys, reach)
 		})
 	}()
 	return s, stop, stopped
@@ -215,6 +211,9 @@ func (i *installation) supervisorOn(on ports) *supervisor {
 		}
 	})
 	i.t.Cleanup(s.stop)
+	if i.making.client != nil {
+		eventually(i.t, "the Supervisor has read the Spaces", func() bool { return s.request("GET", "/readyz", "", nil) == http.StatusNoContent })
+	}
 	return s
 }
 

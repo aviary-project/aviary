@@ -23,7 +23,7 @@ func (s *Store) CreateMcpServer(ctx context.Context, server McpServer) (McpServe
 		return McpServer{}, err
 	}
 	row, err := s.queries.CreateMcpServer(ctx, db.CreateMcpServerParams{
-		ID: id, SpaceID: spaceOr(server.Space), Name: server.Name, Transport: server.Transport, Url: columns.url,
+		ID: id, SpaceID: server.Space, Name: server.Name, Transport: server.Transport, Url: columns.url,
 		Headers: columns.headers, Command: columns.command, Args: columns.args, Env: columns.env, Auth: authOr(server.Auth),
 	})
 	if err != nil {

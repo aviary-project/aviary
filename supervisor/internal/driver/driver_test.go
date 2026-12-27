@@ -42,6 +42,16 @@ type installation struct {
 	events   *events.Streams
 	service  *sandboxtest.Service
 	config   Config
+	// space is the space of the agents.
+	space uuid.UUID
+}
+
+// atespace is the atespace of the installation's space.
+const atespace = "default"
+
+// sandboxOf returns the ID of the session's sandbox.
+func sandboxOf(session uuid.UUID) string {
+	return sandbox.ID(atespace, session)
 }
 
 // install uses an in-memory sandbox service and event log.
@@ -52,6 +62,10 @@ func install(t *testing.T, changes ...func(*Config)) *installation {
 	i := &installation{
 		t: t, database: database, store: storetest.Open(t, database), log: log,
 		events: events.New(log, time.Hour), service: sandboxtest.New(t),
+	}
+	i.space = storetest.Space(t, i.store, atespace).ID
+	if err := i.service.CreateAtespace(ctx, atespace); err != nil {
+		t.Fatal(err)
 	}
 	i.config = testConfig()
 	for _, change := range changes {
@@ -109,11 +123,11 @@ func (i *installation) start(driver *Driver) func() {
 // message. The agent's model is a-model of a new provider.
 func (i *installation) session(agent store.Agent) *store.Session {
 	i.t.Helper()
-	provider, err := i.store.CreateProvider(ctx, store.Provider{Name: "models", URL: "https://models.example.com/v1/"})
+	provider, err := i.store.CreateProvider(ctx, store.Provider{Space: i.space, Name: "models", URL: "https://models.example.com/v1/"})
 	if err != nil {
 		i.t.Fatal(err)
 	}
-	agent.Name, agent.Harness, agent.Provider, agent.Model = "an agent", "opencode", provider.ID, "a-model"
+	agent.Space, agent.Name, agent.Harness, agent.Provider, agent.Model = i.space, "an agent", "opencode", provider.ID, "a-model"
 	made, err := i.store.CreateAgent(ctx, agent)
 	if err != nil {
 		i.t.Fatal(err)
@@ -1119,8 +1133,8 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	i := install(t, func(config *Config) { config.CancelGrace = 400 * time.Millisecond })
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.idle()
-	name := sandbox.Name(session.ID)
-	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	name := sandboxOf(session.ID)
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil {
@@ -1229,10 +1243,10 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 	i := install(t)
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.idle()
-	name := sandbox.Name(session.ID)
+	name := sandboxOf(session.ID)
 	create := func() {
 		t.Helper()
-		if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+		if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1326,13 +1340,13 @@ func TestTheSandboxOfASessionThatHasEndedIsDeleted(t *testing.T) {
 	housed := func() (*store.Session, string) {
 		t.Helper()
 		session := i.idle()
-		if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+		if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := i.store.SetSandbox(ctx, session.ID, sandbox.Name(session.ID), i.service.UID(sandbox.Name(session.ID))); err != nil {
+		if _, err := i.store.SetSandbox(ctx, session.ID, sandboxOf(session.ID), i.service.UID(sandboxOf(session.ID))); err != nil {
 			t.Fatal(err)
 		}
-		return session, sandbox.Name(session.ID)
+		return session, sandboxOf(session.ID)
 	}
 	there := func(name string) bool {
 		_, there := i.service.Made()[name]
@@ -1471,10 +1485,10 @@ func TestAStraySandboxThatCannotBeDeleted(t *testing.T) {
 	t.Parallel()
 	i := install(t)
 	session := i.idle()
-	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 		t.Fatal(err)
 	}
-	i.service.Age(sandbox.Name(session.ID), time.Hour)
+	i.service.Age(sandboxOf(session.ID), time.Hour)
 	stuck := &undeletable{Sandboxes: i.service, back: make(chan struct{})}
 	stuck.away.Store(true)
 	limited, done := context.WithTimeout(ctx, 2*storeTimeout)
@@ -1501,10 +1515,10 @@ func TestASandboxThatItsSessionDoesNotHaveIsDeleted(t *testing.T) {
 	// stray creates a session's sandbox as a Supervisor that stops before
 	// recording it would.
 	stray := func(session uuid.UUID) string {
-		if _, err := i.service.Create(ctx, sandbox.Request{Session: session}); err != nil {
+		if _, err := i.service.Create(ctx, sandbox.Request{Session: session, Atespace: atespace}); err != nil {
 			t.Fatal(err)
 		}
-		return sandbox.Name(session)
+		return sandboxOf(session)
 	}
 	left, young := stray(old.ID), stray(recent.ID)
 	// The sandbox of a session that the store does not know.
@@ -1793,8 +1807,8 @@ func TestASandboxWhoseWorkerGoesAwayIsPutToSleep(t *testing.T) {
 	i := install(t)
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.session(store.Agent{})
-	name := sandbox.Name(session.ID)
-	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	name := sandboxOf(session.ID)
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := i.service.Resume(ctx, name); err != nil {
@@ -1827,7 +1841,7 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
 	provider, err := i.store.CreateProvider(ctx, store.Provider{
-		Name: "gateway", URL: "https://gateway.example.com/v1", APIKey: store.Credential{Plain: "sk-1"}, Headers: []store.Header{{Name: "x-team", Credential: store.Credential{Plain: "birds"}}},
+		Space: i.space, Name: "gateway", URL: "https://gateway.example.com/v1", APIKey: store.Credential{Plain: "sk-1"}, Headers: []store.Header{{Name: "x-team", Credential: store.Credential{Plain: "birds"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1846,6 +1860,7 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 		{Name: "파일", Transport: store.TransportStdio, Command: "files"},
 		{Name: "Elsewhere", Transport: store.TransportHTTP, URL: "https://tools.example.com:8443/mcp"},
 	} {
+		server.Space = i.space
 		made, err := i.store.CreateMcpServer(ctx, server)
 		if err != nil {
 			t.Fatal(err)
@@ -1853,7 +1868,7 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 		servers = append(servers, made.ID)
 	}
 	agent, err := i.store.CreateAgent(ctx, store.Agent{
-		Name: "an agent", Harness: "opencode", Provider: provider.ID, Model: "a-model", McpServers: servers,
+		Space: i.space, Name: "an agent", Harness: "opencode", Provider: provider.ID, Model: "a-model", McpServers: servers,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1905,7 +1920,7 @@ func TestTheMcpServersOfASession(t *testing.T) {
 	driver, _ := i.supervisor()
 	var servers []uuid.UUID
 	for _, name := range []string{"files", "Files", "web", "Aviary"} {
-		made, err := i.store.CreateMcpServer(ctx, store.McpServer{Name: name, Transport: store.TransportStdio, Command: "uvx"})
+		made, err := i.store.CreateMcpServer(ctx, store.McpServer{Space: i.space, Name: name, Transport: store.TransportStdio, Command: "uvx"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1945,7 +1960,7 @@ func TestTheEgressOfASandboxHasTheServersOfItsSpace(t *testing.T) {
 	t.Parallel()
 	i := install(t)
 	driver, _ := i.supervisor()
-	web, err := i.store.CreateMcpServer(ctx, store.McpServer{Name: "web", Transport: store.TransportHTTP, URL: "https://web.example.com/mcp"})
+	web, err := i.store.CreateMcpServer(ctx, store.McpServer{Space: i.space, Name: "web", Transport: store.TransportHTTP, URL: "https://web.example.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1979,7 +1994,7 @@ func TestTheEgressOfASandboxHasTheServersOfItsSpace(t *testing.T) {
 			t.Errorf("with web on: %t, the turn has the servers %v and the egress %+v, want that of the first turn", on, names, egress)
 		}
 	}
-	if _, err := i.store.CreateMcpServer(ctx, store.McpServer{Name: "docs", Transport: store.TransportHTTP, URL: "https://docs.example.com/mcp"}); err != nil {
+	if _, err := i.store.CreateMcpServer(ctx, store.McpServer{Space: i.space, Name: "docs", Transport: store.TransportHTTP, URL: "https://docs.example.com/mcp"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, egress := run("after docs"); !slices.Equal(egress.Read, []sandbox.Host{webHost, {TLS: true, Name: "docs.example.com", Port: 443}}) {

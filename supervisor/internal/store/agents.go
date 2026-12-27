@@ -29,7 +29,7 @@ func (s *Store) CreateAgent(ctx context.Context, agent Agent) (Agent, error) {
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
 	row, err := queries.CreateAgent(ctx, db.CreateAgentParams{
-		ID: id, SpaceID: spaceOr(agent.Space), Name: agent.Name, Description: agent.Description, Harness: agent.Harness,
+		ID: id, SpaceID: agent.Space, Name: agent.Name, Description: agent.Description, Harness: agent.Harness,
 		Instructions: agent.Instructions, ProviderID: agent.Provider, Model: agent.Model, A2UI: agent.A2UI,
 		Look: agent.Look, Examples: agent.Examples,
 	})
