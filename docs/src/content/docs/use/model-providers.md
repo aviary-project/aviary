@@ -63,8 +63,10 @@ aviary providers update models --url https://gateway.example.com/v1
 ```
 
 When the URL changes, give the secrets again, so that they never go to an
-endpoint they were not meant for. Agents use the change from their next
-turn.
+endpoint they were not meant for. Agents use the new URL from their next
+turn. If its scheme, host or port changes, running turns can no longer send
+requests that carry the key or a header. A new key or header value applies
+from the next request.
 
 ## A model on the local machine
 

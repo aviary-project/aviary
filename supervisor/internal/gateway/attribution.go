@@ -96,9 +96,9 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 	}
 }
 
-// model refuses a request to the model provider of the session's agent if it
-// takes the token of the turn's sender and there is none. FetchSecret has let
-// it pass, since the gateway does not say why it refuses a request.
+// model refuses a request to the harness's model provider if it takes the token
+// of the turn's sender and there is none. FetchSecret has let it pass, since
+// the gateway does not say why it refuses a request.
 func (s *Service) model(ctx context.Context, request *extprocv3.ProcessingRequest, origin store.Origin, answer *extprocv3.ProcessingResponse) error {
 	if origin.TokenURL == "" {
 		return nil

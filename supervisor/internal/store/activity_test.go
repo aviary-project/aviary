@@ -22,8 +22,8 @@ func (s supervisor) prepareActivity(session uuid.UUID) (uuid.UUID, store.TurnChe
 	s.queue(session)
 	id := s.dispatch().TurnID
 	from, grant := s.claim(id, s.writer), s.grant(id)
-	if ok, _, err := s.PrepareSession(ctx, id, s.writer, grant.SandboxUID, []byte("same")); err != nil || !ok {
-		s.t.Fatal(ok, err)
+	if ready, _ := s.setUp(id, grant.SandboxUID, "same"); !ready {
+		s.t.Fatal("the session is not ready for the turn")
 	}
 	return id, from, grant
 }
@@ -414,21 +414,21 @@ func TestSessionPrefixAcrossHandoff(t *testing.T) {
 	s.queue(session)
 	id := s.dispatch().TurnID
 	s.claim(id, s.writer)
-	if accepted, _, err := s.PrepareSession(ctx, id, s.writer, first.SandboxUID, []byte("new setup")); err != nil || accepted {
-		t.Fatal(accepted, err)
+	if accepted, _ := s.setUp(id, first.SandboxUID, "new setup"); accepted {
+		t.Fatal("replaced a harness that works")
 	}
 	other.saveActivity(next, activity(pos, 3, 1, first.ID, "subagent.update", `{"sessionId":"A","state":{"state":"idle","stopReason":"end_turn"}}`))
 	// The parent may still follow up after the last child reports idle.
 	storetest.Exec(t, s.database, "update session_receivers set tail_until = now() + interval '1 minute'")
-	if accepted, _, err := s.PrepareSession(ctx, id, s.writer, first.SandboxUID, []byte("new setup")); err != nil || accepted {
-		t.Fatal("replaced a harness before its follow-up", accepted, err)
+	if accepted, _ := s.setUp(id, first.SandboxUID, "new setup"); accepted {
+		t.Fatal("replaced a harness before its follow-up")
 	}
-	if accepted, _, err := s.PrepareSession(ctx, id, s.writer, first.SandboxUID, []byte("same")); err != nil || !accepted {
-		t.Fatal("blocked a compatible prompt", accepted, err)
+	if accepted, _ := s.setUp(id, first.SandboxUID, "same"); !accepted {
+		t.Fatal("blocked a compatible prompt")
 	}
 	storetest.Exec(t, s.database, "update session_receivers set tail_until = now()")
-	if accepted, _, err := s.PrepareSession(ctx, id, s.writer, first.SandboxUID, []byte("new setup")); err != nil || !accepted {
-		t.Fatal(accepted, err)
+	if accepted, _ := s.setUp(id, first.SandboxUID, "new setup"); !accepted {
+		t.Fatal("kept a harness that is idle")
 	}
 }
 
@@ -564,8 +564,8 @@ func TestSessionRecoversOnTheSameSandbox(t *testing.T) {
 
 	id, from, grant := s.prepareActivity(session)
 	// Until the turn starts, every attempt needs a fresh harness.
-	if ready, fresh, err := s.PrepareSession(ctx, id, s.writer, grant.SandboxUID, []byte("same")); err != nil || !ready || !fresh {
-		t.Fatal(ready, fresh, err)
+	if ready, fresh := s.setUp(id, grant.SandboxUID, "same"); !ready || !fresh {
+		t.Fatal(ready, fresh)
 	}
 	if _, err := s.GrantTurn(ctx, s.writer, from, grant, time.Minute); err != nil {
 		t.Fatal(err)
@@ -588,8 +588,8 @@ func TestSessionRecoversOnTheSameSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	last, _, _ := s.prepareActivity(session)
-	if ready, fresh, err := s.PrepareSession(ctx, last, s.writer, grant.SandboxUID, []byte("same")); err != nil || !ready || fresh {
-		t.Fatal("replaced a harness that is followed", ready, fresh, err)
+	if ready, fresh := s.setUp(last, grant.SandboxUID, "same"); !ready || fresh {
+		t.Fatal("replaced a harness that is followed", ready, fresh)
 	}
 }
 
@@ -821,8 +821,8 @@ func TestSessionToldBetweenPrompts(t *testing.T) {
 				t.Error("a request of no turn was allowed", err)
 			}
 			id, _, grant := s.prepareActivity(session)
-			if ok, _, err := s.PrepareSession(ctx, id, s.writer, grant.SandboxUID, []byte("different")); err != nil || !ok {
-				t.Error("the next turn waits to replace the harness", ok, err)
+			if ok, _ := s.setUp(id, grant.SandboxUID, "different"); !ok {
+				t.Error("the next turn waits to replace the harness")
 			}
 			if retired, err := s.RetireReceiver(ctx, r); err != nil || !retired {
 				t.Error("the receiver stays", retired, err)
@@ -897,12 +897,12 @@ func TestUnconfirmedSessionPrefix(t *testing.T) {
 	s.queue(session)
 	id := s.dispatch().TurnID
 	s.claim(id, s.writer)
-	if ready, _, err := s.PrepareSession(ctx, id, s.writer, turn.SandboxUID, []byte("same")); err != nil || ready {
-		t.Fatal("next prompt could replace the missing prefix", ready, err)
+	if ready, _ := s.setUp(id, turn.SandboxUID, "same"); ready {
+		t.Fatal("next prompt could replace the missing prefix")
 	}
 	s.saveActivity(stale, activity(pos, 1, 1, turn.ID, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`))
-	if ready, _, err := s.PrepareSession(ctx, id, s.writer, turn.SandboxUID, []byte("same")); err != nil || !ready {
-		t.Fatal("confirmed child should allow a concurrent prompt", ready, err)
+	if ready, _ := s.setUp(id, turn.SandboxUID, "same"); !ready {
+		t.Fatal("confirmed child should allow a concurrent prompt")
 	}
 }
 
@@ -1041,16 +1041,16 @@ func TestParentFollowUpWhileQuiet(t *testing.T) {
 		t.Fatal("retired during parent response", retired, err)
 	}
 	id, _, grant := s.prepareActivity(session)
-	if ok, _, err := s.PrepareSession(ctx, id, s.writer, grant.SandboxUID, []byte("different")); err != nil || ok {
-		t.Fatal("replaced active harness", ok, err)
+	if ok, _ := s.setUp(id, grant.SandboxUID, "different"); ok {
+		t.Fatal("replaced active harness")
 	}
 	current = other.saveActivity(current, activity(pos, 4, 3, uuid.Nil, "message.delta", `{"text":"late"}`), activity(pos, 5, 3, uuid.Nil, "parent.idle", "{}"))
 	if current.Busy || current.Through != 5 {
 		t.Fatal(current)
 	}
 	storetest.Exec(t, s.database, "update session_receivers set tail_until=now()")
-	if ok, _, err := s.PrepareSession(ctx, id, s.writer, grant.SandboxUID, []byte("different")); err != nil || !ok {
-		t.Fatal(ok, err)
+	if ok, _ := s.setUp(id, grant.SandboxUID, "different"); !ok {
+		t.Fatal("kept a harness that is idle")
 	}
 	if retired, err := other.RetireReceiver(ctx, current); err != nil || !retired {
 		t.Fatal(retired, err)

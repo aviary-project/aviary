@@ -5,9 +5,11 @@
 // reach a sandbox: it sends a placeholder instead of each. The gateway asks
 // the Supervisor, its credential provider for the class [Class], for a
 // provider's key or header value and replaces the placeholder with it. The
-// gateway asks by the value's URI alone, so the URI also names the scheme,
-// host and port of the requests that the sandbox's egress policy puts the
-// value into, and the value is given only while its provider is at them.
+// provider is the one that the session's harness was set up with, even if its
+// agent has another by now. The gateway asks by the value's URI alone, so the
+// URI names the scheme, host and port of the requests that the sandbox's egress
+// policy puts the value into, and the value is given only while the provider is
+// at them.
 //
 // The gateway also asks, as an external processor, whom a sandbox's
 // connections and requests are for, and writes the answer into its access
@@ -52,28 +54,28 @@ const ServerHeader = "x-aviary-mcp"
 
 // Path segments of the values' URIs.
 const (
-	providers  = "providers"
+	modelPart  = "model"
 	keyPart    = "key"
 	headerPart = "headers"
 )
 
-// ProviderKey returns the URI of the API key of a model provider, for the
-// requests to host.
-func ProviderKey(provider uuid.UUID, host sandbox.Host) string {
-	return uri(provider, host, keyPart)
+// ModelKey returns the URI of the API key of the harness's model provider, for
+// the requests to host.
+func ModelKey(host sandbox.Host) string {
+	return uri(host, keyPart)
 }
 
-// ProviderHeader returns the URI of a header of a model provider, for the
-// requests to host.
-func ProviderHeader(provider uuid.UUID, host sandbox.Host, name string) string {
-	return uri(provider, host, headerPart, strings.ToLower(name))
+// ModelHeader returns the URI of a header of the harness's model provider, for
+// the requests to host.
+func ModelHeader(host sandbox.Host, name string) string {
+	return uri(host, headerPart, strings.ToLower(name))
 }
 
-// uri returns the URI of a value of a provider for the requests to host. An
-// egress policy cannot have a URI with escaped characters, so the names of
-// headers have only characters that a URI holds as they are.
-func uri(provider uuid.UUID, host sandbox.Host, parts ...string) string {
-	return "ate-secret://" + Class + "/default/" + providers + "/" + provider.String() + "/" + endpoint(host) + "/" + strings.Join(parts, "/")
+// uri returns the URI of a value for the requests to host. An egress policy
+// cannot have a URI with escaped characters, so the names of headers have only
+// characters that a URI holds as they are.
+func uri(host sandbox.Host, parts ...string) string {
+	return "ate-secret://" + Class + "/default/" + modelPart + "/" + endpoint(host) + "/" + strings.Join(parts, "/")
 }
 
 // endpoint names the scheme, host and port of requests, as in
@@ -86,9 +88,8 @@ func endpoint(host sandbox.Host) string {
 	return scheme + ":" + host.Name + ":" + strconv.Itoa(host.Port)
 }
 
-// asked is what a URI names: a value of the provider with the ID.
+// asked is what a URI names: a value of the harness's model provider.
 type asked struct {
-	id uuid.UUID
 	// endpoint is the scheme, host and port of the requests that the value
 	// goes into.
 	endpoint string
@@ -102,27 +103,23 @@ func parse(address string) (asked, error) {
 		return asked{}, fmt.Errorf("%q is not the URI of a value of %s", address, Class)
 	}
 	parts := strings.Split(strings.TrimPrefix(at.Path, "/"), "/")
-	if len(parts) < 5 || parts[0] != "default" || parts[1] != providers || parts[3] == "" {
+	if len(parts) < 4 || parts[0] != "default" || parts[1] != modelPart || parts[2] == "" {
 		return asked{}, fmt.Errorf("%q is not the URI of a value of %s", address, Class)
 	}
-	id, err := uuid.Parse(parts[2])
-	if err != nil {
-		return asked{}, fmt.Errorf("%q names no ID", address)
-	}
 	switch {
-	case len(parts) == 5 && parts[4] == keyPart:
-		return asked{id: id, endpoint: parts[3]}, nil
-	case len(parts) == 6 && parts[4] == headerPart && parts[5] != "":
-		return asked{id: id, endpoint: parts[3], header: parts[5]}, nil
+	case len(parts) == 4 && parts[3] == keyPart:
+		return asked{endpoint: parts[2]}, nil
+	case len(parts) == 5 && parts[3] == headerPart && parts[4] != "":
+		return asked{endpoint: parts[2], header: parts[4]}, nil
 	}
 	return asked{}, fmt.Errorf("%q is not the URI of a value of %s", address, Class)
 }
 
 // Service answers the egress gateway for the sandboxes of an atespace. It
 // gives a value only to the sandbox of a session with a running turn, only a
-// value of the model provider of the turn's agent or of an MCP server on in
-// the session, and only while that provider's or server's URL is at the
-// endpoint of the request.
+// value of the model provider that the harness was set up with or of an MCP
+// server on in the session, and only while that provider's or server's URL is
+// at the endpoint of the request.
 type Service struct {
 	credprovider.UnimplementedCredentialProviderServer
 	extprocv3.UnimplementedExternalProcessorServer
@@ -249,6 +246,17 @@ var errNotTheSandbox = status.Error(codes.PermissionDenied, "the actor is not th
 // It logs every value that it gives, with the turn that the request comes
 // from.
 func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSecretRequest) (*credprovider.FetchSecretResponse, error) {
+	answer, err := s.fetchSecret(ctx, request)
+	if status.Code(err) == codes.ResourceExhausted {
+		// The gateway answers 403 to a code that it does not expect, which a
+		// harness does not retry. Process keeps the code, since Envoy itself
+		// retries Unavailable.
+		err = status.Error(codes.Unavailable, status.Convert(err).Message())
+	}
+	return answer, err
+}
+
+func (s *Service) fetchSecret(ctx context.Context, request *credprovider.FetchSecretRequest) (*credprovider.FetchSecretResponse, error) {
 	id, sessionID, known := s.sandboxOf(request.GetActorSpiffeId())
 	if !known {
 		return nil, errNotTheSandbox
@@ -298,19 +306,11 @@ func (s *Service) providerFor(ctx context.Context, id string, sessionID uuid.UUI
 	origin, provider, err := s.store.RunningProvider(ctx, sessionID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		// A background command cannot use the provider by itself. When it ends,
-		// the agent asks its model about it, and that request can arrive before
-		// the Supervisor has read that it ended, behind all that it printed.
-		if r, err := s.store.Receiver(ctx, sessionID); err == nil && r.Busy {
-			return store.Origin{}, store.Provider{}, status.Error(codes.Unavailable, "only a background command runs in the session, as far as is known yet")
-		}
-		return store.Origin{}, store.Provider{}, status.Error(codes.PermissionDenied, "no turn runs in the session")
+		return store.Origin{}, store.Provider{}, s.unprovided(ctx, sessionID)
 	case err != nil:
 		return store.Origin{}, store.Provider{}, failed(ctx, "look up the running turn of a session", err)
 	case origin.Sandbox != id:
 		return store.Origin{}, store.Provider{}, errNotTheSandbox
-	case what.id != provider.ID:
-		return store.Origin{}, store.Provider{}, status.Error(codes.PermissionDenied, "the model provider is not that of the turn's agent")
 	case !s.at(provider.URL, what.endpoint):
 		return store.Origin{}, store.Provider{}, status.Error(codes.PermissionDenied, "the value is for another endpoint than the model provider's")
 	}
@@ -320,6 +320,25 @@ func (s *Service) providerFor(ctx context.Context, id string, sessionID uuid.UUI
 		}
 	}
 	return origin, provider, nil
+}
+
+// unprovided returns why the session has no model provider whose values its
+// sandbox may use.
+func (s *Service) unprovided(ctx context.Context, sessionID uuid.UUID) error {
+	access, err := s.store.HarnessAccess(ctx, sessionID)
+	switch {
+	case err != nil:
+		return failed(ctx, "look up why a session has no model provider", err)
+	case access.Calls && !access.Provided:
+		return status.Error(codes.PermissionDenied, "the model provider that the turn uses is deleted")
+	case access.Calls || access.Busy:
+		// A background command cannot use the provider by itself. When it ends,
+		// the agent asks its model about it, and that request can arrive before
+		// the Supervisor has read that it ended, behind all that it printed, or
+		// just as it saves that.
+		return status.Error(codes.Unavailable, "only a background command runs in the session, as far as is known yet")
+	}
+	return status.Error(codes.PermissionDenied, "no turn runs in the session")
 }
 
 // mcpHeaders returns the headers of the MCP server for a request of the

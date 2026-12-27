@@ -676,7 +676,7 @@ func TestFollowTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	if followed.ID != turn.ID || followed.State != store.TurnDispatching || followed.AgentID != agent.ID ||
-		followed.Harness != "codex" || followed.Instructions != "Be brief." || followed.Model != "a-model" ||
+		followed.Harness != "codex" ||
 		followed.Sandbox != "one" || followed.SandboxState != store.SandboxAwake || followed.Dispatched < 0 {
 		t.Errorf("followed = %+v", followed)
 	}
@@ -1334,7 +1334,8 @@ func TestUnfinishedTurns(t *testing.T) {
 
 // The gateway asks whose requests a sandbox sends: its session's, and those
 // of the turn that has left the queue and has not ended. It is given the
-// provider and the MCP servers of the running turn's agent only.
+// provider of the running turn's harness, and the MCP servers of the turn's
+// agent only.
 func TestOrigins(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -1387,6 +1388,13 @@ func TestOrigins(t *testing.T) {
 	}
 	if origin, of, err := st.RunningProvider(ctx, session.ID); err != nil || origin != want || of.ID != provider.ID || of.URL != provider.URL {
 		t.Errorf("RunningProvider = %+v, %+v, %v, want %+v and the agent's provider", origin, of, err, want)
+	}
+	agent.Provider = st.provider().ID
+	if _, err := st.ReplaceAgent(ctx, agent); err != nil {
+		t.Fatal(err)
+	}
+	if _, of, err := st.RunningProvider(ctx, session.ID); err != nil || of.ID != provider.ID {
+		t.Errorf("RunningProvider once the agent has another = %+v, %v, want that of the turn", of, err)
 	}
 	if origin, server, err := st.RunningMcpServer(ctx, session.ID, servers[0]); err != nil || origin != want || server.ID != servers[0] {
 		t.Errorf("RunningMcpServer = %+v, %+v, %v, want %+v and the agent's server", origin, server, err, want)

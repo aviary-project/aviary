@@ -20,9 +20,13 @@ import (
 // setup is what the turn's harness is given, and what its sandbox may
 // reach.
 type setup struct {
-	environment map[string]string
-	servers     []sandbox.McpServer
-	egress      sandbox.Egress
+	// provider is the agent's model provider, which the harness uses until it
+	// is set up anew.
+	provider     uuid.UUID
+	instructions string
+	environment  map[string]string
+	servers      []sandbox.McpServer
+	egress       sandbox.Egress
 	// surfaces reports whether the agent draws surfaces in the turn: the
 	// agent may, and the sender of the turn's message shows them.
 	surfaces bool
@@ -69,6 +73,7 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 		return setup{}, fmt.Errorf("%w %s: an administrator adds its host to egress.allowedHosts", errHostNotAllowed, address)
 	}
 	set := setup{
+		provider: provider.ID, instructions: agent.Instructions,
 		egress:   sandbox.Egress{Hosts: slices.Clone(d.config.Hosts)},
 		surfaces: agent.A2UI && Shows(turn.Message),
 	}
@@ -77,13 +82,13 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	// into the requests' authorization header.
 	if !provider.APIKey.IsZero() || provider.Auth == store.AuthUserToken {
 		set.egress.Secrets = append(set.egress.Secrets, sandbox.Secret{
-			Host: host, Header: "authorization", Prefix: "Bearer ", URI: gateway.ProviderKey(provider.ID, host),
+			Host: host, Header: "authorization", Prefix: "Bearer ", URI: gateway.ModelKey(host),
 		})
 	}
 	for _, header := range provider.Headers {
 		headers[header.Name] = gateway.Placeholder
 		set.egress.Secrets = append(set.egress.Secrets, sandbox.Secret{
-			Host: host, Header: header.Name, URI: gateway.ProviderHeader(provider.ID, host, header.Name),
+			Host: host, Header: header.Name, URI: gateway.ModelHeader(host, header.Name),
 		})
 	}
 	// A provider without secrets is reached at its host, which the
@@ -106,7 +111,7 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	}
 	set.environment = map[string]string{
 		"AVIARY_LLM_BASE_URL": strings.TrimSuffix(address, "/"),
-		"AVIARY_LLM_MODEL":    turn.Model,
+		"AVIARY_LLM_MODEL":    agent.Model,
 		// The egress gateway puts the provider's key, if it has one, in its
 		// place.
 		"AVIARY_LLM_API_KEY": gateway.Placeholder,

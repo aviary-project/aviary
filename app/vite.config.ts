@@ -120,7 +120,7 @@ export default defineConfig(({ command, mode }) => {
       setupFiles: ["src/test.setup.ts"],
       // Some tests walk through a whole screen, which takes seconds while
       // the other files run beside them.
-      testTimeout: 15_000,
+      testTimeout: 30_000,
     },
   };
 });

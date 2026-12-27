@@ -1012,7 +1012,7 @@ func delayedParent(t *testing.T, child bool) {
 		}
 	}
 	service := gateway.New(i.store, "aviary", "", gateway.Sources{})
-	key := gateway.ProviderKey(provider.ID, sandbox.Host{TLS: true, Name: "models.example.com", Port: 443})
+	key := gateway.ModelKey(sandbox.Host{TLS: true, Name: "models.example.com", Port: 443})
 	answer, err := service.FetchSecret(ctx, &credprovider.FetchSecretRequest{Uri: key, ActorSpiffeId: "spiffe://substrate-actor.local/actor/aviary/" + i.sandbox(session)})
 	if err != nil || string(answer.GetOpaqueBytes()) != "sk-1" {
 		t.Fatal("model request", err)

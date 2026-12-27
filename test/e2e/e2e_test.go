@@ -328,15 +328,21 @@ func agentOf(t *testing.T, harness string, more ...func(*v1.Agent)) string {
 // sessions needs a new harness.
 func instruct(t *testing.T, agent, instructions string) {
 	t.Helper()
+	change(t, agent, func(a *v1.Agent) { a.Instructions = instructions })
+}
+
+// change replaces the agent as changed by with.
+func change(t *testing.T, agent string, with func(*v1.Agent)) {
+	t.Helper()
 	var changed v1.Agent
 	request(t, "GET", "/v1/agents/"+agent, "", &changed)
-	changed.Instructions = instructions
+	with(&changed)
 	body, err := json.Marshal(changed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if status := request(t, "PUT", "/v1/agents/"+agent, string(body), nil); status != http.StatusOK {
-		t.Fatalf("change the agent's instructions: status %d", status)
+		t.Fatalf("change the agent: status %d", status)
 	}
 }
 

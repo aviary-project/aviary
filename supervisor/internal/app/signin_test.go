@@ -751,7 +751,7 @@ func TestUserTokens(t *testing.T) {
 	fetch := func(actor string) (string, error) {
 		t.Helper()
 		answer, err := s.gateway.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
-			Uri: gateway.ProviderKey(uuid.MustParse(provider.ID), gatewayHost), ActorSpiffeId: actor,
+			Uri: gateway.ModelKey(gatewayHost), ActorSpiffeId: actor,
 		})
 		return string(answer.GetOpaqueBytes()), err
 	}
@@ -817,7 +817,7 @@ func TestNewerTokensForWork(t *testing.T) {
 	acts := func(when, session, want string, calls bool) {
 		t.Helper()
 		answer, err := s.gateway.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
-			Uri: gateway.ProviderKey(uuid.MustParse(provider.ID), gatewayHost), ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + atespace + "/" + session,
+			Uri: gateway.ModelKey(gatewayHost), ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + atespace + "/" + session,
 		})
 		given := string(answer.GetOpaqueBytes())
 		if got := names[given]; err != nil || got != want || (want == "") != (given == gateway.Placeholder) {
@@ -985,7 +985,7 @@ func TestSessionOwnerAcrossSignInChanges(t *testing.T) {
 	var agent v1.Agent
 	s.requestAs(admin, "POST", "/v1/providers", `{"name":"models","url":"https://gateway.example.com/v1","auth":"user_token"}`, &provider)
 	s.requestAs(admin, "POST", "/v1/agents", `{"name":"caller","harness":"opencode","model":"a-model","provider":"`+provider.ID+`"}`, &agent)
-	key := gateway.ProviderKey(uuid.MustParse(provider.ID), host)
+	key := gateway.ModelKey(host)
 	for _, signedIn := range []bool{true, false} {
 		token := admin
 		if !signedIn {

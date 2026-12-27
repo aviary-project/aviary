@@ -2000,7 +2000,7 @@ func (q *Queries) FirstWaitingRequest(ctx context.Context, turnID uuid.UUID) (Fi
 }
 
 const followedTurn = `-- name: FollowedTurn :one
-select turns.id, turns.session_id, turns.seq, turns.parent_turn_id, turns.root_turn_id, turns.depth, turns.sender_issuer, turns.sender_subject, turns.state, turns.status_changed_at, turns.created_at, turns.dispatched_at, turns.dispatched_awake, turns.started_at, turns.ended_at, turns.waiting_since, turns.waited, turns.execution_id, turns.cancel_requested_at, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.limit_reason, turns.limit_message, turns.control_deadline, turns.stop_control_seq, turns.writer_id, turns.record_revision, turns.record_digest, turns.record_incomplete, turns.recorded_seq, turns.last_output_seq, turns.generated_bytes, turns.replay_through, turns.replay_finished, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.failure_data, turns.outcome_unknown, turns.forgotten_at, turns.forgotten_after, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, agents.id as agent_id, agents.harness, agents.instructions, agents.model,
+select turns.id, turns.session_id, turns.seq, turns.parent_turn_id, turns.root_turn_id, turns.depth, turns.sender_issuer, turns.sender_subject, turns.state, turns.status_changed_at, turns.created_at, turns.dispatched_at, turns.dispatched_awake, turns.started_at, turns.ended_at, turns.waiting_since, turns.waited, turns.execution_id, turns.cancel_requested_at, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.limit_reason, turns.limit_message, turns.control_deadline, turns.stop_control_seq, turns.writer_id, turns.record_revision, turns.record_digest, turns.record_incomplete, turns.recorded_seq, turns.last_output_seq, turns.generated_bytes, turns.replay_through, turns.replay_finished, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.failure_data, turns.outcome_unknown, turns.forgotten_at, turns.forgotten_after, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, agents.id as agent_id, agents.harness,
        coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
        sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
@@ -2017,8 +2017,6 @@ type FollowedTurnRow struct {
 	Turn         Turn
 	AgentID      uuid.UUID
 	Harness      string
-	Instructions string
-	Model        string
 	ItemCount    int32
 	Sandbox      *string
 	SandboxUid   *string
@@ -2081,8 +2079,6 @@ func (q *Queries) FollowedTurn(ctx context.Context, id uuid.UUID) (FollowedTurnR
 		&i.Turn.CachedWriteTokens,
 		&i.AgentID,
 		&i.Harness,
-		&i.Instructions,
-		&i.Model,
 		&i.ItemCount,
 		&i.Sandbox,
 		&i.SandboxUid,
@@ -2676,6 +2672,28 @@ func (q *Queries) GrantTurn(ctx context.Context, arg GrantTurnParams) (int64, er
 	var record_revision int64
 	err := row.Scan(&record_revision)
 	return record_revision, err
+}
+
+const harnessAccess = `-- name: HarnessAccess :one
+select (aviary_caller(harness.session_id) is not null)::boolean as calls,
+       exists (select from providers where providers.id = harness.provider_id) as provided,
+       (harness.listening and harness.busy)::boolean as busy
+from session_receivers harness where harness.session_id = $1
+`
+
+type HarnessAccessRow struct {
+	Calls    bool
+	Provided bool
+	Busy     bool
+}
+
+// One statement, so that what is saved meanwhile cannot make up a state that
+// the session was never in.
+func (q *Queries) HarnessAccess(ctx context.Context, sessionID uuid.UUID) (HarnessAccessRow, error) {
+	row := q.db.QueryRow(ctx, harnessAccess, sessionID)
+	var i HarnessAccessRow
+	err := row.Scan(&i.Calls, &i.Provided, &i.Busy)
+	return i, err
 }
 
 const hasTurnAhead = `-- name: HasTurnAhead :one
@@ -5839,7 +5857,8 @@ select caller.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::
 from sessions cross join caller
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
-join providers on providers.id = agents.provider_id
+join session_receivers harness on harness.session_id = sessions.id
+join providers on providers.id = harness.provider_id
 where sessions.id = $1 and sessions.ended_at is null and caller.id is not null
 `
 
@@ -5854,7 +5873,8 @@ type RunningProviderRow struct {
 }
 
 // A session can use its owner's credentials even when several turns could
-// have made the call. Only an unambiguous caller may delegate.
+// have made the call. Only an unambiguous caller may delegate. The provider is
+// the one that the harness was set up with: the agent may have another by now.
 func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (RunningProviderRow, error) {
 	row := q.db.QueryRow(ctx, runningProvider, sessionID)
 	var i RunningProviderRow
@@ -5928,7 +5948,8 @@ select coalesce(sessions.sandbox, '')::text as sandbox, sessions.agent_id, space
 from sessions
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
-join providers on providers.id = agents.provider_id
+left join session_receivers harness on harness.session_id = sessions.id
+left join providers on providers.id = harness.provider_id
 left join turns on turns.session_id = sessions.id and turns.ended_at is null and turns.state <> 'queued'
 left join session_receivers r on r.session_id = sessions.id and r.listening and (r.busy or greatest(r.tail_until, r.model_until) > now())
 where sessions.id = $1

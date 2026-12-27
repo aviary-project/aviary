@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -10,38 +9,33 @@ import (
 )
 
 func TestURIs(t *testing.T) {
-	id := uuid.New()
 	api, model := sandbox.Host{TLS: true, Name: "api.example.com", Port: 443}, sandbox.Host{Name: "model.example.com", Port: 8000}
 	const at, plain = "https:api.example.com:443", "http:model.example.com:8000"
 	for uri, want := range map[string]asked{
-		ProviderKey(id, api):                   {id: id, endpoint: at},
-		ProviderKey(id, model):                 {id: id, endpoint: plain},
-		ProviderHeader(id, api, "X-Team"):      {id: id, endpoint: at, header: "x-team"},
-		ProviderHeader(id, api, "X_Team.v2~a"): {id: id, endpoint: at, header: "x_team.v2~a"},
+		ModelKey(api):                   {endpoint: at},
+		ModelKey(model):                 {endpoint: plain},
+		ModelHeader(api, "X-Team"):      {endpoint: at, header: "x-team"},
+		ModelHeader(api, "X_Team.v2~a"): {endpoint: at, header: "x_team.v2~a"},
 	} {
 		if got, err := parse(uri); err != nil || got != want {
 			t.Errorf("parse(%q) = %+v, %v; want %+v", uri, got, err, want)
 		}
 	}
 	for _, wrong := range []string{
-		"https://aviary.io/default/providers/{id}/https:api.example.com:443/key",
-		"ate-secret://other.example.com/default/providers/{id}/https:api.example.com:443/key",
-		"ate-secret://aviary.io/tenant/providers/{id}/https:api.example.com:443/key",
-		"ate-secret://aviary.io/default/providers/not-an-id/https:api.example.com:443/key",
-		"ate-secret://aviary.io/default/providers/{id}/key",
-		"ate-secret://aviary.io/default/providers/{id}//key",
-		"ate-secret://aviary.io/default/providers/{id}/https:api.example.com:443",
-		"ate-secret://aviary.io/default/providers/{id}/https:api.example.com:443/headers/",
-		"ate-secret://aviary.io/default/providers/{id}/https:api.example.com:443/key/more",
-		"ate-secret://aviary.io/default/providers/{id}/https:api.example.com:443/headers/x-a/b",
-		"ate-secret://aviary.io/default/providers/{id}/headers/x-team",
-		"ate-secret://aviary.io/default/mcp-servers/{id}/https:api.example.com:443/key",
-		"ate-secret://aviary.io/default/mcp-servers/{id}/http:model.example.com:8000/headers/authorization",
-		"ate-secret://aviary.io/default/agents/{id}/https:api.example.com:443/headers/x-team",
+		"https://aviary.io/default/model/https:api.example.com:443/key",
+		"ate-secret://other.example.com/default/model/https:api.example.com:443/key",
+		"ate-secret://aviary.io/tenant/model/https:api.example.com:443/key",
+		"ate-secret://aviary.io/default/model/key",
+		"ate-secret://aviary.io/default/model//key",
+		"ate-secret://aviary.io/default/model/https:api.example.com:443",
+		"ate-secret://aviary.io/default/model/https:api.example.com:443/headers/",
+		"ate-secret://aviary.io/default/model/https:api.example.com:443/key/more",
+		"ate-secret://aviary.io/default/model/https:api.example.com:443/headers/x-a/b",
+		"ate-secret://aviary.io/default/model/headers/x-team",
+		"ate-secret://aviary.io/default/mcp-server/http:model.example.com:8000/headers/authorization",
 	} {
-		uri := strings.ReplaceAll(wrong, "{id}", id.String())
-		if got, err := parse(uri); err == nil {
-			t.Errorf("parse(%q) = %+v, want an error", uri, got)
+		if got, err := parse(wrong); err == nil {
+			t.Errorf("parse(%q) = %+v, want an error", wrong, got)
 		}
 	}
 }

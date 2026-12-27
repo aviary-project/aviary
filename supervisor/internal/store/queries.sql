@@ -1473,7 +1473,7 @@ join agents on agents.id = sessions.agent_id
 where turns.ended_at is null;
 
 -- name: FollowedTurn :one
-select sqlc.embed(turns), agents.id as agent_id, agents.harness, agents.instructions, agents.model,
+select sqlc.embed(turns), agents.id as agent_id, agents.harness,
        coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
        sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
@@ -1494,7 +1494,8 @@ where caller.id is not null;
 
 -- name: RunningProvider :one
 -- A session can use its owner's credentials even when several turns could
--- have made the call. Only an unambiguous caller may delegate.
+-- have made the call. Only an unambiguous caller may delegate. The provider is
+-- the one that the harness was set up with: the agent may have another by now.
 with caller as materialized (select aviary_caller(@session_id::uuid)::uuid as id)
 select caller.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
        sessions.owner_issuer, sessions.owner_subject,
@@ -1502,8 +1503,17 @@ select caller.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::
 from sessions cross join caller
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
-join providers on providers.id = agents.provider_id
+join session_receivers harness on harness.session_id = sessions.id
+join providers on providers.id = harness.provider_id
 where sessions.id = @session_id and sessions.ended_at is null and caller.id is not null;
+
+-- name: HarnessAccess :one
+-- One statement, so that what is saved meanwhile cannot make up a state that
+-- the session was never in.
+select (aviary_caller(harness.session_id) is not null)::boolean as calls,
+       exists (select from providers where providers.id = harness.provider_id) as provided,
+       (harness.listening and harness.busy)::boolean as busy
+from session_receivers harness where harness.session_id = @session_id;
 
 -- name: RunningMcpServer :one
 -- A session override takes precedence over the agent's MCP configuration.
@@ -1537,7 +1547,8 @@ select coalesce(sessions.sandbox, '')::text as sandbox, sessions.agent_id, space
 from sessions
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
-join providers on providers.id = agents.provider_id
+left join session_receivers harness on harness.session_id = sessions.id
+left join providers on providers.id = harness.provider_id
 left join turns on turns.session_id = sessions.id and turns.ended_at is null and turns.state <> 'queued'
 left join session_receivers r on r.session_id = sessions.id and r.listening and (r.busy or greatest(r.tail_until, r.model_until) > now())
 where sessions.id = @session_id;

@@ -38,6 +38,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	st.dispatch()
 	followed, err := st.FollowTurn(ctx, turn.ID)
 	must("FollowTurn", err)
+	agent, err := st.Agent(ctx, followed.AgentID)
+	must("Agent", err)
 	writer := uuid.New()
 	claimed, err := st.ClaimTurnWriter(ctx, followed.Checkpoint, writer)
 	must("ClaimTurnWriter", err)
@@ -46,6 +48,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("SetSandboxState", st.SetSandboxState(ctx, session, "uid-1", 1, store.SandboxAwake))
 	_, err = st.FirstUnfinished(ctx, session)
 	must("FirstUnfinished", err)
+	_, _, err = st.PrepareSession(ctx, turn.ID, writer, "uid-1", agent.Provider, []byte("setup"))
+	must("PrepareSession", err)
 	granted, err := st.GrantTurn(ctx, writer, claimed, store.Grant{SessionID: session, Sandbox: "sandbox-1", SandboxUID: "uid-1", ExecutionID: uuid.New()}, time.Minute)
 	must("GrantTurn", err)
 	// The runner tells the turn before, which it left.
@@ -175,8 +179,8 @@ func TestRoutineSkipsEndedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	reads := indexReads(t, st.database, []string{"sessions", "turns"}, func(reader supervisor) { routine(t, reader, session) })
-	if reads > 500 {
-		t.Errorf("the routine read %d index entries, want at most 500", reads)
+	if reads > 520 {
+		t.Errorf("the routine read %d index entries, want at most 520", reads)
 	}
 }
 

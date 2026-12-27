@@ -1887,7 +1887,7 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 	egress := i.service.Made()[given.Sandbox].Egress
 	at, tools := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}, sandbox.Host{TLS: true, Name: "tools.example.com", Port: 443}
 	if len(egress.Secrets) != 2 || egress.Secrets[0].Header != "authorization" || egress.Secrets[0].Prefix != "Bearer " ||
-		egress.Secrets[0].URI != gateway.ProviderKey(provider.ID, at) || egress.Secrets[1].URI != gateway.ProviderHeader(provider.ID, at, "x-team") {
+		egress.Secrets[0].URI != gateway.ModelKey(at) || egress.Secrets[1].URI != gateway.ModelHeader(at, "x-team") {
 		t.Errorf("what the gateway puts into the sandbox's requests = %+v, want the provider's key and header", egress.Secrets)
 	}
 	open := sandbox.Host{TLS: true, Name: "open.example.com", Port: 443}

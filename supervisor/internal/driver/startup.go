@@ -67,13 +67,13 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 	seen, err := d.actor(ctx, r)
 	var fresh bool
 	if !running && err == nil && seen.State != sandbox.Crashed && seen.State != sandbox.Lost {
-		setup, err := json.Marshal([]any{turn.Instructions, set.environment, set.servers, set.surfaces})
+		setup, err := json.Marshal([]any{set.instructions, set.environment, set.servers, set.surfaces})
 		if err != nil {
 			return nil, err
 		}
 		fingerprint := sha256.Sum256(setup)
 		var ready bool
-		ready, fresh, err = d.store.PrepareSession(ctx, turn.ID, r.follower.id, r.turn.SandboxUID, fingerprint[:])
+		ready, fresh, err = d.store.PrepareSession(ctx, turn.ID, r.follower.id, r.turn.SandboxUID, set.provider, fingerprint[:])
 		if err != nil {
 			return nil, err
 		}
@@ -205,7 +205,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 	}
 	return d.prepare(ctx, r, runner, seen.LastAssignedGeneration, sandbox.Turn{
 		Fresh:         fresh,
-		SessionEvents: true, Prompt: prompt, Instructions: turn.Instructions, Environment: set.environment, McpServers: set.servers,
+		SessionEvents: true, Prompt: prompt, Instructions: set.instructions, Environment: set.environment, McpServers: set.servers,
 		BatchMilliseconds: d.config.Batch.Milliseconds(), SampleMilliseconds: sampling.Milliseconds(),
 		Surfaces: set.surfaces, Action: actionOf(turn.Message),
 	})

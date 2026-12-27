@@ -76,6 +76,7 @@ func TestAviary(t *testing.T) {
 			"a sandbox reaches only the hosts that it may": egress,
 			"a turn is cancelled":                          cancel,
 			"a failed turn says why":                       failure,
+			"a turn keeps its model provider":              keepsProvider,
 			"a session is ended":                           ended,
 			"a client follows a turn again":                resubscribes,
 			"the CLI talks to an agent":                    commandLine,
@@ -774,6 +775,27 @@ func failure(t *testing.T) {
 		t.Errorf("the turn ended as %s %v, want failed with harness_error", failed.State, failed.Failure)
 	}
 	c.run("say again")
+}
+
+// A turn goes on with the model provider with which it began when its agent
+// gets another, which the next turn uses.
+func keepsProvider(t *testing.T) {
+	agent := agentOf(t, harnesses[0])
+	c := talk(t, agent)
+	// The model is asked again once the command has ended.
+	task := c.send("run sleep 5 && echo done")
+	eventually(t, patience, "the turn did not run its command", func() bool {
+		read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task.ID})
+		return err == nil && turnOf(t, read).tools() != ""
+	})
+	// The model server refuses the key of the new provider.
+	change(t, agent, func(a *v1.Agent) { a.Provider = provider(t, "a wrong key") })
+	if turn := c.end(task.ID); turn.State != "completed" || !strings.Contains(turn.said(), "done") {
+		t.Errorf("the turn ended as %s %v and said %q, want it to go on with its provider", turn.State, turn.Failure, turn.said())
+	}
+	if next := c.end(c.send("say hello").ID); next.State != "failed" {
+		t.Errorf("the next turn ended as %s and said %q, want the new provider's key refused", next.State, next.said())
+	}
 }
 
 func ended(t *testing.T) {

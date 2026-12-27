@@ -571,10 +571,8 @@ type FollowedTurn struct {
 	Checkpoint TurnCheckpoint
 	Clock      TurnClock
 	AgentID    uuid.UUID
-	// Harness, Instructions and Model come from the session's agent.
-	Harness      string
-	Instructions string
-	Model        string
+	// Harness is that of the session's agent.
+	Harness string
 	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox      string
 	SandboxUID   string
@@ -615,7 +613,7 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 	}
 	followed := FollowedTurn{Clock: clockOf(row.Turn),
 		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount)),
-		Turn:       turn, AgentID: row.AgentID, Harness: row.Harness, Instructions: row.Instructions, Model: row.Model,
+		Turn:       turn, AgentID: row.AgentID, Harness: row.Harness,
 		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
 	}
 	if row.Sandbox != nil {
@@ -745,7 +743,7 @@ type Origin struct {
 	Space     string
 	Sandbox   string
 	Owner     Person
-	// TokenURL is the URL of the agent's model provider if it takes the
+	// TokenURL is the URL of the harness's model provider if it takes the
 	// owner's token. Only SandboxOrigin tells it.
 	TokenURL string
 }
@@ -760,7 +758,8 @@ func (s *Store) SandboxCaller(ctx context.Context, sessionID uuid.UUID) (Delegat
 	return Delegation{Parent: row.Parent, Root: row.Root}, err
 }
 
-// RunningProvider authenticates the session while a prompt or background work is active.
+// RunningProvider authenticates the session while a prompt or background work
+// is active, and returns the model provider that its harness was set up with.
 func (s *Store) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Origin, Provider, error) {
 	row, err := s.queries.RunningProvider(ctx, sessionID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -774,6 +773,25 @@ func (s *Store) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Origi
 		TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox,
 		Owner: storedPerson(row.OwnerIssuer, row.OwnerSubject),
 	}, provider, err
+}
+
+// HarnessAccess is what decides whether a session's harness gets the values of
+// a model provider.
+type HarnessAccess struct {
+	// Calls means that a turn or its background work may use the provider that
+	// the harness was set up with, and Provided that there still is one.
+	Calls, Provided bool
+	// Busy means that background work goes on, as far as is known.
+	Busy bool
+}
+
+// HarnessAccess tells why RunningProvider finds no provider.
+func (s *Store) HarnessAccess(ctx context.Context, sessionID uuid.UUID) (HarnessAccess, error) {
+	row, err := s.queries.HarnessAccess(ctx, sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return HarnessAccess{}, nil
+	}
+	return HarnessAccess(row), err
 }
 
 // RunningMcpServer also requires the server to be enabled for the session.

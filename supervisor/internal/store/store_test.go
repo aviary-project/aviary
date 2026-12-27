@@ -155,11 +155,32 @@ func (s supervisor) grant(id uuid.UUID) store.Grant {
 	return store.Grant{SessionID: turn.SessionID, Sandbox: turn.Sandbox, SandboxUID: turn.SandboxUID, ExecutionID: uuid.New()}
 }
 
+// setUp prepares the session of the dispatched turn for a harness that has the
+// setup, with the agent's model provider in it.
+func (s supervisor) setUp(id uuid.UUID, sandboxUID, setup string) (ready, fresh bool) {
+	s.t.Helper()
+	turn, err := s.FollowTurn(ctx, id)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	agent, err := s.Agent(ctx, turn.AgentID)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if ready, fresh, err = s.PrepareSession(ctx, id, s.writer, sandboxUID, agent.Provider, []byte(setup)); err != nil {
+		s.t.Fatal(err)
+	}
+	return ready, fresh
+}
+
 // authorize claims the dispatched turn and commits the decision to start it.
 func (s supervisor) authorize(id uuid.UUID) {
 	s.t.Helper()
-	from := s.claim(id, s.writer)
-	if _, err := s.GrantTurn(ctx, s.writer, from, s.grant(id), time.Minute); err != nil {
+	from, grant := s.claim(id, s.writer), s.grant(id)
+	if ready, _ := s.setUp(id, grant.SandboxUID, "same"); !ready {
+		s.t.Fatal("the session is not ready for the turn")
+	}
+	if _, err := s.GrantTurn(ctx, s.writer, from, grant, time.Minute); err != nil {
 		s.t.Fatal(err)
 	}
 }

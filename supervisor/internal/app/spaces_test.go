@@ -170,7 +170,7 @@ func TestSpacesFollowTheirDeclarations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := gateway.ProviderKey(uuid.MustParse(provider), host)
+	key := gateway.ModelKey(host)
 	answer, err := s.gateway.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
 		Uri: key, ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + given.Sandbox,
 	})
@@ -431,7 +431,7 @@ func TestSecretStoresOfSpaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	answer, err := s.gateway.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
-		Uri: gateway.ProviderKey(uuid.MustParse(provider), host), ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + given.Sandbox,
+		Uri: gateway.ModelKey(host), ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + given.Sandbox,
 	})
 	if err != nil || string(answer.GetOpaqueBytes()) != "sk-from-the-store" {
 		t.Errorf("FetchSecret = %q, %v, want the value in the store", answer.GetOpaqueBytes(), err)

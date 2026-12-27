@@ -17,10 +17,13 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
 	credprovider "go.ate.dev/substrate/api/credprovider/v1"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/sandbox/runnertest"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 	"aviary/supervisor/internal/turnrecord"
@@ -794,14 +797,62 @@ func TestABusySessionDoesNotEnd(t *testing.T) {
 	}
 }
 
+// A turn goes on with the model provider with which it began when its agent
+// gets another, and the session's next turn uses that.
+func TestATurnKeepsItsProvider(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	provider := func(name string) string {
+		return s.create("/v1/providers", `{"name": "`+name+`", "url": "https://`+name+`.example.com/v1", "api_key": {"secret": {"value": "sk-`+name+`"}}}`)
+	}
+	with := func(provider, model string) string {
+		return `{"name": "an agent", "harness": "opencode", "model": "` + model + `", "provider": "` + provider + `"}`
+	}
+	one, two := provider("one"), provider("two")
+	agent := s.create("/v1/agents", with(one, "model-one"))
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	// key is what the gateway puts into a request to the provider, or nothing
+	// if it refuses the request.
+	key := func(given *runnertest.Turn, provider string) string {
+		t.Helper()
+		answer, err := s.gateway.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
+			Uri:           gateway.ModelKey(sandbox.Host{TLS: true, Name: provider + ".example.com", Port: 443}),
+			ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + atespace + "/" + given.Sandbox,
+		})
+		if code := grpcstatus.Code(err); code != codes.OK && code != codes.PermissionDenied {
+			t.Fatalf("FetchSecret: %v", err)
+		}
+		return string(answer.GetOpaqueBytes())
+	}
+	sent := tell(t, remote, saying("", "hello"))
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	if status := s.request("PUT", "/v1/agents/"+agent, with(two, "model-two"), nil); status != http.StatusOK {
+		t.Fatalf("PUT of the agent: status %d", status)
+	}
+	if of, other := key(given, "one"), key(given, "two"); of != "sk-one" || other != "" {
+		t.Errorf("the keys in the turn that runs = %q and %q, want only that of its provider", of, other)
+	}
+	given.Tell("finished", finished)
+
+	next := tell(t, remote, saying(sent.ContextID, "and then"))
+	given = s.service.TurnWith(t, string(next.ID))
+	given.Tell("started", started)
+	if url, model := given.Environment["AVIARY_LLM_BASE_URL"], given.Environment["AVIARY_LLM_MODEL"]; url != "https://two.example.com/v1" || model != "model-two" {
+		t.Errorf("the next turn uses %s at %s, want what the agent has now", model, url)
+	}
+	if of, other := key(given, "two"), key(given, "one"); of != "sk-two" || other != "" {
+		t.Errorf("the keys in the next turn = %q and %q, want only that of its provider", of, other)
+	}
+	given.Tell("finished", finished)
+}
+
 // The egress gateway gets a provider's key for the sandbox of a session in
 // which a turn of the provider's agent runs, and metrics count the turns.
 func TestTheGatewayAndMetricsAreServed(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
 	agent := s.agent()
-	var read v1.Agent
-	s.request("GET", "/v1/agents/"+agent, "", &read)
 	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
 	sent := tell(t, remote, saying("", "hello"))
 	given := s.service.TurnWith(t, string(sent.ID))
@@ -812,7 +863,7 @@ func TestTheGatewayAndMetricsAreServed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := gateway.ProviderKey(uuid.MustParse(read.Provider), host)
+	key := gateway.ModelKey(host)
 	found := false
 	for _, secret := range made.Egress.Secrets {
 		found = found || secret.URI == key
