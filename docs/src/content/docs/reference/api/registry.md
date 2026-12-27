@@ -1,6 +1,6 @@
 ---
 title: Registry
-description: The requests that create and delete spaces, register model providers, MCP servers and agents, and list the harnesses.
+description: The requests that create and delete spaces, decide who uses them, register model providers, MCP servers and agents, and list the harnesses.
 ---
 
 Every model provider, MCP server and agent is in a space, and is named by
@@ -40,6 +40,30 @@ installation's values name them:
 | `declared` | `true` if a [Space resource](../../operate/spaces.md#declaring-a-space) declares the space, which is then deleted only there. |
 | `role` | The caller's role, `editor` or `member`, where callers sign in. |
 | `secret_provider` | The [secret store](../../operate/spaces.md#a-spaces-secret-store) that the space declares, if it declares one: the server's `address`, the `mount` of its secrets engine and the `path` of the secret. |
+
+### Access rules
+
+A space's access rules decide [who uses it](../../operate/spaces.md#who-uses-a-space)
+where callers sign in.
+
+| Request | Does |
+| --- | --- |
+| `GET /v1/spaces/{space}/access-rules` | Lists the rules, in the order of their names: `{"access_rules": […]}`. |
+| `GET /v1/spaces/{space}/access-rules/{name}` | Returns the rule. |
+| `PUT /v1/spaces/{space}/access-rules/{name}` | Creates the rule, or replaces the one of the name. `201 Created` or `200 OK` with the rule. With `If-None-Match: *` it only creates, and with `If-Match` it [only replaces](#changes-by-others) the version that the caller read. |
+| `DELETE /v1/spaces/{space}/access-rules/{name}` | Deletes the rule. `204 No Content`. |
+
+```json
+{"name": "leads", "role": "editor", "claim": "groups", "values": ["team-a-leads"], "declared": true, "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-01T09:00:00Z"}
+```
+
+| Field | |
+| --- | --- |
+| `name` | Lowercase letters, digits and hyphens, at most 63 characters. |
+| `role` | Required. The role of the callers that the rule matches: `editor` or `member`. |
+| `claim` | Required. The claim of the callers' tokens, by its dotted path if it is nested, such as `realm_access.roles`. |
+| `values` | Required. A caller with one of these values in the claim has the role. |
+| `declared` | `true` if an AccessRule resource declares the rule, which is then changed only there. |
 
 ### Check a space's secret store
 
@@ -103,12 +127,12 @@ with `404 not_found`.
 
 ### Changes by others
 
-`GET` of one provider, MCP server or agent sends its version in the `ETag`
-header, which changes with its `updated_at`. A `PUT` that sends the version
-back in `If-Match` replaces the resource only if no one replaced it since,
-and is refused with `412 changed` otherwise: read the resource again and
-redo the change. A `PUT` without `If-Match`, or with `If-Match: *`, replaces
-the resource whatever its version.
+`GET` of one access rule, provider, MCP server or agent sends its version in
+the `ETag` header, which changes with its `updated_at`. A `PUT` that sends
+the version back in `If-Match` replaces the resource only if no one replaced
+it since, and is refused with `412 changed` otherwise: read the resource
+again and redo the change. A `PUT` without `If-Match`, or with `If-Match: *`,
+replaces the resource whatever its version.
 
 ## Model providers
 

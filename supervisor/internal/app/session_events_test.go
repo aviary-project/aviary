@@ -13,6 +13,7 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/driver"
+	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 )
 
@@ -174,7 +175,7 @@ func ends(t *testing.T, told <-chan sessionEvent) {
 func TestSessionEvents(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	declare(t, i.cluster(), "default", map[string]any{"members": groups("team-a")})
+	i.allow("default", store.RoleMember, "team-a")
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "preferred_username": "Ada", "groups": []string{"aviary-admins"}})
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "preferred_username": "Mia", "groups": []string{"team-a"}})

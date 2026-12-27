@@ -13,30 +13,28 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
-	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/vault"
 )
 
-// Spaces says how the installation's spaces are made, and with which roles.
+// Spaces says how the installation's spaces are made.
 type Spaces struct {
 	// Registry creates and deletes spaces for administrators, if Editable is
 	// set.
 	Registry *spaces.Registry
 	Editable bool
-	// Declared tells the roles in the spaces that Spaces declare, or is nil if
-	// the installation follows no Spaces.
+	// Declared tells when what Spaces declare changes, or is nil if the
+	// installation follows no Spaces.
 	Declared Declared
 }
 
-// Declared tells the roles in spaces, and when their declarations change. It
-// is implemented by *spaces.Reconciler.
+// Declared tells when the Spaces change. It is implemented by
+// *spaces.Reconciler.
 type Declared interface {
 	HasSynced() bool
-	Roles(space string) auth.Roles
-	// Watch calls changed with the name of each space whose declaration
-	// comes, changes or goes.
+	// Watch calls changed with the name of each space whose Space comes,
+	// changes or goes.
 	Watch(changed func(name string))
 }
 

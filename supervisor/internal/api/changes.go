@@ -316,8 +316,8 @@ func (a *api) tellChanges(ctx context.Context) {
 	}
 }
 
-// spaceDeclared notes that the declaration of the named space came, changed
-// or went: the roles in it, and its secret store.
+// spaceDeclared notes that the Space of the named space came, changed or went,
+// and with it the space's secret store.
 func (a *api) spaceDeclared(ctx context.Context, name string) {
 	if ctx.Err() != nil || !a.watching.watched() {
 		return

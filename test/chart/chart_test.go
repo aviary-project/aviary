@@ -624,14 +624,8 @@ func TestSpaces(t *testing.T) {
 		at(definition, "spec", "scope") != "Namespaced" {
 		t.Fatalf("the definition of Space = %v, want a namespaced one that the release keeps", definition)
 	}
-	// The roles and the secret store are in the schema, which keeps them from
-	// being pruned.
+	// The secret store is in the schema, which keeps it from being pruned.
 	spec := at(definition, "spec", "versions", 0, "schema", "openAPIV3Schema", "properties", "spec", "properties")
-	for _, roles := range []string{"editors", "members"} {
-		if at(spec, roles, "items", "properties", "claim") == nil || at(spec, roles, "items", "properties", "values") == nil {
-			t.Errorf("the spec of a Space has no %s: %v", roles, spec)
-		}
-	}
 	vault := at(spec, "secretProvider", "properties", "vault", "properties")
 	for _, field := range []string{"address", "mount", "path", "token"} {
 		if at(vault, field) == nil {
@@ -640,8 +634,9 @@ func TestSpaces(t *testing.T) {
 	}
 	for name, want := range map[string][]any{
 		"aviary-supervisor": {
-			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces"}, "verbs": []any{"get", "list", "watch", "patch"}},
-			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces/status"}, "verbs": []any{"patch"}},
+			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces", "accessrules"}, "verbs": []any{"get", "list", "watch"}},
+			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces"}, "verbs": []any{"patch"}},
+			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces/status", "accessrules/status"}, "verbs": []any{"patch"}},
 		},
 		"aviary-secrets": {map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"get"}}},
 	} {
@@ -657,6 +652,13 @@ func TestSpaces(t *testing.T) {
 	}
 	if want := []string{"ClusterRoleBinding to ClusterRole aviary-supervisor"}; !slices.Equal(roles, want) {
 		t.Errorf("the roles of the Supervisors = %v, want %v", roles, want)
+	}
+	// What a space holds has a name of its own in the space, in the API as in
+	// the cluster.
+	rules := find(objects, "CustomResourceDefinition", "accessrules.aviary.io")
+	if at(rules, "metadata", "annotations", "helm.sh/resource-policy") != "keep" ||
+		at(rules, "spec", "versions", 0, "schema", "openAPIV3Schema", "x-kubernetes-validations", 0, "rule") == nil {
+		t.Errorf("the definition of AccessRule = %v, want one that the release keeps, with a rule for its name", rules)
 	}
 	supervisor := find(objects, "Deployment", "aviary-supervisor", "aviary-system")
 	if at(supervisor, "spec", "template", "spec", "automountServiceAccountToken") != true {

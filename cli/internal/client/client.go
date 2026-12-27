@@ -204,6 +204,46 @@ func (c *Client) DeleteSpace(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodDelete, "/v1/spaces/"+url.PathEscape(name), nil, nil)
 }
 
+// AccessRules returns the access rules of the space.
+func (c *Client) AccessRules(ctx context.Context, space string) ([]v1.AccessRule, error) {
+	var listed v1.AccessRules
+	return listed.AccessRules, c.do(ctx, http.MethodGet, inSpace(space, "access-rules"), nil, &listed)
+}
+
+// AccessRule returns the access rule of the name in the space.
+func (c *Client) AccessRule(ctx context.Context, space, name string) (v1.AccessRule, error) {
+	var rule v1.AccessRule
+	return rule, c.do(ctx, http.MethodGet, inSpace(space, "access-rules", name), nil, &rule)
+}
+
+// CreateAccessRule creates the access rule in the space, in which there must be
+// none of its name yet.
+func (c *Client) CreateAccessRule(ctx context.Context, space string, rule v1.AccessRule) (v1.AccessRule, error) {
+	var created v1.AccessRule
+	return created, c.send(ctx, http.MethodPut, inSpace(space, "access-rules", rule.Name), http.Header{"If-None-Match": {"*"}}, rule, &created)
+}
+
+// ReplaceAccessRule replaces the access rule of its name in the space, as
+// ReplaceProvider does.
+func (c *Client) ReplaceAccessRule(ctx context.Context, space string, rule v1.AccessRule) (v1.AccessRule, error) {
+	var replaced v1.AccessRule
+	return replaced, c.replace(ctx, inSpace(space, "access-rules", rule.Name), rule.UpdatedAt, rule, &replaced)
+}
+
+// DeleteAccessRule deletes the access rule of the name in the space.
+func (c *Client) DeleteAccessRule(ctx context.Context, space, name string) error {
+	return c.do(ctx, http.MethodDelete, inSpace(space, "access-rules", name), nil, nil)
+}
+
+// inSpace returns the path of what the space holds, by its names.
+func inSpace(space string, names ...string) string {
+	path := "/v1/spaces/" + url.PathEscape(space)
+	for _, name := range names {
+		path += "/" + url.PathEscape(name)
+	}
+	return path
+}
+
 // CheckSecretStore reads the secret store of the space by its name: whether
 // it can be read, and which of the keys that the space's values name it has,
 // without the values.

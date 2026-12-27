@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 )
@@ -70,6 +71,12 @@ func TestLockSpace(t *testing.T) {
 	}
 	if declared, err := st.SpaceNamed(ctx, "team"); err != nil || declared.ID != team.ID || !declared.Declared {
 		t.Errorf("the space once a Space declares it = %+v, %v", declared, err)
+	}
+	// Another does not wait for long.
+	if err := st.LockSpace(ctx, "team", func(ctx context.Context, _ store.LockedSpace) error {
+		return supervisors[0].LockSpace(ctx, "team", func(context.Context, store.LockedSpace) error { return nil })
+	}); !errors.Is(err, capacity.ErrBusy) {
+		t.Errorf("LockSpace of a space that another holds = %v, want ErrBusy", err)
 	}
 	// Nothing of a change that fails is kept.
 	failure := errors.New("the cluster does not answer")

@@ -97,7 +97,8 @@ a role:
 | --- | --- |
 | `GET /v1/auth` | Anyone, without a token. |
 | `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Anyone who signs in. `GET /v1/spaces` lists the spaces in which the caller has a role. |
-| Creating and deleting spaces | Administrators. |
+| Creating and deleting spaces, and the access rules of editors | Administrators. |
+| Reading a space's access rules, and changing those of members | The space's editors. |
 | Agents, model providers and MCP servers: reading and listing | The space's editors and members. |
 | Agents, model providers and MCP servers: registering, changing and deleting | The space's editors. |
 | Checking a model provider, an MCP server or the space's secret store | The space's editors. |
@@ -152,10 +153,10 @@ for programs and a `message` for people:
 | 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |
 | 409 | `provider_in_use` | An agent uses the provider. |
-| 409 | `declared` | A [Space resource](../../operate/spaces.md#declaring-a-space) declares the space, or only such resources make spaces in this installation. |
+| 409 | `declared` | A [resource](../../operate/spaces.md#declaring-a-space) declares what the request changes, or only such resources make spaces in this installation. |
 | 410 | `body_gone` | The [long value](./sessions.md#long-values) has changed. Read the turn again. |
 | 412 | `changed` | The resource changed since the caller read it: see [Changes by others](./registry.md#changes-by-others). |
-| 412 | `exists` | The request has `If-None-Match: *`, and there is a space of the name. |
+| 412 | `exists` | The request has `If-None-Match: *`, and there is one of the name. |
 | 413 | `too_large` | The request's body is too large. |
 | 415 | `unsupported_media_type` | The request's body is not JSON, or does not say so. |
 | 416 | `invalid_range` | Request one byte range within the file or the long value. |

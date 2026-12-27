@@ -19,9 +19,6 @@ import (
 // maxName limits the name of a space, which its atespace's name extends.
 const maxName = 56
 
-// changing limits how long a Supervisor holds a space to create or delete it.
-const changing = 10 * time.Second
-
 var (
 	// ErrName means that a space cannot have the name.
 	ErrName = fmt.Errorf("the name of a space has only lowercase letters, digits and hyphens, begins and ends with a letter or a digit, and has at most %d characters", maxName)
@@ -85,8 +82,6 @@ func (r *Registry) Create(ctx context.Context, name string) (store.Space, bool, 
 	if !named(name) {
 		return store.Space{}, false, ErrName
 	}
-	ctx, done := context.WithTimeout(ctx, changing)
-	defer done()
 	var space store.Space
 	var created bool
 	err := r.store.LockSpace(ctx, name, func(ctx context.Context, locked store.LockedSpace) (err error) {
@@ -108,8 +103,6 @@ func (r *Registry) Create(ctx context.Context, name string) (store.Space, bool, 
 // next. It returns store.ErrNotFound if there is no such space, and ErrDeclared
 // if a Space declares it.
 func (r *Registry) Delete(ctx context.Context, name string) error {
-	ctx, done := context.WithTimeout(ctx, changing)
-	defer done()
 	err := r.store.LockSpace(ctx, name, func(ctx context.Context, locked store.LockedSpace) error {
 		space, err := locked.Space(ctx)
 		if err != nil {

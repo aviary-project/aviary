@@ -670,14 +670,11 @@ func spacesCommand(o *options) *cobra.Command {
 	table := func(spaces []v1.Space) [][]string {
 		var rows [][]string
 		for _, space := range spaces {
-			store, declared := "-", "-"
+			store := "-"
 			if provider := space.SecretProvider; provider != nil && provider.Vault != nil {
 				store = provider.Vault.Address + " " + provider.Vault.Mount + "/" + provider.Vault.Path
 			}
-			if space.Declared {
-				declared = "yes"
-			}
-			rows = append(rows, []string{space.Name, orNone(space.Role), declared, store, space.CreatedAt.Local().Format(time.DateTime)})
+			rows = append(rows, []string{space.Name, orNone(space.Role), yesOrNone(space.Declared), store, space.CreatedAt.Local().Format(time.DateTime)})
 		}
 		return rows
 	}

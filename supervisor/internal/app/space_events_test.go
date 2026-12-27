@@ -11,11 +11,9 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	v1 "aviary/api/v1"
-	"aviary/supervisor/internal/spaces"
+	"aviary/supervisor/internal/store"
 )
 
 // spaceEvent is an event of a space's stream, as a client reads it.
@@ -167,7 +165,8 @@ func TestSpaceEvents(t *testing.T) {
 func TestSpaceEventsByRole(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	declare(t, i.cluster(), "default", map[string]any{"editors": groups("team-a-leads"), "members": groups("team-a")})
+	i.allow("default", store.RoleEditor, "team-a-leads")
+	i.allow("default", store.RoleMember, "team-a")
 	s := i.supervisor()
 	lead := issuer.TokenWith(t, map[string]any{"sub": "lee", "groups": []string{"team-a-leads"}})
 	member := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
@@ -197,6 +196,36 @@ func TestSpaceEventsByRole(t *testing.T) {
 	})
 }
 
+// A space's events tell a caller its role as the access rules change it, and end
+// once it has none.
+func TestSpaceEventsFollowTheRoles(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	s := i.supervisor()
+	admin, of := groupTokens(t, issuer)
+	const people = "/v1/spaces/default/access-rules/people"
+	give := func(role string) {
+		t.Helper()
+		if status, _ := s.requestAs(admin, "PUT", people, rule(role, "members"), nil); status != http.StatusCreated && status != http.StatusOK {
+			t.Fatalf("make the people %s: status %d", role, status)
+		}
+	}
+	give("member")
+	told := s.followSpace(of("members"), "default")
+	give("editor")
+	spaceTold(t, told, "space", func(space v1.Space) bool { return space.Name == "default" && space.Role == "editor" })
+	if status, _ := s.requestAs(admin, "DELETE", people, "", nil); status != http.StatusNoContent {
+		t.Fatalf("delete the rule: status %d", status)
+	}
+	for deadline, open := time.After(patience), true; open; {
+		select {
+		case _, open = <-told:
+		case <-deadline:
+			t.Fatal("the events of the space go on for a caller without a role")
+		}
+	}
+}
+
 // A space's events tell the space as its declaration changes, and that it
 // is gone when it is deleted, after which they end.
 func TestSpaceEventsFollowTheDeclaration(t *testing.T) {
@@ -206,24 +235,13 @@ func TestSpaceEventsFollowTheDeclaration(t *testing.T) {
 	declare(t, client, "team-a")
 	eventually(t, "team-a is ready", func() bool { return atespaceOf(t, client, "team-a") != "" })
 	told := s.followSpace("", "team-a")
-	declared := client.Resource(spaces.Resource).Namespace("team-a")
-	read, err := declared.Get(context.Background(), spaces.Name, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	vault := map[string]any{"vault": map[string]any{"address": "https://vault.example.com", "path": "team-a/aviary", "token": map[string]any{"value": "a-token"}}}
-	if err := unstructured.SetNestedMap(read.Object, vault, "spec", "secretProvider"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := declared.Update(context.Background(), read, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	declare(t, client, "team-a", map[string]any{"secretProvider": map[string]any{"vault": map[string]any{
+		"address": "https://vault.example.com", "path": "team-a/aviary", "token": map[string]any{"value": "a-token"},
+	}}})
 	spaceTold(t, told, "space", func(space v1.Space) bool {
 		return space.Name == "team-a" && space.SecretProvider != nil && space.SecretProvider.Vault.Path == "team-a/aviary"
 	})
-	if err := declared.Delete(context.Background(), spaces.Name, metav1.DeleteOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	undeclare(t, client, "team-a")
 	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone.Kind == "space" })
 	for event := range told {
 		t.Errorf("an event after the space is deleted: %+v", event)

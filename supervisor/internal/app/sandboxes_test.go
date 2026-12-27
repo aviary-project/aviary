@@ -21,6 +21,7 @@ import (
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/runnertest"
+	"aviary/supervisor/internal/store"
 )
 
 // sandboxURL is where the sandboxes of the tests reach the API.
@@ -184,14 +185,13 @@ func TestSandboxesCallOnlyAgents(t *testing.T) {
 func TestAgentsCallAsTheirSenders(t *testing.T) {
 	t.Parallel()
 	actors := authtest.New(t)
-	i, client := declaring(t)
-	people := signInTo(t, i)
+	i, people := signingIn(t)
 	i.config.SandboxAPI, i.config.MaxAgentDepth = sandboxURL, 2
 	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
-	declare(t, client, "default", map[string]any{"members": groups("team-a")})
 	s := i.supervisor()
-	declare(t, client, "team-b", map[string]any{"members": groups("team-b")})
-	eventually(t, "team-b is ready", func() bool { return atespaceOf(t, client, "team-b") != "" })
+	i.make("team-b")
+	i.allow("default", store.RoleMember, "team-a")
+	i.allow("team-b", store.RoleMember, "team-b")
 	as := func(name string, claims map[string]any) string {
 		claims["sub"] = name
 		return people.TokenWith(t, claims)

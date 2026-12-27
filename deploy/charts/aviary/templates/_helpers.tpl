@@ -172,3 +172,31 @@ of messages: objectStorage.files, or the snapshots' storage under aviary/. */}}
 {{- include "substrate.objectStorageEnv" . }}
 {{- end }}
 {{- end }}
+
+{{/*
+The schema of the conditions in the status of the chart's resources.
+*/}}
+{{- define "aviary.conditions" -}}
+conditions:
+  type: array
+  x-kubernetes-list-type: map
+  x-kubernetes-list-map-keys: [type]
+  items:
+    type: object
+    required: [type, status, lastTransitionTime, reason, message]
+    properties:
+      type: {type: string}
+      status: {type: string, enum: ["True", "False", "Unknown"]}
+      observedGeneration: {type: integer, format: int64, minimum: 0}
+      lastTransitionTime: {type: string, format: date-time}
+      reason: {type: string}
+      message: {type: string}
+{{- end }}
+
+{{/*
+The rule for the names of what a space holds.
+*/}}
+{{- define "aviary.heldName" -}}
+- rule: self.metadata.name.size() <= 63 && self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+  message: a name has only lowercase letters, digits and hyphens, and at most 63 characters
+{{- end }}

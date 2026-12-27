@@ -57,15 +57,14 @@ in Keycloak's tokens. To name one person, use the claim `sub`.
 
 | Role | Given by | Can |
 | --- | --- | --- |
-| Administrator | `auth.admins` | Create and delete spaces, edit every space, cancel tasks and end or delete sessions. |
-| Editor of a space | The Space's `editors` | Register, change and delete the space's agents, model providers and MCP servers, talk to its agents, and read all their sessions. |
-| Member of a space | The Space's `members` | See the space's agents, model providers and MCP servers, talk to the agents, and read all their sessions. |
+| Administrator | `auth.admins` | Create and delete spaces, decide who their editors are, edit every space, cancel tasks and end or delete sessions. |
+| Editor of a space | The space's [access rules](./spaces.md#who-uses-a-space) | Decide who the space's members are, register, change and delete the space's agents, model providers and MCP servers, talk to its agents, and read all their sessions. |
+| Member of a space | The space's access rules | See the space's agents, model providers and MCP servers, talk to the agents, and read all their sessions. |
 
 A caller without a role in a space does not see it or anything in it. The
 API reference lists which requests each role may make: see
 [Who may call what](../reference/api/overview.md#who-may-call-what).
 
-A [Space](./spaces.md#who-uses-a-space) names its editors and members.
 [`GET /v1/me`](../reference/api/overview.md#who-calls), or
 `aviary whoami`, shows who the API takes the caller for and its roles, which
 helps to check that a rule matches as you meant.

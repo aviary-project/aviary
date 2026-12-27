@@ -31,6 +31,7 @@ import (
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/spaces"
+	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 )
 
@@ -54,21 +55,13 @@ func (i *installation) cluster() *dynamicfake.FakeDynamicClient {
 	return client
 }
 
-// groups are the rules that match the callers in one of the groups, as a Space
-// has them.
-func groups(names ...string) []any {
-	values := make([]any, len(names))
-	for i, name := range names {
-		values[i] = name
-	}
-	return []any{map[string]any{"claim": "groups", "values": values}}
-}
-
 // cluster returns a fake cluster. As a real one does, it keeps a Space that
 // has finalizers when it is deleted, until the last of them is removed.
 func cluster() *dynamicfake.FakeDynamicClient {
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{spaces.Resource: "SpaceList", {Version: "v1", Resource: "secrets"}: "SecretList"})
+		map[schema.GroupVersionResource]string{
+			spaces.Resource: "SpaceList", spaces.AccessRules: "AccessRuleList", {Version: "v1", Resource: "secrets"}: "SecretList",
+		})
 	tracker := client.Tracker()
 	react := kubetesting.ObjectReaction(tracker)
 	client.PrependReactor("delete", spaces.Resource.Resource, func(action kubetesting.Action) (bool, runtime.Object, error) {
@@ -97,14 +90,31 @@ func cluster() *dynamicfake.FakeDynamicClient {
 // declare has a Space declare the space, with the spec if one is given.
 func declare(t *testing.T, client *dynamicfake.FakeDynamicClient, name string, spec ...map[string]any) {
 	t.Helper()
-	space := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "aviary.io/v1alpha1", "kind": "Space",
-		"metadata": map[string]any{"name": spaces.Name, "namespace": name}, "spec": map[string]any{},
-	}}
+	of := map[string]any{}
 	if len(spec) > 0 {
-		space.Object["spec"] = spec[0]
+		of = spec[0]
 	}
-	if _, err := client.Resource(spaces.Resource).Namespace(name).Create(context.Background(), space, metav1.CreateOptions{}); err != nil {
+	apply(t, client, spaces.Resource, name, spaces.Name, of)
+}
+
+// apply makes the resource in the namespace, or replaces the spec of the one of
+// the name.
+func apply(t *testing.T, client *dynamicfake.FakeDynamicClient, of schema.GroupVersionResource, namespace, name string, spec map[string]any) {
+	t.Helper()
+	resources := client.Resource(of).Namespace(namespace)
+	resource, err := resources.Get(context.Background(), name, metav1.GetOptions{})
+	if err == nil {
+		resource.Object["spec"] = spec
+		resource.SetGeneration(resource.GetGeneration() + 1)
+		_, err = resources.Update(context.Background(), resource, metav1.UpdateOptions{})
+	} else if apierrors.IsNotFound(err) {
+		kind := map[schema.GroupVersionResource]string{spaces.Resource: "Space", spaces.AccessRules: "AccessRule"}[of]
+		_, err = resources.Create(context.Background(), &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": of.GroupVersion().String(), "kind": kind, "spec": spec,
+			"metadata": map[string]any{"name": name, "namespace": namespace, "generation": int64(1)},
+		}}, metav1.CreateOptions{})
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 }
@@ -276,9 +286,10 @@ func TestWhoMakesSpaces(t *testing.T) {
 	t.Parallel()
 	i, client := declaring(t)
 	issuer := signInTo(t, i)
-	declare(t, client, "team-a", map[string]any{"editors": groups("team-a-leads")})
+	declare(t, client, "team-a")
 	s := i.supervisor()
 	eventually(t, "team-a is ready", func() bool { return atespaceOf(t, client, "team-a") != "" })
+	i.allow("team-a", store.RoleEditor, "team-a-leads")
 	locked := *i
 	locked.making.editable = false
 	only := locked.supervisor()
@@ -573,6 +584,26 @@ func TestASpaceMadeByHandWhileItsSpaceGoes(t *testing.T) {
 	}
 }
 
+// A Space goes with its space although the cluster has no resources of the other
+// kinds any more, as when an administrator removes them all at once.
+func TestASpaceGoesAfterTheOtherKinds(t *testing.T) {
+	t.Parallel()
+	i, client := declaring(t)
+	var gone atomic.Bool
+	client.PrependReactor("list", "*", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		return gone.Load() && action.GetResource() != spaces.Resource, nil, apierrors.NewNotFound(action.GetResource().GroupResource(), "")
+	})
+	s := i.supervisor()
+	declare(t, client, "team-a")
+	eventually(t, "team-a is ready", func() bool { return atespaceOf(t, client, "team-a") != "" })
+	gone.Store(true)
+	undeclare(t, client, "team-a")
+	eventually(t, "the Space goes", func() bool { return !isDeclared(t, client, "team-a") })
+	if _, there := s.spaces()["team-a"]; there {
+		t.Error("the space stays without its Space")
+	}
+}
+
 // A Space that is deleted before a Supervisor has taken the space of its name
 // over leaves the space as it was made by hand.
 func TestASpaceGoesBeforeItTakesOver(t *testing.T) {
@@ -653,13 +684,20 @@ func openbao(t *testing.T, path string, values map[string]any) string {
 // Space, and its message.
 func condition(t *testing.T, client *dynamicfake.FakeDynamicClient, name, kind string) (string, string) {
 	t.Helper()
-	read, err := client.Resource(spaces.Resource).Namespace(name).Get(context.Background(), spaces.Name, metav1.GetOptions{})
+	return conditionOf(t, client, spaces.Resource, name, spaces.Name, kind)
+}
+
+// conditionOf returns the status of the resource's condition of the type, for
+// the resource as it is now, and its message.
+func conditionOf(t *testing.T, client *dynamicfake.FakeDynamicClient, of schema.GroupVersionResource, namespace, name, kind string) (string, string) {
+	t.Helper()
+	read, err := client.Resource(of).Namespace(namespace).Get(context.Background(), name, metav1.GetOptions{})
 	if err != nil {
 		return "", ""
 	}
 	conditions, _, _ := unstructured.NestedSlice(read.Object, "status", "conditions")
 	for _, each := range conditions {
-		if fields, _ := each.(map[string]any); fields["type"] == kind {
+		if fields, _ := each.(map[string]any); fields["type"] == kind && (fields["observedGeneration"] == nil || fields["observedGeneration"] == read.GetGeneration()) {
 			status, _ := fields["status"].(string)
 			message, _ := fields["message"].(string)
 			return status, message

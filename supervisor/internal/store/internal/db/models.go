@@ -10,6 +10,17 @@ import (
 	"github.com/google/uuid"
 )
 
+type AccessRule struct {
+	SpaceID     uuid.UUID
+	Name        string
+	Role        string
+	Claim       string
+	ClaimValues []string
+	Declared    bool
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
 type Agent struct {
 	ID           uuid.UUID
 	SpaceID      uuid.UUID
@@ -115,6 +126,17 @@ type Space struct {
 	CreatedAt time.Time
 	DeletedAt *time.Time
 	EmptiedAt *time.Time
+}
+
+type SpaceAccess struct {
+	ID        uuid.UUID
+	Name      string
+	Atespace  string
+	Declared  bool
+	CreatedAt time.Time
+	DeletedAt *time.Time
+	EmptiedAt *time.Time
+	Access    []byte
 }
 
 type Turn struct {

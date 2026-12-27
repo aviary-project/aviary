@@ -1,0 +1,71 @@
+# AccessRule declares who may use the space of its namespace where callers sign
+# in: an Editor registers what the space holds and talks to its agents, and a
+# Member talks to its agents. The CRD outlives the release, as that of Space does.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: accessrules.aviary.io
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+spec:
+  group: aviary.io
+  scope: Namespaced
+  names:
+    kind: AccessRule
+    listKind: AccessRuleList
+    plural: accessrules
+    singular: accessrule
+    categories: [aviary]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Role
+          type: string
+          jsonPath: .spec.role
+        - name: Claim
+          type: string
+          jsonPath: .spec.claim
+        - name: Values
+          type: string
+          jsonPath: .spec.values
+        - name: Ready
+          type: string
+          jsonPath: .status.conditions[?(@.type=="Ready")].status
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            {{- include "aviary.heldName" . | nindent 12 }}
+          properties:
+            spec:
+              type: object
+              required: [role, claim, values]
+              properties:
+                role:
+                  type: string
+                  enum: [Editor, Member]
+                claim:
+                  description: >-
+                    The claim of the callers' tokens that the rule looks at, as in the token,
+                    or by its dotted path if it is nested.
+                  type: string
+                  minLength: 1
+                values:
+                  description: The callers with one of these values in the claim have the role.
+                  type: array
+                  minItems: 1
+                  items: {type: string, minLength: 1}
+            status:
+              type: object
+              properties:
+                {{- include "aviary.conditions" . | nindent 16 }}

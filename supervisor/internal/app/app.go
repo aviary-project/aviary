@@ -506,6 +506,8 @@ func readSpaceSettings() (spaceSettings, error) {
 	if err != nil {
 		return spaceSettings{}, fmt.Errorf("the cluster's API, to read Space resources: %w", err)
 	}
+	// The API server shares itself out among its clients.
+	config.QPS = -1
 	client, err := dynamic.NewForConfig(config)
 	return spaceSettings{client: client, editable: editable}, err
 }

@@ -14,6 +14,7 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/driver"
+	"aviary/supervisor/internal/store"
 )
 
 // execProtocol is the protocol of the WebSocket of a command.
@@ -226,7 +227,7 @@ func TestRefusedCommands(t *testing.T) {
 func TestCommandsWhereCallersSignIn(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	declare(t, i.cluster(), "default", map[string]any{"members": groups("team-a")})
+	i.allow("default", store.RoleMember, "team-a")
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})

@@ -329,6 +329,71 @@ func TestSpaces(t *testing.T) {
 	}
 }
 
+// An access rule is created only if there is none of its name, and update changes
+// what its flags or a file give of the one that there is. Without a space, that is
+// in the space default.
+func TestAccessRules(t *testing.T) {
+	var sent v1.AccessRule
+	var path, unless, as string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		rule := v1.AccessRule{Name: "people", Role: "member", Claim: "groups", Values: []string{"a", "b"}, UpdatedAt: time.Unix(1, 0)}
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPut {
+			sent, unless, as = v1.AccessRule{}, r.Header.Get("If-None-Match"), r.Header.Get("If-Match")
+			json.NewDecoder(r.Body).Decode(&sent)
+			rule = sent
+			rule.Declared = false
+		}
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(path, "/peopel") {
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(v1.Error{Code: "not_found", Message: "no such resource"})
+			return
+		}
+		if strings.HasSuffix(path, "/access-rules") {
+			json.NewEncoder(w).Encode(v1.AccessRules{AccessRules: []v1.AccessRule{rule}})
+			return
+		}
+		json.NewEncoder(w).Encode(rule)
+	}))
+	defer server.Close()
+	t.Setenv("AVIARY_SPACE", "")
+
+	out, err := run(t, server.URL, "access-rules", "create", "people", "--role", "member", "--claim", "groups", "--value", "a", "--value", "b")
+	if err != nil || path != "/v1/spaces/default/access-rules/people" || unless != "*" || sent.Role != "member" || !slices.Equal(sent.Values, []string{"a", "b"}) || !strings.Contains(out, "a,b") {
+		t.Errorf("create: %q, %v, sent %+v to %s unless %q", out, err, sent, path, unless)
+	}
+	if _, err := run(t, server.URL, "--space", "team-a", "access-rules", "update", "people", "--value", "c"); err != nil ||
+		path != "/v1/spaces/team-a/access-rules/people" || as == "" || sent.Role != "member" || !slices.Equal(sent.Values, []string{"c"}) {
+		t.Errorf("update: %v, sent %+v to %s, if it is %q", err, sent, path, as)
+	}
+	// A rule as get shows it, which a resource declares.
+	file := filepath.Join(t.TempDir(), "rule.yaml")
+	if err := os.WriteFile(file, []byte("name: people\nrole: editor\nclaim: groups\nvalues: [leads]\ndeclared: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(t, server.URL, "access-rules", "create", "copy", "-f", file); err != nil || sent.Name != "copy" || sent.Role != "editor" || strings.Contains(out, "yes") {
+		t.Errorf("create a copy of a declared rule: %q, %v, sent %+v, want it not declared", out, err, sent)
+	}
+	if _, err := run(t, server.URL, "access-rules", "update", "people", "-f", file); err != nil || as == "" || sent.Role != "editor" || !slices.Equal(sent.Values, []string{"leads"}) {
+		t.Errorf("update from a file: %v, sent %+v, if it is %q", err, sent, as)
+	}
+	sent = v1.AccessRule{}
+	if _, err := run(t, server.URL, "access-rules", "update", "peopel", "-f", file); err == nil || sent.Name != "" {
+		t.Errorf("update of a rule that is not: %v, sent %+v, want an error and no request", err, sent)
+	}
+	if out, err := run(t, server.URL, "access-rules", "list"); err != nil || !strings.Contains(out, "people") {
+		t.Errorf("list: %q, %v", out, err)
+	}
+	if out, err := run(t, server.URL, "access-rules", "delete", "people"); err != nil || out != "deleted people\n" {
+		t.Errorf("delete: %q, %v", out, err)
+	}
+}
+
 // --space or $AVIARY_SPACE names the space that commands list and create in.
 // Without either, they list from every space, and leave it to the API where
 // they create.

@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	v1 "aviary/api/v1"
 )
@@ -53,7 +56,7 @@ func meOf(t *testing.T, token string) v1.Me {
 // TestSignIn runs the tests on the installation after `make keycloak`, where
 // callers sign in with the tokens of its Keycloak: alice administers the
 // installation, and in the space default bob is an editor and carol a
-// member. dave has no role.
+// member. dave has no role there.
 func TestSignIn(t *testing.T) {
 	if !signingIn {
 		t.Skip("callers do not sign in: make keycloak has them sign in")
@@ -72,14 +75,26 @@ func TestSignIn(t *testing.T) {
 		t.Errorf("a request without a token: status %d, WWW-Authenticate %q", response.StatusCode, response.Header.Get("WWW-Authenticate"))
 	}
 
-	// A Space makes carol an editor of its space.
+	// An AccessRule makes carol an editor of its space, and she makes dave a
+	// member by hand.
 	name := unique("signed")
-	condition := declare(t, name, map[string]any{"editors": []any{map[string]any{"claim": "groups", "values": []any{"team-a"}}}})
-	eventually(t, time.Minute, "the Space did not become ready", func() bool { status, _ := condition("Ready"); return status == "True" })
-	// Each Supervisor reads the roles from its own copy of the Spaces.
-	eventually(t, soon, "carol did not become an editor of the Space's space", func() bool {
+	declare(t, name, map[string]any{})
+	rules := resources.Resource(schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: "accessrules"}).Namespace(name)
+	if _, err := rules.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "aviary.io/v1alpha1", "kind": "AccessRule", "metadata": map[string]any{"name": "leads"},
+		"spec": map[string]any{"role": "Editor", "claim": "groups", "values": []any{"team-a"}},
+	}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, soon, "carol did not become an editor of the declared space", func() bool {
 		return meOf(t, carol).Roles[name] == "editor"
 	})
+	for path, want := range map[string]int{"/guests": http.StatusCreated, "/leads": http.StatusForbidden} {
+		if status := requestAs(t, carol, "PUT", "/v1/spaces/"+name+"/access-rules"+path,
+			`{"role": "member", "claim": "preferred_username", "values": ["dave"]}`, nil); status != want {
+			t.Errorf("carol puts the access rule %s: status %d, want %d", path, status, want)
+		}
+	}
 	for _, test := range []struct {
 		user, token string
 		admin       bool
@@ -88,7 +103,7 @@ func TestSignIn(t *testing.T) {
 		{"alice", alice, true, nil},
 		{"bob", bob, false, map[string]string{"default": "editor"}},
 		{"carol", carol, false, map[string]string{"default": "member", name: "editor"}},
-		{"dave", dave, false, nil},
+		{"dave", dave, false, map[string]string{name: "member"}},
 	} {
 		if me := meOf(t, test.token); me.Kind != "person" || me.Issuer != issuer || me.Name != test.user || me.Admin != test.admin || !maps.Equal(me.Roles, test.roles) {
 			t.Errorf("%s is %+v, want one of that name, an administrator: %t, with the roles %v", test.user, me, test.admin, test.roles)

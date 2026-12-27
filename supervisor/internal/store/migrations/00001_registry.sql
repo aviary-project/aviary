@@ -23,6 +23,29 @@ create table spaces (
 
 create unique index spaces_name on spaces (name) where deleted_at is null;
 
+-- Callers whose token has one of the values in the claim have the role in the
+-- space.
+create table access_rules (
+    space_id uuid not null references spaces (id),
+    name text not null,
+    role text not null,
+    claim text not null,
+    claim_values text[] not null,
+    -- Whether an AccessRule declares the rule, in a space that is declared.
+    declared boolean not null,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    primary key (space_id, name),
+    constraint access_rules_role check (role in ('editor', 'member'))
+);
+
+-- Every request that asks for a role in a space reads the space with its rules.
+create view space_access as
+    select spaces.*, coalesce((
+        select jsonb_agg(to_jsonb(access_rules) order by access_rules.name)
+        from access_rules where access_rules.space_id = spaces.id), '[]')::jsonb as access
+    from spaces;
+
 -- The display name comes from the person's latest token.
 create table people (
     issuer text not null,
@@ -117,5 +140,7 @@ drop table agents;
 drop table mcp_servers;
 drop table providers;
 drop table people;
+drop view space_access;
+drop table access_rules;
 drop table spaces;
 drop table schema_floor;

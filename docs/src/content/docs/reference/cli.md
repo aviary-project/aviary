@@ -48,6 +48,7 @@ show the API's fields.
 | --- | --- |
 | `aviary harnesses list` | Lists the harnesses that agents can use. |
 | `aviary spaces list`, `create`, `delete` | Lists the [spaces](../operate/spaces.md) that you see, with your role in each, creates one, or deletes one with all that is in it. |
+| `aviary access-rules list`, `get`, `create`, `update`, `delete` | Decides [who uses a space](../operate/spaces.md#who-uses-a-space): `--space` names it, or it is `default`. `create` and `update` take `--role`, `--claim` and `--value`, repeatable. |
 | `aviary providers list`, `get`, `create`, `update`, `delete` | Registers [model providers](../use/model-providers.md). |
 | `aviary mcp list`, `get`, `create`, `update`, `delete` | Registers [MCP servers](../use/mcp-servers.md). |
 | `aviary agents list`, `get`, `create`, `update`, `delete` | Registers [agents](../use/agents.md). |

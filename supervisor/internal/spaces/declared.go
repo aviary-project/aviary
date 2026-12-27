@@ -20,7 +20,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
 
-	"aviary/supervisor/internal/auth"
+	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/vault"
 )
@@ -37,64 +37,112 @@ const Name = "space"
 // copy of the Spaces may be behind.
 const Finalizer = "aviary.io/registry"
 
-// Reconciler makes the spaces that the Space resources of the cluster declare,
-// and deletes them with their Spaces. Every Supervisor runs one.
+// applying limits how long a Supervisor holds a space to read what is declared
+// and to write that.
+const applying = 10 * time.Second
+
+// tellers is how many spaces have their resources told at once.
+const tellers = 4
+
+// Reconciler makes the spaces, and what they hold, what the resources of the
+// cluster declare: those of a namespace declare the space of its name. Every
+// Supervisor runs one.
 type Reconciler struct {
 	registry *Registry
-	declared dynamic.NamespaceableResourceInterface
-	informer cache.SharedIndexInformer
-	// queue holds the names of spaces, which are those of the Spaces'
-	// namespaces.
-	queue workqueue.TypedRateLimitingInterface[string]
+	client   dynamic.Interface
+	// copies are this Supervisor's copies of the resources: of the Spaces, and
+	// of each of kinds.
+	copies map[schema.GroupVersionResource]cache.SharedIndexInformer
+	// queue holds the names of the spaces to look at, and telling those whose
+	// outcomes are to be told to their resources. That is apart, since what a
+	// space needs may take long to answer.
+	queue, telling workqueue.TypedRateLimitingInterface[string]
+	// outcomes are the last outcomes of the spaces, by their names.
+	mu       sync.Mutex
+	outcomes map[string]outcome
 	// stores reads the secret stores that the Spaces declare, to report
 	// whether they can be read.
 	stores *vault.Reader
 }
 
-// Follow returns the reconciler of the Spaces of the cluster. stores reads the
-// secret stores that they declare.
+// Follow returns the reconciler of the resources of the cluster that client
+// reaches. stores reads the secret stores that the Spaces declare.
 func Follow(registry *Registry, client dynamic.Interface, stores *vault.Reader) *Reconciler {
 	r := &Reconciler{
-		registry: registry,
-		declared: client.Resource(Resource),
-		informer: dynamicinformer.NewDynamicSharedInformerFactory(client, 0).ForResource(Resource).Informer(),
-		queue:    workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
-		stores:   stores,
+		registry: registry, client: client, copies: map[schema.GroupVersionResource]cache.SharedIndexInformer{},
+		queue:   workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
+		telling: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
+		stores:  stores, outcomes: map[string]outcome{},
 	}
-	r.Watch(r.queue.Add)
+	factory := dynamicinformer.NewDynamicSharedInformerFactory(client, 0)
+	resources := []schema.GroupVersionResource{Resource}
+	for _, kind := range kinds {
+		resources = append(resources, kind.resource)
+	}
+	for _, resource := range resources {
+		r.copies[resource] = factory.ForResource(resource).Informer()
+		r.watch(resource, r.queue.Add)
+	}
 	return r
 }
 
-// HasSynced reports whether the initial list of Space declarations
-// is available for role and secret store lookups.
-func (r *Reconciler) HasSynced() bool { return r.informer.HasSynced() }
-
-// Watch calls changed with the name of the space of each Space as the Space is
-// made, changes or goes.
-func (r *Reconciler) Watch(changed func(name string)) {
+// watch calls changed with the namespace of each of the resources as it is made,
+// changes or goes, but not as only its status changes.
+func (r *Reconciler) watch(resource schema.GroupVersionResource, changed func(namespace string)) {
 	tell := func(object any) {
-		if space, err := cache.DeletionHandlingObjectToName(object); err == nil {
-			changed(space.Namespace)
+		if of, err := cache.DeletionHandlingObjectToName(object); err == nil {
+			changed(of.Namespace)
 		}
 	}
-	_, _ = r.informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc:    tell,
-		UpdateFunc: func(_, object any) { tell(object) },
+	_, _ = r.copies[resource].AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: tell,
+		UpdateFunc: func(before, after any) {
+			if !sameButStatus(before.(*unstructured.Unstructured), after.(*unstructured.Unstructured)) {
+				tell(after)
+			}
+		},
 		DeleteFunc: tell,
 	})
 }
 
-// Run follows the Spaces until ctx is done.
+// sameButStatus reports whether the resource declares the same as before.
+func sameButStatus(before, after *unstructured.Unstructured) bool {
+	return before.GetUID() == after.GetUID() && before.GetGeneration() == after.GetGeneration() &&
+		before.GetDeletionTimestamp().Equal(after.GetDeletionTimestamp()) && slices.Equal(before.GetFinalizers(), after.GetFinalizers())
+}
+
+// HasSynced reports whether this Supervisor has its first copy of the
+// resources, without which it does not know the secret stores of the spaces.
+func (r *Reconciler) HasSynced() bool {
+	for _, informer := range r.copies {
+		if !informer.HasSynced() {
+			return false
+		}
+	}
+	return true
+}
+
+// Watch calls changed with the name of the space of each Space as the Space is
+// made, changes or goes.
+func (r *Reconciler) Watch(changed func(name string)) { r.watch(Resource, changed) }
+
+// Run follows the resources until ctx is done.
 func (r *Reconciler) Run(ctx context.Context) {
 	var workers sync.WaitGroup
 	defer workers.Wait()
 	// Wake a worker blocked in Get before waiting for it.
 	defer r.queue.ShutDown()
-	workers.Go(func() { r.informer.RunWithContext(ctx) })
-	if !cache.WaitForCacheSync(ctx.Done(), r.informer.HasSynced) {
+	defer r.telling.ShutDown()
+	for _, informer := range r.copies {
+		workers.Go(func() { informer.RunWithContext(ctx) })
+	}
+	if !cache.WaitForCacheSync(ctx.Done(), r.HasSynced) {
 		return
 	}
-	workers.Go(func() { r.work(ctx) })
+	workers.Go(func() { work(ctx, r.queue, "make a space what is declared", r.reconcile) })
+	for range tellers {
+		workers.Go(func() { work(ctx, r.telling, "tell the resources of a space", r.tell) })
+	}
 	ticker := time.NewTicker(r.registry.every)
 	defer ticker.Stop()
 	for {
@@ -107,42 +155,272 @@ func (r *Reconciler) Run(ctx context.Context) {
 	}
 }
 
-// lookAgain queues every Space, and every space whose Space is gone.
+// lookAgain queues every namespace with resources, and every space that was
+// declared.
 func (r *Reconciler) lookAgain(ctx context.Context) {
-	for _, name := range r.informer.GetIndexer().ListIndexFuncValues(cache.NamespaceIndex) {
-		r.queue.Add(name)
+	names := map[string]bool{}
+	for _, informer := range r.copies {
+		for _, name := range informer.GetIndexer().ListIndexFuncValues(cache.NamespaceIndex) {
+			names[name] = true
+		}
 	}
 	spaces, err := r.registry.store.Spaces(ctx)
 	if err != nil {
 		slog.ErrorContext(ctx, "list spaces", "error", err)
-		return
 	}
 	for _, space := range spaces {
-		if space.Declared && r.seen(space.Name) == nil {
-			r.queue.Add(space.Name)
+		if space.Declared {
+			names[space.Name] = true
 		}
+	}
+	for name := range names {
+		r.queue.Add(name)
 	}
 }
 
-func (r *Reconciler) work(ctx context.Context) {
+// work does what the queue is for with each of its names, until it shuts down.
+func work(ctx context.Context, queue workqueue.TypedRateLimitingInterface[string], what string, do func(context.Context, string) error) {
 	for ctx.Err() == nil {
-		name, shutdown := r.queue.Get()
+		name, shutdown := queue.Get()
 		if shutdown {
 			return
 		}
-		if err := r.reconcile(ctx, name); err != nil && ctx.Err() == nil {
-			slog.WarnContext(ctx, "reconcile space", "space", name, "error", err)
-			r.queue.AddRateLimited(name)
+		if err := do(ctx, name); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, what, "space", name, "error", err)
+			queue.AddRateLimited(name)
 		} else {
-			r.queue.Forget(name)
+			queue.Forget(name)
 		}
-		r.queue.Done(name)
+		queue.Done(name)
 	}
+}
+
+// declaration is what the resources of a namespace declare.
+type declaration struct {
+	// space is the Space, or nil if there is none.
+	space *unstructured.Unstructured
+	// held are the resources of each of kinds, in its order.
+	held [][]*unstructured.Unstructured
+}
+
+// copied returns the declaration of the named space in this Supervisor's copies.
+func (r *Reconciler) copied(name string) declaration {
+	of := func(resource schema.GroupVersionResource) []*unstructured.Unstructured {
+		// The index is there, and the store of an informer has no errors.
+		objects, _ := r.copies[resource].GetIndexer().ByIndex(cache.NamespaceIndex, name)
+		resources := make([]*unstructured.Unstructured, len(objects))
+		for i, object := range objects {
+			resources[i], _ = object.(*unstructured.Unstructured)
+		}
+		return resources
+	}
+	var copied declaration
+	for _, space := range of(Resource) {
+		if space.GetName() == Name {
+			copied.space = space
+		}
+	}
+	for _, kind := range kinds {
+		copied.held = append(copied.held, of(kind.resource))
+	}
+	return copied
+}
+
+// read returns the declaration of the named space as it is in the cluster now.
+// Without a Space, and with one that goes, the rest declares nothing, and is not
+// read.
+func (r *Reconciler) read(ctx context.Context, name string) (declaration, error) {
+	now := declaration{held: make([][]*unstructured.Unstructured, len(kinds))}
+	space, err := r.client.Resource(Resource).Namespace(name).Get(ctx, Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return now, nil
+	}
+	if err != nil {
+		return now, err
+	}
+	if now.space = space; now.going() {
+		return now, nil
+	}
+	for i, kind := range kinds {
+		listed, err := r.client.Resource(kind.resource).Namespace(name).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return now, err
+		}
+		for at := range listed.Items {
+			now.held[i] = append(now.held[i], &listed.Items[at])
+		}
+	}
+	return now, nil
+}
+
+// holds reports whether there are resources besides the Space.
+func (d declaration) holds() bool {
+	return slices.ContainsFunc(d.held, func(of []*unstructured.Unstructured) bool { return len(of) > 0 })
+}
+
+// going reports whether the Space is being deleted.
+func (d declaration) going() bool {
+	return d.space != nil && d.space.GetDeletionTimestamp() != nil
+}
+
+// waits reports whether the Space, once deleted, waits for a Supervisor.
+func (d declaration) waits() bool {
+	return d.space != nil && slices.Contains(d.space.GetFinalizers(), Finalizer)
+}
+
+// changes returns what to write so that the space holds what the declaration has
+// of it, and why some of the resources cannot be, by each of kinds.
+func (d declaration) changes(space store.Space) (changes []change, refused []map[string]error) {
+	for i, kind := range kinds {
+		of, why := kind.changes(space, d.held[i])
+		changes, refused = append(changes, of...), append(refused, why)
+	}
+	return changes, refused
+}
+
+// matches reports whether the space, if found, is what the declaration makes of
+// it.
+func (d declaration) matches(space store.Space, found bool) bool {
+	switch {
+	case d.space == nil:
+		return !found || !space.Declared
+	case d.going():
+		return !d.waits()
+	case !found || !space.Declared || !d.waits():
+		return false
+	}
+	changes, _ := d.changes(space)
+	return len(changes) == 0
+}
+
+// errNamespace is ErrName for a Space, whose space would have the name of its
+// namespace.
+var errNamespace = fmt.Errorf("no space can have the name of this namespace: %w", ErrName)
+
+// reconcile makes the named space what its namespace declares, and has the
+// resources told how that went.
+func (r *Reconciler) reconcile(ctx context.Context, name string) error {
+	declared := r.copied(name)
+	if declared.space != nil && !named(name) {
+		// To try again does not help.
+		r.ended(name, outcome{declared: declared, failure: errNamespace})
+		return nil
+	}
+	space, err := r.registry.store.SpaceNamed(ctx, name)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if !declared.matches(space, err == nil) {
+		now, applied, err := r.apply(ctx, name)
+		if errors.Is(err, capacity.ErrBusy) {
+			// Whoever changes the space has nothing to do with what is declared.
+			return err
+		}
+		if err != nil {
+			r.ended(name, outcome{declared: declared, space: space, failure: err})
+			return err
+		}
+		declared, space = now, applied
+	}
+	r.ended(name, outcome{declared: declared, space: space})
+	return nil
+}
+
+// apply makes the named space what its namespace declares now, while no other
+// Supervisor changes the space, and returns both. Going by this Supervisor's
+// copies, which may be behind, could make a space again that another has just
+// deleted.
+func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, space store.Space, err error) {
+	ctx, done := context.WithTimeout(ctx, applying)
+	defer done()
+	const (
+		created  = "space created"
+		taken    = "a Space declares the space from now on"
+		released = "no Space declares the space any more: it is managed by hand from now on"
+		deleted  = "space deleted"
+	)
+	var did string
+	err = r.registry.store.LockSpace(ctx, name, func(ctx context.Context, locked store.LockedSpace) error {
+		if now, err = r.read(ctx, name); err != nil {
+			return err
+		}
+		space, err = locked.Space(ctx)
+		found := !errors.Is(err, store.ErrNotFound)
+		switch {
+		case err != nil && found:
+			return err
+		case now.space == nil && found && space.Declared:
+			did, space.Declared = released, false
+			return locked.Declare(ctx, space.ID, false)
+		case now.going() && now.waits() && found && space.Declared:
+			did = deleted
+			return locked.Delete(ctx, space.ID)
+		case now.space == nil, now.going():
+			// What has the name was made by hand, if anything has. The own space of
+			// a Space that goes is deleted already, or it never took one over.
+			return nil
+		}
+		// Before the space is the Space's, so that no Space goes with its space
+		// left.
+		if !now.waits() {
+			if now.space, err = r.setFinalizers(ctx, now.space, append(now.space.GetFinalizers(), Finalizer)); err != nil {
+				return err
+			}
+		}
+		var isNew bool
+		if space, isNew, err = create(ctx, locked, name, true); err != nil {
+			return err
+		}
+		switch {
+		case isNew:
+			did = created
+		case !space.Declared:
+			did, space.Declared = taken, true
+			if err := locked.Declare(ctx, space.ID, true); err != nil {
+				return err
+			}
+		}
+		changes, _ := now.changes(space)
+		for _, change := range changes {
+			if err := change(ctx, locked); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return declaration{}, space, err
+	}
+	if did != "" {
+		slog.InfoContext(ctx, did, "space", name, "atespace", space.Atespace)
+	}
+	if did == deleted {
+		r.registry.wake()
+	}
+	if now.going() && now.waits() {
+		// What is left of the space does not keep the Space.
+		others := slices.DeleteFunc(now.space.GetFinalizers(), func(finalizer string) bool { return finalizer == Finalizer })
+		if _, err := r.setFinalizers(ctx, now.space, others); err != nil && !apierrors.IsNotFound(err) {
+			return now, space, err
+		}
+	}
+	return now, space, nil
+}
+
+// setFinalizers replaces the finalizers of the Space, unless it has changed
+// since it was read, and returns it as it is then.
+func (r *Reconciler) setFinalizers(ctx context.Context, space *unstructured.Unstructured, finalizers []string) (*unstructured.Unstructured, error) {
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
+		"resourceVersion": space.GetResourceVersion(), "finalizers": finalizers,
+	}})
+	if err != nil {
+		return nil, err
+	}
+	return r.client.Resource(Resource).Namespace(space.GetNamespace()).Patch(ctx, Name, types.MergePatchType, patch, metav1.PatchOptions{})
 }
 
 // Spec is what a Space declares.
 type Spec struct {
-	auth.Roles
 	SecretProvider *SecretProvider `json:"secretProvider,omitempty"`
 }
 
@@ -151,314 +429,41 @@ type SecretProvider struct {
 	Vault *vault.Store `json:"vault,omitempty"`
 }
 
-// Store returns the space's secret store, if it declares one.
-func (s Spec) Store() (vault.Store, bool) {
-	if s.SecretProvider == nil || s.SecretProvider.Vault == nil {
-		return vault.Store{}, false
-	}
-	return *s.SecretProvider.Vault, true
-}
-
-// specOf returns what the Space declares.
-func specOf(declared *unstructured.Unstructured) (Spec, error) {
-	fields, _, _ := unstructured.NestedMap(declared.Object, "spec")
-	encoded, err := json.Marshal(fields)
-	if err != nil {
-		return Spec{}, err
-	}
-	var spec Spec
-	if err := json.Unmarshal(encoded, &spec); err != nil {
-		return Spec{}, err
-	}
-	if store, found := spec.Store(); found && store.Token.SecretRef != nil {
-		store.Token.SecretRef.Namespace = declared.GetNamespace()
-	}
-	return spec, nil
-}
-
 // storeOf returns the secret store that the Space declares, if it declares
 // one.
-func storeOf(declared *unstructured.Unstructured) (vault.Store, bool) {
-	spec, err := specOf(declared)
-	if err != nil {
+func storeOf(space *unstructured.Unstructured) (vault.Store, bool) {
+	var spec Spec
+	if err := specOf(space, &spec); err != nil {
+		slog.Warn("read the spec of a space", "space", space.GetNamespace(), "error", err)
 		return vault.Store{}, false
 	}
-	return spec.Store()
-}
-
-// seen returns the Space of the named space in this Supervisor's copy of the
-// cluster, or nil if there is none.
-func (r *Reconciler) seen(name string) *unstructured.Unstructured {
-	// The store of an informer has no errors.
-	object, _, _ := r.informer.GetStore().GetByKey(name + "/" + Name)
-	declared, _ := object.(*unstructured.Unstructured)
-	return declared
-}
-
-// declaredSpec returns what the Space of the named space declares. A space
-// without a Space declares nothing. Each request reads it anew, so that a
-// change applies within seconds.
-func (r *Reconciler) declaredSpec(name string) Spec {
-	declared := r.seen(name)
-	if declared == nil {
-		return Spec{}
+	if spec.SecretProvider == nil || spec.SecretProvider.Vault == nil {
+		return vault.Store{}, false
 	}
-	spec, err := specOf(declared)
+	declared := *spec.SecretProvider.Vault
+	if declared.Token.SecretRef != nil {
+		declared.Token.SecretRef.Namespace = space.GetNamespace()
+	}
+	return declared, true
+}
+
+// specOf reads the resource's spec.
+func specOf(resource *unstructured.Unstructured, into any) error {
+	fields, _, _ := unstructured.NestedMap(resource.Object, "spec")
+	encoded, err := json.Marshal(fields)
 	if err != nil {
-		slog.Warn("read the spec of a space", "space", name, "error", err)
-		return Spec{}
+		return err
 	}
-	return spec
+	return json.Unmarshal(encoded, into)
 }
 
-// Roles returns the rules of the roles in the named space, as its Space
-// declares them in spec.editors and spec.members.
-func (r *Reconciler) Roles(name string) auth.Roles {
-	return r.declaredSpec(name).Roles
-}
-
-// Store returns the secret store of the named space, as its Space declares
-// it in spec.secretProvider.
+// Store returns the secret store of the named space, as its Space declares it in
+// spec.secretProvider. Each request reads it anew, so that a change applies
+// within seconds.
 func (r *Reconciler) Store(name string) (vault.Store, bool) {
-	return r.declaredSpec(name).Store()
-}
-
-// errNamespace is ErrName for a Space, whose space would have the name of its
-// namespace.
-var errNamespace = fmt.Errorf("no space can have the name of this namespace: %w", ErrName)
-
-// reconcile makes the named space match its Space: there once there is one,
-// deleted once that is being deleted, and managed by hand once it is gone.
-func (r *Reconciler) reconcile(ctx context.Context, name string) error {
-	declared := r.seen(name)
-	if declared != nil && declared.GetDeletionTimestamp() != nil {
-		return r.delete(ctx, name)
+	space := r.copied(name).space
+	if space == nil {
+		return vault.Store{}, false
 	}
-	if declared != nil && !named(name) {
-		// To try again does not help.
-		_ = r.failed(ctx, declared, errNamespace)
-		return nil
-	}
-	space, err := r.registry.store.SpaceNamed(ctx, name)
-	missing := errors.Is(err, store.ErrNotFound)
-	if declared == nil {
-		if missing || err == nil && !space.Declared {
-			return nil
-		}
-		return errors.Join(err, r.release(ctx, name))
-	}
-	if missing || err == nil && (!space.Declared || !held(declared)) {
-		space, err = r.declare(ctx, name)
-	}
-	if err != nil {
-		return r.failed(ctx, declared, err)
-	}
-	if err := r.registry.atespaces.CreateAtespace(ctx, space.Atespace); err != nil {
-		return r.failed(ctx, declared, err)
-	}
-	return r.ready(ctx, declared, space.Atespace)
-}
-
-// held reports whether the Space, once deleted, waits for a Supervisor.
-func held(declared *unstructured.Unstructured) bool {
-	return slices.Contains(declared.GetFinalizers(), Finalizer)
-}
-
-// change calls do with the Space of the named space as it is now, or nil if
-// there is none, while no other Supervisor changes the space. Going by this
-// Supervisor's copy, which may be behind, could make a space again that another
-// has just deleted.
-func (r *Reconciler) change(ctx context.Context, name string, do func(context.Context, *unstructured.Unstructured, store.LockedSpace) error) error {
-	ctx, done := context.WithTimeout(ctx, changing)
-	defer done()
-	return r.registry.store.LockSpace(ctx, name, func(ctx context.Context, locked store.LockedSpace) error {
-		declared, err := r.declared.Namespace(name).Get(ctx, Name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			return do(ctx, nil, locked)
-		}
-		if err != nil {
-			return err
-		}
-		return do(ctx, declared, locked)
-	})
-}
-
-// errGone means that the Space is gone or being deleted, which this Supervisor's
-// copy does not have yet.
-var errGone = errors.New("the Space is deleted")
-
-// declare creates the named space, or takes it over if it is managed by hand,
-// and has its Space wait for a Supervisor once it is deleted.
-func (r *Reconciler) declare(ctx context.Context, name string) (store.Space, error) {
-	var space store.Space
-	var created, taken bool
-	err := r.change(ctx, name, func(ctx context.Context, declared *unstructured.Unstructured, locked store.LockedSpace) (err error) {
-		if declared == nil || declared.GetDeletionTimestamp() != nil {
-			return errGone
-		}
-		// Before the space is the Space's, so that no Space goes with its space
-		// left.
-		if !held(declared) {
-			if err := r.setFinalizers(ctx, declared, append(declared.GetFinalizers(), Finalizer)); err != nil {
-				return err
-			}
-		}
-		if space, created, err = create(ctx, locked, name, true); err != nil || space.Declared {
-			return err
-		}
-		space.Declared, taken = true, true
-		return locked.Declare(ctx, space.ID, true)
-	})
-	switch {
-	case err != nil:
-	case created:
-		slog.InfoContext(ctx, "space created", "space", name, "atespace", space.Atespace)
-	case taken:
-		slog.InfoContext(ctx, "a Space declares the space from now on", "space", name)
-	}
-	return space, err
-}
-
-// release leaves the named space, which no Space declares any more, to be
-// managed by hand.
-func (r *Reconciler) release(ctx context.Context, name string) error {
-	released := false
-	err := r.change(ctx, name, func(ctx context.Context, declared *unstructured.Unstructured, locked store.LockedSpace) error {
-		space, err := locked.Space(ctx)
-		if declared != nil || errors.Is(err, store.ErrNotFound) || err == nil && !space.Declared {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		released = true
-		return locked.Declare(ctx, space.ID, false)
-	})
-	if err == nil && released {
-		slog.WarnContext(ctx, "no Space declares the space any more: it is managed by hand from now on", "space", name)
-	}
-	return err
-}
-
-// delete deletes the named space, whose Space is being deleted, and lets the
-// Space go. What is left of the space does not keep the Space.
-func (r *Reconciler) delete(ctx context.Context, name string) error {
-	var waiting *unstructured.Unstructured
-	deleted := false
-	err := r.change(ctx, name, func(ctx context.Context, declared *unstructured.Unstructured, locked store.LockedSpace) error {
-		if declared == nil || declared.GetDeletionTimestamp() == nil || !held(declared) {
-			// Another Supervisor was first.
-			return nil
-		}
-		waiting = declared
-		space, err := locked.Space(ctx)
-		if errors.Is(err, store.ErrNotFound) || err == nil && !space.Declared {
-			// What has the name was made by hand, if anything has: the Space's own
-			// is deleted already, or it never took one over.
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		deleted = true
-		return locked.Delete(ctx, space.ID)
-	})
-	if err != nil || waiting == nil {
-		return err
-	}
-	if deleted {
-		slog.InfoContext(ctx, "space deleted", "space", name)
-		r.registry.wake()
-	}
-	others := slices.DeleteFunc(waiting.GetFinalizers(), func(finalizer string) bool { return finalizer == Finalizer })
-	if err := r.setFinalizers(ctx, waiting, others); err != nil && !apierrors.IsNotFound(err) {
-		return err
-	}
-	return nil
-}
-
-// setFinalizers replaces the finalizers of the Space, unless it has changed
-// since it was read.
-func (r *Reconciler) setFinalizers(ctx context.Context, declared *unstructured.Unstructured, finalizers []string) error {
-	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
-		"resourceVersion": declared.GetResourceVersion(), "finalizers": finalizers,
-	}})
-	if err != nil {
-		return err
-	}
-	_, err = r.declared.Namespace(declared.GetNamespace()).Patch(ctx, Name, types.MergePatchType, patch, metav1.PatchOptions{})
-	return err
-}
-
-// status is the status of a Space.
-type status struct {
-	Atespace   string             `json:"atespace,omitempty"`
-	Conditions []metav1.Condition `json:"conditions"`
-}
-
-// ready records on the Space that its space is ready, in the atespace, and
-// whether the Supervisors read the secret store that it declares, if it
-// declares one.
-func (r *Reconciler) ready(ctx context.Context, declared *unstructured.Unstructured, atespace string) error {
-	conditions := []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready"}}
-	if store, found := storeOf(declared); found {
-		read := metav1.Condition{Type: "SecretProviderReady", Status: metav1.ConditionTrue, Reason: "Read"}
-		if _, err := r.stores.Values(ctx, store); err != nil {
-			read.Status, read.Reason, read.Message = metav1.ConditionFalse, "Failed", err.Error()
-		}
-		conditions = append(conditions, read)
-	}
-	return r.report(ctx, declared, atespace, conditions...)
-}
-
-// failed records on the Space why its space is not ready, and returns the
-// error.
-func (r *Reconciler) failed(ctx context.Context, declared *unstructured.Unstructured, err error) error {
-	atespace, _, _ := unstructured.NestedString(declared.Object, "status", "atespace")
-	failure := metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "Failed", Message: err.Error()}
-	if reported := r.report(ctx, declared, atespace, failure); reported != nil {
-		slog.WarnContext(ctx, "report the status of a space", "space", declared.GetNamespace(), "error", reported)
-	}
-	return err
-}
-
-// report patches the Space's status to the atespace and the conditions,
-// unless it already says the same.
-func (r *Reconciler) report(ctx context.Context, declared *unstructured.Unstructured, atespace string, conditions ...metav1.Condition) error {
-	var current status
-	if raw, found, _ := unstructured.NestedMap(declared.Object, "status"); found {
-		if encoded, err := json.Marshal(raw); err == nil {
-			_ = json.Unmarshal(encoded, &current)
-		}
-	}
-	same := current.Atespace == atespace && len(current.Conditions) == len(conditions)
-	for i := range conditions {
-		condition := &conditions[i]
-		condition.ObservedGeneration, condition.LastTransitionTime = declared.GetGeneration(), metav1.Now()
-		had := slices.IndexFunc(current.Conditions, func(had metav1.Condition) bool { return had.Type == condition.Type })
-		if had < 0 {
-			same = false
-			continue
-		}
-		before := current.Conditions[had]
-		if before.Status == condition.Status {
-			condition.LastTransitionTime = before.LastTransitionTime
-		}
-		if before.Status != condition.Status || before.Reason != condition.Reason || before.Message != condition.Message ||
-			before.ObservedGeneration != condition.ObservedGeneration {
-			same = false
-		}
-	}
-	if same {
-		return nil
-	}
-	patch, err := json.Marshal(map[string]any{"status": status{Atespace: atespace, Conditions: conditions}})
-	if err != nil {
-		return err
-	}
-	_, err = r.declared.Namespace(declared.GetNamespace()).Patch(ctx, Name, types.MergePatchType, patch, metav1.PatchOptions{}, "status")
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	return err
+	return storeOf(space)
 }

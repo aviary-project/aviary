@@ -1158,6 +1158,29 @@ func (q *Queries) DelegationDepth(ctx context.Context, arg DelegationDepthParams
 	return depth, err
 }
 
+const deleteAccessRule = `-- name: DeleteAccessRule :exec
+delete from access_rules where space_id = $1 and name = $2
+`
+
+type DeleteAccessRuleParams struct {
+	SpaceID uuid.UUID
+	Name    string
+}
+
+func (q *Queries) DeleteAccessRule(ctx context.Context, arg DeleteAccessRuleParams) error {
+	_, err := q.db.Exec(ctx, deleteAccessRule, arg.SpaceID, arg.Name)
+	return err
+}
+
+const deleteAccessRulesOfSpace = `-- name: DeleteAccessRulesOfSpace :exec
+delete from access_rules where space_id = $1
+`
+
+func (q *Queries) DeleteAccessRulesOfSpace(ctx context.Context, spaceID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteAccessRulesOfSpace, spaceID)
+	return err
+}
+
 const deleteAgent = `-- name: DeleteAgent :exec
 update agents set deleted_at = now() where id = $1 and deleted_at is null
 `
@@ -2418,12 +2441,12 @@ func (q *Queries) GetSession(ctx context.Context, id uuid.UUID) (Session, error)
 }
 
 const getSpace = `-- name: GetSpace :one
-select id, name, atespace, declared, created_at, deleted_at, emptied_at from spaces where id = $1
+select id, name, atespace, declared, created_at, deleted_at, emptied_at, access from space_access where id = $1
 `
 
-func (q *Queries) GetSpace(ctx context.Context, id uuid.UUID) (Space, error) {
+func (q *Queries) GetSpace(ctx context.Context, id uuid.UUID) (SpaceAccess, error) {
 	row := q.db.QueryRow(ctx, getSpace, id)
-	var i Space
+	var i SpaceAccess
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
@@ -2432,17 +2455,18 @@ func (q *Queries) GetSpace(ctx context.Context, id uuid.UUID) (Space, error) {
 		&i.CreatedAt,
 		&i.DeletedAt,
 		&i.EmptiedAt,
+		&i.Access,
 	)
 	return i, err
 }
 
 const getSpaceNamed = `-- name: GetSpaceNamed :one
-select id, name, atespace, declared, created_at, deleted_at, emptied_at from spaces where name = $1 and deleted_at is null
+select id, name, atespace, declared, created_at, deleted_at, emptied_at, access from space_access where name = $1 and deleted_at is null
 `
 
-func (q *Queries) GetSpaceNamed(ctx context.Context, name string) (Space, error) {
+func (q *Queries) GetSpaceNamed(ctx context.Context, name string) (SpaceAccess, error) {
 	row := q.db.QueryRow(ctx, getSpaceNamed, name)
-	var i Space
+	var i SpaceAccess
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
@@ -2451,6 +2475,7 @@ func (q *Queries) GetSpaceNamed(ctx context.Context, name string) (Space, error)
 		&i.CreatedAt,
 		&i.DeletedAt,
 		&i.EmptiedAt,
+		&i.Access,
 	)
 	return i, err
 }
@@ -4287,18 +4312,18 @@ func (q *Queries) ListSortedSessions(ctx context.Context, arg ListSortedSessions
 }
 
 const listSpaces = `-- name: ListSpaces :many
-select id, name, atespace, declared, created_at, deleted_at, emptied_at from spaces where deleted_at is null order by name
+select id, name, atespace, declared, created_at, deleted_at, emptied_at, access from space_access where deleted_at is null order by name
 `
 
-func (q *Queries) ListSpaces(ctx context.Context) ([]Space, error) {
+func (q *Queries) ListSpaces(ctx context.Context) ([]SpaceAccess, error) {
 	rows, err := q.db.Query(ctx, listSpaces)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Space
+	var items []SpaceAccess
 	for rows.Next() {
-		var i Space
+		var i SpaceAccess
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
@@ -4307,6 +4332,7 @@ func (q *Queries) ListSpaces(ctx context.Context) ([]Space, error) {
 			&i.CreatedAt,
 			&i.DeletedAt,
 			&i.EmptiedAt,
+			&i.Access,
 		); err != nil {
 			return nil, err
 		}
@@ -4913,12 +4939,15 @@ func (q *Queries) LockSession(ctx context.Context, id uuid.UUID) (Session, error
 }
 
 const lockSpace = `-- name: LockSpace :exec
-select set_config('idle_in_transaction_session_timeout', '30s', true),
-       pg_advisory_xact_lock(hashtextextended('aviary:space:' || current_schema() || ':' || $1::text, 0))
+with limits as materialized (
+    select set_config('idle_in_transaction_session_timeout', '30s', true), set_config('lock_timeout', '2s', true)
+)
+select pg_advisory_xact_lock(hashtextextended('aviary:space:' || current_schema() || ':' || $1::text, 0)) from limits
 `
 
 // Holds the space of the name, whether there is one or not, until the
-// transaction ends. A Supervisor that stops in between must not hold it.
+// transaction ends. A Supervisor that stops in between must not hold it, and
+// one that waits for it holds a connection meanwhile.
 func (q *Queries) LockSpace(ctx context.Context, name string) error {
 	_, err := q.db.Exec(ctx, lockSpace, name)
 	return err
@@ -5187,6 +5216,46 @@ from due where t.id = due.id
 func (q *Queries) PublishQuarantines(ctx context.Context, ids []uuid.UUID) error {
 	_, err := q.db.Exec(ctx, publishQuarantines, ids)
 	return err
+}
+
+const putAccessRule = `-- name: PutAccessRule :one
+insert into access_rules (space_id, name, role, claim, claim_values, declared)
+values ($1, $2, $3, $4, $5, $6)
+on conflict (space_id, name) do update set role = excluded.role, claim = excluded.claim, claim_values = excluded.claim_values,
+    declared = excluded.declared, updated_at = now()
+returning space_id, name, role, claim, claim_values, declared, created_at, updated_at
+`
+
+type PutAccessRuleParams struct {
+	SpaceID     uuid.UUID
+	Name        string
+	Role        string
+	Claim       string
+	ClaimValues []string
+	Declared    bool
+}
+
+func (q *Queries) PutAccessRule(ctx context.Context, arg PutAccessRuleParams) (AccessRule, error) {
+	row := q.db.QueryRow(ctx, putAccessRule,
+		arg.SpaceID,
+		arg.Name,
+		arg.Role,
+		arg.Claim,
+		arg.ClaimValues,
+		arg.Declared,
+	)
+	var i AccessRule
+	err := row.Scan(
+		&i.SpaceID,
+		&i.Name,
+		&i.Role,
+		&i.Claim,
+		&i.ClaimValues,
+		&i.Declared,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const quarantineTurn = `-- name: QuarantineTurn :execrows

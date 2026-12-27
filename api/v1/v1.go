@@ -144,6 +144,31 @@ type Spaces struct {
 	Editable bool `json:"editable,omitempty"`
 }
 
+// AccessRule gives a role in a space, where callers sign in, to the callers whose
+// token has one of the values in the claim.
+type AccessRule struct {
+	// Name is the rule's name in the space, which does not change: lowercase
+	// letters, digits and hyphens.
+	Name string `json:"name"`
+	// Role is "editor" or "member".
+	Role string `json:"role"`
+	// Claim is named as in the tokens, or by its dotted path if it is nested,
+	// such as realm_access.roles.
+	Claim  string   `json:"claim"`
+	Values []string `json:"values"`
+	// Declared is set if an AccessRule resource declares the rule, which is then
+	// changed and deleted only there.
+	Declared  bool      `json:"declared,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// AccessRules is the response that lists the access rules of a space, in the
+// order of their names.
+type AccessRules struct {
+	AccessRules []AccessRule `json:"access_rules"`
+}
+
 // Header is a header of the requests to a model provider or an MCP server.
 type Header struct {
 	// Name is the header's name, which is kept in lowercase.

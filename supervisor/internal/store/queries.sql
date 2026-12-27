@@ -1698,13 +1698,13 @@ where id = @id and @deadline::timestamptz <= statement_timestamp()
 returning status_changed_at;
 
 -- name: ListSpaces :many
-select * from spaces where deleted_at is null order by name;
+select * from space_access where deleted_at is null order by name;
 
 -- name: GetSpace :one
-select * from spaces where id = @id;
+select * from space_access where id = @id;
 
 -- name: GetSpaceNamed :one
-select * from spaces where name = @name and deleted_at is null;
+select * from space_access where name = @name and deleted_at is null;
 
 -- name: CreateSpace :one
 insert into spaces (id, name, atespace, declared) values (@id, @name, @atespace, @declared) returning *;
@@ -1712,11 +1712,27 @@ insert into spaces (id, name, atespace, declared) values (@id, @name, @atespace,
 -- name: DeclareSpace :exec
 update spaces set declared = @declared where id = @id;
 
+-- name: PutAccessRule :one
+insert into access_rules (space_id, name, role, claim, claim_values, declared)
+values (@space_id, @name, @role, @claim, @claim_values, @declared)
+on conflict (space_id, name) do update set role = excluded.role, claim = excluded.claim, claim_values = excluded.claim_values,
+    declared = excluded.declared, updated_at = now()
+returning *;
+
+-- name: DeleteAccessRule :exec
+delete from access_rules where space_id = @space_id and name = @name;
+
+-- name: DeleteAccessRulesOfSpace :exec
+delete from access_rules where space_id = @space_id;
+
 -- name: LockSpace :exec
 -- Holds the space of the name, whether there is one or not, until the
--- transaction ends. A Supervisor that stops in between must not hold it.
-select set_config('idle_in_transaction_session_timeout', '30s', true),
-       pg_advisory_xact_lock(hashtextextended('aviary:space:' || current_schema() || ':' || @name::text, 0));
+-- transaction ends. A Supervisor that stops in between must not hold it, and
+-- one that waits for it holds a connection meanwhile.
+with limits as materialized (
+    select set_config('idle_in_transaction_session_timeout', '30s', true), set_config('lock_timeout', '2s', true)
+)
+select pg_advisory_xact_lock(hashtextextended('aviary:space:' || current_schema() || ':' || @name::text, 0)) from limits;
 
 -- name: DeleteSpace :exec
 update spaces set deleted_at = now() where id = @id and deleted_at is null;

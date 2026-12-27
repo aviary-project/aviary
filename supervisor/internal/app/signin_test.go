@@ -39,6 +39,29 @@ func signingIn(t *testing.T) (*installation, *authtest.Issuer) {
 	return i, signInTo(t, i)
 }
 
+// make creates the space by hand.
+func (i *installation) make(name string) {
+	i.t.Helper()
+	storetest.Space(i.t, i.store, name)
+	if err := i.service.CreateAtespace(i.t.Context(), name); err != nil {
+		i.t.Fatal(err)
+	}
+}
+
+// allow gives the role in the space to the callers in one of the groups.
+func (i *installation) allow(space, role string, groups ...string) {
+	i.t.Helper()
+	if err := i.store.LockSpace(i.t.Context(), space, func(ctx context.Context, locked store.LockedSpace) error {
+		found, err := locked.Space(ctx)
+		if err == nil {
+			_, err = locked.PutAccessRule(ctx, found.ID, store.AccessRule{Name: role + "s", Role: role, Claim: "groups", Values: groups})
+		}
+		return err
+	}); err != nil {
+		i.t.Fatal(err)
+	}
+}
+
 // signInTo has the callers of the installation sign in with tokens of the
 // issuer that it returns, of whom those in the group aviary-admins
 // administer it.
@@ -213,12 +236,12 @@ func (s *supervisor) sendAs(token, agent string, message *a2a.Message) (*a2a.Tas
 // session of the space's agents. Only the owner sends messages.
 func TestRolesInSpaces(t *testing.T) {
 	t.Parallel()
-	i, client := declaring(t)
-	issuer := signInTo(t, i)
-	declare(t, client, "default", map[string]any{"members": groups("team-a")})
+	i, issuer := signingIn(t)
+	i.make("team-a")
+	i.allow("default", store.RoleMember, "team-a")
+	i.allow("team-a", store.RoleEditor, "team-a-leads")
+	i.allow("team-a", store.RoleMember, "team-a")
 	s := i.supervisor()
-	declare(t, client, "team-a", map[string]any{"editors": groups("team-a-leads"), "members": groups("team-a")})
-	eventually(t, "team-a is ready", func() bool { return atespaceOf(t, client, "team-a") != "" })
 	type caller struct{ name, token string }
 	as := func(name string, groups ...string) caller {
 		return caller{name, issuer.TokenWith(t, map[string]any{"sub": name, "groups": groups})}
@@ -535,7 +558,7 @@ func TestRolesInSpaces(t *testing.T) {
 func TestSessionAnswersAndCancellation(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	declare(t, i.cluster(), "default", map[string]any{"members": groups("team-a")})
+	i.allow("default", store.RoleMember, "team-a")
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
@@ -1072,7 +1095,7 @@ func TestTaskQuarantineScope(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
 	i, issuer := signingIn(t)
-	declare(t, i.cluster(), "default", map[string]any{"members": groups("members")})
+	i.allow("default", store.RoleMember, "members")
 	// Keep the driver from probing the overdue stops during the requests.
 	i.config.Sweep = time.Hour
 	open, err := i.store.SpaceNamed(ctx, "default")

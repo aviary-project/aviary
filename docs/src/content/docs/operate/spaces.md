@@ -15,8 +15,7 @@ aviary spaces create team-a
 ```
 
 Where callers [sign in](./sign-in.md#roles), only administrators create
-spaces, and only they use a space until you [declare](#declaring-a-space)
-who else does.
+spaces, and then say [who uses them](#who-uses-a-space).
 
 ## Declaring a space
 
@@ -44,8 +43,8 @@ kubectl get spaces --all-namespaces
 
 The Supervisors create the space and its atespace, and set the Space's
 condition `Ready`. If there is a space of the name already, the Space takes
-it over with all that is in it. A declared space is changed and deleted only
-through its Space.
+it over with all that is in it. A declared space is deleted only through its
+Space.
 
 Kubernetes RBAC on `spaces.aviary.io` decides who may declare and delete
 spaces, not Aviary. Whoever may create a Space in a namespace can take over
@@ -56,25 +55,36 @@ create or delete one by hand then.
 
 ## Who uses a space
 
-Where callers [sign in](./sign-in.md), a Space names its editors and
-members as rules that match claims:
+Where callers [sign in](./sign-in.md#roles), a space's access rules name its
+editors and members by the claims of their tokens. Administrators name the
+editors, and those the members:
+
+```bash
+aviary --space team-a access-rules create leads --role editor --claim groups --value team-a-leads
+aviary --space team-a access-rules create team --role member --claim groups --value team-a
+```
+
+`AccessRule` resources declare the rules of a declared space, in its
+namespace:
 
 ```yaml
 apiVersion: aviary.io/v1alpha1
-kind: Space
+kind: AccessRule
 metadata:
-  name: space
+  name: leads
   namespace: team-a
 spec:
-  editors:
-    - claim: groups
-      values: [team-a-leads]
-  members:
-    - claim: groups
-      values: [team-a]
+  role: Editor
+  claim: groups
+  values: [team-a-leads]
 ```
 
-Changes apply to the next request.
+A declared rule is changed only through its resource, and takes over a rule
+of its name that was made by hand. Changes apply to the next request.
+
+Kubernetes RBAC on `accessrules.aviary.io` decides who may declare rules.
+Whoever can create one in the namespace of a declared space can make
+themselves its editor.
 
 ## A space's secret store
 
@@ -149,8 +159,8 @@ delete the agents, providers and MCP servers, and then delete the atespace.
 This cannot be undone.
 
 In a new cluster that continues with the database of another, the spaces
-are still there. Until you declare them again, they have no editors, members
-or secret store, and administrators can delete them by hand.
+are still there, with their access rules. Until you declare them again, they
+have no secret store, and are changed and deleted by hand.
 
 Uninstalling the chart keeps the `Space` definition, so uninstalling does not
 delete spaces. To delete them as well, do that first: without a Supervisor, a

@@ -88,10 +88,34 @@ type Space struct {
 	// Atespace holds the sandboxes of the space's sessions.
 	Atespace string
 	// Declared is set if a Space declares the space.
-	Declared  bool
+	Declared bool
+	// Access are the rules that give callers roles in the space, in the order
+	// of their names. A deleted space has none.
+	Access    []AccessRule
 	CreatedAt time.Time
 	// DeletedAt is set if the space is deleted.
 	DeletedAt *time.Time
+}
+
+// The roles that access rules give.
+const (
+	RoleEditor = "editor"
+	RoleMember = "member"
+)
+
+// AccessRule gives a role in a space to the callers whose token has one of the
+// values in the claim.
+type AccessRule struct {
+	Name string `json:"name"`
+	// Role is RoleEditor or RoleMember.
+	Role   string   `json:"role"`
+	Claim  string   `json:"claim"`
+	Values []string `json:"claim_values"`
+	// Declared is set if an AccessRule declares the rule, in a space that is
+	// declared.
+	Declared  bool      `json:"declared"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Provider is a model provider: a model endpoint and what the requests to it

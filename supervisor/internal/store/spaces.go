@@ -2,11 +2,14 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/store/internal/db"
 )
 
@@ -19,28 +22,22 @@ func (s *Store) Spaces(ctx context.Context) ([]Space, error) {
 	}
 	spaces := make([]Space, len(rows))
 	for i, row := range rows {
-		spaces[i] = spaceFrom(row)
+		if spaces[i], err = spaceWithAccess(row, nil); err != nil {
+			return nil, err
+		}
 	}
 	return spaces, nil
 }
 
 // Space returns the space, also if it is deleted.
 func (s *Store) Space(ctx context.Context, id uuid.UUID) (Space, error) {
-	row, err := s.queries.GetSpace(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Space{}, ErrNotFound
-	}
-	return spaceFrom(row), err
+	return spaceWithAccess(s.queries.GetSpace(ctx, id))
 }
 
 // SpaceNamed returns the space with the name that is not deleted. It returns
 // ErrNotFound if there is none.
 func (s *Store) SpaceNamed(ctx context.Context, name string) (Space, error) {
-	row, err := s.queries.GetSpaceNamed(ctx, name)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Space{}, ErrNotFound
-	}
-	return spaceFrom(row), err
+	return spaceWithAccess(s.queries.GetSpaceNamed(ctx, name))
 }
 
 // LockedSpace is the space of a name, or that there is none, while no other
@@ -53,7 +50,8 @@ type LockedSpace struct {
 // LockSpace calls change while no other Supervisor changes the space of the
 // name, whether there is one or not, and commits what change wrote once it
 // returns without an error. change must not use the Store, whose connections
-// it holds one of.
+// it holds one of. LockSpace returns capacity.ErrBusy if others do not let go of
+// the space in time.
 func (s *Store) LockSpace(ctx context.Context, name string, change func(context.Context, LockedSpace) error) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -62,21 +60,27 @@ func (s *Store) LockSpace(ctx context.Context, name string, change func(context.
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
 	if err := queries.LockSpace(ctx, name); err != nil {
-		return err
+		return busy(err)
 	}
 	if err := change(ctx, LockedSpace{name: name, queries: queries}); err != nil {
-		return err
+		return busy(err)
 	}
 	return tx.Commit(ctx)
 }
 
+// busy returns capacity.ErrBusy in place of the error that a lock was not had in
+// time.
+func busy(err error) error {
+	var failure *pgconn.PgError
+	if errors.As(err, &failure) && failure.Code == "55P03" {
+		return capacity.ErrBusy
+	}
+	return err
+}
+
 // Space returns the space. It returns ErrNotFound if there is none.
 func (l LockedSpace) Space(ctx context.Context) (Space, error) {
-	row, err := l.queries.GetSpaceNamed(ctx, l.name)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Space{}, ErrNotFound
-	}
-	return spaceFrom(row), err
+	return spaceWithAccess(l.queries.GetSpaceNamed(ctx, l.name))
 }
 
 // Create creates the space, if there is none, with an atespace that no space
@@ -95,10 +99,31 @@ func (l LockedSpace) Declare(ctx context.Context, id uuid.UUID, declared bool) e
 	return l.queries.DeclareSpace(ctx, db.DeclareSpaceParams{ID: id, Declared: declared})
 }
 
-// Delete deletes the space with its agents, as DeleteAgent does. What is left
-// of the space is deleted next, until EmptySpace records that nothing is.
+// PutAccessRule creates the access rule in the space, or replaces the one of
+// its name.
+func (l LockedSpace) PutAccessRule(ctx context.Context, space uuid.UUID, rule AccessRule) (AccessRule, error) {
+	row, err := l.queries.PutAccessRule(ctx, db.PutAccessRuleParams{
+		SpaceID: space, Name: rule.Name, Role: rule.Role, Claim: rule.Claim, ClaimValues: rule.Values, Declared: rule.Declared,
+	})
+	return AccessRule{
+		Name: row.Name, Role: row.Role, Claim: row.Claim, Values: row.ClaimValues, Declared: row.Declared,
+		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+	}, err
+}
+
+// DeleteAccessRule deletes the access rule of the name in the space.
+func (l LockedSpace) DeleteAccessRule(ctx context.Context, space uuid.UUID, name string) error {
+	return l.queries.DeleteAccessRule(ctx, db.DeleteAccessRuleParams{SpaceID: space, Name: name})
+}
+
+// Delete deletes the space with its access rules and its agents, as DeleteAgent
+// does. What is left of the space is deleted next, until EmptySpace records that
+// nothing is.
 func (l LockedSpace) Delete(ctx context.Context, id uuid.UUID) error {
 	if err := l.queries.DeleteSpace(ctx, id); err != nil {
+		return err
+	}
+	if err := l.queries.DeleteAccessRulesOfSpace(ctx, id); err != nil {
 		return err
 	}
 	return l.queries.DeleteAgentsOfSpace(ctx, id)
@@ -143,6 +168,21 @@ func spaceFrom(row db.Space) Space {
 	return Space{
 		ID: row.ID, Name: row.Name, Atespace: row.Atespace, Declared: row.Declared, CreatedAt: row.CreatedAt, DeletedAt: row.DeletedAt,
 	}
+}
+
+// spaceWithAccess returns the space that a query returned, with its access
+// rules, or ErrNotFound if it returned none.
+func spaceWithAccess(row db.SpaceAccess, err error) (Space, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Space{}, ErrNotFound
+	}
+	if err != nil {
+		return Space{}, err
+	}
+	space := Space{
+		ID: row.ID, Name: row.Name, Atespace: row.Atespace, Declared: row.Declared, CreatedAt: row.CreatedAt, DeletedAt: row.DeletedAt,
+	}
+	return space, json.Unmarshal(row.Access, &space.Access)
 }
 
 // optionalID returns the column value for an ID that may be uuid.Nil: null

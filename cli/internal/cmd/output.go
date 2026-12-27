@@ -60,6 +60,14 @@ func decodeFile(path string, into any) error {
 	return nil
 }
 
+// yesOrNone returns "yes", or "-" if it is not so.
+func yesOrNone(so bool) string {
+	if so {
+		return "yes"
+	}
+	return "-"
+}
+
 // orNone returns value, or "-" if it is empty.
 func orNone(value string) string {
 	if value == "" {

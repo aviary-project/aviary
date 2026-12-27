@@ -1,6 +1,6 @@
 {{- $harnesses := include "aviary.harnesses" . }}
 # The Supervisors use this identity with Substrate and Kubernetes. They follow
-# the Spaces of every namespace and report their status.
+# the chart's resources in every namespace and report their status.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -21,10 +21,14 @@ metadata:
     {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
 rules:
   - apiGroups: [aviary.io]
-    resources: [spaces]
-    verbs: [get, list, watch, patch]
+    resources: [spaces, accessrules]
+    verbs: [get, list, watch]
+  # The finalizers of the Spaces.
   - apiGroups: [aviary.io]
-    resources: [spaces/status]
+    resources: [spaces]
+    verbs: [patch]
+  - apiGroups: [aviary.io]
+    resources: [spaces/status, accessrules/status]
     verbs: [patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

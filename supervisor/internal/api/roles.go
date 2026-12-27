@@ -41,28 +41,23 @@ func (a *api) allSpaces(ctx context.Context) bool {
 	return !a.signingIn() || callerOf(ctx).admin
 }
 
-// rolesOf returns the rules of the space's roles.
-func (a *api) rolesOf(space store.Space) auth.Roles {
-	if a.spaces.Declared == nil {
-		return auth.Roles{}
-	}
-	return a.spaces.Declared.Roles(space.Name)
-}
-
-// roleIn returns the role that the space's rules give the caller.
+// roleIn returns the greatest role that the space's access rules give the
+// caller.
 func (a *api) roleIn(ctx context.Context, space store.Space) role {
-	person := callerOf(ctx).person
+	person, has := callerOf(ctx).person, noRole
 	if person == nil {
-		return noRole
+		return has
 	}
-	roles := a.rolesOf(space)
-	switch {
-	case person.Matches(roles.Editors):
-		return editorRole
-	case person.Matches(roles.Members):
-		return memberRole
+	for _, rule := range space.Access {
+		gives := memberRole
+		if rule.Role == store.RoleEditor {
+			gives = editorRole
+		}
+		if gives > has && person.Matches([]auth.Rule{{Claim: rule.Claim, Values: rule.Values}}) {
+			has = gives
+		}
 	}
-	return noRole
+	return has
 }
 
 // Hide the space from callers without access. Those with a lesser
@@ -75,7 +70,14 @@ func (a *api) mayIn(ctx context.Context, spaceID uuid.UUID, need role) error {
 	if err != nil {
 		return err
 	}
+	return a.mayAs(ctx, space, need)
+}
+
+// mayAs is mayIn for a space that has been read.
+func (a *api) mayAs(ctx context.Context, space store.Space, need role) error {
 	switch has := a.roleIn(ctx, space); {
+	case a.allSpaces(ctx):
+		return nil
 	case has == noRole:
 		return errNotFound
 	case has < need:
