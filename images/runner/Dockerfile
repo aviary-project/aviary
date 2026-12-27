@@ -24,8 +24,13 @@ EOF
 WORKDIR /src
 COPY . .
 COPY --from=a2ui /src/a2ui/dist a2ui/dist
+# The builds of all checkouts share Cargo's output. Cargo goes by the times of
+# the files, and could take the runner of another checkout for this one's: the
+# touch has it compile this source. The lock keeps another build from putting
+# its runner there before this one is copied.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    touch src/main.rs && \
     cargo build --release --locked && \
     cp target/release/aviary-runner /aviary-runner
 
