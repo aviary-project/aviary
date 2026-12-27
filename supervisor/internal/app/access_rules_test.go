@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	kubetesting "k8s.io/client-go/testing"
 
@@ -189,6 +188,10 @@ func TestDeclaredAccessRules(t *testing.T) {
 		if status, code := s.refusedAs(admin, method, path+"/people", rule("member", "others")); status != http.StatusConflict || code != "declared" {
 			t.Errorf("%s of a declared rule: %d %s, want 409 declared", method, status, code)
 		}
+		// Who may not change it at all is told that.
+		if status, code := s.refusedAs(of("leads"), method, path+"/leads", rule("member", "others")); status != http.StatusForbidden {
+			t.Errorf("%s of a declared rule of the editors by one of them: %d %s, want 403", method, status, code)
+		}
 	}
 	var read v1.AccessRule
 	if s.requestAs(admin, "GET", path+"/people", "", &read); !read.Declared {
@@ -201,9 +204,7 @@ func TestDeclaredAccessRules(t *testing.T) {
 	if role := s.roleIn(of("members"), "team-a"); role != "member" {
 		t.Errorf("the role of the members after a rule that cannot be = %q, want member", role)
 	}
-	if err := client.Resource(spaces.AccessRules).Namespace("team-a").Delete(context.Background(), "people", metav1.DeleteOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	remove(t, client, spaces.AccessRules, "team-a", "people")
 	eventually(t, "the members lose their role", func() bool { return s.roleIn(of("members"), "team-a") == "" })
 	if role := s.roleIn(of("guests"), "team-a"); role != "member" {
 		t.Errorf("the role by the rule that was made by hand = %q, want member", role)
@@ -270,9 +271,7 @@ func TestAccessRulesThatCannotBeRead(t *testing.T) {
 		eventually(t, "the rule "+name+" applies", func() bool { return s.roleIn(of(name), "team-a") == "member" })
 	}
 	away.Store(true)
-	if err := client.Resource(spaces.AccessRules).Namespace("team-a").Delete(context.Background(), "dropped", metav1.DeleteOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	remove(t, client, spaces.AccessRules, "team-a", "dropped")
 	eventually(t, "the Space says that the rules cannot be read", func() bool {
 		status, why := condition(t, client, "team-a", "Ready")
 		return status == "False" && strings.Contains(why, "does not answer")
@@ -327,9 +326,7 @@ func TestAccessRulesBesideSilentSecretStores(t *testing.T) {
 	}
 	eventually(t, "the members have their role", func() bool { return s.roleIn(of("members"), "team-a") == "member" })
 	for _, namespace := range []string{"no-space", "team-a"} {
-		if err := client.Resource(spaces.AccessRules).Namespace(namespace).Delete(context.Background(), "people", metav1.DeleteOptions{}); err != nil {
-			t.Fatal(err)
-		}
+		remove(t, client, spaces.AccessRules, namespace, "people")
 	}
 	eventually(t, "the members lose their role", func() bool { return s.roleIn(of("members"), "team-a") == "" })
 	if left.Load() > 0 {

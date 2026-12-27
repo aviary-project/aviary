@@ -254,8 +254,8 @@ func (b lateBody) Read(p []byte) (int, error) {
 	return b.Reader.Read(p)
 }
 
-// A space that is deleted and made again while a request into it is on its way is
-// another one, into which nothing gets, and nothing into the old one.
+// A request into a space that is deleted and made again while it is on its way is
+// for the new one, and leaves nothing in the old one.
 func TestASpaceMadeAgainDuringARequest(t *testing.T) {
 	t.Parallel()
 	i := install(t)
@@ -280,20 +280,21 @@ func TestASpaceMadeAgainDuringARequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
-	var refused refusal
-	if err := json.NewDecoder(response.Body).Decode(&refused); err != nil || response.StatusCode != http.StatusPreconditionFailed || refused.Code != "changed" {
-		t.Errorf("PUT into a space that was made again meanwhile: %d %+v, want 412 changed", response.StatusCode, refused)
+	response.Body.Close()
+	if response.StatusCode != http.StatusCreated {
+		t.Errorf("PUT into a space that was made again meanwhile: status %d, want 201", response.StatusCode)
 	}
 	if i.space("team-a").ID == old.ID {
 		t.Fatal("the space was not made again")
 	}
-	s.refused(http.StatusNotFound, "GET", agent, "")
+	if status := s.request("GET", agent, "", nil); status != http.StatusOK {
+		t.Errorf("GET the agent in the new space: status %d, want 200", status)
+	}
 	eventually(t, "nothing is left of the old space", func() bool { return !i.service.Atespace(old.Atespace) })
 }
 
-// A PUT whose resource another changes while the API reads what it names, as in a
-// slow secret store, is refused, and so is one that is only to create it.
+// A PUT whose resource another creates while the API reads what it names, as in a
+// slow secret store, replaces that, unless it is only to create one.
 func TestAnotherChangeDuringARequest(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
@@ -303,7 +304,13 @@ func TestAnotherChangeDuringARequest(t *testing.T) {
 		w.Write([]byte(`{"data": {"data": {"key": "sk"}}}`))
 	}))
 	t.Cleanup(vault.Close)
-	for name, code := range map[string]string{"created": "exists", "put": "changed"} {
+	for name, want := range map[string]struct {
+		status int
+		url    string
+	}{
+		"created": {http.StatusPreconditionFailed, "https://theirs.example.com/v1"},
+		"put":     {http.StatusOK, "https://mine.example.com/v1"},
+	} {
 		s.create("secret-stores", `{"name": "`+name+`", "vault": {"address": "`+vault.URL+`", "path": "`+name+`", "token": {"value": "a-token"}}}`)
 		mine := `{"url": "https://mine.example.com/v1", "api_key": {"store_ref": {"name": "` + name + `", "key": "key"}}}`
 		request, err := http.NewRequest("PUT", s.api+models+name, strings.NewReader(mine))
@@ -318,15 +325,36 @@ func TestAnotherChangeDuringARequest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer response.Body.Close()
-		var refused refusal
-		if err := json.NewDecoder(response.Body).Decode(&refused); err != nil || response.StatusCode != http.StatusPreconditionFailed || refused.Code != code {
-			t.Errorf("PUT of the provider %s: %d %+v, want 412 %s", name, response.StatusCode, refused, code)
+		response.Body.Close()
+		if response.StatusCode != want.status {
+			t.Errorf("PUT of the provider %s: status %d, want %d", name, response.StatusCode, want.status)
 		}
 		var kept v1.Provider
-		if s.request("GET", models+name, "", &kept); kept.URL != "https://theirs.example.com/v1" {
-			t.Errorf("the provider %s = %+v, want the other's", name, kept)
+		if s.request("GET", models+name, "", &kept); kept.URL != want.url {
+			t.Errorf("the provider %s = %+v, want it at %s", name, kept, want.url)
 		}
+	}
+}
+
+// A secret that a PUT keeps is the one that is stored, for where that goes: if
+// another has the provider send another secret elsewhere meanwhile, it is not sent to
+// the URL of the PUT.
+func TestAStoredSecretDuringARequest(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	const models = "/v1/spaces/default/model-providers/models"
+	vault := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		s.request("PUT", models, `{"url": "https://theirs.example.com/v1", "api_key": {"secret": {"value": "sk-theirs"}}}`, nil)
+		w.Write([]byte(`{"data": {"data": {"key": "a"}}}`))
+	}))
+	t.Cleanup(vault.Close)
+	s.create("secret-stores", `{"name": "vault", "vault": {"address": "`+vault.URL+`", "path": "a", "token": {"value": "a-token"}}}`)
+	s.request("PUT", models, `{"url": "https://mine.example.com/v1", "api_key": {"secret": {"value": "sk-mine"}}}`, nil)
+	s.refused(http.StatusBadRequest, "PUT", models, `{"url": "https://mine.example.com/v1", "api_key": {"secret": {"stored": true}},
+		"headers": [{"name": "x-team", "store_ref": {"name": "vault", "key": "key"}}]}`)
+	var kept v1.Provider
+	if s.request("GET", models, "", &kept); kept.URL != "https://theirs.example.com/v1" || len(kept.Headers) > 0 {
+		t.Errorf("the provider = %+v, want the one that came meanwhile", kept)
 	}
 }
 

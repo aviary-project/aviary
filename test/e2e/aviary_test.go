@@ -1210,16 +1210,55 @@ func becomesReady(t *testing.T, what string, ready func() (status, message strin
 	}
 }
 
-// A Space makes a space, whose agents' sessions run, sleep and wake in its
-// atespace. Deleting its namespace deletes the space's agents and ends their
+// secretIn puts the Secret into the namespace, and lets the Supervisors read those
+// that are there.
+func secretIn(t *testing.T, namespace, name string, data map[string]string) {
+	t.Helper()
+	if _, err := cluster.CoreV1().Secrets(namespace).Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name}, StringData: data,
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cluster.RbacV1().RoleBindings(namespace).Create(ctx, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "aviary-secrets"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "aviary-secrets"},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "aviary-supervisor", Namespace: system}},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The resources of a namespace declare a space with all that is in it. Its agent
+// works with the model provider and the MCP server that they declare, whose key and
+// header are in a Secret there, and its sessions run, sleep and wake in the space's
+// atespace. Deleting the namespace deletes the space's agents and ends their
 // sessions, and the namespace goes once a Supervisor has seen to that.
 func spacesFollowDeclarations(t *testing.T) {
 	ctx := context.Background()
-	name := unique("team")
+	name, probe := unique("team"), unique("probe")
 	becomesReady(t, "the Space", declare(t, name))
+	inSecret := func(key string) map[string]any { return map[string]any{"name": "endpoints", "key": key} }
+	spec := map[string]any{"harness": harnesses[0], "provider": "mock", "model": "mock", "mcpServers": []any{"web"}}
+	ready := apply(t, name, "Agent", "reviewer", spec)
+	eventually(t, time.Minute, "the Agent did not say that its provider and its server are missing", func() bool {
+		_, message := ready()
+		return message == "the space has no model provider mock, no MCP server web"
+	})
+	secretIn(t, name, "endpoints", map[string]string{"model": mockKey, "authorization": "Bearer " + mockKey, "probe": probe})
+	apply(t, name, "ModelProvider", "mock", map[string]any{"url": mockURL, "apiKey": map[string]any{"secretRef": inSecret("model")}})
+	apply(t, name, "MCPServer", "web", map[string]any{"http": map[string]any{"url": "http://" + mcpHost + "/mcp", "headers": []any{
+		map[string]any{"name": "Authorization", "secretRef": inSecret("authorization")}, map[string]any{"name": "X-Probe", "secretRef": inSecret("probe")},
+	}}})
+	becomesReady(t, "the Agent", ready)
 
-	agent := agentOf(t, harnesses[0], func(agent *v1.Agent) { agent.Space = name })
+	agent := agentPath(name, "reviewer")
 	c := talk(t, agent)
+	if heard := c.run(`use web headers {"names": ["x-probe"]}`); !strings.Contains(heard.said(), "x-probe: "+probe) {
+		t.Fatalf("the MCP server was not sent the value in the Secret: said %q", heard.said())
+	}
+	if status := request(t, "DELETE", "/v1"+agent, "", nil); status != http.StatusConflict {
+		t.Errorf("DELETE of the declared agent: status %d, want 409", status)
+	}
 	said := "say " + unique("before")
 	if answered := c.run(said); !strings.Contains(answered.said(), strings.TrimPrefix(said, "say ")) {
 		t.Fatalf("the agent of the space said %q", answered.said())
@@ -1275,22 +1314,11 @@ func secretStore(t *testing.T) {
 		"address": "http://openbao.openbao.svc.cluster.local:8200", "path": "e2e/" + name,
 		"token": map[string]any{"secretRef": map[string]any{"name": "openbao", "key": "token"}},
 	}})
-	if _, err := cluster.CoreV1().Secrets(name).Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "openbao"}, StringData: map[string]string{"token": token},
-	}, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
 	eventually(t, time.Minute, "the SecretStore did not say that the Supervisors may not read its Secret", func() bool {
 		_, message := ready()
 		return strings.Contains(message, "a RoleBinding in the namespace "+name+" must let them")
 	})
-	if _, err := cluster.RbacV1().RoleBindings(name).Create(ctx, &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: "aviary-secrets"},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "aviary-secrets"},
-		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "aviary-supervisor", Namespace: system}},
-	}, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	secretIn(t, name, "openbao", map[string]string{"token": token})
 	becomesReady(t, "the SecretStore", ready)
 
 	web := create(t, name, "mcp-servers", "web", v1.McpServer{

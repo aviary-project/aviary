@@ -240,7 +240,10 @@ type Provider struct {
 	// Auth is AuthUserToken for a provider whose requests carry the token of
 	// the turn's sender as a bearer token, in place of a key. It is empty for
 	// one that has a key or none.
-	Auth      string    `json:"auth,omitempty"`
+	Auth string `json:"auth,omitempty"`
+	// Declared is set if a ModelProvider resource declares the provider, which is
+	// then changed only through that.
+	Declared  bool      `json:"declared,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -300,11 +303,14 @@ type McpServer struct {
 	// Command, Args and Env are the command of a server over
 	// TransportStdio, its arguments and its environment variables. They
 	// reach the sandbox as they are.
-	Command   string            `json:"command,omitempty"`
-	Args      []string          `json:"args,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	CreatedAt time.Time         `json:"created_at"`
-	UpdatedAt time.Time         `json:"updated_at"`
+	Command string            `json:"command,omitempty"`
+	Args    []string          `json:"args,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	// Declared is set if an MCPServer resource declares the server, which is then
+	// changed only through that.
+	Declared  bool      `json:"declared,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // McpServers is the response that lists the MCP servers of a space, in the order
@@ -350,7 +356,10 @@ type Agent struct {
 	OpenSessions int `json:"open_sessions,omitempty"`
 	// Usage is the sum of the usage of the agent's sessions. Only the request
 	// that reads one agent tells it.
-	Usage     Usage     `json:"usage,omitzero"`
+	Usage Usage `json:"usage,omitzero"`
+	// Declared is set if an Agent resource declares the agent, which is then
+	// changed only through that.
+	Declared  bool      `json:"declared,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }

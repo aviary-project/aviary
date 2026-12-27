@@ -170,13 +170,13 @@ func providersCommand(o *options) *cobra.Command {
 		use: "providers", one: "model provider", short: "Register the model providers of agents",
 		in:      (*client.Client).Providers,
 		name:    func(p v1.Provider) string { return p.Name },
-		columns: []string{"URL", "KEY", "HEADERS"},
+		columns: []string{"URL", "KEY", "HEADERS", "DECLARED"},
 		row: func(p v1.Provider) []string {
 			key := kindOf(p.APIKey)
 			if p.Auth == v1.AuthUserToken {
 				key = "user token"
 			}
-			return []string{p.URL, key, headerNames(p.Headers, "")}
+			return []string{p.URL, key, headerNames(p.Headers, ""), yesOrNone(p.Declared)}
 		},
 		all: func(providers []v1.Provider) any { return v1.Providers{Providers: providers} },
 		at: func(p *v1.Provider, space, name string) (time.Time, error) {
@@ -224,13 +224,13 @@ func mcpCommand(o *options) *cobra.Command {
 		use: "mcp", one: "MCP server", short: "Register the MCP servers of agents",
 		in:      (*client.Client).McpServers,
 		name:    func(s v1.McpServer) string { return s.Name },
-		columns: []string{"TRANSPORT", "TARGET", "HEADERS"},
+		columns: []string{"TRANSPORT", "TARGET", "HEADERS", "DECLARED"},
 		row: func(s v1.McpServer) []string {
 			target := s.URL
 			if s.Transport == v1.TransportStdio {
 				target = strings.Join(append([]string{s.Command}, s.Args...), " ")
 			}
-			return []string{s.Transport, target, headerNames(s.Headers, s.Auth)}
+			return []string{s.Transport, target, headerNames(s.Headers, s.Auth), yesOrNone(s.Declared)}
 		},
 		all: func(servers []v1.McpServer) any { return v1.McpServers{McpServers: servers} },
 		at: func(s *v1.McpServer, space, name string) (time.Time, error) {
@@ -290,9 +290,9 @@ func agentsCommand(o *options) *cobra.Command {
 		use: "agents", one: "agent", short: "Register agents",
 		in:      (*client.Client).Agents,
 		name:    func(a v1.Agent) string { return a.Name },
-		columns: []string{"HARNESS", "MODEL", "PROVIDER", "MCP SERVERS"},
+		columns: []string{"HARNESS", "MODEL", "PROVIDER", "MCP SERVERS", "DECLARED"},
 		row: func(a v1.Agent) []string {
-			return []string{a.Harness, a.Model, a.Provider, orNone(strings.Join(a.McpServers, ","))}
+			return []string{a.Harness, a.Model, a.Provider, orNone(strings.Join(a.McpServers, ",")), yesOrNone(a.Declared)}
 		},
 		all: func(agents []v1.Agent) any { return v1.Agents{Agents: agents} },
 		at: func(a *v1.Agent, space, name string) (time.Time, error) {

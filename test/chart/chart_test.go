@@ -614,13 +614,13 @@ func TestSubstrate(t *testing.T) {
 
 // The chart defines the resources that declare spaces and what is in them. The
 // definitions outlive the release, and rule the names. The Supervisors may read
-// the resources of every namespace, hold the Spaces until their spaces are
-// deleted, and report the status of each, and nothing else in the cluster. The
+// the resources of every namespace, hold the Spaces and the Agents until what they
+// declare is deleted, and report the status of each, and nothing else in the cluster. The
 // Secrets of a namespace are theirs to read only once the role for that is bound
 // there.
 func TestSpaces(t *testing.T) {
 	objects := chart(t, "default")
-	declaring := []any{"spaces", "accessrules", "secretstores"}
+	declaring := []any{"spaces", "accessrules", "secretstores", "modelproviders", "mcpservers", "agents"}
 	var statuses []any
 	for _, resource := range declaring {
 		definition := find(objects, "CustomResourceDefinition", fmt.Sprint(resource, ".aviary.io"))
@@ -628,12 +628,16 @@ func TestSpaces(t *testing.T) {
 			at(definition, "spec", "versions", 0, "schema", "openAPIV3Schema", "x-kubernetes-validations", 0, "rule") == nil {
 			t.Errorf("the definition of %s = %v, want a namespaced one that the release keeps, with a rule for its name", resource, definition)
 		}
+		// Whoever waits for a new resource waits until a Supervisor has seen it.
+		if seen := at(definition, "spec", "versions", 0, "schema", "openAPIV3Schema", "properties", "status", "default", "observedGeneration"); fmt.Sprint(seen) != "-1" {
+			t.Errorf("a new resource of %s has the observed generation %v, want -1", resource, seen)
+		}
 		statuses = append(statuses, fmt.Sprint(resource, "/status"))
 	}
 	for name, want := range map[string][]any{
 		"aviary-supervisor": {
 			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": declaring, "verbs": []any{"get", "list", "watch"}},
-			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces"}, "verbs": []any{"patch"}},
+			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces", "agents"}, "verbs": []any{"patch"}},
 			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": statuses, "verbs": []any{"patch"}},
 		},
 		"aviary-secrets": {map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"get"}}},

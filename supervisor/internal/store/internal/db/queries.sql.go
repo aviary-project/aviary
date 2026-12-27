@@ -2059,7 +2059,7 @@ func (q *Queries) ForgetTurns(ctx context.Context, arg ForgetTurnsParams) error 
 }
 
 const getAgent = `-- name: GetAgent :one
-select id, space_id, name, display_name, searched, description, look, examples, harness, provider, model, mcp_servers, instructions, a2ui, created_at, updated_at, deleted_at, emptied_at from agents where id = $1
+select id, space_id, name, display_name, searched, description, look, examples, harness, provider, model, mcp_servers, instructions, a2ui, declared, created_at, updated_at, deleted_at, emptied_at from agents where id = $1
 `
 
 func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
@@ -2080,6 +2080,7 @@ func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.McpServers,
 		&i.Instructions,
 		&i.A2UI,
+		&i.Declared,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
@@ -2089,7 +2090,7 @@ func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 }
 
 const getAgentNamed = `-- name: GetAgentNamed :one
-select id, space_id, name, display_name, searched, description, look, examples, harness, provider, model, mcp_servers, instructions, a2ui, created_at, updated_at, deleted_at, emptied_at from agents where space_id = $1 and name = $2 order by deleted_at desc nulls first limit 1
+select id, space_id, name, display_name, searched, description, look, examples, harness, provider, model, mcp_servers, instructions, a2ui, declared, created_at, updated_at, deleted_at, emptied_at from agents where space_id = $1 and name = $2 order by deleted_at desc nulls first limit 1
 `
 
 type GetAgentNamedParams struct {
@@ -2117,6 +2118,7 @@ func (q *Queries) GetAgentNamed(ctx context.Context, arg GetAgentNamedParams) (A
 		&i.McpServers,
 		&i.Instructions,
 		&i.A2UI,
+		&i.Declared,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
@@ -2264,7 +2266,7 @@ func (q *Queries) GetFiles(ctx context.Context, ids []uuid.UUID) ([]GetFilesRow,
 }
 
 const getMcpServer = `-- name: GetMcpServer :one
-select space_id, name, transport, url, auth, headers, command, args, env, created_at, updated_at from mcp_servers where space_id = $1 and name = $2
+select space_id, name, transport, url, auth, headers, command, args, env, declared, created_at, updated_at from mcp_servers where space_id = $1 and name = $2
 `
 
 type GetMcpServerParams struct {
@@ -2285,6 +2287,7 @@ func (q *Queries) GetMcpServer(ctx context.Context, arg GetMcpServerParams) (Mcp
 		&i.Command,
 		&i.Args,
 		&i.Env,
+		&i.Declared,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -2308,7 +2311,7 @@ func (q *Queries) GetPersonName(ctx context.Context, arg GetPersonNameParams) (s
 }
 
 const getProvider = `-- name: GetProvider :one
-select space_id, name, url, auth, api_key, headers, created_at, updated_at from providers where space_id = $1 and name = $2
+select space_id, name, url, auth, api_key, headers, declared, created_at, updated_at from providers where space_id = $1 and name = $2
 `
 
 type GetProviderParams struct {
@@ -2326,6 +2329,7 @@ func (q *Queries) GetProvider(ctx context.Context, arg GetProviderParams) (Provi
 		&i.Auth,
 		&i.ApiKey,
 		&i.Headers,
+		&i.Declared,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -2976,7 +2980,7 @@ func (q *Queries) ListActiveSessions(ctx context.Context, arg ListActiveSessions
 }
 
 const listAgents = `-- name: ListAgents :many
-select id, space_id, name, display_name, searched, description, look, examples, harness, provider, model, mcp_servers, instructions, a2ui, created_at, updated_at, deleted_at, emptied_at from agents where space_id = $1 and deleted_at is null order by name
+select id, space_id, name, display_name, searched, description, look, examples, harness, provider, model, mcp_servers, instructions, a2ui, declared, created_at, updated_at, deleted_at, emptied_at from agents where space_id = $1 and deleted_at is null order by name
 `
 
 func (q *Queries) ListAgents(ctx context.Context, spaceID uuid.UUID) ([]Agent, error) {
@@ -3003,6 +3007,7 @@ func (q *Queries) ListAgents(ctx context.Context, spaceID uuid.UUID) ([]Agent, e
 			&i.McpServers,
 			&i.Instructions,
 			&i.A2UI,
+			&i.Declared,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
@@ -3322,7 +3327,7 @@ func (q *Queries) ListHistoryRequests(ctx context.Context, ids []uuid.UUID) ([]T
 }
 
 const listMcpServers = `-- name: ListMcpServers :many
-select space_id, name, transport, url, auth, headers, command, args, env, created_at, updated_at from mcp_servers where space_id = $1 order by name
+select space_id, name, transport, url, auth, headers, command, args, env, declared, created_at, updated_at from mcp_servers where space_id = $1 order by name
 `
 
 func (q *Queries) ListMcpServers(ctx context.Context, spaceID uuid.UUID) ([]McpServer, error) {
@@ -3344,6 +3349,7 @@ func (q *Queries) ListMcpServers(ctx context.Context, spaceID uuid.UUID) ([]McpS
 			&i.Command,
 			&i.Args,
 			&i.Env,
+			&i.Declared,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -3848,7 +3854,7 @@ func (q *Queries) ListOwnedSessions(ctx context.Context, arg ListOwnedSessionsPa
 }
 
 const listProviders = `-- name: ListProviders :many
-select space_id, name, url, auth, api_key, headers, created_at, updated_at from providers where space_id = $1 order by name
+select space_id, name, url, auth, api_key, headers, declared, created_at, updated_at from providers where space_id = $1 order by name
 `
 
 func (q *Queries) ListProviders(ctx context.Context, spaceID uuid.UUID) ([]Provider, error) {
@@ -3867,6 +3873,7 @@ func (q *Queries) ListProviders(ctx context.Context, spaceID uuid.UUID) ([]Provi
 			&i.Auth,
 			&i.ApiKey,
 			&i.Headers,
+			&i.Declared,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -4782,7 +4789,7 @@ func (q *Queries) ListWaitingSessions(ctx context.Context, arg ListWaitingSessio
 }
 
 const lockAgent = `-- name: LockAgent :one
-select id, space_id, name, display_name, searched, description, look, examples, harness, provider, model, mcp_servers, instructions, a2ui, created_at, updated_at, deleted_at, emptied_at from agents where id = $1 for update
+select id, space_id, name, display_name, searched, description, look, examples, harness, provider, model, mcp_servers, instructions, a2ui, declared, created_at, updated_at, deleted_at, emptied_at from agents where id = $1 for update
 `
 
 // Locks the agent until the transaction ends. Sessions that are being opened
@@ -4805,6 +4812,7 @@ func (q *Queries) LockAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.McpServers,
 		&i.Instructions,
 		&i.A2UI,
+		&i.Declared,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
@@ -5199,14 +5207,14 @@ func (q *Queries) PutAccessRule(ctx context.Context, arg PutAccessRuleParams) (A
 
 const putAgent = `-- name: PutAgent :one
 insert into agents (id, space_id, name, display_name, description, harness, instructions, provider, model, mcp_servers, a2ui,
-                    look, examples)
+                    look, examples, declared)
 values ($1, $2, $3, $4, $5, $6, $7, $8, $9,
-        coalesce($10::text[], '{}'), $11, $12, coalesce($13::text[], '{}'))
+        coalesce($10::text[], '{}'), $11, $12, coalesce($13::text[], '{}'), $14)
 on conflict (space_id, name) where deleted_at is null do update set display_name = excluded.display_name,
     description = excluded.description, instructions = excluded.instructions, provider = excluded.provider,
     model = excluded.model, mcp_servers = excluded.mcp_servers, a2ui = excluded.a2ui, look = excluded.look,
-    examples = excluded.examples, updated_at = now()
-returning id, space_id, name, display_name, searched, description, look, examples, harness, provider, model, mcp_servers, instructions, a2ui, created_at, updated_at, deleted_at, emptied_at
+    examples = excluded.examples, declared = excluded.declared, updated_at = now()
+returning id, space_id, name, display_name, searched, description, look, examples, harness, provider, model, mcp_servers, instructions, a2ui, declared, created_at, updated_at, deleted_at, emptied_at
 `
 
 type PutAgentParams struct {
@@ -5223,6 +5231,7 @@ type PutAgentParams struct {
 	A2UI         bool
 	Look         string
 	Examples     []string
+	Declared     bool
 }
 
 // The harness of an agent does not change.
@@ -5241,6 +5250,7 @@ func (q *Queries) PutAgent(ctx context.Context, arg PutAgentParams) (Agent, erro
 		arg.A2UI,
 		arg.Look,
 		arg.Examples,
+		arg.Declared,
 	)
 	var i Agent
 	err := row.Scan(
@@ -5258,6 +5268,7 @@ func (q *Queries) PutAgent(ctx context.Context, arg PutAgentParams) (Agent, erro
 		&i.McpServers,
 		&i.Instructions,
 		&i.A2UI,
+		&i.Declared,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
@@ -5267,12 +5278,13 @@ func (q *Queries) PutAgent(ctx context.Context, arg PutAgentParams) (Agent, erro
 }
 
 const putMcpServer = `-- name: PutMcpServer :one
-insert into mcp_servers (space_id, name, transport, url, headers, command, args, env, auth)
+insert into mcp_servers (space_id, name, transport, url, headers, command, args, env, auth, declared)
 values ($1, $2, $3, $4, $5, $6, $7, $8,
-        $9)
+        $9, $10)
 on conflict (space_id, name) do update set transport = excluded.transport, url = excluded.url, headers = excluded.headers,
-    command = excluded.command, args = excluded.args, env = excluded.env, auth = excluded.auth, updated_at = now()
-returning space_id, name, transport, url, auth, headers, command, args, env, created_at, updated_at
+    command = excluded.command, args = excluded.args, env = excluded.env, auth = excluded.auth, declared = excluded.declared,
+    updated_at = now()
+returning space_id, name, transport, url, auth, headers, command, args, env, declared, created_at, updated_at
 `
 
 type PutMcpServerParams struct {
@@ -5285,6 +5297,7 @@ type PutMcpServerParams struct {
 	Args      []byte
 	Env       []byte
 	Auth      string
+	Declared  bool
 }
 
 func (q *Queries) PutMcpServer(ctx context.Context, arg PutMcpServerParams) (McpServer, error) {
@@ -5298,6 +5311,7 @@ func (q *Queries) PutMcpServer(ctx context.Context, arg PutMcpServerParams) (Mcp
 		arg.Args,
 		arg.Env,
 		arg.Auth,
+		arg.Declared,
 	)
 	var i McpServer
 	err := row.Scan(
@@ -5310,6 +5324,7 @@ func (q *Queries) PutMcpServer(ctx context.Context, arg PutMcpServerParams) (Mcp
 		&i.Command,
 		&i.Args,
 		&i.Env,
+		&i.Declared,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -5317,20 +5332,21 @@ func (q *Queries) PutMcpServer(ctx context.Context, arg PutMcpServerParams) (Mcp
 }
 
 const putProvider = `-- name: PutProvider :one
-insert into providers (space_id, name, url, headers, api_key, auth)
-values ($1, $2, $3, $4, $5, $6)
+insert into providers (space_id, name, url, headers, api_key, auth, declared)
+values ($1, $2, $3, $4, $5, $6, $7)
 on conflict (space_id, name) do update set url = excluded.url, headers = excluded.headers, api_key = excluded.api_key,
-    auth = excluded.auth, updated_at = now()
-returning space_id, name, url, auth, api_key, headers, created_at, updated_at
+    auth = excluded.auth, declared = excluded.declared, updated_at = now()
+returning space_id, name, url, auth, api_key, headers, declared, created_at, updated_at
 `
 
 type PutProviderParams struct {
-	SpaceID uuid.UUID
-	Name    string
-	Url     string
-	Headers []byte
-	ApiKey  []byte
-	Auth    string
+	SpaceID  uuid.UUID
+	Name     string
+	Url      string
+	Headers  []byte
+	ApiKey   []byte
+	Auth     string
+	Declared bool
 }
 
 func (q *Queries) PutProvider(ctx context.Context, arg PutProviderParams) (Provider, error) {
@@ -5341,6 +5357,7 @@ func (q *Queries) PutProvider(ctx context.Context, arg PutProviderParams) (Provi
 		arg.Headers,
 		arg.ApiKey,
 		arg.Auth,
+		arg.Declared,
 	)
 	var i Provider
 	err := row.Scan(
@@ -5350,6 +5367,7 @@ func (q *Queries) PutProvider(ctx context.Context, arg PutProviderParams) (Provi
 		&i.Auth,
 		&i.ApiKey,
 		&i.Headers,
+		&i.Declared,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -5515,6 +5533,20 @@ func (q *Queries) RecentSessions(ctx context.Context, arg RecentSessionsParams) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const releaseAgent = `-- name: ReleaseAgent :exec
+update agents set declared = false, updated_at = now() where space_id = $1 and name = $2 and deleted_at is null
+`
+
+type ReleaseAgentParams struct {
+	SpaceID uuid.UUID
+	Name    string
+}
+
+func (q *Queries) ReleaseAgent(ctx context.Context, arg ReleaseAgentParams) error {
+	_, err := q.db.Exec(ctx, releaseAgent, arg.SpaceID, arg.Name)
+	return err
 }
 
 const releaseFile = `-- name: ReleaseFile :exec
@@ -5867,7 +5899,7 @@ const runningMcpServer = `-- name: RunningMcpServer :one
 with caller as materialized (select aviary_caller($1::uuid)::uuid as id)
 select caller.id as turn_id, agents.name as agent, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
        sessions.owner_issuer, sessions.owner_subject,
-       mcp_servers.space_id, mcp_servers.name, mcp_servers.transport, mcp_servers.url, mcp_servers.auth, mcp_servers.headers, mcp_servers.command, mcp_servers.args, mcp_servers.env, mcp_servers.created_at, mcp_servers.updated_at
+       mcp_servers.space_id, mcp_servers.name, mcp_servers.transport, mcp_servers.url, mcp_servers.auth, mcp_servers.headers, mcp_servers.command, mcp_servers.args, mcp_servers.env, mcp_servers.declared, mcp_servers.created_at, mcp_servers.updated_at
 from sessions cross join caller
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
@@ -5913,6 +5945,7 @@ func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerPara
 		&i.McpServer.Command,
 		&i.McpServer.Args,
 		&i.McpServer.Env,
+		&i.McpServer.Declared,
 		&i.McpServer.CreatedAt,
 		&i.McpServer.UpdatedAt,
 	)
@@ -5923,7 +5956,7 @@ const runningProvider = `-- name: RunningProvider :one
 with caller as materialized (select aviary_caller($1::uuid)::uuid as id)
 select caller.id as turn_id, agents.name as agent, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
        sessions.owner_issuer, sessions.owner_subject,
-       providers.space_id, providers.name, providers.url, providers.auth, providers.api_key, providers.headers, providers.created_at, providers.updated_at
+       providers.space_id, providers.name, providers.url, providers.auth, providers.api_key, providers.headers, providers.declared, providers.created_at, providers.updated_at
 from sessions cross join caller
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
@@ -5961,6 +5994,7 @@ func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Run
 		&i.Provider.Auth,
 		&i.Provider.ApiKey,
 		&i.Provider.Headers,
+		&i.Provider.Declared,
 		&i.Provider.CreatedAt,
 		&i.Provider.UpdatedAt,
 	)

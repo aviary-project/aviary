@@ -168,6 +168,7 @@ the resource again and redo the change. A `PUT` without `If-Match`, or with
 | `url` | Required. The base URL of the model endpoint: `https://` or `http://`, without a user name, query or fragment, at a host name rather than an IP address. A URL at `localhost` or a loopback address is taken only if the installation names its place in `egress.localhost`. Its host must be one that `egress.allowedHosts` allows, or the host of `egress.localhost`: `400 host_not_allowed` otherwise. |
 | `headers` | Headers that every request to the endpoint carries besides the key, at most 15, each a `name` with a [value](#values). A name has only lowercase letters, digits, `-`, `.`, `_` and `~`, and is not `authorization`, a header that says where a request goes or how it is carried, or one that begins with `x-aviary-`, `x-envoy-` or `mcp-`. Names and values have at most 8192 bytes together. |
 | `api_key` | The key, if the endpoint takes one, as a [value](#values). Every request to the endpoint carries it as `Authorization: Bearer <key>`. |
+| `declared` | `true` if a ModelProvider resource declares the provider, which is then changed only there. |
 | `auth` | `user_token` for a provider whose requests carry the token of the turn's sender as `Authorization: Bearer`, in place of a key, where callers [sign in](../../operate/sign-in.md#users-tokens), the installation has an encryption key, and `auth.userTokenHosts` names the URL's host. Left out for a key, or none. |
 
 `PUT` replaces the provider: a header or a key that the request leaves out
@@ -243,7 +244,8 @@ metadata servers of clouds, and it follows no redirect.
 | `space`, `name` | Those of the path, which a request may leave out. The harness names the server's tools after it. A name has at most 32 characters, and is not `aviary`. |
 | `transport` | Required. `http` for a server at a URL, over Streamable HTTP, or `stdio` for a command that the harness runs in the sandbox. |
 | `url`, `headers`, `auth` | With `http` only. As a provider's, with at most 20 headers, which may include `authorization` unless `auth` is `user_token`, and with [values](#values) of the same forms. |
-| `command`, `args`, `env` | With `stdio` only. The command, required, its arguments, and its environment variables, as an object of names and values. They reach the sandbox as they are. Names have letters, digits and `_`, and do not begin with a digit; no text has a NUL character. |
+| `command`, `args`, `env` | With `stdio` only. The command, required, its arguments, and its environment variables, as an object of names and values. They reach the sandbox as they are. Names have letters, digits and `_`, and do not begin with a digit. |
+| `declared` | `true` if an MCPServer resource declares the server, which is then changed only there. |
 
 ### Check an MCP server
 
@@ -296,6 +298,7 @@ sandbox: `400 invalid_request`.
 | `a2ui` | `true` to let the agent draw [surfaces](./a2a.md#surfaces), such as charts, tables and forms, for clients that show them. `false` if left out. |
 | `examples` | Up to 6 messages with which a person may begin, each of at most 500 characters. Clients offer them, and the agent's card has them. |
 | `look` | How clients draw the agent, in at most 64 bytes. The API keeps it as given. |
+| `declared` | `true` if an Agent resource declares the agent, which is then changed only there. |
 | `open_sessions` | How many of the agent's sessions have not ended. Only the list and `GET` of the agent have it. |
 | `usage` | The `usage` of the agent's [sessions](./sessions.md), summed. Only `GET` of the agent has it. |
 

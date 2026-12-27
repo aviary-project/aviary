@@ -13,12 +13,13 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// Spaces says how the installation's spaces are made.
+// Spaces says how the installation's spaces are made, and what they can hold.
 type Spaces struct {
 	// Registry creates and deletes spaces for administrators, if Editable is
 	// set.
 	Registry *spaces.Registry
 	Editable bool
+	Rules    spaces.Rules
 }
 
 var (

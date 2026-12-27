@@ -15,7 +15,9 @@ one of two kinds:
   The harness images include `npx` and `uvx`.
 
 Over the API, see [MCP servers](../reference/api/registry.md#mcp-servers) in
-the API reference, which also lists every field.
+the API reference, which also lists every field. In a
+[declared space](../operate/spaces.md#declaring-a-space), an
+[`MCPServer`](../reference/resources.md#mcpserver) resource declares one.
 
 ## A server at a URL
 

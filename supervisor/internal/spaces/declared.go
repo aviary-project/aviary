@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"slices"
 	"sync"
@@ -26,19 +27,19 @@ import (
 )
 
 // Resource is the resource that declares the space of its namespace's name.
-var Resource = schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: "spaces"}
+var Resource = declaring("spaces")
 
 // Name is the name of every Space, so that a namespace has at most one.
 const Name = "space"
 
-// Finalizer keeps a Space that is deleted until a Supervisor has deleted its
-// space. Only that deletes a space, and not that no Space declares it any more:
-// the cluster may be a new one with the database of another, or a Supervisor's
-// copy of the Spaces may be behind.
+// Finalizer keeps a Space or an Agent that is deleted until a Supervisor has
+// deleted its space or its agent, with the conversations. Only that deletes one,
+// and not that nothing declares it any more: the cluster may be a new one with the
+// database of another, or a Supervisor's copy of the resources may be behind.
 const Finalizer = "aviary.io/registry"
 
 // applying limits how long a Supervisor holds a space to read what is declared
-// and to write that.
+// and to write that, and how long it takes then to let go what is deleted.
 const applying = 10 * time.Second
 
 // tellers is how many spaces have their resources told at once.
@@ -49,6 +50,7 @@ const tellers = 4
 // Supervisor runs one.
 type Reconciler struct {
 	registry *Registry
+	rules    Rules
 	client   dynamic.Interface
 	// copies are this Supervisor's copies of the resources: of the Spaces, and
 	// of each of kinds.
@@ -66,13 +68,14 @@ type Reconciler struct {
 }
 
 // Follow returns the reconciler of the resources of the cluster that client
-// reaches. values opens the values that they name.
-func Follow(registry *Registry, client dynamic.Interface, values *credentials.Opener) *Reconciler {
+// reaches, which declare what the rules allow. values opens the values that they
+// name.
+func Follow(registry *Registry, rules Rules, client dynamic.Interface, values *credentials.Opener) *Reconciler {
 	r := &Reconciler{
-		registry: registry, client: client, copies: map[schema.GroupVersionResource]cache.SharedIndexInformer{},
+		registry: registry, rules: rules, client: client, copies: map[schema.GroupVersionResource]cache.SharedIndexInformer{},
 		queue:   workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
 		telling: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
-		values:  values, outcomes: map[string]outcome{},
+		values:  values.Strictly(), outcomes: map[string]outcome{},
 	}
 	factory := dynamicinformer.NewDynamicSharedInformerFactory(client, 0)
 	resources := []schema.GroupVersionResource{Resource}
@@ -176,103 +179,124 @@ func work(ctx context.Context, queue workqueue.TypedRateLimitingInterface[string
 	}
 }
 
-// declaration is what the resources of a namespace declare.
-type declaration struct {
-	// space is the Space, or nil if there is none.
-	space *unstructured.Unstructured
-	// held are the resources of each of kinds, in its order.
-	held [][]*unstructured.Unstructured
-}
+// declaration is what the resources of a namespace declare, by their kinds.
+type declaration map[schema.GroupVersionResource][]*unstructured.Unstructured
 
 // copied returns the declaration of the named space in this Supervisor's copies.
 func (r *Reconciler) copied(name string) declaration {
-	of := func(resource schema.GroupVersionResource) []*unstructured.Unstructured {
+	copied := declaration{}
+	for of, informer := range r.copies {
 		// The index is there, and the store of an informer has no errors.
-		objects, _ := r.copies[resource].GetIndexer().ByIndex(cache.NamespaceIndex, name)
-		resources := make([]*unstructured.Unstructured, len(objects))
-		for i, object := range objects {
-			resources[i], _ = object.(*unstructured.Unstructured)
+		objects, _ := informer.GetIndexer().ByIndex(cache.NamespaceIndex, name)
+		for _, object := range objects {
+			copied[of] = append(copied[of], object.(*unstructured.Unstructured))
 		}
-		return resources
-	}
-	var copied declaration
-	for _, space := range of(Resource) {
-		if space.GetName() == Name {
-			copied.space = space
-		}
-	}
-	for _, kind := range kinds {
-		copied.held = append(copied.held, of(kind.resource()))
 	}
 	return copied
 }
 
 // read returns the declaration of the named space as it is in the cluster now.
-// Without a Space, and with one that goes, the rest declares nothing, and is not
-// read.
 func (r *Reconciler) read(ctx context.Context, name string) (declaration, error) {
-	now := declaration{held: make([][]*unstructured.Unstructured, len(kinds))}
+	now := declaration{}
 	space, err := r.client.Resource(Resource).Namespace(name).Get(ctx, Name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return now, nil
+	switch {
+	case err == nil:
+		now[Resource] = append(now[Resource], space)
+	case !apierrors.IsNotFound(err):
+		return nil, err
 	}
-	if err != nil {
-		return now, err
-	}
-	if now.space = space; now.going() {
-		return now, nil
-	}
-	for i, kind := range kinds {
-		listed, err := r.client.Resource(kind.resource()).Namespace(name).List(ctx, metav1.ListOptions{})
-		if err != nil {
-			return now, err
+	for _, kind := range kinds {
+		of := kind.resource()
+		listed, err := r.client.Resource(of).Namespace(name).List(ctx, metav1.ListOptions{})
+		if declares := now.space(); apierrors.IsNotFound(err) && (declares == nil || going(declares)) {
+			// The definition of the kind is deleted, and maybe that of Space next.
+			continue
 		}
-		for at := range listed.Items {
-			now.held[i] = append(now.held[i], &listed.Items[at])
+		if err != nil {
+			return nil, err
+		}
+		for i := range listed.Items {
+			now[of] = append(now[of], &listed.Items[i])
 		}
 	}
 	return now, nil
 }
 
-// holds reports whether there are resources besides the Space.
-func (d declaration) holds() bool {
-	return slices.ContainsFunc(d.held, func(of []*unstructured.Unstructured) bool { return len(of) > 0 })
-}
-
-// going reports whether the Space is being deleted.
-func (d declaration) going() bool {
-	return d.space != nil && d.space.GetDeletionTimestamp() != nil
-}
-
-// waits reports whether the Space, once deleted, waits for a Supervisor.
-func (d declaration) waits() bool {
-	return d.space != nil && slices.Contains(d.space.GetFinalizers(), Finalizer)
-}
-
-// compare returns what to write so that the space, which the Space declares,
-// holds what the declaration has of it, and why some of the resources cannot be,
-// by each of kinds.
-func (d declaration) compare(ctx context.Context, holds holder, space store.Space) (changes []change, refused []map[string]error, err error) {
-	for i, kind := range kinds {
-		of, why, err := kind.compare(ctx, holds, space, d.held[i])
-		if err != nil {
-			return nil, nil, err
+// space returns the Space, or nil if there is none.
+func (d declaration) space() *unstructured.Unstructured {
+	for _, space := range d[Resource] {
+		if space.GetName() == Name {
+			return space
 		}
-		changes, refused = append(changes, of...), append(refused, why)
 	}
-	return changes, refused, nil
+	return nil
+}
+
+// going reports whether the resource is being deleted.
+func going(resource *unstructured.Unstructured) bool {
+	return resource.GetDeletionTimestamp() != nil
+}
+
+// marked reports whether the resource has the finalizer.
+func marked(resource *unstructured.Unstructured) bool {
+	return slices.Contains(resource.GetFinalizers(), Finalizer)
+}
+
+// waiting returns the resources that are being deleted and wait for a Supervisor.
+func (d declaration) waiting() iter.Seq2[schema.GroupVersionResource, *unstructured.Unstructured] {
+	return func(yield func(schema.GroupVersionResource, *unstructured.Unstructured) bool) {
+		for of, resources := range d {
+			for _, resource := range resources {
+				if going(resource) && marked(resource) && !yield(of, resource) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // matches reports whether the space, if found, is there as the Space has it,
-// whatever it holds.
+// whatever it holds, and no resource waits for a Supervisor.
 func (d declaration) matches(space store.Space, found bool) bool {
-	switch {
-	case d.space == nil:
-		return !found || !space.Declared
-	case d.going():
-		return !d.waits()
+	for range d.waiting() {
+		return false
 	}
-	return found && space.Declared && d.waits()
+	switch declares := d.space(); {
+	case declares == nil:
+		return !found || !space.Declared
+	case going(declares):
+		return true
+	default:
+		return found && space.Declared && marked(declares)
+	}
+}
+
+// differences are how what a space holds differs from what the resources declare,
+// by their kinds.
+type differences map[schema.GroupVersionResource]difference
+
+// compare returns how what the space holds, which the Space declares, differs
+// from the declaration.
+func (r *Reconciler) compare(ctx context.Context, declared declaration, holds holder, space store.Space) (differences, error) {
+	differs := differences{}
+	for _, kind := range kinds {
+		of, err := kind.compare(ctx, r.rules, holds, space, declared[kind.resource()])
+		if err != nil {
+			return nil, err
+		}
+		differs[kind.resource()] = of
+	}
+	return differs, nil
+}
+
+// none reports whether there is nothing to write.
+func (d differences) none() bool {
+	for _, of := range d {
+		if len(of.changes) > 0 || len(of.unmarked) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // errNamespace is ErrName for a Space, whose space would have the name of its
@@ -283,44 +307,48 @@ var errNamespace = fmt.Errorf("no space can have the name of this namespace: %w"
 // resources told how that went.
 func (r *Reconciler) reconcile(ctx context.Context, name string) error {
 	declared := r.copied(name)
-	if declared.space != nil && !named(name) {
+	declares := declared.space()
+	if declares != nil && !named(name) {
 		// To try again does not help.
+		err := r.release(ctx, declared)
 		r.ended(name, outcome{declared: declared, failure: errNamespace})
-		return nil
+		return err
 	}
 	space, err := r.registry.store.SpaceNamed(ctx, name)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
 	matches := declared.matches(space, err == nil)
-	var changes []change
-	var refused []map[string]error
-	if matches && declared.space != nil && !declared.going() {
-		if changes, refused, err = declared.compare(ctx, r.registry.store, space); err != nil {
+	var differs differences
+	if matches && declares != nil && !going(declares) {
+		if differs, err = r.compare(ctx, declared, r.registry.store, space); err != nil {
 			return err
 		}
 	}
-	if !matches || len(changes) > 0 {
-		now, applied, why, err := r.apply(ctx, name)
-		if errors.Is(err, capacity.ErrBusy) {
-			// Whoever changes the space has nothing to do with what is declared.
+	if !matches || !differs.none() {
+		now, applied, still, err := r.apply(ctx, name)
+		if errors.Is(err, capacity.ErrBusy) || apierrors.IsConflict(err) {
+			// Whoever changes the space or a resource meanwhile has nothing to do with
+			// what is declared.
 			return err
 		}
 		if err != nil {
 			r.ended(name, outcome{declared: declared, space: space, failure: err})
 			return err
 		}
-		declared, space, refused = now, applied, why
+		declared, space, differs = now, applied, still
 	}
-	r.ended(name, outcome{declared: declared, space: space, refused: refused})
-	return nil
+	err = r.release(ctx, declared)
+	// Those who tell the resources have the declaration from now on.
+	r.ended(name, outcome{declared: declared, space: space, differs: differs})
+	return err
 }
 
 // apply makes the named space what its namespace declares now, while no other
-// Supervisor changes the space, and returns both, and why some of the resources
-// cannot be, by each of kinds. Going by this Supervisor's copies, which may be
-// behind, could make a space again that another has just deleted.
-func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, space store.Space, refused []map[string]error, err error) {
+// Supervisor changes the space, and returns both, and how they differed. Going by
+// this Supervisor's copies, which may be behind, could make a space again that
+// another has just deleted.
+func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, space store.Space, differed differences, err error) {
 	ctx, done := context.WithTimeout(ctx, applying)
 	defer done()
 	const (
@@ -330,30 +358,34 @@ func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, s
 		deleted  = "space deleted"
 	)
 	var did string
+	var changed []string
 	err = r.registry.store.LockSpace(ctx, name, func(ctx context.Context, locked store.LockedSpace) error {
 		if now, err = r.read(ctx, name); err != nil {
 			return err
 		}
+		declares := now.space()
 		space, err = locked.Space(ctx)
 		found := !errors.Is(err, store.ErrNotFound)
 		switch {
 		case err != nil && found:
 			return err
-		case now.space == nil && found && space.Declared:
+		case declares == nil && found && space.Declared:
 			did, space.Declared = released, false
 			return locked.Declare(ctx, space.ID, false)
-		case now.going() && now.waits() && found && space.Declared:
+		case declares == nil:
+			// What has the name was made by hand, if anything has.
+			return nil
+		case going(declares) && marked(declares) && found && space.Declared:
 			did = deleted
 			return locked.Delete(ctx, space.ID)
-		case now.space == nil, now.going():
-			// What has the name was made by hand, if anything has. The own space of
-			// a Space that goes is deleted already, or it never took one over.
+		case going(declares):
+			// Its own space is deleted already, or it never took one over.
 			return nil
 		}
 		// Before the space is the Space's, so that no Space goes with its space
-		// left.
-		if !now.waits() {
-			if now.space, err = r.setFinalizers(ctx, now.space, append(now.space.GetFinalizers(), Finalizer)); err != nil {
+		// left. The same goes for the agents.
+		if !marked(declares) {
+			if err := r.setFinalizers(ctx, Resource, declares, append(declares.GetFinalizers(), Finalizer)); err != nil {
 				return err
 			}
 		}
@@ -370,55 +402,78 @@ func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, s
 				return err
 			}
 		}
-		changes, why, err := now.compare(ctx, locked, space)
-		if err != nil {
+		if differed, err = r.compare(ctx, now, locked, space); err != nil {
 			return err
 		}
-		refused = why
-		for _, change := range changes {
-			if err := change(ctx, locked); err != nil {
-				return err
+		for of, differs := range differed {
+			for _, resource := range differs.unmarked {
+				err := r.setFinalizers(ctx, of, resource, append(resource.GetFinalizers(), Finalizer))
+				if refuses(err) {
+					// The rest of the space does not wait for that.
+					differs.refused[resource.GetName()] = fmt.Errorf("the cluster does not let the finalizer %s be added: %w", Finalizer, err)
+				} else if err != nil {
+					return err
+				}
+			}
+			for _, change := range differs.changes {
+				if differs.refused[change.of] != nil {
+					continue
+				}
+				if err := change.do(ctx, locked); err != nil {
+					return err
+				}
+				changed = append(changed, change.does+" "+of.Resource+"/"+change.of)
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return declaration{}, space, nil, err
+		return nil, space, nil, err
 	}
 	if did != "" {
 		slog.InfoContext(ctx, did, "space", name, "atespace", space.Atespace)
 	}
-	if did == deleted {
-		r.registry.wake()
+	if len(changed) > 0 {
+		slices.Sort(changed)
+		slog.InfoContext(ctx, "resources changed what a space holds", "space", name, "changes", changed)
 	}
-	if now.going() && now.waits() {
-		// What is left of the space does not keep the Space.
-		others := slices.DeleteFunc(now.space.GetFinalizers(), func(finalizer string) bool { return finalizer == Finalizer })
-		if _, err := r.setFinalizers(ctx, now.space, others); err != nil && !apierrors.IsNotFound(err) {
-			return now, space, refused, err
+	return now, space, differed, nil
+}
+
+// release lets the resources go that are being deleted, once the space and what it
+// holds are as the declaration has them.
+func (r *Reconciler) release(ctx context.Context, declared declaration) error {
+	// The other spaces wait for it.
+	ctx, done := context.WithTimeout(ctx, applying)
+	defer done()
+	var failed []error
+	for of, resource := range declared.waiting() {
+		// What is left of the space or the agent does not keep the resource.
+		r.registry.wake()
+		others := slices.DeleteFunc(resource.GetFinalizers(), func(finalizer string) bool { return finalizer == Finalizer })
+		if err := r.setFinalizers(ctx, of, resource, others); err != nil && !apierrors.IsNotFound(err) {
+			failed = append(failed, err)
 		}
 	}
-	return now, space, refused, nil
+	return errors.Join(failed...)
 }
 
-// setFinalizers replaces the finalizers of the Space, unless it has changed
-// since it was read, and returns it as it is then.
-func (r *Reconciler) setFinalizers(ctx context.Context, space *unstructured.Unstructured, finalizers []string) (*unstructured.Unstructured, error) {
+// refuses reports whether the error is the cluster's refusal of a change, such as by
+// a policy, rather than a failure.
+func refuses(err error) bool {
+	return apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || apierrors.IsBadRequest(err)
+}
+
+// setFinalizers replaces the finalizers of the resource, unless it has changed
+// since it was read.
+func (r *Reconciler) setFinalizers(ctx context.Context, of schema.GroupVersionResource, resource *unstructured.Unstructured, finalizers []string) error {
 	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
-		"resourceVersion": space.GetResourceVersion(), "finalizers": finalizers,
+		"resourceVersion": resource.GetResourceVersion(), "finalizers": finalizers,
 	}})
-	if err != nil {
-		return nil, err
-	}
-	return r.client.Resource(Resource).Namespace(space.GetNamespace()).Patch(ctx, Name, types.MergePatchType, patch, metav1.PatchOptions{})
-}
-
-// specOf reads the resource's spec.
-func specOf(resource *unstructured.Unstructured, into any) error {
-	fields, _, _ := unstructured.NestedMap(resource.Object, "spec")
-	encoded, err := json.Marshal(fields)
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(encoded, into)
+	_, err = r.client.Resource(of).Namespace(resource.GetNamespace()).
+		Patch(ctx, resource.GetName(), types.MergePatchType, patch, metav1.PatchOptions{})
+	return err
 }

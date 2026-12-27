@@ -130,7 +130,10 @@ type Provider struct {
 	APIKey Credential
 	// Auth is AuthFixed or AuthUserToken. A provider of AuthUserToken has no
 	// key.
-	Auth      string
+	Auth string
+	// Declared is set if a ModelProvider declares the provider, in a space that
+	// is declared.
+	Declared  bool
 	CreatedAt time.Time
 	// UpdatedAt is when the provider was last replaced.
 	UpdatedAt time.Time
@@ -226,7 +229,10 @@ type McpServer struct {
 	Env     map[string]string
 	// Auth is AuthFixed or AuthUserToken, which only a server over
 	// TransportHTTP has.
-	Auth      string
+	Auth string
+	// Declared is set if an MCPServer declares the server, in a space that is
+	// declared.
+	Declared  bool
 	CreatedAt time.Time
 	// UpdatedAt is when the server was last replaced.
 	UpdatedAt time.Time
@@ -274,7 +280,10 @@ type Agent struct {
 	// Look is how clients draw the agent. The store gives it no meaning.
 	Look string
 	// Examples are messages with which a person may begin.
-	Examples  []string
+	Examples []string
+	// Declared is set if an Agent declares the agent, in a space that is
+	// declared.
+	Declared  bool
 	CreatedAt time.Time
 	// UpdatedAt is when the agent was last replaced.
 	UpdatedAt time.Time

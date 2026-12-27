@@ -88,6 +88,23 @@ func TestRequests(t *testing.T) {
 	same(t, "request", unnamed(registered), unnamed(documented))
 }
 
+// The reference has every field of the resources that declare what spaces hold.
+func TestResources(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join(reference, "resources.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := found(t, filepath.Join(supervisor, "spaces"), "kinds.go", regexp.MustCompile("`json:\"([A-Za-z0-9]+)\"`"))
+	if len(fields) == 0 {
+		t.Fatal("found no fields of the resources in the code")
+	}
+	for _, field := range fields {
+		if !strings.Contains(string(page), field+":") {
+			t.Errorf("the reference does not have the field %s", field)
+		}
+	}
+}
+
 func TestMetrics(t *testing.T) {
 	const metric = `(aviary_[a-z_]+)`
 	served := found(t, filepath.Join(supervisor, "metrics"), ".go", regexp.MustCompile(`"`+metric+`"`))

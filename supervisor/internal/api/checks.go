@@ -54,7 +54,7 @@ func serveChecks[T, S any](mux *http.ServeMux, a *api, kind held[T, S], nameOf f
 		if err != nil {
 			return err
 		}
-		given, err := kind.given(a, r.Context(), request, space, nameOf(request), had)
+		given, err := kind.read(a, request, space, nameOf(request), had)
 		if err != nil {
 			return err
 		}
@@ -93,28 +93,20 @@ func (a *api) reachProvider(r *http.Request, space store.Space, provider store.P
 	if err != nil {
 		return v1.Check{Reason: "the provider's URL is not one"}, nil
 	}
-	switch {
-	case provider.Auth == store.AuthUserToken:
-		token, found := a.callersToken(r, provider.URL)
-		if !found {
+	key, headers, err := a.secrets.Values.Provider(ctx, space, provider)
+	if err != nil {
+		slog.WarnContext(ctx, "open the values of a model provider", "space", space.Name, "provider", provider.Name, "error", err)
+		return v1.Check{Reason: "a value of the provider cannot be read: " + err.Error()}, nil
+	}
+	request.Header = headers
+	if provider.Auth == store.AuthUserToken {
+		var found bool
+		if key, found = a.callersToken(r, provider.URL); !found {
 			return v1.Check{Reason: "the provider takes the token of the person who asks, and the request carries none that it may get"}, nil
 		}
-		request.Header.Set("Authorization", "Bearer "+token)
-	case !provider.APIKey.IsZero():
-		key, err := a.secrets.Values.Open(ctx, space, provider.APIKey, provider.KeyPlace())
-		if err != nil {
-			slog.ErrorContext(ctx, "open the key of a model provider", "space", space.Name, "provider", provider.Name, "error", err)
-			return v1.Check{Reason: "the provider's key cannot be read"}, nil
-		}
-		request.Header.Set("Authorization", "Bearer "+key)
 	}
-	for _, header := range provider.Headers {
-		value, err := a.secrets.Values.Open(ctx, space, header.Credential, provider.HeaderPlace(header.Name))
-		if err != nil {
-			slog.ErrorContext(ctx, "open a header of a model provider", "space", space.Name, "provider", provider.Name, "header", header.Name, "error", err)
-			return v1.Check{Reason: "the provider's header " + header.Name + " cannot be read"}, nil
-		}
-		request.Header.Set(header.Name, value)
+	if key != "" {
+		request.Header.Set("Authorization", "Bearer "+key)
 	}
 	answer, err := a.reach.Do(request)
 	if err != nil {
@@ -194,14 +186,10 @@ func (a *api) reachMcpServer(r *http.Request, space store.Space, server store.Mc
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), checkWait)
 	defer cancel()
-	headers := http.Header{}
-	for _, header := range server.Headers {
-		value, err := a.secrets.Values.Open(ctx, space, header.Credential, server.HeaderPlace(header.Name))
-		if err != nil {
-			slog.ErrorContext(ctx, "open a header of an MCP server", "space", space.Name, "server", server.Name, "header", header.Name, "error", err)
-			return v1.Check{Reason: "the server's header " + header.Name + " cannot be read"}, nil
-		}
-		headers.Set(header.Name, value)
+	headers, err := a.secrets.Values.McpServer(ctx, space, server)
+	if err != nil {
+		slog.WarnContext(ctx, "open the values of an MCP server", "space", space.Name, "server", server.Name, "error", err)
+		return v1.Check{Reason: "a value of the server cannot be read: " + err.Error()}, nil
 	}
 	if server.Auth == store.AuthUserToken {
 		token, found := a.callersToken(r, server.URL)
@@ -300,7 +288,7 @@ func refusalOf(refusal []byte) string {
 // request, and the installation sends the users' tokens to the address.
 func (a *api) callersToken(r *http.Request, address string) (string, bool) {
 	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if callerOf(r.Context()).person == nil || !bearer || token == "" || a.userTokens(address) != nil {
+	if callerOf(r.Context()).person == nil || !bearer || token == "" || a.spaces.Rules.UserTokens(address) != nil {
 		return "", false
 	}
 	return token, true

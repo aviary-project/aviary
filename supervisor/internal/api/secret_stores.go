@@ -23,8 +23,8 @@ var secretStores = held[store.SecretStore, v1.SecretStore]{
 		return from.SecretStores(ctx, space.ID)
 	},
 	facts: func(from store.SecretStore) (time.Time, bool) { return from.UpdatedAt, from.Declared },
-	given: (*api).secretStoreOf,
-	put:   store.LockedSpace.PutSecretStore, drop: store.LockedSpace.DeleteSecretStore,
+	given: (*api).secretStoreOf, check: spaces.Rules.CheckSecretStore,
+	put: store.LockedSpace.PutSecretStore, drop: store.LockedSpace.DeleteSecretStore,
 	shown: func(_ *api, _ context.Context, space store.Space, all []store.SecretStore) ([]v1.SecretStore, error) {
 		return each(all, func(from store.SecretStore) v1.SecretStore {
 			// The token is not shown, unless it names a Kubernetes Secret.
@@ -41,36 +41,24 @@ var secretStores = held[store.SecretStore, v1.SecretStore]{
 	listed: func(all []v1.SecretStore) any { return v1.SecretStores{SecretStores: all} },
 }
 
-// secretStoreOf validates a secret store that a request gives for the name in the
+// secretStoreOf returns the secret store that a request gives for the name in the
 // space, to create, or to replace had. It keeps its token only while the rest
 // stays the same, so that the token goes to no other server and reads no other
 // secret.
-func (a *api) secretStoreOf(ctx context.Context, request v1.SecretStore, space store.Space, name string, had *store.SecretStore) (store.SecretStore, error) {
+func (a *api) secretStoreOf(request v1.SecretStore, space store.Space, name string, had *store.SecretStore) (store.SecretStore, error) {
 	given := request.Vault
 	from := store.SecretStore{
 		Space: space.ID, Name: name, Address: given.Address, Mount: cmp.Or(given.Mount, spaces.DefaultMount), Path: given.Path,
 	}
-	if err := sameNames("", request.Name, space, name); err != nil {
-		return from, err
-	}
+	err := sameNames("", request.Name, space, name)
 	if had == nil {
 		had = &store.SecretStore{}
 	}
-	if given.Token == nil {
-		return from, invalid("vault.token is required")
+	if err == nil && given.Token != nil {
+		keeps := had.Address == from.Address && had.Mount == from.Mount && had.Path == from.Path
+		from.Token, err = a.credentialOf(*given.Token, "vault.token", from.TokenPlace(), had.Token, keeps)
 	}
-	if given.Token.StoreRef != nil {
-		return from, invalid("vault.token cannot be in a secret store")
-	}
-	keeps := had.Address == from.Address && had.Mount == from.Mount && had.Path == from.Path
-	var err error
-	if from.Token, _, err = a.credentialOf(ctx, *given.Token, "vault.token", from.TokenPlace(), space, had.Token, keeps); err != nil {
-		return from, err
-	}
-	if err := spaces.CheckSecretStore(from); err != nil {
-		return from, invalid(err.Error())
-	}
-	return from, nil
+	return from, err
 }
 
 // checkSecretStore reads the secret store anew, as for a request that carries one

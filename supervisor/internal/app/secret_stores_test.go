@@ -257,9 +257,7 @@ func TestDeclaredSecretStores(t *testing.T) {
 		return status == "False" && strings.Contains(message, "vault.address")
 	})
 	s.checkStore("team-a", "vault", true)
-	if err := client.Resource(spaces.SecretStores).Namespace("team-a").Delete(context.Background(), "vault", metav1.DeleteOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	remove(t, client, spaces.SecretStores, "team-a", "vault")
 	eventually(t, "the store goes", func() bool { return s.request("GET", at, "", nil) == http.StatusNotFound })
 }
 

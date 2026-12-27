@@ -14,7 +14,6 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/gateway"
-	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
 
@@ -32,10 +31,6 @@ type Callers struct {
 	// NameClaim names the claim of a token that holds its caller's name, as
 	// a rule names one. The name goes with the turns that the caller sends.
 	NameClaim string
-	// UserTokenHosts are the hosts of the endpoints that may get the tokens
-	// of the turns' senders, which the egress gateway puts into their
-	// requests.
-	UserTokenHosts []sandbox.Host
 	// CLI is the client of one of the issuers with which command-line tools
 	// sign people in, or nil if the installation names none.
 	CLI *v1.AuthClient

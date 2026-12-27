@@ -5,10 +5,10 @@ select * from providers where space_id = @space_id order by name;
 select * from providers where space_id = @space_id and name = @name;
 
 -- name: PutProvider :one
-insert into providers (space_id, name, url, headers, api_key, auth)
-values (@space_id, @name, @url, sqlc.narg(headers), sqlc.narg(api_key), @auth)
+insert into providers (space_id, name, url, headers, api_key, auth, declared)
+values (@space_id, @name, @url, sqlc.narg(headers), sqlc.narg(api_key), @auth, @declared)
 on conflict (space_id, name) do update set url = excluded.url, headers = excluded.headers, api_key = excluded.api_key,
-    auth = excluded.auth, updated_at = now()
+    auth = excluded.auth, declared = excluded.declared, updated_at = now()
 returning *;
 
 -- name: DeleteProvider :exec
@@ -21,11 +21,12 @@ select * from mcp_servers where space_id = @space_id order by name;
 select * from mcp_servers where space_id = @space_id and name = @name;
 
 -- name: PutMcpServer :one
-insert into mcp_servers (space_id, name, transport, url, headers, command, args, env, auth)
+insert into mcp_servers (space_id, name, transport, url, headers, command, args, env, auth, declared)
 values (@space_id, @name, @transport, sqlc.narg(url), sqlc.narg(headers), sqlc.narg(command), sqlc.narg(args), sqlc.narg(env),
-        @auth)
+        @auth, @declared)
 on conflict (space_id, name) do update set transport = excluded.transport, url = excluded.url, headers = excluded.headers,
-    command = excluded.command, args = excluded.args, env = excluded.env, auth = excluded.auth, updated_at = now()
+    command = excluded.command, args = excluded.args, env = excluded.env, auth = excluded.auth, declared = excluded.declared,
+    updated_at = now()
 returning *;
 
 -- name: DeleteMcpServer :exec
@@ -50,14 +51,17 @@ where agents.id = any(@ids::uuid[]);
 -- name: PutAgent :one
 -- The harness of an agent does not change.
 insert into agents (id, space_id, name, display_name, description, harness, instructions, provider, model, mcp_servers, a2ui,
-                    look, examples)
+                    look, examples, declared)
 values (@id, @space_id, @name, @display_name, @description, @harness, @instructions, @provider, @model,
-        coalesce(@mcp_servers::text[], '{}'), @a2ui, @look, coalesce(@examples::text[], '{}'))
+        coalesce(@mcp_servers::text[], '{}'), @a2ui, @look, coalesce(@examples::text[], '{}'), @declared)
 on conflict (space_id, name) where deleted_at is null do update set display_name = excluded.display_name,
     description = excluded.description, instructions = excluded.instructions, provider = excluded.provider,
     model = excluded.model, mcp_servers = excluded.mcp_servers, a2ui = excluded.a2ui, look = excluded.look,
-    examples = excluded.examples, updated_at = now()
+    examples = excluded.examples, declared = excluded.declared, updated_at = now()
 returning *;
+
+-- name: ReleaseAgent :exec
+update agents set declared = false, updated_at = now() where space_id = @space_id and name = @name and deleted_at is null;
 
 -- name: SessionAgentIDs :many
 -- A list and its statistics need only the IDs, without agent settings.

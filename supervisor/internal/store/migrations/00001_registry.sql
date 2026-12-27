@@ -81,6 +81,8 @@ create table providers (
     auth text not null default 'fixed',
     api_key jsonb,
     headers jsonb,
+    -- Whether a ModelProvider declares the provider, in a space that is declared.
+    declared boolean not null,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
 
@@ -102,6 +104,8 @@ create table mcp_servers (
     command text,
     args jsonb,
     env jsonb,
+    -- Whether an MCPServer declares the server, in a space that is declared.
+    declared boolean not null,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
 
@@ -134,6 +138,8 @@ create table agents (
     mcp_servers text[] not null default '{}',
     instructions text not null default '',
     a2ui boolean not null default false,
+    -- Whether an Agent declares the agent, in a space that is declared.
+    declared boolean not null,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
     deleted_at timestamptz,

@@ -24,7 +24,10 @@ aviary providers create models --url https://api.openai.com/v1 --api-key-file ./
   is a secret.
 
 Over the API, see [Model providers](../reference/api/registry.md#model-providers)
-in the API reference, which also lists every field.
+in the API reference, which also lists every field. In a
+[declared space](../operate/spaces.md#declaring-a-space), a
+[`ModelProvider`](../reference/resources.md#modelprovider) resource declares
+one.
 
 ## Keys and headers stay out of sandboxes
 

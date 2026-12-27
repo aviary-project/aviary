@@ -36,6 +36,7 @@ type Agent struct {
 	McpServers   []string
 	Instructions string
 	A2UI         bool
+	Declared     bool
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	DeletedAt    *time.Time
@@ -65,6 +66,7 @@ type McpServer struct {
 	Command   *string
 	Args      []byte
 	Env       []byte
+	Declared  bool
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -76,6 +78,7 @@ type Provider struct {
 	Auth      string
 	ApiKey    []byte
 	Headers   []byte
+	Declared  bool
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }

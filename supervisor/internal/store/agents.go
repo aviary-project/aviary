@@ -38,8 +38,14 @@ func (l LockedSpace) PutAgent(ctx context.Context, agent Agent) (Agent, error) {
 	return agentFrom(l.queries.PutAgent(ctx, db.PutAgentParams{
 		ID: id, SpaceID: agent.Space, Name: agent.Name, DisplayName: agent.DisplayName, Description: agent.Description,
 		Harness: agent.Harness, Instructions: agent.Instructions, Provider: agent.Provider, Model: agent.Model,
-		McpServers: agent.McpServers, A2UI: agent.A2UI, Look: agent.Look, Examples: agent.Examples,
+		McpServers: agent.McpServers, A2UI: agent.A2UI, Look: agent.Look, Examples: agent.Examples, Declared: agent.Declared,
 	}))
+}
+
+// ReleaseAgent has the agent of the name in the space managed by hand, which a
+// resource declared.
+func (l LockedSpace) ReleaseAgent(ctx context.Context, space uuid.UUID, name string) error {
+	return l.queries.ReleaseAgent(ctx, db.ReleaseAgentParams{SpaceID: space, Name: name})
 }
 
 // AgentName names an agent as clients do.
@@ -164,7 +170,7 @@ func agentFrom(row db.Agent, err error) (Agent, error) {
 	return Agent{
 		ID: row.ID, Space: row.SpaceID, Name: row.Name, DisplayName: row.DisplayName, Description: row.Description,
 		Harness: row.Harness, Instructions: row.Instructions, Provider: row.Provider, Model: row.Model,
-		McpServers: some(row.McpServers), A2UI: row.A2UI, Look: row.Look, Examples: some(row.Examples),
+		McpServers: some(row.McpServers), A2UI: row.A2UI, Look: row.Look, Examples: some(row.Examples), Declared: row.Declared,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, DeletedAt: row.DeletedAt,
 	}, err
 }

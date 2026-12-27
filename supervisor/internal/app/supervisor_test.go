@@ -89,8 +89,6 @@ type installation struct {
 	// keys seal the secrets that the API takes, unless a test takes them
 	// away.
 	keys *secret.Keys
-	// userTokenHosts are the hosts that may get the users' tokens.
-	userTokenHosts []sandbox.Host
 	// cli is the client of command-line tools, if a test names one.
 	cli *v1.AuthClient
 }
@@ -184,7 +182,7 @@ func (i *installation) start(on ports, service sandboxes) (*supervisor, context.
 	go func() {
 		callers := api.Callers{
 			Sandboxes: i.tokens, People: i.people, Admins: i.admins,
-			NameClaim: "preferred_username", UserTokenHosts: i.userTokenHosts, CLI: i.cli,
+			NameClaim: "preferred_username", CLI: i.cli,
 		}
 		// The tests' model providers are on the loopback address, which the
 		// installation's client refuses.

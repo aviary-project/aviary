@@ -277,8 +277,8 @@ func seedHistory(t *testing.T, database string, history int) uuid.UUID {
 	long := uuid.MustParse("80000000-0000-4000-8000-000000000001")
 	storetest.Exec(t, database, `
 		with agent as (
-			insert into agents (id, space_id, name, harness, provider, model)
-			select gen_random_uuid(), id, 'ended', 'opencode', 'models', 'a-model' from spaces returning id
+			insert into agents (id, space_id, name, harness, provider, model, declared)
+			select gen_random_uuid(), id, 'ended', 'opencode', 'models', 'a-model', false from spaces returning id
 		), session as (
 			insert into sessions (id, agent_id, ended_at)
 			select gen_random_uuid(), agent.id, now() from agent, generate_series(1, 20000) returning id

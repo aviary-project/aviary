@@ -709,7 +709,7 @@ func TestUserTokens(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
 	gatewayHost := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}
-	i.userTokenHosts = []sandbox.Host{gatewayHost}
+	i.making.tokenHosts = []sandbox.Host{gatewayHost}
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
 	for _, refused := range []struct{ path, body string }{
@@ -782,7 +782,7 @@ func TestNewerTokensForWork(t *testing.T) {
 	i.config.SandboxAPI, i.config.MaxAgentDepth = sandboxURL, 2
 	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
 	gatewayHost := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}
-	i.userTokenHosts = []sandbox.Host{gatewayHost}
+	i.making.tokenHosts = []sandbox.Host{gatewayHost}
 	s := i.supervisor()
 	// A token names whole seconds, here from when the test began.
 	began := time.Now().Truncate(time.Second)
@@ -957,10 +957,10 @@ func TestUserTokensNeedSignInAndAKey(t *testing.T) {
 	hosts := []sandbox.Host{{TLS: true, Name: "gateway.example.com", Port: 443}}
 	const path, body = "/v1/spaces/default/model-providers/models", `{"url": "https://gateway.example.com/v1", "auth": "user_token"}`
 	unsigned := install(t)
-	unsigned.userTokenHosts = hosts
+	unsigned.making.tokenHosts = hosts
 	unsigned.supervisor().refused(http.StatusBadRequest, "PUT", path, body)
 	keyless, issuer := signingIn(t)
-	keyless.keys, keyless.userTokenHosts = nil, hosts
+	keyless.keys, keyless.making.tokenHosts = nil, hosts
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
 	if status, code := keyless.supervisor().refusedAs(admin, "PUT", path, body); status != http.StatusBadRequest || code != "invalid_request" {
 		t.Errorf("a provider of the user's token without an encryption key: %d %s, want 400 invalid_request", status, code)
@@ -974,7 +974,7 @@ func TestSessionOwnerAcrossSignInChanges(t *testing.T) {
 	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
 	i.config.SandboxAPI, i.config.MaxAgentDepth = sandboxURL, 2
 	host := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}
-	i.userTokenHosts = []sandbox.Host{host}
+	i.making.tokenHosts = []sandbox.Host{host}
 	people := i.people
 	admin := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
 	s := i.supervisor()

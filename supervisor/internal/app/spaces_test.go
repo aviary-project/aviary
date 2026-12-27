@@ -41,6 +41,7 @@ var secrets = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 // followed are the resources that Supervisors follow, with their kinds.
 var followed = map[schema.GroupVersionResource]string{
 	spaces.Resource: "Space", spaces.AccessRules: "AccessRule", spaces.SecretStores: "SecretStore",
+	spaces.ModelProviders: "ModelProvider", spaces.McpServers: "MCPServer", spaces.Agents: "Agent",
 }
 
 // declaring returns an installation and the fake cluster that its Supervisors
@@ -52,8 +53,8 @@ func declaring(t *testing.T) (*installation, *dynamicfake.FakeDynamicClient) {
 }
 
 // cluster gives the installation another fake cluster, which its Supervisors
-// follow from then on. As a real one does, it keeps a Space that has finalizers
-// when it is deleted, until the last of them is removed.
+// follow from then on. As a real one does, it keeps a resource that has
+// finalizers when it is deleted, until the last of them is removed.
 func (i *installation) cluster() *dynamicfake.FakeDynamicClient {
 	lists := map[schema.GroupVersionResource]string{secrets: "SecretList"}
 	for resource, kind := range followed {
@@ -70,23 +71,23 @@ func (i *installation) cluster() *dynamicfake.FakeDynamicClient {
 	})
 	i.making.cluster, i.watches = client, func() int { return int(watches.Load()) }
 	react := kubetesting.ObjectReaction(tracker)
-	client.PrependReactor("delete", spaces.Resource.Resource, func(action kubetesting.Action) (bool, runtime.Object, error) {
+	client.PrependReactor("delete", "*", func(action kubetesting.Action) (bool, runtime.Object, error) {
 		kept, err := tracker.Get(action.GetResource(), action.GetNamespace(), action.(kubetesting.DeleteAction).GetName())
 		if err != nil {
 			return true, nil, err
 		}
-		space := kept.(*unstructured.Unstructured)
-		if len(space.GetFinalizers()) == 0 {
+		resource := kept.(*unstructured.Unstructured)
+		if len(resource.GetFinalizers()) == 0 {
 			return react(action)
 		}
 		now := metav1.Now()
-		space.SetDeletionTimestamp(&now)
-		return true, nil, tracker.Update(action.GetResource(), space, action.GetNamespace())
+		resource.SetDeletionTimestamp(&now)
+		return true, nil, tracker.Update(action.GetResource(), resource, action.GetNamespace())
 	})
-	client.PrependReactor("patch", spaces.Resource.Resource, func(action kubetesting.Action) (bool, runtime.Object, error) {
+	client.PrependReactor("patch", "*", func(action kubetesting.Action) (bool, runtime.Object, error) {
 		handled, patched, err := react(action)
-		if space, _ := patched.(*unstructured.Unstructured); err == nil && space.GetDeletionTimestamp() != nil && len(space.GetFinalizers()) == 0 {
-			err = tracker.Delete(action.GetResource(), action.GetNamespace(), space.GetName())
+		if resource, _ := patched.(*unstructured.Unstructured); err == nil && resource.GetDeletionTimestamp() != nil && len(resource.GetFinalizers()) == 0 {
+			err = tracker.Delete(action.GetResource(), action.GetNamespace(), resource.GetName())
 		}
 		return handled, patched, err
 	})
@@ -124,12 +125,18 @@ func apply(t *testing.T, client *dynamicfake.FakeDynamicClient, of schema.GroupV
 	}
 }
 
+// remove deletes the resource in the namespace.
+func remove(t *testing.T, client *dynamicfake.FakeDynamicClient, of schema.GroupVersionResource, namespace, name string) {
+	t.Helper()
+	if err := client.Resource(of).Namespace(namespace).Delete(context.Background(), name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // undeclare deletes the space's Space.
 func undeclare(t *testing.T, client *dynamicfake.FakeDynamicClient, name string) {
 	t.Helper()
-	if err := client.Resource(spaces.Resource).Namespace(name).Delete(context.Background(), spaces.Name, metav1.DeleteOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	remove(t, client, spaces.Resource, name, spaces.Name)
 }
 
 // isDeclared reports whether the cluster has the space's Space, be it one that
@@ -371,6 +378,18 @@ func TestANamespaceWhoseNameNoSpaceCanHave(t *testing.T) {
 	if got := s.spaces(); !maps.Equal(got, map[string]bool{"default": false}) {
 		t.Errorf("spaces = %v, want only default", got)
 	}
+	// Whatever is copied into the namespace with its finalizer can be deleted.
+	declared := client.Resource(spaces.Resource).Namespace(name)
+	space, err := declared.Get(context.Background(), spaces.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	space.SetFinalizers([]string{spaces.Finalizer})
+	if _, err := declared.Update(context.Background(), space, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	undeclare(t, client, name)
+	eventually(t, "the Space goes", func() bool { return !isDeclared(t, client, name) })
 }
 
 // A Space makes a space with an atespace of its own, in which the sessions
@@ -662,17 +681,20 @@ func condition(t *testing.T, client *dynamicfake.FakeDynamicClient, name, kind s
 	return conditionOf(t, client, spaces.Resource, name, spaces.Name, kind)
 }
 
-// conditionOf returns the status of the resource's condition of the type, for
-// the resource as it is now, and its message.
+// conditionOf returns the status of the resource's condition of the type, and its
+// message, once a Supervisor has seen the resource as it is now.
 func conditionOf(t *testing.T, client *dynamicfake.FakeDynamicClient, of schema.GroupVersionResource, namespace, name, kind string) (string, string) {
 	t.Helper()
 	read, err := client.Resource(of).Namespace(namespace).Get(context.Background(), name, metav1.GetOptions{})
 	if err != nil {
 		return "", ""
 	}
+	if seen, _, _ := unstructured.NestedInt64(read.Object, "status", "observedGeneration"); seen != read.GetGeneration() {
+		return "", ""
+	}
 	conditions, _, _ := unstructured.NestedSlice(read.Object, "status", "conditions")
 	for _, each := range conditions {
-		if fields, _ := each.(map[string]any); fields["type"] == kind && (fields["observedGeneration"] == nil || fields["observedGeneration"] == read.GetGeneration()) {
+		if fields, _ := each.(map[string]any); fields["type"] == kind && fields["observedGeneration"] == read.GetGeneration() {
 			status, _ := fields["status"].(string)
 			message, _ := fields["message"].(string)
 			return status, message

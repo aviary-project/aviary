@@ -21,14 +21,14 @@ metadata:
     {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
 rules:
   - apiGroups: [aviary.io]
-    resources: [spaces, accessrules, secretstores]
+    resources: [spaces, accessrules, secretstores, modelproviders, mcpservers, agents]
     verbs: [get, list, watch]
-  # The finalizers of the Spaces.
+  # The finalizers of the Spaces and the Agents.
   - apiGroups: [aviary.io]
-    resources: [spaces]
+    resources: [spaces, agents]
     verbs: [patch]
   - apiGroups: [aviary.io]
-    resources: [spaces/status, accessrules/status, secretstores/status]
+    resources: [spaces/status, accessrules/status, secretstores/status, modelproviders/status, mcpservers/status, agents/status]
     verbs: [patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

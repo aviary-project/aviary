@@ -352,9 +352,8 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 		return err
 	}
 	// The hosts of the endpoints that may get the users' tokens.
-	var tokenHosts []sandbox.Host
 	if encoded := os.Getenv(userTokenHosts); encoded != "" {
-		if tokenHosts, err = hostsOf(userTokenHosts, encoded); err != nil {
+		if making.tokenHosts, err = hostsOf(userTokenHosts, encoded); err != nil {
 			return err
 		}
 	}
@@ -378,7 +377,7 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 		nameClaim = "preferred_username"
 	}
 	callers := api.Callers{
-		Sandboxes: tokens, People: people, Admins: admins, NameClaim: nameClaim, UserTokenHosts: tokenHosts, CLI: cli,
+		Sandboxes: tokens, People: people, Admins: admins, NameClaim: nameClaim, CLI: cli,
 	}
 	return serveOn(ctx, stop, on, st, ev, client, config, address, secured, callers, making, keys, outbound.Client(config.Localhost))
 }
@@ -460,6 +459,8 @@ func cliClient(people *auth.People) (*v1.AuthClient, error) {
 type spaceSettings struct {
 	cluster  dynamic.Interface
 	editable bool
+	// tokenHosts are the hosts of the endpoints that may get the users' tokens.
+	tokenHosts []sandbox.Host
 }
 
 // readSpaceSettings reads how the installation's spaces are made. A Supervisor
@@ -497,12 +498,16 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	m.DatabaseWait(st.DatabaseWait)
 	dr := driver.New(config, sandboxes, st, ev, m)
 	registry := spaces.New(st, sandboxes, dr, spacesEvery)
+	rules := spaces.Rules{
+		Harnesses: dr.Harnesses(), Localhost: dr.Localhost(), Allows: dr.Allows,
+		SignIn: callers.People != nil, Encrypts: keys != nil, UserTokenHosts: making.tokenHosts,
+	}
 	values := credentials.New(keys, st, making.cluster, reach)
-	reconciler := spaces.Follow(registry, making.cluster, values)
+	reconciler := spaces.Follow(registry, rules, making.cluster, values)
 	// Clients of agents are answered until the handover is over.
 	serving, drain := context.WithCancel(context.Background())
 	defer drain()
-	handler, waitChanges := api.New(ctx, serving, st, ev, dr, address, callers, api.Spaces{Registry: registry, Editable: making.editable},
+	handler, waitChanges := api.New(ctx, serving, st, ev, dr, address, callers, api.Spaces{Registry: registry, Editable: making.editable, Rules: rules},
 		api.Secrets{Keys: keys, Values: values}, reach, m)
 	apiServer := newHTTPServer(handler)
 	// The egress gateway asks on a port of its own. A peer that disappears

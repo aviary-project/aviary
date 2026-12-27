@@ -166,9 +166,17 @@ func TestWhatWasRead(t *testing.T) {
 		time.Sleep(5 * time.Second)
 		open("a while after the key is added", "added", "three")
 
+		strictly := func(why string) {
+			t.Helper()
+			if _, err := opener.Strictly().Open(ctx, team, inSecret("openbao", "token"), ""); (err == nil) != (why == "") || err != nil && !strings.Contains(err.Error(), why) {
+				t.Errorf("opened strictly: %v, want %q", err, why)
+			}
+		}
+		strictly("")
 		answer = errors.New("nothing answers")
 		time.Sleep(time.Minute)
 		open("while nothing answers", "token", "two")
+		strictly("the Secret openbao: nothing answers")
 		time.Sleep(time.Hour)
 		open("while nothing answers for longer", "token", "two")
 		answer = apierrors.NewForbidden(secrets.GroupResource(), "openbao", nil)
@@ -178,6 +186,7 @@ func TestWhatWasRead(t *testing.T) {
 		open("as it is granted again", "token", "")
 		time.Sleep(5 * time.Second)
 		open("a while after it is granted again", "token", "two")
+		strictly("")
 	})
 }
 

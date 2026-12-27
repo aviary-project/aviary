@@ -26,7 +26,9 @@ func (h holdings) McpServers(ctx context.Context, space uuid.UUID) ([]McpServer,
 // PutMcpServer creates the MCP server in its space, or replaces the one of its
 // name.
 func (l LockedSpace) PutMcpServer(ctx context.Context, server McpServer) (McpServer, error) {
-	put := db.PutMcpServerParams{SpaceID: server.Space, Name: server.Name, Transport: server.Transport, Auth: authOr(server.Auth)}
+	put := db.PutMcpServerParams{
+		SpaceID: server.Space, Name: server.Name, Transport: server.Transport, Auth: authOr(server.Auth), Declared: server.Declared,
+	}
 	var err error
 	if server.Transport == TransportStdio {
 		put.Command = &server.Command
@@ -62,7 +64,8 @@ func mcpServerFrom(row db.McpServer, err error) (McpServer, error) {
 		return McpServer{}, err
 	}
 	server := McpServer{
-		Space: row.SpaceID, Name: row.Name, Transport: row.Transport, Auth: row.Auth, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		Space: row.SpaceID, Name: row.Name, Transport: row.Transport, Auth: row.Auth, Declared: row.Declared,
+		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 	if row.Url != nil {
 		server.URL = *row.Url

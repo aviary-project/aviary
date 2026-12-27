@@ -46,6 +46,7 @@ func (l LockedSpace) PutProvider(ctx context.Context, provider Provider) (Provid
 	}
 	return providerFrom(l.queries.PutProvider(ctx, db.PutProviderParams{
 		SpaceID: provider.Space, Name: provider.Name, Url: provider.URL, Headers: headers, ApiKey: key, Auth: authOr(provider.Auth),
+		Declared: provider.Declared,
 	}))
 }
 
@@ -77,7 +78,8 @@ func providerFrom(row db.Provider, err error) (Provider, error) {
 		return Provider{}, err
 	}
 	provider := Provider{
-		Space: row.SpaceID, Name: row.Name, URL: row.Url, Auth: row.Auth, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		Space: row.SpaceID, Name: row.Name, URL: row.Url, Auth: row.Auth, Declared: row.Declared,
+		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 	if row.ApiKey != nil {
 		if err := json.Unmarshal(row.ApiKey, &provider.APIKey); err != nil {

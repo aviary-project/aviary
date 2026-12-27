@@ -1,0 +1,95 @@
+# Agent declares an agent of the space of its namespace: a harness with a model of
+# one of the space's providers, instructions and MCP servers. Deleting an Agent ends
+# the agent's sessions and deletes their sandboxes. The CRD outlives the release, as
+# that of Space does.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: agents.aviary.io
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+spec:
+  group: aviary.io
+  scope: Namespaced
+  names:
+    kind: Agent
+    listKind: AgentList
+    plural: agents
+    singular: agent
+    categories: [aviary]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Harness
+          type: string
+          jsonPath: .spec.harness
+        - name: Provider
+          type: string
+          jsonPath: .spec.provider
+        - name: Model
+          type: string
+          jsonPath: .spec.model
+        - name: Ready
+          type: string
+          jsonPath: .status.conditions[?(@.type=="Ready")].status
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            {{- include "aviary.heldName" . | nindent 12 }}
+          properties:
+            spec:
+              type: object
+              required: [harness, provider, model]
+              properties:
+                displayName:
+                  description: What people read in place of the agent's name.
+                  type: string
+                  maxLength: 100
+                description:
+                  description: What the agent does, for people and for its A2A card.
+                  type: string
+                harness:
+                  description: One of the installation's harnesses. That of an agent does not change.
+                  type: string
+                  minLength: 1
+                provider:
+                  description: The name of one of the space's model providers.
+                  {{- include "aviary.named" 63 | nindent 18 }}
+                model:
+                  description: The provider's name for the model.
+                  type: string
+                  minLength: 1
+                instructions:
+                  description: What the agent is given before every turn.
+                  type: string
+                mcpServers:
+                  description: The names of the space's MCP servers whose tools the agent can use.
+                  type: array
+                  x-kubernetes-list-type: set
+                  items:
+                    {{- include "aviary.named" 32 | nindent 20 }}
+                a2ui:
+                  description: Whether the agent draws A2UI surfaces, such as charts and forms, for clients that show them.
+                  type: boolean
+                examples:
+                  description: Messages with which a person may begin.
+                  type: array
+                  maxItems: 6
+                  items: {type: string, minLength: 1, maxLength: 500}
+                look:
+                  description: How clients draw the agent, such as the name of a picture.
+                  type: string
+                  maxLength: 64
+            status:
+              {{- include "aviary.status" . | nindent 14 }}

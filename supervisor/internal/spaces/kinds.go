@@ -1,271 +1,430 @@
 package spaces
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
-	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/google/uuid"
-	"golang.org/x/net/http/httpguts"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/conversion"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/util/validation"
 
 	"aviary/supervisor/internal/credentials"
 	"aviary/supervisor/internal/store"
 )
 
+// The resources that declare what the space of their namespace holds, each what
+// has its name.
+var (
+	AccessRules    = declaring("accessrules")
+	SecretStores   = declaring("secretstores")
+	ModelProviders = declaring("modelproviders")
+	McpServers     = declaring("mcpservers")
+	Agents         = declaring("agents")
+)
+
+func declaring(plural string) schema.GroupVersionResource {
+	return schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: plural}
+}
+
 // kinds are the kinds of what spaces hold.
-var kinds = []kind{accessRules, secretStores}
+var kinds = []kind{accessRules, secretStores, modelProviders, mcpServers, agents}
 
 // kind is a kind of what spaces hold, which resources of a kind declare. It is
 // implemented by kindOf.
 type kind interface {
 	resource() schema.GroupVersionResource
-	// compare compares what the resources declare with what the space holds of
-	// the kind. It returns what to write so that the space holds the first, and
-	// why some of the resources cannot be, by their names. What the space holds
-	// for a resource that cannot be stays as it is, and so does what was made by
-	// hand.
-	compare(ctx context.Context, holds holder, space store.Space, resources []*unstructured.Unstructured) ([]change, map[string]error, error)
-	// lacks returns what is missing for what the resource declares to be used, or
-	// nil if nothing is.
-	lacks(ctx context.Context, values *credentials.Opener, space store.Space, resource *unstructured.Unstructured) error
+	// compare compares what the resources declare with what the space holds of the
+	// kind.
+	compare(ctx context.Context, rules Rules, holds holder, space store.Space, resources []*unstructured.Unstructured) (difference, error)
+	// lacks returns what tells what is missing for what a resource declares to be
+	// used, if anything is.
+	lacks(ctx context.Context, rules Rules, values *credentials.Opener, holds holder, space store.Space) (func(*unstructured.Unstructured) error, error)
 }
 
-// change writes one of the differences between what a space holds and what its
-// resources declare.
-type change func(ctx context.Context, locked store.LockedSpace) error
+// difference is how what a space holds of a kind differs from what the resources
+// declare.
+type difference struct {
+	// changes make the space hold it. What was made by hand stays as it is, unless a
+	// resource declares it.
+	changes []change
+	// unmarked are the resources that get the finalizer before that.
+	unmarked []*unstructured.Unstructured
+	// refused says why some of the resources cannot be, by their names. What the
+	// space holds for them stays as it is.
+	refused map[string]error
+}
+
+// change is a change of what a space holds of the name, with what it does for the
+// log.
+type change struct {
+	of, does string
+	do       func(ctx context.Context, locked store.LockedSpace) error
+}
 
 // holder tells what spaces hold. It is implemented by *store.Store and by
 // store.LockedSpace.
 type holder interface {
 	SecretStores(ctx context.Context, space uuid.UUID) ([]store.SecretStore, error)
+	Providers(ctx context.Context, space uuid.UUID) ([]store.Provider, error)
+	McpServers(ctx context.Context, space uuid.UUID) ([]store.McpServer, error)
+	Agents(ctx context.Context, space uuid.UUID) ([]store.Agent, error)
 }
 
 // kindOf is the kind of what is a T in the store.
 type kindOf[T any] struct {
 	of schema.GroupVersionResource
-	// declares returns what the resource declares in the space, or why it
-	// declares nothing.
+	// names returns why none can have the name, if none can.
+	names func(name string) error
+	// declares returns what the resource declares in the space, or why it cannot be
+	// read.
 	declares func(space store.Space, resource *unstructured.Unstructured) (T, error)
+	// check returns why no space can have it, if none can, and fits why the space
+	// cannot, which has had of its name or nothing. Any can that fits is nil for.
+	check func(rules Rules, declared T) error
+	fits  func(rules Rules, had *T, declared T) error
 	// holds returns what the space holds of the kind.
-	holds func(ctx context.Context, holds holder, space store.Space) ([]T, error)
-	// about returns the name of a T, whether a resource declared it, and all of
-	// it that a resource declares.
-	about func(T) (name string, declared bool, all T)
-	put   func(locked store.LockedSpace, ctx context.Context, held T) (T, error)
-	drop  func(locked store.LockedSpace, ctx context.Context, space uuid.UUID, name string) error
-	// needs is lacks for what a resource declares, or nil if the kind needs
-	// nothing.
-	needs func(ctx context.Context, values *credentials.Opener, space store.Space, declared T) error
+	holds func(holds holder, ctx context.Context, space store.Space) ([]T, error)
+	// facts returns the name of a T, and whether a resource declared it.
+	facts func(T) (name string, declared bool)
+	put   func(locked store.LockedSpace, ctx context.Context, declared T) (T, error)
+	// drop is what becomes of what a resource declared, once none does. If it
+	// could not be made again as it was, that is not to delete it, which deletes
+	// does then, but only for a resource that is being deleted. The resources of
+	// such a kind have the finalizer, so that no Supervisor misses that.
+	drop    func(locked store.LockedSpace, ctx context.Context, space uuid.UUID, name string) error
+	deletes func(locked store.LockedSpace, ctx context.Context, space uuid.UUID, name string) error
+	// needs returns what tells why what a resource declares cannot be used, if it
+	// cannot. It is nil for a kind that needs nothing.
+	needs func(ctx context.Context, rules Rules, values *credentials.Opener, holds holder, space store.Space) (func(T) error, error)
 }
 
 func (k kindOf[T]) resource() schema.GroupVersionResource { return k.of }
 
-func (k kindOf[T]) compare(ctx context.Context, holds holder, space store.Space, resources []*unstructured.Unstructured) ([]change, map[string]error, error) {
-	held, err := k.holds(ctx, holds, space)
+// same compares what a resource declares with what a space holds, without what
+// the store adds: IDs and times. It takes an empty list for none.
+var same = conversion.EqualitiesOrDie(
+	func(_, _ uuid.UUID) bool { return true },
+	func(_, _ time.Time) bool { return true },
+)
+
+func (k kindOf[T]) compare(ctx context.Context, rules Rules, holds holder, space store.Space, resources []*unstructured.Unstructured) (difference, error) {
+	held, err := k.holds(holds, ctx, space)
 	if err != nil {
-		return nil, nil, err
+		return difference{}, err
 	}
 	had := make(map[string]T, len(held))
 	for _, each := range held {
-		name, _, all := k.about(each)
-		had[name] = all
+		name, _ := k.facts(each)
+		had[name] = each
 	}
-	var changes []change
-	declared, refused := map[string]bool{}, map[string]error{}
+	differs, kept := difference{refused: map[string]error{}}, map[string]bool{}
+	changes := func(does, name string, do func(ctx context.Context, locked store.LockedSpace) error) {
+		differs.changes = append(differs.changes, change{of: name, does: does, do: do})
+	}
 	for _, resource := range resources {
-		if resource.GetDeletionTimestamp() != nil {
+		name := resource.GetName()
+		before, found := had[name]
+		_, declared := k.facts(before)
+		if going(resource) {
+			if k.deletes != nil && marked(resource) && declared {
+				kept[name] = true
+				changes("deleted", name, func(ctx context.Context, locked store.LockedSpace) error {
+					return k.deletes(locked, ctx, space.ID, name)
+				})
+			}
 			continue
 		}
-		given, err := k.declares(space, resource)
-		if declared[resource.GetName()] = true; err != nil {
-			refused[resource.GetName()] = err
+		kept[name] = true
+		given, err := k.given(rules, space, resource)
+		if err == nil && k.fits != nil {
+			var replaced *T
+			if found {
+				replaced = &before
+			}
+			err = k.fits(rules, replaced, given)
+		}
+		// What an earlier declaration of the resource made goes with it, too.
+		if k.deletes != nil && !marked(resource) && (err == nil || declared) {
+			differs.unmarked = append(differs.unmarked, resource)
+		}
+		if err != nil {
+			differs.refused[name] = err
 			continue
 		}
-		if before, found := had[resource.GetName()]; found && reflect.DeepEqual(before, given) {
-			continue
+		if !found || !same.DeepEqual(before, given) {
+			changes("put", name, func(ctx context.Context, locked store.LockedSpace) error {
+				_, err := k.put(locked, ctx, given)
+				return err
+			})
 		}
-		changes = append(changes, func(ctx context.Context, locked store.LockedSpace) error {
-			_, err := k.put(locked, ctx, given)
-			return err
-		})
+	}
+	dropped := "deleted"
+	if k.deletes != nil {
+		dropped = "released"
 	}
 	for _, each := range held {
-		if name, was, _ := k.about(each); was && !declared[name] {
-			changes = append(changes, func(ctx context.Context, locked store.LockedSpace) error { return k.drop(locked, ctx, space.ID, name) })
+		if name, declared := k.facts(each); declared && !kept[name] {
+			changes(dropped, name, func(ctx context.Context, locked store.LockedSpace) error { return k.drop(locked, ctx, space.ID, name) })
 		}
 	}
-	return changes, refused, nil
+	return differs, nil
 }
 
-func (k kindOf[T]) lacks(ctx context.Context, values *credentials.Opener, space store.Space, resource *unstructured.Unstructured) error {
-	if k.needs == nil {
-		return nil
+// given returns what the resource declares in the space, or why the space cannot
+// have it.
+func (k kindOf[T]) given(rules Rules, space store.Space, resource *unstructured.Unstructured) (T, error) {
+	declared, err := k.declares(space, resource)
+	if err == nil {
+		err = k.names(resource.GetName())
 	}
-	given, err := k.declares(space, resource)
+	if err == nil {
+		err = k.check(rules, declared)
+	}
+	return declared, err
+}
+
+func (k kindOf[T]) lacks(ctx context.Context, rules Rules, values *credentials.Opener, holds holder, space store.Space) (func(*unstructured.Unstructured) error, error) {
+	if k.needs == nil {
+		return func(*unstructured.Unstructured) error { return nil }, nil
+	}
+	needs, err := k.needs(ctx, rules, values, holds, space)
+	return func(resource *unstructured.Unstructured) error {
+		declared, err := k.declares(space, resource)
+		if err != nil {
+			return err
+		}
+		return needs(declared)
+	}, err
+}
+
+// specOf reads the resource's spec.
+func specOf(resource *unstructured.Unstructured, into any) error {
+	fields, _, _ := unstructured.NestedMap(resource.Object, "spec")
+	encoded, err := json.Marshal(fields)
 	if err != nil {
 		return err
 	}
-	return k.needs(ctx, values, space, given)
-}
-
-// ErrHeldName means that nothing in a space can have the name.
-var ErrHeldName = fmt.Errorf("a name has only lowercase letters, digits and hyphens, begins and ends with a letter or a digit, and has at most %d characters",
-	validation.DNS1123LabelMaxLength)
-
-// CheckHeldName returns ErrHeldName if nothing in a space can have the name.
-func CheckHeldName(name string) error {
-	if len(validation.IsDNS1123Label(name)) > 0 {
-		return ErrHeldName
+	if store.HasNUL(encoded) {
+		return errors.New("a text has a NUL character")
 	}
-	return nil
+	return json.Unmarshal(encoded, into)
 }
 
-// maxServerName is the most characters of the name of an MCP server, which begins
-// the names of its tools, and OwnServer the name of the one that the runner has
-// itself.
-const (
-	maxServerName = 32
-	OwnServer     = "aviary"
-)
+// value is a value as resources give it: in plain text, or by the name of a key
+// in a Kubernetes Secret of the namespace or in a secret store of the space.
+type value struct {
+	Value     string        `json:"value"`
+	SecretRef *store.KeyRef `json:"secretRef"`
+	StoreRef  *store.KeyRef `json:"storeRef"`
+}
 
-// CheckServerName returns why no MCP server in a space can have the name, if none
-// can.
-func CheckServerName(name string) error {
-	switch {
-	case name == OwnServer:
-		return fmt.Errorf("no MCP server is named %s: every agent has one of its own of that name", name)
-	case len(name) > maxServerName:
-		return fmt.Errorf("the name of an MCP server has at most %d characters", maxServerName)
+func (v value) kept() store.Credential {
+	return store.Credential{Plain: v.Value, Secret: v.SecretRef, Store: v.StoreRef}
+}
+
+// headers are the headers of an endpoint as resources give them.
+type headers []struct {
+	Name string `json:"name"`
+	value
+}
+
+func (h headers) kept() []store.Header {
+	kept := make([]store.Header, len(h))
+	for i, header := range h {
+		kept[i] = store.Header{Name: strings.ToLower(header.Name), Credential: header.value.kept()}
 	}
-	return CheckHeldName(name)
+	return kept
 }
 
-// AccessRules is the resource that declares the access rule of its name.
-var AccessRules = schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: "accessrules"}
+// auth is how the requests to an endpoint are authorized, as resources give it.
+type auth string
+
+func (a auth) kept() string {
+	if a == "UserToken" {
+		return store.AuthUserToken
+	}
+	return store.AuthFixed
+}
 
 var accessRules = kindOf[store.AccessRule]{
-	of: AccessRules,
+	of: AccessRules, names: CheckHeldName, check: Rules.CheckAccessRule,
 	declares: func(space store.Space, resource *unstructured.Unstructured) (store.AccessRule, error) {
 		var spec struct {
 			Role   string   `json:"role"`
 			Claim  string   `json:"claim"`
 			Values []string `json:"values"`
 		}
-		if err := specOf(resource, &spec); err != nil {
-			return store.AccessRule{}, err
-		}
-		rule := store.AccessRule{
+		err := specOf(resource, &spec)
+		return store.AccessRule{
 			Space: space.ID, Name: resource.GetName(), Role: strings.ToLower(spec.Role), Claim: spec.Claim, Values: spec.Values, Declared: true,
-		}
-		return rule, CheckAccessRule(rule)
+		}, err
 	},
-	holds: func(_ context.Context, _ holder, space store.Space) ([]store.AccessRule, error) {
+	holds: func(_ holder, _ context.Context, space store.Space) ([]store.AccessRule, error) {
 		return space.Access, nil
 	},
-	about: func(rule store.AccessRule) (string, bool, store.AccessRule) {
-		declared := rule
-		declared.CreatedAt, declared.UpdatedAt = time.Time{}, time.Time{}
-		return rule.Name, rule.Declared, declared
-	},
-	put: store.LockedSpace.PutAccessRule, drop: store.LockedSpace.DeleteAccessRule,
+	facts: func(rule store.AccessRule) (string, bool) { return rule.Name, rule.Declared },
+	put:   store.LockedSpace.PutAccessRule, drop: store.LockedSpace.DeleteAccessRule,
 }
-
-// CheckAccessRule returns why a space cannot have the rule, if it cannot.
-func CheckAccessRule(rule store.AccessRule) error {
-	switch {
-	case rule.Role != store.RoleEditor && rule.Role != store.RoleMember:
-		return errors.New("the role is editor or member")
-	case rule.Claim == "":
-		return errors.New("claim must name a claim of the callers' tokens")
-	case len(rule.Values) == 0 || slices.Contains(rule.Values, ""):
-		return errors.New("values must have at least one value of the claim, and none that is empty")
-	case strings.ContainsRune(rule.Claim, 0) || slices.ContainsFunc(rule.Values, func(value string) bool { return strings.ContainsRune(value, 0) }):
-		return errors.New("claim and values must not have a NUL character")
-	}
-	return CheckHeldName(rule.Name)
-}
-
-// SecretStores is the resource that declares the secret store of its name.
-var SecretStores = schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: "secretstores"}
 
 // DefaultMount is the mount path of the secrets engine of a secret store that
 // names none.
 const DefaultMount = "secret"
 
 var secretStores = kindOf[store.SecretStore]{
-	of: SecretStores,
+	of: SecretStores, names: CheckHeldName, check: Rules.CheckSecretStore,
 	declares: func(space store.Space, resource *unstructured.Unstructured) (store.SecretStore, error) {
 		var spec struct {
 			Vault struct {
 				Address string `json:"address"`
 				Mount   string `json:"mount"`
 				Path    string `json:"path"`
-				Token   struct {
-					Value     string        `json:"value"`
-					SecretRef *store.KeyRef `json:"secretRef"`
-				} `json:"token"`
+				Token   value  `json:"token"`
 			} `json:"vault"`
 		}
-		spec.Vault.Mount = DefaultMount
-		if err := specOf(resource, &spec); err != nil {
-			return store.SecretStore{}, err
-		}
-		vault := spec.Vault
-		from := store.SecretStore{
-			Space: space.ID, Name: resource.GetName(), Address: vault.Address, Mount: vault.Mount, Path: vault.Path,
-			Token: store.Credential{Plain: vault.Token.Value, Secret: vault.Token.SecretRef}, Declared: true,
-		}
-		return from, CheckSecretStore(from)
+		err := specOf(resource, &spec)
+		return store.SecretStore{
+			Space: space.ID, Name: resource.GetName(), Address: spec.Vault.Address, Mount: cmp.Or(spec.Vault.Mount, DefaultMount),
+			Path: spec.Vault.Path, Token: spec.Vault.Token.kept(), Declared: true,
+		}, err
 	},
-	holds: func(ctx context.Context, holds holder, space store.Space) ([]store.SecretStore, error) {
+	holds: func(holds holder, ctx context.Context, space store.Space) ([]store.SecretStore, error) {
 		return holds.SecretStores(ctx, space.ID)
 	},
-	about: func(from store.SecretStore) (string, bool, store.SecretStore) {
-		declared := from
-		declared.CreatedAt, declared.UpdatedAt = time.Time{}, time.Time{}
-		return from.Name, from.Declared, declared
-	},
-	put: store.LockedSpace.PutSecretStore, drop: store.LockedSpace.DeleteSecretStore,
-	needs: func(ctx context.Context, values *credentials.Opener, space store.Space, from store.SecretStore) error {
-		return values.CheckStore(ctx, space, from)
+	facts: func(from store.SecretStore) (string, bool) { return from.Name, from.Declared },
+	put:   store.LockedSpace.PutSecretStore, drop: store.LockedSpace.DeleteSecretStore,
+	needs: func(ctx context.Context, _ Rules, values *credentials.Opener, _ holder, space store.Space) (func(store.SecretStore) error, error) {
+		return func(from store.SecretStore) error { return values.CheckStore(ctx, space, from) }, nil
 	},
 }
 
-// CheckSecretStore returns why a space cannot have the secret store, if it
-// cannot.
-func CheckSecretStore(from store.SecretStore) error {
-	address, err := url.Parse(from.Address)
-	switch token := from.Token; {
-	case err != nil || address.Scheme != "http" && address.Scheme != "https" || address.Hostname() == "" ||
-		address.User != nil || address.RawQuery != "" || address.ForceQuery || address.Fragment != "":
-		return errors.New("vault.address must be an http or https URL, without a user name, query or fragment")
-	case !isPath(from.Mount) || !isPath(from.Path):
-		return errors.New("vault.mount and vault.path must be the paths of a secrets engine and of a secret in it, without a slash at either end and without . or .. in them")
-	case token.IsZero(), token.Secret != nil && token.Plain != "":
-		return errors.New("vault.token must have either secretRef or value")
-	case token.Secret != nil && (len(validation.IsDNS1123Subdomain(token.Secret.Name)) > 0 || len(validation.IsConfigMapKey(token.Secret.Key)) > 0):
-		return errors.New("vault.token.secretRef must have the name of a Secret and a key of it")
-	case !httpguts.ValidHeaderFieldValue(token.Plain):
-		return errors.New("vault.token.value must be the value of an HTTP header")
-	}
-	return CheckHeldName(from.Name)
-}
-
-// isPath reports whether the text is a path below another, which stays there.
-func isPath(text string) bool {
-	for segment := range strings.SplitSeq(text, "/") {
-		if segment == "" || segment == "." || segment == ".." || strings.ContainsFunc(segment, unicode.IsControl) {
-			return false
+var modelProviders = kindOf[store.Provider]{
+	of: ModelProviders, names: CheckHeldName, check: Rules.CheckProvider,
+	declares: func(space store.Space, resource *unstructured.Unstructured) (store.Provider, error) {
+		var spec struct {
+			URL     string  `json:"url"`
+			APIKey  value   `json:"apiKey"`
+			Headers headers `json:"headers"`
+			Auth    auth    `json:"auth"`
 		}
-	}
-	return true
+		err := specOf(resource, &spec)
+		return store.Provider{
+			Space: space.ID, Name: resource.GetName(), URL: spec.URL, APIKey: spec.APIKey.kept(), Headers: spec.Headers.kept(),
+			Auth: spec.Auth.kept(), Declared: true,
+		}, err
+	},
+	holds: func(holds holder, ctx context.Context, space store.Space) ([]store.Provider, error) {
+		return holds.Providers(ctx, space.ID)
+	},
+	facts: func(provider store.Provider) (string, bool) { return provider.Name, provider.Declared },
+	put:   store.LockedSpace.PutProvider, drop: store.LockedSpace.DeleteProvider,
+	needs: func(ctx context.Context, _ Rules, values *credentials.Opener, _ holder, space store.Space) (func(store.Provider) error, error) {
+		return func(provider store.Provider) error {
+			_, _, err := values.Provider(ctx, space, provider)
+			return err
+		}, nil
+	},
+}
+
+var mcpServers = kindOf[store.McpServer]{
+	of: McpServers, names: CheckServerName, check: Rules.CheckMcpServer,
+	declares: func(space store.Space, resource *unstructured.Unstructured) (store.McpServer, error) {
+		var spec struct {
+			HTTP *struct {
+				URL     string  `json:"url"`
+				Headers headers `json:"headers"`
+				Auth    auth    `json:"auth"`
+			} `json:"http"`
+			Stdio *struct {
+				Command string            `json:"command"`
+				Args    []string          `json:"args"`
+				Env     map[string]string `json:"env"`
+			} `json:"stdio"`
+		}
+		err := specOf(resource, &spec)
+		server := store.McpServer{Space: space.ID, Name: resource.GetName(), Auth: store.AuthFixed, Declared: true}
+		switch at, run := spec.HTTP, spec.Stdio; {
+		case at != nil && run != nil:
+			err = cmp.Or(err, errors.New("a server is over http or over stdio"))
+		case at != nil:
+			server.Transport, server.URL, server.Headers, server.Auth = store.TransportHTTP, at.URL, at.Headers.kept(), at.Auth.kept()
+		case run != nil:
+			server.Transport, server.Command, server.Args, server.Env = store.TransportStdio, run.Command, run.Args, run.Env
+		}
+		return server, err
+	},
+	holds: func(holds holder, ctx context.Context, space store.Space) ([]store.McpServer, error) {
+		return holds.McpServers(ctx, space.ID)
+	},
+	facts: func(server store.McpServer) (string, bool) { return server.Name, server.Declared },
+	put:   store.LockedSpace.PutMcpServer, drop: store.LockedSpace.DeleteMcpServer,
+	needs: func(ctx context.Context, _ Rules, values *credentials.Opener, _ holder, space store.Space) (func(store.McpServer) error, error) {
+		return func(server store.McpServer) error {
+			_, err := values.McpServer(ctx, space, server)
+			return err
+		}, nil
+	},
+}
+
+var agents = kindOf[store.Agent]{
+	of: Agents, names: CheckHeldName, check: Rules.CheckAgent, fits: Rules.CheckHarness,
+	declares: func(space store.Space, resource *unstructured.Unstructured) (store.Agent, error) {
+		var spec struct {
+			DisplayName  string   `json:"displayName"`
+			Description  string   `json:"description"`
+			Harness      string   `json:"harness"`
+			Instructions string   `json:"instructions"`
+			Provider     string   `json:"provider"`
+			Model        string   `json:"model"`
+			McpServers   []string `json:"mcpServers"`
+			A2UI         bool     `json:"a2ui"`
+			Examples     []string `json:"examples"`
+			Look         string   `json:"look"`
+		}
+		err := specOf(resource, &spec)
+		return store.Agent{
+			Space: space.ID, Name: resource.GetName(), DisplayName: strings.TrimSpace(spec.DisplayName), Description: spec.Description,
+			Harness: spec.Harness, Instructions: spec.Instructions, Provider: spec.Provider, Model: spec.Model, McpServers: spec.McpServers,
+			A2UI: spec.A2UI, Examples: spec.Examples, Look: spec.Look, Declared: true,
+		}, err
+	},
+	holds: func(holds holder, ctx context.Context, space store.Space) ([]store.Agent, error) {
+		return holds.Agents(ctx, space.ID)
+	},
+	facts: func(agent store.Agent) (string, bool) { return agent.Name, agent.Declared },
+	put:   store.LockedSpace.PutAgent, drop: store.LockedSpace.ReleaseAgent, deletes: store.LockedSpace.DeleteAgent,
+	needs: func(ctx context.Context, rules Rules, _ *credentials.Opener, holds holder, space store.Space) (func(store.Agent) error, error) {
+		providers, err := holds.Providers(ctx, space.ID)
+		if err != nil {
+			return nil, err
+		}
+		servers, err := holds.McpServers(ctx, space.ID)
+		if err != nil {
+			return nil, err
+		}
+		return func(agent store.Agent) error {
+			// It had it once, since no new agent can have one that is not there.
+			if !slices.Contains(rules.Harnesses, agent.Harness) {
+				return errors.New("the installation has no harness " + agent.Harness)
+			}
+			var missing []string
+			if !slices.ContainsFunc(providers, func(provider store.Provider) bool { return provider.Name == agent.Provider }) {
+				missing = append(missing, "model provider "+agent.Provider)
+			}
+			for _, name := range agent.McpServers {
+				if !slices.ContainsFunc(servers, func(server store.McpServer) bool { return server.Name == name }) {
+					missing = append(missing, "MCP server "+name)
+				}
+			}
+			if len(missing) > 0 {
+				return errors.New("the space has no " + strings.Join(missing, ", no "))
+			}
+			return nil
+		}, nil
+	},
 }

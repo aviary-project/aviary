@@ -59,14 +59,17 @@ type Opener struct {
 	// known is what was read of the secrets, by the names of their sources, and
 	// reads are the reads that are under way.
 	known *ttlcache.Cache[string, reading]
-	reads singleflight.Group
+	reads *singleflight.Group
+	// strictly is whether a value is not opened that could not be read when it was
+	// read last.
+	strictly bool
 }
 
 // New returns an opener. keys are the installation's, or nil if it has none.
 // cluster has the Kubernetes Secrets, and reach sends the requests to the secret
 // stores.
 func New(keys *secret.Keys, stores Stores, cluster dynamic.Interface, reach *http.Client) *Opener {
-	return &Opener{keys: keys, stores: stores, cluster: cluster, reach: reach, known: ttlcache.New(
+	return &Opener{keys: keys, stores: stores, cluster: cluster, reach: reach, reads: &singleflight.Group{}, known: ttlcache.New(
 		ttlcache.WithTTL[string, reading](unused),
 		ttlcache.WithMaxCost(maxKept, func(of ttlcache.CostItem[string, reading]) uint64 {
 			size := len(of.Key)
@@ -76,6 +79,15 @@ func New(keys *secret.Keys, stores Stores, cluster dynamic.Interface, reach *htt
 			return uint64(size)
 		}),
 	)}
+}
+
+// Strictly returns an opener that shares what o knows, and does not open a value
+// that could not be read when it was read last, though o goes on with what it was
+// before that: so all Supervisors say the same of the value, whenever they began.
+func (o *Opener) Strictly() *Opener {
+	strictly := *o
+	strictly.strictly = true
+	return &strictly
 }
 
 // Open returns the value, which something in the space has, in plain text. One
@@ -94,18 +106,47 @@ func (o *Opener) Open(ctx context.Context, space store.Space, value store.Creden
 		if err != nil {
 			return "", err
 		}
-		return o.lately(ctx, at, value.Store.Key).value("the secret store "+from.Name, value.Store.Key)
+		return o.value(ctx, at, "the secret store "+from.Name, value.Store.Key)
 	case value.Secret != nil:
 		at := source{name: "secret " + space.Name + "/" + value.Secret.Name, read: func(ctx context.Context) (map[string]string, error) {
 			return readSecret(ctx, o.cluster, space.Name, value.Secret.Name)
 		}}
-		return o.lately(ctx, at, value.Secret.Key).value("the Secret "+value.Secret.Name, value.Secret.Key)
+		return o.value(ctx, at, "the Secret "+value.Secret.Name, value.Secret.Key)
 	case len(value.Sealed) == 0:
 		return value.Plain, nil
 	case o.keys == nil:
 		return "", errors.New("a value is sealed, and the installation has no encryption key")
 	}
 	return o.keys.Open(value.Sealed, place)
+}
+
+// Provider returns what the requests to the space's model provider carry: its key,
+// if it has one, and its headers.
+func (o *Opener) Provider(ctx context.Context, space store.Space, provider store.Provider) (key string, headers http.Header, err error) {
+	if !provider.APIKey.IsZero() {
+		if key, err = o.Open(ctx, space, provider.APIKey, provider.KeyPlace()); err != nil {
+			return "", nil, fmt.Errorf("the key: %w", err)
+		}
+	}
+	headers, err = o.headers(ctx, space, provider.Headers, provider.HeaderPlace)
+	return key, headers, err
+}
+
+// McpServer returns the headers that the requests to the space's MCP server carry.
+func (o *Opener) McpServer(ctx context.Context, space store.Space, server store.McpServer) (http.Header, error) {
+	return o.headers(ctx, space, server.Headers, server.HeaderPlace)
+}
+
+func (o *Opener) headers(ctx context.Context, space store.Space, given []store.Header, place func(name string) string) (http.Header, error) {
+	headers := http.Header{}
+	for _, header := range given {
+		value, err := o.Open(ctx, space, header.Credential, place(header.Name))
+		if err != nil {
+			return nil, fmt.Errorf("the header %s: %w", header.Name, err)
+		}
+		headers.Set(header.Name, value)
+	}
+	return headers, nil
 }
 
 // ReadStore reads the space's secret store now, and returns the keys that it has
@@ -234,12 +275,14 @@ func (r reading) holds(key string) bool {
 	return time.Since(r.at) < keep
 }
 
-// value returns the value under the key, for a header.
-func (r reading) value(of, key string) (string, error) {
-	if r.values == nil {
-		return "", fmt.Errorf("%s: %w", of, r.err)
+// value returns the value under the key of the secret, which is called of, for a
+// header.
+func (o *Opener) value(ctx context.Context, at source, of, key string) (string, error) {
+	last := o.lately(ctx, at, key)
+	if last.values == nil || o.strictly && last.err != nil {
+		return "", fmt.Errorf("%s: %w", of, last.err)
 	}
-	value, found := r.values[key]
+	value, found := last.values[key]
 	if !found {
 		return "", fmt.Errorf("%s has no key %s", of, key)
 	}

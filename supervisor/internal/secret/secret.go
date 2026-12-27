@@ -17,8 +17,13 @@ import (
 	"sync"
 )
 
-// keySize is the size of an AES-256 key in bytes.
-const keySize = 32
+const (
+	// keySize is the size of an AES-256 key in bytes.
+	keySize = 32
+	// overhead is how many bytes a sealed value has besides the value and the name
+	// of the key: the nonce and the tag of AES-GCM.
+	overhead = 12 + 16
+)
 
 // ErrSealed is returned when a secret does not open: it was sealed for
 // another place or with a key that is gone, or it was changed.
@@ -117,6 +122,12 @@ func (k *Keys) Seal(value, place string) ([]byte, error) {
 		return nil, err
 	}
 	return sealing.Seal(sealed, nonce, []byte(value), []byte(place)), nil
+}
+
+// Size returns the size in bytes of the value that Seal sealed.
+func Size(sealed []byte) int {
+	_, rest, _ := bytes.Cut(sealed, []byte(":"))
+	return max(0, len(rest)-overhead)
 }
 
 // Open returns the value that was sealed for the place. An error matches

@@ -41,8 +41,8 @@ func TestKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opened, err := keys.Open(sealed, "providers/1/api_key"); err != nil || opened != "sk-a-key" {
-		t.Errorf("Open = %q, %v", opened, err)
+	if opened, err := keys.Open(sealed, "providers/1/api_key"); err != nil || opened != "sk-a-key" || secret.Size(sealed) != len(opened) {
+		t.Errorf("Open = %q, %v, of the size %d", opened, err, secret.Size(sealed))
 	}
 	if _, err := keys.Open(sealed, "providers/2/api_key"); !errors.Is(err, secret.ErrSealed) {
 		t.Errorf("Open for another place: %v, want ErrSealed", err)

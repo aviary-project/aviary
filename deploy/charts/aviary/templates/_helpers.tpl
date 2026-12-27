@@ -174,23 +174,29 @@ of messages: objectStorage.files, or the snapshots' storage under aviary/. */}}
 {{- end }}
 
 {{/*
-The schema of the conditions in the status of the chart's resources.
+The schema of the status of the chart's resources, which ends with its properties. Until
+a Supervisor has seen a resource, the default has whoever waits for it, such as Helm,
+know that its conditions are still to come.
 */}}
-{{- define "aviary.conditions" -}}
-conditions:
-  type: array
-  x-kubernetes-list-type: map
-  x-kubernetes-list-map-keys: [type]
-  items:
-    type: object
-    required: [type, status, lastTransitionTime, reason, message]
-    properties:
-      type: {type: string}
-      status: {type: string, enum: ["True", "False", "Unknown"]}
-      observedGeneration: {type: integer, format: int64, minimum: 0}
-      lastTransitionTime: {type: string, format: date-time}
-      reason: {type: string}
-      message: {type: string}
+{{- define "aviary.status" -}}
+type: object
+default: {observedGeneration: -1}
+properties:
+  observedGeneration: {type: integer, format: int64}
+  conditions:
+    type: array
+    x-kubernetes-list-type: map
+    x-kubernetes-list-map-keys: [type]
+    items:
+      type: object
+      required: [type, status, lastTransitionTime, reason, message]
+      properties:
+        type: {type: string}
+        status: {type: string, enum: ["True", "False", "Unknown"]}
+        observedGeneration: {type: integer, format: int64, minimum: 0}
+        lastTransitionTime: {type: string, format: date-time}
+        reason: {type: string}
+        message: {type: string}
 {{- end }}
 
 {{/*
@@ -201,8 +207,72 @@ description: A key of a Secret in this namespace, which a RoleBinding must let t
 type: object
 required: [name, key]
 properties:
-  name: {type: string, minLength: 1}
-  key: {type: string, minLength: 1}
+  name: {type: string, minLength: 1, maxLength: 253}
+  key: {type: string, minLength: 1, maxLength: 253}
+{{- end }}
+
+{{/*
+The schema of the name of something else that the space holds, of at most as many
+characters as given.
+*/}}
+{{- define "aviary.named" -}}
+type: string
+maxLength: {{ . }}
+pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+{{- end }}
+
+{{/*
+The properties of a value of the requests to an endpoint, and the rule for them.
+*/}}
+{{- define "aviary.value" -}}
+value:
+  description: The value in plain text.
+  type: string
+  minLength: 1
+secretRef:
+  {{- include "aviary.secretRef" . | nindent 2 }}
+storeRef:
+  description: A key of one of the space's secret stores.
+  type: object
+  required: [name, key]
+  properties:
+    name:
+      {{- include "aviary.named" 63 | nindent 6 }}
+    key: {type: string, minLength: 1}
+{{- end }}
+
+{{- define "aviary.oneValue" -}}
+- rule: '[has(self.value), has(self.secretRef), has(self.storeRef)].exists_one(given, given)'
+  message: give one of value, secretRef and storeRef
+{{- end }}
+
+{{/*
+The schema of the headers of an endpoint, at most as many as given.
+*/}}
+{{- define "aviary.headers" -}}
+type: array
+maxItems: {{ . }}
+x-kubernetes-list-type: map
+x-kubernetes-list-map-keys: [name]
+items:
+  type: object
+  required: [name]
+  x-kubernetes-validations:
+    {{- include "aviary.oneValue" . | nindent 4 }}
+  properties:
+    name: {type: string, minLength: 1, maxLength: 200}
+    {{- include "aviary.value" . | nindent 4 }}
+{{- end }}
+
+{{/*
+The schema of how the requests to an endpoint are authorized.
+*/}}
+{{- define "aviary.auth" -}}
+description: >-
+  UserToken has the requests carry the token of the person whose turn it is, where
+  callers sign in and auth.userTokenHosts names the host.
+type: string
+enum: [UserToken]
 {{- end }}
 
 {{/*

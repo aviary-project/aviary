@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -17,31 +20,62 @@ import (
 
 // status is the status of a resource. Only that of a Space has an atespace.
 type status struct {
-	Atespace   string             `json:"atespace,omitempty"`
-	Conditions []metav1.Condition `json:"conditions"`
+	Atespace string `json:"atespace,omitempty"`
+	// ObservedGeneration is that of the resource that the conditions are of. Helm and
+	// others that wait for a resource to be ready go by it.
+	ObservedGeneration int64              `json:"observedGeneration"`
+	Conditions         []metav1.Condition `json:"conditions"`
 }
+
+// Why a resource is not Ready.
+const (
+	// The declaration cannot be. What the space holds for the resource stays as it
+	// was.
+	reasonInvalid = "Invalid"
+	// The space holds what is declared, but something is missing for it to be used.
+	reasonDependency = "DependencyNotReady"
+	reasonNoSpace    = "NoSpace"
+	// Something failed, and is tried again.
+	reasonFailed = "Failed"
+)
+
+// errNoSpace means that a resource is in a namespace without a Space, which
+// declares nothing.
+var errNoSpace = errors.New("the namespace has no Space, so it declares no space")
 
 // ready is the condition of a resource that the space is as it declares.
 func ready() metav1.Condition {
 	return metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready"}
 }
 
-// failed is the condition of a resource that the space is not as it declares.
-func failed(why error) metav1.Condition {
-	return metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "Failed", Message: why.Error()}
+// unready is the condition of a resource that the space is not as it declares.
+func unready(reason string, why error) metav1.Condition {
+	return metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: reason, Message: why.Error()}
 }
 
-// errNoSpace means that a resource is in a namespace without a Space, which
-// declares nothing.
-var errNoSpace = errors.New("the namespace has no Space, so it declares no space")
+// maxListed limits the resources that the condition of a Space names.
+const maxListed = 20
+
+// contentReady is the condition of a Space that all other resources of its
+// namespace are Ready but those that lack something.
+func contentReady(lacking []string) metav1.Condition {
+	if len(lacking) == 0 {
+		return metav1.Condition{Type: "ContentReady", Status: metav1.ConditionTrue, Reason: "Ready"}
+	}
+	message := "not ready: " + strings.Join(lacking[:min(len(lacking), maxListed)], ", ")
+	if more := len(lacking) - maxListed; more > 0 {
+		message += fmt.Sprintf(" and %d more", more)
+	}
+	return metav1.Condition{Type: "ContentReady", Status: metav1.ConditionFalse, Reason: reasonDependency, Message: message}
+}
 
 // outcome is what came of making a space what the resources of its namespace
-// declare: both, why some of the resources cannot be, by each of kinds, and why
-// it is not, if something failed.
+// declare: both, how they differed, and why the space is not that, if something
+// failed.
 type outcome struct {
 	declared declaration
 	space    store.Space
-	refused  []map[string]error
+	differs  differences
 	failure  error
 }
 
@@ -50,7 +84,7 @@ type outcome struct {
 func (r *Reconciler) ended(name string, with outcome) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if with.declared.space == nil && !with.declared.holds() {
+	if len(with.declared) == 0 {
 		delete(r.outcomes, name)
 		return
 	}
@@ -58,100 +92,113 @@ func (r *Reconciler) ended(name string, with outcome) {
 	r.telling.Add(name)
 }
 
-// tell records the last outcome of the named space on the resources.
+// tell records the last outcome of the named space on the resources. It creates
+// the space's atespace unless it exists, without which the Space is not Ready.
 func (r *Reconciler) tell(ctx context.Context, name string) error {
 	r.mu.Lock()
 	last, found := r.outcomes[name]
 	r.mu.Unlock()
-	switch declared := last.declared; {
-	case !found, declared.going():
+	declares := last.declared.space()
+	switch {
+	case !found, declares != nil && going(declares):
 		return nil
-	case declared.space == nil:
+	case declares == nil:
 		// The copy of a Space that was made with the rest may come after theirs.
 		_, err := r.client.Resource(Resource).Namespace(name).Get(ctx, Name, metav1.GetOptions{})
 		if !apierrors.IsNotFound(err) {
 			return err
 		}
+		_, err = r.report(ctx, last)
+		return err
 	case last.failure != nil:
-		return r.reportSpace(ctx, declared.space, last.space.Atespace, failed(last.failure))
+		_, err := r.record(ctx, Resource, declares, last.space.Atespace, unready(reasonFailed, last.failure))
+		return err
 	}
-	return r.report(ctx, last.declared, last.space, last.refused)
-}
-
-// report records on the resources that the space is as they declare, or why it
-// is not. It creates the space's atespace unless it exists, without which the
-// Space is not ready.
-func (r *Reconciler) report(ctx context.Context, declared declaration, space store.Space, refused []map[string]error) error {
-	if declared.space != nil {
-		if err := r.registry.atespaces.CreateAtespace(ctx, space.Atespace); err != nil {
-			return errors.Join(err, r.reportSpace(ctx, declared.space, space.Atespace, failed(err)))
-		}
-		if err := r.reportSpace(ctx, declared.space, space.Atespace, ready()); err != nil {
-			return err
-		}
+	if err := r.registry.atespaces.CreateAtespace(ctx, last.space.Atespace); err != nil {
+		_, told := r.record(ctx, Resource, declares, last.space.Atespace, unready(reasonFailed, err))
+		return errors.Join(err, told)
 	}
-	for i, kind := range kinds {
-		for _, resource := range declared.held[i] {
-			why := errNoSpace
-			if declared.space != nil {
-				if why = refused[i][resource.GetName()]; why == nil {
-					why = kind.lacks(ctx, r.values, space, resource)
-				}
-			}
-			condition := ready()
-			if why != nil {
-				condition = failed(why)
-			}
-			if err := r.record(ctx, kind.resource(), resource, status{Conditions: []metav1.Condition{condition}}); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// reportSpace records on the Space its space's atespace, and the condition.
-func (r *Reconciler) reportSpace(ctx context.Context, space *unstructured.Unstructured, atespace string, condition metav1.Condition) error {
-	return r.record(ctx, Resource, space, status{Atespace: atespace, Conditions: []metav1.Condition{condition}})
-}
-
-// record patches the resource's status, unless it already says the same.
-func (r *Reconciler) record(ctx context.Context, of schema.GroupVersionResource, resource *unstructured.Unstructured, told status) error {
-	var current status
-	if raw, found, _ := unstructured.NestedMap(resource.Object, "status"); found {
-		if encoded, err := json.Marshal(raw); err == nil {
-			_ = json.Unmarshal(encoded, &current)
-		}
-	}
-	same := current.Atespace == told.Atespace && len(current.Conditions) == len(told.Conditions)
-	for i := range told.Conditions {
-		condition := &told.Conditions[i]
-		condition.ObservedGeneration, condition.LastTransitionTime = resource.GetGeneration(), metav1.Now()
-		had := slices.IndexFunc(current.Conditions, func(had metav1.Condition) bool { return had.Type == condition.Type })
-		if had < 0 {
-			same = false
-			continue
-		}
-		before := current.Conditions[had]
-		if before.Status == condition.Status {
-			condition.LastTransitionTime = before.LastTransitionTime
-		}
-		if before.Status != condition.Status || before.Reason != condition.Reason || before.Message != condition.Message ||
-			before.ObservedGeneration != condition.ObservedGeneration {
-			same = false
-		}
-	}
-	if same {
-		return nil
-	}
-	patch, err := json.Marshal(map[string]any{"status": told})
+	// What the space needs may take long to answer.
+	declares, err := r.record(ctx, Resource, declares, last.space.Atespace, ready())
 	if err != nil {
 		return err
 	}
-	_, err = r.client.Resource(of).Namespace(resource.GetNamespace()).
+	lacking, err := r.report(ctx, last)
+	if err != nil {
+		return err
+	}
+	_, err = r.record(ctx, Resource, declares, last.space.Atespace, contentReady(lacking))
+	return err
+}
+
+// report records on the resources that declare what the space holds whether they
+// are Ready, and returns those that are not.
+func (r *Reconciler) report(ctx context.Context, last outcome) (lacking []string, err error) {
+	for _, kind := range kinds {
+		resources := last.declared[kind.resource()]
+		if len(resources) == 0 {
+			continue
+		}
+		slices.SortFunc(resources, func(a, b *unstructured.Unstructured) int { return strings.Compare(a.GetName(), b.GetName()) })
+		tells := func(*unstructured.Unstructured) metav1.Condition { return unready(reasonNoSpace, errNoSpace) }
+		if last.declared.space() != nil {
+			lacks, err := kind.lacks(ctx, r.rules, r.values, r.registry.store, last.space)
+			if err != nil {
+				return nil, err
+			}
+			refused := last.differs[kind.resource()].refused
+			tells = func(resource *unstructured.Unstructured) metav1.Condition {
+				switch why := refused[resource.GetName()]; {
+				case refuses(why):
+					return unready(reasonFailed, why)
+				case why != nil:
+					return unready(reasonInvalid, why)
+				}
+				if why := lacks(resource); why != nil {
+					return unready(reasonDependency, why)
+				}
+				return ready()
+			}
+		}
+		for _, resource := range resources {
+			if going(resource) {
+				continue
+			}
+			condition := tells(resource)
+			if condition.Status != metav1.ConditionTrue {
+				lacking = append(lacking, resource.GetKind()+" "+resource.GetName())
+			}
+			if _, err := r.record(ctx, kind.resource(), resource, "", condition); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return lacking, nil
+}
+
+// record sets the condition in the resource's status, and the atespace in that of
+// a Space, unless the status has them, and returns the resource as it is then.
+func (r *Reconciler) record(ctx context.Context, of schema.GroupVersionResource, resource *unstructured.Unstructured, atespace string,
+	condition metav1.Condition) (*unstructured.Unstructured, error) {
+	var told status
+	if raw, found, _ := unstructured.NestedMap(resource.Object, "status"); found {
+		if encoded, err := json.Marshal(raw); err == nil {
+			_ = json.Unmarshal(encoded, &told)
+		}
+	}
+	condition.ObservedGeneration = resource.GetGeneration()
+	if !meta.SetStatusCondition(&told.Conditions, condition) && told.Atespace == atespace && told.ObservedGeneration == condition.ObservedGeneration {
+		return resource, nil
+	}
+	told.Atespace, told.ObservedGeneration = atespace, condition.ObservedGeneration
+	patch, err := json.Marshal(map[string]any{"status": told})
+	if err != nil {
+		return nil, err
+	}
+	patched, err := r.client.Resource(of).Namespace(resource.GetNamespace()).
 		Patch(ctx, resource.GetName(), types.MergePatchType, patch, metav1.PatchOptions{}, "status")
 	if apierrors.IsNotFound(err) {
-		return nil
+		return resource, nil
 	}
-	return err
+	return patched, err
 }

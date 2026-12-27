@@ -1,5 +1,6 @@
-// Package spaces creates and deletes an installation's spaces: by hand, and as
-// Space resources declare them.
+// Package spaces creates and deletes an installation's spaces by hand, makes them
+// and what they hold what resources of the cluster declare, and has the rules for
+// what spaces can hold, however they come to it.
 package spaces
 
 import (
@@ -33,9 +34,9 @@ type Atespaces interface {
 	DeleteAtespace(ctx context.Context, atespace string) error
 }
 
-// Agents stops the turns of the deleted agents and ends their sessions. It is
+// Emptier stops the turns of the deleted agents and ends their sessions. It is
 // implemented by *driver.Driver, which also does so by itself, only later.
-type Agents interface {
+type Emptier interface {
 	EmptyAgents(ctx context.Context)
 }
 
@@ -45,16 +46,16 @@ type Agents interface {
 type Registry struct {
 	store     *store.Store
 	atespaces Atespaces
-	agents    Agents
+	agents    Emptier
 	// every is how often the atespaces of the spaces are looked at again, and
 	// what is left of deleted spaces deleted.
 	every time.Duration
-	// deleted signals that a space is deleted.
+	// deleted signals that a space or an agent is deleted.
 	deleted chan struct{}
 }
 
 // New returns the registry of the spaces in the store.
-func New(st *store.Store, atespaces Atespaces, agents Agents, every time.Duration) *Registry {
+func New(st *store.Store, atespaces Atespaces, agents Emptier, every time.Duration) *Registry {
 	return &Registry{store: st, atespaces: atespaces, agents: agents, every: every, deleted: make(chan struct{}, 1)}
 }
 
@@ -150,12 +151,12 @@ func suffix() string {
 	return string(random)
 }
 
-// wake has Run delete what is left of a space that was just deleted.
+// wake has Run delete what is left of a space or an agent that was just deleted.
 func (r *Registry) wake() {
 	select {
 	case r.deleted <- struct{}{}:
 	default:
-		// The look that is due covers this space too.
+		// The look that is due covers it too.
 	}
 }
 
