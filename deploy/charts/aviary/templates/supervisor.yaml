@@ -23,7 +23,7 @@ metadata:
 rules:
   - apiGroups: [aviary.io]
     resources: [spaces]
-    verbs: [get, list, watch]
+    verbs: [get, list, watch, patch]
   - apiGroups: [aviary.io]
     resources: [spaces/status]
     verbs: [get, patch, update]

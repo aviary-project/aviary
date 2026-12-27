@@ -794,15 +794,27 @@ func TestSessionCleanupClaims(t *testing.T) {
 	st := open(t)
 	id := st.session()
 	st.sandbox(id, "kept", store.SandboxAwake)
-	if _, err := st.EndSession(ctx, id, ""); err != nil {
+	ended, err := st.EndSession(ctx, id, "")
+	if err != nil {
 		t.Fatal(err)
 	}
+	inUse := func(want bool) {
+		t.Helper()
+		if used, err := st.SpaceInUse(ctx, store.DefaultSpace); err != nil || used != want {
+			t.Fatalf("SpaceInUse = %t, %v, want %t", used, err, want)
+		}
+	}
+	if err := st.DeleteAgentsOf(ctx, store.DefaultSpace); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EmptyAgent(ctx, ended.AgentID); err != nil {
+		t.Fatal(err)
+	}
+	inUse(true)
 	if err := st.DeleteSession(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if count, err := st.SandboxesOfSpace(ctx, store.DefaultSpace); err != nil || count != 1 {
-		t.Fatalf("sandboxes before cleanup = %d, %v, want the pending sandbox", count, err)
-	}
+	inUse(true)
 	supervisors := st.supervisors(2)
 	var batches [2][]store.SessionCleanup
 	atOnce(2, func(i int) {
@@ -828,9 +840,7 @@ func TestSessionCleanupClaims(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if count, err := st.SandboxesOfSpace(ctx, store.DefaultSpace); err != nil || count != 0 {
-		t.Errorf("sandboxes after cleanup = %d, %v, want none", count, err)
-	}
+	inUse(false)
 }
 
 // A message and the end of its session at the same time: either the session
@@ -874,11 +884,7 @@ func TestSessionMcpServers(t *testing.T) {
 		return made
 	}
 	a, b, c := server("a", uuid.Nil), server("b", uuid.Nil), server("c", uuid.Nil)
-	other, err := st.CreateSpace(ctx, "other", "other")
-	if err != nil {
-		t.Fatal(err)
-	}
-	elsewhere := server("elsewhere", other.ID)
+	elsewhere := server("elsewhere", st.space("other").ID)
 	agent := st.agentOf("codex")
 	uses := func(servers ...store.McpServer) {
 		t.Helper()

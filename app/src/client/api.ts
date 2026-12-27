@@ -942,7 +942,7 @@ export class Api {
     });
   }
 
-  // Deletes the agent, which ends its sessions.
+  // Deletes the agent, which stops its turns and ends its sessions.
   deleteAgent(id: string): Promise<void> {
     return this.#send("DELETE", `/v1/agents/${encodeURIComponent(id)}`);
   }

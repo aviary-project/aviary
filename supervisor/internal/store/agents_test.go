@@ -129,7 +129,7 @@ func TestReplaceAgent(t *testing.T) {
 	if _, err := st.ReplaceAgent(ctx, store.Agent{ID: uuid.New(), Name: "x", Provider: other.ID, Model: "m"}); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("ReplaceAgent of none: %v, want ErrNotFound", err)
 	}
-	if _, _, err := st.DeleteAgent(ctx, agent.ID); err != nil {
+	if _, err := st.DeleteAgent(ctx, agent.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.ReplaceAgent(ctx, replaced); !errors.Is(err, store.ErrAgentDeleted) {
@@ -160,63 +160,95 @@ func TestOpenSessions(t *testing.T) {
 	}
 }
 
+// A deleted agent takes no session and no message from then on. It keeps its
+// provider, which its running turns need, until its last session has ended.
 func TestDeleteAgent(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{}, "")
+	busy, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.sandbox(session.ID, "one", store.SandboxAsleep)
-	if _, _, err := st.DeleteAgent(ctx, agent.ID); !errors.Is(err, store.ErrSessionBusy) {
-		t.Errorf("DeleteAgent with an unfinished turn: %v, want ErrSessionBusy", err)
-	}
-	if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
-		t.Fatal(err)
-	}
-	already, err := st.EndSession(ctx, st.another().sessionOf(agent.ID), "")
+	idle := st.sessionOf(agent.ID)
+	st.sandbox(idle, "one", store.SandboxAsleep)
+	already, err := st.EndSession(ctx, st.sessionOf(agent.ID), "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	empty := func(want ...uuid.UUID) []store.Session {
+		t.Helper()
+		ended, err := st.EmptyAgent(ctx, agent.ID)
+		var ids []uuid.UUID
+		for _, session := range ended {
+			ids = append(ids, session.ID)
+			if session.EndReason != store.EndAgentDeleted || session.EndedAt == nil {
+				t.Errorf("ended = %+v, want it ended with its agent", session)
+			}
+		}
+		if err != nil || !slices.Equal(ids, want) {
+			t.Fatalf("EmptyAgent ended %v, %v, want %v", ids, err, want)
+		}
+		return ended
+	}
+	left := func(want ...uuid.UUID) {
+		t.Helper()
+		if ids, err := st.DeletedAgents(ctx); err != nil || !slices.Equal(ids, want) {
+			t.Errorf("DeletedAgents = %v, %v, want %v", ids, err, want)
+		}
+	}
+	// Nothing ends with an agent that is not deleted.
+	empty()
+	left()
 
-	deleted, ended, err := st.DeleteAgent(ctx, agent.ID)
-	if err != nil {
-		t.Fatal(err)
+	deleted, err := st.DeleteAgent(ctx, agent.ID)
+	if err != nil || deleted.DeletedAt == nil || deleted.Provider != agent.Provider {
+		t.Fatalf("DeleteAgent = %+v, %v, want a deletion time, and its provider still", deleted, err)
 	}
-	if deleted.DeletedAt == nil || deleted.Provider != uuid.Nil {
-		t.Errorf("deleted = %+v, want a deletion time and no provider", deleted)
-	}
-	// Only the session that had not ended is ended, and returned with its
-	// sandbox.
-	if len(ended) != 1 || ended[0].ID != session.ID || ended[0].Sandbox != "one" ||
-		ended[0].EndReason != store.EndAgentDeleted || ended[0].EndedAt == nil {
-		t.Errorf("ended = %+v, want the open session with its sandbox", ended)
-	}
-	if kept, err := st.Session(ctx, already.ID); err != nil || kept.EndReason != "" {
-		t.Errorf("the session that a caller ended = %+v, %v, want no end reason", kept, err)
-	}
+	left(agent.ID)
 	if listed, err := st.Agents(ctx, uuid.Nil); err != nil || len(listed) != 0 {
 		t.Errorf("Agents = %+v, %v, want none", listed, err)
-	}
-	if kept, err := st.Agent(ctx, agent.ID); err != nil || kept.DeletedAt == nil {
-		t.Errorf("Agent of a deleted agent = %+v, %v", kept, err)
 	}
 	if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{}, ""); !errors.Is(err, store.ErrAgentDeleted) {
 		t.Errorf("CreateSession of a deleted agent: %v, want ErrAgentDeleted", err)
 	}
-
-	again, ended, err := st.DeleteAgent(ctx, agent.ID)
-	if err != nil || !again.DeletedAt.Equal(*deleted.DeletedAt) || len(ended) != 0 {
-		t.Errorf("second DeleteAgent = %+v, %+v, %v, want the agent unchanged and no sessions", again, ended, err)
+	for session, want := range map[uuid.UUID]error{busy.ID: store.ErrAgentDeleted, idle: store.ErrAgentDeleted, already.ID: store.ErrSessionEnded} {
+		if _, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 0); !errors.Is(err, want) {
+			t.Errorf("CreateTurn with a deleted agent: %v, want %v", err, want)
+		}
 	}
-	if _, _, err := st.DeleteAgent(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+	if turns, err := st.UnfinishedTurnsOfAgent(ctx, agent.ID); err != nil || !slices.Equal(turns, []uuid.UUID{turn.ID}) {
+		t.Errorf("UnfinishedTurnsOfAgent = %v, %v, want the one that is queued", turns, err)
+	}
+
+	// The session with an unfinished turn waits for it.
+	if ended := empty(idle); ended[0].Sandbox != "one" {
+		t.Errorf("ended = %+v, want its sandbox", ended)
+	}
+	left(agent.ID)
+	if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	empty(busy.ID)
+	left()
+	if kept, err := st.Agent(ctx, agent.ID); err != nil || kept.DeletedAt == nil || kept.Provider != uuid.Nil {
+		t.Errorf("Agent once its sessions have ended = %+v, %v, want no provider", kept, err)
+	}
+	if kept, err := st.Session(ctx, already.ID); err != nil || kept.EndReason != "" {
+		t.Errorf("the session that a caller ended = %+v, %v, want no end reason", kept, err)
+	}
+
+	if again, err := st.DeleteAgent(ctx, agent.ID); err != nil || !again.DeletedAt.Equal(*deleted.DeletedAt) {
+		t.Errorf("second DeleteAgent = %+v, %v, want the agent unchanged", again, err)
+	}
+	empty()
+	if _, err := st.DeleteAgent(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("DeleteAgent of none: %v, want ErrNotFound", err)
 	}
 }
 
-// While an agent is deleted, each message to it is either refused or keeps
-// the agent: no unfinished turn is left with a deleted agent.
+// While an agent is deleted, each message to it is either refused, or its
+// turn is among those to stop and its session waits for it.
 func TestConcurrentDeleteAgent(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -224,16 +256,13 @@ func TestConcurrentDeleteAgent(t *testing.T) {
 		agent := st.agentOf("opencode")
 		open := st.sessionOf(agent.ID)
 		supervisors := st.supervisors(3)
-		var deleted atomic.Bool
 		var accepted atomic.Int32
 		atOnce(3, func(i int) {
 			var err error
 			switch i {
 			case 0:
-				_, _, err = supervisors[i].DeleteAgent(ctx, agent.ID)
-				deleted.Store(err == nil)
-				if errors.Is(err, store.ErrSessionBusy) {
-					err = nil
+				if _, err = supervisors[i].DeleteAgent(ctx, agent.ID); err == nil {
+					_, err = supervisors[i].EmptyAgent(ctx, agent.ID)
 				}
 			case 1:
 				_, _, _, err = supervisors[i].CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{}, "")
@@ -248,8 +277,23 @@ func TestConcurrentDeleteAgent(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		if deleted.Load() && accepted.Load() > 0 {
-			t.Fatalf("the agent was deleted although %d messages were accepted", accepted.Load())
+		turns, err := st.UnfinishedTurnsOfAgent(ctx, agent.ID)
+		if err != nil || len(turns) != int(accepted.Load()) {
+			t.Fatalf("turns to stop = %v, %v, want one for each of the %d messages accepted", turns, err, accepted.Load())
+		}
+		for _, id := range turns {
+			if session, err := st.Session(ctx, st.turn(id).SessionID); err != nil || session.EndedAt != nil {
+				t.Fatalf("the session of an unfinished turn = %+v, %v, want it not to have ended", session, err)
+			}
+			if _, _, err := st.CancelTurn(ctx, id, store.Person{}, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := st.EmptyAgent(ctx, agent.ID); err != nil {
+			t.Fatal(err)
+		}
+		if left, err := st.DeletedAgents(ctx); err != nil || len(left) != 0 {
+			t.Fatalf("agents with sessions left = %v, %v, want none", left, err)
 		}
 	}
 }

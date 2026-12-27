@@ -617,7 +617,7 @@ func TestSessionPrefixAfterItsTurnIsGivenUp(t *testing.T) {
 
 func givenUpParent(t *testing.T, delayed bool) {
 	t.Parallel()
-	i := install(t, func(c *Config) { c.CancelGrace = 1500 * time.Millisecond })
+	i := install(t, func(c *Config) { c.CancelGrace = 3 * time.Second })
 	i.service.Room(2)
 	output := i.holdSessionEvents()
 	d, stop := i.supervisor()
@@ -631,7 +631,7 @@ func givenUpParent(t *testing.T, delayed bool) {
 	given.Stopped(t)
 	// It stops in time, but with a session event that has not come. The
 	// time to wait for that ends after the time to stop.
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(time.Second)
 	pos.Through = 1
 	given.Tell("finished", map[string]any{"stop_reason": "cancelled", "session_stream": pos})
 	var deadline time.Time

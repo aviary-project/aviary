@@ -35,7 +35,7 @@ export const pacing = {
 // The turns that were told to stop, for each session the turn that runs,
 // which the next one waits for, and the streams of each turn: each is told
 // what happens in the turn, and null once the turn has ended.
-const stopped = new Set<string>();
+export const stopped = new Set<string>();
 const running = new Map<string, Promise<void>>();
 const streams = new Map<string, Set<(response: object | null) => void>>();
 

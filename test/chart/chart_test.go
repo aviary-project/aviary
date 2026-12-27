@@ -613,8 +613,9 @@ func TestSubstrate(t *testing.T) {
 }
 
 // The chart declares the Space resource, whose definition outlives the
-// release, and lets the Supervisors read the Spaces of their namespace and
-// report their status, and nothing else in the cluster.
+// release, and lets the Supervisors read the Spaces of their namespace, hold
+// them until their spaces are deleted, and report their status, and nothing
+// else in the cluster.
 func TestSpaces(t *testing.T) {
 	objects := chart(t, "default")
 	definition := find(objects, "CustomResourceDefinition", "spaces.aviary.io")
@@ -638,7 +639,7 @@ func TestSpaces(t *testing.T) {
 	}
 	role := find(objects, "Role", "aviary-supervisor", "aviary-system")
 	want := []any{
-		map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces"}, "verbs": []any{"get", "list", "watch"}},
+		map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces"}, "verbs": []any{"get", "list", "watch", "patch"}},
 		map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces/status"}, "verbs": []any{"get", "patch", "update"}},
 		map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"get"}},
 	}

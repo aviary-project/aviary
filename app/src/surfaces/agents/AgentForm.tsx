@@ -234,8 +234,8 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
         open === 0
           ? "It has no open sessions."
           : open === 1
-            ? "Its open session ends, and the session's sandbox is deleted."
-            : `Its ${open} open sessions end, and their sandboxes are deleted.`
+            ? "Its open session ends at once, with whatever runs in it, and its sandbox is deleted."
+            : `Its ${open} open sessions end at once, with whatever runs in them, and their sandboxes are deleted.`
       }
     >
       {(tried) => (

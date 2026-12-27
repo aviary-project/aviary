@@ -535,7 +535,7 @@ func agentsCommand(o *options) *cobra.Command {
 		},
 	}, &cobra.Command{
 		Use:   "delete AGENT",
-		Short: "Delete an agent, which ends its sessions and deletes their sandboxes",
+		Short: "Delete an agent, which stops its turns, ends its sessions and deletes their sandboxes",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {

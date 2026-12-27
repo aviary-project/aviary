@@ -105,5 +105,11 @@ running turns, end the sessions and delete their sandboxes, delete the
 agents, providers and MCP servers, and then delete the atespace. This cannot
 be undone.
 
+A space stays until you delete its Space. In a new cluster that continues
+with the database of another, the spaces are still there, but have no
+editors, members or secret store until you declare them again.
+
 Uninstalling the chart keeps the `Space` definition, so uninstalling does not
-delete spaces.
+delete spaces. To delete them as well, do that first: without a Supervisor, a
+deleted Space stays until you remove its finalizers, and so does its
+namespace.

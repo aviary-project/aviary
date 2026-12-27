@@ -79,9 +79,18 @@ where id = @id and deleted_at is null
   and (sqlc.narg(if_updated_at)::timestamptz is null or updated_at = sqlc.narg(if_updated_at))
 returning *;
 
+-- name: DeleteAgent :exec
+-- Does not wait for sessions that are being opened: those that still get in
+-- are ended with the others.
+update agents set deleted_at = now() where id = @id and deleted_at is null;
+
+-- name: DeletedAgents :many
+-- Lists the deleted agents that may have sessions that have not ended.
+select id from agents where deleted_at is not null and emptied_at is null order by deleted_at, id;
+
 -- name: LockAgent :one
--- Locks the agent until the transaction ends, so that it gets no session
--- meanwhile.
+-- Locks the agent until the transaction ends. Sessions that are being opened
+-- are there by then, and no other is opened meanwhile.
 select * from agents where id = @id for update;
 
 -- name: LockAgentSessions :many
@@ -89,20 +98,25 @@ select * from agents where id = @id for update;
 -- so that none of them accepts a message meanwhile.
 select id from sessions where agent_id = @agent_id and ended_at is null for update;
 
--- name: IsAgentBusy :one
--- Reports whether a session of the agent has an unfinished turn, as
--- EndSession counts them.
-select exists (select 1 from turns join sessions on sessions.id = turns.session_id
-               where sessions.agent_id = @agent_id and turns.ended_at is null
-                 and not (turns.failure_reason is not null and turns.control_deadline <= now()));
+-- name: UnfinishedTurnsOfAgent :many
+-- Lists the turns of the agent that nobody has asked to stop.
+select turns.id from turns join sessions on sessions.id = turns.session_id
+where sessions.agent_id = @agent_id and turns.ended_at is null and turns.cancel_requested_at is null;
 
 -- name: EndAgentSessions :many
+-- Ends the agent's sessions but those with an unfinished turn, as EndSession
+-- counts them.
 update sessions set ended_at = now(), end_reason = 'agent_deleted'
 where agent_id = @agent_id and ended_at is null
+  and not exists (select 1 from turns where turns.session_id = sessions.id and turns.ended_at is null
+                  and not (turns.failure_reason is not null and turns.control_deadline <= now()))
 returning *;
 
--- name: DeleteAgent :one
-update agents set deleted_at = now(), provider_id = null where id = @id returning *;
+-- name: EmptyAgent :exec
+-- Records that the sessions of the deleted agent have ended, if they have.
+update agents set emptied_at = now(), provider_id = null
+where agents.id = @id
+  and not exists (select from sessions where sessions.agent_id = agents.id and sessions.ended_at is null);
 
 -- name: ListAgentMcpServers :many
 -- Returns the MCP servers of the agents, with their names, in the order of
@@ -680,7 +694,8 @@ select (sessions.created_at <= @since::timestamptz and not exists (
 from sessions where sessions.id = @session_id;
 
 -- name: CreateTurn :one
--- Returns no row if the session does not exist or has ended.
+-- Returns no row if the session does not exist or has ended, or its agent is
+-- deleted, with which it is about to end.
 with queued as (
     insert into turns (id, session_id, seq, state, sender_issuer, sender_subject, parent_turn_id, root_turn_id, depth)
     select @id::uuid, sessions.id,
@@ -688,6 +703,7 @@ with queued as (
            'queued', sessions.owner_issuer, sessions.owner_subject,
            sqlc.narg(parent_turn_id)::uuid, sqlc.narg(root_turn_id)::uuid, @depth
     from sessions where sessions.id = @session_id and sessions.ended_at is null
+      and exists (select from agents where agents.id = sessions.agent_id and agents.deleted_at is null)
     returning *
 ), sent as (
     insert into turn_messages (turn_id, message, submission_key)
@@ -1682,8 +1698,17 @@ select * from spaces where name = @name and deleted_at is null;
 -- name: CreateSpace :one
 insert into spaces (id, name, atespace) values (@id, @name, @atespace) returning *;
 
+-- name: LockSpace :exec
+-- Holds the space of the name, whether there is one or not, until the
+-- transaction ends. A Supervisor that stops in between must not hold it.
+select set_config('idle_in_transaction_session_timeout', '30s', true),
+       pg_advisory_xact_lock(hashtextextended('aviary:space:' || current_schema() || ':' || @name::text, 0));
+
 -- name: DeleteSpace :exec
 update spaces set deleted_at = now() where id = @id and deleted_at is null;
+
+-- name: DeleteAgentsOfSpace :exec
+update agents set deleted_at = now() where space_id = @space_id and deleted_at is null;
 
 -- name: DeletedSpaces :many
 -- Lists the deleted spaces in which something may be left.
@@ -1696,18 +1721,13 @@ update spaces set emptied_at = now() where id = @id;
 -- Lists the atespaces in which a space may have sandboxes.
 select atespace::text from spaces where atespace is not null and emptied_at is null order by atespace;
 
--- name: UnfinishedTurnsOfSpace :many
-select turns.id from turns
-join sessions on sessions.id = turns.session_id
-join agents on agents.id = sessions.agent_id
-where agents.space_id = @space_id and turns.ended_at is null;
-
--- name: CountSandboxesOfSpace :one
--- Keep the atespace until cleanup has removed the last sandbox.
-select (count(*) + (select count(*) from session_cleanup c where c.space_id = @space_id and c.file_id is null))::bigint
-from sessions
-join agents on agents.id = sessions.agent_id
-where agents.space_id = @space_id and sessions.sandbox is not null;
+-- name: IsSpaceInUse :one
+-- Reports whether the deleted space has an agent whose sessions have not all
+-- ended, or a sandbox that cleanup has not removed.
+select (exists (select from agents where agents.space_id = @space_id and agents.emptied_at is null)
+        or exists (select from session_cleanup c where c.space_id = @space_id and c.file_id is null)
+        or exists (select from sessions join agents on agents.id = sessions.agent_id
+                   where agents.space_id = @space_id and sessions.sandbox is not null))::boolean;
 
 -- name: CreateFile :one
 -- Reserve even an empty upload. Either both records commit or neither does.

@@ -148,58 +148,66 @@ func (s *Store) ReplaceAgent(ctx context.Context, agent Agent) (Agent, error) {
 	return replaced, tx.Commit(ctx)
 }
 
-// DeleteAgent marks the agent as deleted and ends its sessions that have not
-// ended, with the reason EndAgentDeleted. It returns the agent and the sessions that it ended,
-// including their sandboxes. An agent that is
-// already deleted is returned unchanged, without sessions. DeleteAgent
-// returns ErrNotFound if there is no such agent, and ErrSessionBusy if a turn
-// of one of its sessions has not ended.
-func (s *Store) DeleteAgent(ctx context.Context, id uuid.UUID) (Agent, []Session, error) {
+// DeleteAgent deletes the agent: from now on it is not listed, and takes no
+// session and no message. EmptyAgent then ends its sessions. An agent that is
+// already deleted is returned unchanged. DeleteAgent returns ErrNotFound if
+// there is no such agent.
+func (s *Store) DeleteAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
+	if err := s.queries.DeleteAgent(ctx, id); err != nil {
+		return Agent{}, err
+	}
+	return s.Agent(ctx, id)
+}
+
+// DeletedAgents returns the deleted agents that may have sessions that have
+// not ended.
+func (s *Store) DeletedAgents(ctx context.Context) ([]uuid.UUID, error) {
+	return s.queries.DeletedAgents(ctx)
+}
+
+// UnfinishedTurnsOfAgent returns the unfinished turns in the agent's sessions
+// that nobody has asked to stop.
+func (s *Store) UnfinishedTurnsOfAgent(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
+	return s.queries.UnfinishedTurnsOfAgent(ctx, id)
+}
+
+// EmptyAgent ends the sessions of the deleted agent that have no unfinished
+// turn, with the reason EndAgentDeleted, and returns them with their
+// sandboxes. Once none is left, the agent lets go of its provider and is no
+// longer among DeletedAgents. EmptyAgent leaves an agent that is not deleted
+// alone.
+func (s *Store) EmptyAgent(ctx context.Context, id uuid.UUID) ([]Session, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return Agent{}, nil, err
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
-	// Lock the agent, then its sessions, before checking their turns: a
-	// concurrent session or message either is there by then, or finds the
-	// agent deleted and the session ended.
+	// Lock the agent, then its sessions, before looking at their turns: a
+	// session or a message on its way is there by then, or finds the agent
+	// deleted.
 	row, err := queries.LockAgent(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Agent{}, nil, ErrNotFound
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (row.DeletedAt == nil || row.EmptiedAt != nil) {
+		return nil, nil
 	}
 	if err != nil {
-		return Agent{}, nil, err
-	}
-	servers, err := agentServers(ctx, queries, id)
-	if err != nil {
-		return Agent{}, nil, err
-	}
-	if row.DeletedAt != nil {
-		return withServers(agentFrom(row), servers[id]), nil, nil
+		return nil, err
 	}
 	if _, err := queries.LockAgentSessions(ctx, id); err != nil {
-		return Agent{}, nil, err
-	}
-	busy, err := queries.IsAgentBusy(ctx, id)
-	if err != nil {
-		return Agent{}, nil, err
-	}
-	if busy {
-		return Agent{}, nil, ErrSessionBusy
+		return nil, err
 	}
 	rows, err := queries.EndAgentSessions(ctx, id)
 	if err != nil {
-		return Agent{}, nil, err
+		return nil, err
 	}
-	if row, err = queries.DeleteAgent(ctx, id); err != nil {
-		return Agent{}, nil, err
+	if err := queries.EmptyAgent(ctx, id); err != nil {
+		return nil, err
 	}
 	ended := make([]Session, len(rows))
 	for i, row := range rows {
 		ended[i] = sessionFrom(row)
 	}
-	return withServers(agentFrom(row), servers[id]), ended, tx.Commit(ctx)
+	return ended, tx.Commit(ctx)
 }
 
 // missing returns ErrNoProvider or ErrNoMcpServer for the error of a

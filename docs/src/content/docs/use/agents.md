@@ -118,5 +118,5 @@ use the change from their next turn.
 aviary agents delete reviewer
 ```
 
-Deleting an agent ends all its sessions and deletes their sandboxes and
-files.
+Deleting an agent stops its running turns, ends all its sessions and deletes
+their sandboxes and files.

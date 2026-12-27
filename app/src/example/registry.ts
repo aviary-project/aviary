@@ -10,7 +10,7 @@ import {
   together,
   type Value,
 } from "../client/api.ts";
-import { ended } from "../client/turn.ts";
+import { stopped } from "./a2a.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { tell } from "./events.ts";
 import {
@@ -175,21 +175,11 @@ kinds.agents = {
       ...(look && { look }),
     };
   },
-  // Its sessions end with it, unless a turn of one goes on.
+  // Its turns stop, and its sessions end with it.
   gone: (agent: Kept) => {
-    const its = sessions.filter((session) => session.agent_id === agent.id);
-    if (
-      its.some((session) =>
-        (turns.get(session.id) ?? []).some((turn) => !ended(turn)),
-      )
-    ) {
-      return refused(
-        409,
-        "session_busy",
-        "a turn of one of the agent's sessions has not ended",
-      );
-    }
-    for (const session of its) {
+    for (const session of sessions) {
+      if (session.agent_id !== agent.id) continue;
+      for (const turn of turns.get(session.id) ?? []) stopped.add(turn.id);
       session.ended_at ??= new Date().toISOString();
       delete session.sandbox;
     }

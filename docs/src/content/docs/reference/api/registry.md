@@ -233,7 +233,7 @@ sandbox: `400 invalid_request`.
 | `GET /v1/agents` | Lists the agents, oldest first: `{"agents": […]}`. |
 | `GET /v1/agents/{agent}` | Returns the agent. |
 | `PUT /v1/agents/{agent}` | Replaces the agent, but not its harness. |
-| `DELETE /v1/agents/{agent}` | Deletes the agent, ends its sessions and deletes their sandboxes. `204 No Content`, or `409 session_busy` while a turn of one of its sessions has not ended, as when [ending the session](./sessions.md). A deleted agent is not found. |
+| `DELETE /v1/agents/{agent}` | Deletes the agent, stops its turns, ends its sessions and deletes their sandboxes. `204 No Content`. From then on the agent is not found and takes no message. A session with a running turn ends once the turn has stopped. |
 
 ```json
 {

@@ -185,6 +185,14 @@ func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uu
 	case violates(err, "turn_messages_submission"):
 		return Turn{}, 0, ErrSubmitted
 	case errors.Is(err, pgx.ErrNoRows):
+		// The session is locked, so it is as the insert found it.
+		session, err := queries.GetSession(ctx, sessionID)
+		if err != nil {
+			return Turn{}, 0, err
+		}
+		if session.EndedAt == nil {
+			return Turn{}, 0, ErrAgentDeleted
+		}
 		return Turn{}, 0, ErrSessionEnded
 	case err != nil:
 		return Turn{}, 0, err

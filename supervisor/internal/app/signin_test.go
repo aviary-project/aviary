@@ -1078,8 +1078,11 @@ func TestTaskQuarantineScope(t *testing.T) {
 	i.defaultSpace = auth.Roles{Members: []auth.Rule{{Claim: "groups", Values: []string{"members"}}}}
 	// Keep the driver from probing the overdue stops during the requests.
 	i.config.Sweep = time.Hour
-	private, err := i.store.CreateSpace(ctx, "private", "private")
-	if err != nil {
+	var private store.Space
+	if err := i.store.LockSpace(ctx, "private", func(ctx context.Context, locked store.LockedSpace) (err error) {
+		private, err = locked.Create(ctx, "private")
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	createAgent := func(space uuid.UUID) string {

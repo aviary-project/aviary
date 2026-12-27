@@ -329,9 +329,9 @@ func (l *listing) opens() string {
 	case 0:
 		return ""
 	case 1:
-		return " Its 1 open session ends."
+		return " Its open session ends at once, with whatever runs in it."
 	default:
-		return fmt.Sprintf(" Its %d open sessions end.", open)
+		return fmt.Sprintf(" Its %d open sessions end at once, with whatever runs in them.", open)
 	}
 }
 

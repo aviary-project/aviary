@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
@@ -460,6 +462,46 @@ func TestAgents(t *testing.T) {
 	s.request("GET", "/v1/agents", "", &listed)
 	if len(listed.Agents) != 1 || listed.Agents[0].ID == id {
 		t.Errorf("agents after the deletion = %+v", listed.Agents)
+	}
+}
+
+// An agent is deleted at once, whatever its sessions are doing: it takes no
+// message from then on, its turns stop, and its sessions end once they have.
+func TestDeleteAWorkingAgent(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent()
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	running := tell(t, remote, saying("", "hello"))
+	given := s.service.TurnWith(t, string(running.ID))
+	given.Tell("started", started)
+	behind := tell(t, remote, saying(running.ContextID, "and then"))
+
+	if status := s.request("DELETE", "/v1/agents/"+agent, "", nil); status != http.StatusNoContent {
+		t.Fatalf("delete: status %d", status)
+	}
+	s.refused(http.StatusNotFound, "GET", "/v1/agents/"+agent, "")
+	for _, contextID := range []string{"", running.ContextID} {
+		if _, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying(contextID, "another")}); codeOf(err) != "agent_deleted" {
+			t.Errorf("a message in context %q: %v, want agent_deleted", contextID, err)
+		}
+	}
+	if state := task(t, remote, behind.ID).Status.State; state != a2a.TaskStateCanceled {
+		t.Errorf("the queued task is %s, want it canceled", state)
+	}
+	given.Stopped(t)
+	var session v1.Session
+	if s.request("GET", "/v1/sessions/"+running.ContextID, "", &session); session.EndedAt != nil {
+		t.Error("the session ended before its turn had stopped")
+	}
+	given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+	eventually(t, "the session ends with its agent", func() bool {
+		var session v1.Session
+		s.request("GET", "/v1/sessions/"+running.ContextID, "", &session)
+		return session.EndedAt != nil && session.EndReason == "agent_deleted" && session.Sandbox == ""
+	})
+	if state := task(t, remote, running.ID).Status.State; state != a2a.TaskStateCanceled {
+		t.Errorf("the running task is %s, want it canceled", state)
 	}
 }
 

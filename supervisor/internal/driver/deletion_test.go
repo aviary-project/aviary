@@ -100,6 +100,19 @@ func TestDeleteAgentWaitsForBusySandbox(t *testing.T) {
 	}
 }
 
+// Any Supervisor goes on with an agent when the one that deleted it is gone.
+func TestEmptyAgents(t *testing.T) {
+	t.Parallel()
+	i, d, session := runningSandbox(t)
+	if _, err := i.store.DeleteAgent(ctx, session.AgentID); err != nil {
+		t.Fatal(err)
+	}
+	d.EmptyAgents(ctx)
+	if ended := i.sessionOf(session.ID); ended.EndReason != store.EndAgentDeleted || ended.Sandbox != "" || i.service.UID(session.Sandbox) != "" {
+		t.Fatalf("the session of the deleted agent = %+v, want it ended and its sandbox deleted", ended)
+	}
+}
+
 func TestSessionDeletionLeavesAReplacementAlone(t *testing.T) {
 	t.Parallel()
 	i := install(t)

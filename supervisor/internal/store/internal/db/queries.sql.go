@@ -613,26 +613,11 @@ func (q *Queries) CountSandboxes(ctx context.Context) ([]CountSandboxesRow, erro
 	return items, nil
 }
 
-const countSandboxesOfSpace = `-- name: CountSandboxesOfSpace :one
-select (count(*) + (select count(*) from session_cleanup c where c.space_id = $1 and c.file_id is null))::bigint
-from sessions
-join agents on agents.id = sessions.agent_id
-where agents.space_id = $1 and sessions.sandbox is not null
-`
-
-// Keep the atespace until cleanup has removed the last sandbox.
-func (q *Queries) CountSandboxesOfSpace(ctx context.Context, spaceID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countSandboxesOfSpace, spaceID)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const createAgent = `-- name: CreateAgent :one
 insert into agents (id, space_id, name, description, harness, instructions, provider_id, model, a2ui, look, examples)
 values ($1, $2, $3, $4, $5, $6, $7::uuid, $8, $9, $10,
         coalesce($11::text[], '{}'))
-returning id, space_id, name, description, look, examples, harness, provider_id, model, instructions, a2ui, created_at, updated_at, deleted_at
+returning id, space_id, name, description, look, examples, harness, provider_id, model, instructions, a2ui, created_at, updated_at, deleted_at, emptied_at
 `
 
 type CreateAgentParams struct {
@@ -679,6 +664,7 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.EmptiedAt,
 	)
 	return i, err
 }
@@ -936,6 +922,7 @@ with queued as (
            'queued', sessions.owner_issuer, sessions.owner_subject,
            $2::uuid, $3::uuid, $4
     from sessions where sessions.id = $5 and sessions.ended_at is null
+      and exists (select from agents where agents.id = sessions.agent_id and agents.deleted_at is null)
     returning id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_issuer, sender_subject, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by_issuer, cancelled_by_subject, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 ), sent as (
     insert into turn_messages (turn_id, message, submission_key)
@@ -1005,7 +992,8 @@ type CreateTurnRow struct {
 	CachedWriteTokens  *int64
 }
 
-// Returns no row if the session does not exist or has ended.
+// Returns no row if the session does not exist or has ended, or its agent is
+// deleted, with which it is about to end.
 func (q *Queries) CreateTurn(ctx context.Context, arg CreateTurnParams) (CreateTurnRow, error) {
 	row := q.db.QueryRow(ctx, createTurn,
 		arg.ID,
@@ -1149,30 +1137,24 @@ func (q *Queries) DelegationDepth(ctx context.Context, arg DelegationDepthParams
 	return depth, err
 }
 
-const deleteAgent = `-- name: DeleteAgent :one
-update agents set deleted_at = now(), provider_id = null where id = $1 returning id, space_id, name, description, look, examples, harness, provider_id, model, instructions, a2ui, created_at, updated_at, deleted_at
+const deleteAgent = `-- name: DeleteAgent :exec
+update agents set deleted_at = now() where id = $1 and deleted_at is null
 `
 
-func (q *Queries) DeleteAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
-	row := q.db.QueryRow(ctx, deleteAgent, id)
-	var i Agent
-	err := row.Scan(
-		&i.ID,
-		&i.SpaceID,
-		&i.Name,
-		&i.Description,
-		&i.Look,
-		&i.Examples,
-		&i.Harness,
-		&i.ProviderID,
-		&i.Model,
-		&i.Instructions,
-		&i.A2UI,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.DeletedAt,
-	)
-	return i, err
+// Does not wait for sessions that are being opened: those that still get in
+// are ended with the others.
+func (q *Queries) DeleteAgent(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteAgent, id)
+	return err
+}
+
+const deleteAgentsOfSpace = `-- name: DeleteAgentsOfSpace :exec
+update agents set deleted_at = now() where space_id = $1 and deleted_at is null
+`
+
+func (q *Queries) DeleteAgentsOfSpace(ctx context.Context, spaceID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteAgentsOfSpace, spaceID)
+	return err
 }
 
 const deleteMcpServer = `-- name: DeleteMcpServer :execrows
@@ -1276,6 +1258,31 @@ func (q *Queries) DeleteUnnamedFile(ctx context.Context, id uuid.UUID) (int64, e
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deletedAgents = `-- name: DeletedAgents :many
+select id from agents where deleted_at is not null and emptied_at is null order by deleted_at, id
+`
+
+// Lists the deleted agents that may have sessions that have not ended.
+func (q *Queries) DeletedAgents(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, deletedAgents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deletedSpaces = `-- name: DeletedSpaces :many
@@ -1400,6 +1407,18 @@ func (q *Queries) DispatchedTurns(ctx context.Context) ([]DispatchedTurnsRow, er
 	return items, nil
 }
 
+const emptyAgent = `-- name: EmptyAgent :exec
+update agents set emptied_at = now(), provider_id = null
+where agents.id = $1
+  and not exists (select from sessions where sessions.agent_id = agents.id and sessions.ended_at is null)
+`
+
+// Records that the sessions of the deleted agent have ended, if they have.
+func (q *Queries) EmptyAgent(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, emptyAgent, id)
+	return err
+}
+
 const emptySpace = `-- name: EmptySpace :exec
 update spaces set emptied_at = now() where id = $1
 `
@@ -1412,9 +1431,13 @@ func (q *Queries) EmptySpace(ctx context.Context, id uuid.UUID) error {
 const endAgentSessions = `-- name: EndAgentSessions :many
 update sessions set ended_at = now(), end_reason = 'agent_deleted'
 where agent_id = $1 and ended_at is null
+  and not exists (select 1 from turns where turns.session_id = sessions.id and turns.ended_at is null
+                  and not (turns.failure_reason is not null and turns.control_deadline <= now()))
 returning id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 `
 
+// Ends the agent's sessions but those with an unfinished turn, as EndSession
+// counts them.
 func (q *Queries) EndAgentSessions(ctx context.Context, agentID uuid.UUID) ([]Session, error) {
 	rows, err := q.db.Query(ctx, endAgentSessions, agentID)
 	if err != nil {
@@ -2113,7 +2136,7 @@ func (q *Queries) ForgetTurns(ctx context.Context, arg ForgetTurnsParams) error 
 }
 
 const getAgent = `-- name: GetAgent :one
-select id, space_id, name, description, look, examples, harness, provider_id, model, instructions, a2ui, created_at, updated_at, deleted_at from agents where id = $1
+select id, space_id, name, description, look, examples, harness, provider_id, model, instructions, a2ui, created_at, updated_at, deleted_at, emptied_at from agents where id = $1
 `
 
 func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
@@ -2134,6 +2157,7 @@ func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.EmptiedAt,
 	)
 	return i, err
 }
@@ -2785,19 +2809,20 @@ func (q *Queries) IdleSandboxes(ctx context.Context, arg IdleSandboxesParams) ([
 	return items, nil
 }
 
-const isAgentBusy = `-- name: IsAgentBusy :one
-select exists (select 1 from turns join sessions on sessions.id = turns.session_id
-               where sessions.agent_id = $1 and turns.ended_at is null
-                 and not (turns.failure_reason is not null and turns.control_deadline <= now()))
+const isSpaceInUse = `-- name: IsSpaceInUse :one
+select (exists (select from agents where agents.space_id = $1 and agents.emptied_at is null)
+        or exists (select from session_cleanup c where c.space_id = $1 and c.file_id is null)
+        or exists (select from sessions join agents on agents.id = sessions.agent_id
+                   where agents.space_id = $1 and sessions.sandbox is not null))::boolean
 `
 
-// Reports whether a session of the agent has an unfinished turn, as
-// EndSession counts them.
-func (q *Queries) IsAgentBusy(ctx context.Context, agentID uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, isAgentBusy, agentID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+// Reports whether the deleted space has an agent whose sessions have not all
+// ended, or a sandbox that cleanup has not removed.
+func (q *Queries) IsSpaceInUse(ctx context.Context, spaceID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, isSpaceInUse, spaceID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const isWorking = `-- name: IsWorking :one
@@ -2963,7 +2988,7 @@ func (q *Queries) ListAgentMcpServers(ctx context.Context, agentIds []uuid.UUID)
 }
 
 const listAgents = `-- name: ListAgents :many
-select id, space_id, name, description, look, examples, harness, provider_id, model, instructions, a2ui, created_at, updated_at, deleted_at from agents
+select id, space_id, name, description, look, examples, harness, provider_id, model, instructions, a2ui, created_at, updated_at, deleted_at, emptied_at from agents
 where deleted_at is null and ($1::uuid is null or space_id = $1)
 order by created_at, id
 `
@@ -2993,6 +3018,7 @@ func (q *Queries) ListAgents(ctx context.Context, spaceID *uuid.UUID) ([]Agent, 
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.EmptiedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -4751,11 +4777,11 @@ func (q *Queries) ListWaitingSessions(ctx context.Context, arg ListWaitingSessio
 }
 
 const lockAgent = `-- name: LockAgent :one
-select id, space_id, name, description, look, examples, harness, provider_id, model, instructions, a2ui, created_at, updated_at, deleted_at from agents where id = $1 for update
+select id, space_id, name, description, look, examples, harness, provider_id, model, instructions, a2ui, created_at, updated_at, deleted_at, emptied_at from agents where id = $1 for update
 `
 
-// Locks the agent until the transaction ends, so that it gets no session
-// meanwhile.
+// Locks the agent until the transaction ends. Sessions that are being opened
+// are there by then, and no other is opened meanwhile.
 func (q *Queries) LockAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 	row := q.db.QueryRow(ctx, lockAgent, id)
 	var i Agent
@@ -4774,6 +4800,7 @@ func (q *Queries) LockAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.EmptiedAt,
 	)
 	return i, err
 }
@@ -4840,6 +4867,18 @@ func (q *Queries) LockSession(ctx context.Context, id uuid.UUID) (Session, error
 		&i.CachedWriteTokens,
 	)
 	return i, err
+}
+
+const lockSpace = `-- name: LockSpace :exec
+select set_config('idle_in_transaction_session_timeout', '30s', true),
+       pg_advisory_xact_lock(hashtextextended('aviary:space:' || current_schema() || ':' || $1::text, 0))
+`
+
+// Holds the space of the name, whether there is one or not, until the
+// transaction ends. A Supervisor that stops in between must not hold it.
+func (q *Queries) LockSpace(ctx context.Context, name string) error {
+	_, err := q.db.Exec(ctx, lockSpace, name)
+	return err
 }
 
 const lockTurnForAnswer = `-- name: LockTurnForAnswer :one
@@ -5314,7 +5353,7 @@ update agents set name = $1, description = $2, instructions = $3,
        examples = coalesce($8::text[], '{}'), updated_at = now()
 where id = $9 and deleted_at is null
   and ($10::timestamptz is null or updated_at = $10)
-returning id, space_id, name, description, look, examples, harness, provider_id, model, instructions, a2ui, created_at, updated_at, deleted_at
+returning id, space_id, name, description, look, examples, harness, provider_id, model, instructions, a2ui, created_at, updated_at, deleted_at, emptied_at
 `
 
 type ReplaceAgentParams struct {
@@ -5361,6 +5400,7 @@ func (q *Queries) ReplaceAgent(ctx context.Context, arg ReplaceAgentParams) (Age
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.EmptiedAt,
 	)
 	return i, err
 }
@@ -6664,15 +6704,14 @@ func (q *Queries) TurnSeq(ctx context.Context, arg TurnSeqParams) (int32, error)
 	return seq, err
 }
 
-const unfinishedTurnsOfSpace = `-- name: UnfinishedTurnsOfSpace :many
-select turns.id from turns
-join sessions on sessions.id = turns.session_id
-join agents on agents.id = sessions.agent_id
-where agents.space_id = $1 and turns.ended_at is null
+const unfinishedTurnsOfAgent = `-- name: UnfinishedTurnsOfAgent :many
+select turns.id from turns join sessions on sessions.id = turns.session_id
+where sessions.agent_id = $1 and turns.ended_at is null and turns.cancel_requested_at is null
 `
 
-func (q *Queries) UnfinishedTurnsOfSpace(ctx context.Context, spaceID uuid.UUID) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, unfinishedTurnsOfSpace, spaceID)
+// Lists the turns of the agent that nobody has asked to stop.
+func (q *Queries) UnfinishedTurnsOfAgent(ctx context.Context, agentID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, unfinishedTurnsOfAgent, agentID)
 	if err != nil {
 		return nil, err
 	}

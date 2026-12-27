@@ -36,9 +36,6 @@ var (
 	// an MCP server that does not exist.
 	ErrNoProvider  = errors.New("no such provider")
 	ErrNoMcpServer = errors.New("no such MCP server")
-	// ErrSpaceExists means that a space that is not deleted has the name, or
-	// that a space has had the atespace.
-	ErrSpaceExists = errors.New("space exists")
 	// ErrChanged means the caller no longer has the current version.
 	ErrChanged = errors.New("changed")
 )
@@ -209,7 +206,8 @@ type Agent struct {
 	// Instructions, if not empty, are given to the agent before every turn.
 	Instructions string
 	// Provider and Model are the agent's model: a provider and the
-	// provider's name for the model. A deleted agent has no provider.
+	// provider's name for the model. A deleted agent has no provider once its
+	// sessions have ended.
 	Provider uuid.UUID
 	Model    string
 	// McpServers are the MCP servers that the agent uses, in the order of
@@ -227,8 +225,8 @@ type Agent struct {
 	CreatedAt time.Time
 	// UpdatedAt is when the agent was last replaced.
 	UpdatedAt time.Time
-	// DeletedAt is set if the agent is deleted: it is no longer listed and
-	// gets no new sessions, and its sessions have ended.
+	// DeletedAt is set if the agent is deleted: it is no longer listed, takes
+	// no sessions and no messages, and its sessions have ended or are about to.
 	DeletedAt *time.Time
 }
 

@@ -18,9 +18,6 @@ import (
 var (
 	errNoProvider  = invalid("provider must be the ID of a model provider")
 	errNoMcpServer = invalid("mcp_servers must be IDs of MCP servers")
-	// errAgentBusy refuses to delete an agent while one of its sessions has a
-	// turn that has not ended.
-	errAgentBusy = refusal(http.StatusConflict, "session_busy", "a session of the agent has an unfinished turn")
 )
 
 // The most that an agent has of what clients show of it: examples, the
@@ -273,18 +270,14 @@ func (a *api) replaceAgent(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// deleteAgent deletes the agent, which ends its sessions and deletes their
-// sandboxes.
+// deleteAgent deletes the agent, which stops its turns, ends its sessions and
+// deletes their sandboxes.
 func (a *api) deleteAgent(w http.ResponseWriter, r *http.Request) error {
 	agent, err := a.agent(r, editorRole)
 	if err != nil {
 		return err
 	}
-	_, err = a.driver.DeleteAgent(r.Context(), agent.ID)
-	if errors.Is(err, store.ErrSessionBusy) {
-		return errAgentBusy
-	}
-	if err != nil {
+	if _, err := a.driver.DeleteAgent(r.Context(), agent.ID); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

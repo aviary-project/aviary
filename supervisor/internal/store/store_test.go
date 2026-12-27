@@ -56,6 +56,18 @@ func (s supervisor) provider() store.Provider {
 	return provider
 }
 
+// space returns a new space, whose atespace has its name.
+func (s supervisor) space(name string) (space store.Space) {
+	s.t.Helper()
+	if err := s.LockSpace(ctx, name, func(ctx context.Context, locked store.LockedSpace) (err error) {
+		space, err = locked.Create(ctx, name)
+		return err
+	}); err != nil {
+		s.t.Fatal(err)
+	}
+	return space
+}
+
 // agentOf returns a new agent of the harness.
 func (s supervisor) agentOf(harness string) store.Agent {
 	s.t.Helper()

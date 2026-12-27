@@ -43,25 +43,65 @@ func (s *Store) SpaceNamed(ctx context.Context, name string) (Space, error) {
 	return spaceFrom(row), err
 }
 
-// CreateSpace creates a space with the name and the atespace. It returns
-// ErrSpaceExists if a space that is not deleted has the name, or if any
-// space has had the atespace.
-func (s *Store) CreateSpace(ctx context.Context, name, atespace string) (Space, error) {
-	id, err := uuid.NewV7()
+// LockedSpace is the space of a name, or that there is none, while no other
+// Supervisor changes it.
+type LockedSpace struct {
+	name    string
+	queries *db.Queries
+}
+
+// LockSpace calls change while no other Supervisor changes the space of the
+// name, whether there is one or not, and commits what change wrote once it
+// returns without an error. change must not use the Store, whose connections
+// it holds one of.
+func (s *Store) LockSpace(ctx context.Context, name string, change func(context.Context, LockedSpace) error) error {
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return Space{}, err
+		return err
 	}
-	row, err := s.queries.CreateSpace(ctx, db.CreateSpaceParams{ID: id, Name: name, Atespace: &atespace})
-	if violates(err, "spaces_name") || violates(err, "spaces_atespace_key") {
-		return Space{}, ErrSpaceExists
+	defer tx.Rollback(ctx)
+	queries := s.queries.WithTx(tx)
+	if err := queries.LockSpace(ctx, name); err != nil {
+		return err
+	}
+	if err := change(ctx, LockedSpace{name: name, queries: queries}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// Space returns the space. It returns ErrNotFound if there is none.
+func (l LockedSpace) Space(ctx context.Context) (Space, error) {
+	row, err := l.queries.GetSpaceNamed(ctx, l.name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Space{}, ErrNotFound
 	}
 	return spaceFrom(row), err
 }
 
-// DeleteSpace marks the space deleted. What is in it is deleted next, until
-// EmptySpace records that nothing is left.
-func (s *Store) DeleteSpace(ctx context.Context, id uuid.UUID) error {
-	return s.queries.DeleteSpace(ctx, id)
+// Create creates the space, if there is none, with an atespace that no space
+// has had.
+func (l LockedSpace) Create(ctx context.Context, atespace string) (Space, error) {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return Space{}, err
+	}
+	row, err := l.queries.CreateSpace(ctx, db.CreateSpaceParams{ID: id, Name: l.name, Atespace: &atespace})
+	return spaceFrom(row), err
+}
+
+// Delete deletes the space with its agents, as DeleteAgent does. What is left
+// of the space is deleted next, until EmptySpace records that nothing is.
+func (l LockedSpace) Delete(ctx context.Context, id uuid.UUID) error {
+	if err := l.queries.DeleteSpace(ctx, id); err != nil {
+		return err
+	}
+	return l.queries.DeleteAgentsOfSpace(ctx, id)
+}
+
+// DeleteAgentsOf deletes the agents of the space, as DeleteAgent does.
+func (s *Store) DeleteAgentsOf(ctx context.Context, space uuid.UUID) error {
+	return s.queries.DeleteAgentsOfSpace(ctx, space)
 }
 
 // DeletedSpaces returns the deleted spaces in which something may be left.
@@ -89,17 +129,10 @@ func (s *Store) SpaceAtespaces(ctx context.Context) ([]string, error) {
 	return s.queries.SpaceAtespaces(ctx)
 }
 
-// UnfinishedTurnsOfSpace returns the turns that have not ended in the
-// sessions of the space's agents.
-func (s *Store) UnfinishedTurnsOfSpace(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
-	return s.queries.UnfinishedTurnsOfSpace(ctx, id)
-}
-
-// SandboxesOfSpace counts sessions with a sandbox, including
-// those still being cleaned up after their records were deleted.
-func (s *Store) SandboxesOfSpace(ctx context.Context, id uuid.UUID) (int, error) {
-	count, err := s.queries.CountSandboxesOfSpace(ctx, id)
-	return int(count), err
+// SpaceInUse reports whether the deleted space has an agent whose sessions
+// have not all ended, or a sandbox that is still to be deleted.
+func (s *Store) SpaceInUse(ctx context.Context, id uuid.UUID) (bool, error) {
+	return s.queries.IsSpaceInUse(ctx, id)
 }
 
 func spaceFrom(row db.Space) Space {

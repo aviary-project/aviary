@@ -88,8 +88,9 @@ DATA=/home/me/aviary-data
 
 `make cluster-up` then keeps the database and the snapshots in that
 directory, and a new cluster created with it has the agents and sessions of
-the last one. A turn that is running when the cluster stops does not
-continue. A cluster created without `DATA` cannot be given it later.
+the last one. Apply its [Space resources](../operate/spaces.md) again. A turn
+that is running when the cluster stops does not continue. A cluster created
+without `DATA` cannot be given it later.
 
 ## The app
 

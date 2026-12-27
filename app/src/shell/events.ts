@@ -104,7 +104,7 @@ export function useSpaceEvents() {
           dropSession(queryClient, event.id);
           refreshTotals();
         } else if (event.type === "deleted" && event.kind === "agent") {
-          // The agent's sessions ended with it.
+          // The agent's sessions end with it.
           read(
             ["agents", space],
             ["sessions"],

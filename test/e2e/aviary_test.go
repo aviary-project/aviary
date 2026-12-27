@@ -25,6 +25,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/coder/websocket"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -1114,7 +1115,8 @@ func workspace(t *testing.T) {
 var space = schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: "spaces"}
 
 // A Space makes a space, whose agents' sessions run, sleep and wake in its
-// atespace. Deleting the Space deletes its agents and ends their sessions.
+// atespace. Deleting the Space deletes its agents and ends their sessions, and
+// the Space goes once a Supervisor has seen to that.
 func spacesFollowDeclarations(t *testing.T) {
 	ctx := context.Background()
 	name := unique("team")
@@ -1153,12 +1155,16 @@ func spacesFollowDeclarations(t *testing.T) {
 	if err := spaces.Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, time.Minute, "the agent of the deleted space is not deleted", func() bool {
-		return request(t, "GET", "/v1/agents/"+agent, "", nil) == http.StatusNotFound
+	eventually(t, time.Minute, "the deleted Space is still there", func() bool {
+		_, err := spaces.Get(ctx, name, metav1.GetOptions{})
+		return apierrors.IsNotFound(err)
 	})
-	if session := sessionOf(t, c.session); session.EndedAt == nil {
-		t.Errorf("the session of the deleted space = %+v, want it ended", session)
+	if status := request(t, "GET", "/v1/agents/"+agent, "", nil); status != http.StatusNotFound {
+		t.Errorf("GET the agent of the deleted space: status %d, want 404", status)
 	}
+	eventually(t, time.Minute, "the session of the deleted space did not end", func() bool {
+		return sessionOf(t, c.session).EndedAt != nil
+	})
 	var listed v1.Spaces
 	request(t, "GET", "/v1/spaces", "", &listed)
 	for _, listed := range listed.Spaces {

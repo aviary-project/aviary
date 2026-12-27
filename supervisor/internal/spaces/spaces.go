@@ -1,6 +1,6 @@
 // Package spaces makes an installation's spaces those that its Space
 // resources declare: a space for each Space, with an atespace of its own,
-// and nothing left of a space whose Space is gone.
+// and nothing left of a space whose Space is deleted.
 package spaces
 
 import (
@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -43,6 +42,15 @@ const DefaultName = "default"
 // maxName limits the name of a space, which its atespace's name extends.
 const maxName = 56
 
+// Finalizer keeps a Space that is deleted until a Supervisor has deleted its
+// space. Only that deletes a space, and not that no Space declares it: the
+// cluster may be a new one with the database of another, or a Supervisor's copy
+// of the Spaces may be behind.
+const Finalizer = "aviary.io/registry"
+
+// changing limits how long a Supervisor holds a space to create or delete it.
+const changing = 10 * time.Second
+
 // Atespaces creates and deletes the atespaces of spaces. It is implemented
 // by *sandbox.Client.
 type Atespaces interface {
@@ -50,16 +58,15 @@ type Atespaces interface {
 	DeleteAtespace(ctx context.Context, atespace string) error
 }
 
-// Agents stops the turns of a deleted space's agents and deletes the
-// agents. It is implemented by *driver.Driver.
+// Agents stops the turns of the deleted agents and ends their sessions. It is
+// implemented by *driver.Driver, which also does so by itself, only later.
 type Agents interface {
-	Cancel(ctx context.Context, turn uuid.UUID, by store.Person, name string) (store.Turn, error)
-	DeleteAgent(ctx context.Context, id uuid.UUID) (store.Agent, error)
+	EmptyAgents(ctx context.Context)
 }
 
 // Reconciler follows the Space resources of a namespace. Every Supervisor
-// runs one: the database's constraints settle which Supervisor creates a
-// space, and every step can be taken again.
+// runs one: a lock in the database lets one of them at a time change a space,
+// and every step can be taken again.
 type Reconciler struct {
 	store     *store.Store
 	atespaces Atespaces
@@ -142,6 +149,7 @@ func (r *Reconciler) Run(ctx context.Context) {
 	if !cache.WaitForCacheSync(ctx.Done(), r.informer.HasSynced) {
 		return
 	}
+	r.warnUndeclared(ctx)
 	workers.Go(func() { r.work(ctx) })
 	ticker := time.NewTicker(r.every)
 	defer ticker.Stop()
@@ -155,33 +163,30 @@ func (r *Reconciler) Run(ctx context.Context) {
 	}
 }
 
-// lookAgain queues every declared space and every space in the store, which
-// finds a space whose Space went while no Supervisor ran, and deletes what is
-// left of deleted spaces.
-func (r *Reconciler) lookAgain(ctx context.Context) {
-	for _, key := range r.informer.GetStore().ListKeys() {
-		if _, name, err := cache.SplitMetaNamespaceKey(key); err == nil {
-			r.queue.Add(name)
-		}
-	}
+// warnUndeclared logs the spaces that no Space declares, as in a new cluster
+// with the database of another.
+func (r *Reconciler) warnUndeclared(ctx context.Context) {
 	spaces, err := r.store.Spaces(ctx)
 	if err != nil {
 		slog.ErrorContext(ctx, "list spaces", "error", err)
 		return
 	}
 	for _, space := range spaces {
-		r.queue.Add(space.Name)
-	}
-	deleted, err := r.store.DeletedSpaces(ctx)
-	if err != nil {
-		slog.ErrorContext(ctx, "list deleted spaces", "error", err)
-		return
-	}
-	for _, space := range deleted {
-		if err := r.empty(ctx, space); err != nil {
-			slog.InfoContext(ctx, "deleting what is left of a space", "space", space.Name, "atespace", space.Atespace, "left", err)
+		if space.Name != DefaultName && r.seen(space.Name) == nil {
+			slog.WarnContext(ctx, "no Space declares the space", "space", space.Name, "atespace", space.Atespace)
 		}
 	}
+}
+
+// lookAgain queues every declared space, and deletes what is left of deleted
+// spaces.
+func (r *Reconciler) lookAgain(ctx context.Context) {
+	for _, key := range r.informer.GetStore().ListKeys() {
+		if _, name, err := cache.SplitMetaNamespaceKey(key); err == nil {
+			r.queue.Add(name)
+		}
+	}
+	r.emptySpaces(ctx)
 }
 
 func (r *Reconciler) work(ctx context.Context) {
@@ -241,13 +246,21 @@ func storeOf(declared *unstructured.Unstructured) (vault.Store, bool) {
 	return spec.Store()
 }
 
+// seen returns the Space of the name in this Supervisor's copy of the
+// cluster, or nil if there is none.
+func (r *Reconciler) seen(name string) *unstructured.Unstructured {
+	// The store of an informer has no errors.
+	object, _, _ := r.informer.GetStore().GetByKey(r.namespace + "/" + name)
+	declared, _ := object.(*unstructured.Unstructured)
+	return declared
+}
+
 // declaredSpec returns what the Space of the named space declares. A space
 // without a Space declares nothing. Each request reads it anew, so that a
 // change applies within seconds.
 func (r *Reconciler) declaredSpec(name string) Spec {
-	object, exists, err := r.informer.GetStore().GetByKey(r.namespace + "/" + name)
-	declared, _ := object.(*unstructured.Unstructured)
-	if err != nil || !exists || declared == nil {
+	declared := r.seen(name)
+	if declared == nil {
 		return Spec{}
 	}
 	spec, err := specOf(declared)
@@ -270,16 +283,15 @@ func (r *Reconciler) Store(name string) (vault.Store, bool) {
 	return r.declaredSpec(name).Store()
 }
 
-// reconcile makes the named space match its Space: there while the Space is
-// there, and deleted once it is not.
+// reconcile makes the named space match its Space: there once there is one,
+// and deleted once that is being deleted.
 func (r *Reconciler) reconcile(ctx context.Context, name string) error {
-	object, exists, err := r.informer.GetStore().GetByKey(r.namespace + "/" + name)
-	if err != nil {
-		return err
+	declared := r.seen(name)
+	if declared == nil {
+		return nil
 	}
-	declared, _ := object.(*unstructured.Unstructured)
-	if !exists || declared == nil || declared.GetDeletionTimestamp() != nil {
-		return r.undeclare(ctx, name)
+	if declared.GetDeletionTimestamp() != nil {
+		return r.delete(ctx, name)
 	}
 	if name == DefaultName {
 		return r.ready(ctx, declared, r.installation)
@@ -288,7 +300,7 @@ func (r *Reconciler) reconcile(ctx context.Context, name string) error {
 		return r.failed(ctx, declared, fmt.Errorf("the name must be a DNS label of at most %d characters", maxName))
 	}
 	space, err := r.store.SpaceNamed(ctx, name)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrNotFound) || err == nil && !held(declared) {
 		space, err = r.create(ctx, name)
 	}
 	if err != nil {
@@ -300,25 +312,103 @@ func (r *Reconciler) reconcile(ctx context.Context, name string) error {
 	return r.ready(ctx, declared, space.Atespace)
 }
 
-// create creates the named space with an atespace of a name that no space
-// has had: a space's atespace is never used again, since a request that
-// Substrate authorized for an atespace that was deleted could act on a new
-// one of the same name.
+// held reports whether the Space, once deleted, waits for a Supervisor.
+func held(declared *unstructured.Unstructured) bool {
+	return slices.Contains(declared.GetFinalizers(), Finalizer)
+}
+
+// change calls do with the named Space as it is now, while no other
+// Supervisor changes the space. Going by this Supervisor's copy, which may be
+// behind, could make a space again that another has just deleted.
+func (r *Reconciler) change(ctx context.Context, name string, do func(context.Context, *unstructured.Unstructured, store.LockedSpace) error) error {
+	ctx, done := context.WithTimeout(ctx, changing)
+	defer done()
+	return r.store.LockSpace(ctx, name, func(ctx context.Context, locked store.LockedSpace) error {
+		declared, err := r.declared.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		return do(ctx, declared, locked)
+	})
+}
+
+// create creates the named space, unless there is one, and has its Space wait
+// for a Supervisor once it is deleted.
 func (r *Reconciler) create(ctx context.Context, name string) (store.Space, error) {
-	for range 5 {
-		space, err := r.store.CreateSpace(ctx, name, name+"-"+suffix())
-		if !errors.Is(err, store.ErrSpaceExists) {
-			if err == nil {
-				slog.InfoContext(ctx, "space created", "space", name, "atespace", space.Atespace)
+	var space store.Space
+	created := false
+	err := r.change(ctx, name, func(ctx context.Context, declared *unstructured.Unstructured, locked store.LockedSpace) error {
+		if declared.GetDeletionTimestamp() != nil {
+			return errors.New("the Space is being deleted")
+		}
+		// Before there is a space, so that no Space goes with its space left.
+		if !held(declared) {
+			if err := r.setFinalizers(ctx, declared, append(declared.GetFinalizers(), Finalizer)); err != nil {
+				return err
 			}
-			return space, err
 		}
-		// Another Supervisor created the space, or an atespace had the name.
-		if space, err := r.store.SpaceNamed(ctx, name); err == nil {
-			return space, nil
+		var err error
+		if space, err = locked.Space(ctx); errors.Is(err, store.ErrNotFound) {
+			// A space's atespace is never used again, since a request that
+			// Substrate authorized for an atespace that was deleted could act on
+			// a new one of the same name.
+			space, err = locked.Create(ctx, name+"-"+suffix())
+			created = true
 		}
+		return err
+	})
+	if err == nil && created {
+		slog.InfoContext(ctx, "space created", "space", name, "atespace", space.Atespace)
 	}
-	return store.Space{}, fmt.Errorf("no name found for the atespace of space %s", name)
+	return space, err
+}
+
+// delete deletes the named space, whose Space is being deleted, and lets the
+// Space go. What is left of the space does not keep the Space.
+func (r *Reconciler) delete(ctx context.Context, name string) error {
+	var waiting *unstructured.Unstructured
+	err := r.change(ctx, name, func(ctx context.Context, declared *unstructured.Unstructured, locked store.LockedSpace) error {
+		if declared.GetDeletionTimestamp() == nil || !held(declared) {
+			return nil
+		}
+		waiting = declared
+		space, err := locked.Space(ctx)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return locked.Delete(ctx, space.ID)
+	})
+	if apierrors.IsNotFound(err) || err == nil && waiting == nil {
+		// Another Supervisor was first.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	slog.InfoContext(ctx, "space deleted", "space", name)
+	others := slices.DeleteFunc(waiting.GetFinalizers(), func(finalizer string) bool { return finalizer == Finalizer })
+	if err := r.setFinalizers(ctx, waiting, others); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	r.agents.EmptyAgents(ctx)
+	r.emptySpaces(ctx)
+	return nil
+}
+
+// setFinalizers replaces the finalizers of the Space, unless it has changed
+// since it was read.
+func (r *Reconciler) setFinalizers(ctx context.Context, declared *unstructured.Unstructured, finalizers []string) error {
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
+		"resourceVersion": declared.GetResourceVersion(), "finalizers": finalizers,
+	}})
+	if err != nil {
+		return err
+	}
+	_, err = r.declared.Patch(ctx, declared.GetName(), types.MergePatchType, patch, metav1.PatchOptions{})
+	return err
 }
 
 // suffix returns six random lowercase letters and digits.
@@ -332,60 +422,36 @@ func suffix() string {
 	return string(random)
 }
 
-// undeclare deletes the named space, whose Space is gone. The default space
-// stays.
-func (r *Reconciler) undeclare(ctx context.Context, name string) error {
-	if name == DefaultName {
-		return nil
-	}
-	space, err := r.store.SpaceNamed(ctx, name)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
-	}
+// emptySpaces deletes what is left of the deleted spaces.
+func (r *Reconciler) emptySpaces(ctx context.Context) {
+	deleted, err := r.store.DeletedSpaces(ctx)
 	if err != nil {
-		return err
+		slog.ErrorContext(ctx, "list deleted spaces", "error", err)
+		return
 	}
-	if err := r.store.DeleteSpace(ctx, space.ID); err != nil {
-		return err
+	for _, space := range deleted {
+		if err := r.empty(ctx, space); err != nil {
+			slog.InfoContext(ctx, "deleting what is left of a space", "space", space.Name, "atespace", space.Atespace, "left", err)
+		}
 	}
-	slog.InfoContext(ctx, "space deleted", "space", name, "atespace", space.Atespace)
-	if err := r.empty(ctx, space); err != nil {
-		slog.InfoContext(ctx, "deleting what is left of a space", "space", name, "atespace", space.Atespace, "left", err)
-	}
-	return nil
 }
 
 // errLeft means that a deleted space still has something to delete, which a
 // later look deletes.
 var errLeft = errors.New("something is left")
 
-// empty deletes what is left of a deleted space: it stops the turns of its
-// agents and deletes the agents, which ends their sessions and deletes the
-// sessions' sandboxes, then its model providers and MCP servers, and last
-// its atespace. It returns errLeft until nothing is left.
+// empty deletes what is left of a deleted space once the sessions of its
+// agents have ended and their sandboxes are gone: its MCP servers and model
+// providers, and last its atespace. It returns errLeft until then.
 func (r *Reconciler) empty(ctx context.Context, space store.Space) error {
-	turns, err := r.store.UnfinishedTurnsOfSpace(ctx, space.ID)
-	if err != nil {
+	// One may have been registered while the space was being deleted.
+	if err := r.store.DeleteAgentsOf(ctx, space.ID); err != nil {
 		return err
 	}
-	for _, turn := range turns {
-		if _, err := r.agents.Cancel(ctx, turn, store.Person{}, ""); err != nil && !errors.Is(err, store.ErrTurnEnded) && !errors.Is(err, store.ErrNotFound) {
-			slog.WarnContext(ctx, "stop a turn of a deleted space", "space", space.Name, "turn", turn, "error", err)
-		}
-	}
-	left := false
-	agents, err := r.store.Agents(ctx, space.ID)
-	if err != nil {
+	if used, err := r.store.SpaceInUse(ctx, space.ID); err != nil {
 		return err
-	}
-	for _, agent := range agents {
-		_, err := r.agents.DeleteAgent(ctx, agent.ID)
-		switch {
-		case errors.Is(err, store.ErrSessionBusy):
-			left = true
-		case err != nil && !errors.Is(err, store.ErrNotFound):
-			return err
-		}
+	} else if used {
+		return errLeft
 	}
 	servers, err := r.store.McpServers(ctx, space.ID)
 	if err != nil {
@@ -401,18 +467,9 @@ func (r *Reconciler) empty(ctx context.Context, space store.Space) error {
 		return err
 	}
 	for _, provider := range providers {
-		err := r.store.DeleteProvider(ctx, provider.ID)
-		switch {
-		case errors.Is(err, store.ErrInUse):
-			left = true
-		case err != nil && !errors.Is(err, store.ErrNotFound):
+		if err := r.store.DeleteProvider(ctx, provider.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-	}
-	if sandboxes, err := r.store.SandboxesOfSpace(ctx, space.ID); err != nil {
-		return err
-	} else if left || sandboxes > 0 {
-		return errLeft
 	}
 	if err := r.atespaces.DeleteAtespace(ctx, space.Atespace); errors.Is(err, sandbox.ErrNotEmpty) {
 		return errLeft

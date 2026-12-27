@@ -69,7 +69,7 @@ func TestProviders(t *testing.T) {
 }
 
 // A provider is deleted only once no agent uses it. A deleted agent uses
-// none.
+// none once its sessions have ended.
 func TestDeleteProvider(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -77,7 +77,13 @@ func TestDeleteProvider(t *testing.T) {
 	if err := st.DeleteProvider(ctx, agent.Provider); !errors.Is(err, store.ErrInUse) {
 		t.Errorf("DeleteProvider of a provider in use: %v, want ErrInUse", err)
 	}
-	if _, _, err := st.DeleteAgent(ctx, agent.ID); err != nil {
+	if _, err := st.DeleteAgent(ctx, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteProvider(ctx, agent.Provider); !errors.Is(err, store.ErrInUse) {
+		t.Errorf("DeleteProvider of a provider that turns may still use: %v, want ErrInUse", err)
+	}
+	if _, err := st.EmptyAgent(ctx, agent.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.DeleteProvider(ctx, agent.Provider); err != nil {

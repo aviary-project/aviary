@@ -90,11 +90,16 @@ create table agents (
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
     deleted_at timestamptz,
+    -- Set once the sessions of the deleted agent have ended. Its running turns
+    -- need their provider until then.
+    emptied_at timestamptz,
 
-    constraint agents_provided check (provider_id is not null or deleted_at is not null)
+    constraint agents_provided check (provider_id is not null or emptied_at is not null),
+    constraint agents_emptied check (emptied_at is null or deleted_at is not null)
 );
 
 create index agents_listed on agents (created_at, id) where deleted_at is null;
+create index agents_deleted on agents (deleted_at, id) where deleted_at is not null and emptied_at is null;
 create index agents_provider on agents (provider_id) where provider_id is not null;
 
 create table agent_mcp_servers (
