@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
-import { amount, lasted, onDay } from "./when.ts";
+import { amount, dayAndTime, lasted, onDay } from "./when.ts";
 
 test("writes how long something took in two units", () => {
   const from = "2026-01-01T00:00:00Z";
@@ -34,4 +34,7 @@ test("writes the day of something, with the year if it was another", () => {
     at(2026, 0, 1),
     at(2025, 11, 31),
   ]).toEqual(["Today", "Yesterday", "Jan 1", "Dec 31, 2025"]);
+  // One that is still to come, too.
+  const end = new Date(2027, 2, 21, 1, 4).toISOString();
+  expect(dayAndTime(end, now)).toBe("Mar 21, 2027, 01:04");
 });

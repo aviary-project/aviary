@@ -19,7 +19,7 @@ import { asks, giveWork, takeWork } from "./background.ts";
 import { changed, happened, inUse } from "./events.ts";
 import { ada, agentOf, id, me, sequence } from "./installation.ts";
 import { serversOf, sessions, turns } from "./sessions.ts";
-import { sees, stops } from "./sight.ts";
+import { answers, sees, stops } from "./sight.ts";
 import { work } from "./work.ts";
 
 const ACTIVITY =
@@ -120,7 +120,7 @@ export function converse(url: URL, init?: RequestInit): Response | null {
     // which the agent waits, or else one of the options of a request.
     if (message.taskId) {
       const turn = found(message.taskId);
-      if (turn && !actsIn(me, sessionOf(turn.id)))
+      if (turn && !answers(sessionOf(turn.id)))
         return refused(403, "Only the owner can answer.");
       const target = message.parts
         .map(

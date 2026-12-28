@@ -204,8 +204,8 @@ sends its version in the `ETag` header, which changes with its `updated_at`.
 A `PUT` that sends the version back in `If-Match` replaces the resource only
 if no one replaced it since, and is refused with `412 changed` otherwise: read
 the resource again and redo the change. A `PUT` without `If-Match`, or with
-`If-Match: *`, replaces the resource whatever its version. A `DELETE` takes
-`If-Match` alike.
+`If-Match: *`, replaces the resource whatever its version. A `DELETE` and the
+rotation of a key take `If-Match` alike.
 
 ## Model providers
 

@@ -53,7 +53,7 @@ import {
   useTalk,
   useTerminals,
 } from "../../shell/queries.ts";
-import { actsIn, isMe, manages } from "../../shell/roles.ts";
+import { actsIn, answersIn, isMe, manages } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import {
   useArrangement,
@@ -329,6 +329,7 @@ export function Conversation() {
   });
 
   const mine = actsIn(me, session);
+  const answers = answersIn(me, of, session);
   const canStop = manages(me, of, session);
   // On entry, land on the request instead of the queue behind it. Later
   // events leave the reader's scroll position alone.
@@ -336,7 +337,7 @@ export function Conversation() {
   useLayoutEffect(() => {
     if (opened.current === id || (missing && request.isPending)) return;
     opened.current = id;
-    if (mine && waiting && waiting !== newest?.id && atEnd.current)
+    if (answers && waiting && waiting !== newest?.id && atEnd.current)
       jump(waiting, true);
   });
   const running = pinned ?? shown.find((turn) => turn.state === "running");
@@ -507,9 +508,11 @@ export function Conversation() {
         ? turn.cancelled_by.name
         : undefined,
     onCancel: canStop ? stop : undefined,
-    onAnswer: mine ? answer : undefined,
-    onAct: mine && !session.ended_at ? act : undefined,
-    onReply: mine ? reply : undefined,
+    onAnswer: answers ? answer : undefined,
+    // Once the turn has ended, a button sends the next message.
+    onAct:
+      !session.ended_at && (ended(turn) ? mine : answers) ? act : undefined,
+    onReply: answers ? reply : undefined,
     reviewed: changes && reviewed === turn.id,
     onReview: review,
     subagents: called.subagents.get(turn.id),
@@ -773,7 +776,7 @@ export function Conversation() {
                     session={id}
                     approval={approval}
                     work={work.find((one) => one.id === approval.work_id)}
-                    onAnswer={mine ? answerWork : undefined}
+                    onAnswer={answers ? answerWork : undefined}
                   />
                 ))}
               </div>

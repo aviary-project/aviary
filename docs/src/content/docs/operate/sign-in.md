@@ -33,7 +33,8 @@ place of the chart's.
 ## Keys of a space
 
 A bot, a pipeline or another program calls the API with a key of its space. The
-space's owners make it:
+space's owners make it in the app, in the settings of the space, or with the
+command:
 
 ```bash
 aviary --space team-a keys create slack-bot --role user > slack-bot.key
@@ -144,7 +145,8 @@ if the user names at both are the same people's.
 ## Personal tokens
 
 A person who signs in makes tokens for their own scripts and tools, which call
-the API as that person:
+the API as that person. They do so in the app, in their settings, or with the
+command:
 
 ```bash
 aviary tokens create laptop-scripts --role user > laptop.token

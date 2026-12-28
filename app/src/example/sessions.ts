@@ -37,6 +37,7 @@ import {
   id,
   mcpServers,
   me,
+  slackBot,
   spaces,
 } from "./installation.ts";
 import { personOf } from "./members.ts";
@@ -438,6 +439,7 @@ const opened: Record<string, Opened[]> = {
     ["refund-helper", "환불 요청 #8812 검토", 30, ada, [["환불 요청 #8812를 검토해줘.", [{ type: "thought", text: "환불 사유와 정책 3.2의 조건을 견준다.\n배송 뒤 7일 안이고 뜯지 않았으니 전액 환불 대상이다." }, { type: "message", text: "정책 3.2에 따라 전액 환불 대상입니다." }]]]],
     ["ledger-auditor", "Reconcile the ledger for November", 1500, others[0]!, [said("Reconcile the ledger for November.", "The ledger matches the processor's report but for two refunds, which I listed in `diff.csv`.")]],
     ["payments-engineer", "Count the rate limit for each API key", 4, ada, [["Count the rate limit for each API key, not for each IP address.", thinking, "running"]]],
+    ["refund-helper", "Refund order #9013", 6, slackBot, [["Refund order #9013, as its customer asks in #refunds.", [...work("The order is two days old, so policy 3.2 covers it."), ...asking("stripe refunds create --charge ch_9013", "call-1", "Refund $42.00")], "running"]]],
   ],
   platform: [
     ["backend-engineer", "웹훅 발송에 재시도와 백오프 넣기", 2, ada, webhooks],

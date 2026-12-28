@@ -177,7 +177,7 @@ function Line({
         <span className={table.cell}>{agent}</span>
       </span>
       <span role="cell" className={table.name} title={who}>
-        <Avatar name={who} />
+        <Avatar name={who} kind={session.owner.kind} />
         <span className={table.cell}>{who}</span>
       </span>
       <span role="cell">

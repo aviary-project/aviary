@@ -51,6 +51,30 @@ test("tells the tokens that were new to the model, of one or of many together", 
   expect(together([usage, { input_tokens: 5 }])).toBeUndefined();
 });
 
+test("asks what a secret is of by how it begins, whatever it was copied with", async () => {
+  const { send, requests } = answering(() => Response.json({}));
+  const api = new Api("http://api.test", send);
+  for (const begins of ["avk_7Qx2", "avp_f0Ua", "avm_a1B2"]) {
+    const secret = begins + "Secret".repeat(7);
+    for (const pasted of [
+      secret,
+      ` ${secret}\n`,
+      `Bearer ${secret}`,
+      `"${secret}"`,
+      `AVIARY_TOKEN=${secret}`,
+    ]) {
+      requests.length = 0;
+      await api.allKeys(pasted);
+      await api.allTokens(pasted);
+      await api.audit("payments", { sought: pasted });
+      expect(
+        requests.map(({ url }) => new URL(url).searchParams.get("q")),
+      ).toEqual([begins, begins, begins]);
+      expect(requests.map(({ url }) => url).join()).not.toContain("Secret");
+    }
+  }
+});
+
 test("lists the spaces", async () => {
   const spaces = [
     { name: "default", created_at: "2026-12-01T09:00:00Z", role: "user" },

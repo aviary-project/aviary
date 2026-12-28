@@ -29,6 +29,21 @@ export const membersQuery = (api: Api, space: string) =>
     queryFn: ({ signal }) => api.members(space).list(signal),
   });
 
+// The keys of a space, which its owners read, and how many sessions of one can be at work
+// at once that does not say so itself.
+export const keysQuery = (api: Api, space: string) =>
+  queryOptions({
+    queryKey: ["keys", space],
+    queryFn: ({ signal }) => api.keys(space).list(signal),
+  });
+
+// The personal tokens of the caller.
+export const tokensQuery = (api: Api) =>
+  queryOptions({
+    queryKey: ["tokens"],
+    queryFn: ({ signal }) => api.tokens(signal),
+  });
+
 // What a check of a secret store finds, which the space's editors ask for. It
 // is asked again whenever the page that shows it opens.
 export const storeCheckQuery = (api: Api, space: string, store: string) =>
@@ -63,6 +78,15 @@ export const storeQuery = (api: Api, space: string, name: string) =>
   queryOptions({
     queryKey: ["secret-store", space, name],
     queryFn: ({ signal }) => api.secretStores(space).read(name, signal),
+    staleTime: Infinity,
+    gcTime: 0,
+  });
+
+// A key as it is when a form of it opens, likewise.
+export const keyQuery = (api: Api, space: string, name: string) =>
+  queryOptions({
+    queryKey: ["key", space, name],
+    queryFn: ({ signal }) => api.keys(space).read(name, signal),
     staleTime: Infinity,
     gcTime: 0,
   });

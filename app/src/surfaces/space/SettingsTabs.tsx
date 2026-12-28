@@ -2,24 +2,28 @@ import { useQuery } from "@tanstack/react-query";
 import { linkOptions } from "@tanstack/react-router";
 import { roles } from "../../client/api.ts";
 import { useApi, useMe, useSignIn, useSpace } from "../../shell/queries.ts";
-import { ownsIn } from "../../shell/roles.ts";
+import { editsIn, ownsIn } from "../../shell/roles.ts";
 import { Tabs } from "../../shell/Tabs.tsx";
-import { membersQuery } from "./queries.ts";
+import { keysQuery, membersQuery } from "./queries.ts";
 
-// The pages of a space's settings, for those who have more than one: its owners, where
-// people sign in.
+// The pages of a space's settings, for those who have more than one: its owners and its
+// editors. Only where people sign in does it have members.
 export function SettingsTabs() {
   // The route found the space.
   const space = useSpace()!;
   const api = useApi();
   const me = useMe();
   const { provider } = useSignIn();
-  const owns = !!provider && ownsIn(me, space);
+  const owns = ownsIn(me, space);
   const people = useQuery({
     ...membersQuery(api, space.name),
-    enabled: owns,
+    enabled: owns && !!provider,
   }).data?.roles;
-  if (!owns) return null;
+  const keys = useQuery({
+    ...keysQuery(api, space.name),
+    enabled: owns,
+  }).data?.keys;
+  if (!editsIn(me, space)) return null;
   const params = { space: space.name };
   return (
     <Tabs
@@ -33,11 +37,29 @@ export function SettingsTabs() {
             activeOptions: { exact: true },
           }),
         },
+        ...(owns && provider
+          ? [
+              {
+                name: "Members",
+                to: linkOptions({ to: "/s/$space/manage/members", params }),
+                count:
+                  people &&
+                  roles.reduce((sum, role) => sum + people[role].count, 0),
+              },
+            ]
+          : []),
+        ...(owns
+          ? [
+              {
+                name: "Keys",
+                to: linkOptions({ to: "/s/$space/manage/keys", params }),
+                count: keys?.length,
+              },
+            ]
+          : []),
         {
-          name: "Members",
-          to: linkOptions({ to: "/s/$space/manage/members", params }),
-          count:
-            people && roles.reduce((sum, role) => sum + people[role].count, 0),
+          name: "Audit log",
+          to: linkOptions({ to: "/s/$space/manage/audit", params }),
         },
       ]}
     />

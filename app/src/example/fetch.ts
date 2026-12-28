@@ -2,6 +2,7 @@ import type { Fetch } from "../platform/platform.ts";
 import { converse } from "./a2a.ts";
 import { type Handler, notFound, refused } from "./answer.ts";
 import { listen } from "./events.ts";
+import { mint, recount } from "./keys.ts";
 import { enroll } from "./members.ts";
 import { accessToken, issuer, provide } from "./provider.ts";
 import { register } from "./registry.ts";
@@ -15,6 +16,8 @@ import { browse } from "./workspace.ts";
 const areas: Handler[] = [
   introduce,
   enroll,
+  mint,
+  recount,
   register,
   listen,
   attend,

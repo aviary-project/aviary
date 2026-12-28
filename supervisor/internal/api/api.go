@@ -366,7 +366,9 @@ func queryIDs(r *http.Request, name string) ([]uuid.UUID, error) {
 
 // ifMatch returns errChanged if the request's If-Match header is for another
 // version than the one that was updated then: without the header, or with *, it is
-// for any.
+// for any. A proxy that compresses an answer, as that of the app does, makes its tag a
+// weak one, which tells of the same version: a tag is of when the one was updated, and not
+// of the bytes.
 func ifMatch(r *http.Request, updated time.Time) error {
 	values := r.Header.Values("If-Match")
 	if len(values) == 0 {
@@ -375,7 +377,7 @@ func ifMatch(r *http.Request, updated time.Time) error {
 	current := v1.ETag(updated)
 	for _, value := range values {
 		for tag := range strings.SplitSeq(value, ",") {
-			if tag = strings.TrimSpace(tag); tag == "*" || tag == current {
+			if tag = strings.TrimSpace(tag); tag == "*" || strings.TrimPrefix(tag, "W/") == current {
 				return nil
 			}
 		}

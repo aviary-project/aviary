@@ -20,6 +20,13 @@ export const ada: Principal = {
   name: "Ada Kim",
 };
 
+// A key of the space payments.
+export const slackBot: Principal = {
+  id: "5c1f0a72-3d84-4b19-9e60-7a1200000000",
+  kind: "key",
+  name: "slack-bot",
+};
+
 export const me: Me = {
   ...ada,
   issuer,

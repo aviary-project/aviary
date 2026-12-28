@@ -10,6 +10,7 @@ export function Page({
   tools,
   tabs,
   wide,
+  whole,
   children,
 }: {
   label?: string;
@@ -17,15 +18,21 @@ export function Page({
   tools?: ReactNode;
   tabs?: ReactNode;
   wide?: boolean;
+  // Whether there is no column, as around a table.
+  whole?: boolean;
   children: ReactNode;
 }) {
   return (
     <section className={styles.page} aria-label={label ?? title}>
       <Heading title={title} tools={tools} tabs={tabs} />
       <div className={styles.scroll}>
-        <div className={styles.column} data-wide={wide || undefined}>
-          {children}
-        </div>
+        {whole ? (
+          children
+        ) : (
+          <div className={styles.column} data-wide={wide || undefined}>
+            {children}
+          </div>
+        )}
       </div>
     </section>
   );

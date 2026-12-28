@@ -15,12 +15,11 @@ import {
   type WorkEvents,
 } from "../client/api.ts";
 import { unanswered } from "../client/turn.ts";
-import { actsIn } from "../shell/roles.ts";
 import { forbidden, notFound, refused } from "./answer.ts";
 import { changed, happened } from "./events.ts";
-import { ada, id, me } from "./installation.ts";
+import { ada, id } from "./installation.ts";
 import { drawings } from "./posters.ts";
-import { stops } from "./sight.ts";
+import { answers, stops } from "./sight.ts";
 
 // A work with its events, in order.
 interface Kept {
@@ -765,7 +764,7 @@ export function attendBeside(
   if (part === "approvals" && method === "POST") {
     const approval = of.approvals.find((other) => other.id === named);
     if (!approval) return notFound("no such approval");
-    if (!actsIn(me, session)) return forbidden();
+    if (!answers(session)) return forbidden();
     const { option_id } = JSON.parse(String(init?.body)) as {
       option_id: string;
     };

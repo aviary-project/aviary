@@ -1,7 +1,5 @@
 import { Combobox } from "@base-ui/react/combobox";
 import { Dialog } from "@base-ui/react/dialog";
-import { Radio } from "@base-ui/react/radio";
-import { RadioGroup } from "@base-ui/react/radio-group";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Link2, X } from "lucide-react";
 import { type RefObject, useRef, useState } from "react";
@@ -14,7 +12,7 @@ import {
   roles,
 } from "../../client/api.ts";
 import { useApi } from "../../shell/queries.ts";
-import { means, roleName } from "../../shell/roles.ts";
+import { roleName } from "../../shell/roles.ts";
 import { Button } from "../../ui/Button.tsx";
 import { useCopy } from "../../ui/copy.ts";
 import { Icon } from "../../ui/Icon.tsx";
@@ -27,6 +25,7 @@ import styles from "./AddMembers.module.css";
 import { Face } from "./Face.tsx";
 import { called, peopleOf } from "./members.ts";
 import { candidatesQuery } from "./queries.ts";
+import { Roles } from "./Roles.tsx";
 
 // Adds people and groups to the space, several at once with one role. members has it
 // already. One that no one owns needs an owner first.
@@ -218,20 +217,7 @@ function Adding({
         </Combobox.Portal>
       </Combobox.Root>
       <div>
-        <RadioGroup
-          className={styles.roles}
-          aria-label="Role"
-          value={role}
-          onValueChange={(chosen) => setRole(chosen as Role)}
-        >
-          {roles.map((one) => (
-            <Radio.Root key={one} value={one} className={styles.role}>
-              <i aria-hidden />
-              <b>{roleName(one)}</b>
-              <small>{means[one]}</small>
-            </Radio.Root>
-          ))}
-        </RadioGroup>
+        <Roles value={role} choices={roles} onChange={setRole} />
       </div>
       {refused && (
         <p className={styles.refused} role="alert">

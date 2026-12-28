@@ -175,7 +175,7 @@ func TestReplacedProvidersKeepTheirSecretsAtTheSameURL(t *testing.T) {
 // which follows its updated_at. A PUT with the version in If-Match replaces
 // the resource only if no one replaced it meanwhile, and one without a
 // version, or with If-Match: *, replaces it whatever its version. A DELETE takes
-// the version alike.
+// the version alike, and so does the rotation of a key.
 func TestReplacingWhatWasRead(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
@@ -228,7 +228,9 @@ func TestReplacingWhatWasRead(t *testing.T) {
 		if _, now, _ := send("GET", path, "", ""); now == read {
 			t.Errorf("GET %s after PUT: ETag %q, want a new one", path, now)
 		}
-		for _, version := range []string{"", "*"} {
+		// Nor does it matter that a proxy compressed what was read.
+		_, now, _ := send("GET", path, "", "")
+		for _, version := range []string{"W/" + now, "", "*"} {
 			if status, _, _ := send("PUT", path, version, body); status != http.StatusOK {
 				t.Errorf("PUT %s with If-Match %q: status %d", path, version, status)
 			}
@@ -236,10 +238,20 @@ func TestReplacingWhatWasRead(t *testing.T) {
 		if status, _, refused := send("DELETE", path, read, ""); status != http.StatusPreconditionFailed || refused.Code != "changed" {
 			t.Errorf("DELETE %s with the version before: %d %+v, want 412 changed", path, status, refused)
 		}
-		_, now, _ := send("GET", path, "", "")
+		_, now, _ = send("GET", path, "", "")
 		if status, _, _ := send("DELETE", path, now, ""); status != http.StatusNoContent {
 			t.Errorf("DELETE %s with its version: status %d, want 204", path, status)
 		}
+	}
+
+	key := atKeys + "bot"
+	send("PUT", key, "", `{"role": "user"}`)
+	_, read, _ := send("GET", key, "", "")
+	if status, _, _ := send("POST", key+"/rotate", read, `{}`); status != http.StatusOK {
+		t.Errorf("rotate a key with the version that was read: status %d", status)
+	}
+	if status, _, refused := send("POST", key+"/rotate", read, `{}`); status != http.StatusPreconditionFailed || refused.Code != "changed" {
+		t.Errorf("rotate a key with the version before: %d %+v, want 412 changed", status, refused)
 	}
 }
 

@@ -37,6 +37,10 @@ export interface Me extends Principal {
   admin: boolean;
   // The caller's roles, by the names of the spaces in which it has one.
   roles?: Record<string, Role>;
+  // The name of the personal token that the caller has, if it has one, and when that
+  // or the caller's key ends, if it does.
+  token?: string;
+  expires_at?: string;
   // Whether a turn of theirs has not ended, or background work goes on.
   working?: boolean;
 }
@@ -46,13 +50,14 @@ export const roles = ["user", "editor", "owner"] as const;
 export type Role = (typeof roles)[number];
 
 // The kinds of what a space holds, each with that of the Kubernetes resources
-// that can declare one.
+// that can declare one. No resource declares a key, but a Space can have none made.
 export const kinds = {
   members: "Member",
   secret_stores: "SecretStore",
   model_providers: "ModelProvider",
   mcp_servers: "MCPServer",
   agents: "Agent",
+  keys: "Key",
 } as const;
 export type Kind = keyof typeof kinds;
 
@@ -125,6 +130,116 @@ export interface Candidate extends Who {
   // it does.
   role?: Role;
   by?: string;
+}
+
+// What is told of the secret of a key or of a token: how it begins, when it ends, if
+// it does, and when it was used last, if ever.
+export interface SecretInfo {
+  begins: string;
+  expires_at?: string;
+  used_at?: string;
+}
+
+// A key of a space, with which a program calls the API as the key itself. Only the
+// answer that makes or rotates it has the secret.
+export interface Key extends SecretInfo {
+  id: string;
+  space: string;
+  name: string;
+  role: Exclude<Role, "owner">;
+  // The only agents that it may use, if not all.
+  agents?: string[];
+  // How many of its sessions can be at work at once, if not as many as a person's.
+  max_active_sessions?: number;
+  secret?: string;
+  // The secrets from before it was rotated, which still work for a while.
+  replaced?: SecretInfo[];
+  // Who made it, and when they were active last.
+  created_by?: Principal;
+  creator_active_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type KeyDraft = Pick<
+  Key,
+  "name" | "role" | "agents" | "max_active_sessions" | "expires_at"
+>;
+
+// Another secret for a key: when it ends, if it does, and whether those before it end
+// at once.
+export interface Rotation {
+  expires_at?: string;
+  end_now?: boolean;
+}
+
+// The keys of a space, or a page of those of all, and how many sessions of one can be
+// at work at once that does not say so itself, if there is a limit.
+export interface Keys {
+  keys: Key[];
+  max_active_sessions?: number;
+  more?: boolean;
+}
+
+// A personal token, with which the scripts of a person call the API as them. Its role is
+// the most that it lets them do in each space, and "admin" lets an administrator do
+// everything.
+export interface Token extends SecretInfo {
+  id: string;
+  name: string;
+  role: Role | "admin";
+  secret?: string;
+  // Of everyone's: whose it is, and whether it does not work since they signed in too
+  // long ago.
+  person?: Principal;
+  paused?: boolean;
+  created_at: string;
+}
+
+export type TokenDraft = Pick<Token, "name" | "role" | "expires_at">;
+
+// The caller's tokens, or a page of everyone's. unavailable tells why the caller can make
+// none.
+export interface Tokens {
+  tokens: Token[];
+  unavailable?: string;
+  more?: boolean;
+}
+
+// Who changed what, or did what in the session of another. by is who, and what they
+// called with if it has a name, or else resource is what declares the change.
+export interface AuditEntry {
+  id: string;
+  at: string;
+  // Empty for a personal token, which is in none.
+  space: string;
+  by?: Principal;
+  credential?: string;
+  resource?: string;
+  action: "create" | "update" | "delete" | "stop" | "end" | "answer";
+  // What it was done to: a kind, and its name, or the ID of a session.
+  kind: string;
+  name: string;
+  // The fields that changed, as they were and as they are.
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+  // Of a session, whose it was, and with which agent.
+  owner?: Principal;
+  agent?: string;
+}
+
+export interface Audit {
+  entries: AuditEntry[];
+  more?: boolean;
+}
+
+// What of the audit log to list: the kinds, and the name of one or the text, that narrow
+// it, and the entry after which a page begins.
+export interface AuditPage {
+  kinds?: string[];
+  name?: string;
+  sought?: string;
+  before?: string;
 }
 
 // The name of a member, whose first part tells what it is: groups/leads is the group
@@ -982,7 +1097,22 @@ export const pageSize = {
   calls: 50,
   entries: 200,
   work: 50,
+  found: 50,
 };
+
+// What a person wrote to find something by. Of a key or a token, whatever it was copied
+// with, that is only how it begins: addresses are written to logs.
+export const findable = (sought: string) =>
+  /av[kpm]_\w{0,4}/.exec(sought)?.[0] ?? sought.trim();
+
+// Asks for a page of what has the text, after the one of the ID.
+function foundBy(sought: string, before?: string): URLSearchParams {
+  const query = new URLSearchParams({ limit: String(pageSize.found) });
+  const text = findable(sought);
+  if (text) query.set("q", text);
+  if (before) query.set("before", before);
+  return query;
+}
 
 // A request that the API refused, with the code and the message of its
 // answer.
@@ -1063,6 +1193,18 @@ export class Api {
       },
     };
   }
+  keys(space: string) {
+    const of = `/v1/spaces/${encodeURIComponent(space)}/keys`;
+    return {
+      ...this.#held<Key, KeyDraft, never>(space, "keys"),
+      list: (signal?: AbortSignal): Promise<Keys> => this.#get(of, signal),
+      rotate: (name: string, body: Rotation, version?: string): Promise<Key> =>
+        this.#send("POST", `${of}/${encodeURIComponent(name)}/rotate`, {
+          body,
+          version,
+        }),
+    };
+  }
   secretStores(
     space: string,
   ): Omit<Endpoints<SecretStore, SecretStoreDraft, StoreCheck>, "checkDraft"> {
@@ -1103,6 +1245,43 @@ export class Api {
         this.#send("POST", `${one(name)}/check`, { signal }),
       checkDraft: (body) => this.#send("POST", `${all}/check`, { body }),
     };
+  }
+
+  // The personal tokens of the caller.
+  tokens(signal?: AbortSignal): Promise<Tokens> {
+    return this.#get("/v1/me/tokens", signal);
+  }
+  makeToken(body: TokenDraft): Promise<Token> {
+    return this.#send("POST", "/v1/me/tokens", { body });
+  }
+  revokeToken(name: string): Promise<void> {
+    return this.#send("DELETE", `/v1/me/tokens/${encodeURIComponent(name)}`);
+  }
+
+  // The keys of all spaces, and the personal tokens of everyone, for administrators,
+  // the newest first, a page at a time: those that have the text in their names, or
+  // begin with it.
+  allKeys(sought: string, before?: string, signal?: AbortSignal) {
+    return this.#get<Keys>(`/v1/keys?${foundBy(sought, before)}`, signal);
+  }
+  allTokens(sought: string, before?: string, signal?: AbortSignal) {
+    return this.#get<Tokens>(`/v1/tokens?${foundBy(sought, before)}`, signal);
+  }
+  revokeAnyToken(id: string): Promise<void> {
+    return this.#send("DELETE", `/v1/tokens/${encodeURIComponent(id)}`);
+  }
+
+  // Who changed what in a space, or in all without one, the newest first.
+  audit(
+    space: string | undefined,
+    { kinds = [], name, sought, before }: AuditPage,
+    signal?: AbortSignal,
+  ): Promise<Audit> {
+    const query = foundBy(sought ?? "", before);
+    for (const kind of kinds) query.append("kind", kind);
+    if (name) query.set("name", name);
+    const at = space ? `/spaces/${encodeURIComponent(space)}` : "";
+    return this.#get(`/v1${at}/audit?${query}`, signal);
   }
 
   // The names of the harnesses that agents can use.

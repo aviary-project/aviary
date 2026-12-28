@@ -1,0 +1,43 @@
+/* Too small for metal: the band, its two shaded sides, the hole, and what is engraved. */
+.small {
+  & > :nth-child(1) {
+    fill: light-dark(#d3d7dc, #aab0b8);
+  }
+
+  & > :nth-child(2),
+  & > :nth-child(3) {
+    fill: light-dark(#b4bac1, #868d96);
+  }
+
+  & > ellipse {
+    fill: light-dark(#59616b, #33383f);
+    stroke: light-dark(#eef0f2, #d5d9de);
+    stroke-width: 1.6;
+  }
+
+  & > :last-child {
+    fill: none;
+    stroke: light-dark(#59616b, #33383f);
+    stroke-dasharray: 3 2.2;
+    stroke-width: 2.2;
+  }
+}
+
+.large {
+  filter: drop-shadow(0 16px 14px rgb(20 24 31 / 22%));
+
+  & text {
+    fill: #4b525b;
+    filter: drop-shadow(0 1px 0 rgb(255 255 255 / 80%));
+    font: 600 25px var(--mono);
+    letter-spacing: 2px;
+    text-anchor: middle;
+  }
+}
+
+.rim {
+  fill: none;
+  stroke: #fff;
+  stroke-opacity: 0.85;
+  stroke-width: 2.5;
+}

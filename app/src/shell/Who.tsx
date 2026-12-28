@@ -33,7 +33,7 @@ export function Who({ below = false }: { below?: boolean }) {
       </Tooltip>
     );
   }
-  const { name } = me;
+  const { name, kind } = me;
   const role =
     me.kind === "admin"
       ? "Master key"
@@ -43,7 +43,7 @@ export function Who({ below = false }: { below?: boolean }) {
   return (
     <Menu.Root>
       <Menu.Trigger className={styles.who} aria-label={name}>
-        <Avatar large name={name} />
+        <Avatar large name={name} kind={kind} />
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner

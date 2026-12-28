@@ -19,12 +19,12 @@ export function Account() {
   const spaces = useSpaces();
   const signIn = useSignIn();
   const signOut = useSignOut();
-  const { name } = me;
+  const { name, kind } = me;
   return (
     <SettingsPage name="Account">
       <Group>
         <div className={styles.person}>
-          <Avatar large name={name} />
+          <Avatar large name={name} kind={kind} />
           <div>
             <b>{name}</b>
             <span>

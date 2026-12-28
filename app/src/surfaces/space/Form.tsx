@@ -40,6 +40,7 @@ export function Form({
   close,
   under,
   removing,
+  words: { make = "Register", remove: removes = "Delete" } = {},
   children,
 }: {
   title: string;
@@ -67,9 +68,16 @@ export function Form({
   // The links back from a form that is a page of its own, with what the
   // page is called there and what stands beside the fields. Else the form
   // is beside the list.
-  under?: { links: ReactNode[]; title: string; aside?: ReactNode };
+  under?: {
+    links: ReactNode[];
+    title: string;
+    tools?: ReactNode;
+    aside?: ReactNode;
+  };
   // What goes with it once it is deleted, or lacks it.
   removing?: string;
+  // What the buttons say that make one and delete it.
+  words?: { make?: string; remove?: string };
   // The fields, which say what is wrong with them once the person has
   // tried to keep them.
   children: (tried: boolean) => ReactNode;
@@ -153,7 +161,7 @@ export function Form({
       aria-label={title}
     >
       {under ? (
-        <Heading under={under.links} title={under.title} />
+        <Heading under={under.links} title={under.title} tools={under.tools} />
       ) : (
         <header className={styles.head}>
           <h2 title={title}>{title}</h2>
@@ -196,7 +204,12 @@ export function Form({
             <p className={styles.refused} role="alert">
               {refused.changed ? "Someone else changed it" : refused.why}
               {refused.changed && reread && (
-                <Button tone="quiet" onClick={() => void reread().catch(says)}>
+                <Button
+                  tone="quiet"
+                  onClick={() =>
+                    void reread().then(() => setRefusal(undefined), says)
+                  }
+                >
                   See theirs
                 </Button>
               )}
@@ -205,7 +218,7 @@ export function Form({
           <div className={styles.acts}>
             {was && remove && (
               <Button tone="quiet" onClick={() => setDeleting(true)}>
-                Delete
+                {removes}
               </Button>
             )}
             <span className={styles.tools}>
@@ -234,7 +247,7 @@ export function Form({
                     ? "Save anyway"
                     : was
                       ? "Save"
-                      : "Register"}
+                      : make}
               </Button>
             </span>
           </div>
@@ -244,9 +257,9 @@ export function Form({
         <Confirm
           open={deleting}
           onClose={() => setDeleting(false)}
-          title={`Delete ${title}?`}
-          action="Delete"
-          failed="Not deleted"
+          title={`${removes} ${title}?`}
+          action={removes}
+          failed={`Not ${removes.toLowerCase()}d`}
           onConfirm={async () => {
             try {
               await remove();

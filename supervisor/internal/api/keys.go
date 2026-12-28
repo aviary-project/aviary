@@ -97,7 +97,7 @@ func settleKey(_ *api, ctx context.Context, from holdings, had, given *store.Key
 }
 
 // rotateKey gives the key that the path names another secret, which only the response
-// tells.
+// tells, if it is at the version of If-Match.
 func (a *api) rotateKey(w http.ResponseWriter, r *http.Request) error {
 	if _, err := a.spaceAs(r, run); err != nil {
 		return err
@@ -115,7 +115,14 @@ func (a *api) rotateKey(w http.ResponseWriter, r *http.Request) error {
 		if err := keys.locked(a, space); err != nil {
 			return err
 		}
-		key, err := locked.RotateKey(ctx, space.ID, r.PathValue("name"), secret, rotation.EndNow)
+		key, err := locked.Key(ctx, space.ID, r.PathValue("name"))
+		if err != nil {
+			return err
+		}
+		if ifMatch(r, key.UpdatedAt) != nil {
+			return errChanged
+		}
+		key, err = locked.RotateKey(ctx, space.ID, key.Name, secret, rotation.EndNow)
 		shown = keyShown(space, key)
 		return err
 	}); err != nil {

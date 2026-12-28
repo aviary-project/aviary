@@ -4,7 +4,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { Link, notFound, useParams } from "@tanstack/react-router";
-import { Pencil, SquarePen } from "lucide-react";
+import { History, Pencil, SquarePen } from "lucide-react";
 import { type CSSProperties, useState } from "react";
 import { agentPath, displayName } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
@@ -30,6 +30,7 @@ import { latest, providersQuery, serversQuery } from "../space/queries.ts";
 import { Usage } from "../usage/Usage.tsx";
 import { useUsage } from "../usage/useUsage.ts";
 import styles from "./AgentView.module.css";
+import { curl, python } from "./calls.ts";
 import { moodOf } from "./mood.ts";
 import { agentQuery, agentsQuery, byAgent, countsQuery } from "./queries.ts";
 
@@ -84,6 +85,17 @@ export function AgentView() {
             tools={
               <>
                 <Favorite agent={agent} />
+                {edits && (
+                  <Link
+                    to="/s/$space/manage/audit"
+                    params={{ space }}
+                    search={{ kind: "agents", name }}
+                    {...looks()}
+                  >
+                    <Icon glyph={History} size={14} />
+                    Changes
+                  </Link>
+                )}
                 {found && changes(me, found, "agents", agent) && (
                   <Link
                     to="/s/$space/agents/$agent/edit"
@@ -346,41 +358,4 @@ function AgentSessions({ agent, space }: { agent: string; space: string }) {
       {question}
     </section>
   );
-}
-
-// The command that sends the agent a message.
-function curl(address: string, messageId?: string): string {
-  const id = messageId ?? `'"\${MESSAGE_ID:?Set MESSAGE_ID first}"'`;
-  return [
-    `curl ${address}/message:send \\`,
-    '  -H "Authorization: Bearer $TOKEN" \\',
-    "  -H 'Content-Type: application/json' \\",
-    "  -H 'A2A-Version: 1.0' \\",
-    `  -d '{"message": {`,
-    `    "messageId": "${id}",`,
-    '    "role": "ROLE_USER",',
-    '    "parts": [{"text": "Hello"}]',
-    "  }}'",
-  ].join("\n");
-}
-
-// A program that sends the agent a message with the A2A SDK.
-function python(address: string): string {
-  const client =
-    'httpx.AsyncClient(timeout=None, headers={"Authorization": f"Bearer {TOKEN}"})';
-  return [
-    "import asyncio, httpx",
-    "from a2a.client import ClientConfig, create_client",
-    "from a2a.helpers import get_stream_response_text, new_text_message",
-    "from a2a.types import Role, SendMessageRequest",
-    "",
-    "async def main():",
-    `    config = ClientConfig(httpx_client=${client})`,
-    `    async with await create_client("${address}", config) as agent:`,
-    '        message = new_text_message("Hello", role=Role.ROLE_USER)',
-    "        async for event in agent.send_message(SendMessageRequest(message=message)):",
-    '            print(get_stream_response_text(event), end="", flush=True)',
-    "",
-    "asyncio.run(main())",
-  ].join("\n");
 }

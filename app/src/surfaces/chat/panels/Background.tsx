@@ -24,7 +24,7 @@ import {
 import { type Work, type WorkApproval, workOf } from "../../../client/api.ts";
 import { Panel } from "../../../shell/Panel.tsx";
 import { useApi, useMe, useSpace } from "../../../shell/queries.ts";
-import { actsIn, isMe, manages } from "../../../shell/roles.ts";
+import { answersIn, isMe, manages } from "../../../shell/roles.ts";
 import { useArrangement } from "../../../shell/workspace/arrangement.ts";
 import { CopyButton } from "../../../ui/CopyButton.tsx";
 import { Find } from "../../../ui/Find.tsx";
@@ -74,8 +74,8 @@ function SessionBackground({ id }: { id: string }) {
   const read = useInfiniteQuery(endedQuery(api, id));
   const pages = read.data?.pages ?? [];
   const all = once([...told, ...pages.flatMap((page) => page.work)]);
-  const stops = useStops(id, manages(me, useSpace(), session));
-  const mine = actsIn(me, session);
+  const space = useSpace();
+  const stops = useStops(id, manages(me, space, session));
   const { answer } = useWorkActions(id);
   const purposeOf = usePurposes(id);
 
@@ -252,7 +252,7 @@ function SessionBackground({ id }: { id: string }) {
                 approvals={approvals.filter((one) => one.work_id === shown.id)}
                 stops={stops}
                 onBack={wide ? undefined : back}
-                onAnswer={mine ? answer : undefined}
+                onAnswer={answersIn(me, space, session) ? answer : undefined}
               />
             )}
           </>

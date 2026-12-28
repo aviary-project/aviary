@@ -10,6 +10,7 @@ import {
   sequence,
   spaces,
 } from "./installation.ts";
+import { changes, keys, tokens } from "./keys.ts";
 import { members } from "./members.ts";
 import { sessions, turns } from "./sessions.ts";
 import { uploaded } from "./uploads.ts";
@@ -20,6 +21,8 @@ import { workspaces } from "./workspace.ts";
 const initial = structuredClone({
   agents,
   beside,
+  changes,
+  keys,
   mcpServers,
   me,
   members,
@@ -28,6 +31,7 @@ const initial = structuredClone({
   sequence,
   sessions,
   spaces,
+  tokens,
   turns,
 });
 
@@ -40,6 +44,9 @@ export async function resetExample() {
   Object.assign(me, fresh.me);
   Object.assign(sequence, fresh.sequence);
   members.splice(0, members.length, ...fresh.members);
+  keys.splice(0, keys.length, ...fresh.keys);
+  tokens.splice(0, tokens.length, ...fresh.tokens);
+  changes.splice(0, changes.length, ...fresh.changes);
   agents.splice(0, agents.length, ...fresh.agents);
   mcpServers.splice(0, mcpServers.length, ...fresh.mcpServers);
   providers.splice(0, providers.length, ...fresh.providers);
