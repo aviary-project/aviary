@@ -430,6 +430,125 @@ func TestMembers(t *testing.T) {
 	}
 }
 
+// The commands for keys write a key once, alone in a table's place, and give one that
+// they make an end.
+func TestKeys(t *testing.T) {
+	const secret = "avk_the-key-itself"
+	kept := v1.Key{
+		ID: "k1", Space: "default", Name: "slack-bot", Role: "user", Agents: []string{"reviewer"},
+		KeySecret: v1.KeySecret{Begins: "avk_3fK9", ExpiresAt: new(time.Now().Add(time.Hour).UTC())}, UpdatedAt: time.Unix(1, 0),
+	}
+	var sent v1.Key
+	var rotation v1.KeyRotation
+	var path string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		path = r.URL.RequestURI()
+		answer := kept
+		switch r.Method + " " + r.URL.Path {
+		case "PUT /v1/spaces/default/keys/slack-bot":
+			sent = v1.Key{}
+			json.NewDecoder(r.Body).Decode(&sent)
+			answer = sent
+			if r.Header.Get("If-None-Match") != "" {
+				answer.Secret = secret
+			}
+		case "POST /v1/spaces/default/keys/slack-bot/rotate":
+			rotation = v1.KeyRotation{}
+			json.NewDecoder(r.Body).Decode(&rotation)
+			answer.Secret = secret
+		case "GET /v1/spaces/default/keys", "GET /v1/keys":
+			json.NewEncoder(w).Encode(v1.Keys{Keys: []v1.Key{kept}})
+			return
+		case "DELETE /v1/spaces/default/keys/slack-bot":
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		json.NewEncoder(w).Encode(answer)
+	}))
+	defer server.Close()
+	t.Setenv("AVIARY_SPACE", "")
+	in := func(days int, at *time.Time) bool {
+		return at != nil && time.Until(*at).Round(24*time.Hour) == time.Duration(days)*24*time.Hour
+	}
+
+	command := root()
+	var out, notes bytes.Buffer
+	command.SetOut(&out)
+	command.SetErr(&notes)
+	command.SetArgs([]string{"--server", server.URL, "keys", "create", "slack-bot", "--role", "user", "--agent", "reviewer", "--agent", "triage"})
+	if err := command.Execute(); err != nil || out.String() != secret+"\n" || notes.Len() == 0 {
+		t.Errorf("create writes %q, and next to it %q, %v, want the key alone", out.String(), notes.String(), err)
+	}
+	if sent.Role != "user" || !slices.Equal(sent.Agents, []string{"reviewer", "triage"}) || !in(90, sent.ExpiresAt) {
+		t.Errorf("create sent %+v, want it to expire in 90 days", sent)
+	}
+	if out, err := run(t, server.URL, "keys", "create", "slack-bot", "--role", "editor", "--expires", "never", "-o", "json"); err != nil || sent.ExpiresAt != nil ||
+		!strings.Contains(out, `"secret": "`+secret+`"`) {
+		t.Errorf("create in JSON: %q, %v, sent %+v", out, err, sent)
+	}
+	file := filepath.Join(t.TempDir(), "key.yaml")
+	if err := os.WriteFile(file, []byte("role: user\nmax_active_sessions: 5\nexpires_at: 2099-01-01T00:00:00Z\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, server.URL, "keys", "create", "slack-bot", "-f", file); err != nil || sent.MaxActiveSessions != 5 || sent.ExpiresAt.Year() != 2099 {
+		t.Errorf("create from a file: %v, sent %+v", err, sent)
+	}
+	if _, err := run(t, server.URL, "keys", "create", "slack-bot", "--role", "user", "--expires", "soon"); err == nil || !strings.Contains(err.Error(), "90d") {
+		t.Errorf("create with --expires soon: %v, want what it takes", err)
+	}
+
+	// What an update does not give stays, and an empty name, as of a variable that is not
+	// set, lets no key use all agents.
+	if out, err := run(t, server.URL, "keys", "update", "slack-bot", "--max-active-sessions", "3"); err != nil || sent.MaxActiveSessions != 3 ||
+		!slices.Equal(sent.Agents, kept.Agents) || !sent.ExpiresAt.Equal(*kept.ExpiresAt) || !strings.Contains(out, "avk_3fK9") {
+		t.Errorf("update: %q, %v, sent %+v", out, err, sent)
+	}
+	if _, err := run(t, server.URL, "keys", "update", "slack-bot", "--all-agents"); err != nil || sent.Agents != nil {
+		t.Errorf("update for all agents: %v, sent %+v", err, sent)
+	}
+	// The API refuses an empty list, which the command must not leave out.
+	if err := os.WriteFile(file, []byte("role: user\nagents: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []string{"create", "update"} {
+		sent = v1.Key{}
+		if _, err := run(t, server.URL, "keys", change, "slack-bot", "-f", file); err != nil || sent.Agents == nil {
+			t.Errorf("%s from a file with no agents in its list: %v, sent %+v, want the empty list", change, err, sent)
+		}
+	}
+	for _, change := range []string{"create", "update"} {
+		sent = v1.Key{}
+		if _, err := run(t, server.URL, "keys", change, "slack-bot", "--role", "user", "--agent", ""); err == nil || sent.Role != "" {
+			t.Errorf("%s with an empty agent: %v, sent %+v, want an error and no request", change, err, sent)
+		}
+	}
+	if _, err := run(t, server.URL, "keys", "update", "slack-bot", "--expires", "never"); err == nil {
+		t.Error("an update takes --expires")
+	}
+
+	if out, err := run(t, server.URL, "keys", "rotate", "slack-bot"); err != nil || !strings.HasSuffix(out, secret+"\n") || rotation.EndNow || !in(90, rotation.ExpiresAt) {
+		t.Errorf("rotate: %q, %v, sent %+v", out, err, rotation)
+	}
+	if _, err := run(t, server.URL, "keys", "rotate", "slack-bot", "--end-now", "--expires", "2099-03-31"); err != nil || !rotation.EndNow ||
+		rotation.ExpiresAt.Local().Format(time.DateTime) != "2099-03-31 00:00:00" {
+		t.Errorf("rotate and end now: %v, sent %+v", err, rotation)
+	}
+	// Only how a key begins that was given whole is sent.
+	for _, args := range [][]string{{"list"}, {"get", "slack-bot"}, {"find", "avk_3fK9mVbN8sLrT4wYcE1h"}} {
+		if out, err := run(t, server.URL, append([]string{"keys"}, args...)...); err != nil || !strings.Contains(out, "slack-bot") || !strings.Contains(out, "avk_3fK9") ||
+			!strings.Contains(out, "reviewer") {
+			t.Errorf("keys %v: %q, %v", args, out, err)
+		}
+	}
+	if path != "/v1/keys?limit=20&q=avk_3fK9" {
+		t.Errorf("find asks for %s", path)
+	}
+	if out, err := run(t, server.URL, "keys", "delete", "slack-bot"); err != nil || out != "deleted slack-bot\n" {
+		t.Errorf("delete: %q, %v", out, err)
+	}
+}
+
 // The commands for secret stores work in one space too, send the token of a file as
 // a secret, and tell why a store cannot be read.
 func TestSecretStores(t *testing.T) {
@@ -639,6 +758,11 @@ func TestLoggingIn(t *testing.T) {
 			}
 			json.NewEncoder(w).Encode(told)
 		case "/v1/me":
+			if request.Header.Get("Authorization") == "Bearer avk_revoked" {
+				w.WriteHeader(http.StatusUnauthorized)
+				json.NewEncoder(w).Encode(v1.Error{Code: "unauthenticated", Message: "the key is revoked"})
+				return
+			}
 			json.NewEncoder(w).Encode(v1.Me{Principal: v1.Principal{Kind: v1.KindPerson, Name: "Ada"}, Issuer: provider.URL, Subject: "ada"})
 		}
 	}))
@@ -673,6 +797,40 @@ func TestLoggingIn(t *testing.T) {
 	}
 	if _, err := run(t, server.URL, "whoami"); err != nil || last() != "" {
 		t.Errorf("whoami after logout: %v, sent %q", err, last())
+	}
+	// A key takes the place of a token and of what renews it, if the API takes the key.
+	if _, err := run(t, server.URL, "login"); err != nil {
+		t.Fatal(err)
+	}
+	with := func(key string) (string, error) {
+		command := root()
+		var out bytes.Buffer
+		command.SetOut(&out)
+		command.SetErr(&out)
+		command.SetIn(strings.NewReader(key + "\n"))
+		command.SetArgs([]string{"--server", server.URL, "login", "--key"})
+		err := command.Execute()
+		return out.String(), err
+	}
+	for _, wrong := range []string{"avk_revoked", ""} {
+		if out, err := with(wrong); err == nil {
+			t.Errorf("login with the key %q: %q, want an error", wrong, out)
+		}
+		if _, err := os.Stat(client.RefreshFile(file)); err != nil {
+			t.Errorf("the token before is gone after a key that was refused: %v", err)
+		}
+	}
+	if out, err := with("avk_a-key"); err != nil || !strings.Contains(out, "Signed in as Ada.") {
+		t.Errorf("login with a key: %q, %v", out, err)
+	}
+	if kept, err := os.ReadFile(file); err != nil || string(kept) != "avk_a-key\n" {
+		t.Errorf("the token file has %q, %v, want the key", kept, err)
+	}
+	if _, err := os.Stat(client.RefreshFile(file)); !os.IsNotExist(err) {
+		t.Errorf("the refresh token of the token before is left: %v", err)
+	}
+	if _, err := run(t, server.URL, "whoami"); err != nil || last() != "Bearer avk_a-key" {
+		t.Errorf("whoami with a key: %v, sent %q", err, last())
 	}
 	mu.Lock()
 	named = false

@@ -18,23 +18,23 @@ import (
 func (s supervisor) roleOf(space store.Space, principal uuid.UUID, names ...string) string {
 	s.t.Helper()
 	caller := store.Caller{Principal: principal, Names: names}
-	found, role, err := s.SpaceFor(ctx, space.Name, caller)
+	found, access, err := s.SpaceFor(ctx, space.Name, caller)
 	if err != nil || found.ID != space.ID {
 		s.t.Fatalf("the space %s = %+v, %v", space.Name, found, err)
 	}
 	// Each way to ask answers the same.
-	alone, err := s.RoleIn(ctx, space.ID, caller)
+	alone, err := s.AccessIn(ctx, space.ID, caller)
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	all, err := s.RolesOf(ctx, caller)
+	all, err := s.AccessOf(ctx, caller)
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	if alone != role || all[space.ID] != role {
-		s.t.Errorf("the role of %v = %q, %q and %q", names, role, alone, all[space.ID])
+	if !alone.Is(access) || !all[space.ID].Is(access) {
+		s.t.Errorf("the space gives %v %+v, %+v and %+v", names, access, alone, all[space.ID])
 	}
-	return role.String()
+	return access.Role.String()
 }
 
 func (s supervisor) member(space store.Space, name string, role store.Role, resource string) store.Member {
@@ -69,8 +69,8 @@ func TestRoles(t *testing.T) {
 	if err := st.LockSpace(storetest.ByAdmin(), "team", func(ctx context.Context, locked store.LockedSpace) error { return locked.Delete(ctx, team.ID) }); err != nil {
 		t.Fatal(err)
 	}
-	if role, err := st.RoleIn(ctx, team.ID, store.Caller{Principal: ada, Names: []string{"users/ada"}}); err != nil || role != store.NoRole {
-		t.Errorf("the role in a deleted space = %q, %v", role, err)
+	if access, err := st.AccessIn(ctx, team.ID, store.Caller{Principal: ada, Names: []string{"users/ada"}}); err != nil || !access.Is(store.Access{}) {
+		t.Errorf("what a deleted space gives = %+v, %v", access, err)
 	}
 }
 

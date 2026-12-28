@@ -120,6 +120,25 @@ func TestEmptyAgents(t *testing.T) {
 	}
 }
 
+// Any Supervisor goes on with a key, too, when the one that revoked it is gone.
+func TestEmptyKeys(t *testing.T) {
+	t.Parallel()
+	i, d, session := runningSandbox(t)
+	key := storetest.Put(t, i.store, store.LockedSpace.PutKey, store.Key{
+		Space: i.space, Name: "bot", Role: store.RoleUser, Secrets: []store.KeySecret{{Hash: []byte("hash"), Begins: "avk_hash"}},
+	})
+	storetest.Exec(t, i.database, "update sessions set owner_id = $1 where id = $2", key.ID, session.ID)
+	d.EmptyKeys(ctx)
+	if goesOn := i.sessionOf(session.ID); goesOn.EndedAt != nil {
+		t.Fatalf("the session of the key = %+v, want it to go on", goesOn)
+	}
+	storetest.Drop(t, i.store, store.LockedSpace.RevokeKey, i.space, key.Name)
+	d.EmptyKeys(ctx)
+	if ended := i.sessionOf(session.ID); ended.EndReason != store.EndKeyRevoked || ended.Sandbox != "" || i.service.UID(session.Sandbox) != "" {
+		t.Fatalf("the session of the revoked key = %+v, want it ended and its sandbox deleted", ended)
+	}
+}
+
 func TestSessionDeletionLeavesAReplacementAlone(t *testing.T) {
 	t.Parallel()
 	i := install(t)

@@ -31,6 +31,8 @@ type held[T any] struct {
 	at func(given *T, space, name string) (time.Time, error)
 	// flags adds the flags that give one, and returns what applies them.
 	flags func(command *cobra.Command) func(*T) error
+	// made shows one that was just created in place of its row, unless it is nil.
+	made func(command *cobra.Command, made T) error
 	// create and update are the flags in the usage of these commands, and what
 	// their help adds. deletes adds to the help of delete.
 	create, update usage
@@ -152,8 +154,11 @@ func heldCommand[T any](o *options, k held[T]) *cobra.Command {
 				} else {
 					given, err = kind.Create(ctx, name, given)
 				}
-				if err != nil {
+				switch {
+				case err != nil:
 					return err
+				case !change && k.made != nil:
+					return k.made(command, given)
 				}
 				return show(command, given, given)
 			})

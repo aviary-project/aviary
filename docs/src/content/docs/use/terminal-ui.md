@@ -48,8 +48,9 @@ answer requests and change the title.
 `enter` sends a message, and `shift+enter` or `ctrl+j` begins a new line.
 Messages sent during a turn wait in the queue. `ctrl+x` cancels the running
 turn or the latest queued message. The owners of a space can also cancel turns
-and end sessions of others. `esc` leaves the conversation while
-the turn continues.
+and end sessions of others, and answer requests in the sessions of
+[keys](../operate/sign-in.md#keys-of-a-space). `esc` leaves the conversation
+while the turn continues.
 
 When a turn shows a preview, press `ctrl+r` to open its details. Use `tab`
 to choose a value or the next page of items. Press `enter` to read or

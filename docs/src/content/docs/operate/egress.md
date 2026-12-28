@@ -98,7 +98,8 @@ names whom the traffic is for:
 - `space`: the agent's [space](./spaces.md);
 - `turn`: the turn, if only one can have caused the traffic;
 - `user` and `issuer`: the session's owner, if they
-  [signed in](./sign-in.md#sessions).
+  [signed in](./sign-in.md#sessions), or `credential`: the name of the
+  [key](./sign-in.md#keys-of-a-space) that owns it.
 
 Traffic of [background work](../reference/api/sessions.md#background-work)
 can have a user and no turn. When no turn or background work goes on, and
@@ -121,7 +122,7 @@ Supervisor that runs it logs each of its requests as
 
 - `session`, `agent`, `space` and `sandbox`;
 - `user` and `issuer`: the person who runs the command, if they
-  [signed in](./sign-in.md#sessions);
+  [signed in](./sign-in.md#sessions), or `credential`: the name of their key;
 - `method`, `host` and `port`, and the `path` of a plain HTTP request;
 - `address`: where the runner connected;
 - `status`, `sent`, `received` and `duration_ms`, and `error` for a request

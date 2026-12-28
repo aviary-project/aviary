@@ -110,10 +110,10 @@ func (a *api) downloadFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	role, err := a.roleIn(ctx, file.SpaceID)
+	access, err := a.accessIn(ctx, file.SpaceID)
 	if err == nil {
 		// Only the owner of a session names files in it, and only their own.
-		err = a.allow(ctx, role, decision{space: file.SpaceID, do: talk, session: &store.Session{Owner: file.Uploader}})
+		err = a.allow(ctx, access, decision{space: file.SpaceID, do: talk, session: &store.Session{Owner: file.Uploader, AgentID: file.AgentID}})
 	}
 	if err != nil {
 		return err

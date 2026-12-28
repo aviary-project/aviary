@@ -128,6 +128,7 @@ create table session_questions (
     description text,
     option_id text,
     answered_at timestamptz,
+    answered_by uuid references principals (id),
     confirm_by timestamptz,
     outcome text,
     primary key (session_id, stream_id, request_seq)

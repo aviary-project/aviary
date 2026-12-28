@@ -64,8 +64,8 @@ func newAccess(n int64) access {
 	}
 }
 
-// A sandbox can ask for any number of things at once. Beyond this it is
-// refused with capacity.ErrBusy.
+// A sandbox can ask for any number of things at once, and so can those who are not
+// known yet. Beyond this they are refused with capacity.ErrBusy.
 const (
 	accessLine = 1024
 	accessWait = 2 * time.Second
@@ -96,6 +96,16 @@ func BySandbox(ctx context.Context, session uuid.UUID) context.Context {
 	return context.WithValue(ctx, requestKey{}, request{source: source{sandbox: session}, since: time.Now})
 }
 
+// unknown is as whose request the database is asked who has a key.
+var unknown = source{principal: uuid.Max}
+
+// ByUnknown returns a context for a request whose caller is still to be looked up by what
+// it calls with, which can be anything. All of them share as one caller does, so that they
+// do not keep the others from the database, and can be refused.
+func ByUnknown(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requestKey{}, request{source: unknown, since: time.Now})
+}
+
 // WithReserve lets the request use the place that others leave free. Only
 // short checks and actions on existing tasks may do so.
 func WithReserve(ctx context.Context) context.Context {
@@ -121,7 +131,7 @@ func (a access) enter(ctx context.Context) (func(), error) {
 		return func() {}, nil
 	}
 	wait := capacity.Forever
-	if by.sandbox != uuid.Nil {
+	if by.sandbox != uuid.Nil || by.source == unknown {
 		wait = accessWait
 	}
 	since, ordinary := by.since(), func() {}

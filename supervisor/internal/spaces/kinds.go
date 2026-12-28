@@ -42,13 +42,16 @@ type Kind struct {
 	Resource, Listed string
 }
 
+// keys is the kind of the keys of spaces, which no resource declares.
+var keys = Kind{"Key", "keys"}
+
 // Kinds are the kinds of what spaces hold.
 func Kinds() []Kind {
-	named := make([]Kind, len(kinds))
-	for i, kind := range kinds {
-		named[i] = kind.named()
+	named := []Kind{}
+	for _, kind := range kinds {
+		named = append(named, kind.named())
 	}
-	return named
+	return append(named, keys)
 }
 
 // editableOf returns the kinds that the Space lets be changed by hand too, as the

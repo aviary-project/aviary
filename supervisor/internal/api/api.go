@@ -3,7 +3,8 @@
 // the Agent2Agent (A2A) protocol under /a2a. A sandbox's request is an
 // agent's, which may call agents over A2A and nothing else. Every other
 // request needs a credential: a token of one of the installation's identity
-// providers, if it has any, or a master key, which is the administrator's.
+// providers, if it has any, a key of a space, or a master key, which is the
+// administrator's.
 package api
 
 import (
@@ -159,6 +160,9 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.Handle("DELETE /v1/spaces/{space}", handler(a.deleteSpace))
 	serveHeld(mux, a, members)
 	mux.Handle("GET /v1/spaces/{space}/candidates", handler(a.candidates))
+	serveHeld(mux, a, keys)
+	mux.Handle("POST /v1/spaces/{space}/keys/{name}/rotate", handler(a.rotateKey))
+	mux.Handle("GET /v1/keys", handler(a.findKeys))
 	serveHeld(mux, a, secretStores)
 	serveHeld(mux, a, providers)
 	serveHeld(mux, a, mcpServers)

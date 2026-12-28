@@ -85,6 +85,7 @@ func (s *Store) Sessions(ctx context.Context, viewer Viewer, agents []uuid.UUID,
 		return []Session{}, nil
 	}
 	owner := viewer.whose(listing.Mine)
+	agents = viewer.among(agents)
 	switch listing.Order {
 	case LongestWaitingFirst:
 		return s.waitingSessions(ctx, owner, agents, listing)
@@ -228,7 +229,7 @@ type RecentSession db.RecentSessionsRow
 // sees.
 func (s *Store) RecentSessions(ctx context.Context, viewer Viewer, agents []uuid.UUID, scope StatsScope, perAgent int) ([]RecentSession, error) {
 	rows, err := s.queries.RecentSessions(ctx, db.RecentSessionsParams{
-		AgentIds: agents, Mine: viewer.whose(scope.Mine) != nil, Caller: viewer.Owner, PerAgent: int32(perAgent),
+		AgentIds: viewer.among(agents), Mine: viewer.whose(scope.Mine) != nil, Caller: viewer.Owner, PerAgent: int32(perAgent),
 	})
 	if err != nil {
 		return nil, err
@@ -261,6 +262,7 @@ type RequestStats db.RequestStatsRow
 // SessionStats counts the sessions of the agents that the viewer sees, and what they used
 // in a period.
 func (s *Store) SessionStats(ctx context.Context, viewer Viewer, agents []uuid.UUID, scope StatsScope) (Stats, error) {
+	agents = viewer.among(agents)
 	mine := viewer.whose(scope.Mine) != nil
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {

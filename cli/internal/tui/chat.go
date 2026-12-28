@@ -216,6 +216,12 @@ func (s *chatScreen) acts() bool {
 	return ownsSession(s.env.me, s.session)
 }
 
+// answers reports whether the person answers what the session asks: as its owner, or in
+// place of the key that is.
+func (s *chatScreen) answers() bool {
+	return s.acts() || s.session.Owner.Kind == v1.KindKey && manages(s.env.me, s.space, s.session)
+}
+
 // over reports that the session has ended, or that its agent is gone, which
 // ends it.
 func (s *chatScreen) over() bool {
@@ -232,6 +238,8 @@ func endedBecause(session v1.Session, gone bool) string {
 	switch {
 	case session.EndReason == "agent_deleted" || gone:
 		return "its agent was deleted"
+	case session.EndReason == "key_revoked":
+		return "its key was revoked"
 	case session.EndReason == "expired":
 		return "it was idle too long"
 	}
@@ -1070,9 +1078,9 @@ func (s *chatScreen) refresh(bottom bool) {
 }
 
 // reader returns whose answer the approval requests wait for, in a session
-// that the caller does not act in, or empty.
+// where the caller gives none, or empty.
 func (s *chatScreen) reader() string {
-	if s.acts() {
+	if s.answers() {
 		return ""
 	}
 	return whose(s.session)

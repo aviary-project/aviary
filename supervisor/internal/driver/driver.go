@@ -112,8 +112,9 @@ type Config struct {
 	// leaves a part of the queue to others. Zero means no limit.
 	MaxQueuedTurns, MaxQueuedTurnsPerSender int
 	// MaxActiveSessionsPerSender limits the sandboxes that the work of one
-	// limited sender keeps on the workers at once. The sender then also
-	// leaves the last place to others. Zero means no limit.
+	// limited sender keeps on the workers at once, unless the sender is a key
+	// with a limit of its own. The sender then also leaves the last place to
+	// others. Zero means no limit.
 	MaxActiveSessionsPerSender int
 	// Storage limits new work by creation rate and retained bytes per sender.
 	Storage store.StorageLimits
@@ -227,6 +228,10 @@ func (d *Driver) Wake() {
 // SandboxAPI is the address covered by the sandbox gateway's credentials.
 func (d *Driver) SandboxAPI() string { return d.config.SandboxAPI }
 
+// MaxActiveSessions returns how many sessions of a sender who has no limit of their
+// own can be at work at once, or zero for any number.
+func (d *Driver) MaxActiveSessions() int { return d.config.MaxActiveSessionsPerSender }
+
 // MaxAgentDepth returns how many agents a chain of agents may hold below the
 // session that a client opened.
 func (d *Driver) MaxAgentDepth() int {
@@ -331,19 +336,46 @@ func (d *Driver) EmptyAgents(ctx context.Context) {
 // EmptyAgent stops the turns of the deleted agent, and ends its sessions. Those
 // whose turns are still stopping end once EmptyAgents looks again.
 func (d *Driver) EmptyAgent(ctx context.Context, id uuid.UUID) {
-	turns, err := d.store.UnfinishedTurnsOfAgent(ctx, id)
+	d.empty(ctx, "deleted agent", id, d.store.UnfinishedTurnsOfAgent, d.store.EmptyAgent)
+}
+
+// EmptyKeys stops the turns of the revoked keys, and ends their sessions.
+func (d *Driver) EmptyKeys(ctx context.Context) {
+	keys, err := d.store.RevokedKeys(ctx)
 	if err != nil {
-		slog.ErrorContext(ctx, "list the turns of a deleted agent", "agent", id, "error", err)
+		slog.ErrorContext(ctx, "list revoked keys", "error", err)
+		return
+	}
+	for _, id := range keys {
+		if ctx.Err() != nil {
+			return
+		}
+		d.EmptyKey(ctx, id)
+	}
+}
+
+// EmptyKey stops the turns of the revoked key, and ends its sessions, as EmptyAgent does.
+func (d *Driver) EmptyKey(ctx context.Context, id uuid.UUID) {
+	d.empty(ctx, "revoked key", id, d.store.UnfinishedTurnsOfKey, d.store.EmptyKey)
+}
+
+// empty stops the unfinished turns of what is gone, and ends the sessions in which none
+// is left.
+func (d *Driver) empty(ctx context.Context, what string, id uuid.UUID, unfinished func(context.Context, uuid.UUID) ([]uuid.UUID, error),
+	end func(context.Context, uuid.UUID) ([]store.Session, error)) {
+	turns, err := unfinished(ctx, id)
+	if err != nil {
+		slog.ErrorContext(ctx, "list the turns of a "+what, "id", id, "error", err)
 		return
 	}
 	for _, turn := range turns {
 		if _, err := d.Cancel(ctx, turn, uuid.Nil); err != nil && !errors.Is(err, store.ErrNotFound) {
-			slog.ErrorContext(ctx, "stop a turn of a deleted agent", "agent", id, "turn", turn, "error", err)
+			slog.ErrorContext(ctx, "stop a turn of a "+what, "id", id, "turn", turn, "error", err)
 		}
 	}
-	ended, err := d.store.EmptyAgent(ctx, id)
+	ended, err := end(ctx, id)
 	if err != nil {
-		slog.ErrorContext(ctx, "end the sessions of a deleted agent", "agent", id, "error", err)
+		slog.ErrorContext(ctx, "end the sessions of a "+what, "id", id, "error", err)
 		return
 	}
 	for _, session := range ended {
@@ -409,6 +441,7 @@ func (d *Driver) Run(ctx context.Context) {
 	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, d.maintain) })
 	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, func(ctx context.Context) { d.cleanSessions(ctx, nil) }) })
 	loops.Go(func() { every(ctx, d.config.Sweep, d.EmptyAgents) })
+	loops.Go(func() { every(ctx, d.config.Sweep, d.EmptyKeys) })
 	loops.Go(func() {
 		d.sweep(ctx)
 		every(ctx, d.config.Sweep, d.sweep)

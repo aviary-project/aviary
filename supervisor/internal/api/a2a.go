@@ -48,13 +48,13 @@ const (
 // protocol.
 const atAgent = "/a2a/spaces/{space}/agents/{agent}"
 
-// agentKey, agentPathKey and roleKey are the context keys of the agent that an
-// A2A request is for, of the path of its address, and of the caller's role in
-// its space.
+// agentKey, agentPathKey and accessKey are the context keys of the agent that
+// an A2A request is for, of the path of its address, and of what its space
+// gives the caller.
 type (
 	agentKey     struct{}
 	agentPathKey struct{}
-	roleKey      struct{}
+	accessKey    struct{}
 )
 
 func agentOf(ctx context.Context) store.Agent {
@@ -67,9 +67,9 @@ func agentPath(ctx context.Context) string {
 	return path
 }
 
-func roleOf(ctx context.Context) store.Role {
-	role, _ := ctx.Value(roleKey{}).(store.Role)
-	return role
+func accessOf(ctx context.Context) store.Access {
+	access, _ := ctx.Value(accessKey{}).(store.Access)
+	return access
 }
 
 // serveAgents registers the address at which each agent is an agent of the
@@ -108,7 +108,7 @@ func (a *api) forAgent(next http.Handler) http.Handler {
 			// It may be a cancellation or an answer.
 			lookup = r.WithContext(store.WithReserve(r.Context()))
 		}
-		agent, role, err := a.agent(lookup)
+		agent, access, err := a.agent(lookup)
 		if err != nil {
 			return err
 		}
@@ -121,7 +121,7 @@ func (a *api) forAgent(next http.Handler) http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, a.driver.MaxMessageBytes())
 		path := "/a2a/spaces/" + r.PathValue("space") + "/agents/" + r.PathValue("agent")
 		ctx := context.WithValue(context.WithValue(r.Context(), agentKey{}, agent), agentPathKey{}, path)
-		ctx = context.WithValue(ctx, roleKey{}, role)
+		ctx = context.WithValue(ctx, accessKey{}, access)
 		http.StripPrefix(path, next).ServeHTTP(w, r.WithContext(ctx))
 		return nil
 	})
@@ -139,11 +139,7 @@ var _ a2asrv.RequestHandler = a2aHandler{}
 // that the caller does not see.
 var errNoTask = a2a.NewError(a2a.ErrTaskNotFound, "no such task")
 
-var (
-	errNotOwnContext = coded(a2a.ErrUnauthorized, "only the context's owner may send messages or answers", errNotOwner.body.Code)
-	// errAgentAnswers refuses an agent the answer to what another asks a person.
-	errAgentAnswers = coded(a2a.ErrUnauthorized, "only a person may answer what the task asks, not an agent", errNotOwner.body.Code)
-)
+var errNotOwnContext = coded(a2a.ErrUnauthorized, "only the context's owner may send messages or answers", errNotOwner.body.Code)
 
 // errTaskEnded refuses what only a task that has not ended takes.
 var errTaskEnded = coded(a2a.ErrUnsupportedOperation, "the task has ended", "turn_ended")
@@ -163,6 +159,8 @@ func refused(err error) error {
 	switch {
 	case errors.Is(err, store.ErrNotOwner):
 		return errNotOwnContext
+	case errors.Is(err, store.ErrKeyRevoked):
+		return coded(a2a.ErrUnauthenticated, errKeyRevoked.body.Message, errKeyRevoked.body.Code)
 	case errors.Is(err, store.ErrSessionEnded):
 		return coded(a2a.ErrUnsupportedOperation, "the context has ended", errSessionOver.body.Code)
 	case errors.Is(err, store.ErrAgentDeleted):
@@ -446,13 +444,17 @@ func takes(message *a2a.Message) error {
 }
 
 func (h a2aHandler) answerTurn(ctx context.Context, message *a2a.Message) (store.Turn, error) {
-	turn, err := h.ownedTurn(ctx, message.TaskID)
-	_, fromSandbox := callingSession(ctx)
+	turn, session, err := h.turnOf(ctx, message.TaskID)
+	if err == nil {
+		err = h.mayAnswer(ctx, accessOf(ctx), session)
+	}
 	switch {
+	case err == errNotOwner:
+		return store.Turn{}, errNotOwnContext
+	case err == errNoAnswer:
+		return store.Turn{}, coded(a2a.ErrUnauthorized, errNoAnswer.body.Message, errNoAnswer.body.Code)
 	case err != nil:
 		return store.Turn{}, err
-	case fromSandbox:
-		return store.Turn{}, errAgentAnswers
 	case message.ContextID != "" && message.ContextID != turn.SessionID.String():
 		return store.Turn{}, a2a.NewError(a2a.ErrInvalidParams, "message.contextId is not the context of the task")
 	case turn.EndedAt != nil:
@@ -481,7 +483,7 @@ func (h a2aHandler) sessionIn(ctx context.Context, contextID string) (*store.Ses
 // seen refuses a request about a session of the agent that the caller does not
 // see.
 func (h a2aHandler) seen(ctx context.Context, session store.Session) error {
-	return h.allow(ctx, roleOf(ctx), decision{space: agentOf(ctx).Space, do: talk, session: &session})
+	return h.allow(ctx, accessOf(ctx), decision{space: agentOf(ctx).Space, do: talk, session: &session})
 }
 
 // turnOf returns the turn of the task, if it is a turn of the agent that the
@@ -595,7 +597,7 @@ func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest
 		}
 		session = id
 	}
-	filter := &store.TaskList{Viewer: viewerWith(ctx, roleOf(ctx)), AgentID: agentOf(ctx).ID}
+	filter := &store.TaskList{Viewer: viewerWith(ctx, accessOf(ctx)), AgentID: agentOf(ctx).ID}
 	if request.PageToken != "" {
 		before, err := taskCursor(request.PageToken, session)
 		if err != nil {
@@ -714,7 +716,7 @@ func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskReque
 	}
 	urgent := store.WithReserve(ctx)
 	turn, session, err := h.turnOf(urgent, request.ID)
-	if err == nil && !h.mayManage(ctx, roleOf(ctx), session) {
+	if err == nil && !h.mayManage(ctx, accessOf(ctx), session) {
 		err = coded(a2a.ErrUnauthorized, "only the task's owner and the owners of its space may cancel it", errNotManaged.body.Code)
 	}
 	if err == nil && turn.EndedAt == nil {

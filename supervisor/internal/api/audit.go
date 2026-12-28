@@ -16,12 +16,12 @@ import (
 // spaceAudit lists what the audit log tells of the space: all to its owners, and to
 // its editors what they can change.
 func (a *api) spaceAudit(w http.ResponseWriter, r *http.Request) error {
-	space, role, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), build)
+	space, access, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), build)
 	if err != nil {
 		return err
 	}
 	kinds := auditedKinds()
-	if a.may(r.Context(), role, run) != nil {
+	if a.may(r.Context(), access, run) != nil {
 		kinds = []string{"secret_stores", "model_providers", "mcp_servers", "agents"}
 	}
 	return a.respondAudit(w, r, space.ID, kinds)

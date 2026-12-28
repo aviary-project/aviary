@@ -143,7 +143,17 @@ func (r *Reconciler) tell(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.record(ctx, Resource, declares, last.space.Atespace, contentReady(lacking, last.undeclared()))
+	undeclared := last.undeclared()
+	if last.space.Editable != nil && !slices.Contains(last.space.Editable, keys.Listed) {
+		left, err := r.registry.store.Keys(ctx, last.space.ID)
+		if err != nil {
+			return err
+		}
+		for _, key := range left {
+			undeclared = append(undeclared, keys.Resource+" "+key.Name)
+		}
+	}
+	_, err = r.record(ctx, Resource, declares, last.space.Atespace, contentReady(lacking, undeclared))
 	return err
 }
 

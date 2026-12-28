@@ -181,14 +181,14 @@ func (a *api) respondSession(w http.ResponseWriter, r *http.Request, session sto
 
 // listSessions lists the agent's sessions, as respondSessions does.
 func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
-	agent, role, err := a.agent(r)
+	agent, access, err := a.agent(r)
 	if err != nil {
 		return err
 	}
 	if agent.DeletedAt != nil {
 		return errNotFound
 	}
-	return a.respondSessions(w, r, viewerWith(r.Context(), role), []uuid.UUID{agent.ID})
+	return a.respondSessions(w, r, viewerWith(r.Context(), access), []uuid.UUID{agent.ID})
 }
 
 // listSpaceSessions lists the sessions of the space's agents, as
@@ -210,7 +210,7 @@ func (a *api) listSpaceSessions(w http.ResponseWriter, r *http.Request) error {
 // request names by their IDs. One that the caller does not see is left out, as
 // is one that is not there.
 func (a *api) respondNamedSessions(w http.ResponseWriter, r *http.Request) error {
-	space, role, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), talk)
+	space, access, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), talk)
 	if err != nil {
 		return err
 	}
@@ -224,7 +224,7 @@ func (a *api) respondNamedSessions(w http.ResponseWriter, r *http.Request) error
 	if len(ids) > maxListed {
 		return invalid(fmt.Sprintf("a request can name at most %d sessions", maxListed))
 	}
-	sessions, err := a.store.SpaceSessions(r.Context(), viewerWith(r.Context(), role), space.ID, ids)
+	sessions, err := a.store.SpaceSessions(r.Context(), viewerWith(r.Context(), access), space.ID, ids)
 	if err != nil {
 		return err
 	}
@@ -234,7 +234,7 @@ func (a *api) respondNamedSessions(w http.ResponseWriter, r *http.Request) error
 // sessionAgents restricts both the list and its statistics to the same agents,
 // and to the sessions that the caller sees.
 func (a *api) sessionAgents(r *http.Request) (store.Viewer, []uuid.UUID, error) {
-	space, role, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), talk)
+	space, access, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), talk)
 	if err != nil {
 		return store.Viewer{}, nil, err
 	}
@@ -245,7 +245,7 @@ func (a *api) sessionAgents(r *http.Request) (store.Viewer, []uuid.UUID, error) 
 		}
 	}
 	agents, err := a.store.SessionAgentIDs(r.Context(), space.ID, names)
-	return viewerWith(r.Context(), role), agents, err
+	return viewerWith(r.Context(), access), agents, err
 }
 
 // respondSessions responds with the sessions of the agents that the viewer sees, newest
@@ -376,26 +376,26 @@ func (a *api) session(r *http.Request) (store.Session, error) {
 }
 
 // sessionFor returns the session that the path names, if the caller sees it and may do
-// that in the space of its agent, and the caller's role there.
-func (a *api) sessionFor(r *http.Request, do act) (store.Session, store.Role, error) {
+// that in the space of its agent, and what the space gives the caller.
+func (a *api) sessionFor(r *http.Request, do act) (store.Session, store.Access, error) {
 	ctx := r.Context()
 	id, err := pathID(r, "session")
 	if err != nil {
-		return store.Session{}, store.NoRole, err
+		return store.Session{}, store.Access{}, err
 	}
 	session, err := a.store.Session(ctx, id)
 	if err != nil {
-		return store.Session{}, store.NoRole, err
+		return store.Session{}, store.Access{}, err
 	}
 	agent, err := a.store.Agent(ctx, session.AgentID)
 	if err != nil {
-		return store.Session{}, store.NoRole, err
+		return store.Session{}, store.Access{}, err
 	}
-	role, err := a.roleIn(ctx, agent.Space)
+	access, err := a.accessIn(ctx, agent.Space)
 	if err == nil {
-		err = a.allow(ctx, role, decision{space: agent.Space, do: do, session: &session})
+		err = a.allow(ctx, access, decision{space: agent.Space, do: do, session: &session})
 	}
-	return session, role, err
+	return session, access, err
 }
 
 func (a *api) ownedSession(r *http.Request, do act) (store.Session, error) {
@@ -407,8 +407,8 @@ func (a *api) ownedSession(r *http.Request, do act) (store.Session, error) {
 }
 
 func (a *api) sessionToManage(r *http.Request) (store.Session, error) {
-	session, role, err := a.sessionFor(r, talk)
-	if err == nil && !a.mayManage(r.Context(), role, session) {
+	session, access, err := a.sessionFor(r, talk)
+	if err == nil && !a.mayManage(r.Context(), access, session) {
 		err = errNotManaged
 	}
 	return session, err
@@ -439,13 +439,13 @@ func (a *api) listCalls(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	seen, roles, err := a.spacesTo(ctx, talk)
+	seen, access, err := a.spacesTo(ctx, talk)
 	if err != nil {
 		return err
 	}
 	viewers := make(map[uuid.UUID]store.Viewer, len(seen))
 	for _, space := range seen {
-		viewers[space.ID] = viewerWith(ctx, roles[space.ID])
+		viewers[space.ID] = viewerWith(ctx, access[space.ID])
 	}
 	calls, err := a.store.Calls(ctx, viewers, session.ID, before, limit)
 	if err != nil {
@@ -591,10 +591,11 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	return a.turnPage(w, r, session.ID, before, limit)
 }
 
-// queuedTurn tells what a turn waits for in the queue. The titles of a
-// person's sessions, which can be in other spaces, are for that person only.
+// queuedTurn tells what a turn waits for in the queue. The titles of its sender's
+// sessions, which a person can have in other spaces, are for the sender only, and
+// those with agents that a key may not use any more for nobody.
 func (a *api) queuedTurn(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.session(r)
+	session, access, err := a.sessionFor(r, talk)
 	if err != nil {
 		return err
 	}
@@ -619,6 +620,9 @@ func (a *api) queuedTurn(w http.ResponseWriter, r *http.Request) error {
 		shown.WaitsFor, shown.Limit = waiting.For, waiting.Limit
 		if principalOf(ctx).ID == turn.Sender {
 			for _, holder := range waiting.Holders {
+				if !access.Uses(holder.AgentID) {
+					continue
+				}
 				shown.Sessions = append(shown.Sessions, v1.ActiveSession{
 					ID: holder.ID.String(), Space: holder.Agent.Space, Agent: holder.Agent.Name, Title: holder.Title, At: holder.By,
 				})

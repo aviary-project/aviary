@@ -98,6 +98,9 @@ func (s *Store) history(ctx context.Context, session uuid.UUID, query HistoryQue
 	}
 	count := query.Limit
 	if tasks := query.Tasks; tasks != nil {
+		if !tasks.Viewer.SeesAgent(tasks.AgentID) {
+			return page, tx.Commit(ctx)
+		}
 		window := db.TaskWindowParams{
 			OwnerID: tasks.Viewer.whose(false), AgentID: tasks.AgentID, SessionID: session, AllContexts: session == uuid.Nil,
 			Count: int32(query.Limit), States: tasks.States, Since: tasks.Since,

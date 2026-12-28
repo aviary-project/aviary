@@ -63,7 +63,7 @@ Both lists apply these filters together before taking a page.
 | --- | --- |
 | `q` | The title, the agent's name or display name, or the owner's name contains the text, or the session ID ends with it. A full ID works too. The search ignores case and surrounding whitespace, treats `%` and `_` literally and leaves messages and tool output out of the search. |
 | `status` | Open sessions with this status. Repeat the parameter to include any of the named statuses. With `ended=true` the list is empty. |
-| `needs_response=true` | Open sessions waiting for an answer that the caller can give. |
+| `needs_response=true` | Open sessions of the caller that wait for an answer. |
 
 A session is `waiting` while a turn or its background work waits for an
 answer, even if another message has since joined the queue. Otherwise the
@@ -129,7 +129,7 @@ agents, which the other lists leave out.
 | `owner` | Who opened the session: the `id`, `kind` and `name` that [`GET /v1/me`](./overview.md#who-calls) tells that caller. |
 | `active_at` | When the session last received a message. |
 | `ended_at` | When the session ended, if it has. |
-| `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, and `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are. Empty for a session that a client ended. |
+| `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are, and `key_revoked` for one of a [key](../../operate/sign-in.md#keys-of-a-space) that was revoked. Empty for a session that a client ended. |
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
 | `last_turn` | The session's newest [turn](#turns), without `sender`, `parent_session`, `message`, `items`, failure data or what the agent forgot. Read the turn for the full failure message. |
@@ -181,7 +181,7 @@ page limit.
 ```
 
 Each open session counts toward one status. Of those in `waiting`,
-`needs_response` counts the ones the caller can answer. A client can use
+`needs_response` counts the caller's own. A client can use
 this number with the `needs_response=true` list without reading every page.
 `last_active_at` is the latest activity across open and archived sessions
 and is absent for an empty selection.
@@ -669,8 +669,9 @@ written when a turn starts stops only with that turn.
 
 ### Approvals of background work
 
-A subagent can ask for permission outside of a turn. The session's owner
-answers with `POST …/approvals/{approval}`.
+A subagent can ask for permission outside of a turn. Who may
+[answer](./overview.md#who-may-call-what) does so with
+`POST …/approvals/{approval}`.
 
 | Field | |
 | --- | --- |
@@ -678,7 +679,7 @@ answers with `POST …/approvals/{approval}`.
 | `asked_at` | When the request came. |
 | `tool_call`, `options` | What the subagent is about to do and the possible answers, as an [`approval.requested`](../extensions/activity/v1.md#the-events-of-a-stream) event has them. |
 | `bodies` | The [long values](#long-values) of the `tool_call`, with `at` from the request. Read them at `GET …/approvals/{approval}/bodies/{body}?end={end}` before you show the request. |
-| `option_id`, `answered_at` | The owner's answer and when it came. |
+| `option_id`, `answered_at`, `answered_by` | The answer, when it came, and who gave it. |
 | `confirm_by` | Until when the harness has to take the answer. After that, the same answer can be sent again. |
 | `outcome` | How a closed request ended: `selected` if the harness took the answer, `cancelled` if it withdrew the request or the work was stopped, or `unknown` if the request was lost with the harness or its sandbox. |
 

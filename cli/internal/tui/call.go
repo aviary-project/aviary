@@ -79,13 +79,9 @@ func (c *callScreen) update(msg tea.Msg) tea.Cmd {
 }
 
 func (c *callScreen) view(width, height int) string {
-	token := "your sign-in token"
-	if c.env.me.Kind == v1.KindAdmin {
-		token = "a master key of the installation"
-	}
 	lines := []string{" " + titleStyle.Render("Call "+called(c.agent)), "",
 		" " + mutedStyle.Render("A2A address  ") + c.address(),
-		" " + mutedStyle.Render("TOKEN below is "+token+".")}
+		" " + mutedStyle.Render("TOKEN below is a key of the space.")}
 	lines = append(lines, "", " "+headingStyle.Render("curl")+mutedStyle.Render(" · y copies it"),
 		" "+mutedStyle.Render("Retry with the same command and identity. Use a new messageId for a new message."))
 	for _, line := range strings.Split(c.curl(), "\n") {

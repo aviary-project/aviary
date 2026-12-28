@@ -49,7 +49,8 @@ type Principal struct {
 	ID string `json:"id"`
 	// Kind is one of the kinds of principals.
 	Kind string `json:"kind"`
-	// Name is what clients show. That of a person is from their latest token.
+	// Name is what clients show. That of a person is from their latest token, and that of
+	// a key the key's.
 	Name string `json:"name"`
 }
 
@@ -58,6 +59,8 @@ const (
 	// KindPerson is a person or a service with a token of one of the
 	// installation's identity providers.
 	KindPerson = "person"
+	// KindKey is a key of a space, whoever calls with it.
+	KindKey = "key"
 	// KindAdmin is the administrator who calls with a master key.
 	KindAdmin = "admin"
 )
@@ -78,6 +81,9 @@ type Me struct {
 	// Roles are the caller's roles in spaces, by the spaces' names: "user", "editor"
 	// or "owner". A space in which the caller has none is not named.
 	Roles map[string]string `json:"roles,omitempty"`
+	// ExpiresAt is when the key of a space with which the caller calls expires, if it
+	// does.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	// Working is true while the caller has a turn that has not ended, queued
 	// ones included, or background work.
 	Working bool `json:"working,omitempty"`
@@ -117,8 +123,9 @@ type Space struct {
 	// changed and deleted only there.
 	Declared bool `json:"declared,omitempty"`
 	// Editable are the kinds of what the space holds that its editors can change:
-	// "members", "secret_stores", "model_providers", "mcp_servers" and "agents",
-	// but for those that only resources change. Its owners change its members.
+	// "members", "keys", "secret_stores", "model_providers", "mcp_servers" and
+	// "agents", but for those that only resources change. Its owners change its
+	// members and keys.
 	Editable []string `json:"editable"`
 	// Role is the caller's role in the space, "user", "editor" or "owner", or empty
 	// for an administrator without one.
@@ -242,6 +249,70 @@ type Members struct {
 	// Roles are the people with each role, by the role. Everyone counts once, by the
 	// greatest role that they have, and so does a user who has not signed in yet.
 	Roles map[string]People `json:"roles"`
+}
+
+// Key is a key of a space, with which whoever has it calls the API as the key itself. It
+// belongs to the space, and stays when who made it leaves.
+type Key struct {
+	// ID is that of the principal that the key is.
+	ID string `json:"id"`
+	// Space and Name are the names of the key's space and of the key in it, which do not
+	// change: lowercase letters, digits and hyphens.
+	Space string `json:"space"`
+	Name  string `json:"name"`
+	// Role is what the key may do: "user" or "editor", so that it gives nobody access.
+	Role string `json:"role"`
+	// Agents are the names of the only agents that it may use, also through each other,
+	// if it is narrowed to some. Only a key with the role "user" can be. A request that
+	// names none is refused, so that a list that came out empty does not let it use all.
+	Agents []string `json:"agents,omitzero"`
+	// MaxActiveSessions is how many of its sessions can be at work at once, or zero for as
+	// many as the installation lets those of a person.
+	MaxActiveSessions int `json:"max_active_sessions,omitempty"`
+	// Secret is the key itself, to send as the bearer token. Only the response to the
+	// request that makes or rotates the key has it.
+	Secret string `json:"secret,omitempty"`
+	// KeySecret tells of the secret. The request that makes the key says when it expires,
+	// if it does.
+	KeySecret
+	// Replaced are the secrets before that, which are still taken for a while.
+	Replaced []KeySecret `json:"replaced,omitempty"`
+	// CreatedBy is who made the key, and CreatorActiveAt when a person got a token last,
+	// as Member.ActiveAt tells it.
+	CreatedBy       *Principal `json:"created_by,omitempty"`
+	CreatorActiveAt *time.Time `json:"creator_active_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	// UpdatedAt is when the key was last changed or rotated.
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// KeySecret tells of a secret of a key without telling it.
+type KeySecret struct {
+	// Begins is how it begins, by which people know which one it is.
+	Begins string `json:"begins,omitempty"`
+	// ExpiresAt is when it is no longer taken, unless it does not expire.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// UsedAt is when it was used last, to the minute.
+	UsedAt *time.Time `json:"used_at,omitempty"`
+}
+
+// Keys is the response that lists the keys of a space, in the order of their names, or a
+// page of those of all spaces, the newest first.
+type Keys struct {
+	Keys []Key `json:"keys"`
+	// MaxActiveSessions is how many sessions of a key can be at work at once that does
+	// not say so itself, or zero for any number.
+	MaxActiveSessions int `json:"max_active_sessions,omitempty"`
+	// More is set if there are keys after the last one.
+	More bool `json:"more,omitempty"`
+}
+
+// KeyRotation is the body of the request that gives a key another secret.
+type KeyRotation struct {
+	// ExpiresAt is when the new secret expires, if it does.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// EndNow ends the secrets before it at once, and not in 24 hours.
+	EndNow bool `json:"end_now,omitempty"`
 }
 
 // Candidate is a user or a group whom a space can have for a member.
@@ -489,6 +560,8 @@ const (
 	// session.
 	AuditStop = "stop"
 	AuditEnd  = "end"
+	// AuditAnswer answers what a session asks.
+	AuditAnswer = "answer"
 )
 
 // Session is a conversation with an agent, which runs in a sandbox of its
@@ -509,8 +582,9 @@ type Session struct {
 	ActiveAt time.Time  `json:"active_at"`
 	EndedAt  *time.Time `json:"ended_at,omitempty"`
 	// EndReason is "expired" for a session that ended because it was not
-	// used for longer than the installation keeps sandboxes, and
-	// "agent_deleted" for one whose agent was deleted.
+	// used for longer than the installation keeps sandboxes, "agent_deleted"
+	// for one whose agent was deleted, and "key_revoked" for one of a key that
+	// was revoked.
 	EndReason string `json:"end_reason,omitempty"`
 	// Sandbox is the state of the session's sandbox: "awake", "asleep" or
 	// "lost". It is empty if the session has none.
@@ -521,8 +595,8 @@ type Session struct {
 	ParentSession string `json:"parent_session,omitempty"`
 	RootSession   string `json:"root_session,omitempty"`
 	// Owner opened the session, and is the only caller who can send messages
-	// or answer requests. The owners of its space can also cancel turns and end
-	// or delete the session.
+	// or answer requests. The owners of its space can also cancel turns, end or
+	// delete the session, and answer in place of a key.
 	Owner Principal `json:"owner"`
 	// LastTurn is the session's newest turn.
 	LastTurn *Turn `json:"last_turn,omitempty"`
@@ -659,7 +733,7 @@ type WorkCancel struct {
 }
 
 // WorkApproval is an approval request that comes outside of a turn. Only the
-// session's owner can answer it.
+// session's owner can answer it, or an owner of the space if that is a key.
 type WorkApproval struct {
 	ID string `json:"id"`
 	// WorkID is the work that asks, if the harness says.
@@ -670,10 +744,11 @@ type WorkApproval struct {
 	ToolCall json.RawMessage `json:"tool_call"`
 	Options  json.RawMessage `json:"options"`
 	Bodies   []Body          `json:"bodies,omitempty"`
-	// OptionID is the owner's answer. The harness has until ConfirmBy to
-	// take it. The same answer can be sent again after that.
+	// OptionID is the answer, and AnsweredBy who gave it. The harness has until
+	// ConfirmBy to take it. The same answer can be sent again after that.
 	OptionID   string     `json:"option_id,omitempty"`
 	AnsweredAt *time.Time `json:"answered_at,omitempty"`
+	AnsweredBy *Principal `json:"answered_by,omitempty"`
 	ConfirmBy  *time.Time `json:"confirm_by,omitempty"`
 	// Outcome is set once the request is closed: "selected" for one that was
 	// answered, "cancelled" for one that the harness withdrew or whose work

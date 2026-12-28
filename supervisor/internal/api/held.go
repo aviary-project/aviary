@@ -22,9 +22,11 @@ import (
 // holdings reads what spaces hold. It is implemented by *store.Store and by
 // store.LockedSpace.
 type holdings interface {
-	SpaceFor(ctx context.Context, name string, caller store.Caller) (store.Space, store.Role, error)
+	SpaceFor(ctx context.Context, name string, caller store.Caller) (store.Space, store.Access, error)
 	Member(ctx context.Context, space uuid.UUID, name string) (store.Member, error)
 	Members(ctx context.Context, space uuid.UUID) ([]store.Member, error)
+	Key(ctx context.Context, space uuid.UUID, name string) (store.Key, error)
+	Keys(ctx context.Context, space uuid.UUID) ([]store.Key, error)
 	PersonKnownAs(ctx context.Context, any []store.Username) (store.Principal, error)
 	SecretStore(ctx context.Context, space uuid.UUID, name string) (store.SecretStore, error)
 	SecretStores(ctx context.Context, space uuid.UUID) ([]store.SecretStore, error)
@@ -43,8 +45,14 @@ type held[T, S any] struct {
 	// at is the kind's part of the paths, such as "agents", and resource the kind
 	// of the resources that declare one, such as "Agent".
 	at, resource string
+	// byHand is set for a kind that no resource declares, of which one can always be
+	// deleted.
+	byHand bool
 	// reads and changes are what those do who read and change the kind.
 	reads, changes act
+	// seen reports whether whoever has the access sees the one, unless it is nil: they
+	// do if they read the kind.
+	seen func(access store.Access, one T) bool
 	// named is the rest of the path of one, "{name}" unless it is set, and nameOf
 	// returns the name that a path has there, "name" unless it is set, or why none
 	// can have it.
@@ -108,13 +116,16 @@ func (k held[T, S]) find(ctx context.Context, from holdings, space store.Space, 
 
 // list lists the ones of the space, in the order of their names.
 func (k held[T, S]) list(a *api, w http.ResponseWriter, r *http.Request) error {
-	space, err := a.spaceAs(r, k.reads)
+	space, access, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), k.reads)
 	if err != nil {
 		return err
 	}
 	all, err := k.all(a.store, r.Context(), space)
 	if err != nil {
 		return err
+	}
+	if k.seen != nil {
+		all = slices.DeleteFunc(all, func(one T) bool { return !k.seen(access, one) })
 	}
 	if k.lists != nil {
 		listed, err := k.lists(a, r.Context(), space, all)
@@ -133,7 +144,7 @@ func (k held[T, S]) list(a *api, w http.ResponseWriter, r *http.Request) error {
 }
 
 func (k held[T, S]) get(a *api, w http.ResponseWriter, r *http.Request) error {
-	space, err := a.spaceAs(r, k.reads)
+	space, access, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), k.reads)
 	if err != nil {
 		return err
 	}
@@ -142,6 +153,9 @@ func (k held[T, S]) get(a *api, w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	one, err := k.one(a.store, r.Context(), space, name)
+	if err == nil && k.seen != nil && !k.seen(access, one) {
+		err = store.ErrNotFound
+	}
 	if err != nil {
 		return err
 	}
@@ -274,7 +288,7 @@ func (k held[T, S]) delete(a *api, w http.ResponseWriter, r *http.Request) error
 		if had, err = k.one(locked, ctx, space, name); err != nil {
 			return err
 		}
-		if err := k.refuses(a, space, &had); err != nil {
+		if err := k.refuses(a, space, &had); err != nil && !k.byHand {
 			return err
 		}
 		if updated, _ := k.facts(had); ifMatch(r, updated) != nil {
@@ -315,6 +329,8 @@ func (k held[T, S]) locked(a *api, space store.Space) error {
 		return nil
 	case !space.Declared:
 		return refusal(http.StatusConflict, "declared", "only resources change what this installation's spaces hold: declare the space with them")
+	case k.byHand:
+		return refusal(http.StatusConflict, "declared", "the space takes no "+k.at+", since spec.editable of its Space does not name "+k.resource)
 	}
 	return refusal(http.StatusConflict, "declared", fmt.Sprintf("only %s resources change this, since spec.editable of the space's Space does not name the kind", k.resource))
 }
@@ -325,17 +341,17 @@ func (a *api) spaceAs(r *http.Request, do act) (store.Space, error) {
 	return space, err
 }
 
-// spaceFor returns the named space and the caller's role in it, if the caller may do
+// spaceFor returns the named space and what it gives the caller, if the caller may do
 // that there.
-func (a *api) spaceFor(ctx context.Context, from holdings, name string, do act) (store.Space, store.Role, error) {
-	space, role, err := from.SpaceFor(ctx, name, callerOf(ctx).asMember())
+func (a *api) spaceFor(ctx context.Context, from holdings, name string, do act) (store.Space, store.Access, error) {
+	space, access, err := from.SpaceFor(ctx, name, callerOf(ctx).asMember())
 	if err == nil {
-		err = a.allow(ctx, role, decision{space: space.ID, do: do})
+		err = a.allow(ctx, access, decision{space: space.ID, do: do})
 	}
 	if errors.Is(err, store.ErrNotFound) || err == errNotFound {
 		err = noSpace(name)
 	}
-	return space, role, err
+	return space, access, err
 }
 
 // changeSpace calls change with the space that the path names, where the caller must

@@ -19,7 +19,7 @@ import (
 // each names it by its ID, which is uuid.Nil for no one.
 type Principal struct {
 	ID uuid.UUID
-	// Kind is v1.KindPerson or v1.KindAdmin.
+	// Kind is v1.KindPerson, v1.KindKey or v1.KindAdmin.
 	Kind string
 	// Name is what clients show.
 	Name string
@@ -89,14 +89,18 @@ func (s *Store) Person(ctx context.Context, by SignIn) (Principal, error) {
 	}
 }
 
-// LastSignIn returns what the latest token of the person told that one of the issuers
-// gave, or ErrNotFound if none of them gave any.
-func (s *Store) LastSignIn(ctx context.Context, person uuid.UUID, issuers []string) (SignIn, error) {
-	row, err := s.queries.LastSignIn(ctx, db.LastSignInParams{PrincipalID: person, Issuers: issuers})
+// PrincipalFor returns the principal of the ID, and of a person what the latest of their
+// tokens told that one of the issuers gave, which is zero if none of them gave any.
+func (s *Store) PrincipalFor(ctx context.Context, id uuid.UUID, issuers []string) (Principal, SignIn, error) {
+	row, err := s.queries.GetPrincipalFor(ctx, db.GetPrincipalForParams{PrincipalID: id, Issuers: issuers})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return SignIn{}, ErrNotFound
+		return Principal{}, SignIn{}, ErrNotFound
 	}
-	return SignIn{
+	principal := Principal{ID: row.ID, Kind: row.Kind, Name: row.Name}
+	if row.Issuer == "" {
+		return principal, SignIn{}, err
+	}
+	return principal, SignIn{
 		Identity: Identity{Issuer: row.Issuer, Subject: row.Subject}, Username: row.Username, Name: row.Name, Groups: row.Groups, Issued: row.IssuedAt,
 	}, err
 }

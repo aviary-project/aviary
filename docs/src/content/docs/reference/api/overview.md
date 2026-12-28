@@ -21,8 +21,8 @@ or shutdown.
 ## Conventions
 
 - **Credentials.** A request carries a token of one of the installation's
-  identity providers, or a master key, in `Authorization: Bearer`: see
-  [Sign-in](../../operate/sign-in.md). The caller's
+  identity providers, a key of a space or a master key in
+  `Authorization: Bearer`: see [Sign-in](../../operate/sign-in.md). The caller's
   [roles](../../operate/sign-in.md#roles) decide what it may do. A space in
   which the caller has no role, and a session that it may not read, are not
   found for it. An agent in a
@@ -55,7 +55,7 @@ or shutdown.
 ## Who calls
 
 `GET /v1/auth` tells anyone, without a credential, how people sign in: the
-`issuers` whose tokens the API takes, none if it takes only master keys, and
+`issuers` whose tokens the API takes, none if it takes only keys, and
 the client of one of them with which command-line tools sign people in, if the
 installation names one in `auth.cli`.
 
@@ -86,18 +86,20 @@ installation names one in `auth.cli`.
 | Field | |
 | --- | --- |
 | `id` | The caller's ID in Aviary, which stays the same. |
-| `kind` | `person` for a caller with a token of one of the identity providers, a person or a service. `admin` for a caller with a master key. |
+| `kind` | `person` for a caller with a token of one of the identity providers, a person or a service. `key` for a [key of a space](../../operate/sign-in.md#keys-of-a-space). `admin` for a caller with a master key. |
 | `name` | The caller's name, as others see it. |
 | `issuer`, `subject` | The caller's identity provider, and its ID there. |
 | `user`, `groups` | The [user name and the groups](../../operate/sign-in.md#user-names-and-groups) by which spaces name the caller as a member. |
 | `admin` | True for administrators. |
 | `roles` | The caller's roles, `user`, `editor` or `owner`, by the names of the spaces in which it has one. |
+| `expires_at` | When the caller's key expires, if it is a key of a space that does. |
 | `working` | True while the caller has a turn that has not ended, queued turns included, or background work. A client that renews its token meanwhile and sends a request with it keeps that work [authorized](../../operate/sign-in.md#users-tokens). |
 
 ## Who may call what
 
 Each request needs a [role](../../operate/sign-in.md#roles). A caller with a
-master key is an administrator.
+master key is an administrator, and a key of a space counts as a member with the
+key's role.
 
 | Request | Who may |
 | --- | --- |
@@ -105,6 +107,8 @@ master key is an administrator.
 | `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Every caller. `GET /v1/spaces` lists the spaces in which the caller has a role. |
 | Creating and deleting spaces, and removing a space's last owner or giving it another role | Administrators. |
 | A space's members: reading, adding, changing and removing them, and finding whom to add among everyone who has signed in | The space's owners. |
+| A space's keys: all requests | The space's owners. |
+| `GET /v1/keys` | Administrators. |
 | Agents: reading and listing | The space's members. |
 | Agents: registering, changing and deleting | The space's editors and owners. |
 | Model providers, MCP servers and secret stores: all requests | The space's editors and owners. |
@@ -114,7 +118,8 @@ master key is an administrator.
 | An agent's card, a message that begins a session, and uploading a file for a message | The space's members. |
 | `GET /v1/files/{file}` | Who may read the session that named the file, and before a message names it, who uploaded it. |
 | Sessions: listing and reading them, their turns, tasks and background work, and following them and reading their workspace files | The session's owner, and the space's editors and owners. |
-| Sending messages, answering approval or Surface requests, changing the title, running commands and changing workspace files | The session's owner. |
+| Sending messages, changing the title, running commands and changing workspace files | The session's owner. |
+| Answering approval or Surface requests | The session's owner, and the space's owners if that is a key. |
 | Turning MCP servers on or off for a session | The session's owner, if they are an editor or an owner of the space. |
 | Cancelling tasks, stopping background work, ending a session and deleting its record | The session's owner and the space's owners. |
 

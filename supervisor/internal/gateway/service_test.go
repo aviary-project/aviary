@@ -526,6 +526,17 @@ func TestOriginOfAConnection(t *testing.T) {
 	if answer, err = in.process(connect); err != nil || !maps.Equal(origin(answer), want) {
 		t.Errorf("next turn = %v, %v, want %v", origin(answer), err, want)
 	}
+	// Of a session that a key owns, it is named in place of a person.
+	key := storetest.Put(t, in.store, store.LockedSpace.PutKey, store.Key{
+		Space: in.space, Name: "pipeline", Role: store.RoleUser, Secrets: []store.KeySecret{{Hash: []byte("hash"), Begins: "avk_hash"}},
+	})
+	storetest.Exec(t, in.database, "update sessions set owner_id = $1 where id = $2", key.ID, in.session)
+	delete(want, "user")
+	delete(want, "issuer")
+	want["credential"] = key.Name
+	if answer, err = in.process(connect); err != nil || !maps.Equal(origin(answer), want) {
+		t.Errorf("a turn of a key = %v, %v, want %v", origin(answer), err, want)
+	}
 	if held, err := in.store.UseSandbox(ctx, in.session, "uid", time.Hour); err != nil || !held {
 		t.Fatal(err)
 	}
@@ -730,7 +741,7 @@ func TestUserTokens(t *testing.T) {
 	}
 
 	in.Tokens = nil
-	refused("no sender whose token")
+	refused("a key is not passed on")
 	if denied, err := in.process(mcp); err != nil || denied.GetImmediateResponse().GetStatus().GetCode() != typev3.StatusCode_Forbidden {
 		t.Errorf("MCP with sign-in disabled: %v, %v", denied, err)
 	}

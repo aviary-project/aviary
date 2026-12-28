@@ -1,11 +1,11 @@
 ---
 title: Sign-in
-description: The credentials that the API takes, which are master keys and tokens of OpenID Connect identity providers, and what each caller may do in each space.
+description: The credentials that the API takes, which are master keys, keys of spaces and tokens of OpenID Connect identity providers, and what each caller may do in each space.
 ---
 
 Every request to the API needs a credential, which it carries as a bearer
 token: a token of one of your identity providers, with which people and
-services sign in, or a master key of the installation.
+services sign in, a key of a space, or a master key of the installation.
 
 ```http
 GET /v1/me HTTP/1.1
@@ -28,6 +28,41 @@ their entries. To replace a key, add an entry, wait about a minute for the
 Supervisors to see it, have whoever uses the old key change to the new one, and
 delete the old entry. `auth.masterKey.secret` names a Secret of your own in
 place of the chart's.
+
+## Keys of a space
+
+A bot, a pipeline or another program calls the API with a key of its space. The
+space's owners make it:
+
+```bash
+aviary --space team-a keys create slack-bot --role user > slack-bot.key
+```
+
+The key is shown only then. It is a caller of its own, and not the person who
+made it: its sessions are its own, and it stays when that person leaves. With the
+role `user` it talks to the space's agents, and with `editor` it also changes
+what the space holds and reads everyone's [sessions](#sessions). No key decides
+who uses the space.
+
+Give each program a key of its own that can do no more than it needs:
+
+- `--agent reviewer`, which you can repeat, lets the key use only these agents,
+  also through each other.
+- `--expires 30d` has it expire sooner than after 90 days, and `--expires never`
+  not at all.
+- `--max-active-sessions 50` lets it have more sessions
+  [at work](../reference/configuration.md#per-sender-limits) at once than a
+  person, or fewer.
+
+`aviary keys rotate slack-bot` gives the key another secret, and its sessions go
+on. The secret before it works for 24 more hours, or no longer with `--end-now`,
+for one that has leaked. An administrator finds a leaked key in any space by how
+it begins: `aviary keys find avk_3fK9`.
+
+:::caution
+`aviary keys delete slack-bot` revokes the key at once. It stops the key's turns,
+ends its sessions and deletes their sandboxes, which cannot be undone.
+:::
 
 ## Identity providers
 
@@ -113,9 +148,9 @@ it.
 | Role | Given by | Can |
 | --- | --- | --- |
 | Administrator | `auth.admins` | Create and delete spaces, do what an owner can in every space, and read the whole [audit log](./observability.md#the-audit-log). |
-| Owner of a space | The space's [members](./spaces.md#who-uses-a-space) | Do what an editor can, decide who the space's members are, stop and end everyone's sessions, and read the space's [audit log](./observability.md#the-audit-log). |
-| Editor of a space | The space's members | Do what a user can, see and change the space's agents, model providers, MCP servers and secret stores, and read who changed them and everyone's [sessions](#sessions). |
-| User of a space | The space's members | See the space's agents, talk to them, and read their own sessions. |
+| Owner of a space | The space's [members](./spaces.md#who-uses-a-space) | Do what an editor can, decide who the space's members are, make its [keys](#keys-of-a-space), stop and end everyone's sessions, and read the space's [audit log](./observability.md#the-audit-log). |
+| Editor of a space | The space's members, or a key | Do what a user can, see and change the space's agents, model providers, MCP servers and secret stores, and read who changed them and everyone's [sessions](#sessions). |
+| User of a space | The space's members, or a key | See the space's agents, talk to them, and read their own sessions. |
 
 A caller without a role in a space does not see it or anything in it. The
 API reference lists which requests each role may make: see
@@ -129,7 +164,8 @@ caller's token, and its roles.
 
 Only the session owner can send messages, answer requests, run commands
 and change workspace files. The owners of its space can also cancel tasks,
-stop background work, end sessions and delete their records.
+stop background work, end sessions and delete their records. In the sessions of
+a [key](#keys-of-a-space), they can also answer requests.
 
 A space's editors and owners can read and follow all sessions in the space, and
 its users only their own. This includes files and output that an agent fetched
@@ -173,8 +209,8 @@ variable of its image, such as `openid offline_access`.
 
 When the last token expires, requests that need it are refused until the
 person opens the app again or sends a message. For agents that work
-unattended, such as overnight, give the provider or the server a key of its
-own instead.
+unattended, such as overnight, or for a [key](#keys-of-a-space), which Aviary
+never passes on, give the provider or the server a key of its own instead.
 
 ## Clients
 
@@ -231,6 +267,8 @@ set `auth.cli.scopes` if the identity provider needs others.
 aviary login
 ```
 
+With a key in place of a token, `aviary login --key` asks for the key.
+
 The token goes to `~/.config/aviary/token`, or to the file at
 `--token-file` or `$AVIARY_TOKEN_FILE`, with its refresh token next to it,
 both readable only by you. The command renews the token before it expires.
@@ -240,8 +278,8 @@ write the file instead: the command reads it for each request.
 ## Logs
 
 The Supervisors log each request with its caller's `user` (subject) and
-`issuer`, or the name of the master key as its `credential`. A refused
-credential is logged with the reason, and of a key only how it begins. For a
-request about someone else's session, `owner` is the ID of whose it is. The
-egress gateway's [log](./egress.md#the-log) names the sender of
-each turn in the same way.
+`issuer`, or the name of the key as its `credential`, with the `space` of a key
+of a space. A refused credential is logged with the reason, and of a key only how
+it begins. For a request about someone else's session, `owner` is the ID of whose
+it is. The egress gateway's [log](./egress.md#the-log) names the sender of each
+turn in the same way.

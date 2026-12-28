@@ -58,8 +58,14 @@ Agent Card is at `/.well-known/agent-card.json` below that. Any A2A client can
 call it, such as the official SDKs for
 [Python](https://github.com/a2aproject/a2a-python) and
 [JavaScript](https://github.com/a2aproject/a2a-js). Its requests need a
-[credential](../operate/sign-in.md), which the examples have in `TOKEN`. With the
-Python SDK:
+[credential](../operate/sign-in.md), such as a key of the space, which the
+examples have in `TOKEN`:
+
+```bash
+export TOKEN=$(aviary keys create my-app --role user --agent reviewer)
+```
+
+With the Python SDK:
 
 ```python
 import asyncio

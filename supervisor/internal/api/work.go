@@ -77,7 +77,7 @@ func workBy(w store.Work, by *v1.Principal) v1.Work {
 
 func approvalShown(p store.WorkApproval) (v1.WorkApproval, error) {
 	shown := v1.WorkApproval{
-		ID: p.ID.String(), AskedAt: p.AskedAt, OptionID: p.Option, AnsweredAt: p.AnsweredAt, ConfirmBy: p.ConfirmBy, Outcome: p.Outcome,
+		ID: p.ID.String(), AskedAt: p.AskedAt, OptionID: p.Option, AnsweredAt: p.AnsweredAt, AnsweredBy: p.AnsweredBy.Shown(), ConfirmBy: p.ConfirmBy, Outcome: p.Outcome,
 	}
 	if p.Work != uuid.Nil {
 		shown.WorkID = p.Work.String()
@@ -289,10 +289,13 @@ func (a *api) cancelWork(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// answerApproval gives the owner's answer to an approval request of the
-// session's background work, and returns the request as it is then.
+// answerApproval gives the answer to an approval request of the session's
+// background work, and returns the request as it is then.
 func (a *api) answerApproval(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.ownedSession(r, talk)
+	session, access, err := a.sessionFor(r, talk)
+	if err == nil {
+		err = a.mayAnswer(r.Context(), access, session)
+	}
 	if err != nil {
 		return err
 	}

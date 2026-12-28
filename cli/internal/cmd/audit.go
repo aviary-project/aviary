@@ -21,8 +21,9 @@ func auditCommand(o *options) *cobra.Command {
 		Use:   "audit",
 		Short: "Show who changed what in a space",
 		Long: `Show who changed the space or what it holds, such as its agents, and who stopped,
-ended or deleted the session of another, newest first. The editors of a space may
-see its changes, and administrators those of every space with --all-spaces.
+ended or deleted the session of another or answered in it, newest first. The
+editors of a space may see its changes, and administrators those of every space
+with --all-spaces.
 
 DETAILS names the fields that changed: --output yaml shows them as they were and
 as they are. A name such as Agent/reviewer under BY is of a Kubernetes resource.`,
@@ -57,7 +58,7 @@ as they are. A name such as Agent/reviewer under BY is of a Kubernetes resource.
 	}
 	flags := command.Flags()
 	flags.StringArrayVar(&query.Kinds, "kind", nil,
-		"show only what was done to this kind: spaces, members, secret_stores, model_providers, mcp_servers, agents or sessions; repeatable")
+		"show only what was done to this kind: spaces, members, keys, secret_stores, model_providers, mcp_servers, agents or sessions; repeatable")
 	flags.StringVar(&query.Name, "name", "", "show only what was done to what has this name, or to the session with this ID")
 	flags.StringVar(&query.Search, "search", "", "show only entries with this text in the name of what or of who they tell of")
 	flags.IntVar(&query.Limit, "limit", 20, "the most entries to show")

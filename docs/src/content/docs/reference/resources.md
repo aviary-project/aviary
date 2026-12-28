@@ -18,12 +18,13 @@ limits, and those that are not marked as optional are required.
 metadata:
   name: space # always
 spec:
-  editable: [Member, Agent] # optional
+  editable: [Member, Agent, Key] # optional
 ```
 
 `editable` names the kinds below that people may also
-[change by hand](../operate/spaces.md#changes-by-hand): none of them if it is
-`[]`, and all if it is left out.
+[change by hand](../operate/spaces.md#changes-by-hand), and `Key` for the space's
+[keys](../operate/sign-in.md#keys-of-a-space): none of them if it is `[]`, and all
+if it is left out.
 
 `status.atespace` is the atespace of the space's sandboxes.
 

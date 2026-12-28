@@ -54,11 +54,11 @@ func noSpace(name string) error {
 // listSpaces lists the spaces that the caller sees: those in which it has a
 // role, or every space for administrators.
 func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
-	spaces, roles, err := a.spacesTo(r.Context(), talk)
+	spaces, access, err := a.spacesTo(r.Context(), talk)
 	if err != nil {
 		return err
 	}
-	shown, err := a.spacesShown(r.Context(), roles, spaces...)
+	shown, err := a.spacesShown(r.Context(), access, spaces...)
 	if err != nil {
 		return err
 	}
@@ -66,9 +66,9 @@ func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// spacesShown returns the spaces as responses show them to a caller with the roles in
-// them.
-func (a *api) spacesShown(ctx context.Context, roles map[uuid.UUID]store.Role, spaces ...store.Space) ([]v1.Space, error) {
+// spacesShown returns the spaces as responses show them to a caller to whom they give
+// the access.
+func (a *api) spacesShown(ctx context.Context, access map[uuid.UUID]store.Access, spaces ...store.Space) ([]v1.Space, error) {
 	var owners map[uuid.UUID][]store.Member
 	if a.signingIn() {
 		var err error
@@ -78,7 +78,7 @@ func (a *api) spacesShown(ctx context.Context, roles map[uuid.UUID]store.Role, s
 	}
 	return each(spaces, func(space store.Space) v1.Space {
 		return v1.Space{
-			Name: space.Name, CreatedAt: space.CreatedAt, Declared: space.Declared, Editable: a.spaces.editable(space), Role: roles[space.ID].String(),
+			Name: space.Name, CreatedAt: space.CreatedAt, Declared: space.Declared, Editable: a.spaces.editable(space), Role: access[space.ID].Role.String(),
 			Owners: each(owners[space.ID], func(owner store.Member) v1.Who { return whoIs(owner.Name, owner.Person) }),
 		}
 	}), nil
@@ -112,11 +112,11 @@ func (a *api) createSpace(w http.ResponseWriter, r *http.Request) error {
 	case !created && r.Header.Get("If-None-Match") == "*":
 		return errExists
 	}
-	role, err := a.store.RoleIn(r.Context(), space.ID, callerOf(r.Context()).asMember())
+	access, err := a.store.AccessIn(r.Context(), space.ID, callerOf(r.Context()).asMember())
 	if err != nil {
 		return err
 	}
-	shown, err := a.spacesShown(r.Context(), map[uuid.UUID]store.Role{space.ID: role}, space)
+	shown, err := a.spacesShown(r.Context(), map[uuid.UUID]store.Access{space.ID: access}, space)
 	if err != nil {
 		return err
 	}
@@ -153,12 +153,12 @@ func (a *api) deleteSpace(w http.ResponseWriter, r *http.Request) error {
 // caller sees, and what of them is deleted. The stream tells only what changes
 // after it opens, so a client reads what it shows after the stream opens, and
 // again whenever it opens another. The stream ends when the space is deleted or
-// gives the caller another role, when its life is over, when the client falls
+// gives the caller another access, when its life is over, when the client falls
 // behind or changes may have been missed, and when the Supervisor stops.
 func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
-	space, role, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), talk)
+	space, access, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), talk)
 	if err == nil {
-		err = a.allow(r.Context(), role, decision{space: space.ID, do: talk, had: &role})
+		err = a.allow(r.Context(), access, decision{space: space.ID, do: talk, gave: &access})
 	}
 	if err != nil {
 		return err
@@ -167,7 +167,7 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 	defer stop()
 	// The watch begins before the response, once the store listens for
 	// changes, so that it has every change after what the client reads next.
-	watch := a.watching.addSpace(space.ID, viewerWith(ctx, role), a.may(ctx, role, build) == nil)
+	watch := a.watching.addSpace(space.ID, viewerWith(ctx, access), a.may(ctx, access, build) == nil)
 	defer a.watching.remove(watch)
 	if err := a.watching.untilListening(ctx); err != nil {
 		return err
@@ -194,17 +194,17 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 				return nil
 			}
 			if event.space != nil {
-				now, err := a.store.RoleIn(ctx, space.ID, callerOf(ctx).asMember())
+				now, err := a.store.AccessIn(ctx, space.ID, callerOf(ctx).asMember())
 				if err != nil || a.may(ctx, now, talk) != nil {
 					return nil
 				}
 				shown := *event.space
-				shown.Role = now.String()
+				shown.Role = now.Role.String()
 				if event.data, err = json.Marshal(shown); err != nil {
 					return nil
 				}
 				// What the client has read so far can be too much, or too little.
-				event.last = now != role
+				event.last = !now.Is(access)
 			}
 			if writeEvent(w, "", event) != nil || event.last {
 				return nil

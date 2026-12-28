@@ -19,8 +19,9 @@ export interface Auth {
 export interface Principal {
   // The same whatever it calls with.
   id: string;
-  // "admin" is the administrator who calls with a master key.
-  kind: "person" | "admin";
+  // "admin" is the administrator who calls with a master key, and "key" the key of a
+  // space, which is a caller of its own.
+  kind: "person" | "admin" | "key";
   name: string;
 }
 

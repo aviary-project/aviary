@@ -64,6 +64,82 @@ func (q *Queries) AcceptTurnAnswer(ctx context.Context, arg AcceptTurnAnswerPara
 	return i, err
 }
 
+const accessIn = `-- name: AccessIn :one
+select coalesce(max(found.role)::text, '')::text as role, max(found.agents)::uuid[] as agents from (
+    select members.role, null::uuid[] as agents from members where members.space_id = $1 and members.principal_id = $2::uuid
+    union all
+    select members.role, null from members
+    where members.space_id = $1 and members.name = any($3::text[]) and members.principal_id is null
+    union all
+    select keys.role, aviary_agents_named(keys.space_id, keys.agents) from keys
+    where keys.principal_id = $2::uuid and keys.space_id = $1 and keys.revoked_at is null
+) found
+`
+
+type AccessInParams struct {
+	SpaceID uuid.UUID
+	Caller  uuid.UUID
+	Names   []string
+}
+
+type AccessInRow struct {
+	Role   string
+	Agents []uuid.UUID
+}
+
+// Returns the role that the space gives the caller, or an empty one, and of a key that is
+// narrowed to some agents these. Each way to them has an index of its own.
+func (q *Queries) AccessIn(ctx context.Context, arg AccessInParams) (AccessInRow, error) {
+	row := q.db.QueryRow(ctx, accessIn, arg.SpaceID, arg.Caller, arg.Names)
+	var i AccessInRow
+	err := row.Scan(&i.Role, &i.Agents)
+	return i, err
+}
+
+const accessOf = `-- name: AccessOf :many
+select found.space_id, max(found.role)::text as role, max(found.agents)::uuid[] as agents from (
+    select members.space_id, members.role, null::uuid[] as agents from members where members.principal_id = $1::uuid
+    union all
+    select members.space_id, members.role, null from members
+    where members.name = any($2::text[]) and members.principal_id is null
+    union all
+    select keys.space_id, keys.role, aviary_agents_named(keys.space_id, keys.agents) from keys
+    where keys.principal_id = $1::uuid and keys.revoked_at is null
+) found group by found.space_id
+`
+
+type AccessOfParams struct {
+	Caller uuid.UUID
+	Names  []string
+}
+
+type AccessOfRow struct {
+	SpaceID uuid.UUID
+	Role    string
+	Agents  []uuid.UUID
+}
+
+// Lists the spaces that give the caller a role, with what each gives.
+func (q *Queries) AccessOf(ctx context.Context, arg AccessOfParams) ([]AccessOfRow, error) {
+	rows, err := q.db.Query(ctx, accessOf, arg.Caller, arg.Names)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccessOfRow
+	for rows.Next() {
+		var i AccessOfRow
+		if err := rows.Scan(&i.SpaceID, &i.Role, &i.Agents); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const addAudit = `-- name: AddAudit :exec
 insert into audit (id, space_id, principal_id, credential, resource, action, kind, name, before, after)
 values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -94,6 +170,71 @@ func (q *Queries) AddAudit(ctx context.Context, arg AddAuditParams) error {
 		arg.Name,
 		arg.Before,
 		arg.After,
+	)
+	return err
+}
+
+const addKey = `-- name: AddKey :one
+with principal as (insert into principals (id, kind, name) values ($1::uuid, 'key', $3::text))
+insert into keys (principal_id, space_id, name, role, agents, max_active_sessions, created_by)
+values ($1::uuid, $2, $3::text, $4, $5::text[], $6, $7)
+returning principal_id, space_id, name, role, agents, max_active_sessions, created_by, created_at, updated_at, revoked_at, emptied_at
+`
+
+type AddKeyParams struct {
+	ID                uuid.UUID
+	SpaceID           uuid.UUID
+	Name              string
+	Role              SpaceRole
+	Agents            []string
+	MaxActiveSessions *int32
+	CreatedBy         *uuid.UUID
+}
+
+func (q *Queries) AddKey(ctx context.Context, arg AddKeyParams) (Key, error) {
+	row := q.db.QueryRow(ctx, addKey,
+		arg.ID,
+		arg.SpaceID,
+		arg.Name,
+		arg.Role,
+		arg.Agents,
+		arg.MaxActiveSessions,
+		arg.CreatedBy,
+	)
+	var i Key
+	err := row.Scan(
+		&i.PrincipalID,
+		&i.SpaceID,
+		&i.Name,
+		&i.Role,
+		&i.Agents,
+		&i.MaxActiveSessions,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RevokedAt,
+		&i.EmptiedAt,
+	)
+	return i, err
+}
+
+const addKeySecret = `-- name: AddKeySecret :exec
+insert into key_secrets (hash, key_id, begins, expires_at) values ($1, $2, $3, $4)
+`
+
+type AddKeySecretParams struct {
+	Hash      []byte
+	KeyID     uuid.UUID
+	Begins    string
+	ExpiresAt *time.Time
+}
+
+func (q *Queries) AddKeySecret(ctx context.Context, arg AddKeySecretParams) error {
+	_, err := q.db.Exec(ctx, addKeySecret,
+		arg.Hash,
+		arg.KeyID,
+		arg.Begins,
+		arg.ExpiresAt,
 	)
 	return err
 }
@@ -495,6 +636,44 @@ func (q *Queries) CardRequests(ctx context.Context, arg CardRequestsParams) ([]C
 		return nil, err
 	}
 	return items, nil
+}
+
+const changeKey = `-- name: ChangeKey :one
+update keys set role = $1, agents = $2::text[], max_active_sessions = $3, updated_at = now()
+where space_id = $4 and name = $5 and revoked_at is null returning principal_id, space_id, name, role, agents, max_active_sessions, created_by, created_at, updated_at, revoked_at, emptied_at
+`
+
+type ChangeKeyParams struct {
+	Role              SpaceRole
+	Agents            []string
+	MaxActiveSessions *int32
+	SpaceID           uuid.UUID
+	Name              string
+}
+
+func (q *Queries) ChangeKey(ctx context.Context, arg ChangeKeyParams) (Key, error) {
+	row := q.db.QueryRow(ctx, changeKey,
+		arg.Role,
+		arg.Agents,
+		arg.MaxActiveSessions,
+		arg.SpaceID,
+		arg.Name,
+	)
+	var i Key
+	err := row.Scan(
+		&i.PrincipalID,
+		&i.SpaceID,
+		&i.Name,
+		&i.Role,
+		&i.Agents,
+		&i.MaxActiveSessions,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RevokedAt,
+		&i.EmptiedAt,
+	)
+	return i, err
 }
 
 const chargeTurn = `-- name: ChargeTurn :one
@@ -1632,6 +1811,21 @@ func (q *Queries) DispatchedTurns(ctx context.Context) ([]DispatchedTurnsRow, er
 	return items, nil
 }
 
+const dropKeySecrets = `-- name: DropKeySecrets :exec
+delete from key_secrets where key_id = $1 and ($2::boolean or expires_at <= now())
+`
+
+type DropKeySecretsParams struct {
+	KeyID      uuid.UUID
+	Everything bool
+}
+
+// Deletes the secrets of the key that have expired, or all.
+func (q *Queries) DropKeySecrets(ctx context.Context, arg DropKeySecretsParams) error {
+	_, err := q.db.Exec(ctx, dropKeySecrets, arg.KeyID, arg.Everything)
+	return err
+}
+
 const emptyAgent = `-- name: EmptyAgent :exec
 update agents set emptied_at = now()
 where agents.id = $1
@@ -1641,6 +1835,24 @@ where agents.id = $1
 // Records that the sessions of the deleted agent have ended, if they have.
 func (q *Queries) EmptyAgent(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, emptyAgent, id)
+	return err
+}
+
+const emptyKey = `-- name: EmptyKey :exec
+update keys set emptied_at = now()
+where keys.principal_id = $1
+  and not exists (select from sessions where sessions.agent_id in (select agents.id from agents where agents.space_id = $2)
+                  and sessions.owner_id = $1 and sessions.ended_at is null)
+`
+
+type EmptyKeyParams struct {
+	KeyID   uuid.UUID
+	SpaceID uuid.UUID
+}
+
+// Records that the sessions of the revoked key have ended, if they have.
+func (q *Queries) EmptyKey(ctx context.Context, arg EmptyKeyParams) error {
+	_, err := q.db.Exec(ctx, emptyKey, arg.KeyID, arg.SpaceID)
 	return err
 }
 
@@ -1665,6 +1877,65 @@ returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, 
 // counts them.
 func (q *Queries) EndAgentSessions(ctx context.Context, agentID uuid.UUID) ([]Session, error) {
 	rows, err := q.db.Query(ctx, endAgentSessions, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Session
+	for rows.Next() {
+		var i Session
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.OwnerID,
+			&i.Title,
+			&i.CreatedAt,
+			&i.ActiveAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.Sandbox,
+			&i.SandboxUid,
+			&i.SandboxState,
+			&i.SandboxVersion,
+			&i.SandboxUsedUntil,
+			&i.SandboxSleepLeaseUntil,
+			&i.TotalTokens,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ThoughtTokens,
+			&i.CachedReadTokens,
+			&i.CachedWriteTokens,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const endKeySessions = `-- name: EndKeySessions :many
+update sessions set ended_at = now(), end_reason = 'key_revoked'
+where sessions.agent_id in (select agents.id from agents where agents.space_id = $1) and sessions.owner_id = $2
+  and sessions.ended_at is null
+  and not exists (select 1 from turns where turns.session_id = sessions.id and turns.ended_at is null
+                  and not (turns.failure_reason is not null and turns.control_deadline <= now()))
+returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+`
+
+type EndKeySessionsParams struct {
+	SpaceID uuid.UUID
+	KeyID   uuid.UUID
+}
+
+// Ends the sessions of the key as EndAgentSessions does those of an agent.
+func (q *Queries) EndKeySessions(ctx context.Context, arg EndKeySessionsParams) ([]Session, error) {
+	rows, err := q.db.Query(ctx, endKeySessions, arg.SpaceID, arg.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1949,6 +2220,21 @@ func (q *Queries) EndTurn(ctx context.Context, arg EndTurnParams) (EndTurnRow, e
 	return i, err
 }
 
+const expireKeySecrets = `-- name: ExpireKeySecrets :exec
+update key_secrets set expires_at = least(expires_at, now() + make_interval(secs => $1::float8)) where key_id = $2
+`
+
+type ExpireKeySecretsParams struct {
+	Seconds float64
+	KeyID   uuid.UUID
+}
+
+// Has the secrets of the key expire in so many seconds, unless they do before.
+func (q *Queries) ExpireKeySecrets(ctx context.Context, arg ExpireKeySecretsParams) error {
+	_, err := q.db.Exec(ctx, expireKeySecrets, arg.Seconds, arg.KeyID)
+	return err
+}
+
 const expireTurns = `-- name: ExpireTurns :many
 update turns set state = 'expired', ended_at = now(),
        status_changed_at = greatest(status_changed_at, date_trunc('milliseconds', now()))
@@ -2076,6 +2362,69 @@ func (q *Queries) FindGroups(ctx context.Context, arg FindGroupsParams) ([]FindG
 	for rows.Next() {
 		var i FindGroupsRow
 		if err := rows.Scan(&i.Name, &i.People, &i.Role); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const findKeys = `-- name: FindKeys :many
+select keys.principal_id, keys.space_id, keys.name, keys.role, keys.agents, keys.max_active_sessions, keys.created_by, keys.created_at, keys.updated_at, keys.revoked_at, keys.emptied_at, spaces.name as space, coalesce(makers.kind, '')::text as maker_kind, coalesce(makers.name, '')::text as maker,
+       coalesce((select max(identities.issued_at) from identities where identities.principal_id = keys.created_by), '0001-01-01 00:00:00+00')::timestamptz as maker_active_at
+from keys join spaces on spaces.id = keys.space_id left join principals makers on makers.id = keys.created_by
+where keys.revoked_at is null and keys.principal_id < $1::uuid
+    and (strpos(keys.name, lower($2::text)) > 0
+         or exists (select from key_secrets where key_secrets.key_id = keys.principal_id
+                    and (starts_with(key_secrets.begins, $2::text) or starts_with($2::text, key_secrets.begins))))
+order by keys.principal_id desc limit $3
+`
+
+type FindKeysParams struct {
+	Before uuid.UUID
+	Search string
+	Count  int32
+}
+
+type FindKeysRow struct {
+	Key           Key
+	Space         string
+	MakerKind     string
+	Maker         string
+	MakerActiveAt time.Time
+}
+
+// Lists the keys of all spaces that have the text in their names or begin so, also if
+// it is all of a secret, the newest first, from the one of the ID on.
+func (q *Queries) FindKeys(ctx context.Context, arg FindKeysParams) ([]FindKeysRow, error) {
+	rows, err := q.db.Query(ctx, findKeys, arg.Before, arg.Search, arg.Count)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FindKeysRow
+	for rows.Next() {
+		var i FindKeysRow
+		if err := rows.Scan(
+			&i.Key.PrincipalID,
+			&i.Key.SpaceID,
+			&i.Key.Name,
+			&i.Key.Role,
+			&i.Key.Agents,
+			&i.Key.MaxActiveSessions,
+			&i.Key.CreatedBy,
+			&i.Key.CreatedAt,
+			&i.Key.UpdatedAt,
+			&i.Key.RevokedAt,
+			&i.Key.EmptiedAt,
+			&i.Space,
+			&i.MakerKind,
+			&i.Maker,
+			&i.MakerActiveAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2725,6 +3074,51 @@ func (q *Queries) GetMember(ctx context.Context, arg GetMemberParams) (GetMember
 	return i, err
 }
 
+const getPrincipalFor = `-- name: GetPrincipalFor :one
+select principals.id, principals.kind, principals.name, coalesce(latest.issuer, '')::text as issuer, coalesce(latest.subject, '')::text as subject,
+       coalesce(latest.username, '')::text as username, latest.groups::text[] as groups,
+       coalesce(latest.issued_at, '0001-01-01 00:00:00+00')::timestamptz as issued_at
+from principals left join lateral (
+    select issuer, subject, principal_id, username, groups, issued_at from identities where identities.principal_id = principals.id and identities.issuer = any($1::text[])
+    order by identities.issued_at desc limit 1
+) latest on true
+where principals.id = $2
+`
+
+type GetPrincipalForParams struct {
+	Issuers     []string
+	PrincipalID uuid.UUID
+}
+
+type GetPrincipalForRow struct {
+	ID       uuid.UUID
+	Kind     string
+	Name     string
+	Issuer   string
+	Subject  string
+	Username string
+	Groups   []string
+	IssuedAt time.Time
+}
+
+// Returns the principal with what a person's latest token of one of the issuers told,
+// which is empty if there is none.
+func (q *Queries) GetPrincipalFor(ctx context.Context, arg GetPrincipalForParams) (GetPrincipalForRow, error) {
+	row := q.db.QueryRow(ctx, getPrincipalFor, arg.Issuers, arg.PrincipalID)
+	var i GetPrincipalForRow
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.Name,
+		&i.Issuer,
+		&i.Subject,
+		&i.Username,
+		&i.Groups,
+		&i.IssuedAt,
+	)
+	return i, err
+}
+
 const getPrincipals = `-- name: GetPrincipals :many
 select id, kind, name from principals where id = any($1::uuid[])
 `
@@ -2857,12 +3251,19 @@ func (q *Queries) GetSpace(ctx context.Context, id uuid.UUID) (Space, error) {
 }
 
 const getSpaceFor = `-- name: GetSpaceFor :one
-select spaces.id, spaces.name, spaces.atespace, spaces.declared, spaces.editable, spaces.created_at, spaces.deleted_at, spaces.emptied_at, coalesce((select max(found.role)::text from (
-    select members.role from members where members.space_id = spaces.id and members.principal_id = $1::uuid
-    union all
-    select members.role from members where members.space_id = spaces.id and members.name = any($2::text[]) and members.principal_id is null
-) found), '')::text as role
-from spaces where spaces.name = $3 and spaces.deleted_at is null
+select spaces.id, spaces.name, spaces.atespace, spaces.declared, spaces.editable, spaces.created_at, spaces.deleted_at, spaces.emptied_at, coalesce(has.role, '')::text as role, has.agents::uuid[] as agents
+from spaces cross join lateral (
+    select max(found.role)::text as role, max(found.agents) as agents from (
+        select members.role, null::uuid[] as agents from members where members.space_id = spaces.id and members.principal_id = $1::uuid
+        union all
+        select members.role, null from members
+        where members.space_id = spaces.id and members.name = any($2::text[]) and members.principal_id is null
+        union all
+        select keys.role, aviary_agents_named(keys.space_id, keys.agents) from keys
+        where keys.principal_id = $1::uuid and keys.space_id = spaces.id and keys.revoked_at is null
+    ) found
+) has
+where spaces.name = $3 and spaces.deleted_at is null
 `
 
 type GetSpaceForParams struct {
@@ -2872,11 +3273,12 @@ type GetSpaceForParams struct {
 }
 
 type GetSpaceForRow struct {
-	Space Space
-	Role  string
+	Space  Space
+	Role   string
+	Agents []uuid.UUID
 }
 
-// Returns the space of the name with the role that it gives the caller, as RoleIn does.
+// Returns the space of the name with what it gives the caller, as AccessIn does.
 func (q *Queries) GetSpaceFor(ctx context.Context, arg GetSpaceForParams) (GetSpaceForRow, error) {
 	row := q.db.QueryRow(ctx, getSpaceFor, arg.Caller, arg.Names, arg.Name)
 	var i GetSpaceForRow
@@ -2890,6 +3292,7 @@ func (q *Queries) GetSpaceFor(ctx context.Context, arg GetSpaceForParams) (GetSp
 		&i.Space.DeletedAt,
 		&i.Space.EmptiedAt,
 		&i.Role,
+		&i.Agents,
 	)
 	return i, err
 }
@@ -3201,6 +3604,19 @@ func (q *Queries) HasWorkerRoom(ctx context.Context, arg HasWorkerRoomParams) (b
 	return column_1, err
 }
 
+const holdKey = `-- name: HoldKey :one
+select principal_id from keys where principal_id = $1 and revoked_at is null for key share
+`
+
+// Returns the key unless it is revoked. LockKey waits until the transaction ends, so
+// that what it adds is there when the sessions of the revoked key end.
+func (q *Queries) HoldKey(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, holdKey, id)
+	var principal_id uuid.UUID
+	err := row.Scan(&principal_id)
+	return principal_id, err
+}
+
 const idleSandboxes = `-- name: IdleSandboxes :many
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox, coalesce(sessions.sandbox_uid, '') as sandbox_uid,
        extract(epoch from now() - greatest(coalesce(oldest.waiting_since, last.ended_at, sessions.created_at),
@@ -3309,41 +3725,46 @@ func (q *Queries) IsWorking(ctx context.Context, principalID uuid.UUID) (bool, e
 	return column_1, err
 }
 
-const lastSignIn = `-- name: LastSignIn :one
-select identities.issuer, identities.subject, identities.principal_id, identities.username, identities.groups, identities.issued_at, principals.name from identities join principals on principals.id = identities.principal_id
-where identities.principal_id = $1 and identities.issuer = any($2::text[])
-order by identities.issued_at desc limit 1
+const keySecrets = `-- name: KeySecrets :many
+select key_id, begins, created_at, expires_at, used_at, coalesce(expires_at <= now(), false)::boolean as expired
+from key_secrets where key_id = any($1::uuid[]) order by created_at desc
 `
 
-type LastSignInParams struct {
-	PrincipalID uuid.UUID
-	Issuers     []string
+type KeySecretsRow struct {
+	KeyID     uuid.UUID
+	Begins    string
+	CreatedAt time.Time
+	ExpiresAt *time.Time
+	UsedAt    *time.Time
+	Expired   bool
 }
 
-type LastSignInRow struct {
-	Issuer      string
-	Subject     string
-	PrincipalID uuid.UUID
-	Username    string
-	Groups      []string
-	IssuedAt    time.Time
-	Name        string
-}
-
-// Returns what the person's latest token of one of the issuers told.
-func (q *Queries) LastSignIn(ctx context.Context, arg LastSignInParams) (LastSignInRow, error) {
-	row := q.db.QueryRow(ctx, lastSignIn, arg.PrincipalID, arg.Issuers)
-	var i LastSignInRow
-	err := row.Scan(
-		&i.Issuer,
-		&i.Subject,
-		&i.PrincipalID,
-		&i.Username,
-		&i.Groups,
-		&i.IssuedAt,
-		&i.Name,
-	)
-	return i, err
+// Lists the secrets of the keys, the newest first.
+func (q *Queries) KeySecrets(ctx context.Context, keyIds []uuid.UUID) ([]KeySecretsRow, error) {
+	rows, err := q.db.Query(ctx, keySecrets, keyIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []KeySecretsRow
+	for rows.Next() {
+		var i KeySecretsRow
+		if err := rows.Scan(
+			&i.KeyID,
+			&i.Begins,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.UsedAt,
+			&i.Expired,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const limitTurn = `-- name: LimitTurn :one
@@ -3507,7 +3928,8 @@ join agents on agents.id = sessions.agent_id
 where callers.session_id = $1 and calls.id < $2::uuid
     and agents.deleted_at is null
     and (agents.space_id = any($3::uuid[]) or agents.space_id = any($4::uuid[]) and sessions.owner_id = $5::uuid)
-order by calls.id desc limit $6
+    and ($6::uuid[] is null or agents.id = any($6::uuid[]))
+order by calls.id desc limit $7
 `
 
 type ListCallsParams struct {
@@ -3516,6 +3938,7 @@ type ListCallsParams struct {
 	OpenIds   []uuid.UUID
 	SpaceIds  []uuid.UUID
 	OwnerID   uuid.UUID
+	AgentIds  []uuid.UUID
 	Count     int32
 }
 
@@ -3526,8 +3949,8 @@ type ListCallsRow struct {
 
 // Lists the turns that the agent of the session began, with IDs below @before,
 // newest first: in the owner's sessions with agents of the spaces, and in all with
-// agents of the spaces that are open to read. A call has the root of its caller, by
-// which calls are indexed.
+// agents of the spaces that are open to read, but only with some of the agents if any
+// are given. A call has the root of its caller, by which calls are indexed.
 func (q *Queries) ListCalls(ctx context.Context, arg ListCallsParams) ([]ListCallsRow, error) {
 	rows, err := q.db.Query(ctx, listCalls,
 		arg.SessionID,
@@ -3535,6 +3958,7 @@ func (q *Queries) ListCalls(ctx context.Context, arg ListCallsParams) ([]ListCal
 		arg.OpenIds,
 		arg.SpaceIds,
 		arg.OwnerID,
+		arg.AgentIds,
 		arg.Count,
 	)
 	if err != nil {
@@ -3792,6 +4216,63 @@ func (q *Queries) ListHistoryRequests(ctx context.Context, ids []uuid.UUID) ([]T
 			&i.Reply,
 			&i.ResolvedSeq,
 			&i.Cancelled,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listKeys = `-- name: ListKeys :many
+select keys.principal_id, keys.space_id, keys.name, keys.role, keys.agents, keys.max_active_sessions, keys.created_by, keys.created_at, keys.updated_at, keys.revoked_at, keys.emptied_at, coalesce(makers.kind, '')::text as maker_kind, coalesce(makers.name, '')::text as maker,
+       coalesce((select max(identities.issued_at) from identities where identities.principal_id = keys.created_by), '0001-01-01 00:00:00+00')::timestamptz as maker_active_at
+from keys left join principals makers on makers.id = keys.created_by
+where keys.space_id = $1 and keys.revoked_at is null and ($2::text is null or keys.name = $2::text)
+order by keys.name
+`
+
+type ListKeysParams struct {
+	SpaceID uuid.UUID
+	Name    *string
+}
+
+type ListKeysRow struct {
+	Key           Key
+	MakerKind     string
+	Maker         string
+	MakerActiveAt time.Time
+}
+
+// Lists the keys of the space, or only the one of the name, each with who made it and
+// when they signed in last.
+func (q *Queries) ListKeys(ctx context.Context, arg ListKeysParams) ([]ListKeysRow, error) {
+	rows, err := q.db.Query(ctx, listKeys, arg.SpaceID, arg.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListKeysRow
+	for rows.Next() {
+		var i ListKeysRow
+		if err := rows.Scan(
+			&i.Key.PrincipalID,
+			&i.Key.SpaceID,
+			&i.Key.Name,
+			&i.Key.Role,
+			&i.Key.Agents,
+			&i.Key.MaxActiveSessions,
+			&i.Key.CreatedBy,
+			&i.Key.CreatedAt,
+			&i.Key.UpdatedAt,
+			&i.Key.RevokedAt,
+			&i.Key.EmptiedAt,
+			&i.MakerKind,
+			&i.Maker,
+			&i.MakerActiveAt,
 		); err != nil {
 			return nil, err
 		}
@@ -5357,6 +5838,64 @@ func (q *Queries) LockAgentSessions(ctx context.Context, agentID uuid.UUID) ([]u
 	return items, nil
 }
 
+const lockKey = `-- name: LockKey :one
+select principal_id, space_id, name, role, agents, max_active_sessions, created_by, created_at, updated_at, revoked_at, emptied_at from keys where principal_id = $1 for update
+`
+
+// Locks the key until the transaction ends. What it was sending is there by then, and
+// no more comes.
+func (q *Queries) LockKey(ctx context.Context, id uuid.UUID) (Key, error) {
+	row := q.db.QueryRow(ctx, lockKey, id)
+	var i Key
+	err := row.Scan(
+		&i.PrincipalID,
+		&i.SpaceID,
+		&i.Name,
+		&i.Role,
+		&i.Agents,
+		&i.MaxActiveSessions,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RevokedAt,
+		&i.EmptiedAt,
+	)
+	return i, err
+}
+
+const lockKeySessions = `-- name: LockKeySessions :many
+select sessions.id from sessions
+where sessions.agent_id in (select agents.id from agents where agents.space_id = $1) and sessions.owner_id = $2
+  and sessions.ended_at is null
+for update
+`
+
+type LockKeySessionsParams struct {
+	SpaceID uuid.UUID
+	KeyID   uuid.UUID
+}
+
+// As LockAgentSessions does. A key has sessions only in its space.
+func (q *Queries) LockKeySessions(ctx context.Context, arg LockKeySessionsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockKeySessions, arg.SpaceID, arg.KeyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockSession = `-- name: LockSession :one
 select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where id = $1 for update
 `
@@ -5410,22 +5949,29 @@ func (q *Queries) LockSpace(ctx context.Context, name string) error {
 }
 
 const lockTurnForAnswer = `-- name: LockTurnForAnswer :one
-select t.record_revision, s.owner_id
-from turns t join sessions s on s.id = t.session_id
+select t.record_revision, t.session_id, s.owner_id, owner.kind as owner_kind
+from turns t join sessions s on s.id = t.session_id join principals owner on owner.id = s.owner_id
 where t.id = $1 and t.state = 'running' and t.ended_at is null and t.cancel_requested_at is null and t.failure_reason is null
 for update of t
 `
 
 type LockTurnForAnswerRow struct {
 	RecordRevision int64
+	SessionID      uuid.UUID
 	OwnerID        uuid.UUID
+	OwnerKind      string
 }
 
 // Serialize acceptance with checkpoints before reading the latest requests.
 func (q *Queries) LockTurnForAnswer(ctx context.Context, id uuid.UUID) (LockTurnForAnswerRow, error) {
 	row := q.db.QueryRow(ctx, lockTurnForAnswer, id)
 	var i LockTurnForAnswerRow
-	err := row.Scan(&i.RecordRevision, &i.OwnerID)
+	err := row.Scan(
+		&i.RecordRevision,
+		&i.SessionID,
+		&i.OwnerID,
+		&i.OwnerKind,
+	)
 	return i, err
 }
 
@@ -5481,7 +6027,7 @@ with used as materialized (
     select session_id, principal_id from used_worker_places where $2::int > 0 and principal_id <> $3::uuid
 ), full_senders as (
     select principal_id from used
-    group by principal_id having count(distinct session_id) >= $2::int and not bool_or(
+    group by principal_id having count(distinct session_id) >= nullif(aviary_places_of(principal_id, $4::int, $2::int), 0) and not bool_or(
         session_id in (select session_id from turns where ended_at is null and waiting_since is not null))
 ), eligible as (
     select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
@@ -5527,8 +6073,9 @@ order by position, queued_since, turn_id
 
 type NextTurnsParams struct {
 	Max       int32
-	Places    int32
+	Most      int32
 	Unlimited uuid.UUID
+	Anyones   int32
 }
 
 type NextTurnsRow struct {
@@ -5546,11 +6093,17 @@ type NextTurnsRow struct {
 // Take one head per sender before second heads, separately in each group.
 // A successful dispatch moves even an old backlog behind waiting peers
 // on the next read, including a read by another Supervisor. Leave out the
-// senders whose sessions hold all places that one may have, or trying each
-// of them delays everyone else. A turn that waits for a person in one of
-// these places can give it up to another, so try its sender.
+// senders whose sessions hold all places that theirs may have, or trying each
+// of them delays everyone else, unless the most that one may have is not known
+// and zero. A turn that waits for a person in one of these places can give it
+// up to another, so try its sender.
 func (q *Queries) NextTurns(ctx context.Context, arg NextTurnsParams) ([]NextTurnsRow, error) {
-	rows, err := q.db.Query(ctx, nextTurns, arg.Max, arg.Places, arg.Unlimited)
+	rows, err := q.db.Query(ctx, nextTurns,
+		arg.Max,
+		arg.Most,
+		arg.Unlimited,
+		arg.Anyones,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -5688,7 +6241,7 @@ func (q *Queries) PersonKnownAs(ctx context.Context, arg PersonKnownAsParams) (P
 }
 
 const placeHolders = `-- name: PlaceHolders :many
-select sessions.id, agents.name as agent, spaces.name as space, sessions.title, array_agg(distinct p.held_by)::text[] as held_by
+select sessions.id, sessions.agent_id, agents.name as agent, spaces.name as space, sessions.title, array_agg(distinct p.held_by)::text[] as held_by
 from used_worker_places p
 join sessions on sessions.id = p.session_id
 join agents on agents.id = sessions.agent_id
@@ -5699,11 +6252,12 @@ order by sessions.id
 `
 
 type PlaceHoldersRow struct {
-	ID     uuid.UUID
-	Agent  string
-	Space  string
-	Title  string
-	HeldBy []string
+	ID      uuid.UUID
+	AgentID uuid.UUID
+	Agent   string
+	Space   string
+	Title   string
+	HeldBy  []string
 }
 
 // Lists the sessions whose work holds the principal's places, and by what.
@@ -5718,6 +6272,7 @@ func (q *Queries) PlaceHolders(ctx context.Context, principalID uuid.UUID) ([]Pl
 		var i PlaceHoldersRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.AgentID,
 			&i.Agent,
 			&i.Space,
 			&i.Title,
@@ -5731,6 +6286,23 @@ func (q *Queries) PlaceHolders(ctx context.Context, principalID uuid.UUID) ([]Pl
 		return nil, err
 	}
 	return items, nil
+}
+
+const placesOf = `-- name: PlacesOf :one
+select aviary_places_of($1::uuid, $2::int, $3::int)::int
+`
+
+type PlacesOfParams struct {
+	PrincipalID uuid.UUID
+	Anyones     int32
+	Most        int32
+}
+
+func (q *Queries) PlacesOf(ctx context.Context, arg PlacesOfParams) (int32, error) {
+	row := q.db.QueryRow(ctx, placesOf, arg.PrincipalID, arg.Anyones, arg.Most)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const publishQuarantines = `-- name: PublishQuarantines :exec
@@ -6496,58 +7068,60 @@ func (q *Queries) ResolveTurnRequest(ctx context.Context, arg ResolveTurnRequest
 	return result.RowsAffected(), nil
 }
 
-const roleIn = `-- name: RoleIn :one
-select coalesce(max(found.role)::text, '')::text from (
-    select members.role from members where members.space_id = $1 and members.principal_id = $2::uuid
-    union all
-    select members.role from members where members.space_id = $1 and members.name = any($3::text[]) and members.principal_id is null
-) found
+const revokeKey = `-- name: RevokeKey :one
+update keys set revoked_at = now() where space_id = $1 and name = $2 and revoked_at is null returning principal_id, space_id, name, role, agents, max_active_sessions, created_by, created_at, updated_at, revoked_at, emptied_at
 `
 
-type RoleInParams struct {
+type RevokeKeyParams struct {
 	SpaceID uuid.UUID
-	Caller  uuid.UUID
-	Names   []string
+	Name    string
 }
 
-// Returns the role that the space gives the caller, or an empty one. Each way to it has
-// an index of its own.
-func (q *Queries) RoleIn(ctx context.Context, arg RoleInParams) (string, error) {
-	row := q.db.QueryRow(ctx, roleIn, arg.SpaceID, arg.Caller, arg.Names)
-	var column_1 string
-	err := row.Scan(&column_1)
-	return column_1, err
+func (q *Queries) RevokeKey(ctx context.Context, arg RevokeKeyParams) (Key, error) {
+	row := q.db.QueryRow(ctx, revokeKey, arg.SpaceID, arg.Name)
+	var i Key
+	err := row.Scan(
+		&i.PrincipalID,
+		&i.SpaceID,
+		&i.Name,
+		&i.Role,
+		&i.Agents,
+		&i.MaxActiveSessions,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RevokedAt,
+		&i.EmptiedAt,
+	)
+	return i, err
 }
 
-const rolesOf = `-- name: RolesOf :many
-select found.space_id, max(found.role)::text as role from (
-    select members.space_id, members.role from members where members.principal_id = $1::uuid
-    union all
-    select members.space_id, members.role from members where members.name = any($2::text[]) and members.principal_id is null
-) found group by found.space_id
+const revokeKeys = `-- name: RevokeKeys :many
+update keys set revoked_at = now() where space_id = $1 and revoked_at is null returning principal_id, space_id, name, role, agents, max_active_sessions, created_by, created_at, updated_at, revoked_at, emptied_at
 `
 
-type RolesOfParams struct {
-	Caller uuid.UUID
-	Names  []string
-}
-
-type RolesOfRow struct {
-	SpaceID uuid.UUID
-	Role    string
-}
-
-// Lists the spaces that give the caller a role.
-func (q *Queries) RolesOf(ctx context.Context, arg RolesOfParams) ([]RolesOfRow, error) {
-	rows, err := q.db.Query(ctx, rolesOf, arg.Caller, arg.Names)
+func (q *Queries) RevokeKeys(ctx context.Context, spaceID uuid.UUID) ([]Key, error) {
+	rows, err := q.db.Query(ctx, revokeKeys, spaceID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []RolesOfRow
+	var items []Key
 	for rows.Next() {
-		var i RolesOfRow
-		if err := rows.Scan(&i.SpaceID, &i.Role); err != nil {
+		var i Key
+		if err := rows.Scan(
+			&i.PrincipalID,
+			&i.SpaceID,
+			&i.Name,
+			&i.Role,
+			&i.Agents,
+			&i.MaxActiveSessions,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.RevokedAt,
+			&i.EmptiedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -6558,13 +7132,39 @@ func (q *Queries) RolesOf(ctx context.Context, arg RolesOfParams) ([]RolesOfRow,
 	return items, nil
 }
 
+const revokedKeys = `-- name: RevokedKeys :many
+select principal_id from keys where revoked_at is not null and emptied_at is null order by revoked_at
+`
+
+// Lists the revoked keys that may have sessions that have not ended.
+func (q *Queries) RevokedKeys(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, revokedKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var principal_id uuid.UUID
+		if err := rows.Scan(&principal_id); err != nil {
+			return nil, err
+		}
+		items = append(items, principal_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const runningMcpServer = `-- name: RunningMcpServer :one
 with caller as materialized (select aviary_caller($1::uuid)::uuid as id)
 select caller.id as turn_id, agents.name as agent, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       sessions.owner_id, coalesce(owner.issuer, '')::text as issuer, coalesce(owner.subject, '')::text as subject,
+       sessions.owner_id, coalesce(owner.issuer, '')::text as issuer, coalesce(owner.subject, '')::text as subject, coalesce(owning.name, '')::text as key_name,
        mcp_servers.space_id, mcp_servers.name, mcp_servers.transport, mcp_servers.url, mcp_servers.auth, mcp_servers.headers, mcp_servers.command, mcp_servers.args, mcp_servers.env, mcp_servers.declared, mcp_servers.created_at, mcp_servers.updated_at
 from sessions cross join caller
 left join identities owner on owner.principal_id = sessions.owner_id
+left join keys owning on owning.principal_id = sessions.owner_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 join mcp_servers on mcp_servers.space_id = agents.space_id
@@ -6587,6 +7187,7 @@ type RunningMcpServerRow struct {
 	OwnerID   uuid.UUID
 	Issuer    string
 	Subject   string
+	KeyName   string
 	McpServer McpServer
 }
 
@@ -6602,6 +7203,7 @@ func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerPara
 		&i.OwnerID,
 		&i.Issuer,
 		&i.Subject,
+		&i.KeyName,
 		&i.McpServer.SpaceID,
 		&i.McpServer.Name,
 		&i.McpServer.Transport,
@@ -6621,10 +7223,11 @@ func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerPara
 const runningProvider = `-- name: RunningProvider :one
 with caller as materialized (select aviary_caller($1::uuid)::uuid as id)
 select caller.id as turn_id, agents.name as agent, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       sessions.owner_id, coalesce(owner.issuer, '')::text as issuer, coalesce(owner.subject, '')::text as subject,
+       sessions.owner_id, coalesce(owner.issuer, '')::text as issuer, coalesce(owner.subject, '')::text as subject, coalesce(owning.name, '')::text as key_name,
        providers.space_id, providers.name, providers.url, providers.auth, providers.api_key, providers.headers, providers.declared, providers.created_at, providers.updated_at
 from sessions cross join caller
 left join identities owner on owner.principal_id = sessions.owner_id
+left join keys owning on owning.principal_id = sessions.owner_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 join session_receivers harness on harness.session_id = sessions.id
@@ -6640,6 +7243,7 @@ type RunningProviderRow struct {
 	OwnerID  uuid.UUID
 	Issuer   string
 	Subject  string
+	KeyName  string
 	Provider Provider
 }
 
@@ -6657,6 +7261,7 @@ func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Run
 		&i.OwnerID,
 		&i.Issuer,
 		&i.Subject,
+		&i.KeyName,
 		&i.Provider.SpaceID,
 		&i.Provider.Name,
 		&i.Provider.Url,
@@ -6713,10 +7318,11 @@ select coalesce(sessions.sandbox, '')::text as sandbox, agents.name as agent, sp
        coalesce(case when r.session_id is null then turns.id else aviary_caller(sessions.id) end,
                 '00000000-0000-0000-0000-000000000000')::uuid as turn_id,
        (turns.id is not null or r.session_id is not null)::boolean as active,
-       sessions.owner_id, coalesce(owner.issuer, '')::text as issuer, coalesce(owner.subject, '')::text as subject,
+       sessions.owner_id, coalesce(owner.issuer, '')::text as issuer, coalesce(owner.subject, '')::text as subject, coalesce(owning.name, '')::text as key_name,
        (case providers.auth when 'user_token' then providers.url else '' end)::text as token_url
 from sessions
 left join identities owner on owner.principal_id = sessions.owner_id
+left join keys owning on owning.principal_id = sessions.owner_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 left join session_receivers harness on harness.session_id = sessions.id
@@ -6736,6 +7342,7 @@ type SandboxOriginRow struct {
 	OwnerID  uuid.UUID
 	Issuer   string
 	Subject  string
+	KeyName  string
 	TokenUrl string
 }
 
@@ -6754,6 +7361,7 @@ func (q *Queries) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (Sandb
 		&i.OwnerID,
 		&i.Issuer,
 		&i.Subject,
+		&i.KeyName,
 		&i.TokenUrl,
 	)
 	return i, err
@@ -7530,6 +8138,29 @@ func (q *Queries) TaskWindow(ctx context.Context, arg TaskWindowParams) (TaskWin
 	return i, err
 }
 
+const touchKey = `-- name: TouchKey :one
+update keys set updated_at = now() where principal_id = $1 returning principal_id, space_id, name, role, agents, max_active_sessions, created_by, created_at, updated_at, revoked_at, emptied_at
+`
+
+func (q *Queries) TouchKey(ctx context.Context, id uuid.UUID) (Key, error) {
+	row := q.db.QueryRow(ctx, touchKey, id)
+	var i Key
+	err := row.Scan(
+		&i.PrincipalID,
+		&i.SpaceID,
+		&i.Name,
+		&i.Role,
+		&i.Agents,
+		&i.MaxActiveSessions,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RevokedAt,
+		&i.EmptiedAt,
+	)
+	return i, err
+}
+
 const turnSeq = `-- name: TurnSeq :one
 select seq from turns where id = $1 and session_id = $2
 `
@@ -7555,6 +8186,32 @@ where sessions.agent_id = $1 and turns.ended_at is null and turns.cancel_request
 // Lists the turns of the agent that nobody has asked to stop.
 func (q *Queries) UnfinishedTurnsOfAgent(ctx context.Context, agentID uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, unfinishedTurnsOfAgent, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const unfinishedTurnsOfKey = `-- name: UnfinishedTurnsOfKey :many
+select turns.id from turns join sessions on sessions.id = turns.session_id
+where sessions.owner_id = $1 and turns.ended_at is null and turns.cancel_requested_at is null
+`
+
+// Lists the turns of the key that nobody has asked to stop.
+func (q *Queries) UnfinishedTurnsOfKey(ctx context.Context, keyID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, unfinishedTurnsOfKey, keyID)
 	if err != nil {
 		return nil, err
 	}
@@ -7646,6 +8303,49 @@ func (q *Queries) UpsertTurnItems(ctx context.Context, arg UpsertTurnItemsParams
 		arg.Digests,
 	)
 	return err
+}
+
+const useKey = `-- name: UseKey :one
+with used as (
+    update key_secrets set used_at = now()
+    from keys where keys.principal_id = key_secrets.key_id and keys.revoked_at is null and key_secrets.hash = $1
+        and (key_secrets.used_at is null or key_secrets.used_at < now() - interval '1 minute')
+        and (key_secrets.expires_at is null or key_secrets.expires_at > now())
+)
+select keys.principal_id, keys.space_id, keys.name, keys.role, keys.agents, keys.max_active_sessions, keys.created_by, keys.created_at, keys.updated_at, keys.revoked_at, keys.emptied_at, spaces.name as space, key_secrets.expires_at, coalesce(key_secrets.expires_at <= now(), false)::boolean as expired
+from key_secrets join keys on keys.principal_id = key_secrets.key_id join spaces on spaces.id = keys.space_id
+where key_secrets.hash = $1
+`
+
+type UseKeyRow struct {
+	Key       Key
+	Space     string
+	ExpiresAt *time.Time
+	Expired   bool
+}
+
+// Returns the key that has the secret, also one that is revoked or whose secret has
+// expired, and notes when it was used, at most once a minute.
+func (q *Queries) UseKey(ctx context.Context, hash []byte) (UseKeyRow, error) {
+	row := q.db.QueryRow(ctx, useKey, hash)
+	var i UseKeyRow
+	err := row.Scan(
+		&i.Key.PrincipalID,
+		&i.Key.SpaceID,
+		&i.Key.Name,
+		&i.Key.Role,
+		&i.Key.Agents,
+		&i.Key.MaxActiveSessions,
+		&i.Key.CreatedBy,
+		&i.Key.CreatedAt,
+		&i.Key.UpdatedAt,
+		&i.Key.RevokedAt,
+		&i.Key.EmptiedAt,
+		&i.Space,
+		&i.ExpiresAt,
+		&i.Expired,
+	)
+	return i, err
 }
 
 const waited = `-- name: Waited :one

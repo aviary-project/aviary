@@ -116,6 +116,23 @@ func (r Rules) CheckMember(member store.Member) error {
 	return nil
 }
 
+// maxActiveSessions is the most that a key can be let have at work at once.
+const maxActiveSessions = 100_000
+
+// CheckKey returns why a space cannot have the key, if it cannot. None has the role that
+// gives others access: one that leaked would leave more behind than itself.
+func (r Rules) CheckKey(key store.Key) error {
+	switch {
+	case key.Role != store.RoleUser && key.Role != store.RoleEditor:
+		return errors.New("the role of a key is user or editor")
+	case key.Agents != nil && key.Role != store.RoleUser:
+		return errors.New("only a key with the role user is narrowed to agents: an editor can change all")
+	case key.MaxActiveSessions < 0 || key.MaxActiveSessions > maxActiveSessions:
+		return fmt.Errorf("max_active_sessions is from 1 to %d, or left out for as many as a person's", maxActiveSessions)
+	}
+	return nil
+}
+
 // CheckSecretStore returns why a space cannot have the secret store, if it
 // cannot.
 func (r Rules) CheckSecretStore(from store.SecretStore) error {

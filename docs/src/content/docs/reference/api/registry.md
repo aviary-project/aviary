@@ -1,6 +1,6 @@
 ---
 title: Registry
-description: The requests that create and delete spaces, decide who uses them, register secret stores, model providers, MCP servers and agents, list the harnesses, and read the audit log.
+description: The requests that create and delete spaces, decide who uses them, make their keys, register secret stores, model providers, MCP servers and agents, list the harnesses, and read the audit log.
 ---
 
 Secret stores, model providers, MCP servers and agents are registered in a
@@ -27,7 +27,7 @@ installation's values name them:
 
 ```json
 {"editable": true, "spaces": [
-  {"name": "default", "created_at": "2026-12-01T09:00:00Z", "editable": ["members", "secret_stores", "model_providers", "mcp_servers", "agents"], "role": "user"},
+  {"name": "default", "created_at": "2026-12-01T09:00:00Z", "editable": ["members", "secret_stores", "model_providers", "mcp_servers", "agents", "keys"], "role": "user"},
   {"name": "team-a", "created_at": "2026-12-01T09:00:00Z", "declared": true, "editable": ["agents"], "role": "owner", "owners": [{"group": "team-a-leads"}]}
 ]}
 ```
@@ -92,6 +92,45 @@ name or a group, whatever its case:
 | `people` | How many of the group have signed in. |
 | `role`, `by` | The greatest role that the space gives them already, and the member by which it does. |
 
+### Keys
+
+A space's [keys](../../operate/sign-in.md#keys-of-a-space) call the API as
+themselves.
+
+| Request | Does |
+| --- | --- |
+| `GET /v1/spaces/{space}/keys` | Lists the keys that are not revoked, in the order of their names, as `keys`. `max_active_sessions` is how many of a key's sessions can be at work at once if it does not say so itself. |
+| `GET /v1/spaces/{space}/keys/{name}` | Returns the key. |
+| `PUT /v1/spaces/{space}/keys/{name}` | Makes the key, or changes the one of the name, as for a [member](#members). Only the response that makes it has the `secret`. |
+| `POST /v1/spaces/{space}/keys/{name}/rotate` | Gives the key another `secret`, which only the response has. |
+| `DELETE /v1/spaces/{space}/keys/{name}` | Revokes the key, stops its turns, and ends its sessions. `204 No Content`. |
+| `GET /v1/keys` | Lists the keys of all spaces, newest first: those with the text `q` in their names, or whose secrets begin with it. It takes `limit` and `before`, as the [audit log](#audit-log) does. |
+
+```json
+{"space": "default", "name": "slack-bot", "role": "user", "agents": ["reviewer"], "id": "0193a8a4-2b7e-7c10-8f42-1d9e5a6b3c07", "begins": "avk_3fK9", "expires_at": "2027-03-01T09:00:00Z", "used_at": "2026-12-05T14:17:00Z", "created_by": {"id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714", "kind": "person", "name": "Ada Kim"}, "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-01T09:00:00Z"}
+```
+
+| Field | |
+| --- | --- |
+| `space`, `name` | Those of the path, which a request may leave out. A name has at most 63 characters. |
+| `role` | Required. `user` or `editor`. |
+| `agents` | The names of the only agents that the key may use, also through each other. All if left out. Only for the role `user`. |
+| `max_active_sessions` | How many of the key's sessions can be [at work](../configuration.md#per-sender-limits) at once. As many as a person's if left out. |
+| `expires_at` | When the secret expires. Never if left out as the key is made. Only a rotation changes it. |
+| `secret` | The key itself, to send as the bearer token. |
+| `id` | The key's ID as a [caller](./overview.md#who-calls). |
+| `begins`, `used_at` | How the secret begins, and when it was last used, to the minute. |
+| `replaced` | The secrets before a rotation that still work, each with its `begins`, `expires_at` and `used_at`. |
+| `created_by`, `creator_active_at` | Who made the key, and when that person last got a token from the identity provider. |
+
+A rotation takes the next secret's `expires_at`, never if left out, and
+`end_now` to end the secrets before it at once, which else work for 24 more
+hours:
+
+```json
+{"expires_at": "2027-06-01T09:00:00Z", "end_now": true}
+```
+
 ### Secret stores
 
 The values of a space's model providers and MCP servers can name the keys of
@@ -143,7 +182,7 @@ data: {"kind": "mcp_server", "name": "search"}
 
 | Event | |
 | --- | --- |
-| `space` | The space as `GET /v1/spaces` lists it to the caller, as it, one of its members or one of its secret stores changes. |
+| `space` | The space as `GET /v1/spaces` lists it to the caller, as it, one of its members, one of its keys or one of its secret stores changes. |
 | `agent` | An [agent](#agents), as it is registered or changes. |
 | `model_provider`, `mcp_server` | A [model provider](#model-providers) or an [MCP server](#mcp-servers), likewise, for editors and owners. |
 | `session` | A session that the caller reads, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
@@ -154,13 +193,13 @@ shows after the stream opens, and again whenever it opens another, and takes
 the newest of each. Changes that come at once can come in any order. The
 stream sends a comment when it has been silent for a while, and ends after
 about five minutes, so that the next one checks the caller's token and roles
-again, when the caller's role in the space changes, when the client falls
-behind, when the Supervisor may have missed changes and when it stops:
-connect again.
+again, when the caller's role in the space or the agents of its [key](#keys)
+change, when the client falls behind, when the Supervisor may have missed changes
+and when it stops: connect again.
 
 ### Changes by others
 
-`GET` of one member, secret store, model provider, MCP server or agent
+`GET` of one member, key, secret store, model provider, MCP server or agent
 sends its version in the `ETag` header, which changes with its `updated_at`.
 A `PUT` that sends the version back in `If-Match` replaces the resource only
 if no one replaced it since, and is refused with `412 changed` otherwise: read
@@ -339,7 +378,7 @@ A2A is `/a2a/spaces/{space}/agents/{agent}`: see [A2A](./a2a.md).
 
 The [audit log](../../operate/observability.md#the-audit-log) tells who
 created, changed and deleted spaces and what they hold, and who stopped, ended
-or deleted the session of someone else.
+or deleted the session of someone else or answered in it.
 
 | Request | Does |
 | --- | --- |
@@ -374,8 +413,8 @@ or deleted the session of someone else.
 | `by` | Who did it. |
 | `credential` | If `by` used a [master key](../../operate/sign-in.md#master-keys), its name. |
 | `resource` | In place of `by`, the resource that declares what changed, by its kind and name in the space's namespace, such as `Agent/reviewer`. The audit log of the Kubernetes cluster tells who changed the resource. |
-| `action` | `create`, `update` or `delete`. For a session, `stop` for a turn or background work, `end`, or `delete` for its record. |
-| `kind`, `name` | What it was done to: one of the `spaces`, `members`, `secret_stores`, `model_providers`, `mcp_servers` or `agents`, by its name, which for a member is as in its path, such as `users/ada.kim`, or of the `sessions`, by its ID. |
+| `action` | `create`, `update` or `delete`. For a session, `stop` for a turn or background work, `answer` for what it asked, `end`, or `delete` for its record. |
+| `kind`, `name` | What it was done to: one of the `spaces`, `members`, `keys`, `secret_stores`, `model_providers`, `mcp_servers` or `agents`, by its name, which for a member is as in its path, such as `users/ada.kim`, or of the `sessions`, by its ID. |
 | `before`, `after` | The fields that changed, as they were and as they are, in the form in which `GET` of the resource shows them. |
 | `owner`, `agent` | For a session: its owner, and the name of its agent. |
 

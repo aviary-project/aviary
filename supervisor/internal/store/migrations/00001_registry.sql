@@ -48,9 +48,9 @@ create table secret_stores (
 create table principals (
     id uuid primary key,
     kind text not null,
-    -- What clients show: the name that a person's latest token had.
+    -- What clients show: the name that a person's latest token had, or a key's.
     name text not null,
-    constraint principals_kind check (kind in ('person', 'admin'))
+    constraint principals_kind check (kind in ('person', 'admin', 'key'))
 );
 insert into principals (id, kind, name) values ('00000000-0000-0000-0000-000000000001', 'admin', 'Administrator');
 
@@ -101,6 +101,48 @@ create table members (
 -- caller, whatever else the space has for members.
 create index members_name on members (name) include (space_id, role) where principal_id is null;
 create index members_person on members (principal_id, space_id) include (role) where principal_id is not null;
+
+-- The keys of spaces. Each is a principal of its own, whoever has it.
+create table keys (
+    principal_id uuid primary key references principals (id),
+    space_id uuid not null references spaces (id),
+    name text not null,
+    role space_role not null,
+    -- The names of the only agents that it may use, unless it may use all.
+    agents text[],
+    -- How many of its sessions can be at work at once, unless as many as a person's.
+    max_active_sessions integer,
+    created_by uuid references principals (id),
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    -- A revoked key leaves its name to another.
+    revoked_at timestamptz,
+    -- Set once the sessions of the revoked key have ended.
+    emptied_at timestamptz,
+
+    constraint keys_role check (role <> 'owner'),
+    constraint keys_agents check (agents is null or role = 'user' and cardinality(agents) > 0),
+    constraint keys_active_sessions check (max_active_sessions > 0),
+    constraint keys_emptied check (emptied_at is null or revoked_at is not null)
+);
+
+create unique index keys_name on keys (space_id, name) where revoked_at is null;
+create index keys_revoked on keys (revoked_at) where revoked_at is not null and emptied_at is null;
+
+-- The secrets with which a key calls. Only the hash of each is kept. A key that was
+-- rotated has the ones before for a while, too.
+create table key_secrets (
+    hash bytea primary key,
+    key_id uuid not null references keys (principal_id),
+    -- How it begins, by which people know which one it is.
+    begins text not null,
+    created_at timestamptz not null default clock_timestamp(),
+    expires_at timestamptz,
+    -- To the minute.
+    used_at timestamptz
+);
+
+create index key_secrets_key on key_secrets (key_id);
 
 -- With user_token authentication the sender's token supplies the credential. A
 -- key has one of value, sealed, secret and store, and so has each of the headers,
@@ -184,6 +226,14 @@ create unique index agents_name on agents (space_id, name) where deleted_at is n
 create index agents_named on agents (space_id, name, deleted_at);
 create index agents_deleted on agents (deleted_at, id) where deleted_at is not null and emptied_at is null;
 
+-- The agents of the space that have or had one of the names, or null for all if there
+-- are no names.
+create function aviary_agents_named(space uuid, names text[]) returns uuid[] language sql stable as $$
+    select case when names is not null then
+        array(select agents.id from agents where agents.space_id = space and agents.name = any(names) order by agents.id)
+    end
+$$;
+
 -- What was done to spaces and to what they hold, and by someone to the session of
 -- another. The transaction that does it adds the entry.
 create table audit (
@@ -214,9 +264,12 @@ create index audit_space on audit (space_id, id);
 
 -- +goose Down
 drop table audit;
+drop function aviary_agents_named(uuid, text[]);
 drop table agents;
 drop table mcp_servers;
 drop table providers;
+drop table key_secrets;
+drop table keys;
 drop table members;
 drop type space_role;
 drop table identities;

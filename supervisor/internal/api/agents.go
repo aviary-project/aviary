@@ -27,6 +27,7 @@ var agents = held[store.Agent, v1.Agent]{
 		return from.Agents(ctx, space.ID)
 	},
 	facts: func(agent store.Agent) (time.Time, bool) { return agent.UpdatedAt, agent.Declared },
+	seen:  func(access store.Access, agent store.Agent) bool { return access.Uses(agent.ID) },
 	given: (*api).agentOf, check: spaces.Rules.CheckAgent,
 	put: store.LockedSpace.PutAgent, drop: store.LockedSpace.DeleteAgent,
 	shown: func(_ *api, _ context.Context, space store.Space, all []store.Agent) ([]v1.Agent, error) {
@@ -57,14 +58,17 @@ func (a *api) agentOf(request v1.Agent, space store.Space, name string, had *sto
 // called returns what clients call the agent.
 func called(agent store.Agent) string { return cmp.Or(agent.DisplayName, agent.Name) }
 
-// agent returns the agent that the path names, if the caller may talk to it, and the
-// caller's role in its space. If there is none now, it returns the one of the name that
+// agent returns the agent that the path names, if the caller may talk to it, and what
+// its space gives the caller. If there is none now, it returns the one of the name that
 // was deleted last.
-func (a *api) agent(r *http.Request) (store.Agent, store.Role, error) {
-	space, role, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), talk)
+func (a *api) agent(r *http.Request) (store.Agent, store.Access, error) {
+	space, access, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), talk)
 	if err != nil {
-		return store.Agent{}, role, err
+		return store.Agent{}, access, err
 	}
 	agent, err := a.store.AgentNamed(r.Context(), space.ID, r.PathValue("agent"))
-	return agent, role, err
+	if err == nil && !access.Uses(agent.ID) {
+		err = store.ErrNotFound
+	}
+	return agent, access, err
 }

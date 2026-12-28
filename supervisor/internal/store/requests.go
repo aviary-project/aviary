@@ -237,8 +237,23 @@ func answeredRequest(ctx context.Context, q *db.Queries, turnID uuid.UUID, messa
 // AnswerTurnRequest accepts a validated answer for exactly requestID.
 // A retry returns the ID it originally answered, even if the caller has
 // since selected another request. Only the acceptance that ends a wait
-// returns its duration. A conflicting answer returns ErrChanged.
+// returns its duration. A conflicting answer returns ErrChanged, and one that is not
+// the session owner's ErrNotOwner, unless that is a key: another may answer for it,
+// which the audit log tells.
 func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, requestID string, answer turnrecord.Answer) (string, time.Duration, error) {
+	var answered string
+	var waited time.Duration
+	err := s.audited(ctx, func(tx pgx.Tx, trail *trail) (err error) {
+		answered, waited, err = answerTurnRequest(ctx, tx, trail, turnID, requestID, answer)
+		return err
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	return answered, waited, nil
+}
+
+func answerTurnRequest(ctx context.Context, tx pgx.Tx, trail *trail, turnID uuid.UUID, requestID string, answer turnrecord.Answer) (string, time.Duration, error) {
 	messageID, hash, err := turnrecord.AnswerIdentity(answer.Message, answer.By)
 	if err != nil {
 		return "", 0, err
@@ -253,19 +268,14 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 	if answer.By != nil {
 		params.AnsweredBy, _ = json.Marshal(answer.By)
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return "", 0, err
-	}
-	defer tx.Rollback(ctx)
-	q := s.queries.WithTx(tx)
+	q := trail.queries
 	locked, err := q.LockTurnForAnswer(ctx, turnID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", 0, ErrChanged
 	} else if err != nil {
 		return "", 0, err
 	}
-	if answer.By == nil || answer.By.ID != locked.OwnerID.String() {
+	if answer.By == nil || answer.By.ID != locked.OwnerID.String() && locked.OwnerKind != v1.KindKey {
 		return "", 0, ErrNotOwner
 	}
 	accepted, err := q.AcceptTurnAnswer(ctx, params)
@@ -305,11 +315,8 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 		}
 	}
 	waited, err := updateWait(ctx, q, turnID, requestID)
-	if err != nil {
-		return "", 0, err
+	if err == nil {
+		err = trail.did(ctx, v1.AuditAnswer, locked.SessionID)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", 0, err
-	}
-	return requestID, waited, nil
+	return requestID, waited, err
 }

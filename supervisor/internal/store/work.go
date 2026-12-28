@@ -208,9 +208,11 @@ type WorkApproval struct {
 	// given without.
 	Request json.RawMessage
 	Bodies  []v1.Body
-	// Option is the owner's answer. The harness has until ConfirmBy to take it.
+	// Option is the answer, which AnsweredBy gave. The harness has until ConfirmBy to
+	// take it.
 	Option                string
 	AnsweredAt, ConfirmBy *time.Time
+	AnsweredBy            Principal
 	// Outcome is "selected" or "cancelled" once the request is closed, or
 	// "unknown" if it was lost with its sandbox.
 	Outcome string
@@ -219,8 +221,10 @@ type WorkApproval struct {
 func (s *Store) approvals(ctx context.Context, which string, arguments ...any) ([]WorkApproval, error) {
 	rows, err := s.pool.Query(ctx, `select q.session_id, q.stream_id, q.request_seq, q.id,
 		coalesce(w.id, '00000000-0000-0000-0000-000000000000'), e.received_at, e.body, e.bodies,
-		coalesce(q.option_id, ''), q.answered_at, q.confirm_by, coalesce(q.outcome, '')
+		coalesce(q.option_id, ''), q.answered_at, q.confirm_by, coalesce(q.outcome, ''),
+		coalesce(answerer.id, '00000000-0000-0000-0000-000000000000'), coalesce(answerer.kind, ''), coalesce(answerer.name, '')
 		from session_questions q
+		left join principals answerer on answerer.id = q.answered_by
 		join session_events e on e.session_id = q.session_id and e.stream_id = q.stream_id and e.seq = q.request_seq
 		left join session_work w on w.session_id = q.session_id and w.stream_id = q.stream_id and w.start_seq = q.work
 		where q.session_id = $1 and `+which, arguments...)
@@ -231,7 +235,7 @@ func (s *Store) approvals(ctx context.Context, which string, arguments ...any) (
 		var a WorkApproval
 		var body []byte
 		if err := row.Scan(&a.Session, &a.Stream, &a.Seq, &a.ID, &a.Work, &a.AskedAt, &body, &a.Bodies,
-			&a.Option, &a.AnsweredAt, &a.ConfirmBy, &a.Outcome); err != nil {
+			&a.Option, &a.AnsweredAt, &a.ConfirmBy, &a.Outcome, &a.AnsweredBy.ID, &a.AnsweredBy.Kind, &a.AnsweredBy.Name); err != nil {
 			return a, err
 		}
 		var err error

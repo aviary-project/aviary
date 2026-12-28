@@ -10,12 +10,13 @@ records of its users and teams, and Aviary's API behind it.
 ## Authentication
 
 People can [sign in](./sign-in.md) to the API with the tokens of your
-identity providers, and an application's backend calls it with a service
-token of its own.
+identity providers, and an application's backend calls it with a
+[key of a space](./sign-in.md#keys-of-a-space).
 
-Without an identity provider, the API takes only
-[master keys](./sign-in.md#master-keys), which may do everything. Give one to
-the application or to a gateway, and never to its users:
+Without an identity provider, the API takes only keys. Give one to the
+application or to a gateway, and never to its users. An application that also
+creates spaces needs a [master key](./sign-in.md#master-keys), which may do
+everything.
 
 - **The application calls the API itself**, from its backend, through the
   Supervisors' Service. People sign in to the application, which decides
@@ -27,12 +28,12 @@ the application or to a gateway, and never to its users:
 Either way, set `supervisor.url` to the address at which clients reach the
 agents, which their Agent Cards name.
 
-With one service token, Aviary sees all users as one sender. Limit each user
-in the application, and change the
+With one key, Aviary sees all users as one sender. Limit each user in the
+application, and change the
 [per-sender limits](../reference/configuration.md#per-sender-limits):
 
-- Set `limits.maxActiveSessionsPerSender` and
-  `limits.maxQueuedTurnsPerSender` to `0`.
+- Give the key more sessions at work at once, with `--max-active-sessions`.
+- Set `limits.maxQueuedTurnsPerSender` to `0`.
 - Raise `limits.storageActionsPerMinute` and `limits.storageBytesPerMinute`
   for the number of users.
 
@@ -72,9 +73,9 @@ A client that knows only A2A can read each task's `history` with
 
 The egress gateway's [log](./egress.md#the-log) names the session and
 agent of every connection and request that leaves a sandbox, the turn if
-only one can have caused it, and the session's owner if they signed in.
-Otherwise, the application's own records of who sent each message
-name the user.
+only one can have caused it, and the person or the key that owns the session.
+For a key, the application's own records of who sent each message name the
+user.
 
 ## Metrics
 

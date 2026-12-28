@@ -27,7 +27,13 @@ export function Account() {
           <Avatar large name={name} />
           <div>
             <b>{name}</b>
-            <span>{me.issuer ? host(me.issuer) : "Master key"}</span>
+            <span>
+              {me.issuer
+                ? host(me.issuer)
+                : me.kind === "key"
+                  ? "Key"
+                  : "Master key"}
+            </span>
           </div>
           {signIn.signedIn && <Button onClick={signOut}>Sign out</Button>}
         </div>

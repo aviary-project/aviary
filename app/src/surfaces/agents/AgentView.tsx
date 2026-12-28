@@ -9,7 +9,7 @@ import { type CSSProperties, useState } from "react";
 import { agentPath, displayName } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
-import { useApi, useMe, useSignIn, useSpace } from "../../shell/queries.ts";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { changedBy, changes, editsIn } from "../../shell/roles.ts";
 import { Favorite } from "./Favorite.tsx";
 import { Bird } from "../../ui/Bird.tsx";
@@ -228,7 +228,6 @@ const examples = [
 // How a program calls the agent over A2A: its address, and what sends it a
 // message.
 function Connect({ address }: { address: string }) {
-  const { provider } = useSignIn();
   const [messageId] = useState(() => crypto.randomUUID?.());
   const [example, setExample] =
     useState<(typeof examples)[number]["value"]>("curl");
@@ -253,7 +252,7 @@ function Connect({ address }: { address: string }) {
       <pre className={styles.code}>{code}</pre>
       <ul className={styles.notes}>
         <li>
-          <code>TOKEN</code>: {provider ? "your sign-in token" : "a master key"}
+          <code>TOKEN</code>: a key of the space
         </li>
         {example === "curl" ? (
           <li>

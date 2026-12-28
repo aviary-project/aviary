@@ -101,11 +101,13 @@ stores, providers and MCP servers:
 
 ```yaml
 spec:
-  editable: [Agent]
+  editable: [Agent, Key]
 ```
 
 `editable: []` leaves nothing to change by hand. Without the field, or with
-nothing after its colon, people may change all.
+nothing after its colon, people may change all. No resource declares a
+[key](./sign-in.md#keys-of-a-space): without `Key`, nobody makes or changes keys
+in the space, but its owners can still revoke those that there are.
 
 What was registered by hand before stays in use. `ContentReady` names it until
 a resource declares it, or until you make its kind editable and delete it.
@@ -217,7 +219,8 @@ MCP servers that it uses, and its turns look them up in its space.
 `aviary spaces delete` deletes a space, and deleting its Space or its
 namespace deletes a declared one. Everything in it goes: the Supervisors
 cancel the running turns, end the sessions and delete their sandboxes,
-delete the agents, providers and MCP servers, and then delete the atespace.
+delete the agents, providers and MCP servers, revoke the keys, and then delete
+the atespace.
 This cannot be undone.
 
 In a new cluster that continues with the database of another, the spaces

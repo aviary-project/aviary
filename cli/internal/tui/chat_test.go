@@ -226,6 +226,30 @@ func TestFirstTaskNeedsApproval(t *testing.T) {
 	}
 }
 
+// Whoever owns the space answers in place of a key, but not of a person.
+func TestWhoAnswersInASession(t *testing.T) {
+	me := installation()["GET /v1/me"].(v1.Me)
+	person, key := v1.Principal{ID: "carol", Kind: v1.KindPerson, Name: "carol"}, v1.Principal{ID: "bot", Kind: v1.KindKey, Name: "bot"}
+	for _, test := range []struct {
+		owner v1.Principal
+		role  string
+		asked bool
+	}{{key, "owner", true}, {key, "editor", false}, {person, "owner", false}} {
+		me.Admin = false
+		s := newChat(&env{ctx: t.Context(), me: me}, v1.Space{Role: test.role}, v1.Agent{}, v1.Session{ID: "s1", Owner: test.owner})
+		task := taskOf("t1", "s1", 1, a2a.TaskStateWorking, "Clean up", test.owner.ID)
+		asks, err := structuredinput.NewRequestEvent(task, permission, permissionCall())
+		if err != nil {
+			t.Fatal(err)
+		}
+		task.Status = asks.Status
+		s.apply(&stream{}, task)
+		if (s.asking != nil) != test.asked || (s.reader() == "") != test.asked {
+			t.Errorf("an %s of the space is asked in the session of %s: %t, want %t", test.role, test.owner.Name, s.asking != nil, test.asked)
+		}
+	}
+}
+
 // When the agent's harness asks for permission, the conversation shows the
 // options in place of the input, and sends the one chosen.
 func TestAnApproval(t *testing.T) {

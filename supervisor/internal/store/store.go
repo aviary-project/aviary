@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -68,6 +69,8 @@ const (
 	// EndAgentDeleted is the end reason of a session whose agent was
 	// deleted.
 	EndAgentDeleted = "agent_deleted"
+	// EndKeyRevoked is the end reason of a session of a key that was revoked.
+	EndKeyRevoked = "key_revoked"
 )
 
 // Transports of MCP servers.
@@ -121,6 +124,24 @@ func RoleNamed(name string) Role {
 		}
 	}
 	return NoRole
+}
+
+// Access is what a space lets a member of it do, or a key.
+type Access struct {
+	Role Role
+	// Agents are the only agents that it may use, or nil for all: a key can be narrowed
+	// to some, of which there may be none by now.
+	Agents []uuid.UUID
+}
+
+// Uses reports whether the access is to the agent, too.
+func (a Access) Uses(agent uuid.UUID) bool {
+	return a.Agents == nil || slices.Contains(a.Agents, agent)
+}
+
+// Is reports whether the access is the same as the other.
+func (a Access) Is(other Access) bool {
+	return a.Role == other.Role && (a.Agents == nil) == (other.Agents == nil) && slices.Equal(a.Agents, other.Agents)
 }
 
 // Member gives a person, a service or a group a role in a space.
@@ -336,9 +357,9 @@ type Session struct {
 	// WaitingSince is set in a list ordered by it: when the session began to
 	// wait for an answer.
 	WaitingSince *time.Time
-	// EndReason is EndExpired or EndAgentDeleted if the session ended for
-	// that reason. It is empty if a caller ended the session, or the session
-	// has not ended.
+	// EndReason is EndExpired, EndAgentDeleted or EndKeyRevoked if the session
+	// ended for that reason. It is empty if a caller ended the session, or the
+	// session has not ended.
 	EndReason string
 	// Sandbox is the name of the session's sandbox, or empty if the session
 	// has none.

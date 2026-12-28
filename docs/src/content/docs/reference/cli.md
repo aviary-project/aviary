@@ -20,7 +20,7 @@ The command sends the [token or the key](../operate/sign-in.md) in the file at
 `--token-file`, or at `AVIARY_TOKEN_FILE`, or else in `~/.config/aviary/token`
 if it exists. `aviary login` writes the file, with a refresh token next to it,
 with which the command renews the token before it expires and when the API
-refuses it. The command reads the file for each request, so that a tool that
+refuses it, or with `--key` a key. The command reads the file for each request, so that a tool that
 renews the token can rewrite it.
 
 If the installation has no identity provider, and the command reaches it with
@@ -50,6 +50,7 @@ show the API's fields.
 | `aviary harnesses list` | Lists the harnesses that agents can use. |
 | `aviary spaces list`, `create`, `delete` | Lists the [spaces](../operate/spaces.md) that you see, with your role in each, creates one, or deletes one with all that is in it. |
 | `aviary members list`, `get`, `create`, `update`, `delete` | Decides [who uses the space](../operate/spaces.md#who-uses-a-space). A member's name is `users/` with a user name or `groups/` with a group. `create` and `update` take `--role`. |
+| `aviary keys list`, `get`, `create`, `update`, `rotate`, `delete`, `find` | Makes the [keys](../operate/sign-in.md#keys-of-a-space) of the space. `create` and `rotate` write the key to the standard output. `delete` revokes it. `find [<text>]` lists the keys of all spaces with the text in their names, or that begin with it. |
 | `aviary secret-stores list`, `get`, `create`, `update`, `delete`, `check` | Registers the [secret stores](../operate/spaces.md#secret-stores) of the space. `create` and `update` take `--address`, `--mount`, `--path` and `--token-file`. |
 | `aviary providers list`, `get`, `create`, `update`, `delete` | Registers [model providers](../use/model-providers.md). |
 | `aviary mcp list`, `get`, `create`, `update`, `delete` | Registers [MCP servers](../use/mcp-servers.md). |
@@ -61,7 +62,7 @@ show the API's fields.
 | `aviary shell <session> [-- <command>…]` | Opens a shell in the session's sandbox, or runs the command there, and exits with its exit code: see [Open a shell in the sandbox](../use/conversations.md#open-a-shell-in-the-sandbox). |
 | `aviary cp <session>:<path> <local>` | Copies a file or a folder out of the session's sandbox: see [Copy files out of the sandbox](../use/conversations.md#copy-files-out-of-the-sandbox). |
 | `aviary tui` | Opens a [terminal UI](../use/terminal-ui.md) over the installation. |
-| `aviary login` | Signs you in to the installation's identity provider and writes the token file. |
+| `aviary login` | Signs you in to the installation's identity provider and writes the token file. With `--key`, asks for a key, or reads it from the standard input, and writes that. |
 | `aviary logout` | Deletes the token file and its refresh token. |
 | `aviary whoami` | Shows who the API takes you for, whether you are an administrator, your roles in spaces, and the user name and groups that give you them. |
 
@@ -70,6 +71,15 @@ YAML or JSON, with `-f`, or `-` for the standard input. Without `-f`, `update` c
 what its flags give, and fails if someone else changes the resource
 meanwhile. A file with `updated_at`, as `get -o yaml` writes it, replaces the
 resource only if it has not changed since then.
+
+| Flags of `keys create`, `update` and `rotate` | |
+| --- | --- |
+| `--role` | `user` or `editor`. |
+| `--agent` | An agent that the key may use, and no other than those given. Repeatable, and replaces all of them. |
+| `--all-agents` | Of `update`: the key may use all agents. |
+| `--max-active-sessions` | How many of the key's sessions can be at work at once. `0` for as many as a person's. |
+| `--expires` | Of `create` and `rotate`: when the key expires, after days as `90d`, which is the default, on a date as `2027-03-31`, or `never`. |
+| `--end-now` | Of `rotate`: the secrets before it end at once. |
 
 | Flags of `providers create` and `update` | |
 | --- | --- |

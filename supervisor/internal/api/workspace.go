@@ -151,14 +151,11 @@ func (a *api) workspaceOf(r *http.Request, session store.Session) (*driver.Works
 	return workspace, workspaceRefusal(err)
 }
 
-// changed logs a change that a person made to the workspace of a session.
+// changed logs a change that the caller made to the workspace of a session.
 func changed(r *http.Request, session store.Session, what string, attributes ...any) {
 	ctx := r.Context()
 	attributes = append([]any{"session", session.ID}, attributes...)
-	if person := callerOf(ctx).person; person != nil {
-		attributes = append(attributes, "user", person.Subject, "issuer", person.Issuer)
-	}
-	slog.InfoContext(ctx, what, attributes...)
+	slog.InfoContext(ctx, what, append(attributes, callerOf(ctx).named()...)...)
 }
 
 // asDownload makes the response a download of a file with the name, so that

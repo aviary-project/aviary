@@ -55,9 +55,11 @@ type caller struct {
 	// person for whom an agent acts, as they signed in last.
 	person *auth.Caller
 	admin  bool
-	// key is the name of the master key that the request has, if it has one, and
-	// secret the key.
-	key, secret string
+	// key is the name of the key that the request has, if it has one, master or of a
+	// space, or for which an agent acts, and secret the key itself. space is the name of
+	// its space, and expires when it does, if it is one of a space.
+	key, secret, space string
+	expires            *time.Time
 	// busy is set if the request found no place.
 	busy atomic.Bool
 	// reads is whose session the request is about, unless it is the caller's own.
@@ -75,6 +77,17 @@ func (c *caller) kind() string {
 	return "unknown"
 }
 
+// named returns the attributes that name the caller in the log: a person, or a key.
+func (c *caller) named() []any {
+	switch {
+	case c.person != nil:
+		return []any{"user", c.person.Subject, "issuer", c.person.Issuer}
+	case c.key != "":
+		return []any{"credential", c.key}
+	}
+	return nil
+}
+
 // asMember returns by what the members of spaces name the caller.
 func (c *caller) asMember() store.Caller {
 	named := store.Caller{Principal: c.principal.ID}
@@ -86,7 +99,11 @@ func (c *caller) asMember() store.Caller {
 
 // author returns the caller as the audit log names who did something.
 func (c *caller) author() store.Author {
-	author := store.Author{Principal: c.principal, Credential: c.key}
+	author := store.Author{Principal: c.principal}
+	if c.admin {
+		// The key of a space is the principal itself.
+		author.Credential = c.key
+	}
 	if c.person != nil {
 		author.Identity = store.Identity{Issuer: c.person.Issuer, Subject: c.person.Subject}
 	}
@@ -115,7 +132,9 @@ func callingSession(ctx context.Context) (store.Session, bool) {
 
 var (
 	errNoCredential = refusal(http.StatusUnauthorized, "unauthenticated",
-		"the request needs a bearer token that the API takes: one of the installation's identity providers, or a master key")
+		"the request needs a bearer token that the API takes: one of the installation's identity providers, or a key")
+	errKeyExpired    = refusal(http.StatusUnauthorized, "unauthenticated", "the key has expired: an owner of its space can rotate it")
+	errKeyRevoked    = refusal(http.StatusUnauthorized, "unauthenticated", "the key is revoked")
 	errOnlyAdmins    = refusal(http.StatusForbidden, "forbidden", "only the installation's administrators may do this")
 	errNoOneToActFor = refusal(http.StatusForbidden, "forbidden", "the session owner does not match the installation's sign-in settings")
 	errAwayTooLong   = refusal(http.StatusForbidden, "forbidden",
@@ -138,15 +157,13 @@ func (a *api) logged(next http.Handler) http.Handler {
 		who := &caller{}
 		recorder := &recorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(recorder, r.WithContext(context.WithValue(r.Context(), callerKey{}, who)))
-		attributes := []any{
+		attributes := append([]any{
 			"method", r.Method, "path", r.URL.Path, "status", recorder.status, "duration", time.Since(began),
 			"caller", who.kind(),
-		}
-		if who.person != nil {
-			attributes = append(attributes, "user", who.person.Subject, "issuer", who.person.Issuer)
-		}
-		if who.key != "" {
-			attributes = append(attributes, "credential", who.key)
+		}, who.named()...)
+		if who.space != "" {
+			// Another space can have a key of the name.
+			attributes = append(attributes, "space", who.space)
 		}
 		if who.session != nil {
 			attributes = append(attributes, "session", who.session.ID, "root", who.session.RootID())
@@ -244,8 +261,8 @@ func (a *api) identify(next http.Handler) http.Handler {
 // key, since it came without a credential.
 const appHeader = "X-Aviary-App"
 
-// authenticate has the request be that of whom its bearer token names: a person,
-// or the administrator if it is a master key.
+// authenticate has the request be that of whom its bearer token names: a person, a key
+// of a space, or the administrator if it is a master key.
 func (a *api) authenticate(w http.ResponseWriter, r *http.Request, who *caller) error {
 	token := bearer(r)
 	if token == "" {
@@ -253,34 +270,60 @@ func (a *api) authenticate(w http.ResponseWriter, r *http.Request, who *caller) 
 		w.Header().Set("WWW-Authenticate", `Bearer realm="aviary"`)
 		return errNoCredential
 	}
-	refuse := func(reason string, attributes ...any) error {
+	refuse := func(why error, reason string, attributes ...any) error {
 		a.metrics.Unauthenticated(reason)
 		slog.InfoContext(r.Context(), "credential refused", append([]any{"reason", reason, "path", r.URL.Path}, attributes...)...)
 		w.Header().Set("WWW-Authenticate", `Bearer realm="aviary", error="invalid_token"`)
-		return errNoCredential
+		return why
 	}
 	if auth.IsJWT(token) {
 		if !a.signingIn() {
-			return refuse(metrics.WrongToken, "error", "the installation has no identity providers")
+			return refuse(errNoCredential, metrics.WrongToken, "error", "the installation has no identity providers")
 		}
 		person, err := a.callers.People.Caller(r.Context(), token)
 		if err != nil {
-			return refuse(metrics.WrongToken, "error", err)
+			return refuse(errNoCredential, metrics.WrongToken, "error", err)
 		}
 		return a.signIn(r.Context(), who, person)
 	}
-	name, err := a.callers.Master.Name(token)
-	switch {
+	switch err := a.byKey(r.Context(), who, token); {
+	case err == errNoCredential, err == errKeyExpired, err == errKeyRevoked:
+		// A key tells by how it begins which one it was.
+		return refuse(err, metrics.WrongKey, "begins", auth.Begins(token))
 	case err != nil:
 		return err
-	case name == "":
-		// A key tells by how it begins which one it was.
-		return refuse(metrics.WrongKey, "begins", token[:min(8, len(token)/4)])
 	case a.signingIn() && r.Header.Get(appHeader) != "":
 		// The app was there before people signed in. Whoever opens it now does.
-		return refuse(metrics.AppKey, "credential", name)
+		return refuse(errNoCredential, metrics.AppKey, "credential", who.key)
 	}
-	who.principal, who.admin, who.key, who.secret = store.Admin, true, name, token
+	return nil
+}
+
+// byKey has the request be that of the key: one of a space, which is a principal of its
+// own, or a master key, with which the administrator calls. It returns errNoCredential for
+// one that is neither.
+func (a *api) byKey(ctx context.Context, who *caller, secret string) error {
+	if auth.IsSecret(secret, auth.KeyPrefix) {
+		key, err := a.store.UseKey(store.ByUnknown(ctx), auth.HashOf(secret))
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return errNoCredential
+		case err != nil:
+			return err
+		case key.RevokedAt != nil:
+			return errKeyRevoked
+		case key.Secrets[0].Expired:
+			return errKeyExpired
+		}
+		who.principal, who.key, who.secret = key.Principal(), key.Name, secret
+		who.space, who.expires = key.SpaceName, key.Secrets[0].ExpiresAt
+		return nil
+	}
+	name, err := a.callers.Master.Name(secret)
+	if err != nil || name == "" {
+		return cmp.Or(err, error(errNoCredential))
+	}
+	who.principal, who.admin, who.key, who.secret = store.Admin, true, name, secret
 	return nil
 }
 
@@ -299,28 +342,31 @@ func (a *api) administers(person auth.Caller) bool {
 	return slices.ContainsFunc(person.Names(), func(name string) bool { return slices.Contains(a.callers.Admins, name) })
 }
 
-// actFor has the request of an agent be the owner's of its session, who has the names
+// actFor has the request of an agent be the owner's of its session. A person has the names
 // with which they signed in last, for a while after that. Their roles are those that
-// the names have by now.
+// the names have by now, and a key's that which it has.
 func (a *api) actFor(ctx context.Context, who *caller, owner uuid.UUID) error {
 	if owner == store.Admin.ID {
 		who.principal, who.admin = store.Admin, true
 		return nil
 	}
-	last, err := a.store.LastSignIn(ctx, owner, each(a.issuers(), func(issuer store.Issuer) string { return issuer.URL }))
+	principal, last, err := a.store.PrincipalFor(ctx, owner, each(a.issuers(), func(issuer store.Issuer) string { return issuer.URL }))
 	switch {
-	case errors.Is(err, store.ErrNotFound):
-		// Their provider is no longer one of the installation's.
-		return errNoOneToActFor
 	case err != nil:
 		return err
+	case principal.Kind == v1.KindKey:
+		who.principal, who.key = principal, principal.Name
+		return nil
+	case last.Issuer == "":
+		// Their provider is no longer one of the installation's.
+		return errNoOneToActFor
 	case time.Since(last.Issued) > a.callers.SignedInFor:
 		return errAwayTooLong
 	}
 	person := a.callers.People.At(auth.Caller{
 		Issuer: last.Issuer, Subject: last.Subject, Username: last.Username, Name: last.Name, Groups: last.Groups, Issued: last.Issued,
 	})
-	who.principal, who.person, who.admin = store.Principal{ID: owner, Kind: v1.KindPerson, Name: last.Name}, &person, a.administers(person)
+	who.principal, who.person, who.admin = principal, &person, a.administers(person)
 	return nil
 }
 
@@ -342,9 +388,8 @@ func (a *api) again(ctx context.Context) (*caller, error) {
 		}
 		return now, err
 	case who.key != "":
-		if name, err := a.callers.Master.Name(who.secret); err != nil || name == "" {
-			return nil, cmp.Or(err, error(errNoCredential))
-		}
+		now := &caller{}
+		return now, a.byKey(ctx, now, who.secret)
 	}
 	return who, nil
 }
@@ -394,7 +439,7 @@ func (a *api) howToSignIn(w http.ResponseWriter, _ *http.Request) error {
 // have work.
 func (a *api) me(w http.ResponseWriter, r *http.Request) error {
 	who := callerOf(r.Context())
-	me := v1.Me{Principal: *who.principal.Shown(), Admin: who.admin}
+	me := v1.Me{Principal: *who.principal.Shown(), Admin: who.admin, ExpiresAt: who.expires}
 	if who.person != nil {
 		me.Issuer, me.Subject, me.User = who.person.Issuer, who.person.Subject, who.person.User()
 		for _, name := range who.person.Names() {
@@ -402,21 +447,21 @@ func (a *api) me(w http.ResponseWriter, r *http.Request) error {
 				me.Groups = append(me.Groups, group)
 			}
 		}
-		spaces, roles, err := a.spacesTo(r.Context(), talk)
-		if err != nil {
-			return err
-		}
-		for _, space := range spaces {
-			if role := roles[space.ID]; role != store.NoRole {
-				if me.Roles == nil {
-					me.Roles = map[string]string{}
-				}
-				me.Roles[space.Name] = role.String()
+	}
+	spaces, access, err := a.spacesTo(r.Context(), talk)
+	if err != nil {
+		return err
+	}
+	for _, space := range spaces {
+		if role := access[space.ID].Role; role != store.NoRole {
+			if me.Roles == nil {
+				me.Roles = map[string]string{}
 			}
+			me.Roles[space.Name] = role.String()
 		}
-		if me.Working, err = a.store.IsWorking(r.Context(), who.principal.ID); err != nil {
-			return err
-		}
+	}
+	if me.Working, err = a.store.IsWorking(r.Context(), who.principal.ID); err != nil {
+		return err
 	}
 	respond(w, http.StatusOK, me)
 	return nil

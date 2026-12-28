@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,10 @@ func in[T any](c *Client, space, kind string) Held[T] {
 // users/ada and groups/leads.
 func (c *Client) Members(space string) Held[v1.Member] {
 	return in[v1.Member](c, space, "members")
+}
+
+func (c *Client) Keys(space string) Held[v1.Key] {
+	return in[v1.Key](c, space, "keys")
 }
 
 func (c *Client) SecretStores(space string) Held[v1.SecretStore] {
@@ -105,6 +110,40 @@ func (h Held[T]) Check(ctx context.Context, name string) (v1.Check, error) {
 func (h Held[T]) CheckGiven(ctx context.Context, given T) (v1.Check, error) {
 	var checked v1.Check
 	return checked, h.client.do(ctx, http.MethodPost, h.path+"/check", given, &checked)
+}
+
+// RotateKey gives the named key of the space another secret, and returns the key with it.
+func (c *Client) RotateKey(ctx context.Context, space, name string, rotation v1.KeyRotation) (v1.Key, error) {
+	var rotated v1.Key
+	return rotated, c.do(ctx, http.MethodPost, c.Keys(space).named(name)+"/rotate", rotation, &rotated)
+}
+
+// begins is how many letters of a key the API tells.
+const begins = 8
+
+// FindKeys collects the newest keys of all spaces that have the text in their names, or
+// begin with it, up to the limit. Of a whole key it sends only how it begins.
+func (c *Client) FindKeys(ctx context.Context, text string, limit int) (v1.Keys, error) {
+	query := url.Values{}
+	if strings.HasPrefix(text, "avk_") {
+		text = text[:min(begins, len(text))]
+	}
+	if text != "" {
+		query.Set("q", text)
+	}
+	found := v1.Keys{Keys: []v1.Key{}, More: true}
+	for found.More && len(found.Keys) < limit {
+		query.Set("limit", strconv.Itoa(min(limit-len(found.Keys), 100)))
+		var page v1.Keys
+		if err := c.do(ctx, http.MethodGet, "/v1/keys?"+query.Encode(), nil, &page); err != nil {
+			return v1.Keys{}, err
+		}
+		found.Keys, found.More = append(found.Keys, page.Keys...), page.More
+		if page.More {
+			query.Set("before", page.Keys[len(page.Keys)-1].ID)
+		}
+	}
+	return found, nil
 }
 
 // CheckSecretStore reads the named secret store of the space: whether it can be

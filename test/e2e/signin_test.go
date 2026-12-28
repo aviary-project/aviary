@@ -3,9 +3,11 @@ package e2e
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -287,6 +289,44 @@ func TestSignIn(t *testing.T) {
 			}
 			return false
 		})
+	}
+
+	// A key calls as itself, and only the agents that it may use, also from their
+	// sandboxes. What takes users' tokens does not get it, and the log names it.
+	var key v1.Key
+	pipeline := unique("pipeline")
+	narrowed := `{"role": "user", "agents": ["` + path.Base(agent) + `", "` + path.Base(helper) + `"]}`
+	if status := requestAs(t, alice, "PUT", "/v1/spaces/default/keys/"+pipeline, narrowed, &key); status != http.StatusCreated {
+		t.Fatalf("make a key: status %d", status)
+	}
+	k := talkAs(t, key.Secret, agent)
+	calling := k.run(call + callee)
+	if said := calling.said(); !strings.Contains(said, "status 404") || strings.Contains(said, "pong") {
+		t.Errorf("the agent of a key calls one that the key may not use: said %q, want status 404", said)
+	}
+	eventually(t, soon, "the egress log has no request of the key's turn", func() bool {
+		for _, line := range egressLog(t) {
+			if line["turn"] == calling.ID && line["authority"] == mockHost {
+				if line["credential"] != pipeline || line["user"] != nil {
+					t.Fatalf("the log of a request of a key's turn = %v, want the key %s", line, pipeline)
+				}
+				return true
+			}
+		}
+		return false
+	})
+	refused := talkAs(t, key.Secret, helper)
+	if ended := refused.end(refused.send("whose").ID); ended.State != "failed" || !strings.Contains(fmt.Sprint(ended.Failure), "a key is not passed on") {
+		t.Errorf("a turn of a key whose model takes users' tokens: %s, %+v, want it refused", ended.State, ended.Failure)
+	}
+	if status := requestAs(t, alice, "DELETE", "/v1/spaces/default/keys/"+pipeline, "", nil); status != http.StatusNoContent {
+		t.Errorf("revoke the key: status %d", status)
+	}
+	eventually(t, soon, "the session of the revoked key did not end", func() bool {
+		return sessionOf(t, k.session).EndReason == "key_revoked"
+	})
+	if status := requestAs(t, key.Secret, "GET", "/v1/me", "", nil); status != http.StatusUnauthorized {
+		t.Errorf("a request with a revoked key: status %d, want 401", status)
 	}
 
 	// Sessions from before sign-in are the administrator's with the master key, and

@@ -580,7 +580,7 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 // ask shows the approval request that the status of a turn asks, if it
 // asks one, and else hides the one that the turn asked.
 func (s *chatScreen) ask(b *turnBlock, task a2a.TaskInfoProvider, status a2a.TaskStatus) {
-	if !s.acts() {
+	if !s.answers() {
 		return
 	}
 	q := questionOf(b, task, status)

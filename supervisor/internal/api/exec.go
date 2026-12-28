@@ -106,13 +106,11 @@ func (a *api) exec(w http.ResponseWriter, r *http.Request) error {
 
 	began := time.Now()
 	attributes := []any{"session", session.ID, "command", asked["command"], "tty", asked.Get("tty") == "true"}
+	attributes = append(attributes, callerOf(ctx).named()...)
 	// Each request of the command is logged with its session, agent, space
-	// and sandbox, and the person who runs the command.
+	// and sandbox, and who runs the command.
 	whose := []any{"session", session.ID, "agent", origin.Agent, "space", origin.Space, "sandbox", origin.Sandbox}
-	if person := callerOf(ctx).person; person != nil {
-		attributes = append(attributes, "user", person.Subject, "issuer", person.Issuer)
-		whose = append(whose, "user", person.Subject, "issuer", person.Issuer)
-	}
+	whose = append(whose, callerOf(ctx).named()...)
 	slog.InfoContext(ctx, "command opened in a sandbox", attributes...)
 	running, stop := a.untilStopping(ctx)
 	defer stop()

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"strings"
 
@@ -220,9 +221,7 @@ func (s *Service) origin(ctx context.Context, id string, sessionID uuid.UUID) (s
 		if origin.TurnID != uuid.Nil {
 			fields["turn"] = origin.TurnID.String()
 		}
-		if person := origin.Identity; person != (store.Identity{}) {
-			fields["user"], fields["issuer"] = person.Subject, person.Issuer
-		}
+		maps.Copy(fields, sender(origin))
 	}
 	values, err := structpb.NewStruct(fields)
 	if err != nil {

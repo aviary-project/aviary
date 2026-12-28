@@ -31,7 +31,7 @@ func Execute() int {
 		fmt.Fprintln(command.ErrOrStderr(), "Error:", err)
 		var refusal *client.Error
 		if errors.As(err, &refusal) && refusal.Status == http.StatusUnauthorized {
-			fmt.Fprintln(command.ErrOrStderr(), "Sign in with aviary login, or give a token or a key in a file with --token-file.")
+			fmt.Fprintln(command.ErrOrStderr(), "Sign in with aviary login, or keep a key with aviary login --key.")
 		}
 		return 1
 	}
@@ -114,9 +114,10 @@ also kubectl aviary.
 It sends the token or the key in the file at --token-file or
 $AVIARY_TOKEN_FILE, or else in ~/.config/aviary/token if it exists. aviary
 login signs you in to the installation's identity provider and writes the
-file, and the command then renews the token before it expires. It reads the
-file for each request, so that a token renewed in the file is sent from then
-on. If the installation has no identity provider, and the command reaches it
+file, and the command then renews the token before it expires. With --key, it
+keeps a key there. The command reads the file for each request, so that a token
+renewed in the file is sent from then on. If the installation has no identity
+provider, and the command reaches it
 through the kubeconfig, it sends the installation's master key, which it reads
 from the cluster.
 
@@ -141,8 +142,8 @@ What is registered has a name in a space. The commands work in the space that
 	flags.StringVarP(&o.output, "output", "o", "table", "output format: table, json or yaml")
 	flags.StringVar(&o.space, "space", "", "the space to work in (default $AVIARY_SPACE, or default)")
 	command.AddCommand(
-		harnessesCommand(o), spacesCommand(o), membersCommand(o), secretStoresCommand(o), providersCommand(o), mcpCommand(o), agentsCommand(o),
-		auditCommand(o), sessionsCommand(o), chatCommand(o), shellCommand(o), cpCommand(o), tuiCommand(o), loginCommand(o), logoutCommand(o), whoamiCommand(o),
+		harnessesCommand(o), spacesCommand(o), membersCommand(o), keysCommand(o), secretStoresCommand(o), providersCommand(o), mcpCommand(o),
+		agentsCommand(o), auditCommand(o), sessionsCommand(o), chatCommand(o), shellCommand(o), cpCommand(o), tuiCommand(o), loginCommand(o), logoutCommand(o), whoamiCommand(o),
 	)
 	return command
 }
@@ -192,9 +193,10 @@ func whoamiCommand(o *options) *cobra.Command {
 		Use:   "whoami",
 		Short: "Show who the API takes you for",
 		Long: `Show who the API takes you for: a person or a service with a token of
-an identity provider, or the administrator with a master key. ADMIN tells
-whether you may do everything, and ROLES your roles in spaces. A space can have
-you for a member by your USER name or by one of your GROUPS.`,
+an identity provider, a key of a space, or the administrator with a master key.
+ADMIN tells whether you may do everything, and ROLES your roles in spaces. A
+space can have you for a member by your USER name or by one of your GROUPS.
+EXPIRES tells when your key does.`,
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
@@ -206,10 +208,14 @@ you for a member by your USER name or by one of your GROUPS.`,
 				for _, space := range slices.Sorted(maps.Keys(me.Roles)) {
 					roles = append(roles, space+"="+me.Roles[space])
 				}
-				row := []string{
-					me.Kind, orNone(me.Name), orNone(me.Issuer), fmt.Sprint(me.Admin), orNone(strings.Join(roles, ",")), orNone(me.User), orNone(strings.Join(me.Groups, ",")),
+				expires := ""
+				if me.ExpiresAt != nil {
+					expires = expiresCell(me.ExpiresAt)
 				}
-				return o.show(command.OutOrStdout(), me, []string{"KIND", "NAME", "ISSUER", "ADMIN", "ROLES", "USER", "GROUPS"}, [][]string{row})
+				row := []string{
+					me.Kind, orNone(me.Name), orNone(me.Issuer), fmt.Sprint(me.Admin), orNone(strings.Join(roles, ",")), orNone(me.User), orNone(strings.Join(me.Groups, ",")), orNone(expires),
+				}
+				return o.show(command.OutOrStdout(), me, []string{"KIND", "NAME", "ISSUER", "ADMIN", "ROLES", "USER", "GROUPS", "EXPIRES"}, [][]string{row})
 			})
 		},
 	}

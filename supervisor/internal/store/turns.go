@@ -88,6 +88,15 @@ func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, limits 
 	}
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
+	if in.Sender.Kind == v1.KindKey {
+		// It can have been revoked since it sent this. EmptyKey waits for what is here
+		// before.
+		if _, err := queries.HoldKey(ctx, in.Sender.ID); errors.Is(err, pgx.ErrNoRows) {
+			return Session{}, Turn{}, 0, ErrKeyRevoked
+		} else if err != nil {
+			return Session{}, Turn{}, 0, err
+		}
+	}
 	sessionID := in.SessionID
 	var opened Session
 	if sessionID == uuid.Nil {
@@ -415,6 +424,10 @@ func (s *Store) Calls(ctx context.Context, viewers map[uuid.UUID]Viewer, session
 		} else {
 			calls.SpaceIds, calls.OwnerID = append(calls.SpaceIds, space), *owner
 		}
+		if viewer.Agents != nil {
+			// Only a key is narrowed to agents, and it is in one space.
+			calls.AgentIds = viewer.Agents
+		}
 	}
 	rows, err := s.queries.ListCalls(ctx, calls)
 	if err != nil || len(rows) == 0 {
@@ -457,10 +470,10 @@ type QueuedTurn struct {
 
 // NextTurns returns queued turns that are next in their sessions,
 // in rounds by sender. The limit applies separately to awake sandboxes and all others.
-// It leaves out turns that no place is left for if each limited sender may
-// have as many places, or any number if that is zero.
-func (s *Store) NextTurns(ctx context.Context, limit, places int) ([]QueuedTurn, error) {
-	rows, err := s.queries.NextTurns(ctx, db.NextTurnsParams{Max: int32(limit), Places: int32(places), Unlimited: Admin.ID})
+// It leaves out turns for which their senders have no place left, as PlacesOf counts
+// them, unless the most is zero.
+func (s *Store) NextTurns(ctx context.Context, limit, anyones, most int) ([]QueuedTurn, error) {
+	rows, err := s.queries.NextTurns(ctx, db.NextTurnsParams{Max: int32(limit), Anyones: int32(anyones), Most: int32(most), Unlimited: Admin.ID})
 	if err != nil {
 		return nil, err
 	}
@@ -733,9 +746,11 @@ type Origin struct {
 	// Agent and Space are the names of the agent and its space.
 	Agent, Space string
 	Sandbox      string
-	// Owner is the session's, and Identity that of a person who owns it.
+	// Owner is the session's, and Identity that of a person who owns it, or Key the name
+	// of the key that does.
 	Owner    uuid.UUID
 	Identity Identity
+	Key      string
 	// TokenURL is the URL of the harness's model provider if it takes the
 	// owner's token. Only SandboxOrigin tells it.
 	TokenURL string
@@ -764,7 +779,7 @@ func (s *Store) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Origi
 	provider, err := providerFrom(row.Provider, nil)
 	return Origin{
 		TurnID: row.TurnID, SessionID: sessionID, Agent: row.Agent, Space: row.Space, Sandbox: row.Sandbox,
-		Owner: row.OwnerID, Identity: Identity{Issuer: row.Issuer, Subject: row.Subject},
+		Owner: row.OwnerID, Identity: Identity{Issuer: row.Issuer, Subject: row.Subject}, Key: row.KeyName,
 	}, provider, err
 }
 
@@ -799,7 +814,7 @@ func (s *Store) RunningMcpServer(ctx context.Context, sessionID uuid.UUID, name 
 	server, err := mcpServerFrom(row.McpServer, nil)
 	return Origin{
 		TurnID: row.TurnID, SessionID: sessionID, Agent: row.Agent, Space: row.Space, Sandbox: row.Sandbox,
-		Owner: row.OwnerID, Identity: Identity{Issuer: row.Issuer, Subject: row.Subject},
+		Owner: row.OwnerID, Identity: Identity{Issuer: row.Issuer, Subject: row.Subject}, Key: row.KeyName,
 	}, server, err
 }
 
@@ -816,7 +831,7 @@ func (s *Store) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (origin 
 	origin = Origin{SessionID: sessionID, Agent: row.Agent, Space: row.Space, Sandbox: row.Sandbox, TokenURL: row.TokenUrl}
 	if row.Active {
 		origin.TurnID = row.TurnID
-		origin.Owner, origin.Identity = row.OwnerID, Identity{Issuer: row.Issuer, Subject: row.Subject}
+		origin.Owner, origin.Identity, origin.Key = row.OwnerID, Identity{Issuer: row.Issuer, Subject: row.Subject}, row.KeyName
 	}
 	return origin, row.Held, nil
 }

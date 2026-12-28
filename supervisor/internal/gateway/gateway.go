@@ -157,7 +157,7 @@ func New(st *store.Store, localhost string, sources Sources) *Service {
 // request cannot carry it.
 func (s *Service) sealedToken(ctx context.Context, origin store.Origin) ([]byte, error) {
 	if origin.Identity == (store.Identity{}) || s.Tokens == nil || s.Keys == nil {
-		return nil, status.Error(codes.PermissionDenied, "the turn has no sender whose token the request may carry")
+		return nil, status.Error(codes.PermissionDenied, "the endpoint takes the token of a person who signed in, and the turn has no such sender: a key is not passed on")
 	}
 	sealed, found, err := s.Tokens.Token(ctx, origin.Owner)
 	switch {
@@ -367,10 +367,22 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID uuid.UUID
 // logger returns a logger that names the turn, and its sender if it has one.
 func logger(origin store.Origin) *slog.Logger {
 	log := slog.With("turn", origin.TurnID, "session", origin.SessionID, "agent", origin.Agent, "space", origin.Space)
-	if person := origin.Identity; person != (store.Identity{}) {
-		log = log.With("user", person.Subject, "issuer", person.Issuer)
+	for name, value := range sender(origin) {
+		log = log.With(name, value)
 	}
 	return log
+}
+
+// sender returns the fields that name who sent the turn as the log of the API's requests
+// does: the person, or the key.
+func sender(origin store.Origin) map[string]any {
+	switch {
+	case origin.Identity != (store.Identity{}):
+		return map[string]any{"user": origin.Identity.Subject, "issuer": origin.Identity.Issuer}
+	case origin.Key != "":
+		return map[string]any{"credential": origin.Key}
+	}
+	return nil
 }
 
 // failed returns the error of a call that failed on the Supervisor's side.

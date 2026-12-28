@@ -48,12 +48,12 @@ type change struct {
 }
 
 // within is where a change was: the space, if the store told it, or the session of
-// background work. owner is that of a session that is gone.
-type within struct{ id, owner uuid.UUID }
+// background work. owner and agent are those of a session that is gone.
+type within struct{ id, owner, agent uuid.UUID }
 
 // told is an event as a stream writes it: its name and its data. A stream
 // ends after an event that is last. A space's stream tells the space of an event that
-// has one, with the role of the stream's caller.
+// has one, with what the space gives the stream's caller.
 type told struct {
 	name  string
 	data  []byte
@@ -224,7 +224,7 @@ func (w *watching) note(c store.Change) {
 	}
 	watched := len(w.watches) > 0
 	if watched {
-		noted, in := change{c.Kind, c.ID, c.Name}, within{c.Space, c.Owner}
+		noted, in := change{c.Kind, c.ID, c.Name}, within{c.Space, c.Owner, c.Agent}
 		if c.Session != uuid.Nil {
 			in.id = c.Session
 		}
@@ -368,7 +368,9 @@ func (a *api) tellChange(ctx context.Context, c change, in within) error {
 // tellHeld tells the streams of the space what has the name of the change there
 // now, or that nothing does, if their callers may read it.
 func tellHeld[T, S any](ctx context.Context, a *api, kind held[T, S], c change, spaceID uuid.UUID) error {
-	watches := a.watching.matching(func(watch *watch) bool { return watch.ofSpace(spaceID) && (watch.builds || kind.reads == talk) })
+	watches := a.watching.matching(func(watch *watch) bool {
+		return watch.ofSpace(spaceID) && (watch.builds || kind.reads == talk) && (c.kind != store.KindAgent || watch.viewer.SeesAgent(c.id))
+	})
 	if len(watches) == 0 {
 		return nil
 	}
@@ -418,7 +420,7 @@ func (a *api) tellSession(ctx context.Context, id uuid.UUID, in within) error {
 		if err != nil {
 			return err
 		}
-		for _, watch := range ofSpace(in.id, store.Session{ID: id, Owner: in.owner}) {
+		for _, watch := range ofSpace(in.id, store.Session{ID: id, Owner: in.owner, AgentID: in.agent}) {
 			a.watching.send(watch, gone)
 		}
 		return nil

@@ -282,9 +282,12 @@ func TestSpaceEventsByReading(t *testing.T) {
 		var events []string
 		for deadline := time.After(patience); ; {
 			var event spaceEvent
+			open := false
 			select {
-			case event = <-told:
+			case event, open = <-told:
 			case <-deadline:
+			}
+			if !open {
 				t.Fatalf("the stream of the %s ended with %v", who, events)
 			}
 			events = append(events, event.name+" "+string(event.data))

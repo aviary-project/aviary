@@ -32,29 +32,30 @@ func (s *Store) SpaceNamed(ctx context.Context, name string) (Space, error) {
 	return spaceFrom(s.queries.GetSpaceNamed(ctx, name))
 }
 
-// SpaceFor returns the space with the name that is not deleted, and the greatest role
-// that its members give the caller. It returns ErrNotFound if there is no such space.
-func (h holdings) SpaceFor(ctx context.Context, name string, caller Caller) (Space, Role, error) {
+// SpaceFor returns the space with the name that is not deleted, and what it gives the
+// caller: the greatest role of all of its members that are the caller, or what a key of
+// the space says itself. It returns ErrNotFound if there is no such space.
+func (h holdings) SpaceFor(ctx context.Context, name string, caller Caller) (Space, Access, error) {
 	row, err := h.queries.GetSpaceFor(ctx, db.GetSpaceForParams{Name: name, Caller: caller.Principal, Names: caller.Names})
 	space, err := spaceFrom(row.Space, err)
-	return space, RoleNamed(row.Role), err
+	return space, Access{RoleNamed(row.Role), row.Agents}, err
 }
 
-// RoleIn returns the caller's role in the space, as SpaceFor does. A deleted space
-// gives none.
-func (s *Store) RoleIn(ctx context.Context, space uuid.UUID, caller Caller) (Role, error) {
-	role, err := s.queries.RoleIn(ctx, db.RoleInParams{SpaceID: space, Caller: caller.Principal, Names: caller.Names})
-	return RoleNamed(role), err
+// AccessIn returns what the space gives the caller, as SpaceFor does. A deleted space
+// gives nothing.
+func (s *Store) AccessIn(ctx context.Context, space uuid.UUID, caller Caller) (Access, error) {
+	row, err := s.queries.AccessIn(ctx, db.AccessInParams{SpaceID: space, Caller: caller.Principal, Names: caller.Names})
+	return Access{RoleNamed(row.Role), row.Agents}, err
 }
 
-// RolesOf returns the caller's roles in the spaces in which it has one.
-func (s *Store) RolesOf(ctx context.Context, caller Caller) (map[uuid.UUID]Role, error) {
-	rows, err := s.queries.RolesOf(ctx, db.RolesOfParams{Caller: caller.Principal, Names: caller.Names})
-	roles := make(map[uuid.UUID]Role, len(rows))
+// AccessOf returns what each of the spaces gives the caller in which it has a role.
+func (s *Store) AccessOf(ctx context.Context, caller Caller) (map[uuid.UUID]Access, error) {
+	rows, err := s.queries.AccessOf(ctx, db.AccessOfParams{Caller: caller.Principal, Names: caller.Names})
+	access := make(map[uuid.UUID]Access, len(rows))
 	for _, row := range rows {
-		roles[row.SpaceID] = RoleNamed(row.Role)
+		access[row.SpaceID] = Access{RoleNamed(row.Role), row.Agents}
 	}
-	return roles, err
+	return access, err
 }
 
 // LockedSpace is the space of a name, or that there is none, while no other
@@ -256,6 +257,13 @@ func (l LockedSpace) Delete(ctx context.Context, id uuid.UUID) error {
 		err = l.queries.DeleteMembers(ctx, id)
 	}
 	if err := allDeleted(ctx, l, members, err, func(member Member, err error) (Member, error) { return member, err }); err != nil {
+		return err
+	}
+	keys, err := l.Keys(ctx, id)
+	if err == nil {
+		_, err = l.queries.RevokeKeys(ctx, id)
+	}
+	if err := allDeleted(ctx, l, keys, err, func(key Key, err error) (Key, error) { return key, err }); err != nil {
 		return err
 	}
 	stores, err := l.queries.DeleteSecretStores(ctx, id)

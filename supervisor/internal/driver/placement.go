@@ -15,24 +15,17 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// senderPlaces returns how many of the workers' places one limited sender
-// may have, or zero for any number. A non-preemptible operation cannot
-// borrow the last place, so a limited sender leaves it to others. With only
-// one place, senders take turns.
-func (d *Driver) senderPlaces(total int) int {
-	limit := d.config.MaxActiveSessionsPerSender
-	if limit == 0 {
-		return 0
-	}
-	return max(1, min(limit, total-1))
-}
+// most returns how many of the workers' places a limited sender may have at
+// most. A non-preemptible operation cannot borrow the last place, so a limited
+// sender leaves it to others. With only one place, senders take turns.
+func most(total int) int { return max(1, total-1) }
 
 // places returns how many sandboxes the workers hold at once, and how many
 // of them may be the sender's, or zero for any number.
 func (d *Driver) places(ctx context.Context, sender uuid.UUID, harness string) (total, own int, err error) {
 	total, err = d.sandboxes.WorkerPlaces(ctx, harness)
-	if store.Limited(sender) {
-		own = d.senderPlaces(total)
+	if err == nil && store.Limited(sender) {
+		own, err = d.store.PlacesOf(ctx, sender, d.config.MaxActiveSessionsPerSender, most(total))
 	}
 	return total, own, err
 }

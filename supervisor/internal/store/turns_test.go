@@ -365,7 +365,7 @@ func TestDelegationToSessionWithPlace(t *testing.T) {
 			if c.starts != (err == nil) || !c.starts && !errors.Is(err, store.ErrDeadlock) {
 				t.Fatalf("a call that waits: %v, want it taken: %t", err, c.starts)
 			}
-			next, err := st.NextTurns(ctx, 10, limits.PlacesPerSender)
+			next, err := st.NextTurns(ctx, 10, limits.PlacesPerSender, limits.PlacesPerSender)
 			if err != nil || c.now != (len(next) == 1 && next[0].TurnID == task.ID) {
 				t.Fatalf("%+v can be dispatched, %v, want the task: %t", next, err, c.now)
 			}
@@ -507,7 +507,7 @@ func TestTurnsOfASessionTakeTurns(t *testing.T) {
 	second, third := st.queue(session), st.queue(session)
 	next := func() []uuid.UUID {
 		t.Helper()
-		queued, err := st.NextTurns(ctx, 10, 0)
+		queued, err := st.NextTurns(ctx, 10, 0, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -535,7 +535,7 @@ func TestTurnsOfASessionTakeTurns(t *testing.T) {
 		t.Errorf("NextTurns while the first turn runs = %v, want none", ids)
 	}
 	ended := st.end(first.ID, store.Outcome{StopReason: "end_turn"})
-	if queued, err := st.NextTurns(ctx, 1, 0); err != nil || len(queued) != 1 || !queued[0].QueuedSince.Equal(*ended.EndedAt) {
+	if queued, err := st.NextTurns(ctx, 1, 0, 0); err != nil || len(queued) != 1 || !queued[0].QueuedSince.Equal(*ended.EndedAt) {
 		t.Errorf("next turn must wait from the end of the first: %+v, %v", queued, err)
 	}
 	if ids := next(); !slices.Equal(ids, []uuid.UUID{third.ID}) {
@@ -588,7 +588,7 @@ func TestNextTurns(t *testing.T) {
 	first, _ := st.begin("codex")
 	st.sandbox(first, "one", store.SandboxAwake)
 	second, _ := st.begin("opencode")
-	next, err := st.NextTurns(ctx, 10, 0)
+	next, err := st.NextTurns(ctx, 10, 0, 0)
 	if err != nil || len(next) != 2 {
 		t.Fatalf("NextTurns = %+v, %v, want the two queued turns", next, err)
 	}
@@ -602,7 +602,7 @@ func TestNextTurns(t *testing.T) {
 	third, _ := st.begin("codex")
 	st.sandbox(third, "three", store.SandboxAwake)
 	st.begin("opencode")
-	limited, err := st.NextTurns(ctx, 1, 0)
+	limited, err := st.NextTurns(ctx, 1, 0, 0)
 	if err != nil || len(limited) != 2 || limited[0].SessionID != first || limited[1].SessionID != second {
 		t.Errorf("NextTurns = %+v, %v, want the oldest of each group", limited, err)
 	}

@@ -323,6 +323,12 @@ func saveToken(file string, token *oauth2.Token, clientID, tokenURL string) erro
 	return writeSecret(RefreshFile(file), kept)
 }
 
+// KeepKey keeps the key in the token file as SignIn keeps a token, in place of what was
+// there.
+func KeepKey(file, key string) error {
+	return saveToken(file, &oauth2.Token{AccessToken: key}, "", "")
+}
+
 // writeSecret writes the contents to the file, readable only by its owner,
 // through a file in the same directory that takes its place, so that a
 // reader reads all of the contents or none.

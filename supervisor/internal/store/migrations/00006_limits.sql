@@ -40,7 +40,16 @@ create view used_worker_places as
     where t.ended_at is null and t.state <> 'queued'
       and (t.state = 'dispatching' or s.sandbox_state is distinct from 'asleep' or t.failure_reason is not null);
 
+-- How many places a principal's sessions may hold at once: as many as the installation
+-- lets anyone's, or a key's as many as it says, but no more than the most. Zero is any
+-- number, which only the installation can let.
+create function aviary_places_of(principal uuid, anyones integer, most integer) returns integer language sql stable as $$
+    select case when own = 0 then 0 else greatest(1, least(own, most)) end
+    from (select coalesce((select max_active_sessions from keys where principal_id = principal), anyones) as own) as places
+$$;
+
 -- +goose Down
+drop function aviary_places_of(uuid, integer, integer);
 drop view used_worker_places;
 drop view held_worker_places;
 drop table worker_places;

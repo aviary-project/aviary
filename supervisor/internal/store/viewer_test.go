@@ -285,3 +285,103 @@ func TestCallsOfViewers(t *testing.T) {
 		same(t, "the calls that "+name+" sees", got, test.want)
 	}
 }
+
+// Whoever is narrowed to agents is told of no session of another, not even of their own,
+// however it is looked for.
+func TestNarrowedViewers(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	inside, outside := st.agentOf("opencode"), st.agentOf("codex")
+	ada, bot := st.person("ada"), st.key(store.Key{Name: "bot"}).ID
+	began, turns := conversations{}, map[string]store.Turn{}
+	begin := func(name string, agent, owner uuid.UUID, by *store.Session) {
+		t.Helper()
+		session, turn, _, err := st.CreateSession(ctx, agent, uuid.New(), nil, 0, by, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		began[name], turns[name] = session, turn
+	}
+	begin("Ada's", inside.ID, ada, nil)
+	begin("the bot's", inside.ID, bot, nil)
+	for name, agent := range map[string]uuid.UUID{"called": inside.ID, "called outside": outside.ID} {
+		begin(name, agent, ada, new(began["Ada's"]))
+		storetest.Exec(t, st.database, "update turns set parent_turn_id = $1, root_turn_id = $1, depth = 1 where session_id = $2", turns["Ada's"].ID, began[name].ID)
+	}
+	begin("Ada's outside", outside.ID, ada, nil)
+	begin("the bot's outside", outside.ID, bot, nil)
+	agents := []uuid.UUID{inside.ID, outside.ID}
+	for name, test := range map[string]struct {
+		viewer store.Viewer
+		want   []string
+	}{
+		"the bot's":      {store.Viewer{Owner: bot, Agents: []uuid.UUID{inside.ID}}, []string{"the bot's"}},
+		"none":           {store.Viewer{Owner: bot, Agents: []uuid.UUID{}}, nil},
+		"Ada's":          {store.Viewer{Owner: ada, Agents: []uuid.UUID{inside.ID}}, []string{"Ada's", "called"}},
+		"what it called": {store.Viewer{Owner: ada, Agent: new(began["Ada's"]), Agents: []uuid.UUID{inside.ID}}, []string{"Ada's", "called"}},
+	} {
+		var ids, sees []uuid.UUID
+		for _, session := range began {
+			ids = append(ids, session.ID)
+			if test.viewer.Sees(session) {
+				sees = append(sees, session.ID)
+			}
+		}
+		same(t, "who sees "+name, began.named(sees), test.want)
+		named, err := st.SpaceSessions(ctx, test.viewer, st.space, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		same(t, "who names "+name, began.named(idsOf(named)), test.want)
+		var tasks []uuid.UUID
+		for _, agent := range agents {
+			page, err := st.History(ctx, uuid.Nil, store.HistoryQuery{Limit: 50, Tasks: &store.TaskList{Viewer: test.viewer, AgentID: agent}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, turn := range page.Turns {
+				tasks = append(tasks, turn.SessionID)
+			}
+		}
+		same(t, "who lists the tasks of "+name, began.named(tasks), test.want)
+		if test.viewer.Agent != nil {
+			// Nothing else is told to an agent.
+			continue
+		}
+		for _, listing := range []store.Listing{{}, {Order: store.MostTokensFirst}, {Order: store.LongestInactiveFirst}, {Search: "agent-"}, {Statuses: []string{"queued"}}} {
+			listing.Limit = 50
+			listed, err := st.Sessions(ctx, test.viewer, agents, listing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			same(t, "who lists "+name, began.named(idsOf(listed)), test.want)
+		}
+		recent, err := st.RecentSessions(ctx, test.viewer, agents, store.StatsScope{}, 20)
+		if err != nil || len(recent) != len(test.want) {
+			t.Errorf("who has the recent of %s has %d, %v", name, len(recent), err)
+		}
+		since := began["Ada's"].CreatedAt.AddDate(0, 0, -1)
+		stats, err := st.SessionStats(ctx, test.viewer, agents, store.StatsScope{Since: &since, Starts: []time.Time{since}})
+		if err != nil || stats.Buckets[0].Requests != int64(len(test.want)) {
+			t.Errorf("who counts %s = %+v, %v", name, stats, err)
+		}
+		for _, row := range stats.Agents {
+			if row.AgentID != inside.ID || row.Opened != int64(len(test.want)) {
+				t.Errorf("who counts %s is told of the agent %+v", name, row)
+			}
+		}
+		calls, err := st.Calls(ctx, map[uuid.UUID]store.Viewer{st.space: test.viewer}, began["Ada's"].ID, uuid.Max, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var called []uuid.UUID
+		for _, call := range calls {
+			called = append(called, call.Session.ID)
+		}
+		var want []string
+		if slices.Contains(test.want, "called") {
+			want = []string{"called"}
+		}
+		same(t, "who sees the calls of "+name, began.named(called), want)
+	}
+}

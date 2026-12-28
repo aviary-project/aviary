@@ -76,7 +76,7 @@ from a Loki data source whose lines carry the pod's `app` label and the
 
 The database keeps who changed a space or what it holds, such as its members
 and agents, from what to what, and who stopped, ended or deleted someone
-else's session. The space's owners read it, and
+else's session or answered in it. The space's owners read it, and
 administrators that of every space, over the
 [API](../reference/api/registry.md#audit-log) or with the command:
 

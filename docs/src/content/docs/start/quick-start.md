@@ -84,11 +84,11 @@ context, as `kubectl port-forward` does.
 
 Your applications and other agents call the agent over A2A, at
 `http://localhost:8080/a2a/spaces/default/agents/helper`, with any A2A client
-or SDK. They need a [credential](../operate/sign-in.md), such as the
-installation's master key, which this prints:
+or SDK. Give each a [key](../operate/sign-in.md#keys-of-a-space) of its own,
+which this makes:
 
 ```bash
-kubectl --namespace aviary-system get secret aviary-master-key --output jsonpath='{.data.key}' | base64 --decode
+.out/aviary keys create my-app --role user
 ```
 
 [Call it](../use/agents.md#call-it) has examples in Python and `curl`.

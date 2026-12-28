@@ -89,6 +89,20 @@ type File struct {
 	UploadUntil *time.Time
 }
 
+type Key struct {
+	PrincipalID       uuid.UUID
+	SpaceID           uuid.UUID
+	Name              string
+	Role              SpaceRole
+	Agents            []string
+	MaxActiveSessions *int32
+	CreatedBy         *uuid.UUID
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	RevokedAt         *time.Time
+	EmptiedAt         *time.Time
+}
+
 type McpServer struct {
 	SpaceID   uuid.UUID
 	Name      string

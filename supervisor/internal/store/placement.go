@@ -14,6 +14,14 @@ import (
 // ErrWorkerLimit means the sender's sandboxes hold as many places as they may.
 var ErrWorkerLimit = errors.New("sender has no more worker places")
 
+// PlacesOf returns how many places the sessions of the limited sender may hold at once, if
+// those of anyone may hold as many, and nobody's more than the most: any number if that is
+// zero, unless the sender is a key that has a number of its own.
+func (s *Store) PlacesOf(ctx context.Context, sender uuid.UUID, anyones, most int) (int, error) {
+	places, err := s.queries.PlacesOf(ctx, db.PlacesOfParams{PrincipalID: sender, Anyones: int32(anyones), Most: int32(most)})
+	return int(places), err
+}
+
 // ReserveWorkerPlace holds a sandbox's place during placement or restore.
 // A queued turn must still be eligible and unclaimed. A limited sender's
 // sandboxes hold up to limit places, or any number if it is zero.
@@ -33,9 +41,9 @@ func (s *Store) ReserveWorkspace(ctx context.Context, sender uuid.UUID, session 
 
 // PlaceHolder is a session whose work holds a place on the workers.
 type PlaceHolder struct {
-	ID    uuid.UUID
-	Agent AgentName
-	Title string
+	ID, AgentID uuid.UUID
+	Agent       AgentName
+	Title       string
 	// By tells what holds it: a turn, background work, or the person's use
 	// of the workspace, as a terminal is.
 	By []string
@@ -49,7 +57,7 @@ func (s *Store) PlaceHolders(ctx context.Context, sender uuid.UUID) ([]PlaceHold
 	}
 	holders := make([]PlaceHolder, len(rows))
 	for i, row := range rows {
-		holders[i] = PlaceHolder{ID: row.ID, Agent: AgentName{Space: row.Space, Name: row.Agent}, Title: row.Title, By: row.HeldBy}
+		holders[i] = PlaceHolder{ID: row.ID, AgentID: row.AgentID, Agent: AgentName{Space: row.Space, Name: row.Agent}, Title: row.Title, By: row.HeldBy}
 	}
 	return holders, nil
 }

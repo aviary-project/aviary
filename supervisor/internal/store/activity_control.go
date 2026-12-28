@@ -58,14 +58,19 @@ func (s *Store) CancelWork(ctx context.Context, id ActivityID, by uuid.UUID, ope
 	return err
 }
 
-// AnswerActivity records the owner's choice for a request that is still
-// open. The same choice can be sent again once its confirmation is overdue.
-// No choice is taken for work while the harness has time to stop it.
+// AnswerActivity records the choice of the session's owner for a request that is
+// still open, or of someone in place of a key, which the audit log tells. The same
+// choice can be sent again once its confirmation is overdue. No choice is taken for
+// work while the harness has time to stop it.
 func (s *Store) AnswerActivity(ctx context.Context, id ActivityID, by uuid.UUID, option string, grace time.Duration) error {
+	return s.audited(ctx, func(tx pgx.Tx, trail *trail) error { return answerActivity(ctx, tx, trail, id, by, option, grace) })
+}
+
+func answerActivity(ctx context.Context, tx pgx.Tx, trail *trail, id ActivityID, by uuid.UUID, option string, grace time.Duration) error {
 	var body []byte
-	err := s.pool.QueryRow(ctx, `select e.body from session_events e join sessions s on s.id = e.session_id
+	err := tx.QueryRow(ctx, `select e.body from session_events e join sessions s on s.id = e.session_id join principals owner on owner.id = s.owner_id
 		where e.session_id = $1 and e.stream_id = $2 and e.seq = $3 and e.name = 'approval.requested'
-		and s.ended_at is null and s.owner_id = $4`,
+		and s.ended_at is null and (s.owner_id = $4 or owner.kind = 'key')`,
 		id.Session, id.Stream, id.Seq, by).Scan(&body)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
@@ -82,16 +87,22 @@ func (s *Store) AnswerActivity(ctx context.Context, id ActivityID, by uuid.UUID,
 	if option == "" || !slices.ContainsFunc(q.Data.Options, func(o struct{ ID string }) bool { return o.ID == option }) {
 		return ErrNoOption
 	}
-	tag, err := s.pool.Exec(ctx, `update session_questions q set option_id = $4,
+	var now bool
+	err = tx.QueryRow(ctx, `update session_questions q set option_id = $4,
 		answered_at = case when confirm_by > now() then answered_at else now() end,
+		answered_by = case when confirm_by > now() then answered_by else $6 end,
 		confirm_by = case when confirm_by > now() then confirm_by else now() + make_interval(secs => $5) end
 		where session_id = $1 and stream_id = $2 and request_seq = $3 and outcome is null and (option_id is null or option_id = $4)
 		and not exists (select from session_work w where w.session_id = q.session_id and w.stream_id = q.stream_id
-		and w.start_seq = q.work and w.confirm_by > now())`, id.Session, id.Stream, id.Seq, option, grace.Seconds())
-	if err == nil && tag.RowsAffected() == 0 {
+		and w.start_seq = q.work and w.confirm_by > now())
+		returning answered_at = now()`, id.Session, id.Stream, id.Seq, option, grace.Seconds(), by).Scan(&now)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		return ErrChanged
+	case err != nil || !now:
+		return err
 	}
-	return err
+	return trail.did(ctx, v1.AuditAnswer, id.Session)
 }
 
 type ActivityCommand struct {

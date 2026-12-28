@@ -24,7 +24,7 @@ func (s *supervisor) editable(space string) []string {
 }
 
 // all are all of the kinds, as the API lists them.
-var all = []string{"members", "secret_stores", "model_providers", "mcp_servers", "agents"}
+var all = []string{"members", "secret_stores", "model_providers", "mcp_servers", "agents", "keys"}
 
 // A Space says which kinds of what its space holds can also be changed by hand. The
 // others are changed only by resources: also nothing that a request gives is
@@ -40,6 +40,11 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 		t.Errorf("a Space that says nothing has %v changed by hand, want all", got)
 	}
 	agent := s.agent(`"space": "team-a"`)
+	for _, name := range []string{"bot", "ci"} {
+		if status := s.request("PUT", "/v1/spaces/team-a/keys/"+name, `{"role": "user"}`, nil); status != http.StatusCreated {
+			t.Fatalf("make the key %s: status %d", name, status)
+		}
+	}
 	const in, models = "/v1/spaces/team-a/", `{"url": "https://models.example.com/v1"}`
 
 	declare(t, client, "team-a", map[string]any{"editable": []any{"Agent", "Member"}})
@@ -52,6 +57,9 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 		{"PUT", in + "mcp-servers/web", `{"transport": "stdio", "command": "uvx"}`},
 		{"POST", in + "mcp-servers/check", `{"transport": "http", "url": "https://tools.example.com/mcp"}`},
 		{"PUT", in + "secret-stores/vault", `{"vault": {"address": "https://vault.example.com", "path": "a", "token": {"value": "a"}}}`},
+		{"PUT", in + "keys/more", `{"role": "user"}`},
+		{"PUT", in + "keys/bot", `{"role": "editor"}`},
+		{"POST", in + "keys/bot/rotate", `{}`},
 	} {
 		if code := s.refused(http.StatusConflict, test.method, test.path, test.body); code != "declared" {
 			t.Errorf("%s %s: %s, want declared", test.method, test.path, code)
@@ -61,15 +69,20 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 		{"PUT", "/v1" + agent, `{"harness": "opencode", "provider": "models", "model": "another"}`},
 		{"PUT", in + "members/groups/leads", asRole("editor")},
 		{"POST", in + "model-providers/models/check", ""},
+		// No resource declares a key, and one can always be revoked.
+		{"DELETE", in + "keys/ci", ""},
 	} {
-		if status := s.request(test.method, test.path, test.body, nil); status != http.StatusOK && status != http.StatusCreated {
+		if status := s.request(test.method, test.path, test.body, nil); status != http.StatusOK && status != http.StatusCreated && status != http.StatusNoContent {
 			t.Errorf("%s %s: status %d, want it done", test.method, test.path, status)
 		}
 	}
 	eventually(t, "the Space names what was made by hand", func() bool {
 		status, message := condition(t, client, "team-a", "ContentReady")
-		return status == "False" && message == "no resource declares: ModelProvider models"
+		return status == "False" && message == "no resource declares: ModelProvider models, Key bot"
 	})
+	if status := s.request("DELETE", in+"keys/bot", "", nil); status != http.StatusNoContent {
+		t.Errorf("revoke the key: status %d, want 204", status)
+	}
 	apply(t, client, spaces.ModelProviders, "team-a", "models", map[string]any{"url": "https://models.example.com/v1"})
 	eventually(t, "a resource has taken it over", func() bool { status, _ := condition(t, client, "team-a", "ContentReady"); return status == "True" })
 
