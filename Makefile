@@ -594,7 +594,8 @@ e2e-up: $(CHART_SUBSTRATE)
 	$(KUBECTL) --namespace aviary-e2e rollout status deployment/mock-llm --timeout 120s
 
 # Run the tests in the cluster from e2e-up: e2e-run those of everyday use, and
-# e2e-reliability those that break something on purpose or wait for long.
+# e2e-reliability those that put it under load, break something on purpose or
+# wait for long.
 # The tests run on the kind network and reach the API at the node port that
 # hack/kind/api.yaml opens, as a client would, and Keycloak at its own.
 e2e-run: E2E_TESTS := -skip '^TestReliability$$'

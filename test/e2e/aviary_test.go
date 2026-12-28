@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,61 +44,49 @@ import (
 func TestAviary(t *testing.T) {
 	ready(t)
 	t.Run("turns", func(t *testing.T) {
-		// Start the long waits first, so the other sessions can run during them.
-		for _, harness := range harnesses {
-			t.Run(harness+" background work outlives two turns", func(t *testing.T) {
-				t.Parallel()
-				background(t, harness)
-			})
-			t.Run(harness+" agent draws surfaces and waits on one", func(t *testing.T) {
-				t.Parallel()
-				surfaces(t, harness, 0)
+		// No more run at once than the workers have room for: these hold 16
+		// sandboxes, and a test has up to three awake.
+		room := make(chan struct{}, 10)
+		var running sync.WaitGroup
+		defer running.Wait()
+		run := func(name string, test func(*testing.T)) {
+			room <- struct{}{}
+			running.Go(func() {
+				defer func() { <-room }()
+				t.Run(name, test)
 			})
 		}
-		t.Run("a terminal wakes a sleeping sandbox", func(t *testing.T) {
-			t.Parallel()
-			terminal(t)
-		})
-		t.Run("a sandbox wakes from the object storage", func(t *testing.T) {
-			t.Parallel()
-			stored(t)
-		})
-		for _, harness := range harnesses {
-			for name, test := range map[string]func(*testing.T, string){
-				"%s session continues":                    continues,
-				"idle %s session sleeps and recalls":      sleeps,
-				"%s agent uses MCP servers":               mcpServers,
-				"%s agent calls an agent":                 agentCalls,
-				"%s session turns MCP servers on and off": sessionMcpServers,
-			} {
-				t.Run(fmt.Sprintf(name, harness), func(t *testing.T) {
-					t.Parallel()
-					test(t, harness)
-				})
+		each := func(name string, test func(*testing.T, string)) {
+			for _, harness := range harnesses {
+				run(fmt.Sprintf(name, harness), func(t *testing.T) { test(t, harness) })
 			}
 		}
-		for name, test := range map[string]func(*testing.T){
-			"a sandbox reaches only the hosts that it may": egress,
-			"a turn is cancelled":                          cancel,
-			"a failed turn says why":                       failure,
-			"a turn keeps its model provider":              keepsProvider,
-			"a session is ended":                           ended,
-			"a client follows a turn again":                resubscribes,
-			"the CLI talks to an agent":                    commandLine,
-			"an agent uses the API only to call agents":    onlyCalls,
-			"a Space makes and deletes a space":            spacesFollowDeclarations,
-			"a space's secret store gives values by key":   secretStore,
-			"a client follows a space and a session":       follows,
-			"a message gives the agent a file":             files,
-			"a session's workspace is read and changed":    workspace,
-			"a picture and a request are whole":            longValues,
-			"a long turn is read as it goes on":            longTurn,
-		} {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				test(t)
-			})
-		}
+		// The Supervisors look for idle sandboxes once a minute. The tests that
+		// wait for one to sleep start first, so that they wait for the same look.
+		each("%s background work outlives two turns", background)
+		each("idle %s session sleeps and recalls", sleeps)
+		run("a terminal wakes a sleeping sandbox", terminal)
+		run("a sandbox wakes from the object storage", stored)
+		run("a session's workspace is read and changed", workspace)
+		run("a Space makes and deletes a space", spacesFollowDeclarations)
+		each("%s agent draws surfaces and waits on one", func(t *testing.T, harness string) { surfaces(t, harness, 0) })
+		each("%s session continues", continues)
+		each("%s agent uses MCP servers", mcpServers)
+		each("%s agent calls an agent", agentCalls)
+		each("%s session turns MCP servers on and off", sessionMcpServers)
+		run("a sandbox reaches only the hosts that it may", egress)
+		run("a turn is cancelled", cancel)
+		run("a failed turn says why", failure)
+		run("a turn keeps its model provider", keepsProvider)
+		run("a session is ended", ended)
+		run("a client follows a turn again", resubscribes)
+		run("the CLI talks to an agent", commandLine)
+		run("an agent uses the API only to call agents", onlyCalls)
+		run("a space's secret store gives values by key", secretStore)
+		run("a client follows a space and a session", follows)
+		run("a message gives the agent a file", files)
+		run("a picture and a request are whole", longValues)
+		run("a long turn is read as it goes on", longTurn)
 	})
 }
 
@@ -365,81 +354,34 @@ func longValues(t *testing.T) {
 	}
 }
 
-// What a turn leaves running goes on beside the next turns, and keeps its
-// sandbox awake while that of an idle session sleeps. A client follows it
-// over the API and stops one piece alone. The agent goes on by itself when
-// the other has ended.
+// What a turn leaves running goes on beside the next turns. A client follows it
+// over the API and stops one piece alone, and the agent goes on by itself when
+// another has ended. Work that goes on keeps its sandbox awake, while those of
+// the sessions whose work is over sleep.
 func background(t *testing.T, harness string) {
 	agent := agentOf(t, harness)
-	peer := talk(t, agent)
-	peer.run("say idle")
-	flag, status := execute(t, peer.session, false, "sh", "-ec", `test -n "$AVIARY_HARNESS_COMMAND"; if test "${AVIARY_ACP_VERSION:-1}" = 2; then echo 2; else echo "${AVIARY_ACP_SUBAGENTS:-0}"; fi`)
-	if flag != "0\n" && flag != "1\n" && flag != "2\n" {
-		t.Fatalf("read image declaration: %q %s", flag, status)
-	}
-	if tracked := workOf(t, peer.session, false).Tracked; tracked == nil || *tracked != (flag != "0\n") {
+	busy := talk(t, agent)
+	busy.run("say ready")
+	flag := declared(t, busy.session)
+	if tracked := workOf(t, busy.session, false).Tracked; tracked == nil || *tracked != (flag != "0") {
 		t.Fatalf("the image declares %q, and the session reports its background work: %v", flag, tracked)
 	}
-	if flag == "0\n" {
+	if flag == "0" {
 		t.Skip("image does not declare ACP subagents")
 	}
-	runs := agentOf(t, harness)
-	var shell *conversation
-	var command v1.Work
-	var read int64
-	if flag == "2\n" {
-		shell = talk(t, runs)
-		began := shell.run("terminal echo up; until test -e ready; do sleep 0.2; done; yes loud | head -c 50000000; echo down")
-		eventually(t, soon, "the output of the background command is not listed", func() bool {
-			work := workOf(t, shell.session, false).Work
-			if len(work) != 1 {
-				return false
-			}
-			command = work[0]
-			var printed string
-			printed, read = toldBy(t, shell.session, command, 0)
-			return strings.Contains(printed, "up")
-		})
-		if command.Kind != v1.WorkTerminal || command.State != v1.WorkRunning || command.TurnID != began.ID || !strings.Contains(command.Title, "echo up") {
-			t.Errorf("the background command is listed as %+v", command)
-		}
-	}
+	const lasts = "until test -e over; do sleep 0.2; done"
+	busy.run("background run " + lasts)
 	c := talk(t, agent)
-	word := unique("child")
-	children := twoSubagents(t, c, word)
-	eventually(t, 2*time.Minute, "idle peer did not sleep", func() bool {
-		return sessionOf(t, peer.session).Sandbox == "asleep"
-	})
-	if shell != nil {
-		if sessionOf(t, shell.session).Sandbox != "awake" {
-			t.Fatal("the sandbox slept with a running terminal")
-		}
-		reply := shell.run("say second")
-		if strings.TrimSpace(reply.said()) != "second" {
-			t.Fatalf("unexpected reply during terminal work: %+v", reply)
-		}
-		execute(t, shell.session, false, "touch", "ready")
-		eventually(t, soon, "the background command did not end", func() bool {
-			ended := workOf(t, shell.session, true).Work
-			return len(ended) == 1 && ended[0].ID == command.ID
-		})
-		if printed, _ := toldBy(t, shell.session, command, read); !strings.Contains(printed, "down") || strings.Contains(printed, "up") {
-			t.Errorf("the command then printed %d bytes, up to %q", len(printed), printed[max(0, len(printed)-100):])
-		}
-		// The agent asks its model about the command as soon as that ends,
-		// while the last of what it printed is still on its way.
-		eventually(t, soon, "the agent did not go on after its command", func() bool { return wentOn(t, shell.session, reply.ID) })
-		// The next turn needs a new harness, which tells of the session as it
-		// starts, while the end of the command is still followed.
-		instruct(t, runs, "Go on.")
-		if reply := shell.run("say third"); strings.TrimSpace(reply.said()) != "third" {
-			t.Fatalf("unexpected reply of a new harness: %+v", reply)
-		}
-	}
-	if sessionOf(t, c.session).Sandbox != "awake" {
-		t.Fatal("the sandbox slept with an active child")
+	over := []*conversation{c}
+	if flag == "2" {
+		busy.run("terminal " + lasts)
+		shell := talk(t, agent)
+		followCommand(t, shell, "")
+		over = append(over, shell)
 	}
 
+	word := unique("child")
+	children := twoSubagents(t, c, word)
 	words := unique("talk") + strings.Repeat(" word", 12)
 	task := c.send("drawl " + words)
 	eventually(t, patience, "the next turn did not begin to answer", func() bool {
@@ -451,15 +393,72 @@ func background(t *testing.T, harness string) {
 		t.Fatalf("the turn during which a subagent was stopped: %+v", next)
 	}
 	finishSecond(t, c, children, word)
-	if flag == "2\n" {
+	if flag == "2" {
 		eventually(t, soon, "the agent did not go on after its subagent", func() bool { return wentOn(t, c.session, string(task.ID)) })
 	}
-	eventually(t, 2*time.Minute, "a sandbox stayed awake after its work ended", func() bool {
-		return sessionOf(t, c.session).Sandbox == "asleep" && (shell == nil || sessionOf(t, shell.session).Sandbox == "asleep")
-	})
-	if session := sessionOf(t, c.session); session.Background != nil {
-		t.Errorf("work goes on in a session that sleeps: %+v", session.Background)
+
+	for _, idle := range over {
+		eventually(t, 2*time.Minute, "a sandbox stayed awake after its work ended", func() bool {
+			return sessionOf(t, idle.session).Sandbox == "asleep"
+		})
+		if session := sessionOf(t, idle.session); session.Background != nil {
+			t.Errorf("work goes on in a session that sleeps: %+v", session.Background)
+		}
 	}
+	if session := sessionOf(t, busy.session); session.Sandbox != "awake" || session.Background == nil {
+		t.Fatalf("the sandbox with work that goes on is %s, and its work %+v", session.Sandbox, session.Background)
+	}
+	execute(t, busy.session, false, "touch", "over")
+	eventually(t, soon, "the work that went on did not end", func() bool { return sessionOf(t, busy.session).Background == nil })
+}
+
+// declared returns what background work the image of the session's harness
+// declares that it reports: "0" for none, "1" for subagents, and "2" for
+// commands too.
+func declared(t *testing.T, session string) string {
+	t.Helper()
+	printed, status := execute(t, session, false, "sh", "-ec", `test -n "$AVIARY_HARNESS_COMMAND"; if test "${AVIARY_ACP_VERSION:-1}" = 2; then echo 2; else echo "${AVIARY_ACP_SUBAGENTS:-0}"; fi`)
+	flag := strings.TrimSpace(printed)
+	if flag != "0" && flag != "1" && flag != "2" {
+		t.Fatalf("read image declaration: %q %s", printed, status)
+	}
+	return flag
+}
+
+// followCommand has the agent leave a command running, and follows it beside the
+// next turn until the command has ended and the agent goes on by itself. Before
+// its last line, the command does what prints has it do.
+func followCommand(t *testing.T, c *conversation, prints string) {
+	t.Helper()
+	began := c.run("terminal echo up; until test -e ready; do sleep 0.2; done; " + prints + "echo down")
+	var command v1.Work
+	var read int64
+	eventually(t, soon, "the output of the background command is not listed", func() bool {
+		work := workOf(t, c.session, false).Work
+		if len(work) != 1 {
+			return false
+		}
+		command = work[0]
+		var printed string
+		printed, read = toldBy(t, c.session, command, 0)
+		return strings.Contains(printed, "up")
+	})
+	if command.Kind != v1.WorkTerminal || command.State != v1.WorkRunning || command.TurnID != began.ID || !strings.Contains(command.Title, "echo up") {
+		t.Errorf("the background command is listed as %+v", command)
+	}
+	reply := c.run("say second")
+	if strings.TrimSpace(reply.said()) != "second" {
+		t.Fatalf("unexpected reply during terminal work: %+v", reply)
+	}
+	execute(t, c.session, false, "touch", "ready")
+	eventually(t, soon, "the background command did not end", func() bool {
+		ended := workOf(t, c.session, true).Work
+		return len(ended) == 1 && ended[0].ID == command.ID
+	})
+	if printed, _ := toldBy(t, c.session, command, read); !strings.Contains(printed, "down") || strings.Contains(printed, "up") {
+		t.Errorf("the command then printed %d bytes, up to %q", len(printed), printed[max(0, len(printed)-100):])
+	}
+	eventually(t, soon, "the agent did not go on after its command", func() bool { return wentOn(t, c.session, reply.ID) })
 }
 
 // wentOn reports whether the agent answered by itself after the turn, when
@@ -532,8 +531,7 @@ func finishSecond(t *testing.T, c *conversation, children []v1.Work, word string
 
 // A session whose sandbox has slept recalls its conversation when it wakes,
 // from the snapshot of its sandbox, and the turn from before is not marked
-// forgotten. Its sandbox may sleep again as soon as the turn has ended, to
-// make room for the turns of the other tests.
+// forgotten.
 func sleeps(t *testing.T, harness string) {
 	c := talk(t, agentOf(t, harness))
 	said := "say " + unique("before")
@@ -563,7 +561,7 @@ func stored(t *testing.T) {
 		return sessionOf(t, c.session).Sandbox == "asleep"
 	})
 	// The detachDelay of values.yaml, and what it takes to delete the snapshot.
-	time.Sleep(40 * time.Second)
+	time.Sleep(15 * time.Second)
 	read := c.run("run cat note.txt")
 	if !strings.Contains(read.said(), content) {
 		t.Errorf("the turn after the sandbox woke did not read the file from before: said %q", read.said())
@@ -720,7 +718,9 @@ func agentCalls(t *testing.T, harness string) {
 	if status := request(t, "GET", "/v1/sessions/"+c.session+"/calls", "", &made); status != http.StatusOK || len(made.Calls) != 1 {
 		t.Fatalf("the calls that the session's agent made: status %d, %+v, want one", status, made)
 	}
-	if turn, opened := made.Calls[0].Turn, made.Calls[0].Session; turn.ParentTurn != calling.ID || agentPath(opened.Space, opened.Agent) != callee ||
+	turn, opened := made.Calls[0].Turn, made.Calls[0].Session
+	t.Cleanup(func() { request(t, "DELETE", "/v1/sessions/"+opened.ID, "", nil) })
+	if turn.ParentTurn != calling.ID || agentPath(opened.Space, opened.Agent) != callee ||
 		opened.ParentSession != c.session || opened.RootSession != c.session {
 		t.Errorf("the turn %s called %+v in %+v, want a turn of its own in a session with %s as its parent and its root", calling.ID, turn, opened, c.session)
 	}
@@ -943,22 +943,28 @@ func commandLine(t *testing.T) {
 	}
 }
 
-// A command in a terminal wakes up the sandbox of a session that sleeps, and
-// has the terminal under gVisor and bubblewrap. A command reaches out through
-// the runner's proxy and not around it, and the Supervisor logs its requests.
-// The sandbox sleeps and wakes again once the command is over.
+// A command in a terminal has the terminal under gVisor and bubblewrap. The
+// sandbox sleeps once the command is over, and the next command wakes it. A
+// command reaches out through the runner's proxy and not around it, and the
+// Supervisor logs its requests.
 func terminal(t *testing.T) {
 	c := talk(t, agentOf(t, harnesses[0]))
 	c.run("say hello")
-	asleep := func() bool { return sessionOf(t, c.session).Sandbox == "asleep" }
-	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", asleep)
-	output, status := execute(t, c.session, true, "sh", "-c", "test -t 0 && test -t 1 && echo terminal")
-	if !strings.HasPrefix(output, "terminal") || !strings.Contains(status, `"Success"`) {
-		t.Errorf("the command printed %q and ended with %s; want a terminal", output, status)
+	inTerminal := func() {
+		t.Helper()
+		output, status := execute(t, c.session, true, "sh", "-c", "test -t 0 && test -t 1 && echo terminal")
+		if !strings.HasPrefix(output, "terminal") || !strings.Contains(status, `"Success"`) {
+			t.Errorf("the command printed %q and ended with %s; want a terminal", output, status)
+		}
 	}
+	inTerminal()
+	eventually(t, 2*time.Minute, "the sandbox did not sleep after the command", func() bool {
+		return sessionOf(t, c.session).Sandbox == "asleep"
+	})
+	inTerminal()
 	reach := `node -e "fetch(process.argv[1]).then(r => console.log('status', r.status), () => console.log('failed'))" ` +
 		"http://" + mockHost + "/healthz"
-	output, status = execute(t, c.session, false, "sh", "-c", reach+"; env -u HTTP_PROXY -u http_proxy "+reach)
+	output, status := execute(t, c.session, false, "sh", "-c", reach+"; env -u HTTP_PROXY -u http_proxy "+reach)
 	if output != "status 200\nfailed\n" {
 		t.Errorf("the fetches through the proxy and around it printed %q and ended with %s; want status 200, then failed", output, status)
 	}
@@ -976,7 +982,6 @@ func terminal(t *testing.T) {
 		logged["space"] != "default" || logged["sandbox"] == "" {
 		t.Errorf("the log of the command's request = %v, want a GET of /healthz that the host answered with 200, in the space default", logged)
 	}
-	eventually(t, 2*time.Minute, "the sandbox did not sleep after the command", asleep)
 	c.run("say again")
 }
 
@@ -1257,6 +1262,10 @@ func spacesFollowDeclarations(t *testing.T) {
 	if heard := c.run(`use web headers {"names": ["x-probe"]}`); !strings.Contains(heard.said(), "x-probe: "+probe) {
 		t.Fatalf("the MCP server was not sent the value in the Secret: said %q", heard.said())
 	}
+	said := "say " + unique("before")
+	if answered := c.run(said); !strings.Contains(answered.said(), strings.TrimPrefix(said, "say ")) {
+		t.Fatalf("the agent of the space said %q", answered.said())
+	}
 	if status := request(t, "DELETE", "/v1"+agent, "", nil); status != http.StatusConflict {
 		t.Errorf("DELETE of the declared agent: status %d, want 409", status)
 	}
@@ -1272,10 +1281,6 @@ func spacesFollowDeclarations(t *testing.T) {
 	})
 	if status := request(t, "PUT", "/v1"+agentPath(name, "by-hand"), `{"harness": "`+harnesses[0]+`", "provider": "mock", "model": "mock"}`, nil); status != http.StatusCreated {
 		t.Errorf("PUT of an agent by hand: status %d, want 201", status)
-	}
-	said := "say " + unique("before")
-	if answered := c.run(said); !strings.Contains(answered.said(), strings.TrimPrefix(said, "say ")) {
-		t.Fatalf("the agent of the space said %q", answered.said())
 	}
 	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
 		return sessionOf(t, c.session).Sandbox == "asleep"

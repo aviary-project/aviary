@@ -12,7 +12,7 @@ make lint             # formatters, linters and generated code
 make test             # each part on its own, without a cluster
 make test-harness     # the harness images, in containers with the runner
 make e2e              # all parts together, in a kind cluster of its own
-make e2e-reliability  # what goes wrong, in the cluster of make e2e-up
+make e2e-reliability  # load and failures, in the cluster of make e2e-up
 ```
 
 | Level | Command | What runs | What it checks |
@@ -79,9 +79,10 @@ exists, and `make e2e-down` deletes it. After a change to sign-in,
 `aviary-e2e` by default, and `E2E_HARNESSES` the harnesses to test. Each e2e
 cluster has its own kubeconfig, and yours is not changed.
 
-`make e2e` leaves out the tests that break something on purpose or wait for
-long, such as replacing a Supervisor during a turn. After a change to how
-turns or sandboxes recover, run them in the cluster of `make e2e-up`:
+`make e2e` leaves out the tests that put Aviary under load, break something on
+purpose or wait for long, such as replacing a Supervisor during a turn. After
+a change to how sessions share the workers, or to how turns or sandboxes
+recover, run them in the cluster of `make e2e-up`:
 
 ```bash
 make e2e-reliability

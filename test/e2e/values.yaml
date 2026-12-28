@@ -45,7 +45,7 @@ substrate:
     # Short, so that a sandbox that sleeps for a while in a test wakes from
     # the object storage.
     uploadDelay: 5s
-    detachDelay: 30s
+    detachDelay: 10s
   # Where make e2e-up copies the gVisor releases.
   gvisor:
     location: s3://aviary/gvisor
