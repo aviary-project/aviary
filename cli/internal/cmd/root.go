@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/spf13/cobra"
 
@@ -32,7 +31,7 @@ func Execute() int {
 		fmt.Fprintln(command.ErrOrStderr(), "Error:", err)
 		var refusal *client.Error
 		if errors.As(err, &refusal) && refusal.Status == http.StatusUnauthorized {
-			fmt.Fprintln(command.ErrOrStderr(), "Sign in with aviary login, or give a token in a file with --token-file.")
+			fmt.Fprintln(command.ErrOrStderr(), "Sign in with aviary login, or give a token or a key in a file with --token-file.")
 		}
 		return 1
 	}
@@ -47,8 +46,9 @@ type options struct {
 	output    string
 	space     string
 
-	sending sync.Once
-	sender  http.RoundTripper
+	// sender sends the requests to the API with a credential, once the command
+	// is connected. The requests share it, so that they renew a token once.
+	sender http.RoundTripper
 }
 
 // tokenPath returns the token file: --token-file, $AVIARY_TOKEN_FILE, or
@@ -65,17 +65,31 @@ func (o *options) tokenPath() (string, bool) {
 	return filepath.Join(home, ".config", "aviary", "token"), true
 }
 
-// transport returns what sends the requests to the API: with the token in
-// the token file, if there is one. The requests share it, so that they renew
-// the token once.
-func (o *options) transport() http.RoundTripper {
-	o.sending.Do(func() {
-		o.sender = http.DefaultTransport
-		if file, optional := o.tokenPath(); file != "" {
-			o.sender = &client.Bearer{File: file, Optional: optional, Next: http.DefaultTransport}
+// credential returns what sends the requests to the API with a credential: the one
+// in the token file or, if the installation has no identity provider, its master
+// key, which masterKey reads if the command reaches the API through the cluster. With
+// a provider the command does not take the master key by itself, since a person who
+// did not sign in would then work as the administrator without knowing.
+func (o *options) credential(ctx context.Context, api *client.Client, masterKey func(context.Context) (string, error)) (http.RoundTripper, error) {
+	file, optional := o.tokenPath()
+	if optional && masterKey != nil && !client.HoldsKey(file) {
+		told, err := api.Auth(ctx)
+		if err != nil {
+			return nil, err
 		}
-	})
-	return o.sender
+		if len(told.Issuers) == 0 {
+			// A token in the file is of another installation's identity provider.
+			key, err := masterKey(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("%w: give a key in a file with --token-file", err)
+			}
+			return &client.Key{Value: key, Next: http.DefaultTransport}, nil
+		}
+	}
+	if file == "" {
+		return http.DefaultTransport, nil
+	}
+	return &client.Bearer{File: file, Optional: optional, Next: http.DefaultTransport}, nil
 }
 
 // spaceName returns the space that the command works in.
@@ -97,12 +111,14 @@ a local port to the Supervisors of the cluster that the kubeconfig names, as
 kubectl port-forward does. Installed as kubectl-aviary on the PATH, it is
 also kubectl aviary.
 
-Where callers sign in, it sends the token in the file at --token-file or
-$AVIARY_TOKEN_FILE, or else in ~/.config/aviary/token if it exists: a token
-of one of the installation's identity providers. aviary login signs you in
-and writes the file, and the command then renews the token before it
-expires. It reads the file for each request, so that a token renewed in the
-file is sent from then on.
+It sends the token or the key in the file at --token-file or
+$AVIARY_TOKEN_FILE, or else in ~/.config/aviary/token if it exists. aviary
+login signs you in to the installation's identity provider and writes the
+file, and the command then renews the token before it expires. It reads the
+file for each request, so that a token renewed in the file is sent from then
+on. If the installation has no identity provider, and the command reaches it
+through the kubeconfig, it sends the installation's master key, which it reads
+from the cluster.
 
 What is registered has a name in a space. The commands work in the space that
 --space or $AVIARY_SPACE names, or else in the space default.`,
@@ -118,7 +134,7 @@ What is registered has a name in a space. The commands work in the space that
 	}
 	flags := command.PersistentFlags()
 	flags.StringVar(&o.server, "server", "", "address of the Aviary API, such as https://aviary.example.com (default $AVIARY_SERVER)")
-	flags.StringVar(&o.tokenFile, "token-file", "", "file of the token to send, where callers sign in (default $AVIARY_TOKEN_FILE, or ~/.config/aviary/token)")
+	flags.StringVar(&o.tokenFile, "token-file", "", "file of the token or the key to send (default $AVIARY_TOKEN_FILE, or ~/.config/aviary/token)")
 	flags.StringVar(&o.cluster.Kubeconfig, "kubeconfig", "", "kubeconfig file of the cluster, when there is no server")
 	flags.StringVar(&o.cluster.Context, "context", "", "kubeconfig context of the cluster")
 	flags.StringVarP(&o.cluster.Namespace, "namespace", "n", "aviary-system", "namespace of the Aviary installation in the cluster")
@@ -131,35 +147,44 @@ What is registered has a name in a space. The commands work in the space that
 	return command
 }
 
+// reach returns the API's address, and the Supervisor to which it forwards a local
+// port for that if neither --server nor $AVIARY_SERVER gives one.
+func (o *options) reach(ctx context.Context) (string, *client.Supervisor, error) {
+	address, err := client.Server(o.server, os.Getenv("AVIARY_SERVER"))
+	if err != nil || address != "" {
+		return address, nil, err
+	}
+	supervisor, err := client.Forward(ctx, o.cluster)
+	if err != nil {
+		return "", nil, err
+	}
+	return supervisor.Address, supervisor, nil
+}
+
 // connect returns a client of the API, and a function that stops what
 // connect started to reach it.
 func (o *options) connect(ctx context.Context) (*client.Client, func(), error) {
-	return o.connectWith(ctx, o.transport())
-}
-
-// connectWith returns a client of the API that sends its requests through
-// transport, as connect does.
-func (o *options) connectWith(ctx context.Context, transport http.RoundTripper) (*client.Client, func(), error) {
-	address, err := client.Server(o.server, os.Getenv("AVIARY_SERVER"))
+	address, supervisor, err := o.reach(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	stop := func() {}
-	forwarded := address == ""
-	if forwarded {
-		if address, stop, err = client.Forward(ctx, o.cluster); err != nil {
-			return nil, nil, err
-		}
+	var masterKey func(context.Context) (string, error)
+	if supervisor != nil {
+		masterKey = supervisor.MasterKey
 	}
-	api := client.New(address, &http.Client{Transport: transport})
-	api.Forwarded = forwarded
-	if bearer, signedIn := transport.(*client.Bearer); signedIn {
+	if o.sender, err = o.credential(ctx, client.New(address, http.DefaultClient), masterKey); err != nil {
+		supervisor.Stop()
+		return nil, nil, err
+	}
+	api := client.New(address, &http.Client{Transport: o.sender})
+	api.Forwarded = supervisor != nil
+	if bearer, ok := o.sender.(*client.Bearer); ok {
 		bearer.Working = func(ctx context.Context) (bool, error) {
 			me, err := api.Me(ctx)
 			return me.Working, err
 		}
 	}
-	return api, stop, nil
+	return api, supervisor.Stop, nil
 }
 
 func whoamiCommand(o *options) *cobra.Command {
@@ -168,8 +193,8 @@ func whoamiCommand(o *options) *cobra.Command {
 		Short: "Show who the API takes you for",
 		Long: `Show who the API takes you for: a person or a service with a token of
 an identity provider, by its issuer, subject and name, or the administrator
-where callers do not sign in. ADMIN tells whether you may do everything, and ROLES
-your roles in spaces.`,
+with a master key. ADMIN tells whether you may do everything, and ROLES your
+roles in spaces.`,
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {

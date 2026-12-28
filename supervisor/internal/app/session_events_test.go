@@ -243,7 +243,7 @@ func TestSessionEvents(t *testing.T) {
 	}
 }
 
-// Where callers do not sign in, the administrator sends every turn.
+// The administrator sends the turns of a master key.
 func TestSessionEventsWithoutSigningIn(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()

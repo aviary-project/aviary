@@ -39,7 +39,7 @@ import (
 )
 
 // TestAviary runs the tests on the installation that `make e2e-up` makes,
-// where callers do not sign in. The tests under "turns" run in parallel, each
+// without an identity provider. The tests under "turns" run in parallel, each
 // with its own sessions.
 func TestAviary(t *testing.T) {
 	ready(t)
@@ -90,12 +90,12 @@ func TestAviary(t *testing.T) {
 	})
 }
 
-// ready skips the test where callers sign in, and ends it unless the
+// ready skips the test where people sign in, and ends it unless the
 // installation runs turns.
 func ready(t *testing.T) {
 	t.Helper()
 	if signingIn {
-		t.Skip("callers sign in: TestSignIn tests this installation")
+		t.Skip("people sign in: TestSignIn tests this installation")
 	}
 	if !t.Run("the installation runs turns", installation) {
 		t.Fatal("the installation runs no turns; not running the other tests")
@@ -863,8 +863,11 @@ func commandLine(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the CLI: %v: %s", err, out)
 	}
-	team := unique("team")
-	environment := append(os.Environ(), "AVIARY_SERVER=", "AVIARY_SPACE="+team)
+	team, credential := unique("team"), filepath.Join(t.TempDir(), "credential")
+	if err := os.WriteFile(credential, []byte(masterKey), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	environment := append(os.Environ(), "AVIARY_SERVER=", "AVIARY_TOKEN_FILE="+credential, "AVIARY_SPACE="+team)
 	aviary := func(args ...string) string {
 		t.Helper()
 		run := exec.CommandContext(context.WithoutCancel(ctx), command, append([]string{"--server", apiURL}, args...)...)

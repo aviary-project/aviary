@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { busy, fresh, type Session } from "../../client/api.ts";
 import { useMe } from "../../shell/queries.ts";
-import { actsIn, callerName, manages } from "../../shell/roles.ts";
+import { actsIn, manages } from "../../shell/roles.ts";
 import { Avatar } from "../../ui/Avatar.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { Select } from "../../ui/Select.tsx";
@@ -24,9 +24,9 @@ const orders = [
 ] as const;
 
 // Sessions in a table, each of an agent that names names. Those of one
-// agent, without names, do not tell it, and where callers do not sign in
-// none has an owner. They are in the order of their last activity unless
-// order says otherwise. onAsk asks before one ends or is deleted. While the
+// agent, without names, do not tell it. They are in the order of their last
+// activity unless order says otherwise. onAsk asks before one ends or is
+// deleted. While the
 // person picks some with picking, a row picks its session in place of
 // leading to it. children come under them, such as what reads more.
 export function SessionTable({
@@ -48,7 +48,6 @@ export function SessionTable({
   picking?: Picking;
   children?: ReactNode;
 }) {
-  const anyone = useMe().kind === "admin";
   const by = order ?? "active";
   const change = (to: typeof by = "active") =>
     onOrder(to === "active" ? undefined : to);
@@ -74,11 +73,7 @@ export function SessionTable({
     { name: "" },
   ];
   return (
-    <div
-      className={styles.room}
-      data-anyone={anyone || undefined}
-      data-order={by}
-    >
+    <div className={styles.room} data-order={by}>
       <Table
         label="Sessions"
         columns={columns}
@@ -127,7 +122,7 @@ function Line({
   const asked = asks(session);
   const not = came instanceof Error && `Not ended: ${came.message}`;
   const said = not || asked || failure;
-  const who = callerName(session.owner);
+  const who = session.owner.name;
   const title = (
     <>
       {session.parent_session && <CalledMark className={styles.called} />}
@@ -180,16 +175,8 @@ function Line({
         <span className={table.cell}>{agent}</span>
       </span>
       <span role="cell" className={table.name} title={who}>
-        {who ? (
-          <>
-            <Avatar name={who} />
-            <span className={table.cell}>{who}</span>
-          </>
-        ) : (
-          <span className={table.number} data-none>
-            —
-          </span>
-        )}
+        <Avatar name={who} />
+        <span className={table.cell}>{who}</span>
       </span>
       <span role="cell">
         {came === "ending" ? (

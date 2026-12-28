@@ -26,7 +26,7 @@ func TestAudit(t *testing.T) {
 			After: map[string]json.RawMessage{"url": json.RawMessage(`"https://api.openai.com/v1"`)}},
 		{ID: "2", At: at, Space: "team-a", By: &v1.Principal{Name: "Ada Kim"}, Action: "end", Kind: "sessions", Name: "0193",
 			Owner: &v1.Principal{Name: "Kai Ito"}, Agent: "reviewer"},
-		{ID: "1", At: at, Space: "team-a", By: &v1.Principal{Name: "Ada Kim"}, Action: "create", Kind: "spaces", Name: "team-a"},
+		{ID: "1", At: at, Space: "team-a", By: &v1.Principal{Name: "Administrator"}, Credential: "pipeline", Action: "create", Kind: "spaces", Name: "team-a"},
 	}
 	var asked []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -52,7 +52,7 @@ func TestAudit(t *testing.T) {
 				"Ada Kim|update|agents|reviewer|instructions, model",
 				"ModelProvider/openai|create|model_providers|openai|-",
 				"Ada Kim|end|sessions|0193|of Kai Ito, with reviewer",
-				"Ada Kim|create|spaces|team-a|-",
+				"Administrator (pipeline)|create|spaces|team-a|-",
 			}},
 		{[]string{"--all-spaces", "--kind", "agents", "--kind", "spaces", "--name", "reviewer", "--search", "ada k", "--limit", "2"},
 			[]string{"/v1/audit?kind=agents&kind=spaces&limit=2&name=reviewer&q=ada+k"},

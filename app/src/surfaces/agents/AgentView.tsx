@@ -9,7 +9,7 @@ import { type CSSProperties, useState } from "react";
 import { agentPath, displayName, fresh } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
-import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import { useApi, useMe, useSignIn, useSpace } from "../../shell/queries.ts";
 import { changedBy, changes, editsIn } from "../../shell/roles.ts";
 import { Favorite } from "./Favorite.tsx";
 import { Bird } from "../../ui/Bird.tsx";
@@ -206,7 +206,6 @@ export function AgentView() {
             )}
             <Connect
               address={api.agentAddress(agentPath({ space, agent: name }))}
-              signedIn={me.kind === "person"}
             />
           </div>
         </div>
@@ -231,20 +230,12 @@ const examples = [
 
 // How a program calls the agent over A2A: its address, and what sends it a
 // message.
-function Connect({
-  address,
-  signedIn,
-}: {
-  address: string;
-  signedIn: boolean;
-}) {
+function Connect({ address }: { address: string }) {
+  const { byProvider } = useSignIn();
   const [messageId] = useState(() => crypto.randomUUID?.());
   const [example, setExample] =
     useState<(typeof examples)[number]["value"]>("curl");
-  const code =
-    example === "curl"
-      ? curl(address, signedIn, messageId)
-      : python(address, signedIn);
+  const code = example === "curl" ? curl(address, messageId) : python(address);
   return (
     <section aria-label="Connect over A2A">
       <h2>Connect over A2A</h2>
@@ -265,11 +256,13 @@ function Connect({
       </header>
       <pre className={styles.code}>{code}</pre>
       <ul className={styles.notes}>
-        {signedIn && (
-          <li>
-            <code>TOKEN</code> is your sign-in token.
-          </li>
-        )}
+        <li>
+          <code>TOKEN</code> is{" "}
+          {byProvider
+            ? "your sign-in token"
+            : "a master key of the installation"}
+          .
+        </li>
         {example === "curl" ? (
           <li>
             A new message needs a new <code>messageId</code>. The same one sends
@@ -366,11 +359,11 @@ function AgentSessions({ agent, space }: { agent: string; space: string }) {
 }
 
 // The command that sends the agent a message.
-function curl(address: string, signedIn: boolean, messageId?: string): string {
+function curl(address: string, messageId?: string): string {
   const id = messageId ?? `'"\${MESSAGE_ID:?Set MESSAGE_ID first}"'`;
   return [
     `curl ${address}/message:send \\`,
-    ...(signedIn ? ['  -H "Authorization: Bearer $TOKEN" \\'] : []),
+    '  -H "Authorization: Bearer $TOKEN" \\',
     "  -H 'Content-Type: application/json' \\",
     "  -H 'A2A-Version: 1.0' \\",
     `  -d '{"message": {`,
@@ -382,10 +375,9 @@ function curl(address: string, signedIn: boolean, messageId?: string): string {
 }
 
 // A program that sends the agent a message with the A2A SDK.
-function python(address: string, signedIn: boolean): string {
-  const client = signedIn
-    ? 'httpx.AsyncClient(timeout=None, headers={"Authorization": f"Bearer {TOKEN}"})'
-    : "httpx.AsyncClient(timeout=None)";
+function python(address: string): string {
+  const client =
+    'httpx.AsyncClient(timeout=None, headers={"Authorization": f"Bearer {TOKEN}"})';
   return [
     "import asyncio, httpx",
     "from a2a.client import ClientConfig, create_client",

@@ -13,6 +13,7 @@ import {
   useApi,
   useMakesSpaces,
   useMe,
+  useSignIn,
   useSpace,
   useSpaces,
 } from "../../shell/queries.ts";
@@ -46,8 +47,8 @@ export function Overview() {
   const makes = useMakesSpaces();
   const api = useApi();
   const edits = editsIn(me, space);
-  // Nobody has a role where callers do not sign in.
-  const members = me.kind === "person" && edits;
+  // Only those who sign in with an identity provider have a role.
+  const members = useSignIn().byProvider && edits;
   const agents = useQuery(agentsQuery(api, space.name)).data;
   const providers = useQuery(providersQuery(api, space.name)).data;
   const servers = useQuery(serversQuery(api, space.name)).data;

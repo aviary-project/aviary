@@ -15,13 +15,15 @@ function store(): Store {
   };
 }
 
-// A server whose callers sign in with a provider, and the provider: it
-// gives the tokens access-1, access-2 and so on, each with a refresh token
-// of its number, which it takes in place of the one before and only once. The
-// server takes the tokens that takes says it does.
+// A server where people sign in with a provider, and the provider: it gives the
+// tokens access-1, access-2 and so on, each with a refresh token of its number,
+// which it takes in place of the one before and only once. The server takes the
+// tokens and the keys that takes says it does, and with added, as if the app's
+// server had a key, requests that come with none.
 function world({
   auth = { issuers: [issuer], cli: { issuer, client_id: "aviary-cli" } },
   takes = () => true,
+  added = false,
   lifetime = 3600,
   works = () => false,
   first = () => undefined,
@@ -29,6 +31,7 @@ function world({
 }: {
   auth?: object;
   takes?: (token: string) => boolean;
+  added?: boolean;
   lifetime?: number;
   // Whether the person has work that goes on.
   works?: () => boolean;
@@ -79,10 +82,7 @@ function world({
     if (url === `${server}/v1/auth`) return Response.json(auth);
     const token = new Headers(init?.headers).get("authorization");
     sent.push(token);
-    const taken =
-      auth && "issuers" in auth && (auth.issuers as string[]).length === 0
-        ? true
-        : token !== null && takes(token.replace("Bearer ", ""));
+    const taken = token === null ? added : takes(token.replace("Bearer ", ""));
     return taken
       ? Response.json({ kind: "person", admin: false, working: works() })
       : Response.json(
@@ -149,14 +149,97 @@ async function pass(seconds: number) {
 const held = () =>
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
 
-test("sends requests as they are where callers do not sign in", async () => {
-  const w = world({ auth: { issuers: [] } });
+test("sends requests as they are where there is no provider, for the app's server to add its key", async () => {
+  const w = world({ auth: { issuers: [] }, added: true });
   const signIn = w.signIn();
+  // What a person signed in with before the provider went.
+  w.platform.secrets.write("aviary.tokens", '{"access":"left","taken":true}');
   await signIn.ready("/");
+  expect(signIn.byProvider).toBe(false);
   expect(signIn.signedIn).toBe(false);
   await signIn.fetch(`${server}/v1/me`);
   expect(w.sent).toEqual([null]);
   expect(w.left).toEqual([]);
+});
+
+// The browser's next window on the same device.
+const another = (platform: Platform) =>
+  new SignIn({ ...platform, secrets: store() }, () => {});
+
+test("signs in with a key that the server takes, for the window or for the browser", async () => {
+  const w = world({
+    auth: { issuers: [] },
+    takes: (key) => key === "avm_right",
+  });
+  const signIn = w.signIn();
+  await signIn.ready("/");
+  for (const key of ["avm_wrong", "avm_열쇠", "avm right"]) {
+    await expect(signIn.withKey(key, true)).rejects.toThrow(
+      "The server does not take this key.",
+    );
+  }
+  expect(signIn.signedIn).toBe(false);
+  expect(another(w.platform).signedIn).toBe(false);
+
+  await signIn.withKey("avm_right", false);
+  expect(signIn.signedIn).toBe(true);
+  w.sent.length = 0;
+  await signIn.fetch(`${server}/v1/spaces`);
+  expect(w.sent).toEqual(["Bearer avm_right"]);
+  await signIn.socket("wss://aviary.test/exec", ["v5.channel.k8s.io"]);
+  expect(w.sockets).toEqual([
+    [
+      "v5.channel.k8s.io",
+      `base64url.bearer.authorization.k8s.io.${btoa("avm_right")}`,
+    ],
+  ]);
+  // The window has it when it is loaded again, and another only if it stays.
+  expect(w.signIn().signedIn).toBe(true);
+  expect(another(w.platform).signedIn).toBe(false);
+  await signIn.withKey("avm_right", true);
+  expect(another(w.platform).signedIn).toBe(true);
+
+  // Signing out has the browser forget it, and nothing sign in again by itself.
+  signIn.signOut();
+  expect(signIn.signedIn).toBe(false);
+  expect(another(w.platform).signedIn).toBe(false);
+  await expect(signIn.ready("/")).rejects.toThrow(SignedOut);
+});
+
+test("goes on as the person who signed in, whatever key the browser keeps", async () => {
+  let revoked = false;
+  const w = world({ takes: () => !revoked });
+  const signIn = await signedIn(w);
+  await another(w.platform).withKey("avm_right", true);
+  await signIn.fetch(`${server}/v1/spaces`);
+  expect(w.sent.at(-1)).toBe("Bearer access-1");
+  // Nor as the key when their sign-in is lost, or once they sign out.
+  revoked = true;
+  await signIn.fetch(`${server}/v1/spaces`);
+  await signIn.fetch(`${server}/v1/spaces`);
+  expect(w.sent.at(-1)).toBeNull();
+  void signIn.ready("/");
+  await vi.waitFor(() => expect(w.left).toHaveLength(2));
+  expect(w.signIn().signedIn).toBe(false);
+});
+
+test("forgets a key that the server takes no longer, and says so", async () => {
+  let revoked = false;
+  const w = world({ auth: { issuers: [] }, takes: () => !revoked });
+  const signIn = w.signIn();
+  await signIn.withKey("avm_right", true);
+  revoked = true;
+  const answers = await Promise.all([
+    signIn.fetch(`${server}/v1/me`),
+    signIn.fetch(`${server}/v1/spaces`),
+  ]);
+  expect(answers.map(({ status }) => status)).toEqual([401, 401]);
+  expect(w.lost()).toBe(1);
+  expect(signIn.signedIn).toBe(false);
+  expect(another(w.platform).signedIn).toBe(false);
+  await expect(signIn.ready("/")).rejects.toThrow(
+    "The server does not take your key any more.",
+  );
 });
 
 test("has the person sign in with the client that the server names", async () => {
@@ -257,7 +340,7 @@ test("offers the person's token among the protocols of a socket, which has no he
   await signIn.socket(address, ["v5.channel.k8s.io"]);
   expect(w.sockets[1]).toEqual(["v5.channel.k8s.io", offered("access-2")]);
 
-  // Where no one signs in, a socket offers its protocols alone.
+  // Where no one signed in, a socket offers its protocols alone.
   const open = world({ auth: { issuers: [] } });
   await open.signIn().socket(address, ["v5.channel.k8s.io"]);
   expect(open.sockets).toEqual([["v5.channel.k8s.io"]]);
@@ -571,10 +654,12 @@ test("does not sign in over and over with a token that the server never takes", 
   const signIn = await signedIn(w);
   expect((await signIn.fetch(`${server}/v1/me`)).status).toBe(401);
   expect(w.lost()).toBe(1);
-  await expect(signIn.ready("/")).rejects.toThrow(SignInError);
+  for (const window of [signIn, w.signIn()]) {
+    await expect(window.ready("/")).rejects.toThrow(SignInError);
+  }
   expect(w.left).toHaveLength(1);
   // The person may try again.
-  void signIn.ready("/");
+  void signIn.begin("/");
   await vi.waitFor(() => expect(w.left).toHaveLength(2));
 });
 

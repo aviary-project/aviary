@@ -1729,14 +1729,14 @@ select pg_advisory_xact_lock(hashtextextended('aviary:space:' || current_schema(
 update spaces set deleted_at = now() where id = @id and deleted_at is null returning *;
 
 -- name: AddAudit :exec
-insert into audit (id, space_id, principal_id, resource, action, kind, name, before, after)
-values (@id, @space_id, sqlc.narg(principal_id), sqlc.narg(resource), @action, @kind, @name, sqlc.narg(before), sqlc.narg(after));
+insert into audit (id, space_id, principal_id, credential, resource, action, kind, name, before, after)
+values (@id, @space_id, sqlc.narg(principal_id), sqlc.narg(credential), sqlc.narg(resource), @action, @kind, @name, sqlc.narg(before), sqlc.narg(after));
 
 -- name: AuditSession :one
 -- Adds what the principal does to the session, and returns no row if the session
 -- is the principal's own.
-insert into audit (id, space_id, principal_id, action, kind, name, owner_id, agent)
-select @id, agents.space_id, @principal_id, @action, 'sessions', sessions.id::text, sessions.owner_id, agents.name
+insert into audit (id, space_id, principal_id, credential, action, kind, name, owner_id, agent)
+select @id, agents.space_id, @principal_id, nullif(@credential::text, ''), @action, 'sessions', sessions.id::text, sessions.owner_id, agents.name
 from sessions join agents on agents.id = sessions.agent_id
 where sessions.id = @session_id and sessions.owner_id <> @principal_id
 returning owner_id, agent, (select spaces.name from spaces where spaces.id = audit.space_id) as space;

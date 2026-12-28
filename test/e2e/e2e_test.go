@@ -1,10 +1,11 @@
 // Package e2e tests that Aviary's parts work together as the chart installs
 // them in a cluster. `make e2e` makes a kind cluster, installs Aviary with the
 // values in this directory and the mock model server, and runs the tests:
-// those of an installation without sign-in, and after `make keycloak` those
-// of one where callers sign in. It deletes the cluster if they pass. The tests
-// that put the installation under load, break something on purpose or wait for
-// long are in TestReliability, which `make e2e-reliability` runs.
+// those of an installation without an identity provider, and after `make
+// keycloak` those of one where people sign in. It deletes the cluster if they
+// pass. The tests that put the installation under load, break something on
+// purpose or wait for long are in TestReliability, which `make e2e-reliability`
+// runs.
 //
 // The model endpoint is mock-llm, which follows a script: each message to a
 // session is an instruction. See test/mock-llm/main.go.
@@ -59,9 +60,23 @@ var (
 	// keycloakURL is the Keycloak of make keycloak at a node port of the
 	// cluster.
 	keycloakURL = os.Getenv("AVIARY_E2E_KEYCLOAK")
-	// signingIn is set where callers sign in.
+	// masterKey is the installation's.
+	masterKey string
+	// signingIn is set where people sign in.
 	signingIn bool
 )
+
+// byAdmin sends the requests to the API that have no credential with the master
+// key.
+type byAdmin struct{}
+
+func (byAdmin) RoundTrip(request *http.Request) (*http.Response, error) {
+	if strings.HasPrefix(request.URL.String(), apiURL+"/") && request.Header.Get("Authorization") == "" {
+		request = request.Clone(request.Context())
+		request.Header.Set("Authorization", "Bearer "+masterKey)
+	}
+	return http.DefaultTransport.RoundTrip(request)
+}
 
 func TestMain(m *testing.M) {
 	kubeconfig := os.Getenv("AVIARY_E2E_KUBECONFIG")
@@ -79,7 +94,11 @@ func TestMain(m *testing.M) {
 		resources, err = dynamic.NewForConfig(config)
 	}
 	if err == nil {
-		signingIn, err = asksForTokens()
+		var secret *corev1.Secret
+		if secret, err = cluster.CoreV1().Secrets(system).Get(ctx, "aviary-master-key", metav1.GetOptions{}); err == nil {
+			masterKey, http.DefaultClient.Transport = string(secret.Data["key"]), byAdmin{}
+			signingIn, err = peopleSignIn()
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -88,15 +107,16 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// asksForTokens reports whether the API refuses a request without a token,
-// as it does where callers sign in.
-func asksForTokens() (bool, error) {
-	response, err := http.Get(apiURL + "/v1/me")
+// peopleSignIn reports whether the API names an identity provider.
+func peopleSignIn() (bool, error) {
+	response, err := http.Get(apiURL + "/v1/auth")
 	if err != nil {
 		return false, err
 	}
-	response.Body.Close()
-	return response.StatusCode == http.StatusUnauthorized, nil
+	defer response.Body.Close()
+	var told v1.Auth
+	err = json.NewDecoder(response.Body).Decode(&told)
+	return len(told.Issuers) > 0, err
 }
 
 // eventually waits for holds to report true, and fails the test with what if
@@ -184,7 +204,8 @@ func request(t *testing.T, method, path, body string, into any) int {
 	return requestAs(t, "", method, path, body, into)
 }
 
-// requestAs sends a request to the API with the token, as request does.
+// requestAs sends a request to the API with the token, or as the administrator if
+// it is empty, as request does.
 func requestAs(t *testing.T, token, method, path, body string, into any) int {
 	t.Helper()
 	status, answer := exchange(t, token, method, path, body)
@@ -361,7 +382,7 @@ func change(t *testing.T, agent string, with func(*v1.Agent)) {
 const activity = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md"
 
 // extending sends requests that ask for the activity extension, with the
-// token if there is one.
+// token, or as the administrator if there is none.
 type extending struct {
 	token string
 }
@@ -372,11 +393,11 @@ func (e extending) RoundTrip(request *http.Request) (*http.Response, error) {
 	if e.token != "" {
 		request.Header.Set("Authorization", "Bearer "+e.token)
 	}
-	return http.DefaultTransport.RoundTrip(request)
+	return http.DefaultClient.Transport.RoundTrip(request)
 }
 
 // remoteAs returns a client of the agent that asks for the activity
-// extension, and sends the token if there is one.
+// extension, and sends the token, or the master key if there is none.
 func remoteAs(t *testing.T, token, agent string) *a2aclient.Client {
 	t.Helper()
 	client := &http.Client{Transport: extending{token}}

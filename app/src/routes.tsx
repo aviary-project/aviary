@@ -21,12 +21,12 @@ import {
   NoSuchPage,
   NoSuchSpace,
   NotOpened,
-  NotSignedIn,
   SigningIn,
   Waiting,
 } from "./shell/notices.tsx";
 import { meQuery, spacesQuery } from "./shell/queries.ts";
-import { changes, editsIn } from "./shell/roles.ts";
+import { changes, editsIn, hasAccount } from "./shell/roles.ts";
+import { SignInPage } from "./shell/SignInPage.tsx";
 import { Window } from "./shell/Window.tsx";
 import {
   Agents,
@@ -109,12 +109,24 @@ const callback = createRoute({
     throw redirect({ href: back, replace: true });
   },
   pendingComponent: SigningIn,
-  errorComponent: NotSignedIn,
+  errorComponent: ({ error }) => <NotOpened error={error} to="/" />,
 });
 
-// The window, which opens for whoever may call the server: where callers
-// sign in, the person signs in first. Its frame draws once it knows who the
-// caller is and which spaces they see.
+// Where to sign in with a key though the installation has an identity provider, to
+// which the window leads at once.
+const signingIn = createRoute({
+  getParentRoute: () => root,
+  path: "/sign-in",
+  loader: async ({ context: { signIn } }) => {
+    await signIn.auth();
+  },
+  component: () => <SignInPage to="/" />,
+  pendingComponent: Connecting,
+  errorComponent: NotOpened,
+});
+
+// The window, which opens for whoever signed in. Its frame draws once it knows who
+// the caller is and which spaces they see.
 const frame = createRoute({
   getParentRoute: () => root,
   id: "window",
@@ -298,17 +310,17 @@ const overview = createRoute({
   errorComponent: failed("Could not load the space"),
 });
 
-// Who uses the space where callers sign in, which its editors read.
+// Who uses the space where people sign in, which its editors read.
 const members = createRoute({
   getParentRoute: () => manage,
   path: "members",
-  loader: async ({ context: { api, queryClient }, params }) => {
+  loader: async ({ context: { api, queryClient, signIn }, params }) => {
     const [me, { spaces }] = await Promise.all([
       queryClient.ensureQueryData(meQuery(api)),
       queryClient.ensureQueryData(spacesQuery(api)),
     ]);
     const of = spaces.find(({ name }) => name === params.space);
-    if (me.kind !== "person" || !of || !editsIn(me, of)) {
+    if (!signIn.byProvider || !of || !editsIn(me, of)) {
       throw redirect({ to: "/s/$space/manage", params, replace: true });
     }
     await queryClient.ensureQueryData(rulesQuery(api, params.space));
@@ -517,16 +529,14 @@ async function editing(
 // The conversations with the space's agents.
 const chat = createRoute({ getParentRoute: () => space, path: "chat" });
 
-// Their address leads to the newest session that has not ended and no agent
-// opened, of the person's own where callers sign in, or to a new chat if
-// there is none.
+// Their address leads to the newest session of the person's own that has not ended
+// and no agent opened, or to a new chat if there is none.
 const chatIndex = createRoute({
   getParentRoute: () => chat,
   path: "/",
-  loader: async ({ context: { api, queryClient }, params }) => {
-    const me = await queryClient.ensureQueryData(meQuery(api));
+  loader: async ({ context: { api }, params }) => {
     const [newest] = await api.sessions(params.space, {
-      mine: me.kind === "person",
+      mine: true,
       ended: false,
       called: false,
     });
@@ -604,13 +614,12 @@ const appearance = createRoute({
   ),
 });
 
-// Where callers do not sign in, there is no account.
 const account = createRoute({
   getParentRoute: () => settings,
   path: "account",
-  loader: async ({ context: { api, queryClient } }) => {
+  loader: async ({ context: { api, queryClient, signIn } }) => {
     const me = await queryClient.ensureQueryData(meQuery(api));
-    if (me.kind !== "person") {
+    if (!hasAccount(me, signIn)) {
       throw redirect({ to: "/settings/appearance", replace: true });
     }
   },
@@ -629,6 +638,7 @@ const elsewhere = createRoute({
 
 const routeTree = root.addChildren([
   callback,
+  signingIn,
   frame.addChildren([
     index,
     space.addChildren([

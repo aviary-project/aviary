@@ -23,7 +23,7 @@ const execProtocol = "v5.channel.k8s.io"
 func (s *supervisor) opened(session, query string) (*websocket.Conn, error) {
 	s.t.Helper()
 	conn, answer, err := websocket.Dial(context.Background(), s.api+"/v1/sessions/"+session+"/exec?"+query,
-		&websocket.DialOptions{Subprotocols: []string{execProtocol}})
+		&websocket.DialOptions{HTTPClient: httpClient, Subprotocols: []string{execProtocol}})
 	if answer != nil && answer.Body != nil {
 		answer.Body.Close()
 	}
@@ -293,7 +293,7 @@ func TestCommandsWhereCallersSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.Header.Set("Sec-WebSocket-Protocol", offering(owner))
-	answer, err := httpClient.Do(request)
+	answer, err := (bearing{token: nobody}).RoundTrip(request)
 	if err != nil {
 		t.Fatal(err)
 	}

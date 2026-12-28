@@ -16,17 +16,20 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/gateway"
+	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/store"
 )
 
 // Callers says how the API knows who calls it.
 type Callers struct {
+	// Master are the keys with which store.Admin calls the API.
+	Master *auth.MasterKeys
 	// Sandboxes checks the tokens with which sandboxes call the API. It is nil
 	// if they do not call it.
 	Sandboxes *auth.Sandboxes
 	// People checks the tokens with which people and services call the API,
 	// if they sign in, and Admins match the administrators of the
-	// installation. Without People, every caller is store.Admin.
+	// installation among them.
 	People *auth.People
 	Admins []auth.Rule
 	// NameClaim names the claim of a token that holds its caller's name, as
@@ -47,6 +50,8 @@ type caller struct {
 	// the one that is kept of the person for whom an agent acts.
 	person *auth.Caller
 	admin  bool
+	// key is the name of the master key that the request has, if it has one.
+	key string
 	// busy is set if the request found no place.
 	busy atomic.Bool
 }
@@ -64,7 +69,7 @@ func (c *caller) kind() string {
 
 // author returns the caller as the audit log names who did something.
 func (c *caller) author() store.Author {
-	author := store.Author{Principal: c.principal}
+	author := store.Author{Principal: c.principal, Credential: c.key}
 	if c.person != nil {
 		author.Identity = store.Identity{Issuer: c.person.Issuer, Subject: c.person.Subject}
 	}
@@ -92,8 +97,8 @@ func callingSession(ctx context.Context) (store.Session, bool) {
 }
 
 var (
-	errNoToken = refusal(http.StatusUnauthorized, "unauthenticated",
-		"the request needs a bearer token of one of the installation's identity providers")
+	errNoCredential = refusal(http.StatusUnauthorized, "unauthenticated",
+		"the request needs a bearer token that the API takes: one of the installation's identity providers, or a master key")
 	errForbidden       = refusal(http.StatusForbidden, "forbidden", "the caller may not do this")
 	errNoOneToActFor   = refusal(http.StatusForbidden, "forbidden", "the session owner does not match the installation's sign-in settings")
 	errSenderTokenGone = refusal(http.StatusForbidden, "forbidden",
@@ -122,6 +127,9 @@ func (a *api) logged(next http.Handler) http.Handler {
 		}
 		if who.person != nil {
 			attributes = append(attributes, "user", who.person.Subject, "issuer", who.person.Issuer)
+		}
+		if who.key != "" {
+			attributes = append(attributes, "credential", who.key)
 		}
 		if who.session != nil {
 			attributes = append(attributes, "session", who.session.ID, "root", who.session.RootID())
@@ -183,6 +191,9 @@ func (a *api) identify(next http.Handler) http.Handler {
 		if r.Header.Get(gateway.SandboxHeader) != "" {
 			session, origin, err := a.sandboxSession(r)
 			if err != nil {
+				if err == errNoSandboxToken {
+					a.metrics.Unauthenticated(metrics.WrongSandbox)
+				}
 				return err
 			}
 			who.session = &session
@@ -201,28 +212,56 @@ func (a *api) identify(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return nil
 		}
-		if !a.signingIn() {
-			who.principal, who.admin = store.Admin, true
-			next.ServeHTTP(w, r)
-			return nil
-		}
-		token := bearer(r)
-		if token == "" {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="aviary"`)
-			return errNoToken
-		}
-		person, err := a.callers.People.Caller(r.Context(), token)
-		if err != nil {
-			slog.InfoContext(r.Context(), "token refused", "path", r.URL.Path, "error", err)
-			w.Header().Set("WWW-Authenticate", `Bearer realm="aviary", error="invalid_token"`)
-			return errNoToken
-		}
-		if err := a.signIn(r.Context(), who, person); err != nil {
+		if err := a.authenticate(w, r, who); err != nil {
 			return err
 		}
 		next.ServeHTTP(w, r)
 		return nil
 	})
+}
+
+// appHeader is set on a request to which the server of an app has added a master
+// key, since it came without a credential.
+const appHeader = "X-Aviary-App"
+
+// authenticate has the request be that of whom its bearer token names: a person,
+// or the administrator if it is a master key.
+func (a *api) authenticate(w http.ResponseWriter, r *http.Request, who *caller) error {
+	token := bearer(r)
+	if token == "" {
+		a.metrics.Unauthenticated(metrics.NoCredential)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="aviary"`)
+		return errNoCredential
+	}
+	refuse := func(reason string, attributes ...any) error {
+		a.metrics.Unauthenticated(reason)
+		slog.InfoContext(r.Context(), "credential refused", append([]any{"reason", reason, "path", r.URL.Path}, attributes...)...)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="aviary", error="invalid_token"`)
+		return errNoCredential
+	}
+	if auth.IsJWT(token) {
+		if !a.signingIn() {
+			return refuse(metrics.WrongToken, "error", "the installation has no identity providers")
+		}
+		person, err := a.callers.People.Caller(r.Context(), token)
+		if err != nil {
+			return refuse(metrics.WrongToken, "error", err)
+		}
+		return a.signIn(r.Context(), who, person)
+	}
+	name, err := a.callers.Master.Name(token)
+	switch {
+	case err != nil:
+		return err
+	case name == "":
+		// A key tells by how it begins which one it was.
+		return refuse(metrics.WrongKey, "begins", token[:min(8, len(token)/4)])
+	case a.signingIn() && r.Header.Get(appHeader) != "":
+		// The app was there before people signed in. Whoever opens it now does.
+		return refuse(metrics.AppKey, "credential", name)
+	}
+	who.principal, who.admin, who.key = store.Admin, true, name
+	return nil
 }
 
 // signIn has the request be the person's.
@@ -239,12 +278,12 @@ func (a *api) signIn(ctx context.Context, who *caller, person auth.Caller) error
 // owner has by now.
 func (a *api) actFor(ctx context.Context, who *caller, owner uuid.UUID) error {
 	switch {
-	case a.signingIn() == (owner == store.Admin.ID):
-		// Sign-in was turned on or off since the session was opened.
-		return errNoOneToActFor
 	case owner == store.Admin.ID:
 		who.principal, who.admin = store.Admin, true
 		return nil
+	case !a.signingIn():
+		// Sign-in was turned off since the session was opened.
+		return errNoOneToActFor
 	case a.secrets.Keys == nil:
 		return errSenderTokenGone
 	}

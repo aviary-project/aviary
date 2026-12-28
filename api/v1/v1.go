@@ -58,7 +58,7 @@ const (
 	// KindPerson is a person or a service with a token of one of the
 	// installation's identity providers.
 	KindPerson = "person"
-	// KindAdmin is the administrator who calls where callers do not sign in.
+	// KindAdmin is the administrator who calls with a master key.
 	KindAdmin = "admin"
 )
 
@@ -69,7 +69,7 @@ type Me struct {
 	// there.
 	Issuer  string `json:"issuer,omitempty"`
 	Subject string `json:"subject,omitempty"`
-	// Admin is true for administrators and where callers do not sign in.
+	// Admin is true for administrators, who may do everything.
 	Admin bool `json:"admin"`
 	// Roles are the caller's roles in spaces, by the spaces' names: "editor"
 	// or "member". A space in which the caller has none is not named.
@@ -82,7 +82,7 @@ type Me struct {
 // Auth is how callers sign in, as GET /v1/auth tells it to anyone.
 type Auth struct {
 	// Issuers are the URLs of the identity providers whose tokens the API
-	// takes. There are none where callers do not sign in.
+	// takes. Without one, it takes only keys.
 	Issuers []string `json:"issuers"`
 	// CLI is the client of one of the issuers with which command-line tools
 	// sign people in, if the installation names one.
@@ -109,8 +109,8 @@ type Space struct {
 	// "access_rules", "secret_stores", "model_providers", "mcp_servers" and
 	// "agents", but for those that only resources change.
 	Editable []string `json:"editable"`
-	// Role is the caller's role in the space where callers sign in: "editor"
-	// or "member", or empty for an administrator without one.
+	// Role is the caller's role in the space, "editor" or "member", or empty for
+	// an administrator without one.
 	Role string `json:"role,omitempty"`
 }
 
@@ -178,8 +178,8 @@ type Spaces struct {
 	Editable bool `json:"editable,omitempty"`
 }
 
-// AccessRule gives a role in a space, where callers sign in, to the callers whose
-// token has one of the values in the claim.
+// AccessRule gives a role in a space to the callers whose token of an identity
+// provider has one of the values in the claim.
 type AccessRule struct {
 	// Name is the rule's name in the space, which does not change: lowercase
 	// letters, digits and hyphens.
@@ -400,6 +400,8 @@ type AuditEntry struct {
 	// kind and its name in the namespace of the space, such as Agent/reviewer.
 	By       *Principal `json:"by,omitempty"`
 	Resource string     `json:"resource,omitempty"`
+	// Credential names the master key with which the administrator called.
+	Credential string `json:"credential,omitempty"`
 	// Action is what was done, one of the audit actions.
 	Action string `json:"action"`
 	// Kind is of what it was done to: "spaces", "sessions", or a kind as

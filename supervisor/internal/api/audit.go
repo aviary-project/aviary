@@ -74,7 +74,7 @@ func (a *api) respondAudit(w http.ResponseWriter, r *http.Request, space uuid.UU
 	}
 	respond(w, http.StatusOK, v1.Audit{More: more, Entries: each(entries, func(entry store.AuditEntry) v1.AuditEntry {
 		return v1.AuditEntry{
-			ID: entry.ID.String(), At: entry.At, Space: entry.Space, By: people[entry.Principal], Resource: entry.Resource,
+			ID: entry.ID.String(), At: entry.At, Space: entry.Space, By: people[entry.Principal], Credential: entry.Credential, Resource: entry.Resource,
 			Action: entry.Action, Kind: entry.Kind, Name: entry.Name, Before: entry.Before, After: entry.After,
 			Owner: people[entry.Owner], Agent: entry.Agent,
 		}

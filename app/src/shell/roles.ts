@@ -7,6 +7,7 @@ import {
   type Session,
   type Space,
 } from "../client/api.ts";
+import type { SignIn } from "../client/signin.ts";
 
 export function roleName(role: Role): string {
   return role === "editor" ? "Editor" : "Member";
@@ -16,12 +17,10 @@ export function isMe(me: Me, principal: Principal): boolean {
   return principal.id === me.id;
 }
 
-// The name of who did something, or nothing for no one and where no one signs
-// in: whatever is done there, the same administrator does.
-export function callerName(
-  principal: Principal | undefined,
-): string | undefined {
-  return principal?.kind === "admin" ? undefined : principal?.name;
+// Whether the caller signed in, and so has an account to see and to sign out of:
+// whoever opens an app whose server has a key is the administrator without it.
+export function hasAccount(me: Me, signIn: SignIn): boolean {
+  return me.kind === "person" || signIn.signedIn;
 }
 
 // Whether the caller opened the session, and so writes there.

@@ -9,9 +9,9 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// role is what a caller may do in a space where callers sign in: a member
-// reads what the space holds and talks to its agents, and an editor also
-// registers its agents, model providers and MCP servers.
+// role is what a caller may do in a space: a member reads what the space holds
+// and talks to its agents, and an editor also registers its agents, model
+// providers and MCP servers.
 type role int
 
 const (
@@ -31,7 +31,7 @@ func (r role) String() string {
 	return ""
 }
 
-// signingIn reports whether callers sign in.
+// signingIn reports whether people sign in with an identity provider.
 func (a *api) signingIn() bool {
 	return a.callers.People != nil
 }

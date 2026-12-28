@@ -375,8 +375,7 @@ func (a *api) respondSessionList(w http.ResponseWriter, r *http.Request, session
 var errNotOwner = refusal(http.StatusForbidden, "forbidden", "only the session's owner may do this")
 
 // session returns the session that the path names, if the caller may read
-// it: where callers sign in, an editor or a member of its agent's space, or
-// an administrator.
+// it: an editor or a member of its agent's space, or an administrator.
 func (a *api) session(r *http.Request) (store.Session, error) {
 	return a.sessionFor(r, memberRole)
 }

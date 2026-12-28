@@ -274,9 +274,10 @@ runner/a2ui/node_modules/.package-lock.json: runner/a2ui/package-lock.json
 	cd runner/a2ui && npm ci
 
 # Serves the app from app/ at http://localhost:5173, reloading it when a file
-# is saved. The app is on an example installation, or on the one whose API
-# is at AVIARY_API. Where its callers sign in, AVIARY_CLIENT_ID names the
-# app's client of the identity provider.
+# is saved. The app is on an example installation, or on the one at AVIARY_API:
+# its app, such as that of make app at http://localhost:8082, whose server adds the
+# master key, or its API. Where people sign in, AVIARY_CLIENT_ID names the app's
+# client of the identity provider.
 app-dev: app/node_modules/.package-lock.json
 	cd app && npm run dev
 
@@ -304,7 +305,8 @@ app-test-server:
 
 # Builds the app and installs it in the local cluster at
 # http://localhost:8082, after make deploy. Its server passes the requests
-# under /v1 and /a2a on to the API. A cluster that was made before the app's
+# under /v1 and /a2a on to the API, with the master key. A cluster that was made
+# before the app's
 # port was mapped needs make cluster-down cluster-up for it. The image ID
 # annotation restarts the pod when the image changes.
 app:
@@ -424,13 +426,16 @@ INSTALL = image=$$(docker image inspect --format '{{.Id}}' $(SUPERVISOR_IMAGE)) 
 		--set-string 'supervisor.podAnnotations.aviary\.io/image-id='$$image \
 		--set-string 'stateMetrics.podAnnotations.aviary\.io/image-id='$$image
 
-# Creates the space default by hand, unless callers sign in or only Space
-# resources make spaces. The node port takes a moment to answer.
-CREATE_SPACE = status=$$(docker exec $(CLUSTER)-control-plane curl --silent --show-error --connect-timeout 2 --retry 30 --retry-delay 1 --retry-connrefused \
+# Creates the space default with the installation's master key, unless only Space
+# resources make spaces. curl reads the key from its input, so that no command line
+# has it. The node port takes a moment to answer.
+CREATE_SPACE = status=$$($(KUBECTL) --namespace aviary-system get secret aviary-master-key --output json | \
+		jq -r '"Authorization: Bearer " + (.data.key | @base64d)' | \
+		docker exec --interactive $(CLUSTER)-control-plane curl --header @- --silent --show-error --connect-timeout 2 --retry 30 --retry-delay 1 --retry-connrefused \
 		--output /dev/null --write-out '%{http_code}' --request PUT http://$(CLUSTER)-control-plane:30080/v1/spaces/default) && \
 	case $$status in \
 		200 | 201) ;; \
-		401 | 409) echo "Declare the space default to use it: status $$status" ;; \
+		409) echo "Declare the space default to use it: status $$status" ;; \
 		*) echo "The space default was not created: status $$status" >&2; exit 1 ;; \
 	esac
 
@@ -451,7 +456,8 @@ deploy: $(CHART_SUBSTRATE)
 	$(KUBECTL) apply --filename hack/kind/api.yaml
 	$(CREATE_SPACE)
 	$(MAKE) gvisor
-	@echo "The API is at http://localhost:8080"
+	@echo "The API is at http://localhost:8080. It takes the master key that this prints:"
+	@echo "  $(KUBECTL) --namespace aviary-system get secret aviary-master-key --output jsonpath='{.data.key}' | base64 --decode"
 
 # Copies the gVisor releases that the cluster's SandboxConfig locates in the
 # chart's store, for the nodes' architectures, from the same paths under

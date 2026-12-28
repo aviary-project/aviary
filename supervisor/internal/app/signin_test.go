@@ -8,6 +8,8 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -76,13 +78,20 @@ func signInTo(t *testing.T, i *installation) *authtest.Issuer {
 	return issuer
 }
 
-// bearing sends requests with a bearer token, if it has one.
+// nobody is a token in whose place bearing sends none.
+const nobody = "nobody"
+
+// bearing sends requests with a bearer token, or as the administrator if it has
+// none.
 type bearing struct {
 	token string
 	next  http.RoundTripper
 }
 
 func (b bearing) RoundTrip(request *http.Request) (*http.Response, error) {
+	if b.token == nobody {
+		return httpClient.Transport.(byAdmin).next.RoundTrip(request)
+	}
 	if b.token != "" {
 		request = request.Clone(request.Context())
 		request.Header.Set("Authorization", "Bearer "+b.token)
@@ -125,7 +134,7 @@ func (s *supervisor) remoteAs(agent, token string, extensions ...string) *a2acli
 	return s.remoteVia(agent, a2a.TransportProtocolHTTPJSON, bearing{token, httpClient.Transport}, extensions...)
 }
 
-// Where callers sign in, a request needs a token of one of the issuers. An
+// Where people sign in, a request needs a token of one of the issuers, or a key. An
 // administrator has access to every space. The agents' cards name the issuers, and
 // GET /v1/auth tells anyone the issuers and the client of command-line
 // tools.
@@ -137,22 +146,22 @@ func TestCallersSignIn(t *testing.T) {
 	alice := issuer.TokenWith(t, map[string]any{"sub": "alice", "preferred_username": "Alice", "groups": []string{"aviary-admins"}})
 	bob := issuer.TokenWith(t, map[string]any{"sub": "bob", "groups": []string{"team-a"}})
 
-	status, headers := s.requestAs("", "GET", "/v1/spaces/default/agents", "", nil)
+	status, headers := s.requestAs(nobody, "GET", "/v1/spaces/default/agents", "", nil)
 	if status != http.StatusUnauthorized || !strings.HasPrefix(headers.Get("WWW-Authenticate"), "Bearer") {
 		t.Errorf("a request without a token: status %d, WWW-Authenticate %q", status, headers.Get("WWW-Authenticate"))
 	}
 	if status, _ := s.requestAs(authtest.New(t).TokenWith(t, map[string]any{"sub": "eve"}), "GET", "/v1/spaces/default/agents", "", nil); status != http.StatusUnauthorized {
 		t.Errorf("a request with a token of another issuer: status %d, want 401", status)
 	}
-	if status, _ := s.requestAs("", "GET", "/healthz", "", nil); status != http.StatusNoContent {
+	if status, _ := s.requestAs(nobody, "GET", "/healthz", "", nil); status != http.StatusNoContent {
 		t.Errorf("GET /healthz without a token: status %d, want 204", status)
 	}
 	eventually(t, "GET /readyz without a token", func() bool {
-		status, _ := s.requestAs("", "GET", "/readyz", "", nil)
+		status, _ := s.requestAs(nobody, "GET", "/readyz", "", nil)
 		return status == http.StatusNoContent
 	})
 	var told v1.Auth
-	if status, _ := s.requestAs("", "GET", "/v1/auth", "", &told); status != http.StatusOK || !slices.Equal(told.Issuers, []string{issuer.URL}) ||
+	if status, _ := s.requestAs(nobody, "GET", "/v1/auth", "", &told); status != http.StatusOK || !slices.Equal(told.Issuers, []string{issuer.URL}) ||
 		told.CLI == nil || told.CLI.ClientID != "aviary-cli" || told.CLI.Issuer != issuer.URL || len(told.CLI.Scopes) != 2 {
 		t.Errorf("GET /v1/auth without a token: status %d, %+v", status, told)
 	}
@@ -168,15 +177,13 @@ func TestCallersSignIn(t *testing.T) {
 	s.createAs(alice, "model-providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"value": "sk-a-key"}}}`)
 	agent := s.createAs(alice, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
 	var card a2a.AgentCard
-	if s.requestAs(alice, "GET", "/a2a"+agent+"/.well-known/agent-card.json", "", &card); len(card.SecuritySchemes) != 1 || len(card.SecurityRequirements) != 1 {
-		t.Errorf("the card's security = %+v, %+v, want the issuer", card.SecuritySchemes, card.SecurityRequirements)
+	if s.requestAs(alice, "GET", "/a2a"+agent+"/.well-known/agent-card.json", "", &card); len(card.SecuritySchemes) != 2 || len(card.SecurityRequirements) != 2 {
+		t.Errorf("the card's security = %+v, %+v, want a key or the issuer", card.SecuritySchemes, card.SecurityRequirements)
 	}
-	for _, scheme := range card.SecuritySchemes {
-		if connect, ok := scheme.(a2a.OpenIDConnectSecurityScheme); !ok || connect.OpenIDConnectURL != issuer.URL+"/.well-known/openid-configuration" {
-			t.Errorf("the card's scheme = %+v, want the issuer's discovery document", scheme)
-		}
+	if connect, ok := card.SecuritySchemes["issuer-1"].(a2a.OpenIDConnectSecurityScheme); !ok || connect.OpenIDConnectURL != issuer.URL+"/.well-known/openid-configuration" {
+		t.Errorf("the card's scheme = %+v, want the issuer's discovery document", card.SecuritySchemes["issuer-1"])
 	}
-	if status, _ := s.requestAs("", "GET", "/a2a"+agent+"/.well-known/agent-card.json", "", nil); status != http.StatusUnauthorized {
+	if status, _ := s.requestAs(nobody, "GET", "/a2a"+agent+"/.well-known/agent-card.json", "", nil); status != http.StatusUnauthorized {
 		t.Errorf("the card without a token: status %d, want 401", status)
 	}
 	if status, _ := s.requestAs(bob, "GET", "/a2a"+agent+"/.well-known/agent-card.json", "", nil); status != http.StatusNotFound {
@@ -188,17 +195,91 @@ func TestCallersSignIn(t *testing.T) {
 	}
 }
 
-// Where callers do not sign in, everyone is the administrator.
-func TestWithoutSigningIn(t *testing.T) {
+// Without an identity provider, only a master key calls the API, as the
+// administrator, for as long as the installation has the key.
+func TestMasterKeys(t *testing.T) {
 	t.Parallel()
-	s := install(t).supervisor()
+	i := install(t)
+	s := i.supervisor()
+	other := "avm_" + strings.Repeat("b", 52)
 	var me v1.Me
 	if status := s.request("GET", "/v1/me", "", &me); status != http.StatusOK || me.Principal != *store.Admin.Shown() || !me.Admin || me.Issuer != "" || me.Subject != "" {
 		t.Errorf("GET /v1/me: status %d, %+v, want the administrator", status, me)
 	}
 	var told v1.Auth
-	if status := s.request("GET", "/v1/auth", "", &told); status != http.StatusOK || told.Issuers == nil || len(told.Issuers) != 0 || told.CLI != nil {
+	if status, _ := s.requestAs(nobody, "GET", "/v1/auth", "", &told); status != http.StatusOK || told.Issuers == nil || len(told.Issuers) != 0 || told.CLI != nil {
 		t.Errorf("GET /v1/auth: status %d, %+v, want no issuers", status, told)
+	}
+	refused := func(what, token string) {
+		t.Helper()
+		status, headers := s.requestAs(token, "GET", "/v1/me", "", nil)
+		if status != http.StatusUnauthorized || !strings.HasPrefix(headers.Get("WWW-Authenticate"), "Bearer") {
+			t.Errorf("a request with %s: status %d, WWW-Authenticate %q", what, status, headers.Get("WWW-Authenticate"))
+		}
+	}
+	refused("no credential", nobody)
+	refused("another key", other)
+	refused("part of the key", masterKey[:40])
+	refused("a token of an identity provider", authtest.New(t).TokenWith(t, map[string]any{"sub": "eve"}))
+	if !s.exposes(`aviary_auth_refused_total{reason="missing"} 1`, `aviary_auth_refused_total{reason="key"} 2`, `aviary_auth_refused_total{reason="token"} 1`,
+		`aviary_auth_refused_total{reason="app_key"} 0`) {
+		t.Errorf("the metrics do not count the refusals: %s", s.exposed())
+	}
+
+	// The audit log tells keys apart.
+	if err := os.WriteFile(filepath.Join(i.masterKeys, "pipeline"), []byte(other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := s.requestAs(other, "PUT", "/v1/spaces/team-a", "", nil); status != http.StatusCreated {
+		t.Errorf("a request with a key that was added: status %d, want 201", status)
+	}
+	if err := os.Remove(filepath.Join(i.masterKeys, "key")); err != nil {
+		t.Fatal(err)
+	}
+	refused("a key that was taken away", "")
+	var log v1.Audit
+	if s.requestAs(other, "GET", "/v1/spaces/team-a/audit", "", &log); len(log.Entries) != 1 || log.Entries[0].Credential != "pipeline" || *log.Entries[0].By != me.Principal {
+		t.Errorf("the audit log = %+v, want the space created with the key pipeline", log.Entries)
+	}
+}
+
+// A master key also calls where people sign in, but not one that the server of an
+// app has added: whoever opens the app signs in there.
+func TestMasterKeysWherePeopleSignIn(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	host := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}
+	i.making.tokenHosts = []sandbox.Host{host}
+	s := i.supervisor()
+	if s.whoIs("") != *store.Admin.Shown() {
+		t.Errorf("the master key calls as %+v, want the administrator", s.whoIs(""))
+	}
+	byApp := func(token string) int {
+		t.Helper()
+		request, err := http.NewRequest("GET", s.api+"/v1/me", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("X-Aviary-App", "1")
+		response, err := (bearing{token, httpClient.Transport}).RoundTrip(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response.StatusCode
+	}
+	if status := byApp(""); status != http.StatusUnauthorized || !s.exposes(`aviary_auth_refused_total{reason="app_key"} 1`) {
+		t.Errorf("the key of an app's server: status %d, want 401, and that it is counted", status)
+	}
+	if status := byApp(issuer.TokenWith(t, map[string]any{"sub": "mia"})); status != http.StatusOK {
+		t.Errorf("a person through the app: status %d, want 200", status)
+	}
+
+	// The key goes to no endpoint that takes the users' tokens.
+	s.create("model-providers", `{"name": "gateway", "url": "https://gateway.example.com/v1", "auth": "user_token"}`)
+	var checked v1.Check
+	if s.request("POST", "/v1/spaces/default/model-providers/gateway/check", "", &checked); checked.Reached || !strings.Contains(checked.Reason, "carries none that it may get") {
+		t.Errorf("the check of a provider of the users' tokens, with a master key = %+v", checked)
 	}
 }
 
@@ -1040,10 +1121,10 @@ func TestSessionOwnerAcrossSignInChanges(t *testing.T) {
 		if value, err := fetch(); err != nil || value != gateway.Placeholder {
 			t.Errorf("provider received token after switch: %t, %v", value != gateway.Placeholder, err)
 		}
-		actor := actors.Token(t, "actor/"+given.Sandbox, sandboxURL)
-		s.sandboxRequest(http.StatusForbidden, actor, "GET", "/a2a"+agent+"/.well-known/agent-card.json")
-		delegate := s.sandboxRemote(agent, actor)
-		if _, err := delegate.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: saying("", "child"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}}); !errors.Is(err, a2a.ErrUnauthorized) {
+		// An agent goes on for the administrator, but for no one who can sign in no
+		// more.
+		delegate := s.sandboxRemote(agent, actors.Token(t, "actor/"+given.Sandbox, sandboxURL))
+		if _, err := delegate.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: saying("", "child"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}}); signedIn != errors.Is(err, a2a.ErrUnauthorized) || !signedIn && err != nil {
 			t.Errorf("delegated after switch: %v", err)
 		}
 		for _, m := range []*a2a.Message{saying(sent.ContextID, "next"), answering(t, asked, "1", "once")} {

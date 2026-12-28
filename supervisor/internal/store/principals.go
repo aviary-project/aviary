@@ -24,13 +24,12 @@ type Principal struct {
 	Name string
 }
 
-// Admin is the administrator who calls where no one signs in. The first
-// migration adds it.
+// Admin is the administrator who calls with a master key. The first migration
+// adds it.
 var Admin = Principal{ID: uuid.MustParse("00000000-0000-0000-0000-000000000001"), Kind: v1.KindAdmin, Name: "Administrator"}
 
-// Limited reports whether the limits for one sender apply to the principal.
-// They are to leave room for others, of whom an installation where no one
-// signs in knows none.
+// Limited reports whether the limits for one sender apply to the principal. They
+// are to leave room for others, and not for Admin.
 func Limited(principal uuid.UUID) bool {
 	return principal != Admin.ID
 }

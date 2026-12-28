@@ -15,7 +15,6 @@ import {
   listWhich,
   listWhose,
   open,
-  openToAnyone,
   sidebar,
 } from "../../testing.tsx";
 
@@ -427,15 +426,6 @@ test("lists the sessions of the agents that the person chooses, which the device
   await user.click(sidebar().getByRole("button", clear));
   await waitFor(() => expect(listed()).toHaveLength(all));
   expect(sidebar().queryByRole("button", clear)).toBeNull();
-});
-
-test("lists everyone's sessions where callers do not sign in", async () => {
-  const user = userEvent.setup();
-  open("/s/platform/chat/new", { send: openToAnyone });
-  expect(await screen.findByText(/rate limiter/)).toBeTruthy();
-  const open_ = await filters(user);
-  expect(open_.getByRole("radio", { name: "Open" })).toBeTruthy();
-  expect(open_.queryByRole("radio", { name: "Mine" })).toBeNull();
 });
 
 test("goes to the newest session of the person's own", async () => {

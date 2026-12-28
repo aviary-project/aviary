@@ -276,7 +276,7 @@ func TestASpaceMadeAgainDuringARequest(t *testing.T) {
 	// The API asks for the body once it has found the space.
 	request.Header.Set("Expect", "100-continue")
 	request.Header.Set("Content-Type", "application/json")
-	response, err := (&http.Transport{ExpectContinueTimeout: patience}).RoundTrip(request)
+	response, err := (byAdmin{&http.Transport{ExpectContinueTimeout: patience}}).RoundTrip(request)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -59,7 +59,7 @@ make test-harness HARNESSES=codex TESTS=instructions
 
 `make e2e` creates a cluster with the mock model server, installs Aviary with
 the values in `test/e2e/values.yaml`, runs the tests, and deletes the
-cluster if they pass. The tests run twice: without sign-in, and with the
+cluster if they pass. The tests run twice: with the master key, and with the
 users of the local Keycloak. After a failure, it keeps the cluster, with the
 logs of the Supervisors and of Substrate in `.out/e2e/<cluster>`:
 

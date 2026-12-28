@@ -31,7 +31,7 @@ import registry from "./Registry.module.css";
 import { misnamed } from "./values.ts";
 import { Facts, View } from "./View.tsx";
 
-// Who uses the space where callers sign in: the rules that give the people whose
+// Who uses the space where people sign in: the rules that give the people whose
 // token has one of some values in a claim their role. The space's editors read
 // them, and decide who its members are. Who its editors are, administrators do.
 export function Members() {

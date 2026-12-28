@@ -1,6 +1,7 @@
-# The server of the app's image, run twice with the image's configuration:
-# in front of an API, and alone. `make app-test-server` sets NGINX_IMAGE to
-# the image's server and writes placeholder files of the app to .out/app.
+# The server of the app's image, run with the image's configuration: in front of
+# an API, without a key and with one, and alone. `make app-test-server` sets
+# NGINX_IMAGE to the image's server and writes placeholder files of the app to
+# .out/app.
 services:
   fronting: &server
     image: ${NGINX_IMAGE}
@@ -20,6 +21,13 @@ services:
       - ../../images/app/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ../../images/app/config.json.template:/etc/nginx/templates/config.json.template:ro
       - ../../.out/app:/usr/share/nginx/html:ro
+  keyed:
+    <<: *server
+    environment:
+      AVIARY_API: http://api.test:8080
+      AVIARY_KEY: avm_the-key-of-the-app-in-the-tests-0123
+      AVIARY_CLIENT_ID: ""
+      AVIARY_SCOPES: ""
   alone:
     <<: *server
     environment:

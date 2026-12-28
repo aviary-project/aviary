@@ -235,8 +235,7 @@ test("shows an agent: how much it is used, what runs it, and how to call it over
   expect(now.getByRole("link", { name: "Open" }).getAttribute("href")).toBe(
     `/s/platform/sessions?agent=${encodeURIComponent('["reviewer"]')}`,
   );
-  // Its address, and a command and a program that call it, with the
-  // person's token where callers sign in.
+  // Its address, and a command and a program that call it.
   const address = "http://example.invalid/a2a/spaces/platform/agents/reviewer";
   const curl = within(agent).getByRole("region", { name: "Connect over A2A" });
   expect(within(curl).getByText(address)).toBeTruthy();
@@ -267,7 +266,6 @@ test("lets only the editors of a space register and change its agents", async ()
   await user.click(within(list).getByRole("link", { name: /^assistant/ }));
   const agent = await screen.findByRole("region", { name: "assistant" });
   expect(within(agent).queryByRole("link", { name: "Edit" })).toBeNull();
-  // Without the person's token where no one signs in.
   history.push("/s/default/agents/-/new");
   await waitFor(() =>
     expect(history.location.pathname).toBe("/s/default/agents"),

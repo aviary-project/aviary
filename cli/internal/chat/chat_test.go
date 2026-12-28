@@ -285,7 +285,7 @@ func TestRecalling(t *testing.T) {
 		"ada> clean up\n· asked: rm -r build → Allow once\n· failed: rm -r build\n· plan: 1 of 2 steps done\n" +
 		"· failed: the turn ran for longer than 1h0m0s\n· the agent no longer remembers this turn\n" +
 		"> again\n· asked: rm -r build → cancelled\n· cancelled\n· the agent remembers this turn only up to approval request 1\n" +
-		"> and you?\n· the turn has not ended\n"
+		"Administrator> and you?\n· the turn has not ended\n"
 	if notes.String() != want {
 		t.Errorf("notes =\n%s\nwant\n%s", notes.String(), want)
 	}

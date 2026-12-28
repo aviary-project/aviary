@@ -20,7 +20,6 @@ import { SpaceSwitcher } from "../../shell/SpaceSwitcher.tsx";
 import {
   actsIn,
   addedBy,
-  callerName,
   changedBy,
   changes,
   editsIn,
@@ -73,15 +72,14 @@ export function NewChat() {
   const api = useApi();
   const me = useMe();
   const found = useSpace();
-  const signedIn = me.kind === "person";
   const [settings] = useSettings();
-  const mine = signedIn && settings.sessions === "mine";
+  const mine = settings.sessions === "mine";
   const agents = useSuspenseQuery(agentsQuery(api, space)).data.toSorted(
     byName,
   );
   // Changing the sidebar scope should not retarget or unmount a draft.
   const newest = useInfiniteQuery(
-    sessionsQuery(api, space, signedIn, [], "open", { called: false }),
+    sessionsQuery(api, space, true, [], "open", { called: false }),
   );
   const asked = useRouterState({
     select: (state) => state.location.state.agent,
@@ -386,9 +384,7 @@ function Recent({
           >
             <span className={styles.title}>
               {session.title}
-              {!mine && callerName(session.owner) && (
-                <small>{callerName(session.owner)}</small>
-              )}
+              {!mine && <small>{session.owner.name}</small>}
             </span>
             <StatusLabel state={stateOf(session, actsIn(me, session))} />
             <time dateTime={session.active_at}>

@@ -29,6 +29,23 @@ const retryRenewal = 10 * time.Second
 // work.
 const attendAfter = 30 * time.Second
 
+// Key sends each request with a key, which does not change.
+type Key struct {
+	Value string
+	Next  http.RoundTripper
+}
+
+func (k *Key) RoundTrip(request *http.Request) (*http.Response, error) {
+	return k.Next.RoundTrip(bearing(request, k.Value))
+}
+
+// HoldsKey reports whether the token in the file is a key, and not a JWT of an
+// identity provider.
+func HoldsKey(file string) bool {
+	token, err := readToken(file)
+	return err == nil && !strings.Contains(token, ".")
+}
+
 // Bearer sends each request with the token in File. It reads the file for
 // each request, so that a token renewed in the file is sent from then on.
 // With the refresh token that SignIn keeps next to the file, it renews the

@@ -7,7 +7,7 @@
 .sessions {
   --session: minmax(200px, 2.4fr);
   --agent: minmax(130px, 1.3fr);
-  --owner: minmax(110px, 1fr);
+  --owner: minmax(116px, 1fr);
   --status: minmax(116px, 0.8fr);
   --turns: minmax(48px, 0.35fr);
   --tokens: minmax(56px, 0.4fr);
@@ -128,9 +128,9 @@
    room: when each was opened, its turns, its tokens and its owner. */
 @container sessions (width < 1020px) {
   .sessions {
-    --session: minmax(180px, 3fr);
+    --session: minmax(164px, 3fr);
     --agent: minmax(120px, 1.3fr);
-    --owner: minmax(100px, 1fr);
+    --owner: minmax(116px, 1fr);
     --status: minmax(110px, 0.8fr);
     --turns: ;
     --opened: ;
@@ -178,15 +178,6 @@
   --agent: ;
 
   & > [role="row"] > :nth-child(2) {
-    display: none;
-  }
-}
-
-/* Where callers do not sign in, no session has an owner. */
-[data-anyone] > .sessions {
-  --owner: ;
-
-  & > [role="row"] > :nth-child(3) {
     display: none;
   }
 }
@@ -276,10 +267,7 @@
     }
   }
 
-  .room:not([data-anyone])
-    .ofOne
-    > [role="row"]:not(:first-child)
-    > :nth-child(3) {
+  .room.room .ofOne > [role="row"]:not(:first-child) > :nth-child(3) {
     display: flex;
     gap: 6px;
   }

@@ -58,18 +58,15 @@ func (a *api) addressFor(r *http.Request) string {
 }
 
 // cardOf returns the A2A card of the agent, which is at the address. The agent
-// has one skill, itself. Where callers sign in, the card names the
-// issuers, of which a caller needs a token of one. The card of an agent that
-// draws surfaces declares the A2A extension of A2UI.
+// has one skill, itself. A caller needs a token of one of the issuers, if there
+// are any, or a key. The card of an agent that draws surfaces declares the A2A
+// extension of A2UI.
 func cardOf(agent store.Agent, address string, issuers []auth.Issuer) *a2a.AgentCard {
 	name := called(agent)
 	description := cmp.Or(agent.Description, name)
-	var schemes a2a.NamedSecuritySchemes
-	var requirements a2a.SecurityRequirementsOptions
+	schemes := a2a.NamedSecuritySchemes{"key": a2a.HTTPAuthSecurityScheme{Scheme: "Bearer"}}
+	requirements := a2a.SecurityRequirementsOptions{{"key": a2a.SecuritySchemeScopes{}}}
 	for i, issuer := range issuers {
-		if schemes == nil {
-			schemes = a2a.NamedSecuritySchemes{}
-		}
 		name := a2a.SecuritySchemeName(fmt.Sprintf("issuer-%d", i+1))
 		schemes[name] = a2a.OpenIDConnectSecurityScheme{
 			OpenIDConnectURL: strings.TrimSuffix(issuer.URL, "/") + "/.well-known/openid-configuration",

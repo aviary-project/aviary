@@ -4,7 +4,6 @@ import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import type { Session } from "../../client/api.ts";
 import { useApi } from "../../shell/queries.ts";
-import { callerName } from "../../shell/roles.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { Select } from "../../ui/Select.tsx";
@@ -176,8 +175,8 @@ function Event({
   const says =
     state === "idle"
       ? "Answered"
-      : state === "waits" && callerName(session.owner)
-        ? `Waits for ${callerName(session.owner)}`
+      : state === "waits"
+        ? `Waits for ${session.owner.name}`
         : state === "ended" && session.end_reason === "expired"
           ? "Expired"
           : stateLabels[state];

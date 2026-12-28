@@ -31,18 +31,17 @@ machine.`,
 				return errors.New("no home directory for the token file: name one with --token-file")
 			}
 			ctx := command.Context()
-			// Without a token: the one in the file may have expired.
-			api, stop, err := o.connectWith(ctx, http.DefaultTransport)
+			address, supervisor, err := o.reach(ctx)
 			if err != nil {
 				return err
 			}
-			defer stop()
-			told, err := api.Auth(ctx)
+			defer supervisor.Stop()
+			told, err := client.New(address, http.DefaultClient).Auth(ctx)
 			switch {
 			case err != nil:
 				return err
 			case len(told.Issuers) == 0:
-				return errors.New("callers of this installation do not sign in")
+				return errors.New("the installation has no identity provider to sign in to: give a key in a file with --token-file")
 			case told.CLI == nil:
 				return errors.New("the installation names no client of its identity provider for the command line, " +
 					"in the chart's value auth.cli: give a token in a file with --token-file")
@@ -50,7 +49,7 @@ machine.`,
 			if err := client.SignIn(ctx, *told.CLI, file, command.ErrOrStderr()); err != nil {
 				return err
 			}
-			signed := client.New(api.Address(), &http.Client{Transport: &client.Bearer{File: file, Next: http.DefaultTransport}})
+			signed := client.New(address, &http.Client{Transport: &client.Bearer{File: file, Next: http.DefaultTransport}})
 			me, err := signed.Me(ctx)
 			if err != nil {
 				return fmt.Errorf("the API refuses the token of your sign-in: %w", err)

@@ -6,3 +6,15 @@ if [ -n "${AVIARY_API:-}" ]; then
 else
     export AVIARY_API_LOCATION="return 404;"
 fi
+
+# Sets the credential that the server adds to a request that has none.
+key=$(echo "${AVIARY_KEY:-}")
+case $key in
+    "")
+        export AVIARY_AUTHORIZATION="" AVIARY_BY_APP="" ;;
+    *[!A-Za-z0-9_~+/=-]*)
+        echo "AVIARY_KEY has characters that no key has." >&2
+        exit 1 ;;
+    *)
+        export AVIARY_AUTHORIZATION="Bearer $key" AVIARY_BY_APP=1 ;;
+esac

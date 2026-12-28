@@ -367,7 +367,7 @@ func TestSigningInIsRequired(t *testing.T) {
 		"GET /v1/me": refusal{http.StatusUnauthorized, v1.Error{Code: "unauthenticated", Message: "the request has no token"}},
 	})
 	a := open(t, api, "")
-	shows(t, a, "Sign-in required: the request has no token. Run aviary login, or pass a token with --token-file or $AVIARY_TOKEN_FILE.")
+	shows(t, a, "Sign-in required: the request has no token. Run aviary login, or give a token or a key with --token-file.")
 }
 
 // An editor registers a model provider, changes it and deletes it, and the
@@ -1267,7 +1267,7 @@ func TestNoSpaces(t *testing.T) {
 	shows(t, open(t, api, ""), "There are no spaces yet. Create one with aviary spaces create NAME.")
 	fake.set("GET /v1/spaces", v1.Spaces{})
 	fake.set("GET /v1/me", v1.Me{Principal: v1.Principal{Kind: v1.KindAdmin}, Admin: true})
-	shows(t, open(t, api, ""), "There are no spaces yet. Declare one with a Space resource.")
+	shows(t, open(t, api, ""), "Signed in with a master key · administrator", "There are no spaces yet. Declare one with a Space resource.")
 }
 
 // A space that the caller lost its role in takes the caller back to the

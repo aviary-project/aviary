@@ -16,13 +16,17 @@ Supervisor of the cluster that the kubeconfig names, as
 `kubectl port-forward` does: `--kubeconfig`, `--context` and `--namespace`
 (`-n`, `aviary-system` by default) say where.
 
-Where callers [sign in](../operate/sign-in.md#the-aviary-command), the
-command sends the token in the file at `--token-file`, or at
-`AVIARY_TOKEN_FILE`, or else in `~/.config/aviary/token` if it exists.
-`aviary login` writes the file, with a refresh token next to it, with which
-the command renews the token before it expires and when the API refuses it.
-The command reads the file for each request, so that a tool that renews the
-token can rewrite it.
+The command sends the [token or the key](../operate/sign-in.md) in the file at
+`--token-file`, or at `AVIARY_TOKEN_FILE`, or else in `~/.config/aviary/token`
+if it exists. `aviary login` writes the file, with a refresh token next to it,
+with which the command renews the token before it expires and when the API
+refuses it. The command reads the file for each request, so that a tool that
+renews the token can rewrite it.
+
+If the installation has no identity provider, and the command reaches it with
+your kubeconfig, it reads a [master key](../operate/sign-in.md#master-keys) from
+the cluster and sends that. It then ignores an identity provider's token that is
+left in the default file.
 
 ## Naming things
 

@@ -6,7 +6,7 @@ import { Icon } from "../ui/Icon.tsx";
 import menu from "../ui/menu.module.css";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { useMe, useSignIn, useSignOut, useSpace } from "./queries.ts";
-import { roleName } from "./roles.ts";
+import { hasAccount, roleName } from "./roles.ts";
 import styles from "./Who.module.css";
 
 // To the settings, from where the person is in the app.
@@ -16,15 +16,15 @@ const settings = linkOptions({
 });
 
 // Who is signed in, by their initials, with a menu that names them and what
-// they are in the space, and leads to the settings and signs them out.
-// Where callers do not sign in there is no one to name, and it leads to the
-// settings alone. below opens the menu under it, as in a head.
+// they are in the space, and leads to the settings and signs them out. If no
+// one is, it leads to the settings alone. below opens the menu under it, as in
+// a head.
 export function Who({ below = false }: { below?: boolean }) {
   const me = useMe();
   const space = useSpace();
   const signIn = useSignIn();
   const signOut = useSignOut();
-  if (me.kind === "admin") {
+  if (!hasAccount(me, signIn)) {
     return (
       <Tooltip label="Settings" side={below ? "bottom" : "right"}>
         <Link {...settings} className={`${styles.who} ${styles.settings}`}>
@@ -34,7 +34,12 @@ export function Who({ below = false }: { below?: boolean }) {
     );
   }
   const { name } = me;
-  const role = me.admin ? "Administrator" : space?.role && roleName(space.role);
+  const role =
+    me.kind === "admin"
+      ? "Signed in with a master key"
+      : me.admin
+        ? "Administrator"
+        : space?.role && roleName(space.role);
   return (
     <Menu.Root>
       <Menu.Trigger className={styles.who} aria-label={name}>

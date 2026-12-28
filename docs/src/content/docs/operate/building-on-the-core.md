@@ -9,20 +9,20 @@ records of its users and teams, and Aviary's API behind it.
 
 ## Authentication
 
-Callers can [sign in](./sign-in.md) to the API with the tokens of your
+People can [sign in](./sign-in.md) to the API with the tokens of your
 identity providers, and an application's backend calls it with a service
 token of its own.
 
-Without sign-in, the API authenticates no one. Run it where only the
-application reaches it, and put something that authenticates callers in
-front of anything that people reach:
+Without an identity provider, the API takes only
+[master keys](./sign-in.md#master-keys), which may do everything. Give one to
+the application or to a gateway, and never to its users:
 
 - **The application calls the API itself**, from its backend, through the
   Supervisors' Service. People sign in to the application, which decides
   what each may do.
 - **A gateway forwards the calls**, such as an API gateway or an
   authenticating proxy. A gateway that speaks A2A, such as an AI gateway,
-  can forward the agents' A2A endpoints as they are.
+  can forward the agents' A2A endpoints as they are, and add the key.
 
 Either way, set `supervisor.url` to the address at which clients reach the
 agents, which their Agent Cards name.
@@ -41,7 +41,7 @@ in the application, and change the
 Agents, model providers and MCP servers belong to [spaces](./spaces.md), and
 have names there. An application maps its teams or projects onto spaces, and
 keeps the space of each. It also records which user began each session, unless
-callers sign in to Aviary, which then records each session's owner. A
+people sign in to Aviary, which then records each session's owner. A
 session's ID is the A2A context of its first task.
 
 ## Conversation history
@@ -72,8 +72,8 @@ A client that knows only A2A can read each task's `history` with
 
 The egress gateway's [log](./egress.md#the-log) names the session and
 agent of every connection and request that leaves a sandbox, the turn if
-only one can have caused it, and the session's owner where callers sign
-in. Otherwise, the application's own records of who sent each message
+only one can have caused it, and the session's owner if they signed in.
+Otherwise, the application's own records of who sent each message
 name the user.
 
 ## Metrics

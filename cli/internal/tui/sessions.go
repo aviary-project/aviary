@@ -116,10 +116,8 @@ func (s *spaceSessions) update(msg tea.Msg) tea.Cmd {
 				}
 			}
 		case "m":
-			if s.env.me.Kind == "person" {
-				s.mine, s.loaded = !s.mine, false
-				return s.load()
-			}
+			s.mine, s.loaded = !s.mine, false
+			return s.load()
 		case "r":
 			return s.load()
 		}
@@ -169,12 +167,9 @@ func (s *spaceSessions) view(width, height int) string {
 	case !s.loaded:
 		return " " + mutedStyle.Render("Loading…")
 	}
-	who := ""
-	if s.env.me.Kind == "person" {
-		who = "everyone's, "
-		if s.mine {
-			who = "yours, "
-		}
+	who := "everyone's, "
+	if s.mine {
+		who = "yours, "
 	}
 	lines := []string{" " + headingStyle.Render("Sessions") + mutedStyle.Render("  "+who+"the last active first")}
 	if len(s.sessions) == 0 {
@@ -191,11 +186,7 @@ func (s *spaceSessions) hints() []hint {
 	if s.list.filtering {
 		return filterHints()
 	}
-	hints := []hint{{"enter", "open"}, {"/", "filter"}}
-	if s.env.me.Kind == "person" {
-		hints = append(hints, hint{"m", "mine or all"})
-	}
-	return append(hints, hint{"r", "reload"})
+	return []hint{{"enter", "open"}, {"/", "filter"}, {"m", "mine or all"}, {"r", "reload"}}
 }
 
 func (s *spaceSessions) help() []helpSection {

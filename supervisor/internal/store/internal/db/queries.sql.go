@@ -65,14 +65,15 @@ func (q *Queries) AcceptTurnAnswer(ctx context.Context, arg AcceptTurnAnswerPara
 }
 
 const addAudit = `-- name: AddAudit :exec
-insert into audit (id, space_id, principal_id, resource, action, kind, name, before, after)
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+insert into audit (id, space_id, principal_id, credential, resource, action, kind, name, before, after)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 `
 
 type AddAuditParams struct {
 	ID          uuid.UUID
 	SpaceID     uuid.UUID
 	PrincipalID *uuid.UUID
+	Credential  *string
 	Resource    *string
 	Action      string
 	Kind        string
@@ -86,6 +87,7 @@ func (q *Queries) AddAudit(ctx context.Context, arg AddAuditParams) error {
 		arg.ID,
 		arg.SpaceID,
 		arg.PrincipalID,
+		arg.Credential,
 		arg.Resource,
 		arg.Action,
 		arg.Kind,
@@ -192,16 +194,17 @@ func (q *Queries) AllocateTurnStorage(ctx context.Context, arg AllocateTurnStora
 }
 
 const auditSession = `-- name: AuditSession :one
-insert into audit (id, space_id, principal_id, action, kind, name, owner_id, agent)
-select $1, agents.space_id, $2, $3, 'sessions', sessions.id::text, sessions.owner_id, agents.name
+insert into audit (id, space_id, principal_id, credential, action, kind, name, owner_id, agent)
+select $1, agents.space_id, $2, nullif($3::text, ''), $4, 'sessions', sessions.id::text, sessions.owner_id, agents.name
 from sessions join agents on agents.id = sessions.agent_id
-where sessions.id = $4 and sessions.owner_id <> $2
+where sessions.id = $5 and sessions.owner_id <> $2
 returning owner_id, agent, (select spaces.name from spaces where spaces.id = audit.space_id) as space
 `
 
 type AuditSessionParams struct {
 	ID          uuid.UUID
 	PrincipalID *uuid.UUID
+	Credential  string
 	Action      string
 	SessionID   uuid.UUID
 }
@@ -218,6 +221,7 @@ func (q *Queries) AuditSession(ctx context.Context, arg AuditSessionParams) (Aud
 	row := q.db.QueryRow(ctx, auditSession,
 		arg.ID,
 		arg.PrincipalID,
+		arg.Credential,
 		arg.Action,
 		arg.SessionID,
 	)

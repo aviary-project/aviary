@@ -96,6 +96,7 @@ const (
 	substrateIdentity  = "AVIARY_SUBSTRATE_IDENTITY_FILE"
 	egressGateway      = "AVIARY_SUBSTRATE_EGRESS_GATEWAY"
 	actorIssuer        = "AVIARY_SUBSTRATE_ACTOR_ISSUER"
+	masterKeys         = "AVIARY_MASTER_KEYS"
 	authIssuers        = "AVIARY_AUTH_ISSUERS"
 	authAdmins         = "AVIARY_AUTH_ADMINS"
 	authCLI            = "AVIARY_AUTH_CLI"
@@ -166,8 +167,12 @@ func containerMemory() {
 // given version, up or down. Serving does not migrate: an installation runs
 // "migrate" before it starts the Supervisors. With the argument
 // "state-metrics", it instead serves the state metrics of the installation
-// until ctx is done.
+// until ctx is done, and with "master-key" it makes the installation's master key
+// unless there is one.
 func Run(ctx context.Context, args []string) error {
+	if len(args) == 1 && args[0] == "master-key" {
+		return createMasterKey(ctx)
+	}
 	database, err := env(databaseURL)
 	if err != nil {
 		return err
@@ -191,7 +196,7 @@ func Run(ctx context.Context, args []string) error {
 			return serveState(ctx, stop, database)
 		})
 	}
-	return errors.New("usage: aviary-supervisor [migrate [<version>] | state-metrics]")
+	return errors.New("usage: aviary-supervisor [migrate [<version>] | state-metrics | master-key]")
 }
 
 // serveState serves the state metrics, which need the database and the names
@@ -303,6 +308,14 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 	if err != nil {
 		return err
 	}
+	keysOfAdmin, err := env(masterKeys)
+	if err != nil {
+		return err
+	}
+	master, err := auth.LoadMasterKeys(keysOfAdmin)
+	if err != nil {
+		return err
+	}
 	people, admins, err := signIn()
 	if err != nil {
 		return err
@@ -341,7 +354,7 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 		nameClaim = "preferred_username"
 	}
 	callers := api.Callers{
-		Sandboxes: tokens, People: people, Admins: admins, NameClaim: nameClaim, CLI: cli,
+		Master: master, Sandboxes: tokens, People: people, Admins: admins, NameClaim: nameClaim, CLI: cli,
 	}
 	return serveOn(ctx, stop, on, st, ev, client, config, address, secured, callers, making, keys, outbound.Client(config.Localhost))
 }

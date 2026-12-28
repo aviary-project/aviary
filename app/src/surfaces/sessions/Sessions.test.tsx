@@ -4,14 +4,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import type { Session } from "../../client/api.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
-import {
-  cells,
-  hold,
-  open,
-  openToAnyone,
-  rows,
-  sidebar,
-} from "../../testing.tsx";
+import { cells, hold, open, rows, sidebar } from "../../testing.tsx";
 
 const page = () => screen.findByRole("region", { name: "Sessions" });
 const titles = (list: HTMLElement) => rows(list).map((row) => cells(row)[0]);
@@ -461,8 +454,8 @@ test("lets the person pick what they may end, and nothing where nothing ends", a
   expect(within(list).queryByRole("button", { name: "Select" })).toBeNull();
 });
 
-test("offers whose sessions only where callers sign in", async () => {
-  const signedIn = open("/s/platform/sessions");
+test("lists the sessions of everyone, or the person's own", async () => {
+  open("/s/platform/sessions");
   const user = userEvent.setup();
   const list = await page();
   await within(list).findByRole("table");
@@ -472,16 +465,6 @@ test("offers whose sessions only where callers sign in", async () => {
   expect(rows(list).every((row) => cells(row)[2]!.includes("Ada Kim"))).toBe(
     true,
   );
-  signedIn.close();
-  open("/s/platform/sessions", { send: openToAnyone });
-  const toAll = await page();
-  expect(within(toAll).queryByRole("radio", { name: "Mine" })).toBeNull();
-  // Nor has a session an owner to be found by.
-  expect(
-    within(toAll)
-      .getByRole("textbox", { name: "Find a session" })
-      .getAttribute("placeholder"),
-  ).toBe("Title, agent or ID");
 });
 
 test("goes between the pages and the chat, which is where the person left it", async () => {

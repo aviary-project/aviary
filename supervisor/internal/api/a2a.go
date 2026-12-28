@@ -92,8 +92,8 @@ func (a *api) serveAgents(mux *http.ServeMux) {
 
 // forAgent passes on the requests for the agent that the path names, with
 // the agent in the request's context and without the agent's address in the
-// request's path. Where callers sign in, the agent is only for the members
-// and editors of its space, and administrators. As under /v1, a request's
+// request's path. The agent is only for the members and editors of its space,
+// and administrators. As under /v1, a request's
 // body must be JSON and say so.
 func (a *api) forAgent(next http.Handler) http.Handler {
 	return handler(func(w http.ResponseWriter, r *http.Request) error {

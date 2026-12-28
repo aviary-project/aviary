@@ -5,6 +5,8 @@ supervisor:
   serviceAccountAnnotations:
     eks.amazonaws.com/role-arn: arn:aws:iam::012345678901:role/aviary-supervisor
 auth:
+  masterKey:
+    secret: master-keys
   issuers:
     - url: https://idp.example.com/realms/company
       audiences: [aviary]

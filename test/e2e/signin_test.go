@@ -51,25 +51,44 @@ func meOf(t *testing.T, token string) v1.Me {
 }
 
 // TestSignIn runs the tests on the installation after `make keycloak`, where
-// callers sign in with the tokens of its Keycloak: alice administers the
+// people sign in with the tokens of its Keycloak: alice administers the
 // installation, and in the space default bob is an editor and carol a
 // member. dave has no role there.
 func TestSignIn(t *testing.T) {
 	if !signingIn {
-		t.Skip("callers do not sign in: make keycloak has them sign in")
+		t.Skip("no one signs in: make keycloak has people sign in")
 	}
 	if keycloakURL == "" {
 		t.Fatal("AVIARY_E2E_KEYCLOAK must be set: run the tests with `make e2e`")
 	}
 	alice, bob, carol, dave := tokenOf(t, "alice"), tokenOf(t, "bob"), tokenOf(t, "carol"), tokenOf(t, "dave")
 
-	response, err := http.Get(apiURL + "/v1/spaces")
-	if err != nil {
-		t.Fatal(err)
+	// The master key goes on to call the API, but not from an app that was installed
+	// before people signed in, whose server adds it for whoever opens the app.
+	answers := func(through http.RoundTripper, header ...string) int {
+		t.Helper()
+		request, err := http.NewRequestWithContext(ctx, "GET", apiURL+"/v1/spaces", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range header {
+			request.Header.Set(name, "1")
+		}
+		response, err := through.RoundTrip(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response.StatusCode
 	}
-	response.Body.Close()
-	if response.StatusCode != http.StatusUnauthorized || !strings.HasPrefix(response.Header.Get("WWW-Authenticate"), "Bearer") {
-		t.Errorf("a request without a token: status %d, WWW-Authenticate %q", response.StatusCode, response.Header.Get("WWW-Authenticate"))
+	for what, status := range map[string][2]int{
+		"no credential":        {answers(http.DefaultTransport), http.StatusUnauthorized},
+		"the master key":       {answers(http.DefaultClient.Transport), http.StatusOK},
+		"the app's master key": {answers(http.DefaultClient.Transport, "X-Aviary-App"), http.StatusUnauthorized},
+	} {
+		if status[0] != status[1] {
+			t.Errorf("a request with %s: status %d, want %d", what, status[0], status[1])
+		}
 	}
 
 	// An AccessRule makes carol an editor of its space, and she makes dave a
@@ -249,8 +268,8 @@ func TestSignIn(t *testing.T) {
 		})
 	}
 
-	// Sessions from before sign-in belong to no one who signs in, and remain
-	// read-only.
+	// Sessions from before sign-in are the administrator's with the master key, and
+	// read-only for whoever signs in.
 	var agents v1.Agents
 	if status := requestAs(t, alice, "GET", "/v1/spaces/default/agents", "", &agents); status != http.StatusOK {
 		t.Fatalf("the administrator lists the agents: status %d", status)
@@ -266,6 +285,9 @@ func TestSignIn(t *testing.T) {
 			var read v1.Session
 			if status := requestAs(t, carol, "GET", "/v1/sessions/"+sessions[0], "", &read); status != http.StatusOK || read.Owner.Kind != v1.KindAdmin {
 				t.Errorf("carol gets a session from before sign-in: status %d, owner %+v, want the administrator", status, read.Owner)
+			}
+			if status := requestAs(t, "", "PUT", "/v1/sessions/"+sessions[0], `{"title": "from before"}`, nil); status != http.StatusOK {
+				t.Errorf("title a session from before sign-in with the master key: status %d, want 200", status)
 			}
 			for _, token := range []string{carol, alice} {
 				if status := requestAs(t, token, "PUT", "/v1/sessions/"+sessions[0], `{"title": "mine"}`, nil); status != http.StatusForbidden {

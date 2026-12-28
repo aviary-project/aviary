@@ -9,7 +9,7 @@ import {
   workOf,
 } from "../../../client/api.ts";
 import { useApi, useMe } from "../../../shell/queries.ts";
-import { callerName, isMe } from "../../../shell/roles.ts";
+import { isMe } from "../../../shell/roles.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { dayAndTime, lasted, when } from "../../../ui/when.ts";
 import {
@@ -205,7 +205,7 @@ const FollowUp = memo(function FollowUp({
         ) : work.stop_reason === "cancelled" ? (
           <p className={turnStyles.state}>
             Stopped
-            {by && !isMe(me, by) && callerName(by) && ` by ${callerName(by)}`}
+            {by && !isMe(me, by) && ` by ${by.name}`}
           </p>
         ) : work.state === "unknown" ? (
           <p className={turnStyles.state}>{unsure(work)}</p>

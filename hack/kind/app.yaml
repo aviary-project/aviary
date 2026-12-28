@@ -1,6 +1,6 @@
 # The Aviary app for the local cluster, installed by make app. Its server
 # serves the app and passes the requests under /v1 and /a2a on to the
-# Supervisor.
+# Supervisor, with the master key, so that the app opens without signing in.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -32,6 +32,12 @@ spec:
           env:
             - name: AVIARY_API
               value: http://aviary-supervisor.aviary-system
+            - name: AVIARY_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: aviary-master-key
+                  key: key
+                  optional: true
             # The client that make keycloak makes for the app. Where no one
             # signs in, the app does not use it.
             - name: AVIARY_CLIENT_ID

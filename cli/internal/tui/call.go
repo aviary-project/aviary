@@ -42,29 +42,18 @@ func agentAddress(below string, agent v1.Agent) string {
 	return below + "/a2a" + client.AgentPath(agent.Space, agent.Name)
 }
 
-// signedIn reports whether the API takes the callers for people, who send
-// their token.
-func (c *callScreen) signedIn() bool { return c.env.me.Kind == "person" }
-
 // curl returns the command that sends the agent a message.
 func (c *callScreen) curl() string {
-	lines := []string{
+	return strings.Join([]string{
 		"curl -X POST " + c.address() + "/message:send \\",
 		"  -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' \\",
-	}
-	if c.signedIn() {
-		lines = append(lines, `  -H "Authorization: Bearer $TOKEN" \`)
-	}
-	return strings.Join(append(lines,
-		`  -d '{"message": {"messageId": "`+c.messageID+`", "role": "ROLE_USER", "parts": [{"text": "Hello"}]}}'`), "\n")
+		`  -H "Authorization: Bearer $TOKEN" \`,
+		`  -d '{"message": {"messageId": "` + c.messageID + `", "role": "ROLE_USER", "parts": [{"text": "Hello"}]}}'`,
+	}, "\n")
 }
 
 // python returns a program that sends the agent a message with the A2A SDK.
 func (c *callScreen) python() string {
-	client := "httpx.AsyncClient(timeout=None)"
-	if c.signedIn() {
-		client = `httpx.AsyncClient(timeout=None, headers={"Authorization": f"Bearer {TOKEN}"})`
-	}
 	return strings.Join([]string{
 		"import asyncio, httpx",
 		"from a2a.client import ClientConfig, create_client",
@@ -72,7 +61,7 @@ func (c *callScreen) python() string {
 		"from a2a.types import Role, SendMessageRequest",
 		"",
 		"async def main():",
-		"    config = ClientConfig(httpx_client=" + client + ")",
+		`    config = ClientConfig(httpx_client=httpx.AsyncClient(timeout=None, headers={"Authorization": f"Bearer {TOKEN}"}))`,
 		`    async with await create_client("` + c.address() + `", config) as agent:`,
 		`        message = new_text_message("Hello", role=Role.ROLE_USER)`,
 		"        async for event in agent.send_message(SendMessageRequest(message=message)):",
@@ -90,11 +79,13 @@ func (c *callScreen) update(msg tea.Msg) tea.Cmd {
 }
 
 func (c *callScreen) view(width, height int) string {
-	lines := []string{" " + titleStyle.Render("Call "+called(c.agent)), "",
-		" " + mutedStyle.Render("A2A address  ") + c.address()}
-	if c.signedIn() {
-		lines = append(lines, " "+mutedStyle.Render("TOKEN below is your sign-in token."))
+	token := "your sign-in token"
+	if c.env.me.Kind == v1.KindAdmin {
+		token = "a master key of the installation"
 	}
+	lines := []string{" " + titleStyle.Render("Call "+called(c.agent)), "",
+		" " + mutedStyle.Render("A2A address  ") + c.address(),
+		" " + mutedStyle.Render("TOKEN below is "+token+".")}
 	lines = append(lines, "", " "+headingStyle.Render("curl")+mutedStyle.Render(" · y copies it"),
 		" "+mutedStyle.Render("Retry with the same command and identity. Use a new messageId for a new message."))
 	for _, line := range strings.Split(c.curl(), "\n") {

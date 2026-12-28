@@ -137,10 +137,9 @@ func (c *Conversation) Say(ctx context.Context, text string) error {
 	}
 }
 
-// NameOf returns the name of the principal, or nothing for no one and where no
-// one signs in: whatever is done there, the same administrator does.
+// NameOf returns the name of the principal, or nothing for no one.
 func NameOf(principal *v1.Principal) string {
-	if principal == nil || principal.Kind == v1.KindAdmin {
+	if principal == nil {
 		return ""
 	}
 	return principal.Name

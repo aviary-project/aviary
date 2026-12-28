@@ -1,0 +1,63 @@
+{{- if not .Values.auth.masterKey.secret }}
+# Creates the Secret aviary-master-key with a random master key, unless it exists,
+# so that an upgrade keeps the key.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aviary-master-key
+  labels:
+    {{- include "aviary.labels" (list $ "master-key") | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aviary-master-key
+  labels:
+    {{- include "aviary.labels" (list $ "master-key") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aviary-master-key
+  labels:
+    {{- include "aviary.labels" (list $ "master-key") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aviary-master-key
+subjects:
+  - kind: ServiceAccount
+    name: aviary-master-key
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # A Job's template cannot change, so a new image needs a new Job.
+  name: aviary-master-key-{{ printf "%s %s" .Chart.Version .Values.supervisor.image | sha256sum | trunc 8 }}
+  labels:
+    {{- include "aviary.labels" (list $ "master-key") | nindent 4 }}
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      labels:
+        {{- include "aviary.labels" (list $ "master-key") | nindent 8 }}
+    spec:
+      serviceAccountName: aviary-master-key
+      restartPolicy: Never
+      securityContext:
+        {{- include "aviary.podSecurity" . | nindent 8 }}
+      containers:
+        - name: master-key
+          image: {{ .Values.supervisor.image }}
+          args: ["master-key"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            {{- include "aviary.containerSecurity" . | nindent 12 }}
+{{- end }}

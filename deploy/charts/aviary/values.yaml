@@ -16,9 +16,15 @@ supervisor:
   # storage without a key: for example, an IRSA role.
   serviceAccountAnnotations: {}
 
-# How the people and services that call the API sign in. Without issuers,
-# callers do not sign in, and anyone who reaches the API may do everything.
+# Who may call the API: whoever has a master key, as the administrator, and the
+# people and services that sign in with an identity provider.
 auth:
+  masterKey:
+    # A Secret in the release's namespace, each of whose entries is a master key of
+    # at least 32 letters, digits and characters of -_~+/. Requests carry one as
+    # their bearer token. Empty: the Secret aviary-master-key, which the chart makes
+    # with a random key unless it exists.
+    secret: ""
   # The identity providers whose tokens the API takes as bearer tokens. url
   # is the issuer's, which its tokens name and under which it publishes its
   # discovery document. audiences, if set, are those of which a token must
@@ -177,7 +183,7 @@ limits:
   # 0 disables that limit alone, and for a sender the places left too.
   maxQueuedTurns: 500
   maxQueuedTurnsPerSender: 100
-  # Per sender across Supervisors. Without sign-in, callers share one
+  # Per sender across Supervisors. Callers with a master key share one
   # allowance. Set any limit to 0 to disable that check.
   # New turns and uploads, and the bytes of their messages and files. Both
   # refill continuously.

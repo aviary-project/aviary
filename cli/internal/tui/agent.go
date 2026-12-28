@@ -11,7 +11,6 @@ import (
 	"charm.land/huh/v2"
 
 	v1 "aviary/api/v1"
-	"aviary/cli/internal/chat"
 	"aviary/cli/internal/client"
 )
 
@@ -177,10 +176,8 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 			s.created, s.loaded = !s.created, false
 			return s.load()
 		case "m":
-			if s.env.me.Kind == "person" {
-				s.mine, s.loaded = !s.mine, false
-				return s.load()
-			}
+			s.mine, s.loaded = !s.mine, false
+			return s.load()
 		case "x":
 			if at := s.list.index(); at >= 0 && s.shown[at].EndedAt == nil {
 				if !manages(s.env.me, s.shown[at]) {
@@ -286,11 +283,10 @@ func sessionTokens(session v1.Session) string {
 
 // ownerCell says who owns the session: "you" for the caller.
 func ownerCell(me v1.Me, session v1.Session) string {
-	owner := chat.NameOf(&session.Owner)
-	if owner != "" && ownsSession(me, session) {
+	if ownsSession(me, session) {
 		return "you"
 	}
-	return owner
+	return session.Owner.Name
 }
 
 // lastActive returns when the session was last active: when its newest turn
@@ -364,12 +360,9 @@ func (s *agentScreen) view(width, height int) string {
 
 // which says which sessions the list shows.
 func (s *agentScreen) which() string {
-	who := ""
-	if s.env.me.Kind == "person" {
-		who = "everyone's, "
-		if s.mine {
-			who = "yours, "
-		}
+	who := "everyone's, "
+	if s.mine {
+		who = "yours, "
 	}
 	order := "the last active first"
 	if s.created {
@@ -409,10 +402,7 @@ func (s *agentScreen) hero(width int) []string {
 	if open == 1 {
 		counts = "1 session goes on"
 	}
-	if s.env.me.Kind == "person" {
-		counts += fmt.Sprintf(", %d yours", yours)
-	}
-	counts = fmt.Sprintf("%s, %d awake", counts, awake)
+	counts = fmt.Sprintf("%s, %d yours, %d awake", counts, yours, awake)
 	if a.Usage.TotalTokens > 0 {
 		counts += ", " + tokens(uint64(a.Usage.TotalTokens)) + " tokens over its sessions"
 	}
@@ -430,11 +420,10 @@ func (s *agentScreen) hints() []hint {
 	if s.list.filtering {
 		return filterHints()
 	}
-	hints := []hint{{"n", "new session"}, {"enter", "open"}, {"/", "filter"}, {"x", "end"}, {"a", "ended too"}}
-	if s.env.me.Kind == "person" {
-		hints = append(hints, hint{"m", "mine or all"})
+	hints := []hint{
+		{"n", "new session"}, {"enter", "open"}, {"/", "filter"}, {"x", "end"}, {"a", "ended too"}, {"m", "mine or all"},
+		{"o", "order"}, {"t", "title"}, {"y", "copy ID"},
 	}
-	hints = append(hints, hint{"o", "order"}, hint{"t", "title"}, hint{"y", "copy ID"})
 	if agentsKind.refusal(s.env.me, s.space, s.agent.Declared) == "" {
 		hints = append(hints, hint{"e", "edit agent"})
 	}

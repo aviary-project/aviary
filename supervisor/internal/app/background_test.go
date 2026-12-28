@@ -171,8 +171,7 @@ func (s *supervisor) watchSession(token, session string) <-chan streamed {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	response, err := httpClient.Do(request)
+	response, err := (bearing{token, httpClient.Transport}).RoundTrip(request)
 	if err != nil || response.StatusCode != http.StatusOK {
 		s.t.Fatal(response, err)
 	}
@@ -495,11 +494,10 @@ func (s *supervisor) readAs(token, path, within string) (*http.Response, string)
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	request.Header.Set("Authorization", "Bearer "+token)
 	if within != "" {
 		request.Header.Set("Range", within)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := (bearing{token, httpClient.Transport}).RoundTrip(request)
 	if err != nil {
 		s.t.Fatal(err)
 	}

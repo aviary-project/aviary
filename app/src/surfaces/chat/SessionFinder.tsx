@@ -20,7 +20,7 @@ import {
   type SessionFilters,
 } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
-import { actsIn, callerName } from "../../shell/roles.ts";
+import { actsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
@@ -182,10 +182,8 @@ function Results({
 }) {
   const api = useApi();
   const me = useMe();
-  const anyone = me.kind === "admin";
   const [settings] = useSettings();
   const [whose, setWhose] = useState(settings.sessions);
-  const signedIn = me.kind === "person";
   const [text, search] = useState("");
   const [chosen, setChosen] = useState(initial?.agents ?? []);
   const [filter, setFilter] = useState<Filter>(initial?.filter ?? "all");
@@ -211,7 +209,7 @@ function Results({
     ...sessionsQuery(
       api,
       space,
-      signedIn && whose === "mine",
+      whose === "mine",
       chosen,
       filter === "all" ? "both" : filter === "ended" ? "ended" : "open",
       { q, ...criteria(filter) },
@@ -224,7 +222,7 @@ function Results({
   const total = useResponseCount(
     api,
     space,
-    signedIn && whose === "mine",
+    whose === "mine",
     chosen,
     matches.length,
     countRequests,
@@ -258,7 +256,7 @@ function Results({
           aria-label="Search session history"
           onCompositionStart={() => setComposing(true)}
           onCompositionEnd={() => setComposing(false)}
-          placeholder={`Title, agent${anyone ? "" : ", owner"} or session ID`}
+          placeholder="Title, agent, owner or session ID"
         />
         {text && (
           <button
@@ -322,18 +320,16 @@ function Results({
             </Menu.Portal>
           </Menu.Root>
         </div>
-        {signedIn && (
-          <Segmented
-            small
-            label="Search scope"
-            value={whose}
-            onChange={setWhose}
-            choices={[
-              { value: "mine", name: "Mine" },
-              { value: "all", name: "All" },
-            ]}
-          />
-        )}
+        <Segmented
+          small
+          label="Search scope"
+          value={whose}
+          onChange={setWhose}
+          choices={[
+            { value: "mine", name: "Mine" },
+            { value: "all", name: "All" },
+          ]}
+        />
       </div>
       <div className={styles.scope}>
         {chosen.length > 0 && (
@@ -398,8 +394,7 @@ function Results({
                   )}
                   <span>
                     {agent}
-                    {callerName(session.owner) &&
-                      ` · ${callerName(session.owner)}`}
+                    {whose === "all" && ` · ${session.owner.name}`}
                     <code> · {session.id.slice(-8)}</code>
                   </span>
                 </span>
@@ -430,9 +425,7 @@ function Results({
           <strong>
             {q ? "No matching sessions" : "No sessions in this view"}
           </strong>
-          {filter !== "all" ||
-          chosen.length > 0 ||
-          (signedIn && whose === "mine") ? (
+          {filter !== "all" || chosen.length > 0 || whose === "mine" ? (
             <button
               type="button"
               onClick={() => {
@@ -445,9 +438,7 @@ function Results({
               Search all sessions in {space}
             </button>
           ) : q ? (
-            <span>
-              Try another title, agent{anyone ? "" : ", owner"} or session ID.
-            </span>
+            <span>Try another title, agent, owner or session ID.</span>
           ) : null}
         </div>
       )}

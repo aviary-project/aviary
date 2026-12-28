@@ -14,7 +14,6 @@ import { turnPath } from "../../../client/api.ts";
 import { cutsInput } from "../../../client/bodies.ts";
 import { blocked, unanswered } from "../../../client/turn.ts";
 import { useApi } from "../../../shell/queries.ts";
-import { callerName } from "../../../shell/roles.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Prose } from "../../../ui/Prose.tsx";
@@ -252,8 +251,8 @@ export const TurnView = memo(function TurnView({
           <span data-pressed={block.action === undefined ? undefined : ""}>
             {block.text ?? block.action?.name}
           </span>
-          {!mine && callerName(block.answered_by) && (
-            <span className={styles.by}>{callerName(block.answered_by)}</span>
+          {!mine && block.answered_by && (
+            <span className={styles.by}>{block.answered_by.name}</span>
           )}
         </p>
         {detailNodes(fields.get(block))}
@@ -284,8 +283,8 @@ export const TurnView = memo(function TurnView({
         className={styles.sent}
         data-queued={turn.state === "queued" || undefined}
       >
-        {!mine && callerName(turn.sender) && (
-          <span className={styles.from}>{callerName(turn.sender)}</span>
+        {!mine && turn.sender && (
+          <span className={styles.from}>{turn.sender.name}</span>
         )}
         {files.length > 0 && <Carried files={files} />}
         {text && (

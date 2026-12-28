@@ -222,13 +222,9 @@ func (s *chatScreen) over() bool {
 	return s.session.EndedAt != nil || s.gone
 }
 
-// whose returns the owner's name as a possessive, such as "carol's", or
-// "its owner's".
+// whose returns the owner's name as a possessive, such as "carol's".
 func whose(session v1.Session) string {
-	if name := chat.NameOf(&session.Owner); name != "" {
-		return name + "'s"
-	}
-	return "its owner's"
+	return session.Owner.Name + "'s"
 }
 
 // endedBecause says why a session ended, from its end reason.
@@ -1143,7 +1139,7 @@ func (s *chatScreen) head(width int) string {
 	right := mutedStyle.Render("new") + " "
 	if s.session.ID != "" {
 		prefix := ""
-		if !s.acts() && chat.NameOf(&s.session.Owner) != "" {
+		if !s.acts() {
 			prefix = mutedStyle.Render(whose(s.session) + " session · ")
 		}
 		right = prefix + sessionState(s.session, s.sandboxState(), s.window, false) + " "
@@ -1187,11 +1183,7 @@ func (s *chatScreen) bottom(width int) string {
 		}
 		return " " + mutedStyle.Render(text)
 	case !s.acts():
-		lead := "This session"
-		if name := chat.NameOf(&s.session.Owner); name != "" {
-			lead = name + "'s session"
-		}
-		return " " + mutedStyle.Render(lead+": only its owner can write here")
+		return " " + mutedStyle.Render(whose(s.session)+" session: only its owner can write here")
 	}
 	var menu []string
 	for _, c := range s.matching() {

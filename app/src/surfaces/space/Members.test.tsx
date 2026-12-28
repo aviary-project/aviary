@@ -106,7 +106,7 @@ test("has administrators decide who edits a space, which is what a new one needs
   expect(await rolesOf()).toEqual([["leadsgroups growth-leads", "Editor"]]);
 });
 
-test("does not show who uses a space to its members, nor where nobody signs in", async () => {
+test("does not show who uses a space to its members, nor where there is no identity provider", async () => {
   const first = open("/s/default/manage/members");
   await screen.findByRole("region", { name: "Space settings" });
   expect(first.history.location.pathname).toBe("/s/default/manage");

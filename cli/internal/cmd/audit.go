@@ -65,10 +65,13 @@ as they are. A name such as Agent/reviewer under BY is of a Kubernetes resource.
 	return command
 }
 
-// byOf returns who did what the entry tells.
+// byOf returns who did what the entry tells, with the master key that they used.
 func byOf(entry v1.AuditEntry) string {
-	if entry.By == nil {
+	switch {
+	case entry.By == nil:
 		return entry.Resource
+	case entry.Credential != "":
+		return entry.By.Name + " (" + entry.Credential + ")"
 	}
 	return entry.By.Name
 }

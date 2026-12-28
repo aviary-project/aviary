@@ -50,7 +50,7 @@ func noSpace(name string) error {
 }
 
 // listSpaces lists the spaces that the caller sees: those in which it has a
-// role, or every space for administrators and without sign-in.
+// role, or every space for administrators.
 func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
 	spaces, err := a.store.Spaces(r.Context())
 	if err != nil {

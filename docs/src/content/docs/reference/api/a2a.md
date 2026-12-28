@@ -61,14 +61,15 @@ on which it waits.
   returns that task. Keep the original `contextId` or leave it out again
   if the first send opened a session. IDs are scoped to the sender,
   agent and requested context. Calls from an agent also use its calling
-  session. Clients sharing an identity, including all clients without
-  sign-in, share the same IDs.
+  session. Clients sharing an identity, including all clients with a master
+  key, share the same IDs.
 - **The context.** A message without `contextId` begins a session of the
   agent, and the task's `contextId` is the session's ID. A message with the
   `contextId` of a session of the agent is the session's next message: if
   a turn of the session has not ended, the new task waits for it as
-  `TASK_STATE_SUBMITTED`. Where callers [sign in](../../operate/sign-in.md#sessions),
-  only the session's owner can send messages and answer requests.
+  `TASK_STATE_SUBMITTED`. Only the session's
+  [owner](../../operate/sign-in.md#sessions) can send messages and answer
+  requests.
 - **The content.** The message's parts reach the agent's harness in order,
   as ACP content: a text as text; a file's bytes, `raw`, as an image or a
   sound by its media type, and else as a resource; a file that a client

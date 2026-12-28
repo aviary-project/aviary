@@ -361,7 +361,7 @@ func spacesCommand(o *options) *cobra.Command {
 	command.AddCommand(&cobra.Command{
 		Use:   "create NAME",
 		Short: "Create a space",
-		Long: `Create a space. Where callers sign in, only administrators do.
+		Long: `Create a space. Only administrators do.
 
 The name has lowercase letters, digits and hyphens, and does not change.`,
 		Args: cobra.ExactArgs(1),
@@ -377,10 +377,9 @@ The name has lowercase letters, digits and hyphens, and does not change.`,
 	}, &cobra.Command{
 		Use:   "list",
 		Short: "List the spaces",
-		Long: `List the spaces that you see. Where callers sign in, these are the spaces
-in which you have a role, whose ROLE is editor or member, and every space
-for an administrator. DECLARED spaces come from Space resources, and are
-changed and deleted there.`,
+		Long: `List the spaces that you see: those in which you have a role, whose ROLE
+is editor or member, or every space for an administrator. DECLARED spaces
+come from Space resources, and are changed and deleted there.`,
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
@@ -396,7 +395,7 @@ changed and deleted there.`,
 		Short: "Delete a space with all that is in it",
 		Long: `Delete a space, which no Space resource declares, with its agents, model
 providers and MCP servers. Running turns are stopped, and the sessions end and
-lose their sandboxes and files. Where callers sign in, only administrators do.`,
+lose their sandboxes and files. Only administrators do.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {

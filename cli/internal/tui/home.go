@@ -201,8 +201,8 @@ func (h *home) capturing() bool { return h.list.filtering }
 
 // whoIs says who the API takes the caller for.
 func whoIs(me v1.Me) string {
-	if me.Kind != "person" {
-		return mutedStyle.Render("No sign-in: every caller may do everything.")
+	if me.Kind == v1.KindAdmin {
+		return "Signed in with a master key · " + warnStyle.Render("administrator")
 	}
 	who := "Signed in as " + headingStyle.Render(me.Name)
 	if me.Admin {

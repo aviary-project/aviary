@@ -77,6 +77,11 @@ aviary: {{ required "database.external.aviary is required without database.exter
 {{- end -}}
 {{- end }}
 
+{{/* The Secret in the release namespace with the master keys. */}}
+{{- define "aviary.masterKeySecret" -}}
+{{- .Values.auth.masterKey.secret | default "aviary-master-key" -}}
+{{- end }}
+
 {{/* The Secret in the release namespace with the URL of the event log. */}}
 {{- define "aviary.eventsSecret" -}}
 {{- .Values.events.external.secret | default "aviary-events" -}}

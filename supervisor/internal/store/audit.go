@@ -40,6 +40,9 @@ type Author struct {
 	// Resource names the resource by its kind and its name in the namespace of the
 	// space, such as "Agent/reviewer".
 	Resource string
+	// Credential names what the principal calls with, if there is more than one
+	// way: the master key of Admin.
+	Credential string
 }
 
 type authorKey struct{}
@@ -62,9 +65,10 @@ type AuditEntry struct {
 	At time.Time
 	// Space is the name of the space.
 	Space string
-	// Principal is the ID of its Author's, or else Resource is set.
-	Principal uuid.UUID
-	Resource  string
+	// Principal is the ID of its Author's, with the Credential, or else Resource is
+	// set.
+	Principal            uuid.UUID
+	Credential, Resource string
 	// Action is one of the audit actions of package v1. Kind and Name are those of
 	// what it was done to: the name of a session is its ID.
 	Action, Kind, Name string
@@ -292,6 +296,9 @@ func (t *trail) changed(ctx context.Context, space string, before, after *object
 	if author.Resource != "" {
 		added.Resource = &author.Resource
 	}
+	if author.Credential != "" {
+		added.Credential = &author.Credential
+	}
 	if len(was) > 0 {
 		added.Before, err = json.Marshal(was)
 	}
@@ -317,7 +324,7 @@ func (t *trail) did(ctx context.Context, action string, session uuid.UUID) error
 		return err
 	}
 	added, err := t.queries.AuditSession(ctx, db.AuditSessionParams{
-		ID: id, PrincipalID: &author.Principal.ID, Action: action, SessionID: session,
+		ID: id, PrincipalID: &author.Principal.ID, Credential: author.Credential, Action: action, SessionID: session,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -344,6 +351,9 @@ func (e AuditEntry) line(author Author) []any {
 	}
 	if author.Identity != (Identity{}) {
 		line = append(line, "user", author.Identity.Subject, "issuer", author.Identity.Issuer)
+	}
+	if author.Credential != "" {
+		line = append(line, "credential", author.Credential)
 	}
 	if e.Owner != uuid.Nil {
 		line = append(line, "owner", e.Owner, "agent", e.Agent)
@@ -406,7 +416,7 @@ func (s *Store) Audit(ctx context.Context, listing AuditListing) ([]AuditEntry, 
 			or a.principal_id in (select id from principals where strpos(lower(name), lower($%[1]d)) > 0)
 			or a.owner_id in (select id from principals where strpos(lower(name), lower($%[1]d)) > 0))`, listing.Search)
 	}
-	rows, err := s.pool.Query(ctx, `select a.id, a.at, s.name, coalesce(a.principal_id, $3), coalesce(a.resource, ''), a.action, a.kind, a.name,
+	rows, err := s.pool.Query(ctx, `select a.id, a.at, s.name, coalesce(a.principal_id, $3), coalesce(a.credential, ''), coalesce(a.resource, ''), a.action, a.kind, a.name,
 		a.before, a.after, coalesce(a.owner_id, $3), coalesce(a.agent, '')
 		from audit a join spaces s on s.id = a.space_id where a.id < $1`+which.String()+` order by a.id desc limit $2`, arguments...)
 	if err != nil {
@@ -422,7 +432,7 @@ func (s *Store) Audit(ctx context.Context, listing AuditListing) ([]AuditEntry, 
 			return entries, true, nil
 		}
 		var e AuditEntry
-		if err := rows.Scan(&e.ID, &e.At, &e.Space, &e.Principal, &e.Resource, &e.Action, &e.Kind, &e.Name,
+		if err := rows.Scan(&e.ID, &e.At, &e.Space, &e.Principal, &e.Credential, &e.Resource, &e.Action, &e.Kind, &e.Name,
 			&e.Before, &e.After, &e.Owner, &e.Agent); err != nil {
 			return nil, false, err
 		}

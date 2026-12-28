@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -223,7 +225,7 @@ func TestTheTokenLastsForWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stop()
-	if working, err := o.transport().(*client.Bearer).Working(t.Context()); err != nil || !working {
+	if working, err := o.sender.(*client.Bearer).Working(t.Context()); err != nil || !working {
 		t.Errorf("the person has work: %v, %v", working, err)
 	}
 }
@@ -538,6 +540,74 @@ func TestSigningIn(t *testing.T) {
 	}
 	if _, err := run(t, server.URL, "--token-file", file+".missing", "whoami"); err == nil {
 		t.Error("a token file that does not exist was taken")
+	}
+}
+
+// Through the cluster of an installation without an identity provider, the command
+// sends its master key, whatever token of another installation's is left in the
+// default file. It does not take the key where people sign in, nor in place of a
+// credential that the person gave.
+func TestTheMasterKey(t *testing.T) {
+	const jwt, key, master = "header.claims.signature", "avk_a-key-that-the-person-has", "avm_the-master-key"
+	var told v1.Auth
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if request.URL.Path == "/v1/auth" {
+			json.NewEncoder(w).Encode(told)
+			return
+		}
+		json.NewEncoder(w).Encode(v1.Me{Principal: v1.Principal{Name: request.Header.Get("Authorization")}})
+	}))
+	defer server.Close()
+	secret := func(context.Context) (string, error) { return master, nil }
+	for name, test := range map[string]struct {
+		issuers     []string
+		kept, given string
+		masterKey   func(context.Context) (string, error)
+		want        string
+	}{
+		"through the cluster":                          {masterKey: secret, want: master},
+		"with a token of an identity provider left":    {masterKey: secret, kept: jwt, want: master},
+		"with a key kept":                              {masterKey: secret, kept: key, want: key},
+		"with a token given":                           {masterKey: secret, kept: key, given: jwt, want: jwt},
+		"where people sign in":                         {masterKey: secret, issuers: []string{"https://idp.example.com"}, kept: jwt, want: jwt},
+		"where people sign in, and the person did not": {masterKey: secret, issuers: []string{"https://idp.example.com"}},
+		"at an address":                                {kept: jwt, want: jwt},
+	} {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("AVIARY_TOKEN_FILE", "")
+		told = v1.Auth{Issuers: test.issuers}
+		o := &options{}
+		write := func(file, token string) {
+			if token == "" {
+				return
+			}
+			os.MkdirAll(filepath.Dir(file), 0o700)
+			if err := os.WriteFile(file, []byte(token+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(filepath.Join(home, ".config", "aviary", "token"), test.kept)
+		if test.given != "" {
+			o.tokenFile = filepath.Join(home, "given")
+			write(o.tokenFile, test.given)
+		}
+		sender, err := o.credential(t.Context(), client.New(server.URL, http.DefaultClient), test.masterKey)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		me, err := client.New(server.URL, &http.Client{Transport: sender}).Me(t.Context())
+		if err != nil || strings.TrimPrefix(me.Name, "Bearer ") != test.want {
+			t.Errorf("%s: sent %q, %v, want %q", name, me.Name, err, test.want)
+		}
+	}
+
+	told = v1.Auth{}
+	denied := func(context.Context) (string, error) { return "", errors.New("secrets is forbidden") }
+	if _, err := (&options{}).credential(t.Context(), client.New(server.URL, http.DefaultClient), denied); err == nil ||
+		!strings.Contains(err.Error(), "secrets is forbidden") || !strings.Contains(err.Error(), "--token-file") {
+		t.Errorf("a kubeconfig that may not read the key: %v, want why, and what to do", err)
 	}
 }
 

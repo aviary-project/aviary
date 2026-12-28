@@ -14,8 +14,8 @@ its own. An installation begins without a space.
 aviary spaces create team-a
 ```
 
-Where callers [sign in](./sign-in.md#roles), only administrators create
-spaces, and then say [who uses them](#who-uses-a-space).
+Only [administrators](./sign-in.md#roles) create spaces, and then say
+[who uses them](#who-uses-a-space).
 
 ## Declaring a space
 
@@ -143,8 +143,8 @@ Secret that changes takes effect within 30 seconds.
 
 ## Who uses a space
 
-Where callers [sign in](./sign-in.md#roles), a space's access rules name its
-editors and members by the claims of their tokens. Administrators name the
+A space's access rules name its editors and members by the claims of the tokens
+with which they [sign in](./sign-in.md#roles). Administrators name the
 editors, and those the members:
 
 ```bash

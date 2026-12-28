@@ -292,6 +292,42 @@ func TestSupervisorSettings(t *testing.T) {
 	}
 }
 
+// The Supervisors read the master keys of the Secret that the values name, or else of
+// the one that a Job creates in the release's namespace. The Job can do nothing else.
+func TestMasterKey(t *testing.T) {
+	for values, secret := range map[string]string{"default": "aviary-master-key", "set": "master-keys"} {
+		objects := chart(t, values)
+		supervisor := find(objects, "Deployment", "aviary-supervisor")
+		volume := named(at(supervisor, "spec", "template", "spec", "volumes"), "master-keys")
+		mount := named(at(container(supervisor, "supervisor"), "volumeMounts"), "master-keys")
+		if at(volume, "secret", "secretName") != secret || at(mount, "readOnly") != true ||
+			at(mount, "mountPath") != variables(container(supervisor, "supervisor"))["AVIARY_MASTER_KEYS"] {
+			t.Errorf("%s: the master keys = %v at %v, want the Secret %s", values, volume, mount, secret)
+		}
+		var job map[string]any
+		for _, object := range objects {
+			if name, _ := at(object, "metadata", "name").(string); object["kind"] == "Job" && strings.HasPrefix(name, "aviary-master-key-") {
+				job = object
+			}
+		}
+		if values == "set" {
+			if job != nil || find(objects, "Role", "aviary-master-key") != nil {
+				t.Error("the chart makes a master key although the values name a Secret of them")
+			}
+			continue
+		}
+		creates := container(job, "master-key")
+		if !slices.Equal(args(creates), []string{"master-key"}) || at(creates, "image") != at(container(supervisor, "supervisor"), "image") ||
+			at(job, "spec", "template", "spec", "serviceAccountName") != "aviary-master-key" {
+			t.Errorf("the Job of the master key = %v", job)
+		}
+		rules := at(find(objects, "Role", "aviary-master-key", release), "rules")
+		if !reflect.DeepEqual(rules, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"create"}}}) {
+			t.Errorf("the Job of the master key may %v, want only to create Secrets", rules)
+		}
+	}
+}
+
 // Without database.external, the chart installs a PostgreSQL that Substrate
 // and the Supervisors share, each with a user and a schema of its own.
 // Otherwise it makes the Secrets of the connection strings from the values,

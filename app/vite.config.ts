@@ -9,9 +9,10 @@ import {
 } from "vite";
 import { viteStaticCopy } from "vite-plugin-static-copy";
 
-// AVIARY_API is the API that the development server passes /v1 and /a2a on
-// to, such as http://localhost:8080. Without it, the development server
-// serves the app on the example installation in the browser.
+// AVIARY_API is what the development server passes /v1 and /a2a on to: an API,
+// for which the app asks for a key, or an installed app such as
+// http://localhost:8082, whose server adds one. Without it, the development
+// server serves the app on the example installation in the browser.
 //
 // AVIARY_CLIENT_ID is the client of the identity provider with which people
 // sign in to the app, if it is not the one that the API names for

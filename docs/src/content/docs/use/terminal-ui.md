@@ -41,8 +41,8 @@ JSON file, as `aviary agents create -f` takes it.
 ## Talk to an agent
 
 `enter` on an agent lists its sessions. `n` begins a session, and `enter`
-on a session continues it. Where you sign in, you can read every session of the
-agent, and `m` lists only yours. Only the owner can send messages, answer
+on a session continues it. You can read every session of the agent, and `m`
+lists only yours. Only the owner can send messages, answer
 requests and change the title.
 
 `enter` sends a message, and `shift+enter` or `ctrl+j` begins a new line.

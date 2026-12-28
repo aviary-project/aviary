@@ -38,12 +38,12 @@ installation's values name them:
 | `name` | Lowercase letters, digits and hyphens, at most 56 characters. |
 | `editable` | Of a space: the kinds of what it holds that its editors [change by hand](../../operate/spaces.md#changes-by-hand). A request that changes another kind, or checks what its body gives of one, is refused with `409 declared`. |
 | `declared` | `true` if a [Space resource](../../operate/spaces.md#declaring-a-space) declares the space, which is then deleted only there. |
-| `role` | The caller's role, `editor` or `member`, where callers sign in. |
+| `role` | The caller's role, `editor` or `member`, if it has one. |
 
 ### Access rules
 
 A space's access rules decide [who uses it](../../operate/spaces.md#who-uses-a-space)
-where callers sign in.
+among those who sign in.
 
 | Request | Does |
 | --- | --- |
@@ -348,6 +348,7 @@ or deleted the session of someone else.
 | --- | --- |
 | `more` | `true` if there are older entries. A page can have fewer than `limit` and still have more after it. |
 | `by` | Who did it. |
+| `credential` | If `by` used a [master key](../../operate/sign-in.md#master-keys), its name. |
 | `resource` | In place of `by`, the resource that declares what changed, by its kind and name in the space's namespace, such as `Agent/reviewer`. The audit log of the Kubernetes cluster tells who changed the resource. |
 | `action` | `create`, `update` or `delete`. For a session, `stop` for a turn or background work, `end`, or `delete` for its record. |
 | `kind`, `name` | What it was done to: one of the `spaces`, `access_rules`, `secret_stores`, `model_providers`, `mcp_servers` or `agents`, by its name, or of the `sessions`, by its ID. |

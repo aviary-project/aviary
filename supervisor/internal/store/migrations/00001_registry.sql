@@ -67,7 +67,7 @@ create table secret_stores (
 );
 
 -- Who calls the API. A principal owns sessions and stays the same, whatever it
--- calls with. The administrator calls where no one signs in.
+-- calls with. The administrator calls with a master key.
 create table principals (
     id uuid primary key,
     kind text not null,
@@ -178,6 +178,8 @@ create table audit (
     -- Agent/reviewer.
     principal_id uuid references principals (id),
     resource text,
+    -- What the principal called with, such as the name of a master key.
+    credential text,
     action text not null,
     -- What it was done to. The name of a session is its ID.
     kind text not null,

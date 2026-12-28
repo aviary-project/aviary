@@ -20,19 +20,18 @@ or shutdown.
 
 ## Conventions
 
-- **Sign-in.** Where callers [sign in](../../operate/sign-in.md), a request
-  carries a token of one of the installation's identity providers in
-  `Authorization: Bearer`, and the caller's
+- **Credentials.** A request carries a token of one of the installation's
+  identity providers, or a master key, in `Authorization: Bearer`: see
+  [Sign-in](../../operate/sign-in.md). The caller's
   [roles](../../operate/sign-in.md#roles) decide what it may do. What is in
-  a space in which the caller has no role is not found for it. Otherwise the
-  API serves whoever reaches it. Either way, an agent in a sandbox may call
-  only agents, over A2A: see
+  a space in which the caller has no role is not found for it. An agent in a
+  sandbox may call only agents, over A2A: see
   [Agents that call agents](../../operate/egress.md#agents-that-call-agents).
   A page in a browser cannot set the header of a WebSocket. A request that
-  opens one may carry the token in `Sec-WebSocket-Protocol` instead, as
-  Kubernetes' clients do: `base64url.bearer.authorization.k8s.io.` and then
-  the token in base64url without padding, beside the protocol that the
-  WebSocket speaks.
+  opens one may carry the token or the key in `Sec-WebSocket-Protocol`
+  instead, as Kubernetes' clients do:
+  `base64url.bearer.authorization.k8s.io.` and then the token in base64url
+  without padding, beside the protocol that the WebSocket speaks.
 - **JSON.** A request with a body must say that it is JSON, with
   `Content-Type: application/json`, which a page in a browser cannot send to
   another site without its leave; the API refuses others with
@@ -54,10 +53,10 @@ or shutdown.
 
 ## Who calls
 
-`GET /v1/auth` tells anyone, without a token, how callers sign in: the
-`issuers` whose tokens the API takes, none where callers do not sign in,
-and the client of one of them with which command-line tools sign people in,
-if the installation names one in `auth.cli`.
+`GET /v1/auth` tells anyone, without a credential, how people sign in: the
+`issuers` whose tokens the API takes, none if it takes only master keys, and
+the client of one of them with which command-line tools sign people in, if the
+installation names one in `auth.cli`.
 
 ```json
 {
@@ -84,22 +83,22 @@ if the installation names one in `auth.cli`.
 | Field | |
 | --- | --- |
 | `id` | The caller's ID in Aviary, which stays the same. |
-| `kind` | `person` for a caller with a token of one of the identity providers, a person or a service. `admin` where callers do not sign in. |
+| `kind` | `person` for a caller with a token of one of the identity providers, a person or a service. `admin` for a caller with a master key. |
 | `name` | The caller's name, from the claim that `auth.nameClaim` names, or else its `subject`. |
 | `issuer`, `subject` | The caller's identity provider, and its ID there. |
-| `admin` | True for administrators and when sign-in is disabled. |
+| `admin` | True for administrators. |
 | `roles` | The caller's roles, `editor` or `member`, by the names of the spaces in which it has one. |
 | `working` | True while the caller has a turn that has not ended, queued turns included, or background work. A client that renews its token meanwhile and sends a request with it keeps that work [authorized](../../operate/sign-in.md#users-tokens). |
 
 ## Who may call what
 
-Where callers [sign in](../../operate/sign-in.md#roles), each request needs
-a role:
+Each request needs a [role](../../operate/sign-in.md#roles). A caller with a
+master key is an administrator.
 
 | Request | Who may |
 | --- | --- |
-| `GET /v1/auth` | Anyone, without a token. |
-| `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Anyone who signs in. `GET /v1/spaces` lists the spaces in which the caller has a role. |
+| `GET /v1/auth` | Anyone, without a credential. |
+| `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Every caller. `GET /v1/spaces` lists the spaces in which the caller has a role. |
 | Creating and deleting spaces, and the access rules of editors | Administrators. |
 | Reading a space's access rules, and changing those of members | The space's editors. |
 | Agents, model providers, MCP servers and secret stores: reading and listing | The space's editors and members. |
@@ -149,7 +148,7 @@ for programs and a `message` for people:
 | --- | --- | --- |
 | 400 | `invalid_request` | The request is not as the API takes it. The message says why. |
 | 400 | `host_not_allowed` | A model provider's or an MCP server's URL is at a host that `egress.allowedHosts` does not allow, so sandboxes would not reach it. |
-| 401 | `unauthenticated` | Where callers sign in, the request has no token that the API takes. The response's `WWW-Authenticate` asks for a bearer token. A request from a sandbox has no valid token from the egress gateway. |
+| 401 | `unauthenticated` | The request has no credential that the API takes. The response's `WWW-Authenticate` asks for a bearer token. A request from a sandbox has no valid token from the egress gateway. |
 | 403 | `forbidden` | The caller may not do this: only an administrator, an editor of the space or the session's owner may, or the request is from a sandbox and is not for an agent, the agent is not working in its session, or the token of the person for whom the agent works has expired. |
 | 404 | `not_found` | No such resource, or none that the caller sees. |
 | 409 | `session_busy` | A turn of the session has not ended. |

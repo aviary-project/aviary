@@ -5,7 +5,7 @@ import { displayName } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
 import { useNarrow } from "../../shell/narrow.ts";
 import page from "../../shell/Page.module.css";
-import { useApi, useMe } from "../../shell/queries.ts";
+import { useApi } from "../../shell/queries.ts";
 import { Wire } from "../../ui/Wire.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Find } from "../../ui/Find.tsx";
@@ -32,8 +32,6 @@ export function Sessions() {
   const search = useSearch({ from: "/window/s/$space/sessions" });
   const navigate = useNavigate();
   const api = useApi();
-  const me = useMe();
-  const anyone = me.kind === "admin";
   const { ask, question } = useEnding(space);
   const agents = useQuery(agentsQuery(api, space));
   const names = new Map(
@@ -95,17 +93,15 @@ export function Sessions() {
         chosen={chosen}
         onChange={(agent) => narrow({ agent })}
       />
-      {me.kind === "person" && (
-        <Segmented
-          label="Whose sessions"
-          value={mine ? "mine" : "all"}
-          choices={[
-            { value: "all", name: "Everyone" },
-            { value: "mine", name: "Mine" },
-          ]}
-          onChange={(whose) => narrow({ mine: whose === "mine" || undefined })}
-        />
-      )}
+      <Segmented
+        label="Whose sessions"
+        value={mine ? "mine" : "all"}
+        choices={[
+          { value: "all", name: "Everyone" },
+          { value: "mine", name: "Mine" },
+        ]}
+        onChange={(whose) => narrow({ mine: whose === "mine" || undefined })}
+      />
     </>
   );
   return (
@@ -127,13 +123,7 @@ export function Sessions() {
       <div className={`${page.toolbar} ${styles.filters}`}>
         <Find
           label="Find a session"
-          placeholder={
-            compact
-              ? "Find a session"
-              : anyone
-                ? "Title, agent or ID"
-                : "Title, agent, owner or ID"
-          }
+          placeholder={compact ? "Find a session" : "Title, agent, owner or ID"}
           value={text}
           onChange={setText}
         />

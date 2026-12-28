@@ -1,10 +1,9 @@
 // Package api serves the Supervisor's HTTP API: the registry of model
 // providers, MCP servers and agents under /v1, and each agent as an agent of
 // the Agent2Agent (A2A) protocol under /a2a. A sandbox's request is an
-// agent's, which may call agents over A2A and nothing else. Where callers
-// sign in, the API takes the tokens of the installation's identity
-// providers; otherwise every caller is the administrator, and an installation
-// puts in front of the API what decides who may call it.
+// agent's, which may call agents over A2A and nothing else. Every other
+// request needs a credential: a token of one of the installation's identity
+// providers, if it has any, or a master key, which is the administrator's.
 package api
 
 import (

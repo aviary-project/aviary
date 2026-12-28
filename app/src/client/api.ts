@@ -5,10 +5,10 @@ import type { Fetch } from "../platform/platform.ts";
 import { addressed, bodyPath } from "./bodies.ts";
 import { limited } from "./limited.ts";
 
-// How callers sign in to the API.
+// How people sign in to the API.
 export interface Auth {
-  // The identity providers whose tokens the API takes: none where callers
-  // do not sign in.
+  // The identity providers whose tokens the API takes. Without one, it takes
+  // only keys.
   issuers: string[];
   // The client of one of them with which command-line tools sign people
   // in, if the installation names one.
@@ -19,7 +19,7 @@ export interface Auth {
 export interface Principal {
   // The same whatever it calls with.
   id: string;
-  // "admin" is the administrator who calls where callers do not sign in.
+  // "admin" is the administrator who calls with a master key.
   kind: "person" | "admin";
   name: string;
 }
@@ -29,7 +29,7 @@ export interface Me extends Principal {
   // Of a person, the identity provider, and their ID there.
   issuer?: string;
   subject?: string;
-  // True for administrators and where callers do not sign in.
+  // True for administrators, who may do everything.
   admin: boolean;
   // The caller's roles, by the names of the spaces in which it has one.
   roles?: Record<string, Role>;
@@ -71,7 +71,7 @@ interface Registered {
   updated_at: string;
 }
 
-// Who has a role in a space where callers sign in: those whose token has one of
+// Who has a role in a space: those whose token of the identity provider has one of
 // the values in the claim.
 export interface AccessRule extends Registered {
   role: Role;

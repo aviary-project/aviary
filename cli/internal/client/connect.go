@@ -2,8 +2,11 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -28,17 +31,53 @@ type Cluster struct {
 	Kubeconfig, Context, Namespace string
 }
 
+// Supervisor is a Supervisor of a cluster to which a local port is forwarded.
+type Supervisor struct {
+	// Address is the API's address at the port.
+	Address string
+
+	stop      chan struct{}
+	clientset kubernetes.Interface
+	pod       corev1.Pod
+}
+
+// Stop stops the forwarding, if there is any.
+func (s *Supervisor) Stop() {
+	if s != nil {
+		close(s.stop)
+	}
+}
+
+// masterKeys is the volume of a Supervisor that has the installation's master keys.
+const masterKeys = "master-keys"
+
+// MasterKey reads a master key of the installation from the Secret that the
+// Supervisor has them from.
+func (s *Supervisor) MasterKey(ctx context.Context) (string, error) {
+	for _, volume := range s.pod.Spec.Volumes {
+		if volume.Name != masterKeys || volume.Secret == nil {
+			continue
+		}
+		secret, err := s.clientset.CoreV1().Secrets(s.pod.Namespace).Get(ctx, volume.Secret.SecretName, metav1.GetOptions{})
+		if err != nil {
+			return "", fmt.Errorf("read the installation's master key: %w", err)
+		}
+		if names := slices.Sorted(maps.Keys(secret.Data)); len(names) > 0 {
+			return strings.TrimSpace(string(secret.Data[names[0]])), nil
+		}
+	}
+	return "", errors.New("the installation has no Secret of master keys")
+}
+
 // Forward forwards a local port to a ready Supervisor of the cluster, as
-// kubectl port-forward does, and returns the API's address at that port and
-// a function that stops the forwarding. The port is on the loopback
-// interface only.
-func Forward(ctx context.Context, cluster Cluster) (string, func(), error) {
+// kubectl port-forward does. The port is on the loopback interface only.
+func Forward(ctx context.Context, cluster Cluster) (*Supervisor, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	rules.ExplicitPath = cluster.Kubeconfig
 	loaded := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: cluster.Context})
 	config, err := loaded.ClientConfig()
 	if err != nil {
-		return "", nil, fmt.Errorf("read kubeconfig: %w", err)
+		return nil, fmt.Errorf("read kubeconfig: %w", err)
 	}
 	namespace := cluster.Namespace
 	if namespace == "" {
@@ -46,46 +85,46 @@ func Forward(ctx context.Context, cluster Cluster) (string, func(), error) {
 	}
 	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	pod, port, err := supervisor(ctx, clientset, namespace)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	request := clientset.CoreV1().RESTClient().Post().Resource("pods").Namespace(namespace).Name(pod).SubResource("portforward")
+	request := clientset.CoreV1().RESTClient().Post().Resource("pods").Namespace(namespace).Name(pod.Name).SubResource("portforward")
 	dialer, err := portforward.NewSPDYOverWebsocketDialer(request.URL(), config)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	stop, ready := make(chan struct{}), make(chan struct{})
 	forwarder, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, []string{fmt.Sprintf("0:%d", port)}, stop, ready, io.Discard, io.Discard)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	failed := make(chan error, 1)
 	go func() { failed <- forwarder.ForwardPorts() }()
 	select {
 	case <-ready:
 	case err := <-failed:
-		return "", nil, fmt.Errorf("forward a port to the Supervisor %s: %w", pod, err)
+		return nil, fmt.Errorf("forward a port to the Supervisor %s: %w", pod.Name, err)
 	case <-ctx.Done():
 		close(stop)
-		return "", nil, ctx.Err()
+		return nil, ctx.Err()
 	}
 	ports, err := forwarder.GetPorts()
 	if err != nil || len(ports) == 0 {
 		close(stop)
-		return "", nil, fmt.Errorf("forward a port to the Supervisor %s: %w", pod, err)
+		return nil, fmt.Errorf("forward a port to the Supervisor %s: %w", pod.Name, err)
 	}
-	return fmt.Sprintf("http://127.0.0.1:%d", ports[0].Local), func() { close(stop) }, nil
+	return &Supervisor{Address: fmt.Sprintf("http://127.0.0.1:%d", ports[0].Local), stop: stop, clientset: clientset, pod: pod}, nil
 }
 
 // supervisor returns a ready pod of the Supervisors' Service and its port of
 // the API.
-func supervisor(ctx context.Context, clientset kubernetes.Interface, namespace string) (string, int32, error) {
+func supervisor(ctx context.Context, clientset kubernetes.Interface, namespace string) (corev1.Pod, int32, error) {
 	service, err := clientset.CoreV1().Services(namespace).Get(ctx, Service, metav1.GetOptions{})
 	if err != nil {
-		return "", 0, fmt.Errorf("find the Supervisors of Aviary in the namespace %s: %w", namespace, err)
+		return corev1.Pod{}, 0, fmt.Errorf("find the Supervisors of Aviary in the namespace %s: %w", namespace, err)
 	}
 	var target string
 	for _, port := range service.Spec.Ports {
@@ -97,7 +136,7 @@ func supervisor(ctx context.Context, clientset kubernetes.Interface, namespace s
 		LabelSelector: labels.SelectorFromSet(service.Spec.Selector).String(),
 	})
 	if err != nil {
-		return "", 0, err
+		return corev1.Pod{}, 0, err
 	}
 	for _, pod := range pods.Items {
 		if !ready(pod) {
@@ -106,12 +145,12 @@ func supervisor(ctx context.Context, clientset kubernetes.Interface, namespace s
 		for _, container := range pod.Spec.Containers {
 			for _, port := range container.Ports {
 				if port.Name == target || fmt.Sprint(port.ContainerPort) == target {
-					return pod.Name, port.ContainerPort, nil
+					return pod, port.ContainerPort, nil
 				}
 			}
 		}
 	}
-	return "", 0, fmt.Errorf("no Supervisor of Aviary is ready in the namespace %s", namespace)
+	return corev1.Pod{}, 0, fmt.Errorf("no Supervisor of Aviary is ready in the namespace %s", namespace)
 }
 
 func ready(pod corev1.Pod) bool {

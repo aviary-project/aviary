@@ -24,7 +24,7 @@ import {
 import { type Work, type WorkApproval, workOf } from "../../../client/api.ts";
 import { Panel } from "../../../shell/Panel.tsx";
 import { useApi, useMe } from "../../../shell/queries.ts";
-import { actsIn, callerName, isMe, manages } from "../../../shell/roles.ts";
+import { actsIn, isMe, manages } from "../../../shell/roles.ts";
 import { useArrangement } from "../../../shell/workspace/arrangement.ts";
 import { CopyButton } from "../../../ui/CopyButton.tsx";
 import { Find } from "../../../ui/Find.tsx";
@@ -635,8 +635,7 @@ function Requested({ work }: { work: Work }) {
   return (
     <p className={styles.more}>
       Stop requested
-      {by && !isMe(me, by) && callerName(by) && ` by ${callerName(by)}`} at{" "}
-      {when(at)}
+      {by && !isMe(me, by) && ` by ${by.name}`} at {when(at)}
     </p>
   );
 }

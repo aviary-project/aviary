@@ -42,8 +42,8 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `DELETE /v1/sessions/{session}` | Ends the session and returns it. This stops all background work and deletes the session's sandbox, at once or as soon as the sandbox can be deleted. `409 session_busy` means a turn is still in progress. A [quarantined](../../operate/troubleshooting.md#a-session-is-quarantined) turn is no obstacle: it ends with the sandbox. |
 | `DELETE /v1/sessions/{session}/record` | Deletes the record of an ended session. At `204 No Content` the session, its turns and files are inaccessible through the API. [Storage cleanup](../../operate/storage.md#when-sessions-end) can finish later. A session that has not ended returns `409 session_not_ended`. |
 
-Where callers sign in, a session is its owner's, whose token sent its first
-message, and each turn runs as its sender. The editors and members of the
+A session is its owner's, who sent its first message, and each turn runs as its
+sender. The editors and members of the
 agent's space read every session: see
 [Sessions](../../operate/sign-in.md#sessions).
 
@@ -242,8 +242,8 @@ server's headers into no request once the server is off. A server that the
 session did not turn on or off follows the agent as the agent's servers
 change.
 
-With sign-in enabled, changing servers requires both session ownership
-and edit access to the agent's space. Other readers can see which servers
+Changing servers requires both session ownership and edit access to the
+agent's space. Other readers can see which servers
 are on. Attempts to change them return `403 forbidden`. A name that no server
 of the agent's space has returns `404 not_found`. An ended session returns
 `409 session_ended`.

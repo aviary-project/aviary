@@ -14,7 +14,13 @@ import { agents, me } from "../../example/installation.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
-import { device, listWhose, open, sidebar } from "../../testing.tsx";
+import {
+  device,
+  listWhose,
+  open,
+  openToAnyone,
+  sidebar,
+} from "../../testing.tsx";
 import styles from "./Conversation.module.css";
 
 // The renderer of surfaces is read before a test waits for what it draws.
@@ -954,7 +960,7 @@ test("shows what an agent gives that is not text: a picture, and where something
 test("answers what a turn asks, and the turn goes on", async () => {
   const user = userEvent.setup();
   pacing.ms = 2;
-  open("/s/platform/chat/new");
+  const { history, close } = open("/s/platform/chat/new");
   // A turn that the person lets go on.
   await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
   const pushed = await screen.findByRole("region", {
@@ -965,11 +971,10 @@ test("answers what a turn asks, and the turn goes on", async () => {
   expect(
     within(pushed).queryByRole("group", { name: "Waits for an answer" }),
   ).toBeNull();
-  // What was asked is a line now, with the answer and who gave it.
+  // What was asked is a line now, with the answer.
   const line = within(pushed).getByText("Asked").parentElement!;
-  expect(line.textContent).toBe(
-    "Askedgit push origin retry-backoffAllow once · Ada Kim",
-  );
+  expect(line.textContent).toBe("Askedgit push origin retry-backoffAllow once");
+  const { pathname } = history.location;
   expect(within(line).getByRole("img", { name: "Allowed" })).toBeTruthy();
   await waitFor(() => expect(within(pushed).queryByText("Working")).toBeNull());
   // The session waits for the person no longer.
@@ -1005,6 +1010,14 @@ test("answers what a turn asks, and the turn goes on", async () => {
   ).toBeTruthy();
   expect(within(rotated).getByText("Not allowed")).toBeTruthy();
   expect(within(rotated).queryByText("Failed")).toBeNull();
+
+  // Someone else reads who answered.
+  close();
+  open(pathname, { send: openToAnyone });
+  const asked = await screen.findByText("Asked");
+  expect(asked.parentElement!.textContent).toBe(
+    "Askedgit push origin retry-backoffAllow once · Ada Kim",
+  );
 });
 
 test("shows what a turn asks to those who may not answer", async () => {

@@ -117,6 +117,8 @@ spec:
             {{- include "aviary.filesEnv" . | nindent 12 }}
             - name: AVIARY_API_URL
               value: {{ .Values.supervisor.url | quote }}
+            - name: AVIARY_MASTER_KEYS
+              value: /var/run/aviary/master-keys
             - name: AVIARY_AUTH_ISSUERS
               value: {{ .Values.auth.issuers | toJson | quote }}
             - name: AVIARY_AUTH_ADMINS
@@ -257,6 +259,9 @@ spec:
             - name: podidentity
               mountPath: /var/run/substrate/podidentity
               readOnly: true
+            - name: master-keys
+              mountPath: /var/run/aviary/master-keys
+              readOnly: true
             {{- if .Values.encryption.secret }}
             - name: encryption
               mountPath: /var/run/aviary/encryption
@@ -302,6 +307,11 @@ spec:
                     matchLabels:
                       podcert.ate.dev/canarying: live
                   path: trust-bundle.pem
+        # The master keys, which the kubelet updates when the Secret changes. The
+        # pod waits until the Secret is there.
+        - name: master-keys
+          secret:
+            secretName: {{ include "aviary.masterKeySecret" . }}
         {{- if .Values.encryption.secret }}
         # The encryption keys, which the kubelet updates when the Secret
         # changes.

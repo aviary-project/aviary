@@ -12,8 +12,8 @@ import { Group } from "../../shell/Page.tsx";
 import styles from "./Account.module.css";
 import { SettingsPage } from "./SettingsPage.tsx";
 
-// Who is signed in, with which identity provider, a way to sign out, and
-// the role of the person in each space.
+// Who is signed in, with which identity provider or with a key, a way to sign
+// out, and their role in each space.
 export function Account() {
   const me = useMe();
   const spaces = useSpaces();
@@ -27,7 +27,9 @@ export function Account() {
           <Avatar large name={name} />
           <div>
             <b>{name}</b>
-            {me.issuer && <span>{host(me.issuer)}</span>}
+            <span>
+              {me.issuer ? host(me.issuer) : "Signed in with a master key"}
+            </span>
           </div>
           {signIn.signedIn && <Button onClick={signOut}>Sign out</Button>}
         </div>

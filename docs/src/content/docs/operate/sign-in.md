@@ -1,11 +1,38 @@
 ---
 title: Sign-in
-description: How callers sign in to the API with the tokens of OpenID Connect identity providers, and what each may do in each space.
+description: The credentials that the API takes, which are master keys and tokens of OpenID Connect identity providers, and what each caller may do in each space.
 ---
 
-Without sign-in, the API serves whoever reaches it. With `auth.issuers`,
-each request must carry a token of one of the installation's identity
-providers, and the Supervisors check it.
+Every request to the API needs a credential, which it carries as a bearer
+token: a token of one of your identity providers, with which people and
+services sign in, or a master key of the installation.
+
+```http
+GET /v1/me HTTP/1.1
+Authorization: Bearer eyJhbGciOiJSUzI1NiIs...
+```
+
+## Master keys
+
+Whoever has a master key is an administrator, who may do everything. The chart
+creates one in the Secret `aviary-master-key` of the release's namespace. This
+prints it:
+
+```bash
+kubectl --namespace aviary-system get secret aviary-master-key --output jsonpath='{.data.key}' | base64 --decode
+```
+
+Each entry of the Secret is a key, and the logs and the
+[audit log](./observability.md#the-audit-log) tell keys apart by the names of
+their entries. To replace a key, add an entry, wait about a minute for the
+Supervisors to see it, have whoever uses the old key change to the new one, and
+delete the old entry. `auth.masterKey.secret` names a Secret of your own in
+place of the chart's.
+
+## Identity providers
+
+`auth.issuers` names the identity providers whose tokens the API takes, and
+`auth.admins` who of their users is an administrator:
 
 ```yaml
 auth:
@@ -15,15 +42,6 @@ auth:
     - claim: groups
       values: [aviary-admins]
 ```
-
-A caller sends its token as a bearer token:
-
-```http
-GET /v1/me HTTP/1.1
-Authorization: Bearer eyJhbGciOiJSUzI1NiIs...
-```
-
-## Identity providers
 
 An identity provider is named by its issuer URL, exactly as its tokens name
 it in `iss`. The Supervisors find its keys through its OpenID Connect
@@ -50,7 +68,7 @@ try sign-in on a local cluster, see
 
 ## Roles
 
-Each caller gets its roles from rules that match claims of its token. A
+A caller who signs in gets its roles from rules that match claims of its token. A
 caller matches a rule if the rule's claim holds one of the rule's values.
 Nested claims are named by their dotted path, such as `realm_access.roles`
 in Keycloak's tokens. To name one person, use the claim `sub`.
@@ -79,10 +97,10 @@ Space members and editors can read and follow all sessions in the space.
 This includes files and output that an agent fetched with the owner's
 token. A turn's record identifies who answered or cancelled it.
 
-Changing sign-in settings leaves session ownership intact. If you enable
-sign-in, start new sessions for work that began without it. If you disable
-sign-in, callers can read and administer existing sessions but cannot act
-as their owners. The gateway stops forwarding user tokens.
+Changing sign-in settings leaves session ownership intact. A session that was
+opened with a master key continues only with one. If you remove the identity
+providers, you can read and administer the sessions of those who signed in, but
+not act as their owners. The gateway stops forwarding user tokens.
 
 ## Users' tokens
 
@@ -123,15 +141,31 @@ own instead.
 ## Clients
 
 **A2A clients** find the identity providers in each Agent Card's
-`securitySchemes`. Reading the card takes a token too.
+`securitySchemes`. Reading the card takes a credential too.
 
 **Agents** in sandboxes call other agents as the sender of their turn, with
 the sender's space roles. An administrator's agent cannot cancel another
 owner's tasks. Those calls need the sender's [token](#users-tokens) too.
 
-`GET /healthz`, `GET /readyz`, `GET /v1/auth` and the metrics port take no token.
+`GET /healthz`, `GET /readyz`, `GET /v1/auth` and the metrics port need no
+credential.
+
+### The app
+
+The app has people sign in with the identity provider, or with a key at its
+address `/sign-in`. Without an identity provider, it asks for a key.
+
+To open it on your own machine without signing in, give its image a master key
+in the environment variable `AVIARY_KEY`. Its server then adds the key to the
+requests of whoever opens the app at `localhost`, for example through
+`kubectl port-forward`. **Never expose an app that has a key**: whoever reaches
+it by that name, such as another pod or through a proxy, is an administrator.
+With an identity provider, the API does not take the key from the app.
 
 ### The aviary command
+
+Without an identity provider, the command reads the master key from the cluster
+with your kubeconfig, and there is nothing to set up.
 
 `aviary login` signs a person in through a public client of one of the
 identity providers, which `auth.cli` names:
@@ -166,6 +200,7 @@ write the file instead: the command reads it for each request.
 ## Logs
 
 The Supervisors log each request with its caller's `user` (subject) and
-`issuer`. A refused token is logged with the reason, but never the token
-itself. The egress gateway's [log](./egress.md#the-log) names the sender of
+`issuer`, or the name of the master key as its `credential`. A refused
+credential is logged with the reason, and of a key only how it begins. The
+egress gateway's [log](./egress.md#the-log) names the sender of
 each turn in the same way.
