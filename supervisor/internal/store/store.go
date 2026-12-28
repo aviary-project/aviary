@@ -89,35 +89,63 @@ type Space struct {
 	Declared bool
 	// Editable are the kinds of what the space holds that can be changed by hand
 	// while it is declared, such as "agents": all if it is nil.
-	Editable []string
-	// Access are the rules that give callers roles in the space, in the order
-	// of their names. A deleted space has none.
-	Access    []AccessRule
+	Editable  []string
 	CreatedAt time.Time
 	// DeletedAt is set if the space is deleted.
 	DeletedAt *time.Time
 }
 
-// The roles that access rules give.
+// Role is what a member may do in a space. One may do all that a lesser one does.
+type Role int
+
 const (
-	RoleEditor = "editor"
-	RoleMember = "member"
+	NoRole Role = iota
+	// RoleUser talks to the agents.
+	RoleUser
+	// RoleEditor builds the agents and what they connect to.
+	RoleEditor
+	// RoleOwner runs the space: its members and its settings.
+	RoleOwner
 )
 
-// AccessRule gives a role in a space to the callers whose token has one of the
-// values in the claim.
-type AccessRule struct {
-	Space uuid.UUID `json:"space_id"`
-	Name  string    `json:"name"`
-	// Role is RoleEditor or RoleMember.
-	Role   string   `json:"role"`
-	Claim  string   `json:"claim"`
-	Values []string `json:"claim_values"`
-	// Declared is set if an AccessRule declares the rule, in a space that is
-	// declared.
-	Declared  bool      `json:"declared"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+// String names the role as the API does, and NoRole with an empty text.
+func (r Role) String() string {
+	return [...]string{NoRole: "", RoleUser: "user", RoleEditor: "editor", RoleOwner: "owner"}[r]
+}
+
+// RoleNamed returns the role of the name, or NoRole if there is none.
+func RoleNamed(name string) Role {
+	for role := RoleOwner; role > NoRole; role-- {
+		if role.String() == name {
+			return role
+		}
+	}
+	return NoRole
+}
+
+// Member gives a person, a service or a group a role in a space.
+type Member struct {
+	Space uuid.UUID
+	// Name is that of a user, such as "users/ada.kim", or of a group, such as
+	// "groups/leads".
+	Name string
+	Role Role
+	// Person is whose the user name was as the member was added, or first signed in
+	// after that, or zero if no one has. Who gets the name later is not the member.
+	Person Principal
+	// Resource names the Member that declares it, in a space that is declared, if one
+	// does. Its member is whoever has the name at the time, so Person is zero.
+	Resource  string
+	AddedBy   uuid.UUID
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// Caller is by what the members of spaces name who calls: the names of its user and
+// of its groups, unless a member of a user's is a certain person.
+type Caller struct {
+	Principal uuid.UUID
+	Names     []string
 }
 
 // Provider is a model provider: a model endpoint and what the requests to it

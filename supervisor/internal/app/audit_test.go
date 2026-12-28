@@ -37,9 +37,9 @@ func (s *supervisor) audit(token, path string) []string {
 	return told
 }
 
-// The editors of a space see who changed what in it, and administrators that of
-// every space, also of deleted ones. What was refused or changed nothing is not
-// told.
+// The owners of a space see who changed what in it, its editors only that of what they
+// can change, and administrators that of every space, also of deleted ones. What was
+// refused or changed nothing is not told.
 func TestAuditLog(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
@@ -47,7 +47,7 @@ func TestAuditLog(t *testing.T) {
 	as := func(name, group string) string {
 		return issuer.TokenWith(t, map[string]any{"sub": name, "groups": []string{group}})
 	}
-	admin, lead, member, stranger := as("ada", "aviary-admins"), as("lee", "leads"), as("mia", "members"), as("sam", "others")
+	admin, owner, lead, member, stranger := as("ada", "aviary-admins"), as("ono", "owners"), as("lee", "leads"), as("mia", "members"), as("sam", "others")
 	const (
 		team     = "/v1/spaces/team-a"
 		models   = team + "/model-providers/models"
@@ -59,8 +59,10 @@ func TestAuditLog(t *testing.T) {
 	}{
 		{admin, "PUT", team, "", http.StatusCreated},
 		{admin, "PUT", team, "", http.StatusOK},
-		{admin, "PUT", team + "/access-rules/leads", rule("editor", "leads"), http.StatusCreated},
-		{lead, "PUT", team + "/access-rules/members", rule("member", "members"), http.StatusCreated},
+		{admin, "PUT", team + "/members/groups/owners", asRole("owner"), http.StatusCreated},
+		{owner, "PUT", team + "/members/groups/leads", asRole("editor"), http.StatusCreated},
+		{owner, "PUT", team + "/members/groups/members", asRole("user"), http.StatusCreated},
+		{owner, "PUT", team + "/members/groups/members", asRole("user"), http.StatusOK},
 		{lead, "PUT", models, provider, http.StatusCreated},
 		{lead, "PUT", models, strings.Replace(provider, `"value": "sk-a-key"`, `"stored": true`, 1), http.StatusOK},
 		{member, "PUT", models, provider, http.StatusForbidden},
@@ -72,12 +74,15 @@ func TestAuditLog(t *testing.T) {
 		}
 	}
 	changes := []string{
-		"ada create spaces/team-a", "ada create access_rules/leads", "lee create access_rules/members",
+		"ada create spaces/team-a", "ada create members/groups/owners", "ono create members/groups/leads", "ono create members/groups/members",
 		"lee create model_providers/models", "lee delete model_providers/models",
 	}
-	for who, token := range map[string]string{"an editor": lead, "an administrator": admin} {
-		if told := s.audit(token, team+"/audit"); !slices.Equal(told, changes) {
-			t.Errorf("the changes that %s sees = %q, want %q", who, told, changes)
+	for _, sees := range []struct {
+		who, token string
+		want       []string
+	}{{"an administrator", admin, changes}, {"an owner", owner, changes}, {"an editor", lead, changes[4:]}} {
+		if told := s.audit(sees.token, team+"/audit"); !slices.Equal(told, sees.want) {
+			t.Errorf("the changes that %s sees = %q, want %q", sees.who, told, sees.want)
 		}
 	}
 	var raw json.RawMessage
@@ -91,16 +96,16 @@ func TestAuditLog(t *testing.T) {
 		string(made.After["url"]) != `"https://models.example.com/v1"` || string(made.After["api_key"]) != `{"secret":{"stored":true}}` {
 		t.Errorf("the provider's first entry = %+v", made)
 	}
-	if told := s.audit(lead, team+"/audit?q=LEE&kind=access_rules&kind=spaces"); !slices.Equal(told, changes[2:3]) {
-		t.Errorf("what lee did to rules and spaces = %q, want %q", told, changes[2:3])
+	if told := s.audit(owner, team+"/audit?q=LEADS&kind=members&kind=spaces"); !slices.Equal(told, changes[2:3]) {
+		t.Errorf("what was done to the leads and to spaces = %q, want %q", told, changes[2:3])
 	}
 	var page v1.Audit
-	s.requestAs(lead, "GET", team+"/audit?limit=1", "", &page)
+	s.requestAs(owner, "GET", team+"/audit?limit=1", "", &page)
 	if len(page.Entries) != 1 || !page.More || page.Entries[0].ID != listed.Entries[0].ID {
 		t.Errorf("a page of one entry = %+v", page)
 	}
-	if told := s.audit(lead, team+"/audit?before="+page.Entries[0].ID); !slices.Equal(told, changes[:4]) {
-		t.Errorf("the page after that = %q, want %q", told, changes[:4])
+	if told := s.audit(owner, team+"/audit?before="+page.Entries[0].ID); !slices.Equal(told, changes[:5]) {
+		t.Errorf("the page after that = %q, want %q", told, changes[:5])
 	}
 
 	for _, test := range []struct {
@@ -110,8 +115,9 @@ func TestAuditLog(t *testing.T) {
 	}{
 		{"a member reads the changes of a space", member, team + "/audit", http.StatusForbidden, "forbidden"},
 		{"a stranger reads them", stranger, team + "/audit", http.StatusNotFound, "not_found"},
-		{"an editor reads those of every space", lead, "/v1/audit", http.StatusForbidden, "forbidden"},
-		{"an unknown kind", lead, team + "/audit?kind=members", http.StatusBadRequest, "invalid_request"},
+		{"an editor reads those of the members", lead, team + "/audit?kind=agents&kind=members", http.StatusForbidden, "forbidden"},
+		{"an owner reads those of every space", owner, "/v1/audit", http.StatusForbidden, "forbidden"},
+		{"an unknown kind", lead, team + "/audit?kind=people", http.StatusBadRequest, "invalid_request"},
 		{"too many entries", lead, team + "/audit?limit=101", http.StatusBadRequest, "invalid_request"},
 		{"an ID that is none", lead, team + "/audit?before=1", http.StatusBadRequest, "invalid_request"},
 		{"a NUL character", lead, team + "/audit?q=a%00", http.StatusBadRequest, "invalid_request"},

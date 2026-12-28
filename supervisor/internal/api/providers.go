@@ -11,7 +11,7 @@ import (
 )
 
 var providers = held[store.Provider, v1.Provider]{
-	at: "model-providers", resource: "ModelProvider", reads: memberRole, names: spaces.CheckHeldName,
+	at: "model-providers", resource: "ModelProvider", reads: talk, changes: build, names: spaces.CheckHeldName,
 	one: func(from holdings, ctx context.Context, space store.Space, name string) (store.Provider, error) {
 		return from.Provider(ctx, space.ID, name)
 	},

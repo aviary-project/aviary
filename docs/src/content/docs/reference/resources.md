@@ -6,9 +6,9 @@ description: The Kubernetes resources that declare a space and what it holds, wi
 The resources of `aviary.io/v1alpha1` in a namespace with a `Space` declare
 the space of the namespace's name and what it holds: see
 [Declaring a space](../operate/spaces.md#declaring-a-space). A resource
-declares what has its name. The fields mean what those of the
-[API](./api/registry.md) do, with the same limits, and those that are not
-marked as optional are required.
+declares what has its name, but for a Member, which names whom it declares.
+The fields mean what those of the [API](./api/registry.md) do, with the same
+limits, and those that are not marked as optional are required.
 
 `kubectl get aviary` lists the resources of all kinds.
 
@@ -18,7 +18,7 @@ marked as optional are required.
 metadata:
   name: space # always
 spec:
-  editable: [AccessRule, Agent] # optional
+  editable: [Member, Agent] # optional
 ```
 
 `editable` names the kinds below that people may also
@@ -27,15 +27,14 @@ spec:
 
 `status.atespace` is the atespace of the space's sandboxes.
 
-## AccessRule
+## Member
 
-Declares an [access rule](./api/registry.md#access-rules).
+Declares a [member](./api/registry.md#members), who is a user or a group.
 
 ```yaml
 spec:
-  role: Editor # or Member
-  claim: groups
-  values: [team-a-leads]
+  role: Owner # or Editor or User
+  group: team-a-leads # or user: ada.kim
 ```
 
 ## SecretStore

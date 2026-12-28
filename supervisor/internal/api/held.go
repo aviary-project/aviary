@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,10 @@ import (
 // holdings reads what spaces hold. It is implemented by *store.Store and by
 // store.LockedSpace.
 type holdings interface {
+	SpaceFor(ctx context.Context, name string, caller store.Caller) (store.Space, store.Role, error)
+	Member(ctx context.Context, space uuid.UUID, name string) (store.Member, error)
+	Members(ctx context.Context, space uuid.UUID) ([]store.Member, error)
+	PersonKnownAs(ctx context.Context, any []store.Username) (store.Principal, error)
 	SecretStore(ctx context.Context, space uuid.UUID, name string) (store.SecretStore, error)
 	SecretStores(ctx context.Context, space uuid.UUID) ([]store.SecretStore, error)
 	Provider(ctx context.Context, space uuid.UUID, name string) (store.Provider, error)
@@ -38,8 +43,13 @@ type held[T, S any] struct {
 	// at is the kind's part of the paths, such as "agents", and resource the kind
 	// of the resources that declare one, such as "Agent".
 	at, resource string
-	// reads is the role that reads the kind. Editors change it.
-	reads role
+	// reads and changes are what those do who read and change the kind.
+	reads, changes act
+	// named is the rest of the path of one, "{name}" unless it is set, and nameOf
+	// returns the name that a path has there, "name" unless it is set, or why none
+	// can have it.
+	named  string
+	nameOf func(r *http.Request) (string, error)
 	// names returns why none can have the name, or nil.
 	names func(name string) error
 	one   func(from holdings, ctx context.Context, space store.Space, name string) (T, error)
@@ -49,15 +59,15 @@ type held[T, S any] struct {
 	// given returns what the request gives for the name in the space: to create
 	// one, or to replace had.
 	given func(a *api, request S, space store.Space, name string, had *T) (T, error)
+	// settle completes what is given with what the store knows, or refuses to change
+	// one so, unless it is nil. had is nil to create one, and given to delete it.
+	settle func(a *api, ctx context.Context, from holdings, had, given *T) error
 	// check returns why no space can have it, if none can, and opens why its values
 	// cannot be read, if they cannot. The second is nil for a kind without values.
 	check func(rules spaces.Rules, given T) error
 	opens func(values *credentials.Opener, ctx context.Context, space store.Space, given T) error
-	// may refuses to create, change or delete one for a caller who may not. Every
-	// editor may if it is nil.
-	may  func(a *api, ctx context.Context, one T) error
-	put  func(locked store.LockedSpace, ctx context.Context, given T) (T, error)
-	drop func(locked store.LockedSpace, ctx context.Context, space uuid.UUID, name string) error
+	put   func(locked store.LockedSpace, ctx context.Context, given T) (T, error)
+	drop  func(locked store.LockedSpace, ctx context.Context, space uuid.UUID, name string) error
 	// shown returns the ones of the space as a list shows them, listed the
 	// response with them, and alone what a response that shows only one has
 	// besides, if that is not nil.
@@ -72,10 +82,19 @@ type held[T, S any] struct {
 // kind.
 func serveHeld[T, S any](mux *http.ServeMux, a *api, kind held[T, S]) {
 	at := "/v1/spaces/{space}/" + kind.at
+	one := at + "/" + cmp.Or(kind.named, "{name}")
 	mux.Handle("GET "+at, handler(func(w http.ResponseWriter, r *http.Request) error { return kind.list(a, w, r) }))
-	mux.Handle("GET "+at+"/{name}", handler(func(w http.ResponseWriter, r *http.Request) error { return kind.get(a, w, r) }))
-	mux.Handle("PUT "+at+"/{name}", handler(func(w http.ResponseWriter, r *http.Request) error { return kind.change(a, w, r) }))
-	mux.Handle("DELETE "+at+"/{name}", handler(func(w http.ResponseWriter, r *http.Request) error { return kind.delete(a, w, r) }))
+	mux.Handle("GET "+one, handler(func(w http.ResponseWriter, r *http.Request) error { return kind.get(a, w, r) }))
+	mux.Handle("PUT "+one, handler(func(w http.ResponseWriter, r *http.Request) error { return kind.change(a, w, r) }))
+	mux.Handle("DELETE "+one, handler(func(w http.ResponseWriter, r *http.Request) error { return kind.delete(a, w, r) }))
+}
+
+// nameIn returns the name of the one that the path names.
+func (k held[T, S]) nameIn(r *http.Request) (string, error) {
+	if k.nameOf != nil {
+		return k.nameOf(r)
+	}
+	return r.PathValue("name"), nil
 }
 
 // find returns the one of the name in the space, or nil if there is none.
@@ -110,7 +129,11 @@ func (k held[T, S]) get(a *api, w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	one, err := k.one(a.store, r.Context(), space, r.PathValue("name"))
+	name, err := k.nameIn(r)
+	if err != nil {
+		return err
+	}
+	one, err := k.one(a.store, r.Context(), space, name)
 	if err != nil {
 		return err
 	}
@@ -153,11 +176,14 @@ func cannotHold(why error) error {
 
 // change creates the one that the path names, or replaces it.
 func (k held[T, S]) change(a *api, w http.ResponseWriter, r *http.Request) error {
-	space, err := a.spaceAs(r, editorRole)
+	space, err := a.spaceAs(r, k.changes)
 	if err != nil {
 		return err
 	}
-	name := r.PathValue("name")
+	name, err := k.nameIn(r)
+	if err != nil {
+		return err
+	}
 	if err := k.names(name); err != nil {
 		return invalid(err.Error())
 	}
@@ -174,11 +200,11 @@ func (k held[T, S]) change(a *api, w http.ResponseWriter, r *http.Request) error
 		}
 		// Before the request's values: the caller may not know those that a resource
 		// gave.
-		if err := k.refuses(a, ctx, space, had); err != nil {
+		if err := k.refuses(a, space, had); err != nil {
 			return given, had, err
 		}
-		if given, err = k.read(a, request, space, name, had); err == nil && k.may != nil {
-			err = k.may(a, ctx, given)
+		if given, err = k.read(a, request, space, name, had); err == nil && k.settle != nil {
+			err = k.settle(a, ctx, from, had, &given)
 		}
 		return given, had, err
 	}
@@ -194,7 +220,7 @@ func (k held[T, S]) change(a *api, w http.ResponseWriter, r *http.Request) error
 		}
 	}
 	status := http.StatusOK
-	if err := a.changeSpace(r, func(ctx context.Context, now store.Space, locked store.LockedSpace) error {
+	if err := a.changeSpace(r, k.changes, func(ctx context.Context, now store.Space, locked store.LockedSpace) error {
 		// What the space has now decides, whatever it had before.
 		space = now
 		var had *T
@@ -236,17 +262,25 @@ func (k held[T, S]) mayReplace(r *http.Request, had *T) error {
 
 // delete deletes the one that the path names.
 func (k held[T, S]) delete(a *api, w http.ResponseWriter, r *http.Request) error {
+	name, err := k.nameIn(r)
+	if err != nil {
+		return err
+	}
 	var had T
-	if err := a.changeSpace(r, func(ctx context.Context, space store.Space, locked store.LockedSpace) (err error) {
-		name := r.PathValue("name")
+	if err := a.changeSpace(r, k.changes, func(ctx context.Context, space store.Space, locked store.LockedSpace) error {
 		if had, err = k.one(locked, ctx, space, name); err != nil {
 			return err
 		}
-		if err := k.refuses(a, ctx, space, &had); err != nil {
+		if err := k.refuses(a, space, &had); err != nil {
 			return err
 		}
 		if updated, _ := k.facts(had); ifMatch(r, updated) != nil {
 			return errChanged
+		}
+		if k.settle != nil {
+			if err := k.settle(a, ctx, locked, &had, nil); err != nil {
+				return err
+			}
 		}
 		return k.drop(locked, ctx, space.ID, name)
 	}); err != nil {
@@ -260,15 +294,10 @@ func (k held[T, S]) delete(a *api, w http.ResponseWriter, r *http.Request) error
 }
 
 // refuses refuses to change by hand what the space has of a name, which is nothing if
-// had is nil: for a caller who may not, because a resource declares it, or because
-// only resources change the kind there.
-func (k held[T, S]) refuses(a *api, ctx context.Context, space store.Space, had *T) error {
+// had is nil: because a resource declares it, or because only resources change the
+// kind there.
+func (k held[T, S]) refuses(a *api, space store.Space, had *T) error {
 	if had != nil {
-		if k.may != nil {
-			if err := k.may(a, ctx, *had); err != nil {
-				return err
-			}
-		}
 		if _, declared := k.facts(*had); declared && space.Declared {
 			return refusal(http.StatusConflict, "declared", "its "+k.resource+" resource declares it: change that instead")
 		}
@@ -287,41 +316,41 @@ func (k held[T, S]) locked(a *api, space store.Space) error {
 	return refusal(http.StatusConflict, "declared", fmt.Sprintf("only %s resources change this, since spec.editable of the space's Space does not name the kind", k.resource))
 }
 
-// spaceAs returns the space that the path names, in which the caller must have
-// the role.
-func (a *api) spaceAs(r *http.Request, need role) (store.Space, error) {
-	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
-	return space, a.sees(r.Context(), r.PathValue("space"), space, err, need)
+// spaceAs returns the space that the path names, if the caller may do that there.
+func (a *api) spaceAs(r *http.Request, do act) (store.Space, error) {
+	space, _, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), do)
+	return space, err
 }
 
-// changeSpace calls change with the space that the path names, of which the
-// caller must be an editor, while nothing else changes the space. change must
-// use what it is given in place of the store.
-func (a *api) changeSpace(r *http.Request, change func(context.Context, store.Space, store.LockedSpace) error) error {
+// spaceFor returns the named space and the caller's role in it, if the caller may do
+// that there.
+func (a *api) spaceFor(ctx context.Context, from holdings, name string, do act) (store.Space, store.Role, error) {
+	space, role, err := from.SpaceFor(ctx, name, callerOf(ctx).asMember())
+	if err == nil {
+		err = a.may(ctx, role, do)
+	}
+	if errors.Is(err, store.ErrNotFound) || err == errNotFound {
+		err = noSpace(name)
+	}
+	return space, role, err
+}
+
+// changeSpace calls change with the space that the path names, where the caller must
+// be let do that, while nothing else changes the space. change must use what it is
+// given in place of the store.
+func (a *api) changeSpace(r *http.Request, do act, change func(context.Context, store.Space, store.LockedSpace) error) error {
 	// Who may not change the space does not wait for it.
-	if _, err := a.spaceAs(r, editorRole); err != nil {
+	if _, err := a.spaceAs(r, do); err != nil {
 		return err
 	}
 	name := r.PathValue("space")
 	return a.store.LockSpace(r.Context(), name, func(ctx context.Context, locked store.LockedSpace) error {
-		space, err := locked.Space(ctx)
-		if err := a.sees(ctx, name, space, err, editorRole); err != nil {
+		space, _, err := a.spaceFor(ctx, locked, name, do)
+		if err != nil {
 			return err
 		}
 		return change(ctx, space, locked)
 	})
-}
-
-// sees refuses the named space, or the error of reading it, to a caller without
-// the role in it.
-func (a *api) sees(ctx context.Context, name string, space store.Space, err error, need role) error {
-	if err == nil {
-		err = a.mayAs(ctx, space, need)
-	}
-	if errors.Is(err, store.ErrNotFound) || err == errNotFound {
-		return noSpace(name)
-	}
-	return err
 }
 
 // sameNames refuses a request that names another than its path does. A request may
@@ -344,39 +373,3 @@ func each[T, S any](items []T, show func(T) S) []S {
 	}
 	return shown
 }
-
-// accessRules are the rules that give callers their roles. Only a space's
-// editors read them, since they can name people, and only administrators change
-// those of editors.
-var accessRules = held[store.AccessRule, v1.AccessRule]{
-	at: "access-rules", resource: "AccessRule", reads: editorRole, names: spaces.CheckHeldName,
-	one: func(_ holdings, _ context.Context, space store.Space, name string) (store.AccessRule, error) {
-		i := slices.IndexFunc(space.Access, func(rule store.AccessRule) bool { return rule.Name == name })
-		if i < 0 {
-			return store.AccessRule{}, store.ErrNotFound
-		}
-		return space.Access[i], nil
-	},
-	all: func(_ holdings, _ context.Context, space store.Space) ([]store.AccessRule, error) {
-		return space.Access, nil
-	},
-	facts: func(rule store.AccessRule) (time.Time, bool) { return rule.UpdatedAt, rule.Declared },
-	given: func(_ *api, request v1.AccessRule, space store.Space, name string, _ *store.AccessRule) (store.AccessRule, error) {
-		return store.AccessRule{Space: space.ID, Name: name, Role: request.Role, Claim: request.Claim, Values: request.Values},
-			sameNames("", request.Name, space, name)
-	},
-	check: spaces.Rules.CheckAccessRule,
-	may: func(a *api, ctx context.Context, rule store.AccessRule) error {
-		if rule.Role == store.RoleEditor && !a.allSpaces(ctx) {
-			return errEditorsAccess
-		}
-		return nil
-	},
-	put: store.LockedSpace.PutAccessRule, drop: store.LockedSpace.DeleteAccessRule,
-	shown: func(_ *api, _ context.Context, space store.Space, all []store.AccessRule) ([]v1.AccessRule, error) {
-		return each(all, func(rule store.AccessRule) v1.AccessRule { return rule.Shown(space) }), nil
-	},
-	listed: func(all []v1.AccessRule) any { return v1.AccessRules{AccessRules: all} },
-}
-
-var errEditorsAccess = refusal(http.StatusForbidden, "forbidden", "only administrators decide who is an editor")

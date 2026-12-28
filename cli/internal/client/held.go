@@ -22,8 +22,10 @@ func in[T any](c *Client, space, kind string) Held[T] {
 	return Held[T]{c, "/v1/spaces/" + url.PathEscape(space) + "/" + kind, strings.ReplaceAll(kind, "-", "_")}
 }
 
-func (c *Client) AccessRules(space string) Held[v1.AccessRule] {
-	return in[v1.AccessRule](c, space, "access-rules")
+// Members returns the members of the space, whose names have two parts, such as
+// users/ada and groups/leads.
+func (c *Client) Members(space string) Held[v1.Member] {
+	return in[v1.Member](c, space, "members")
 }
 
 func (c *Client) SecretStores(space string) Held[v1.SecretStore] {
@@ -42,7 +44,12 @@ func (c *Client) Agents(space string) Held[v1.Agent] {
 	return in[v1.Agent](c, space, "agents")
 }
 
-func (h Held[T]) named(name string) string { return h.path + "/" + url.PathEscape(name) }
+func (h Held[T]) named(name string) string {
+	if kind, rest, found := strings.Cut(name, "/"); found && h.all == "members" {
+		return h.path + "/" + url.PathEscape(kind) + "/" + url.PathEscape(rest)
+	}
+	return h.path + "/" + url.PathEscape(name)
+}
 
 // List returns all that the space holds of the kind, in the order of their names.
 func (h Held[T]) List(ctx context.Context) ([]T, error) {

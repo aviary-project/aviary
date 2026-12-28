@@ -25,9 +25,8 @@ seconds or bytes is a whole number.
 | Value | Default | |
 | --- | --- | --- |
 | `auth.masterKey.secret` | `""` | A Secret in the release's namespace whose entries are the [master keys](../operate/sign-in.md#master-keys), each at least 32 letters, digits and characters of `-_~+/`. Empty: the Secret `aviary-master-key`, which the chart creates with a random key unless it exists. |
-| `auth.issuers` | `[]` | The identity providers whose tokens the API takes, each with its issuer's `url`, and optionally `audiences`, of which a token must name one, and `caBundle`, the certificates in PEM that sign the issuer's. Empty: the API takes only master keys. See [Sign-in](../operate/sign-in.md). |
-| `auth.admins` | `[]` | Rules that grant the [administrator role](../operate/sign-in.md#roles). A rule matches when the token's `claim` contains one of its `values`. |
-| `auth.nameClaim` | `preferred_username` | The claim that holds a caller's name, which is shown with the turns that they send. |
+| `auth.issuers` | `[]` | The [identity providers](../operate/sign-in.md#identity-providers) whose tokens the API takes. Empty: the API takes only master keys. |
+| `auth.admins.users`, `auth.admins.groups` | `[]` | The user names and the groups of the [administrators](../operate/sign-in.md#roles), each with the `prefix` of its provider. |
 | `auth.userTokenHosts` | `[]` | The hosts of the model providers and MCP servers that may take the token of a turn's sender, as URLs whose paths are ignored, as `egress.allowedHosts` has them. See [Users' tokens](../operate/sign-in.md#users-tokens). |
 | `auth.cli.issuer`, `auth.cli.clientId` | `""` | The public client with which `aviary login` signs people in: the `url` of one of `auth.issuers`, and the client's ID there. Empty: `aviary login` is refused. See [The aviary command](../operate/sign-in.md#the-aviary-command). |
 | `auth.cli.scopes` | `[openid, offline_access]` | The scopes that `aviary login` asks for. |

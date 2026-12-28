@@ -98,33 +98,57 @@ func (q *Queries) AddAudit(ctx context.Context, arg AddAuditParams) error {
 	return err
 }
 
-const addPerson = `-- name: AddPerson :execrows
-with known as (
-    insert into identities (issuer, subject, principal_id) values ($2, $3, $4)
-    on conflict (issuer, subject) do nothing returning principal_id
+const addPerson = `-- name: AddPerson :one
+with before as (
+    select old.principal_id from identities old where old.issuer = $1 and old.username = $2
+    order by old.issued_at desc limit 1
+), person as (
+    select coalesce((select before.principal_id from before where not exists (
+        select from identities own where own.principal_id = before.principal_id and own.issuer = $3)), $4::uuid) as id
+), known as (
+    insert into identities (issuer, subject, principal_id, username, groups, issued_at)
+    select $3, $5, person.id, $2, $6, $7 from person
+    on conflict do nothing returning principal_id
+), named as (
+    insert into principals (id, kind, name) select principal_id, 'person', $8 from known
+    on conflict (id) do update set name = excluded.name
+), bound as (
+    update members set principal_id = known.principal_id from known
+    where members.name = $9 and members.principal_id is null and members.resource is null
 )
-insert into principals (id, kind, name) select principal_id, 'person', $1 from known
+select principal_id from known
 `
 
 type AddPersonParams struct {
-	Name    string
-	Issuer  string
-	Subject string
-	ID      uuid.UUID
+	Replaces string
+	Username string
+	Issuer   string
+	ID       uuid.UUID
+	Subject  string
+	Groups   []string
+	IssuedAt time.Time
+	Name     string
+	Member   string
 }
 
-// Adds nothing if another request has just added the person.
-func (q *Queries) AddPerson(ctx context.Context, arg AddPersonParams) (int64, error) {
-	result, err := q.db.Exec(ctx, addPerson,
-		arg.Name,
+// Adds someone who is new to the provider, and returns no row if another request has
+// just done so. At a provider in place of another, it is the person who had the user
+// name there last, unless someone has come for them already.
+func (q *Queries) AddPerson(ctx context.Context, arg AddPersonParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, addPerson,
+		arg.Replaces,
+		arg.Username,
 		arg.Issuer,
-		arg.Subject,
 		arg.ID,
+		arg.Subject,
+		arg.Groups,
+		arg.IssuedAt,
+		arg.Name,
+		arg.Member,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var principal_id uuid.UUID
+	err := row.Scan(&principal_id)
+	return principal_id, err
 }
 
 const agentNames = `-- name: AgentNames :many
@@ -1104,64 +1128,6 @@ func (q *Queries) DelegationDepth(ctx context.Context, arg DelegationDepthParams
 	return depth, err
 }
 
-const deleteAccessRule = `-- name: DeleteAccessRule :one
-delete from access_rules where space_id = $1 and name = $2 returning space_id, name, role, claim, claim_values, declared, created_at, updated_at
-`
-
-type DeleteAccessRuleParams struct {
-	SpaceID uuid.UUID
-	Name    string
-}
-
-func (q *Queries) DeleteAccessRule(ctx context.Context, arg DeleteAccessRuleParams) (AccessRule, error) {
-	row := q.db.QueryRow(ctx, deleteAccessRule, arg.SpaceID, arg.Name)
-	var i AccessRule
-	err := row.Scan(
-		&i.SpaceID,
-		&i.Name,
-		&i.Role,
-		&i.Claim,
-		&i.ClaimValues,
-		&i.Declared,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const deleteAccessRules = `-- name: DeleteAccessRules :many
-delete from access_rules where space_id = $1 returning space_id, name, role, claim, claim_values, declared, created_at, updated_at
-`
-
-func (q *Queries) DeleteAccessRules(ctx context.Context, spaceID uuid.UUID) ([]AccessRule, error) {
-	rows, err := q.db.Query(ctx, deleteAccessRules, spaceID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []AccessRule
-	for rows.Next() {
-		var i AccessRule
-		if err := rows.Scan(
-			&i.SpaceID,
-			&i.Name,
-			&i.Role,
-			&i.Claim,
-			&i.ClaimValues,
-			&i.Declared,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const deleteAgent = `-- name: DeleteAgent :one
 update agents set deleted_at = now() where space_id = $1 and name = $2 and deleted_at is null
 returning id, space_id, name, display_name, searched, description, look, examples, harness, provider, model, mcp_servers, instructions, a2ui, declared, created_at, updated_at, deleted_at, emptied_at
@@ -1309,6 +1275,29 @@ func (q *Queries) DeleteMcpServers(ctx context.Context, spaceID uuid.UUID) ([]Mc
 		return nil, err
 	}
 	return items, nil
+}
+
+const deleteMember = `-- name: DeleteMember :exec
+delete from members where space_id = $1 and name = $2
+`
+
+type DeleteMemberParams struct {
+	SpaceID uuid.UUID
+	Name    string
+}
+
+func (q *Queries) DeleteMember(ctx context.Context, arg DeleteMemberParams) error {
+	_, err := q.db.Exec(ctx, deleteMember, arg.SpaceID, arg.Name)
+	return err
+}
+
+const deleteMembers = `-- name: DeleteMembers :exec
+delete from members where space_id = $1
+`
+
+func (q *Queries) DeleteMembers(ctx context.Context, spaceID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteMembers, spaceID)
+	return err
 }
 
 const deleteProvider = `-- name: DeleteProvider :one
@@ -2073,29 +2062,6 @@ func (q *Queries) ExpireTurns(ctx context.Context, seconds float64) ([]Turn, err
 	return items, nil
 }
 
-const findPerson = `-- name: FindPerson :one
-select principals.id, principals.name from identities
-join principals on principals.id = identities.principal_id
-where identities.issuer = $1 and identities.subject = $2
-`
-
-type FindPersonParams struct {
-	Issuer  string
-	Subject string
-}
-
-type FindPersonRow struct {
-	ID   uuid.UUID
-	Name string
-}
-
-func (q *Queries) FindPerson(ctx context.Context, arg FindPersonParams) (FindPersonRow, error) {
-	row := q.db.QueryRow(ctx, findPerson, arg.Issuer, arg.Subject)
-	var i FindPersonRow
-	err := row.Scan(&i.ID, &i.Name)
-	return i, err
-}
-
 const findSessions = `-- name: FindSessions :many
 with scoped as not materialized (
     select s.id, s.title, s.agent_id, s.owner_id, s.active_at
@@ -2425,31 +2391,6 @@ func (q *Queries) ForgetTurns(ctx context.Context, arg ForgetTurnsParams) error 
 	return err
 }
 
-const getAccessRule = `-- name: GetAccessRule :one
-select space_id, name, role, claim, claim_values, declared, created_at, updated_at from access_rules where space_id = $1 and name = $2
-`
-
-type GetAccessRuleParams struct {
-	SpaceID uuid.UUID
-	Name    string
-}
-
-func (q *Queries) GetAccessRule(ctx context.Context, arg GetAccessRuleParams) (AccessRule, error) {
-	row := q.db.QueryRow(ctx, getAccessRule, arg.SpaceID, arg.Name)
-	var i AccessRule
-	err := row.Scan(
-		&i.SpaceID,
-		&i.Name,
-		&i.Role,
-		&i.Claim,
-		&i.ClaimValues,
-		&i.Declared,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getAgent = `-- name: GetAgent :one
 select id, space_id, name, display_name, searched, description, look, examples, harness, provider, model, mcp_servers, instructions, a2ui, declared, created_at, updated_at, deleted_at, emptied_at from agents where id = $1
 `
@@ -2684,6 +2625,38 @@ func (q *Queries) GetMcpServer(ctx context.Context, arg GetMcpServerParams) (Mcp
 	return i, err
 }
 
+const getMember = `-- name: GetMember :one
+select members.space_id, members.name, members.role, members.principal_id, members.resource, members.added_by, members.created_at, members.updated_at, coalesce(principals.name, '')::text as person from members
+left join principals on principals.id = members.principal_id where members.space_id = $1 and members.name = $2
+`
+
+type GetMemberParams struct {
+	SpaceID uuid.UUID
+	Name    string
+}
+
+type GetMemberRow struct {
+	Member Member
+	Person string
+}
+
+func (q *Queries) GetMember(ctx context.Context, arg GetMemberParams) (GetMemberRow, error) {
+	row := q.db.QueryRow(ctx, getMember, arg.SpaceID, arg.Name)
+	var i GetMemberRow
+	err := row.Scan(
+		&i.Member.SpaceID,
+		&i.Member.Name,
+		&i.Member.Role,
+		&i.Member.PrincipalID,
+		&i.Member.Resource,
+		&i.Member.AddedBy,
+		&i.Member.CreatedAt,
+		&i.Member.UpdatedAt,
+		&i.Person,
+	)
+	return i, err
+}
+
 const getPrincipals = `-- name: GetPrincipals :many
 select id, kind, name from principals where id = any($1::uuid[])
 `
@@ -2796,12 +2769,12 @@ func (q *Queries) GetSession(ctx context.Context, id uuid.UUID) (Session, error)
 }
 
 const getSpace = `-- name: GetSpace :one
-select id, name, atespace, declared, editable, created_at, deleted_at, emptied_at, access from space_access where id = $1
+select id, name, atespace, declared, editable, created_at, deleted_at, emptied_at from spaces where id = $1
 `
 
-func (q *Queries) GetSpace(ctx context.Context, id uuid.UUID) (SpaceAccess, error) {
+func (q *Queries) GetSpace(ctx context.Context, id uuid.UUID) (Space, error) {
 	row := q.db.QueryRow(ctx, getSpace, id)
-	var i SpaceAccess
+	var i Space
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
@@ -2811,18 +2784,55 @@ func (q *Queries) GetSpace(ctx context.Context, id uuid.UUID) (SpaceAccess, erro
 		&i.CreatedAt,
 		&i.DeletedAt,
 		&i.EmptiedAt,
-		&i.Access,
+	)
+	return i, err
+}
+
+const getSpaceFor = `-- name: GetSpaceFor :one
+select spaces.id, spaces.name, spaces.atespace, spaces.declared, spaces.editable, spaces.created_at, spaces.deleted_at, spaces.emptied_at, coalesce((select max(found.role)::text from (
+    select members.role from members where members.space_id = spaces.id and members.principal_id = $1::uuid
+    union all
+    select members.role from members where members.space_id = spaces.id and members.name = any($2::text[]) and members.principal_id is null
+) found), '')::text as role
+from spaces where spaces.name = $3 and spaces.deleted_at is null
+`
+
+type GetSpaceForParams struct {
+	Caller uuid.UUID
+	Names  []string
+	Name   string
+}
+
+type GetSpaceForRow struct {
+	Space Space
+	Role  string
+}
+
+// Returns the space of the name with the role that it gives the caller, as RoleIn does.
+func (q *Queries) GetSpaceFor(ctx context.Context, arg GetSpaceForParams) (GetSpaceForRow, error) {
+	row := q.db.QueryRow(ctx, getSpaceFor, arg.Caller, arg.Names, arg.Name)
+	var i GetSpaceForRow
+	err := row.Scan(
+		&i.Space.ID,
+		&i.Space.Name,
+		&i.Space.Atespace,
+		&i.Space.Declared,
+		&i.Space.Editable,
+		&i.Space.CreatedAt,
+		&i.Space.DeletedAt,
+		&i.Space.EmptiedAt,
+		&i.Role,
 	)
 	return i, err
 }
 
 const getSpaceNamed = `-- name: GetSpaceNamed :one
-select id, name, atespace, declared, editable, created_at, deleted_at, emptied_at, access from space_access where name = $1 and deleted_at is null
+select id, name, atespace, declared, editable, created_at, deleted_at, emptied_at from spaces where name = $1 and deleted_at is null
 `
 
-func (q *Queries) GetSpaceNamed(ctx context.Context, name string) (SpaceAccess, error) {
+func (q *Queries) GetSpaceNamed(ctx context.Context, name string) (Space, error) {
 	row := q.db.QueryRow(ctx, getSpaceNamed, name)
-	var i SpaceAccess
+	var i Space
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
@@ -2832,7 +2842,6 @@ func (q *Queries) GetSpaceNamed(ctx context.Context, name string) (SpaceAccess, 
 		&i.CreatedAt,
 		&i.DeletedAt,
 		&i.EmptiedAt,
-		&i.Access,
 	)
 	return i, err
 }
@@ -3742,6 +3751,46 @@ func (q *Queries) ListMcpServers(ctx context.Context, spaceID uuid.UUID) ([]McpS
 	return items, nil
 }
 
+const listMembers = `-- name: ListMembers :many
+select members.space_id, members.name, members.role, members.principal_id, members.resource, members.added_by, members.created_at, members.updated_at, coalesce(principals.name, '')::text as person from members
+left join principals on principals.id = members.principal_id where members.space_id = $1 order by members.name
+`
+
+type ListMembersRow struct {
+	Member Member
+	Person string
+}
+
+func (q *Queries) ListMembers(ctx context.Context, spaceID uuid.UUID) ([]ListMembersRow, error) {
+	rows, err := q.db.Query(ctx, listMembers, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMembersRow
+	for rows.Next() {
+		var i ListMembersRow
+		if err := rows.Scan(
+			&i.Member.SpaceID,
+			&i.Member.Name,
+			&i.Member.Role,
+			&i.Member.PrincipalID,
+			&i.Member.Resource,
+			&i.Member.AddedBy,
+			&i.Member.CreatedAt,
+			&i.Member.UpdatedAt,
+			&i.Person,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOpenActiveSessions = `-- name: ListOpenActiveSessions :many
 select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
 cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is null
@@ -4596,18 +4645,18 @@ func (q *Queries) ListSortedSessions(ctx context.Context, arg ListSortedSessions
 }
 
 const listSpaces = `-- name: ListSpaces :many
-select id, name, atespace, declared, editable, created_at, deleted_at, emptied_at, access from space_access where deleted_at is null order by name
+select id, name, atespace, declared, editable, created_at, deleted_at, emptied_at from spaces where deleted_at is null order by name
 `
 
-func (q *Queries) ListSpaces(ctx context.Context) ([]SpaceAccess, error) {
+func (q *Queries) ListSpaces(ctx context.Context) ([]Space, error) {
 	rows, err := q.db.Query(ctx, listSpaces)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []SpaceAccess
+	var items []Space
 	for rows.Next() {
-		var i SpaceAccess
+		var i Space
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
@@ -4617,7 +4666,6 @@ func (q *Queries) ListSpaces(ctx context.Context) ([]SpaceAccess, error) {
 			&i.CreatedAt,
 			&i.DeletedAt,
 			&i.EmptiedAt,
-			&i.Access,
 		); err != nil {
 			return nil, err
 		}
@@ -5401,6 +5449,27 @@ func (q *Queries) NextTurns(ctx context.Context, arg NextTurnsParams) ([]NextTur
 	return items, nil
 }
 
+const personKnownAs = `-- name: PersonKnownAs :one
+select principals.id, principals.kind, principals.name from identities
+join (select unnest($1::text[]) as issuer, unnest($2::text[]) as username) given
+    on given.issuer = identities.issuer and given.username = identities.username
+join principals on principals.id = identities.principal_id
+order by identities.issued_at desc limit 1
+`
+
+type PersonKnownAsParams struct {
+	Issuers   []string
+	Usernames []string
+}
+
+// Returns who signed in last under one of the user names, each at the issuer beside it.
+func (q *Queries) PersonKnownAs(ctx context.Context, arg PersonKnownAsParams) (Principal, error) {
+	row := q.db.QueryRow(ctx, personKnownAs, arg.Issuers, arg.Usernames)
+	var i Principal
+	err := row.Scan(&i.ID, &i.Kind, &i.Name)
+	return i, err
+}
+
 const placeHolders = `-- name: PlaceHolders :many
 select sessions.id, agents.name as agent, spaces.name as space, sessions.title, array_agg(distinct p.held_by)::text[] as held_by
 from used_worker_places p
@@ -5463,46 +5532,6 @@ from due where t.id = due.id
 func (q *Queries) PublishQuarantines(ctx context.Context, ids []uuid.UUID) error {
 	_, err := q.db.Exec(ctx, publishQuarantines, ids)
 	return err
-}
-
-const putAccessRule = `-- name: PutAccessRule :one
-insert into access_rules (space_id, name, role, claim, claim_values, declared)
-values ($1, $2, $3, $4, $5, $6)
-on conflict (space_id, name) do update set role = excluded.role, claim = excluded.claim, claim_values = excluded.claim_values,
-    declared = excluded.declared, updated_at = now()
-returning space_id, name, role, claim, claim_values, declared, created_at, updated_at
-`
-
-type PutAccessRuleParams struct {
-	SpaceID     uuid.UUID
-	Name        string
-	Role        string
-	Claim       string
-	ClaimValues []string
-	Declared    bool
-}
-
-func (q *Queries) PutAccessRule(ctx context.Context, arg PutAccessRuleParams) (AccessRule, error) {
-	row := q.db.QueryRow(ctx, putAccessRule,
-		arg.SpaceID,
-		arg.Name,
-		arg.Role,
-		arg.Claim,
-		arg.ClaimValues,
-		arg.Declared,
-	)
-	var i AccessRule
-	err := row.Scan(
-		&i.SpaceID,
-		&i.Name,
-		&i.Role,
-		&i.Claim,
-		&i.ClaimValues,
-		&i.Declared,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
 }
 
 const putAgent = `-- name: PutAgent :one
@@ -5625,6 +5654,47 @@ func (q *Queries) PutMcpServer(ctx context.Context, arg PutMcpServerParams) (Mcp
 		&i.Args,
 		&i.Env,
 		&i.Declared,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const putMember = `-- name: PutMember :one
+insert into members (space_id, name, role, principal_id, resource, added_by)
+values ($1, $2, $3, $4, $5, $6)
+on conflict (space_id, name) do update set role = excluded.role, principal_id = excluded.principal_id, resource = excluded.resource,
+    added_by = case when excluded.resource is null then coalesce(members.added_by, excluded.added_by) end, updated_at = now()
+returning space_id, name, role, principal_id, resource, added_by, created_at, updated_at
+`
+
+type PutMemberParams struct {
+	SpaceID     uuid.UUID
+	Name        string
+	Role        SpaceRole
+	PrincipalID *uuid.UUID
+	Resource    *string
+	AddedBy     *uuid.UUID
+}
+
+// Who added a member by hand stays when others change it, until a resource declares it.
+func (q *Queries) PutMember(ctx context.Context, arg PutMemberParams) (Member, error) {
+	row := q.db.QueryRow(ctx, putMember,
+		arg.SpaceID,
+		arg.Name,
+		arg.Role,
+		arg.PrincipalID,
+		arg.Resource,
+		arg.AddedBy,
+	)
+	var i Member
+	err := row.Scan(
+		&i.SpaceID,
+		&i.Name,
+		&i.Role,
+		&i.PrincipalID,
+		&i.Resource,
+		&i.AddedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -5904,20 +5974,6 @@ from ends where sessions.id = ends.session_id and sessions.sandbox_uid = ends.wo
 // extend the protection of a different sandbox.
 func (q *Queries) ReleaseWorkerPlace(ctx context.Context, token *uuid.UUID) error {
 	_, err := q.db.Exec(ctx, releaseWorkerPlace, token)
-	return err
-}
-
-const renamePrincipal = `-- name: RenamePrincipal :exec
-update principals set name = $1 where id = $2 and name <> $1
-`
-
-type RenamePrincipalParams struct {
-	Name string
-	ID   uuid.UUID
-}
-
-func (q *Queries) RenamePrincipal(ctx context.Context, arg RenamePrincipalParams) error {
-	_, err := q.db.Exec(ctx, renamePrincipal, arg.Name, arg.ID)
 	return err
 }
 
@@ -6221,6 +6277,68 @@ func (q *Queries) ResolveTurnRequest(ctx context.Context, arg ResolveTurnRequest
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const roleIn = `-- name: RoleIn :one
+select coalesce(max(found.role)::text, '')::text from (
+    select members.role from members where members.space_id = $1 and members.principal_id = $2::uuid
+    union all
+    select members.role from members where members.space_id = $1 and members.name = any($3::text[]) and members.principal_id is null
+) found
+`
+
+type RoleInParams struct {
+	SpaceID uuid.UUID
+	Caller  uuid.UUID
+	Names   []string
+}
+
+// Returns the role that the space gives the caller, or an empty one. Each way to it has
+// an index of its own.
+func (q *Queries) RoleIn(ctx context.Context, arg RoleInParams) (string, error) {
+	row := q.db.QueryRow(ctx, roleIn, arg.SpaceID, arg.Caller, arg.Names)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const rolesOf = `-- name: RolesOf :many
+select found.space_id, max(found.role)::text as role from (
+    select members.space_id, members.role from members where members.principal_id = $1::uuid
+    union all
+    select members.space_id, members.role from members where members.name = any($2::text[]) and members.principal_id is null
+) found group by found.space_id
+`
+
+type RolesOfParams struct {
+	Caller uuid.UUID
+	Names  []string
+}
+
+type RolesOfRow struct {
+	SpaceID uuid.UUID
+	Role    string
+}
+
+// Lists the spaces that give the caller a role.
+func (q *Queries) RolesOf(ctx context.Context, arg RolesOfParams) ([]RolesOfRow, error) {
+	rows, err := q.db.Query(ctx, rolesOf, arg.Caller, arg.Names)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RolesOfRow
+	for rows.Next() {
+		var i RolesOfRow
+		if err := rows.Scan(&i.SpaceID, &i.Role); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const runningMcpServer = `-- name: RunningMcpServer :one
@@ -6807,6 +6925,55 @@ type SetSessionTitleParams struct {
 func (q *Queries) SetSessionTitle(ctx context.Context, arg SetSessionTitleParams) error {
 	_, err := q.db.Exec(ctx, setSessionTitle, arg.Title, arg.ID)
 	return err
+}
+
+const signIn = `-- name: SignIn :one
+with renewed as (
+    update identities set username = $4, groups = $5, issued_at = $6
+    where issuer = $2 and subject = $3 and issued_at < $6
+    returning principal_id
+), named as (
+    update principals set name = $1 from renewed where principals.id = renewed.principal_id and principals.name <> $1
+), bound as (
+    update members set principal_id = renewed.principal_id from renewed
+    where members.name = $7 and members.principal_id is null and members.resource is null
+)
+select principals.id, (case when exists (select from renewed) then $1 else principals.name end)::text as name
+from identities join principals on principals.id = identities.principal_id
+where identities.issuer = $2 and identities.subject = $3
+`
+
+type SignInParams struct {
+	Name     string
+	Issuer   string
+	Subject  string
+	Username string
+	Groups   []string
+	IssuedAt time.Time
+	Member   string
+}
+
+type SignInRow struct {
+	ID   uuid.UUID
+	Name string
+}
+
+// Keeps the names that the person's token has, unless they have those of a later one,
+// and returns the person, or no row for someone new. Members who were added by the
+// user name are the person from now on.
+func (q *Queries) SignIn(ctx context.Context, arg SignInParams) (SignInRow, error) {
+	row := q.db.QueryRow(ctx, signIn,
+		arg.Name,
+		arg.Issuer,
+		arg.Subject,
+		arg.Username,
+		arg.Groups,
+		arg.IssuedAt,
+		arg.Member,
+	)
+	var i SignInRow
+	err := row.Scan(&i.ID, &i.Name)
+	return i, err
 }
 
 const spaceAtespaces = `-- name: SpaceAtespaces :many

@@ -32,15 +32,16 @@ place of the chart's.
 ## Identity providers
 
 `auth.issuers` names the identity providers whose tokens the API takes, and
-`auth.admins` who of their users is an administrator:
+`auth.admins` the users and groups who are administrators:
 
 ```yaml
 auth:
   issuers:
-    - url: https://idp.example.com/realms/company
+    - name: Example
+      url: https://idp.example.com/realms/company
   admins:
-    - claim: groups
-      values: [aviary-admins]
+    users: [ada.kim]
+    groups: [aviary-admins]
 ```
 
 An identity provider is named by its issuer URL, exactly as its tokens name
@@ -50,8 +51,12 @@ has not expired, and it has a subject (`sub`).
 
 | Field | Means |
 | --- | --- |
+| `name` | What the app calls the provider, or else the host of its `url`. |
 | `url` | The issuer, exactly as its tokens name it. |
 | `audiences` | If set, a token must name one of them in `aud`. |
+| `claims` | The claims with [the names of a caller](#user-names-and-groups). |
+| `prefix` | What the names of the provider's users and groups begin with in Aviary. |
+| `replaces` | The `url` of the provider in whose place this one is. |
 | `caBundle` | If set, the PEM certificates that sign the issuer's, in place of the public authorities. |
 
 Without `audiences`, the API accepts a token that the issuer gave for any
@@ -66,26 +71,59 @@ service uses its own credentials, such as the client credentials grant. To
 try sign-in on a local cluster, see
 [Development](../contribute/development.md#sign-in-with-the-local-keycloak).
 
+### User names and groups
+
+Spaces and `auth.admins` name people and services by their user name or by their
+groups, which Aviary reads from their tokens. `claims` says where to find them:
+
+```yaml
+claims:
+  username: preferred_username
+  name: name # shown to others
+  groups: groups
+```
+
+These are the defaults. Name a nested claim by its dotted path, such as
+`realm_access.roles` in Keycloak's tokens. A caller without a user name in the
+token has its `sub` in place of one. The case of a user name does not matter,
+and that of a group does.
+
+:::caution
+Use a claim that people cannot change themselves at the provider. Whoever has
+the user name of an administrator is one.
+:::
+
+If there are several providers, all but one need a `prefix`, such as `partner:`.
+The provider's user `ada` is then `partner:ada` in Aviary. Choose a prefix that
+no name of the other providers begins with.
+
+### Replacing a provider
+
+People who come from a new provider are new to Aviary, even if they had an
+account at the old one. To have them keep their sessions and roles, set
+`replaces` of the new provider to the `url` of the old one. Whoever signs in is
+then the person who had the same user name at the old provider, so set it only
+if the user names at both are the same people's.
+
 ## Roles
 
-A caller who signs in gets its roles from rules that match claims of its token. A
-caller matches a rule if the rule's claim holds one of the rule's values.
-Nested claims are named by their dotted path, such as `realm_access.roles`
-in Keycloak's tokens. To name one person, use the claim `sub`.
+A caller who signs in has the highest role that its user name and its groups give
+it.
 
 | Role | Given by | Can |
 | --- | --- | --- |
-| Administrator | `auth.admins` | Create and delete spaces, decide who their editors are, edit every space, cancel tasks, end or delete sessions, and read the whole [audit log](./observability.md#the-audit-log). |
-| Editor of a space | The space's [access rules](./spaces.md#who-uses-a-space) | Decide who the space's members are, register, change and delete the space's agents, model providers, MCP servers and secret stores, read its [audit log](./observability.md#the-audit-log), talk to its agents, and read all their sessions. |
-| Member of a space | The space's access rules | See the space's agents, model providers, MCP servers and secret stores, talk to the agents, and read all their sessions. |
+| Administrator | `auth.admins` | Create and delete spaces, do what an owner can in every space, cancel tasks, end or delete sessions, and read the whole [audit log](./observability.md#the-audit-log). |
+| Owner of a space | The space's [members](./spaces.md#who-uses-a-space) | Do what an editor can, decide who the space's members are, and read its [audit log](./observability.md#the-audit-log). |
+| Editor of a space | The space's members | Do what a user can, register, change and delete the space's agents, model providers, MCP servers and secret stores, and read who changed them. |
+| User of a space | The space's members | See the space's agents, model providers, MCP servers and secret stores, talk to the agents, and read all their sessions. |
 
 A caller without a role in a space does not see it or anything in it. The
 API reference lists which requests each role may make: see
 [Who may call what](../reference/api/overview.md#who-may-call-what).
 
 [`GET /v1/me`](../reference/api/overview.md#who-calls), or
-`aviary whoami`, shows who the API takes the caller for and its roles, which
-helps to check that a rule matches as you meant.
+`aviary whoami`, shows the user name and the groups that Aviary read from the
+caller's token, and its roles.
 
 ## Sessions
 
@@ -93,7 +131,7 @@ Only the session owner can send messages, answer requests, run commands
 and change workspace files. Administrators can also cancel tasks, stop
 background work, end sessions and delete their records.
 
-Space members and editors can read and follow all sessions in the space.
+A space's members can read and follow all sessions in the space.
 This includes files and output that an agent fetched with the owner's
 token. A turn's record identifies who answered or cancelled it.
 

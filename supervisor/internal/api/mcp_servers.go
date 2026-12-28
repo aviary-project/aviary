@@ -11,7 +11,7 @@ import (
 )
 
 var mcpServers = held[store.McpServer, v1.McpServer]{
-	at: "mcp-servers", resource: "MCPServer", reads: memberRole, names: spaces.CheckServerName,
+	at: "mcp-servers", resource: "MCPServer", reads: talk, changes: build, names: spaces.CheckServerName,
 	one: func(from holdings, ctx context.Context, space store.Space, name string) (store.McpServer, error) {
 		return from.McpServer(ctx, space.ID, name)
 	},

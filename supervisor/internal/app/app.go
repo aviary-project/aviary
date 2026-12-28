@@ -102,7 +102,6 @@ const (
 	authCLI            = "AVIARY_AUTH_CLI"
 	spacesEditable     = "AVIARY_SPACES_EDITABLE"
 	userTokenHosts     = "AVIARY_AUTH_USER_TOKEN_HOSTS"
-	authNameClaim      = "AVIARY_AUTH_NAME_CLAIM"
 	encryptionKeys     = "AVIARY_ENCRYPTION_KEYS"
 	encryptionKey      = "AVIARY_ENCRYPTION_KEY"
 	actorKeys          = "AVIARY_SUBSTRATE_ACTOR_KEYS"
@@ -348,13 +347,8 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 		on.gateway.Close()
 		return err
 	}
-	// The claim of the callers' names.
-	nameClaim := os.Getenv(authNameClaim)
-	if nameClaim == "" {
-		nameClaim = "preferred_username"
-	}
 	callers := api.Callers{
-		Master: master, Sandboxes: tokens, People: people, Admins: admins, NameClaim: nameClaim, CLI: cli,
+		Master: master, Sandboxes: tokens, People: people, Admins: admins, CLI: cli,
 	}
 	return serveOn(ctx, stop, on, st, ev, client, config, address, secured, callers, making, keys, outbound.Client(config.Localhost))
 }
@@ -375,12 +369,12 @@ func encryption() (*secret.Keys, error) {
 
 // signIn reads how callers sign in: the identity providers whose tokens the
 // API takes, as a JSON array such as [{"url": "https://idp.example.com",
-// "audiences": ["aviary"]}], and the rules that match the installation's
-// administrators, such as [{"claim": "groups", "values": ["aviary-admins"]}].
-// Without identity providers, callers do not sign in.
-func signIn() (*auth.People, []auth.Rule, error) {
+// "audiences": ["aviary"]}], and who of their users administers the installation,
+// such as {"users": ["ada.kim"], "groups": ["aviary-admins"]}, whom it returns by
+// the names of members. Without identity providers, callers do not sign in.
+func signIn() (*auth.People, []string, error) {
 	var issuers []auth.Issuer
-	var admins []auth.Rule
+	var admins struct{ Users, Groups []string }
 	for name, into := range map[string]any{authIssuers: &issuers, authAdmins: &admins} {
 		if value := os.Getenv(name); value != "" {
 			decoder := json.NewDecoder(strings.NewReader(value))
@@ -397,7 +391,14 @@ func signIn() (*auth.People, []auth.Rule, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", authIssuers, err)
 	}
-	return people, admins, nil
+	var named []string
+	for _, user := range admins.Users {
+		named = append(named, v1.Users+strings.ToLower(user))
+	}
+	for _, group := range admins.Groups {
+		named = append(named, v1.Groups+group)
+	}
+	return people, named, nil
 }
 
 // cliClient reads the client of one of the issuers of people with which

@@ -88,7 +88,7 @@ what has its name, an agent with its conversations unless its harness is
 another.
 
 Kubernetes RBAC decides who may declare what, not Aviary: a platform team can
-keep Spaces and AccessRules to itself, and let a team declare the rest in its
+keep Spaces and Members to itself, and let a team declare the rest in its
 own namespace. Whoever may create a Space in a namespace can take over the
 space of the namespace's name, if one was created by hand, with its
 conversations, so give that only to the installation's administrators.
@@ -143,32 +143,37 @@ Secret that changes takes effect within 30 seconds.
 
 ## Who uses a space
 
-A space's access rules name its editors and members by the claims of the tokens
-with which they [sign in](./sign-in.md#roles). Administrators name the
-editors, and those the members:
+A space's members are the users and groups who
+[sign in](./sign-in.md#roles), each with a role in the space. Administrators
+give a new space its first owner, and its owners decide on the others:
 
 ```bash
-aviary --space team-a access-rules create leads --role editor --claim groups --value team-a-leads
-aviary --space team-a access-rules create team --role member --claim groups --value team-a
+aviary --space team-a members create groups/team-a-leads --role owner
+aviary --space team-a members create groups/team-a --role user
+aviary --space team-a members create users/ada.kim --role editor
 ```
 
-`AccessRule` resources declare the rules of a declared space, in its
-namespace:
+A user added this way is one person. If the identity provider later gives the
+user name to someone else, they do not get the role. Only an administrator
+removes the last owner of a space.
+
+`Member` resources declare the members of a declared space, in its namespace:
 
 ```yaml
 apiVersion: aviary.io/v1alpha1
-kind: AccessRule
+kind: Member
 metadata:
   name: leads
   namespace: team-a
 spec:
-  role: Editor
-  claim: groups
-  values: [team-a-leads]
+  role: Owner
+  group: team-a-leads
 ```
 
-Changes apply to the next request. Whoever can create an AccessRule in the
-namespace of a declared space can make themselves its editor.
+A user whom a resource names is whoever has the user name at the time.
+
+Changes apply to the next request. Whoever can create a Member in the namespace
+of a declared space can make themselves its owner.
 
 ## Secret stores
 

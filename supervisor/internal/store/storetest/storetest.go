@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/turnrecord"
 )
@@ -117,7 +118,9 @@ func Open(t testing.TB, database string) *store.Store {
 // the name.
 func Person(t testing.TB, st *store.Store, name string) store.Principal {
 	t.Helper()
-	person, err := st.Person(context.Background(), store.Identity{Issuer: "https://idp.example.com", Subject: name}, name)
+	person, err := st.Person(context.Background(), store.SignIn{
+		Identity: store.Identity{Issuer: "https://idp.example.com", Subject: name}, Username: name, Name: name, Issued: time.Now(), Member: v1.Users + name,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

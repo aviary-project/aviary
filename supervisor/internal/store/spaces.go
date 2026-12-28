@@ -18,18 +18,43 @@ import (
 // names.
 func (s *Store) Spaces(ctx context.Context) ([]Space, error) {
 	rows, err := s.queries.ListSpaces(ctx)
-	return each(rows, err, spaceWithAccess)
+	return each(rows, err, spaceFrom)
 }
 
 // Space returns the space, also if it is deleted.
 func (s *Store) Space(ctx context.Context, id uuid.UUID) (Space, error) {
-	return spaceWithAccess(s.queries.GetSpace(ctx, id))
+	return spaceFrom(s.queries.GetSpace(ctx, id))
 }
 
 // SpaceNamed returns the space with the name that is not deleted. It returns
 // ErrNotFound if there is none.
 func (s *Store) SpaceNamed(ctx context.Context, name string) (Space, error) {
-	return spaceWithAccess(s.queries.GetSpaceNamed(ctx, name))
+	return spaceFrom(s.queries.GetSpaceNamed(ctx, name))
+}
+
+// SpaceFor returns the space with the name that is not deleted, and the greatest role
+// that its members give the caller. It returns ErrNotFound if there is no such space.
+func (h holdings) SpaceFor(ctx context.Context, name string, caller Caller) (Space, Role, error) {
+	row, err := h.queries.GetSpaceFor(ctx, db.GetSpaceForParams{Name: name, Caller: caller.Principal, Names: caller.Names})
+	space, err := spaceFrom(row.Space, err)
+	return space, RoleNamed(row.Role), err
+}
+
+// RoleIn returns the caller's role in the space, as SpaceFor does. A deleted space
+// gives none.
+func (s *Store) RoleIn(ctx context.Context, space uuid.UUID, caller Caller) (Role, error) {
+	role, err := s.queries.RoleIn(ctx, db.RoleInParams{SpaceID: space, Caller: caller.Principal, Names: caller.Names})
+	return RoleNamed(role), err
+}
+
+// RolesOf returns the caller's roles in the spaces in which it has one.
+func (s *Store) RolesOf(ctx context.Context, caller Caller) (map[uuid.UUID]Role, error) {
+	rows, err := s.queries.RolesOf(ctx, db.RolesOfParams{Caller: caller.Principal, Names: caller.Names})
+	roles := make(map[uuid.UUID]Role, len(rows))
+	for _, row := range rows {
+		roles[row.SpaceID] = RoleNamed(row.Role)
+	}
+	return roles, err
 }
 
 // LockedSpace is the space of a name, or that there is none, while no other
@@ -67,7 +92,7 @@ func busy(err error) error {
 
 // Space returns the space. It returns ErrNotFound if there is none.
 func (l LockedSpace) Space(ctx context.Context) (Space, error) {
-	return spaceWithAccess(l.queries.GetSpaceNamed(ctx, l.name))
+	return spaceFrom(l.queries.GetSpaceNamed(ctx, l.name))
 }
 
 // Create creates the space, if there is none, with an atespace that no space
@@ -96,43 +121,58 @@ func (l LockedSpace) Declare(ctx context.Context, space Space, declared bool, ed
 	return err
 }
 
-// accessRule returns the access rule of the name in the space, or ErrNotFound.
-func (l LockedSpace) accessRule(ctx context.Context, space uuid.UUID, name string) (AccessRule, error) {
-	return accessRuleFrom(l.queries.GetAccessRule(ctx, db.GetAccessRuleParams{SpaceID: space, Name: name}))
+// Members returns the members of the space, in the order of their names.
+func (h holdings) Members(ctx context.Context, space uuid.UUID) ([]Member, error) {
+	rows, err := h.queries.ListMembers(ctx, space)
+	return each(rows, err, func(row db.ListMembersRow, err error) (Member, error) { return memberFrom(row.Member, row.Person, err) })
 }
 
-// PutAccessRule creates the access rule in its space, or replaces the one of its
-// name.
-func (l LockedSpace) PutAccessRule(ctx context.Context, rule AccessRule) (AccessRule, error) {
-	return put(ctx, l, rule, l.accessRule, func() (AccessRule, error) {
-		return accessRuleFrom(l.queries.PutAccessRule(ctx, db.PutAccessRuleParams{
-			SpaceID: rule.Space, Name: rule.Name, Role: rule.Role, Claim: rule.Claim, ClaimValues: rule.Values, Declared: rule.Declared,
-		}))
+// Member returns the member of the name in the space. It returns ErrNotFound if
+// there is none.
+func (h holdings) Member(ctx context.Context, space uuid.UUID, name string) (Member, error) {
+	row, err := h.queries.GetMember(ctx, db.GetMemberParams{SpaceID: space, Name: name})
+	return memberFrom(row.Member, row.Person, err)
+}
+
+// PutMember adds the member to its space, or replaces the one of its name.
+func (l LockedSpace) PutMember(ctx context.Context, member Member) (Member, error) {
+	return put(ctx, l, member, l.Member, func() (Member, error) {
+		var resource *string
+		if member.Resource != "" {
+			resource = &member.Resource
+		}
+		row, err := l.queries.PutMember(ctx, db.PutMemberParams{
+			SpaceID: member.Space, Name: member.Name, Role: db.SpaceRole(member.Role.String()), PrincipalID: optionalID(member.Person.ID),
+			Resource: resource, AddedBy: optionalID(authorOf(ctx).Principal.ID),
+		})
+		return memberFrom(row, member.Person.Name, err)
 	})
 }
 
-// DeleteAccessRule deletes the access rule of the name in the space.
-func (l LockedSpace) DeleteAccessRule(ctx context.Context, space uuid.UUID, name string) error {
-	had, err := accessRuleFrom(l.queries.DeleteAccessRule(ctx, db.DeleteAccessRuleParams{SpaceID: space, Name: name}))
+// DeleteMember removes the member of the name from the space.
+func (l LockedSpace) DeleteMember(ctx context.Context, space uuid.UUID, name string) error {
+	had, err := l.Member(ctx, space, name)
+	if err == nil {
+		err = l.queries.DeleteMember(ctx, db.DeleteMemberParams{SpaceID: space, Name: name})
+	}
 	return deleted(ctx, l, had, err)
 }
 
-func accessRuleFrom(row db.AccessRule, err error) (AccessRule, error) {
+func memberFrom(row db.Member, person string, err error) (Member, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
-		return AccessRule{}, ErrNotFound
+		return Member{}, ErrNotFound
 	}
-	return AccessRule{
-		Space: row.SpaceID, Name: row.Name, Role: row.Role, Claim: row.Claim, Values: row.ClaimValues, Declared: row.Declared,
-		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
-	}, err
-}
-
-// Shown returns the space's rule as responses show it.
-func (r AccessRule) Shown(space Space) v1.AccessRule {
-	return v1.AccessRule{
-		Name: r.Name, Role: r.Role, Claim: r.Claim, Values: r.Values, Declared: r.Declared && space.Declared,
-		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+	member := Member{Space: row.SpaceID, Name: row.Name, Role: RoleNamed(string(row.Role)), CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
+	if row.PrincipalID != nil {
+		member.Person = Principal{ID: *row.PrincipalID, Kind: v1.KindPerson, Name: person}
 	}
+	if row.Resource != nil {
+		member.Resource = *row.Resource
+	}
+	if row.AddedBy != nil {
+		member.AddedBy = *row.AddedBy
+	}
+	return member, err
 }
 
 // SecretStores returns the secret stores of the space, in the order of their
@@ -200,8 +240,11 @@ func secretStoreFrom(row db.SecretStore, err error) (SecretStore, error) {
 // does. What is left of the space is deleted next, until EmptySpace records that
 // nothing is.
 func (l LockedSpace) Delete(ctx context.Context, id uuid.UUID) error {
-	rules, err := l.queries.DeleteAccessRules(ctx, id)
-	if err := allDeleted(ctx, l, rules, err, accessRuleFrom); err != nil {
+	members, err := l.Members(ctx, id)
+	if err == nil {
+		err = l.queries.DeleteMembers(ctx, id)
+	}
+	if err := allDeleted(ctx, l, members, err, func(member Member, err error) (Member, error) { return member, err }); err != nil {
 		return err
 	}
 	stores, err := l.queries.DeleteSecretStores(ctx, id)
@@ -255,22 +298,6 @@ func spaceFrom(row db.Space, err error) (Space, error) {
 		ID: row.ID, Name: row.Name, Atespace: row.Atespace, Declared: row.Declared, Editable: row.Editable,
 		CreatedAt: row.CreatedAt, DeletedAt: row.DeletedAt,
 	}, err
-}
-
-// spaceWithAccess returns the space that a query returned, with its access
-// rules, or ErrNotFound if it returned none.
-func spaceWithAccess(row db.SpaceAccess, err error) (Space, error) {
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Space{}, ErrNotFound
-	}
-	if err != nil {
-		return Space{}, err
-	}
-	space := Space{
-		ID: row.ID, Name: row.Name, Atespace: row.Atespace, Declared: row.Declared, Editable: row.Editable,
-		CreatedAt: row.CreatedAt, DeletedAt: row.DeletedAt,
-	}
-	return space, json.Unmarshal(row.Access, &space.Access)
 }
 
 // optionalID returns the column value for an ID that may be uuid.Nil: null

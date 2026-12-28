@@ -15,7 +15,7 @@ import (
 )
 
 var secretStores = held[store.SecretStore, v1.SecretStore]{
-	at: "secret-stores", resource: "SecretStore", reads: memberRole, names: spaces.CheckHeldName,
+	at: "secret-stores", resource: "SecretStore", reads: talk, changes: build, names: spaces.CheckHeldName,
 	one: func(from holdings, ctx context.Context, space store.Space, name string) (store.SecretStore, error) {
 		return from.SecretStore(ctx, space.ID, name)
 	},
@@ -55,7 +55,7 @@ func (a *api) secretStoreOf(request v1.SecretStore, space store.Space, name stri
 // of its values, and tells which of the keys that the values of the space's model
 // providers and MCP servers name it has, without the values.
 func (a *api) checkSecretStore(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.spaceAs(r, editorRole)
+	space, err := a.spaceAs(r, build)
 	if err != nil {
 		return err
 	}

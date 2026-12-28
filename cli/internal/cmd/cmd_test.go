@@ -361,67 +361,71 @@ func TestSpaces(t *testing.T) {
 	}
 }
 
-// An access rule is created only if there is none of its name, and update changes
-// what its flags or a file give of the one that there is. Without a space, that is
-// in the space default.
-func TestAccessRules(t *testing.T) {
-	var sent v1.AccessRule
+// A member is created only if there is none of the name, and update changes the one
+// that there is. Without a space, that is in the space default.
+func TestMembers(t *testing.T) {
+	var sent v1.Member
 	var path, unless, as string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path = r.URL.Path
-		rule := v1.AccessRule{Name: "people", Role: "member", Claim: "groups", Values: []string{"a", "b"}, UpdatedAt: time.Unix(1, 0)}
+		path = r.URL.EscapedPath()
+		member := v1.Member{Group: "team-a", Role: "user", UpdatedAt: time.Unix(1, 0)}
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodPut {
-			sent, unless, as = v1.AccessRule{}, r.Header.Get("If-None-Match"), r.Header.Get("If-Match")
+			sent, unless, as = v1.Member{}, r.Header.Get("If-None-Match"), r.Header.Get("If-Match")
 			json.NewDecoder(r.Body).Decode(&sent)
-			rule = sent
-			rule.Declared = false
+			member = sent
+			member.Declared, member.Person = false, &v1.Principal{Name: "Ada Kim"}
 		}
 		if r.Method == http.MethodDelete {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if r.Method == http.MethodGet && strings.HasSuffix(path, "/peopel") {
+		if r.Method == http.MethodGet && strings.HasSuffix(path, "/none") {
 			w.WriteHeader(http.StatusNotFound)
 			json.NewEncoder(w).Encode(v1.Error{Code: "not_found", Message: "no such resource"})
 			return
 		}
-		if strings.HasSuffix(path, "/access-rules") {
-			json.NewEncoder(w).Encode(v1.AccessRules{AccessRules: []v1.AccessRule{rule}})
+		if strings.HasSuffix(path, "/members") {
+			json.NewEncoder(w).Encode(v1.Members{Members: []v1.Member{member}})
 			return
 		}
-		json.NewEncoder(w).Encode(rule)
+		json.NewEncoder(w).Encode(member)
 	}))
 	defer server.Close()
 	t.Setenv("AVIARY_SPACE", "")
 
-	out, err := run(t, server.URL, "access-rules", "create", "people", "--role", "member", "--claim", "groups", "--value", "a", "--value", "b")
-	if err != nil || path != "/v1/spaces/default/access-rules/people" || unless != "*" || sent.Role != "member" || !slices.Equal(sent.Values, []string{"a", "b"}) || !strings.Contains(out, "a,b") {
+	out, err := run(t, server.URL, "members", "create", "users/ada.kim", "--role", "owner")
+	if err != nil || path != "/v1/spaces/default/members/users/ada.kim" || unless != "*" || sent.Role != "owner" || sent.User != "ada.kim" || sent.Group != "" ||
+		!strings.Contains(out, "users/ada.kim") || !strings.Contains(out, "Ada Kim") {
 		t.Errorf("create: %q, %v, sent %+v to %s unless %q", out, err, sent, path, unless)
 	}
-	if _, err := run(t, server.URL, "--space", "team-a", "access-rules", "update", "people", "--value", "c"); err != nil ||
-		path != "/v1/spaces/team-a/access-rules/people" || as == "" || sent.Role != "member" || !slices.Equal(sent.Values, []string{"c"}) {
+	// Some providers name a group by its path.
+	if _, err := run(t, server.URL, "--space", "team-a", "members", "update", "groups//platform/team-a", "--role", "editor"); err != nil ||
+		path != "/v1/spaces/team-a/members/groups/%2Fplatform%2Fteam-a" || as == "" || sent.Role != "editor" || sent.Group != "/platform/team-a" || sent.User != "" {
 		t.Errorf("update: %v, sent %+v to %s, if it is %q", err, sent, path, as)
 	}
-	// A rule as get shows it, which a resource declares.
-	file := filepath.Join(t.TempDir(), "rule.yaml")
-	if err := os.WriteFile(file, []byte("name: people\nrole: editor\nclaim: groups\nvalues: [leads]\ndeclared: true\n"), 0o600); err != nil {
+	// A member as get shows it, whom a resource declares.
+	file := filepath.Join(t.TempDir(), "member.yaml")
+	if err := os.WriteFile(file, []byte("group: team-a\nrole: editor\ndeclared: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := run(t, server.URL, "access-rules", "create", "copy", "-f", file); err != nil || sent.Name != "copy" || sent.Role != "editor" || strings.Contains(out, "yes") {
-		t.Errorf("create a copy of a declared rule: %q, %v, sent %+v, want it not declared", out, err, sent)
+	if out, err := run(t, server.URL, "members", "create", "users/kai", "-f", file); err != nil || sent.User != "kai" || sent.Group != "" || sent.Role != "editor" || strings.Contains(out, "yes") {
+		t.Errorf("create a copy of a declared member: %q, %v, sent %+v, want it not declared", out, err, sent)
 	}
-	if _, err := run(t, server.URL, "access-rules", "update", "people", "-f", file); err != nil || as == "" || sent.Role != "editor" || !slices.Equal(sent.Values, []string{"leads"}) {
-		t.Errorf("update from a file: %v, sent %+v, if it is %q", err, sent, as)
+	sent = v1.Member{}
+	if _, err := run(t, server.URL, "members", "update", "groups/none", "--role", "user"); err == nil || sent.Role != "" {
+		t.Errorf("update of a member who is not: %v, sent %+v, want an error and no request", err, sent)
 	}
-	sent = v1.AccessRule{}
-	if _, err := run(t, server.URL, "access-rules", "update", "peopel", "-f", file); err == nil || sent.Name != "" {
-		t.Errorf("update of a rule that is not: %v, sent %+v, want an error and no request", err, sent)
+	for _, name := range []string{"ada", "teams/a", "users/", "groups"} {
+		path = ""
+		if _, err := run(t, server.URL, "members", "get", name); err == nil || !strings.Contains(err.Error(), "groups/NAME") || path != "" {
+			t.Errorf("get %q: %v, asked for %q, want how to name a member", name, err, path)
+		}
 	}
-	if out, err := run(t, server.URL, "access-rules", "list"); err != nil || !strings.Contains(out, "people") {
+	if out, err := run(t, server.URL, "members", "list"); err != nil || !strings.Contains(out, "groups/team-a") {
 		t.Errorf("list: %q, %v", out, err)
 	}
-	if out, err := run(t, server.URL, "access-rules", "delete", "people"); err != nil || out != "deleted people\n" {
+	if out, err := run(t, server.URL, "members", "delete", "groups/team-a"); err != nil || out != "deleted groups/team-a\n" {
 		t.Errorf("delete: %q, %v", out, err)
 	}
 }
@@ -514,7 +518,8 @@ func TestSigningIn(t *testing.T) {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(v1.Me{
-			Principal: v1.Principal{Kind: v1.KindPerson, Name: "alice"}, Issuer: "https://idp.example.com", Subject: "alice", Roles: map[string]string{"team-b": "member", "team-a": "editor"},
+			Principal: v1.Principal{Kind: v1.KindPerson, Name: "alice"}, Issuer: "https://idp.example.com", Subject: "a-1", User: "alice.lee", Groups: []string{"leads", "team-a"},
+			Roles: map[string]string{"team-b": "user", "team-a": "editor"},
 		})
 	}))
 	defer server.Close()
@@ -526,7 +531,7 @@ func TestSigningIn(t *testing.T) {
 	t.Setenv("AVIARY_TOKEN_FILE", "")
 	file := filepath.Join(t.TempDir(), "token")
 
-	if out, err := run(t, server.URL, "whoami"); err != nil || last() != "" || !strings.Contains(out, "alice") || !strings.Contains(out, "team-a=editor,team-b=member") {
+	if out, err := run(t, server.URL, "whoami"); err != nil || last() != "" || !strings.Contains(out, "alice") || !strings.Contains(out, "team-a=editor,team-b=user") || !strings.Contains(out, "alice.lee") || !strings.Contains(out, "leads,team-a") {
 		t.Errorf("whoami without a token file: %q, %v, sent %q", out, err, last())
 	}
 	os.WriteFile(file, []byte("first\n"), 0o600)
@@ -560,8 +565,9 @@ func TestTheMasterKey(t *testing.T) {
 	}))
 	defer server.Close()
 	secret := func(context.Context) (string, error) { return master, nil }
+	provider := []v1.Issuer{{Name: "Example", URL: "https://idp.example.com"}}
 	for name, test := range map[string]struct {
-		issuers     []string
+		issuers     []v1.Issuer
 		kept, given string
 		masterKey   func(context.Context) (string, error)
 		want        string
@@ -570,8 +576,8 @@ func TestTheMasterKey(t *testing.T) {
 		"with a token of an identity provider left":    {masterKey: secret, kept: jwt, want: master},
 		"with a key kept":                              {masterKey: secret, kept: key, want: key},
 		"with a token given":                           {masterKey: secret, kept: key, given: jwt, want: jwt},
-		"where people sign in":                         {masterKey: secret, issuers: []string{"https://idp.example.com"}, kept: jwt, want: jwt},
-		"where people sign in, and the person did not": {masterKey: secret, issuers: []string{"https://idp.example.com"}},
+		"where people sign in":                         {masterKey: secret, issuers: provider, kept: jwt, want: jwt},
+		"where people sign in, and the person did not": {masterKey: secret, issuers: provider},
 		"at an address":                                {kept: jwt, want: jwt},
 	} {
 		home := t.TempDir()
@@ -626,7 +632,7 @@ func TestLoggingIn(t *testing.T) {
 		sent = append(sent, request.Header.Get("Authorization"))
 		switch request.URL.Path {
 		case "/v1/auth":
-			told := v1.Auth{Issuers: []string{provider.URL}}
+			told := v1.Auth{Issuers: []v1.Issuer{{URL: provider.URL}}}
 			if named {
 				told.CLI = &v1.AuthClient{Issuer: provider.URL, ClientID: idptest.ClientID}
 			}

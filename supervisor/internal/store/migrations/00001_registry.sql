@@ -26,29 +26,6 @@ create table spaces (
 
 create unique index spaces_name on spaces (name) where deleted_at is null;
 
--- Callers whose token has one of the values in the claim have the role in the
--- space.
-create table access_rules (
-    space_id uuid not null references spaces (id),
-    name text not null,
-    role text not null,
-    claim text not null,
-    claim_values text[] not null,
-    -- Whether an AccessRule declares the rule, in a space that is declared.
-    declared boolean not null,
-    created_at timestamptz not null default now(),
-    updated_at timestamptz not null default now(),
-    primary key (space_id, name),
-    constraint access_rules_role check (role in ('editor', 'member'))
-);
-
--- Every request that asks for a role in a space reads the space with its rules.
-create view space_access as
-    select spaces.*, coalesce((
-        select jsonb_agg(to_jsonb(access_rules) order by access_rules.name)
-        from access_rules where access_rules.space_id = spaces.id), '[]')::jsonb as access
-    from spaces;
-
 -- A secret of a Vault or OpenBao server, whose keys hold values that the space's
 -- providers and MCP servers name. The token is as the value of a header, but in
 -- no secret store.
@@ -77,13 +54,51 @@ create table principals (
 );
 insert into principals (id, kind, name) values ('00000000-0000-0000-0000-000000000001', 'admin', 'Administrator');
 
--- By what the identity providers know a person.
+-- By what the identity providers know a person, with the names that the latest of the
+-- person's tokens had.
 create table identities (
     issuer text not null,
     subject text not null,
-    principal_id uuid not null unique references principals (id),
-    primary key (issuer, subject)
+    principal_id uuid not null references principals (id),
+    -- As the provider has them, without a prefix that the installation gives them.
+    username text not null,
+    groups text[] not null,
+    issued_at timestamptz not null,
+    primary key (issuer, subject),
+    -- A provider in place of another has one identity of each person, too.
+    unique (principal_id, issuer)
 );
+
+create index identities_username on identities (issuer, username, issued_at);
+
+-- What a member may do in its space. A later role may do all that an earlier one does.
+create type space_role as enum ('user', 'editor', 'owner');
+
+-- Who uses a space.
+create table members (
+    space_id uuid not null references spaces (id),
+    -- A person or a service by their user name, such as users/ada.kim, or a group,
+    -- such as groups/leads.
+    name text not null,
+    role space_role not null,
+    -- Whose the user name is, once they signed in. Who gets the name after them is
+    -- not the member.
+    principal_id uuid references principals (id),
+    -- The Member that declares it, in a space that is declared. Its member is whoever
+    -- has the name at the time.
+    resource text,
+    added_by uuid references principals (id),
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    primary key (space_id, name),
+    constraint members_name check (name like 'users/_%' or name like 'groups/_%'),
+    constraint members_person check (principal_id is null or name like 'users/%' and resource is null)
+);
+
+-- Every request that asks for a role looks here, by the caller's names and by the
+-- caller, whatever else the space has for members.
+create index members_name on members (name) include (space_id, role) where principal_id is null;
+create index members_person on members (principal_id, space_id) include (role) where principal_id is not null;
 
 -- With user_token authentication the sender's token supplies the credential. A
 -- key has one of value, sealed, secret and store, and so has each of the headers,
@@ -200,10 +215,10 @@ drop table audit;
 drop table agents;
 drop table mcp_servers;
 drop table providers;
+drop table members;
+drop type space_role;
 drop table identities;
 drop table principals;
 drop table secret_stores;
-drop view space_access;
-drop table access_rules;
 drop table spaces;
 drop table schema_floor;

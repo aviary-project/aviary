@@ -718,21 +718,54 @@ select t.id, t.session_id, t.seq, t.state, t.ended_at, t.cancel_requested_at, t.
 from turns t join sessions s on s.id = t.session_id
 where t.id = @id and s.agent_id = @agent_id;
 
--- name: FindPerson :one
-select principals.id, principals.name from identities
-join principals on principals.id = identities.principal_id
+-- name: SignIn :one
+-- Keeps the names that the person's token has, unless they have those of a later one,
+-- and returns the person, or no row for someone new. Members who were added by the
+-- user name are the person from now on.
+with renewed as (
+    update identities set username = @username, groups = @groups, issued_at = @issued_at
+    where issuer = @issuer and subject = @subject and issued_at < @issued_at
+    returning principal_id
+), named as (
+    update principals set name = @name from renewed where principals.id = renewed.principal_id and principals.name <> @name
+), bound as (
+    update members set principal_id = renewed.principal_id from renewed
+    where members.name = @member and members.principal_id is null and members.resource is null
+)
+select principals.id, (case when exists (select from renewed) then @name else principals.name end)::text as name
+from identities join principals on principals.id = identities.principal_id
 where identities.issuer = @issuer and identities.subject = @subject;
 
--- name: AddPerson :execrows
--- Adds nothing if another request has just added the person.
-with known as (
-    insert into identities (issuer, subject, principal_id) values (@issuer, @subject, @id)
-    on conflict (issuer, subject) do nothing returning principal_id
+-- name: AddPerson :one
+-- Adds someone who is new to the provider, and returns no row if another request has
+-- just done so. At a provider in place of another, it is the person who had the user
+-- name there last, unless someone has come for them already.
+with before as (
+    select old.principal_id from identities old where old.issuer = @replaces and old.username = @username
+    order by old.issued_at desc limit 1
+), person as (
+    select coalesce((select before.principal_id from before where not exists (
+        select from identities own where own.principal_id = before.principal_id and own.issuer = @issuer)), @id::uuid) as id
+), known as (
+    insert into identities (issuer, subject, principal_id, username, groups, issued_at)
+    select @issuer, @subject, person.id, @username, @groups, @issued_at from person
+    on conflict do nothing returning principal_id
+), named as (
+    insert into principals (id, kind, name) select principal_id, 'person', @name from known
+    on conflict (id) do update set name = excluded.name
+), bound as (
+    update members set principal_id = known.principal_id from known
+    where members.name = @member and members.principal_id is null and members.resource is null
 )
-insert into principals (id, kind, name) select principal_id, 'person', @name from known;
+select principal_id from known;
 
--- name: RenamePrincipal :exec
-update principals set name = @name where id = @id and name <> @name;
+-- name: PersonKnownAs :one
+-- Returns who signed in last under one of the user names, each at the issuer beside it.
+select principals.* from identities
+join (select unnest(@issuers::text[]) as issuer, unnest(@usernames::text[]) as username) given
+    on given.issuer = identities.issuer and given.username = identities.username
+join principals on principals.id = identities.principal_id
+order by identities.issued_at desc limit 1;
 
 -- name: GetPrincipals :many
 select * from principals where id = any(@ids::uuid[]);
@@ -1666,13 +1699,39 @@ where id = @id and @deadline::timestamptz <= statement_timestamp()
 returning status_changed_at;
 
 -- name: ListSpaces :many
-select * from space_access where deleted_at is null order by name;
+select * from spaces where deleted_at is null order by name;
 
 -- name: GetSpace :one
-select * from space_access where id = @id;
+select * from spaces where id = @id;
 
 -- name: GetSpaceNamed :one
-select * from space_access where name = @name and deleted_at is null;
+select * from spaces where name = @name and deleted_at is null;
+
+-- name: GetSpaceFor :one
+-- Returns the space of the name with the role that it gives the caller, as RoleIn does.
+select sqlc.embed(spaces), coalesce((select max(found.role)::text from (
+    select members.role from members where members.space_id = spaces.id and members.principal_id = @caller::uuid
+    union all
+    select members.role from members where members.space_id = spaces.id and members.name = any(@names::text[]) and members.principal_id is null
+) found), '')::text as role
+from spaces where spaces.name = @name and spaces.deleted_at is null;
+
+-- name: RoleIn :one
+-- Returns the role that the space gives the caller, or an empty one. Each way to it has
+-- an index of its own.
+select coalesce(max(found.role)::text, '')::text from (
+    select members.role from members where members.space_id = @space_id and members.principal_id = @caller::uuid
+    union all
+    select members.role from members where members.space_id = @space_id and members.name = any(@names::text[]) and members.principal_id is null
+) found;
+
+-- name: RolesOf :many
+-- Lists the spaces that give the caller a role.
+select found.space_id, max(found.role)::text as role from (
+    select members.space_id, members.role from members where members.principal_id = @caller::uuid
+    union all
+    select members.space_id, members.role from members where members.name = any(@names::text[]) and members.principal_id is null
+) found group by found.space_id;
 
 -- name: CreateSpace :one
 insert into spaces (id, name, atespace, declared, editable)
@@ -1681,21 +1740,27 @@ values (@id, @name, @atespace, @declared, sqlc.narg(editable)) returning *;
 -- name: DeclareSpace :one
 update spaces set declared = @declared, editable = sqlc.narg(editable) where id = @id returning *;
 
--- name: PutAccessRule :one
-insert into access_rules (space_id, name, role, claim, claim_values, declared)
-values (@space_id, @name, @role, @claim, @claim_values, @declared)
-on conflict (space_id, name) do update set role = excluded.role, claim = excluded.claim, claim_values = excluded.claim_values,
-    declared = excluded.declared, updated_at = now()
+-- name: ListMembers :many
+select sqlc.embed(members), coalesce(principals.name, '')::text as person from members
+left join principals on principals.id = members.principal_id where members.space_id = @space_id order by members.name;
+
+-- name: GetMember :one
+select sqlc.embed(members), coalesce(principals.name, '')::text as person from members
+left join principals on principals.id = members.principal_id where members.space_id = @space_id and members.name = @name;
+
+-- name: PutMember :one
+-- Who added a member by hand stays when others change it, until a resource declares it.
+insert into members (space_id, name, role, principal_id, resource, added_by)
+values (@space_id, @name, @role, sqlc.narg(principal_id), sqlc.narg(resource), sqlc.narg(added_by))
+on conflict (space_id, name) do update set role = excluded.role, principal_id = excluded.principal_id, resource = excluded.resource,
+    added_by = case when excluded.resource is null then coalesce(members.added_by, excluded.added_by) end, updated_at = now()
 returning *;
 
--- name: GetAccessRule :one
-select * from access_rules where space_id = @space_id and name = @name;
+-- name: DeleteMember :exec
+delete from members where space_id = @space_id and name = @name;
 
--- name: DeleteAccessRule :one
-delete from access_rules where space_id = @space_id and name = @name returning *;
-
--- name: DeleteAccessRules :many
-delete from access_rules where space_id = @space_id returning *;
+-- name: DeleteMembers :exec
+delete from members where space_id = @space_id;
 
 -- name: ListSecretStores :many
 select * from secret_stores where space_id = @space_id order by name;

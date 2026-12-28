@@ -53,7 +53,7 @@ test("tells the tokens that were new to the model, of one or of many together", 
 
 test("lists the spaces", async () => {
   const spaces = [
-    { name: "default", created_at: "2026-12-01T09:00:00Z", role: "member" },
+    { name: "default", created_at: "2026-12-01T09:00:00Z", role: "user" },
     { name: "team-a", created_at: "2026-12-01T09:00:00Z", role: "editor" },
   ];
   const { send } = answering(() => Response.json({ spaces }));

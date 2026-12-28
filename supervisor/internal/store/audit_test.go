@@ -118,11 +118,11 @@ func TestAuditOfWhatASpaceHolds(t *testing.T) {
 	storetest.Put(t, st.Store, store.LockedSpace.PutSecretStore, vault)
 	storetest.Drop(t, st.Store, store.LockedSpace.DeleteSecretStore, space, "vault")
 
-	rule := store.AccessRule{Space: space, Name: "leads", Role: store.RoleMember, Claim: "groups", Values: []string{"leads"}}
-	storetest.Put(t, st.Store, store.LockedSpace.PutAccessRule, rule)
-	rule.Role = store.RoleEditor
-	storetest.Put(t, st.Store, store.LockedSpace.PutAccessRule, rule)
-	storetest.Drop(t, st.Store, store.LockedSpace.DeleteAccessRule, space, "leads")
+	member := store.Member{Space: space, Name: "users/ada", Role: store.RoleUser}
+	storetest.Put(t, st.Store, store.LockedSpace.PutMember, member)
+	member.Role, member.Person = store.RoleOwner, storetest.Person(t, st.Store, "ada")
+	storetest.Put(t, st.Store, store.LockedSpace.PutMember, member)
+	storetest.Drop(t, st.Store, store.LockedSpace.DeleteMember, space, "users/ada")
 
 	agent := store.Agent{Space: space, Name: "reviewer", Harness: "codex", Provider: "models", Model: "small", Instructions: "Review <this>."}
 	storetest.Put(t, st.Store, store.LockedSpace.PutAgent, agent)
@@ -133,6 +133,7 @@ func TestAuditOfWhatASpaceHolds(t *testing.T) {
 	storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{Space: space, Name: "reviewer", Harness: "codex", Provider: "models", Model: "small"})
 
 	const stored = `{"secret":{"stored":true}}`
+	ada := `{"id":"` + member.Person.ID.String() + `","kind":"person","name":"ada"}`
 	entries, _ := st.audit(store.AuditListing{Space: space})
 	same(t, "the audit log", told(entries), []string{
 		`admin create spaces/team - -`,
@@ -150,9 +151,9 @@ func TestAuditOfWhatASpaceHolds(t *testing.T) {
 		`admin update secret_stores/vault {"vault":{"address":"https://vault.example.com","mount":"secret","path":"a","token":` + stored + `}} ` +
 			`{"vault":{"address":"https://vault.example.com","mount":"secret","path":"a","token":` + stored + `}}`,
 		`admin delete secret_stores/vault {"vault":{"address":"https://vault.example.com","mount":"secret","path":"a","token":` + stored + `}} -`,
-		`admin create access_rules/leads - {"claim":"groups","role":"member","values":["leads"]}`,
-		`admin update access_rules/leads {"role":"member"} {"role":"editor"}`,
-		`admin delete access_rules/leads {"claim":"groups","role":"editor","values":["leads"]} -`,
+		`admin create members/users/ada - {"role":"user"}`,
+		`admin update members/users/ada {"role":"user"} {"role":"owner"}`,
+		`admin delete members/users/ada {"person":` + ada + `,"role":"owner"} -`,
 		`admin create agents/reviewer - {"harness":"codex","instructions":"Review \u003cthis\u003e.","model":"small","provider":"models"}`,
 		`admin update agents/reviewer {"instructions":"Review \u003cthis\u003e.","model":"small"} {"mcp_servers":["tools"],"model":"large"}`,
 		`admin delete agents/reviewer {"harness":"codex","mcp_servers":["tools"],"model":"large","provider":"models"} -`,
@@ -218,7 +219,7 @@ func TestAuditOfADeletedSpace(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	team := storetest.Space(t, st.Store, "team")
-	storetest.Put(t, st.Store, store.LockedSpace.PutAccessRule, store.AccessRule{Space: team.ID, Name: "all", Role: store.RoleMember, Claim: "sub", Values: []string{"a"}})
+	storetest.Put(t, st.Store, store.LockedSpace.PutMember, store.Member{Space: team.ID, Name: "groups/all", Role: store.RoleUser})
 	storetest.Put(t, st.Store, store.LockedSpace.PutSecretStore, store.SecretStore{Space: team.ID, Name: "vault", Token: store.Credential{Plain: "t"}})
 	storetest.Put(t, st.Store, store.LockedSpace.PutMcpServer, store.McpServer{Space: team.ID, Name: "tools", Transport: store.TransportStdio, Command: "uvx"})
 	for _, name := range []string{"a", "b"} {
@@ -252,7 +253,7 @@ func TestAuditOfADeletedSpace(t *testing.T) {
 	}
 	slices.Sort(gone)
 	same(t, "what is gone", gone, []string{
-		"access_rules/all", "agents/a", "agents/b", "mcp_servers/tools", "model_providers/a", "model_providers/b", "secret_stores/vault", "spaces/team",
+		"agents/a", "agents/b", "mcp_servers/tools", "members/groups/all", "model_providers/a", "model_providers/b", "secret_stores/vault", "spaces/team",
 	})
 	whole, _ := st.audit(store.AuditListing{Kinds: []string{"spaces"}, Name: "team"})
 	same(t, "the spaces of the name", told(whole), []string{"admin create spaces/team - -", "admin delete spaces/team - -", "admin create spaces/team - -"})

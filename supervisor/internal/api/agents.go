@@ -17,7 +17,7 @@ import (
 // agents are the agents that are not deleted. Deleting one stops its turns, ends
 // its sessions and deletes their sandboxes.
 var agents = held[store.Agent, v1.Agent]{
-	at: "agents", resource: "Agent", reads: memberRole, names: spaces.CheckHeldName,
+	at: "agents", resource: "Agent", reads: talk, changes: build, names: spaces.CheckHeldName,
 	one: func(from holdings, ctx context.Context, space store.Space, name string) (store.Agent, error) {
 		agent, err := from.AgentNamed(ctx, space.ID, name)
 		if err == nil && agent.DeletedAt != nil {
@@ -70,11 +70,11 @@ func (a *api) agentOf(request v1.Agent, space store.Space, name string, had *sto
 // called returns what clients call the agent.
 func called(agent store.Agent) string { return cmp.Or(agent.DisplayName, agent.Name) }
 
-// agent returns the agent that the path names, if the caller has the role in its
+// agent returns the agent that the path names, if the caller may do that in its
 // space. If there is none now, it returns the one of the name that was deleted
 // last.
-func (a *api) agent(r *http.Request, need role) (store.Agent, error) {
-	space, err := a.spaceAs(r, need)
+func (a *api) agent(r *http.Request, do act) (store.Agent, error) {
+	space, err := a.spaceAs(r, do)
 	if err != nil {
 		return store.Agent{}, err
 	}

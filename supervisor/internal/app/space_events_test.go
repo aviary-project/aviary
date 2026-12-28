@@ -163,7 +163,7 @@ func TestSpaceEventsByRole(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
 	i.allow("default", store.RoleEditor, "team-a-leads")
-	i.allow("default", store.RoleMember, "team-a")
+	i.allow("default", store.RoleUser, "team-a")
 	s := i.supervisor()
 	lead := issuer.TokenWith(t, map[string]any{"sub": "lee", "groups": []string{"team-a-leads"}})
 	member := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
@@ -190,26 +190,26 @@ func TestSpaceEventsByRole(t *testing.T) {
 	spaceTold(t, others, "session", func(session v1.Session) bool { return session.ID == sent.ContextID && session.Owner == mia })
 }
 
-// A space's events tell a caller its role as the access rules change it, and end
-// once it has none.
+// A space's events tell a caller its role as the space's members change, and end once
+// it has none.
 func TestSpaceEventsFollowTheRoles(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
 	s := i.supervisor()
 	admin, of := groupTokens(t, issuer)
-	const people = "/v1/spaces/default/access-rules/people"
+	const people = "/v1/spaces/default/members/groups/people"
 	give := func(role string) {
 		t.Helper()
-		if status, _ := s.requestAs(admin, "PUT", people, rule(role, "members"), nil); status != http.StatusCreated && status != http.StatusOK {
+		if status, _ := s.requestAs(admin, "PUT", people, asRole(role), nil); status != http.StatusCreated && status != http.StatusOK {
 			t.Fatalf("make the people %s: status %d", role, status)
 		}
 	}
-	give("member")
-	told := s.followSpace(of("members"), "default")
+	give("user")
+	told := s.followSpace(of("people"), "default")
 	give("editor")
 	spaceTold(t, told, "space", func(space v1.Space) bool { return space.Name == "default" && space.Role == "editor" })
 	if status, _ := s.requestAs(admin, "DELETE", people, "", nil); status != http.StatusNoContent {
-		t.Fatalf("delete the rule: status %d", status)
+		t.Fatalf("remove the people: status %d", status)
 	}
 	for deadline, open := time.After(patience), true; open; {
 		select {

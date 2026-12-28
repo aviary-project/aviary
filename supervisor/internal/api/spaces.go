@@ -52,29 +52,22 @@ func noSpace(name string) error {
 // listSpaces lists the spaces that the caller sees: those in which it has a
 // role, or every space for administrators.
 func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
-	spaces, err := a.store.Spaces(r.Context())
+	spaces, roles, err := a.spacesTo(r.Context(), talk)
 	if err != nil {
 		return err
 	}
-	listed := v1.Spaces{Spaces: []v1.Space{}, Editable: a.mayMakeSpaces(r.Context()) == nil}
-	for _, space := range spaces {
-		if shown, sees := a.spaceShown(r.Context(), space); sees {
-			listed.Spaces = append(listed.Spaces, shown)
-		}
-	}
-	respond(w, http.StatusOK, listed)
+	respond(w, http.StatusOK, v1.Spaces{
+		Spaces:   each(spaces, func(space store.Space) v1.Space { return a.spaceShown(space, roles[space.ID]) }),
+		Editable: a.mayMakeSpaces(r.Context()) == nil,
+	})
 	return nil
 }
 
-// spaceShown returns the space as the caller sees it, with its role in it,
-// and whether the caller sees the space: whether it has a role in it, or may
-// do everything.
-func (a *api) spaceShown(ctx context.Context, space store.Space) (v1.Space, bool) {
-	role := a.roleIn(ctx, space)
-	shown := v1.Space{
+// spaceShown returns the space as responses show it to a caller with the role in it.
+func (a *api) spaceShown(space store.Space, role store.Role) v1.Space {
+	return v1.Space{
 		Name: space.Name, CreatedAt: space.CreatedAt, Declared: space.Declared, Editable: a.spaces.editable(space), Role: role.String(),
 	}
-	return shown, role != noRole || a.allSpaces(ctx)
 }
 
 // mayMakeSpaces refuses to create or delete a space by hand for a caller that
@@ -105,12 +98,15 @@ func (a *api) createSpace(w http.ResponseWriter, r *http.Request) error {
 	case !created && r.Header.Get("If-None-Match") == "*":
 		return errExists
 	}
-	shown, _ := a.spaceShown(r.Context(), space)
+	role, err := a.store.RoleIn(r.Context(), space.ID, callerOf(r.Context()).asMember())
+	if err != nil {
+		return err
+	}
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
 	}
-	respond(w, status, shown)
+	respond(w, status, a.spaceShown(space, role))
 	return nil
 }
 
@@ -142,7 +138,7 @@ func (a *api) deleteSpace(w http.ResponseWriter, r *http.Request) error {
 // when its life is over, when the client falls behind or changes may have
 // been missed, and when the Supervisor stops.
 func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.spaceAs(r, memberRole)
+	space, err := a.spaceAs(r, talk)
 	if err != nil {
 		return err
 	}
@@ -177,11 +173,11 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 				return nil
 			}
 			if event.space != nil {
-				shown, sees := a.spaceShown(ctx, *event.space)
-				if !sees {
+				role, err := a.store.RoleIn(ctx, event.space.ID, callerOf(ctx).asMember())
+				if err != nil || a.may(ctx, role, talk) != nil {
 					return nil
 				}
-				if event.data, err = json.Marshal(shown); err != nil {
+				if event.data, err = json.Marshal(a.spaceShown(*event.space, role)); err != nil {
 					return nil
 				}
 			}

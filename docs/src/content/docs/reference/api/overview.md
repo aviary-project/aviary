@@ -60,7 +60,7 @@ installation names one in `auth.cli`.
 
 ```json
 {
-  "issuers": ["https://idp.example.com/realms/company"],
+  "issuers": [{"name": "Example", "url": "https://idp.example.com/realms/company"}],
   "cli": {"issuer": "https://idp.example.com/realms/company", "client_id": "aviary-cli", "scopes": ["openid", "offline_access"]}
 }
 ```
@@ -71,11 +71,13 @@ installation names one in `auth.cli`.
 {
   "id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714",
   "kind": "person",
-  "name": "ada",
+  "name": "Ada Kim",
   "issuer": "https://idp.example.com/realms/company",
   "subject": "f3b1c2d4",
+  "user": "ada.kim",
+  "groups": ["team-a-leads"],
   "admin": false,
-  "roles": {"default": "member", "team-a": "editor"},
+  "roles": {"default": "user", "team-a": "owner"},
   "working": true
 }
 ```
@@ -84,10 +86,11 @@ installation names one in `auth.cli`.
 | --- | --- |
 | `id` | The caller's ID in Aviary, which stays the same. |
 | `kind` | `person` for a caller with a token of one of the identity providers, a person or a service. `admin` for a caller with a master key. |
-| `name` | The caller's name, from the claim that `auth.nameClaim` names, or else its `subject`. |
+| `name` | The caller's name, as others see it. |
 | `issuer`, `subject` | The caller's identity provider, and its ID there. |
+| `user`, `groups` | The [user name and the groups](../../operate/sign-in.md#user-names-and-groups) by which spaces name the caller as a member. |
 | `admin` | True for administrators. |
-| `roles` | The caller's roles, `editor` or `member`, by the names of the spaces in which it has one. |
+| `roles` | The caller's roles, `user`, `editor` or `owner`, by the names of the spaces in which it has one. |
 | `working` | True while the caller has a turn that has not ended, queued turns included, or background work. A client that renews its token meanwhile and sends a request with it keeps that work [authorized](../../operate/sign-in.md#users-tokens). |
 
 ## Who may call what
@@ -99,22 +102,22 @@ master key is an administrator.
 | --- | --- |
 | `GET /v1/auth` | Anyone, without a credential. |
 | `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Every caller. `GET /v1/spaces` lists the spaces in which the caller has a role. |
-| Creating and deleting spaces, and the access rules of editors | Administrators. |
-| Reading a space's access rules, and changing those of members | The space's editors. |
-| Agents, model providers, MCP servers and secret stores: reading and listing | The space's editors and members. |
-| Agents, model providers, MCP servers and secret stores: registering, changing and deleting | The space's editors. |
-| Checking a model provider, an MCP server or a secret store | The space's editors. |
-| `GET /v1/spaces/{space}/events` | The space's editors and members. |
-| `GET /v1/spaces/{space}/audit` | The space's editors. |
+| Creating and deleting spaces, and removing a space's last owner or giving it another role | Administrators. |
+| A space's members: reading, adding, changing and removing them | The space's owners. |
+| Agents, model providers, MCP servers and secret stores: reading and listing | The space's members. |
+| Agents, model providers, MCP servers and secret stores: registering, changing and deleting | The space's editors and owners. |
+| Checking a model provider, an MCP server or a secret store | The space's editors and owners. |
+| `GET /v1/spaces/{space}/events` | The space's members. |
+| `GET /v1/spaces/{space}/audit` | The space's owners. Its editors, for what they can change. |
 | `GET /v1/audit` | Administrators. |
-| An agent's card, a message that begins a session, and uploading a file for a message | The space's editors and members. |
+| An agent's card, a message that begins a session, and uploading a file for a message | The space's members. |
 | `GET /v1/files/{file}` | Who may read the session that named the file, and before a message names it, who uploaded it. |
-| Sessions: listing and reading them, their turns, tasks and background work, and following them and reading their workspace files | The space's editors and members. |
+| Sessions: listing and reading them, their turns, tasks and background work, and following them and reading their workspace files | The space's members. |
 | Sending messages, answering approval or Surface requests, changing the title, running commands and changing workspace files | The session's owner. |
-| Turning MCP servers on or off for a session | The session's owner with edit access to the space. |
+| Turning MCP servers on or off for a session | The session's owner, if they are an editor or an owner of the space. |
 | Cancelling tasks, stopping background work, ending a session and deleting its record | The session's owner or an administrator. |
 
-Administrators have editor access in every space. An agent acting for an
+Administrators may do what an owner may in every space. An agent acting for an
 administrator cannot cancel another owner's tasks. Callers without access
 to the space receive `404 not_found`. Callers who can read a resource but
 lack permission to change it receive `403 forbidden`.

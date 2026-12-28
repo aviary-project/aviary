@@ -2,108 +2,86 @@ package api
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/google/uuid"
 
-	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/store"
 )
 
-// role is what a caller may do in a space: a member reads what the space holds
-// and talks to its agents, and an editor also registers its agents, model
-// providers and MCP servers.
-type role int
+// act is something that members of a space do there.
+type act int
 
 const (
-	noRole role = iota
-	memberRole
-	editorRole
+	// talk is to see the space and what it holds, to talk to its agents, and
+	// everything in one's own sessions.
+	talk act = iota
+	// readSessions is to read the sessions of everyone.
+	readSessions
+	// build is to change its agents, model providers, MCP servers and secret stores,
+	// and to read who changed them.
+	build
+	// run is to change its members, and to read all of its audit log.
+	run
 )
 
-// String names the role as responses show it.
-func (r role) String() string {
-	switch r {
-	case memberRole:
-		return "member"
-	case editorRole:
-		return "editor"
-	}
-	return ""
-}
+// needs are the least roles that may do each. Administrators may do everything.
+var needs = [...]store.Role{talk: store.RoleUser, readSessions: store.RoleUser, build: store.RoleEditor, run: store.RoleOwner}
+
+var (
+	errOnlyEditors = refusal(http.StatusForbidden, "forbidden", "only the editors and owners of the space may do this")
+	errOnlyOwners  = refusal(http.StatusForbidden, "forbidden", "only the owners of the space may do this")
+)
 
 // signingIn reports whether people sign in with an identity provider.
 func (a *api) signingIn() bool {
 	return a.callers.People != nil
 }
 
-// Access to all spaces does not grant ownership of their sessions.
-func (a *api) allSpaces(ctx context.Context) bool {
-	return callerOf(ctx).admin
+// may refuses what the caller may not do in a space where it has the role. Without
+// a role, the caller is not told that there is such a space.
+func (a *api) may(ctx context.Context, has store.Role, do act) error {
+	switch {
+	case callerOf(ctx).admin, has >= needs[do]:
+		return nil
+	case has == store.NoRole:
+		return errNotFound
+	case needs[do] == store.RoleOwner:
+		return errOnlyOwners
+	}
+	return errOnlyEditors
 }
 
-// roleIn returns the greatest role that the space's access rules give the
-// caller.
-func (a *api) roleIn(ctx context.Context, space store.Space) role {
-	person, has := callerOf(ctx).person, noRole
-	if person == nil {
-		return has
-	}
-	for _, rule := range space.Access {
-		gives := memberRole
-		if rule.Role == store.RoleEditor {
-			gives = editorRole
-		}
-		if gives > has && person.Matches([]auth.Rule{{Claim: rule.Claim, Values: rule.Values}}) {
-			has = gives
-		}
-	}
-	return has
-}
-
-// Hide the space from callers without access. Those with a lesser
-// role know it exists and get a permission error.
-func (a *api) mayIn(ctx context.Context, spaceID uuid.UUID, need role) error {
-	if a.allSpaces(ctx) {
+// mayIn refuses what the caller may not do in the space.
+func (a *api) mayIn(ctx context.Context, space uuid.UUID, do act) error {
+	if callerOf(ctx).admin {
 		return nil
 	}
-	space, err := a.store.Space(ctx, spaceID)
+	role, err := a.store.RoleIn(ctx, space, callerOf(ctx).asMember())
 	if err != nil {
 		return err
 	}
-	return a.mayAs(ctx, space, need)
+	return a.may(ctx, role, do)
 }
 
-// mayAs is mayIn for a space that has been read.
-func (a *api) mayAs(ctx context.Context, space store.Space, need role) error {
-	switch has := a.roleIn(ctx, space); {
-	case a.allSpaces(ctx):
-		return nil
-	case has == noRole:
-		return errNotFound
-	case has < need:
-		return errForbidden
-	}
-	return nil
-}
-
-// spacesWith returns whether the caller has the role or a greater one in a
-// space, by its ID, which lists use to leave out the rest. Administrators have
-// every role in every space.
-func (a *api) spacesWith(ctx context.Context, need role) (func(uuid.UUID) bool, error) {
-	if a.allSpaces(ctx) {
-		return func(uuid.UUID) bool { return true }, nil
-	}
-	spaces, err := a.store.Spaces(ctx)
+// spacesTo returns the spaces, in the order of their names, in which the caller may
+// do that, with the caller's roles in them.
+func (a *api) spacesTo(ctx context.Context, do act) ([]store.Space, map[uuid.UUID]store.Role, error) {
+	roles, err := a.store.RolesOf(ctx, callerOf(ctx).asMember())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	with := map[uuid.UUID]bool{}
-	for _, space := range spaces {
-		if a.roleIn(ctx, space) >= need {
-			with[space.ID] = true
+	all, err := a.store.Spaces(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var among []store.Space
+	for _, space := range all {
+		if a.may(ctx, roles[space.ID], do) == nil {
+			among = append(among, space)
 		}
 	}
-	return func(id uuid.UUID) bool { return with[id] }, nil
+	return among, roles, nil
 }
 
 func (a *api) owns(ctx context.Context, session store.Session) bool {

@@ -231,7 +231,7 @@ const examples = [
 // How a program calls the agent over A2A: its address, and what sends it a
 // message.
 function Connect({ address }: { address: string }) {
-  const { byProvider } = useSignIn();
+  const { provider } = useSignIn();
   const [messageId] = useState(() => crypto.randomUUID?.());
   const [example, setExample] =
     useState<(typeof examples)[number]["value"]>("curl");
@@ -258,9 +258,7 @@ function Connect({ address }: { address: string }) {
       <ul className={styles.notes}>
         <li>
           <code>TOKEN</code> is{" "}
-          {byProvider
-            ? "your sign-in token"
-            : "a master key of the installation"}
+          {provider ? "your sign-in token" : "a master key of the installation"}
           .
         </li>
         {example === "curl" ? (

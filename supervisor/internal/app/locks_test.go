@@ -24,7 +24,7 @@ func (s *supervisor) editable(space string) []string {
 }
 
 // all are all of the kinds, as the API lists them.
-var all = []string{"access_rules", "secret_stores", "model_providers", "mcp_servers", "agents"}
+var all = []string{"members", "secret_stores", "model_providers", "mcp_servers", "agents"}
 
 // A Space says which kinds of what its space holds can also be changed by hand. The
 // others are changed only by resources: also nothing that a request gives is
@@ -42,8 +42,8 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 	agent := s.agent(`"space": "team-a"`)
 	const in, models = "/v1/spaces/team-a/", `{"url": "https://models.example.com/v1"}`
 
-	declare(t, client, "team-a", map[string]any{"editable": []any{"Agent", "AccessRule"}})
-	eventually(t, "the Space has two kinds changed by hand", func() bool { return slices.Equal(s.editable("team-a"), []string{"access_rules", "agents"}) })
+	declare(t, client, "team-a", map[string]any{"editable": []any{"Agent", "Member"}})
+	eventually(t, "the Space has two kinds changed by hand", func() bool { return slices.Equal(s.editable("team-a"), []string{"members", "agents"}) })
 	for _, test := range []struct{ method, path, body string }{
 		{"PUT", in + "model-providers/others", models},
 		{"PUT", in + "model-providers/models", models},
@@ -59,7 +59,7 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 	}
 	for _, test := range []struct{ method, path, body string }{
 		{"PUT", "/v1" + agent, `{"harness": "opencode", "provider": "models", "model": "another"}`},
-		{"PUT", in + "access-rules/leads", rule("editor", "leads")},
+		{"PUT", in + "members/groups/leads", asRole("editor")},
 		{"POST", in + "model-providers/models/check", ""},
 	} {
 		if status := s.request(test.method, test.path, test.body, nil); status != http.StatusOK && status != http.StatusCreated {

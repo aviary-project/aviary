@@ -32,7 +32,7 @@ export const exampleFetch: Fetch = async (input, init) => {
   if (provided) return provided;
   if ((init?.method ?? "GET") === "GET" && url.pathname === "/v1/auth") {
     return Response.json({
-      issuers: [issuer],
+      issuers: [{ name: "Example", url: issuer }],
       cli: { issuer, client_id: "aviary-cli" },
     });
   }

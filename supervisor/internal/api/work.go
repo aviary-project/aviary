@@ -292,7 +292,7 @@ func (a *api) cancelWork(w http.ResponseWriter, r *http.Request) error {
 // answerApproval gives the owner's answer to an approval request of the
 // session's background work, and returns the request as it is then.
 func (a *api) answerApproval(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.ownedSession(r, memberRole)
+	session, err := a.ownedSession(r, talk)
 	if err != nil {
 		return err
 	}

@@ -17,6 +17,9 @@ type held[T any] struct {
 	// short and long its help.
 	use, one, short, long string
 	in                    func(api *client.Client, space string) client.Held[T]
+	// names returns why nothing can have a name that the commands are given, unless it
+	// is nil: the API then tells.
+	names func(name string) error
 	// name returns the name, and columns and row show the rest in a table. all
 	// returns the answer that lists them.
 	name    func(T) string
@@ -54,6 +57,13 @@ func heldCommand[T any](o *options, k held[T]) *cobra.Command {
 		}
 		return o.show(command.OutOrStdout(), value, append([]string{"NAME"}, k.columns...), rows)
 	}
+	named := func(command *cobra.Command, args []string) error {
+		err := cobra.ExactArgs(1)(command, args)
+		if err == nil && k.names != nil {
+			err = k.names(args[0])
+		}
+		return err
+	}
 	command.AddCommand(&cobra.Command{
 		Use:   "list",
 		Short: "List those of the space",
@@ -70,7 +80,7 @@ func heldCommand[T any](o *options, k held[T]) *cobra.Command {
 	}, &cobra.Command{
 		Use:   "get NAME",
 		Short: "Show the " + k.one,
-		Args:  cobra.ExactArgs(1),
+		Args:  named,
 		RunE: func(command *cobra.Command, args []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
 				one, err := k.in(api, o.spaceName()).Get(ctx, args[0])
@@ -83,7 +93,7 @@ func heldCommand[T any](o *options, k held[T]) *cobra.Command {
 	}, &cobra.Command{
 		Use:   "delete NAME",
 		Short: "Delete the " + k.one + k.deletes,
-		Args:  cobra.ExactArgs(1),
+		Args:  named,
 		RunE: func(command *cobra.Command, args []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
 				if err := k.in(api, o.spaceName()).Delete(ctx, args[0], time.Time{}); err != nil {
@@ -95,7 +105,7 @@ func heldCommand[T any](o *options, k held[T]) *cobra.Command {
 		},
 	})
 	for _, change := range []bool{false, true} {
-		edit := &cobra.Command{Use: "create NAME (-f FILE | " + k.create.flags + ")", Short: "Register a new " + k.one, Args: cobra.ExactArgs(1)}
+		edit := &cobra.Command{Use: "create NAME (-f FILE | " + k.create.flags + ")", Short: "Register a new " + k.one, Args: named}
 		help := k.create.help
 		if change {
 			edit.Use, edit.Short = "update NAME (-f FILE | "+k.update.flags+")", "Change the "+k.one

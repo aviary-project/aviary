@@ -17,7 +17,13 @@ import {
   useSpace,
   useSpaces,
 } from "../../shell/queries.ts";
-import { changedBy, changes, editsIn, roleName } from "../../shell/roles.ts";
+import {
+  changedBy,
+  changes,
+  editsIn,
+  ownsIn,
+  roleName,
+} from "../../shell/roles.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Confirm } from "../../ui/Confirm.tsx";
 import { Field, TextInput } from "../../ui/Field.tsx";
@@ -25,8 +31,8 @@ import { Icon } from "../../ui/Icon.tsx";
 import { agentsQuery } from "../agents/queries.ts";
 import styles from "./Overview.module.css";
 import {
+  membersQuery,
   providersQuery,
-  rulesQuery,
   serversQuery,
   storesQuery,
 } from "./queries.ts";
@@ -48,14 +54,14 @@ export function Overview() {
   const api = useApi();
   const edits = editsIn(me, space);
   // Only those who sign in with an identity provider have a role.
-  const members = useSignIn().byProvider && edits;
+  const owns = !!useSignIn().provider && ownsIn(me, space);
   const agents = useQuery(agentsQuery(api, space.name)).data;
   const providers = useQuery(providersQuery(api, space.name)).data;
   const servers = useQuery(serversQuery(api, space.name)).data;
   const stores = useQuery(storesQuery(api, space.name)).data;
-  const rules = useQuery({
-    ...rulesQuery(api, space.name),
-    enabled: members,
+  const members = useQuery({
+    ...membersQuery(api, space.name),
+    enabled: owns,
   }).data;
   const role = me.admin
     ? "Administrator"
@@ -99,11 +105,10 @@ export function Overview() {
         )}
       </Group>
       <Group title="In this space">
-        {members && (
-          <Row name="Members" note={note("access_rules")}>
+        {owns && (
+          <Row name="Members" note={note("members")}>
             <To to={linkOptions({ to: "/s/$space/manage/members", params })}>
-              {rules &&
-                (rules.length === 1 ? "1 rule" : `${rules.length} rules`)}
+              {members?.length}
             </To>
           </Row>
         )}

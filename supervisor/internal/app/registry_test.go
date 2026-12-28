@@ -72,7 +72,7 @@ func TestWhatSpacesHoldIsNamed(t *testing.T) {
 			t.Errorf("%s: %s, want %s", test.what, code, test.code)
 		}
 	}
-	if status := s.requestIf("", models, body, "If-None-Match", "*"); status != http.StatusPreconditionFailed {
+	if status := s.statusOf("", "PUT", models, body, "If-None-Match", "*"); status != http.StatusPreconditionFailed {
 		t.Errorf("put a provider only if there is none of its name: status %d, want 412", status)
 	}
 	if status := s.request("PUT", models, `{"space": "default", "name": "models", "url": "https://new.example.com/v1"}`, nil); status != http.StatusOK {

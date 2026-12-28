@@ -226,7 +226,7 @@ func TestRefusedCommands(t *testing.T) {
 func TestCommandsWhereCallersSignIn(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	i.allow("default", store.RoleMember, "team-a")
+	i.allow("default", store.RoleUser, "team-a")
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})

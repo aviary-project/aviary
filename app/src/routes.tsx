@@ -25,7 +25,7 @@ import {
   Waiting,
 } from "./shell/notices.tsx";
 import { meQuery, spacesQuery } from "./shell/queries.ts";
-import { changes, editsIn, hasAccount } from "./shell/roles.ts";
+import { changes, hasAccount, ownsIn } from "./shell/roles.ts";
 import { SignInPage } from "./shell/SignInPage.tsx";
 import { Window } from "./shell/Window.tsx";
 import {
@@ -53,8 +53,8 @@ import type { Days } from "./ui/Calendar.tsx";
 import {
   providerQuery,
   providersQuery,
-  ruleQuery,
-  rulesQuery,
+  memberQuery,
+  membersQuery,
   serverQuery,
   serversQuery,
   storeQuery,
@@ -310,7 +310,7 @@ const overview = createRoute({
   errorComponent: failed("Could not load the space"),
 });
 
-// Who uses the space where people sign in, which its editors read.
+// Who uses the space where people sign in, which its owners read.
 const members = createRoute({
   getParentRoute: () => manage,
   path: "members",
@@ -320,10 +320,10 @@ const members = createRoute({
       queryClient.ensureQueryData(spacesQuery(api)),
     ]);
     const of = spaces.find(({ name }) => name === params.space);
-    if (!signIn.byProvider || !of || !editsIn(me, of)) {
+    if (!signIn.provider || !of || !ownsIn(me, of)) {
       throw redirect({ to: "/s/$space/manage", params, replace: true });
     }
-    await queryClient.ensureQueryData(rulesQuery(api, params.space));
+    await queryClient.ensureQueryData(membersQuery(api, params.space));
   },
   component: lazyRouteComponent(
     () => import("./surfaces/space/Members.tsx"),
@@ -333,30 +333,32 @@ const members = createRoute({
   errorComponent: failed("Could not load the members"),
 });
 
-const newRule = createRoute({
+const newMember = createRoute({
   getParentRoute: () => members,
   path: "-/new",
   loader: ({ context: { api, queryClient }, params }) =>
-    editing(queryClient, api, params.space, "access_rules"),
+    editing(queryClient, api, params.space, "members"),
   component: lazyRouteComponent(
     () => import("./surfaces/space/Members.tsx"),
-    "NewAccessRule",
+    "NewMember",
   ),
 });
 
-const rule = createRoute({
+const member = createRoute({
   getParentRoute: () => members,
-  path: "$rule",
+  path: "$kind/$member",
   loader: ({ context: { api, queryClient }, params }) =>
     found(
-      queryClient.ensureQueryData(ruleQuery(api, params.space, params.rule)),
+      queryClient.ensureQueryData(
+        memberQuery(api, params.space, `${params.kind}/${params.member}`),
+      ),
     ),
   component: lazyRouteComponent(
     () => import("./surfaces/space/Members.tsx"),
-    "OneAccessRule",
+    "OneMember",
   ),
-  notFoundComponent: none("No such access rule"),
-  errorComponent: failed("Could not load the access rule"),
+  notFoundComponent: none("No such member"),
+  errorComponent: failed("Could not load the member"),
 });
 
 // The space's secret stores, with what names their keys: the list of them, and
@@ -499,7 +501,7 @@ const mcpServer = createRoute({
 
 // Where each kind of what a space has is listed.
 const listed = {
-  access_rules: "/s/$space/manage/members",
+  members: "/s/$space/manage/members",
   secret_stores: "/s/$space/manage/secret-stores",
   model_providers: "/s/$space/manage/providers",
   mcp_servers: "/s/$space/manage/mcp-servers",
@@ -648,7 +650,7 @@ const routeTree = root.addChildren([
       sessions,
       manage.addChildren([
         overview,
-        members.addChildren([newRule, rule]),
+        members.addChildren([newMember, member]),
         secretStores.addChildren([newSecretStore, secretStore]),
         providers.addChildren([newProvider, provider]),
         mcpServers.addChildren([newMcpServer, mcpServer]),

@@ -44,7 +44,7 @@ func serveChecks[T, S any](mux *http.ServeMux, a *api, kind held[T, S], nameOf f
 	check func(a *api, r *http.Request, space store.Space, one T) (v1.Check, error)) {
 	at := "POST /v1/spaces/{space}/" + kind.at
 	mux.Handle(at+"/check", handler(func(w http.ResponseWriter, r *http.Request) error {
-		space, err := a.spaceAs(r, editorRole)
+		space, err := a.spaceAs(r, build)
 		if err == nil {
 			err = kind.locked(a, space)
 		}
@@ -71,7 +71,7 @@ func serveChecks[T, S any](mux *http.ServeMux, a *api, kind held[T, S], nameOf f
 		return nil
 	}))
 	mux.Handle(at+"/{name}/check", handler(func(w http.ResponseWriter, r *http.Request) error {
-		space, err := a.spaceAs(r, editorRole)
+		space, err := a.spaceAs(r, build)
 		if err != nil {
 			return err
 		}

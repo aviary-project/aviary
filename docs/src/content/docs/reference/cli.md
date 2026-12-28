@@ -49,7 +49,7 @@ show the API's fields.
 | --- | --- |
 | `aviary harnesses list` | Lists the harnesses that agents can use. |
 | `aviary spaces list`, `create`, `delete` | Lists the [spaces](../operate/spaces.md) that you see, with your role in each, creates one, or deletes one with all that is in it. |
-| `aviary access-rules list`, `get`, `create`, `update`, `delete` | Decides [who uses the space](../operate/spaces.md#who-uses-a-space). `create` and `update` take `--role`, `--claim` and `--value`, repeatable. |
+| `aviary members list`, `get`, `create`, `update`, `delete` | Decides [who uses the space](../operate/spaces.md#who-uses-a-space). A member's name is `users/` with a user name or `groups/` with a group. `create` and `update` take `--role`. |
 | `aviary secret-stores list`, `get`, `create`, `update`, `delete`, `check` | Registers the [secret stores](../operate/spaces.md#secret-stores) of the space. `create` and `update` take `--address`, `--mount`, `--path` and `--token-file`. |
 | `aviary providers list`, `get`, `create`, `update`, `delete` | Registers [model providers](../use/model-providers.md). |
 | `aviary mcp list`, `get`, `create`, `update`, `delete` | Registers [MCP servers](../use/mcp-servers.md). |
@@ -63,7 +63,7 @@ show the API's fields.
 | `aviary tui` | Opens a [terminal UI](../use/terminal-ui.md) over the installation. |
 | `aviary login` | Signs you in to the installation's identity provider and writes the token file. |
 | `aviary logout` | Deletes the token file and its refresh token. |
-| `aviary whoami` | Shows who the API takes you for, with your name, whether you are an administrator, and your roles in spaces. |
+| `aviary whoami` | Shows who the API takes you for, whether you are an administrator, your roles in spaces, and the user name and groups that give you them. |
 
 `create` and `update` take the resource's name, and a file of its fields, in
 YAML or JSON, with `-f`, or `-` for the standard input. Without `-f`, `update` changes only

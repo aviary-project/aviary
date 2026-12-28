@@ -36,7 +36,7 @@ messages.
   before taking an action.
 - **Sign-in with your identity provider.** Callers can
   [sign in](../operate/sign-in.md) with OpenID Connect tokens, and their
-  claims give them roles in [spaces](../operate/spaces.md).
+  groups give them roles in [spaces](../operate/spaces.md).
 - **Metrics.** The Supervisors report turns, queues, latencies, tokens and
   sandboxes to Prometheus.
 
@@ -71,7 +71,7 @@ an installation and talks to its agents from a terminal.
 
 | Term | Means |
 | --- | --- |
-| Space | A group of agents, model providers and MCP servers, with its own editors and members. |
+| Space | A group of agents, model providers and MCP servers, with its own members. |
 | Agent | A harness with a model, instructions and MCP servers, served over A2A. |
 | Harness | The agent program, such as OpenCode, Codex or Claude Code, packaged in an image. |
 | Model provider | An endpoint of models, with the key and headers that its requests carry. |

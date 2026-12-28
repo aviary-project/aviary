@@ -13,6 +13,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/store"
@@ -88,15 +89,29 @@ func CheckServerName(name string) error {
 	return CheckHeldName(name)
 }
 
-// CheckAccessRule returns why a space cannot have the rule, if it cannot.
-func (r Rules) CheckAccessRule(rule store.AccessRule) error {
+// maxMember limits the characters of a user name or a group.
+const maxMember = 255
+
+// MemberName returns the name of the member that is the user, whose name has no case,
+// or the group, one of which is empty.
+func MemberName(user, group string) (string, error) {
 	switch {
-	case rule.Role != store.RoleEditor && rule.Role != store.RoleMember:
-		return errors.New("the role is editor or member")
-	case rule.Claim == "":
-		return errors.New("claim must name a claim of the callers' tokens")
-	case len(rule.Values) == 0 || slices.Contains(rule.Values, ""):
-		return errors.New("values must have at least one value of the claim, and none that is empty")
+	case (user == "") == (group == ""):
+		return "", errors.New("a member is a user or a group")
+	case user != "":
+		return v1.Users + strings.ToLower(user), nil
+	}
+	return v1.Groups + group, nil
+}
+
+// CheckMember returns why a space cannot have the member, if it cannot.
+func (r Rules) CheckMember(member store.Member) error {
+	_, name, _ := strings.Cut(member.Name, "/")
+	switch {
+	case member.Role == store.NoRole:
+		return errors.New("the role is user, editor or owner")
+	case name != strings.TrimSpace(name), strings.ContainsFunc(name, unicode.IsControl), utf8.RuneCountInString(name) > maxMember:
+		return fmt.Errorf("the name of a user or a group has at most %d characters, and no space at either end", maxMember)
 	}
 	return nil
 }

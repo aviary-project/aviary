@@ -10,11 +10,13 @@ auth:
   issuers:
     - url: https://idp.example.com/realms/company
       audiences: [aviary]
-    - url: https://other.example.com
+    - name: Partner
+      url: https://partner.example.com
+      claims: {username: email}
+      prefix: "partner:"
+      replaces: https://old.example.com
   admins:
-    - claim: groups
-      values: [aviary-admins]
-  nameClaim: email
+    groups: [aviary-admins]
   userTokenHosts:
     - https://ai-gateway.example.com
   cli:

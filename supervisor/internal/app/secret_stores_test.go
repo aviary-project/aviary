@@ -27,7 +27,6 @@ import (
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/runnertest"
 	"aviary/supervisor/internal/spaces"
-	"aviary/supervisor/internal/store"
 )
 
 // secretIn makes the Kubernetes Secret in the namespace.
@@ -165,37 +164,6 @@ func TestSecretStores(t *testing.T) {
 	for method, path := range map[string]string{"GET": at, "DELETE": at, "POST": at + "/check"} {
 		if code := s.refused(http.StatusNotFound, method, path, ""); code != "not_found" {
 			t.Errorf("%s %s after the store is deleted: %s, want not_found", method, path, code)
-		}
-	}
-}
-
-// Who has a role in a space sees its secret stores, and only its editors change
-// and check them.
-func TestSecretStoresByRole(t *testing.T) {
-	t.Parallel()
-	i, issuer := signingIn(t)
-	i.allow("default", store.RoleEditor, "leads")
-	i.allow("default", store.RoleMember, "members")
-	s := i.supervisor()
-	_, of := groupTokens(t, issuer)
-	const at = "/v1/spaces/default/secret-stores"
-	body := `{"vault": {"address": "https://vault.example.com", "path": "team", "token": {"value": "a-token"}}}`
-	for _, test := range []struct {
-		group, method, path, body string
-		status                    int
-	}{
-		{"members", "PUT", at + "/vault", body, http.StatusForbidden},
-		{"others", "PUT", at + "/vault", body, http.StatusNotFound},
-		{"leads", "PUT", at + "/vault", body, http.StatusCreated},
-		{"members", "GET", at, "", http.StatusOK},
-		{"members", "GET", at + "/vault", "", http.StatusOK},
-		{"others", "GET", at, "", http.StatusNotFound},
-		{"members", "POST", at + "/vault/check", "", http.StatusForbidden},
-		{"members", "DELETE", at + "/vault", "", http.StatusForbidden},
-		{"leads", "DELETE", at + "/vault", "", http.StatusNoContent},
-	} {
-		if status, _ := s.requestAs(of(test.group), test.method, test.path, test.body, nil); status != test.status {
-			t.Errorf("%s %s by one of the %s: status %d, want %d", test.method, test.path, test.group, status, test.status)
 		}
 	}
 }

@@ -21,7 +21,7 @@ export function NewSpace({
   onClose: (made: boolean) => void;
 }) {
   const api = useApi();
-  const { byProvider } = useSignIn();
+  const { provider } = useSignIn();
   const spaces = useSpaces();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -57,7 +57,7 @@ export function NewSpace({
         // This does not wait: a form that the person has written in may keep them
         // where they are.
         void navigate({
-          to: byProvider ? "/s/$space/manage/members" : "/s/$space/agents",
+          to: provider ? "/s/$space/manage/members" : "/s/$space/agents",
           params: { space },
         });
       }}

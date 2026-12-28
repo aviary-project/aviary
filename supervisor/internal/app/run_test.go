@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +57,31 @@ func setting(t *testing.T, changes map[string]string) {
 	}
 	for name, value := range changes {
 		t.Setenv(name, value)
+	}
+}
+
+// The administrators are users and groups by the names that members have. Without an
+// identity provider there are none.
+func TestTheAdministrators(t *testing.T) {
+	const issuers = `[{"url": "https://idp.example.com", "claims": {"groups": "roles"}}, {"url": "https://partner.example.com", "prefix": "partner:"}]`
+	for _, test := range []struct {
+		issuers, admins string
+		want            []string
+		refused         bool
+	}{
+		{issuers, `{"users": ["Ada.Kim", "partner:kai"], "groups": ["Leads"]}`, []string{"users/ada.kim", "users/partner:kai", "groups/Leads"}, false},
+		{issuers, "", nil, false},
+		{"", `{"users": ["ada.kim"]}`, nil, false},
+		{issuers, `[{"claim": "groups", "values": ["leads"]}]`, nil, true},
+		{issuers, `{"group": ["leads"]}`, nil, true},
+		{`[{"url": "https://idp.example.com"}, {"url": "https://partner.example.com"}]`, "", nil, true},
+	} {
+		t.Setenv(authIssuers, test.issuers)
+		t.Setenv(authAdmins, test.admins)
+		people, admins, err := signIn()
+		if (err != nil) != test.refused || !slices.Equal(admins, test.want) || (people != nil) != (test.issuers != "" && !test.refused) {
+			t.Errorf("the administrators %s of %s = %q, %v, want %q", test.admins, test.issuers, admins, err, test.want)
+		}
 	}
 }
 

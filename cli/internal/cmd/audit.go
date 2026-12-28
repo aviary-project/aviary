@@ -57,7 +57,7 @@ as they are. A name such as Agent/reviewer under BY is of a Kubernetes resource.
 	}
 	flags := command.Flags()
 	flags.StringArrayVar(&query.Kinds, "kind", nil,
-		"show only what was done to this kind: spaces, access_rules, secret_stores, model_providers, mcp_servers, agents or sessions; repeatable")
+		"show only what was done to this kind: spaces, members, secret_stores, model_providers, mcp_servers, agents or sessions; repeatable")
 	flags.StringVar(&query.Name, "name", "", "show only what was done to what has this name, or to the session with this ID")
 	flags.StringVar(&query.Search, "search", "", "show only entries with this text in the name of what or of who they tell of")
 	flags.IntVar(&query.Limit, "limit", 20, "the most entries to show")

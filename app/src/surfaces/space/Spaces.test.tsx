@@ -6,10 +6,10 @@ import { again } from "../../client/events.ts";
 import { tell } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import {
-  accessRules,
   agents,
   mcpServers,
   me,
+  members,
   providers,
   secretStores,
   spaces,
@@ -36,9 +36,7 @@ test("has an administrator create a space and say who uses it, and delete one by
   await user.type(name, "team-a{Enter}");
   const page = await screen.findByRole("region", { name: "Members" });
   expect(history.location.pathname).toBe("/s/team-a/manage/members");
-  expect(
-    within(page).getByRole("link", { name: "New access rule" }),
-  ).toBeTruthy();
+  expect(within(page).getByRole("link", { name: "New member" })).toBeTruthy();
 
   history.push("/s/team-a/manage");
   const settings = await screen.findByRole("region", {
@@ -182,16 +180,16 @@ test.each([
   ["providers/openai", "model_provider", providers, "No such model provider"],
   ["mcp-servers/github", "mcp_server", mcpServers, "No such MCP server"],
   ["secret-stores/vault", "space", secretStores, "No such secret store"],
-  // An editor reads the rule of the editors, and does not change it.
-  ["members/leads", "space", accessRules, "No such access rule"],
+  ["members/groups/payments", "space", members, "No such member"],
 ])(
   "says that %s is gone, and opens no form of it, as whoever may delete it does",
   async (page, event, held: { space: string; name: string }[], gone) => {
-    const name = page.split("/")[1]!;
+    const name = page.split("/").at(-1)!;
     const one = held.find(
-      (other) => other.space === "payments" && other.name === name,
+      (other) =>
+        other.space === "payments" && other.name.split("/").at(-1) === name,
     )! as { declared?: boolean };
-    if (name !== "leads") one.declared = true;
+    one.declared = true;
     open(`/s/payments/manage/${page}`);
     const view = await screen.findByRole("region", { name });
     expect(within(view).getByText("Changed by")).toBeTruthy();
@@ -235,7 +233,7 @@ test("has only resources change the kinds that a space leaves to them", async ()
   const user = userEvent.setup();
   me.admin = true;
   const space = spaceOf("platform");
-  const left: Kind[] = ["agents", "secret_stores", "access_rules"];
+  const left: Kind[] = ["agents", "secret_stores", "members"];
   space.editable = space.editable.filter((kind) => !left.includes(kind));
   secretStores.splice(0, secretStores.length);
   spaceOf("growth").editable = [];
@@ -246,7 +244,7 @@ test("has only resources change the kinds that a space leaves to them", async ()
   const row = (name: string) =>
     within(settings).getByText(name).closest("div")!.textContent;
   expect(row("Agents")).toContain("Only Agent resources change them");
-  expect(row("Members")).toContain("Only AccessRule resources change them");
+  expect(row("Members")).toContain("Only Member resources change them");
   expect(row("Model providers")).not.toContain("Only");
 
   // What a page lists is there to read, and one that lists nothing says who adds.
@@ -256,11 +254,11 @@ test("has only resources change the kinds that a space leaves to them", async ()
       "Only SecretStore resources in the space's namespace add them.",
     ),
   ).toBeTruthy();
-  history.push("/s/platform/manage/members/team");
-  const team = await screen.findByRole("region", { name: "team" });
+  history.push("/s/platform/manage/members/groups/platform");
+  const team = await screen.findByRole("region", { name: "platform" });
   expect(
     within(team).getByText("Changed by").nextElementSibling!.textContent,
-  ).toBe("Only AccessRule resources");
+  ).toBe("Only Member resources");
 
   // Nor is anybody asked to add what only resources do.
   for (const page of ["chat/new", "overview", "agents"]) {

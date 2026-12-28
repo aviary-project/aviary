@@ -21,14 +21,14 @@ metadata:
     {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
 rules:
   - apiGroups: [aviary.io]
-    resources: [spaces, accessrules, secretstores, modelproviders, mcpservers, agents]
+    resources: [spaces, members, secretstores, modelproviders, mcpservers, agents]
     verbs: [get, list, watch]
   # The finalizers of the Spaces and the Agents.
   - apiGroups: [aviary.io]
     resources: [spaces, agents]
     verbs: [patch]
   - apiGroups: [aviary.io]
-    resources: [spaces/status, accessrules/status, secretstores/status, modelproviders/status, mcpservers/status, agents/status]
+    resources: [spaces/status, members/status, secretstores/status, modelproviders/status, mcpservers/status, agents/status]
     verbs: [patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -123,8 +123,6 @@ spec:
               value: {{ .Values.auth.issuers | toJson | quote }}
             - name: AVIARY_AUTH_ADMINS
               value: {{ .Values.auth.admins | toJson | quote }}
-            - name: AVIARY_AUTH_NAME_CLAIM
-              value: {{ .Values.auth.nameClaim | quote }}
             - name: AVIARY_AUTH_USER_TOKEN_HOSTS
               value: {{ .Values.auth.userTokenHosts | toJson | quote }}
             - name: AVIARY_AUTH_CLI
@@ -355,8 +353,7 @@ spec:
       targetPort: gateway
 ---
 # Only Substrate's egress gateway can reach the gateway port. The API
-# and metrics ports accept traffic from any source. Without auth.issuers,
-# anyone who can reach the API has administrator access.
+# and metrics ports accept traffic from any source.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

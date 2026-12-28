@@ -98,10 +98,10 @@ type installation struct {
 	making  spaceSettings
 	watches func() int
 	// people checks the tokens of people, if a test has callers sign in, and
-	// admins match the administrators among them. The directory masterKeys has
-	// the keys of the administrator.
+	// admins are the names of the administrators among them. The directory
+	// masterKeys has the keys of the administrator.
 	people     *auth.People
-	admins     []auth.Rule
+	admins     []string
 	masterKeys string
 	// keys seal the secrets that the API takes, unless a test takes them
 	// away.
@@ -206,8 +206,7 @@ func (i *installation) start(on ports, service sandboxes) (*supervisor, context.
 	ev := events.New(i.log, i.retention)
 	go func() {
 		callers := api.Callers{
-			Master: master, Sandboxes: i.tokens, People: i.people, Admins: i.admins,
-			NameClaim: "preferred_username", CLI: i.cli,
+			Master: master, Sandboxes: i.tokens, People: i.people, Admins: i.admins, CLI: i.cli,
 		}
 		// The tests' model providers are on the loopback address, which the
 		// installation's client refuses.

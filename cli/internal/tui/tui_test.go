@@ -239,7 +239,7 @@ func shows(t *testing.T, a *app, texts ...string) {
 }
 
 var (
-	team  = v1.Space{Name: "team-a", Role: "editor", Editable: []string{"access_rules", "secret_stores", "model_providers", "mcp_servers", "agents"}}
+	team  = v1.Space{Name: "team-a", Role: "editor", Editable: []string{"members", "secret_stores", "model_providers", "mcp_servers", "agents"}}
 	vault = v1.SecretStore{Name: "vault", Vault: v1.VaultSecret{
 		Address: "https://vault.example.com", Mount: "secret", Path: "team-a/aviary", Token: &v1.Credential{Secret: &v1.Secret{Stored: true}},
 	}}
@@ -261,7 +261,7 @@ var ada = v1.Principal{ID: "ada", Kind: v1.KindPerson, Name: "ada"}
 func installation() map[string]any {
 	return map[string]any{
 		"GET /v1/me":                          v1.Me{Principal: ada, Issuer: "https://idp.example.com", Subject: "ada", Roles: map[string]string{"team-a": "editor"}},
-		"GET /v1/spaces":                      v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, team}},
+		"GET /v1/spaces":                      v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "user"}, team}},
 		"GET /v1/spaces/team-a/secret-stores": v1.SecretStores{SecretStores: []v1.SecretStore{vault}},
 		"POST /v1/spaces/team-a/secret-stores/vault/check":                     v1.SecretStoreCheck{Reached: true, Keys: []v1.SecretKey{{Key: "openai", Present: true}}},
 		"GET /v1/spaces/default/secret-stores":                                 v1.SecretStores{},
@@ -288,7 +288,7 @@ func installation() map[string]any {
 func TestGoingThroughASpace(t *testing.T) {
 	_, api := serve(t, installation())
 	a := open(t, api, "")
-	shows(t, a, "█████╗", "Signed in as ada", "default", "member", "team-a", "editor")
+	shows(t, a, "█████╗", "Signed in as ada", "default", "user", "team-a", "editor")
 
 	press(t, a, "down", "enter")
 	shows(t, a, "team-a", "your role: editor", "Agents", "1", "reviewer", "Model providers", "models",
@@ -349,7 +349,7 @@ func TestAMemberSeesWhatASpaceHolds(t *testing.T) {
 	responses["GET /v1/spaces/default/mcp-servers"] = v1.McpServers{McpServers: []v1.McpServer{server}}
 	fake, api := serve(t, responses)
 	a := open(t, api, "default")
-	shows(t, a, "your role: member", "Agents            1    reviewer", "Model providers   1    models", "MCP servers       1    docs")
+	shows(t, a, "your role: user", "Agents            1    reviewer", "Model providers   1    models", "MCP servers       1    docs")
 	press(t, a, "a")
 	shows(t, a, "opencode", "big", "provider models", "docs")
 	press(t, a, "esc", "p")

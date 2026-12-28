@@ -69,10 +69,14 @@ type Me struct {
 	// there.
 	Issuer  string `json:"issuer,omitempty"`
 	Subject string `json:"subject,omitempty"`
+	// User and Groups are the person's user name and groups as members of spaces name
+	// them, which their token tells.
+	User   string   `json:"user,omitempty"`
+	Groups []string `json:"groups,omitempty"`
 	// Admin is true for administrators, who may do everything.
 	Admin bool `json:"admin"`
-	// Roles are the caller's roles in spaces, by the spaces' names: "editor"
-	// or "member". A space in which the caller has none is not named.
+	// Roles are the caller's roles in spaces, by the spaces' names: "user", "editor"
+	// or "owner". A space in which the caller has none is not named.
 	Roles map[string]string `json:"roles,omitempty"`
 	// Working is true while the caller has a turn that has not ended, queued
 	// ones included, or background work.
@@ -81,12 +85,19 @@ type Me struct {
 
 // Auth is how callers sign in, as GET /v1/auth tells it to anyone.
 type Auth struct {
-	// Issuers are the URLs of the identity providers whose tokens the API
-	// takes. Without one, it takes only keys.
-	Issuers []string `json:"issuers"`
+	// Issuers are the identity providers whose tokens the API takes. Without one,
+	// it takes only keys.
+	Issuers []Issuer `json:"issuers"`
 	// CLI is the client of one of the issuers with which command-line tools
 	// sign people in, if the installation names one.
 	CLI *AuthClient `json:"cli,omitempty"`
+}
+
+// Issuer is an identity provider: what the installation calls it, and the URL that
+// names it in its tokens.
+type Issuer struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
 }
 
 // AuthClient is a public client of an identity provider: the issuer, the
@@ -106,11 +117,11 @@ type Space struct {
 	// changed and deleted only there.
 	Declared bool `json:"declared,omitempty"`
 	// Editable are the kinds of what the space holds that its editors can change:
-	// "access_rules", "secret_stores", "model_providers", "mcp_servers" and
-	// "agents", but for those that only resources change.
+	// "members", "secret_stores", "model_providers", "mcp_servers" and "agents",
+	// but for those that only resources change. Its owners change its members.
 	Editable []string `json:"editable"`
-	// Role is the caller's role in the space, "editor" or "member", or empty for
-	// an administrator without one.
+	// Role is the caller's role in the space, "user", "editor" or "owner", or empty
+	// for an administrator without one.
 	Role string `json:"role,omitempty"`
 }
 
@@ -178,29 +189,36 @@ type Spaces struct {
 	Editable bool `json:"editable,omitempty"`
 }
 
-// AccessRule gives a role in a space to the callers whose token of an identity
-// provider has one of the values in the claim.
-type AccessRule struct {
-	// Name is the rule's name in the space, which does not change: lowercase
-	// letters, digits and hyphens.
-	Name string `json:"name"`
-	// Role is "editor" or "member".
+// Member is a person or a service with a role in a space, by the user name, or a
+// group whose people have the role.
+type Member struct {
+	User  string `json:"user,omitempty"`
+	Group string `json:"group,omitempty"`
+	// Role is "user", "editor" or "owner".
 	Role string `json:"role"`
-	// Claim is named as in the tokens, or by its dotted path if it is nested,
-	// such as realm_access.roles.
-	Claim  string   `json:"claim"`
-	Values []string `json:"values"`
-	// Declared is set if an AccessRule resource declares the rule, which is then
-	// changed and deleted only there.
-	Declared  bool      `json:"declared,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	// Person is who the user is, once they signed in. Whoever gets the user name
+	// after them is not the member, unless a resource declares it.
+	Person *Principal `json:"person,omitempty"`
+	// Declared is set if a Member resource declares the member, which is then changed
+	// and removed only there.
+	Declared bool `json:"declared,omitempty"`
+	// AddedBy is who added the member by hand.
+	AddedBy   *Principal `json:"added_by,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }
 
-// AccessRules is the response that lists the access rules of a space, in the
-// order of their names.
-type AccessRules struct {
-	AccessRules []AccessRule `json:"access_rules"`
+// Users and Groups begin the names of members, in the paths of the API and in the
+// audit log: users/ada.kim is the user ada.kim, and groups/leads the group leads.
+const (
+	Users  = "users/"
+	Groups = "groups/"
+)
+
+// Members is the response that lists the members of a space, in the order of their
+// names, the groups first.
+type Members struct {
+	Members []Member `json:"members"`
 }
 
 // Header is a header of the requests to a model provider or an MCP server.

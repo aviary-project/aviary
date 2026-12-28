@@ -13,13 +13,27 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// spaceAudit lists what the audit log tells of the space, to its editors.
+// spaceAudit lists what the audit log tells of the space: all to its owners, and to
+// its editors what they can change.
 func (a *api) spaceAudit(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.spaceAs(r, editorRole)
+	space, role, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), build)
 	if err != nil {
 		return err
 	}
-	return a.respondAudit(w, r, space.ID)
+	kinds := auditedKinds()
+	if a.may(r.Context(), role, run) != nil {
+		kinds = []string{"secret_stores", "model_providers", "mcp_servers", "agents"}
+	}
+	return a.respondAudit(w, r, space.ID, kinds)
+}
+
+// auditedKinds are the kinds of what the audit log tells about.
+func auditedKinds() []string {
+	kinds := []string{"spaces", "sessions"}
+	for _, kind := range spaces.Kinds() {
+		kinds = append(kinds, kind.Listed)
+	}
+	return kinds
 }
 
 // wholeAudit lists what the audit log tells of every space, also of deleted ones,
@@ -28,14 +42,15 @@ func (a *api) wholeAudit(w http.ResponseWriter, r *http.Request) error {
 	if !callerOf(r.Context()).admin {
 		return errForbidden
 	}
-	return a.respondAudit(w, r, uuid.Nil)
+	return a.respondAudit(w, r, uuid.Nil, auditedKinds())
 }
 
 // respondAudit responds with the entries of the audit log for the space, or for
 // all if it is uuid.Nil, newest first, a page at a time: limit entries after the
 // one that before names. kind, which a request may repeat, and name narrow them to
-// what they tell about, and q to those with the text in a name.
-func (a *api) respondAudit(w http.ResponseWriter, r *http.Request, space uuid.UUID) error {
+// what they tell about, and q to those with the text in a name. Only entries of the
+// kinds are the caller's to read.
+func (a *api) respondAudit(w http.ResponseWriter, r *http.Request, space uuid.UUID, kinds []string) error {
 	ctx, query := r.Context(), r.URL.Query()
 	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
 	if err != nil {
@@ -45,21 +60,23 @@ func (a *api) respondAudit(w http.ResponseWriter, r *http.Request, space uuid.UU
 	if err != nil {
 		return err
 	}
-	kinds := []string{"spaces", "sessions"}
-	for _, kind := range spaces.Kinds() {
-		kinds = append(kinds, kind.Listed)
-	}
 	for _, kind := range query["kind"] {
-		if !slices.Contains(kinds, kind) {
-			return invalid("kind must be one of " + strings.Join(kinds, ", "))
+		switch {
+		case !slices.Contains(auditedKinds(), kind):
+			return invalid("kind must be one of " + strings.Join(auditedKinds(), ", "))
+		case !slices.Contains(kinds, kind):
+			return errOnlyOwners
 		}
+	}
+	if narrowed := query["kind"]; len(narrowed) > 0 {
+		kinds = narrowed
 	}
 	name, search := query.Get("name"), strings.TrimSpace(query.Get("q"))
 	if text := name + search; !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
 		return invalid("name and q must be UTF-8 text without a null character")
 	}
 	entries, more, err := a.store.Audit(ctx, store.AuditListing{
-		Space: space, Kinds: query["kind"], Name: name, Search: search, Before: before, Limit: limit,
+		Space: space, Kinds: kinds, Name: name, Search: search, Before: before, Limit: limit,
 	})
 	if err != nil {
 		return err

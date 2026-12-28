@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -28,13 +29,10 @@ type Callers struct {
 	// if they do not call it.
 	Sandboxes *auth.Sandboxes
 	// People checks the tokens with which people and services call the API,
-	// if they sign in, and Admins match the administrators of the
-	// installation among them.
+	// if they sign in, and Admins are the names of the installation's
+	// administrators among them, as members of spaces are named.
 	People *auth.People
-	Admins []auth.Rule
-	// NameClaim names the claim of a token that holds its caller's name, as
-	// a rule names one. Clients show the name with what the caller did.
-	NameClaim string
+	Admins []string
 	// CLI is the client of one of the issuers with which command-line tools
 	// sign people in, or nil if the installation names none.
 	CLI *v1.AuthClient
@@ -65,6 +63,15 @@ func (c *caller) kind() string {
 		return c.principal.Kind
 	}
 	return "unknown"
+}
+
+// asMember returns by what the members of spaces name the caller.
+func (c *caller) asMember() store.Caller {
+	named := store.Caller{Principal: c.principal.ID}
+	if c.person != nil {
+		named.Names = c.person.Names()
+	}
+	return named
 }
 
 // author returns the caller as the audit log names who did something.
@@ -270,7 +277,8 @@ func (a *api) signIn(ctx context.Context, who *caller, person auth.Caller) error
 	if err != nil {
 		return err
 	}
-	who.principal, who.person, who.admin = principal, &person, person.Matches(a.callers.Admins)
+	who.principal, who.person = principal, &person
+	who.admin = slices.ContainsFunc(person.Names(), func(name string) bool { return slices.Contains(a.callers.Admins, name) })
 	return nil
 }
 
@@ -331,10 +339,10 @@ func bearer(r *http.Request) string {
 // tokens the API takes, and the client with which command-line tools sign
 // people in.
 func (a *api) howToSignIn(w http.ResponseWriter, _ *http.Request) error {
-	told := v1.Auth{Issuers: []string{}, CLI: a.callers.CLI}
+	told := v1.Auth{Issuers: []v1.Issuer{}, CLI: a.callers.CLI}
 	if a.callers.People != nil {
 		for _, issuer := range a.callers.People.Issuers() {
-			told.Issuers = append(told.Issuers, issuer.URL)
+			told.Issuers = append(told.Issuers, v1.Issuer{Name: issuer.Name, URL: issuer.URL})
 		}
 	}
 	respond(w, http.StatusOK, told)
@@ -347,13 +355,18 @@ func (a *api) me(w http.ResponseWriter, r *http.Request) error {
 	who := callerOf(r.Context())
 	me := v1.Me{Principal: *who.principal.Shown(), Admin: who.admin}
 	if who.person != nil {
-		me.Issuer, me.Subject = who.person.Issuer, who.person.Subject
-		spaces, err := a.store.Spaces(r.Context())
+		me.Issuer, me.Subject, me.User = who.person.Issuer, who.person.Subject, who.person.User()
+		for _, name := range who.person.Names() {
+			if group, is := strings.CutPrefix(name, v1.Groups); is {
+				me.Groups = append(me.Groups, group)
+			}
+		}
+		spaces, roles, err := a.spacesTo(r.Context(), talk)
 		if err != nil {
 			return err
 		}
 		for _, space := range spaces {
-			if role := a.roleIn(r.Context(), space); role != noRole {
+			if role := roles[space.ID]; role != store.NoRole {
 				if me.Roles == nil {
 					me.Roles = map[string]string{}
 				}

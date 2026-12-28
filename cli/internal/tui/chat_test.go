@@ -420,8 +420,8 @@ func TestTheMcpServersOfTheSessionForAMember(t *testing.T) {
 	responses := installation()
 	sessions(responses)
 	member := team
-	member.Role = "member"
-	responses["GET /v1/spaces"] = v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, member}}
+	member.Role = "user"
+	responses["GET /v1/spaces"] = v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "user"}, member}}
 	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{Owner: ada, ID: "s1", Agent: "reviewer", Sandbox: "awake",
 		McpServers: []string{"docs", "web"}})
 	_, a := atReviewer(t, responses, newFakeAgent(nil))

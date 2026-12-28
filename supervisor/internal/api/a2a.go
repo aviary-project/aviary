@@ -102,7 +102,7 @@ func (a *api) forAgent(next http.Handler) http.Handler {
 			// It may be a cancellation or an answer.
 			lookup = r.WithContext(store.WithReserve(r.Context()))
 		}
-		agent, err := a.agent(lookup, memberRole)
+		agent, err := a.agent(lookup, talk)
 		if err != nil {
 			return err
 		}

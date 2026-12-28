@@ -22,11 +22,11 @@ export const storesQuery = (api: Api, space: string) =>
     queryFn: ({ signal }) => api.secretStores(space).list(signal),
   });
 
-// The rules that give callers their roles in a space, which its editors read.
-export const rulesQuery = (api: Api, space: string) =>
+// The members of a space, whom its owners read.
+export const membersQuery = (api: Api, space: string) =>
   queryOptions({
-    queryKey: ["access-rules", space],
-    queryFn: ({ signal }) => api.accessRules(space).list(signal),
+    queryKey: ["members", space],
+    queryFn: ({ signal }) => api.members(space).list(signal),
   });
 
 // What a check of a secret store finds, which the space's editors ask for. It
@@ -58,8 +58,7 @@ export const serverQuery = (api: Api, space: string, name: string) =>
     gcTime: 0,
   });
 
-// A secret store and an access rule as they are when a form of them opens,
-// likewise.
+// A secret store and a member as they are when a form of them opens, likewise.
 export const storeQuery = (api: Api, space: string, name: string) =>
   queryOptions({
     queryKey: ["secret-store", space, name],
@@ -68,22 +67,24 @@ export const storeQuery = (api: Api, space: string, name: string) =>
     gcTime: 0,
   });
 
-export const ruleQuery = (api: Api, space: string, name: string) =>
+export const memberQuery = (api: Api, space: string, name: string) =>
   queryOptions({
-    queryKey: ["access-rule", space, name],
-    queryFn: ({ signal }) => api.accessRules(space).read(name, signal),
+    queryKey: ["member", space, name],
+    queryFn: ({ signal }) => api.members(space).read(name, signal),
     staleTime: Infinity,
     gcTime: 0,
   });
 
 // What those who only read something see of it: as the list has it, which
 // follows its changes, or as it was read alone until the list has it. There
-// is none once the list, read since, has it no longer.
-export function latest<Kept extends { name: string }>(
+// is none once the list, read since, has it no longer. nameOf tells their names.
+export function latest<Kept>(
   list: { data: Kept[]; dataUpdatedAt: number },
   one: { data: Versioned<Kept>; dataUpdatedAt: number },
+  nameOf = (kept: Kept) => (kept as { name: string }).name,
 ): Kept | undefined {
-  const listed = list.data.find(({ name }) => name === one.data.value.name);
+  const name = nameOf(one.data.value);
+  const listed = list.data.find((kept) => nameOf(kept) === name);
   if (listed) return listed;
   return list.dataUpdatedAt > one.dataUpdatedAt ? undefined : one.data.value;
 }

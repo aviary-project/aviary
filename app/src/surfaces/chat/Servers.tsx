@@ -4,7 +4,7 @@ import { ChevronDown, Plug, Search } from "lucide-react";
 import { useRef, useState } from "react";
 import type { Agent, McpServer, Session } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
-import { actsIn } from "../../shell/roles.ts";
+import { actsIn, editsIn } from "../../shell/roles.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { byName } from "../../ui/lists.ts";
 import menu from "../../ui/menu.module.css";
@@ -33,9 +33,9 @@ export function Servers({
 }) {
   const api = useApi();
   const me = useMe();
-  const role = useSpace()?.role;
+  const of = useSpace();
   const changes =
-    !session.ended_at && actsIn(me, session) && (me.admin || role === "editor");
+    !session.ended_at && actsIn(me, session) && !!of && editsIn(me, of);
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [find, setFind] = useState("");

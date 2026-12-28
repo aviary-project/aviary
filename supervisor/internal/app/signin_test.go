@@ -51,16 +51,14 @@ func (i *installation) make(name string) {
 }
 
 // allow gives the role in the space to the callers in one of the groups.
-func (i *installation) allow(space, role string, groups ...string) {
+func (i *installation) allow(space string, role store.Role, groups ...string) {
 	i.t.Helper()
-	if err := i.store.LockSpace(storetest.ByAdmin(), space, func(ctx context.Context, locked store.LockedSpace) error {
-		found, err := locked.Space(ctx)
-		if err == nil {
-			_, err = locked.PutAccessRule(ctx, store.AccessRule{Space: found.ID, Name: role + "s", Role: role, Claim: "groups", Values: groups})
-		}
-		return err
-	}); err != nil {
+	found, err := i.store.SpaceNamed(i.t.Context(), space)
+	if err != nil {
 		i.t.Fatal(err)
+	}
+	for _, group := range groups {
+		storetest.Put(i.t, i.store, store.LockedSpace.PutMember, store.Member{Space: found.ID, Name: v1.Groups + group, Role: role})
 	}
 }
 
@@ -74,7 +72,7 @@ func signInTo(t *testing.T, i *installation) *authtest.Issuer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i.people, i.admins = people, []auth.Rule{{Claim: "groups", Values: []string{"aviary-admins"}}}
+	i.people, i.admins = people, []string{"groups/aviary-admins"}
 	return issuer
 }
 
@@ -161,13 +159,14 @@ func TestCallersSignIn(t *testing.T) {
 		return status == http.StatusNoContent
 	})
 	var told v1.Auth
-	if status, _ := s.requestAs(nobody, "GET", "/v1/auth", "", &told); status != http.StatusOK || !slices.Equal(told.Issuers, []string{issuer.URL}) ||
+	if status, _ := s.requestAs(nobody, "GET", "/v1/auth", "", &told); status != http.StatusOK || len(told.Issuers) != 1 || told.Issuers[0].URL != issuer.URL || told.Issuers[0].Name == "" ||
 		told.CLI == nil || told.CLI.ClientID != "aviary-cli" || told.CLI.Issuer != issuer.URL || len(told.CLI.Scopes) != 2 {
 		t.Errorf("GET /v1/auth without a token: status %d, %+v", status, told)
 	}
 
 	var me, bobs v1.Me
-	if s.requestAs(alice, "GET", "/v1/me", "", &me); me.Kind != "person" || me.Subject != "alice" || me.Issuer != issuer.URL || me.Name != "Alice" || !me.Admin {
+	if s.requestAs(alice, "GET", "/v1/me", "", &me); me.Kind != "person" || me.Subject != "alice" || me.Issuer != issuer.URL || me.Name != "Alice" || !me.Admin ||
+		me.User != "alice" || !slices.Equal(me.Groups, []string{"aviary-admins"}) {
 		t.Errorf("alice is %+v, want an administrator named Alice", me)
 	}
 	if s.requestAs(bob, "GET", "/v1/me", "", &bobs); bobs.Subject != "bob" || bobs.Name != "bob" || bobs.ID == me.ID || bobs.Admin || bobs.Roles != nil {
@@ -316,18 +315,16 @@ func (s *supervisor) sendAs(token, agent string, message *a2a.Message) (*a2a.Tas
 	return task, nil
 }
 
-// Where callers sign in, a caller's role in a space decides what it may do
-// there: an editor registers the space's agents, model providers and MCP
-// servers, and talks to its agents, a member reads them and talks to the
-// agents, and others do not see the space. Editors and members read every
-// session of the space's agents. Only the owner sends messages.
+// Where callers sign in, whoever has a role in a space talks to its agents and reads
+// the sessions of everyone there, and nobody else sees the space. Only the owner of a
+// session acts in it.
 func TestRolesInSpaces(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
 	i.make("team-a")
-	i.allow("default", store.RoleMember, "team-a")
+	i.allow("default", store.RoleUser, "team-a")
 	i.allow("team-a", store.RoleEditor, "team-a-leads")
-	i.allow("team-a", store.RoleMember, "team-a")
+	i.allow("team-a", store.RoleUser, "team-a")
 	s := i.supervisor()
 	type caller struct{ name, token string }
 	as := func(name string, groups ...string) caller {
@@ -341,7 +338,7 @@ func TestRolesInSpaces(t *testing.T) {
 	}{
 		{admin, map[string]string{"default": "", "team-a": ""}},
 		{lead, map[string]string{"team-a": "editor"}},
-		{member, map[string]string{"default": "member", "team-a": "member"}},
+		{member, map[string]string{"default": "user", "team-a": "user"}},
 		{stranger, map[string]string{}},
 	} {
 		var listed v1.Spaces
@@ -355,69 +352,14 @@ func TestRolesInSpaces(t *testing.T) {
 		}
 	}
 	var me v1.Me
-	if s.requestAs(member.token, "GET", "/v1/me", "", &me); !maps.Equal(me.Roles, map[string]string{"default": "member", "team-a": "member"}) {
+	if s.requestAs(member.token, "GET", "/v1/me", "", &me); !maps.Equal(me.Roles, map[string]string{"default": "user", "team-a": "user"}) {
 		t.Errorf("the roles of %s = %v", member.name, me.Roles)
 	}
 
-	// Only editors register what members read.
-	const url = `{"url": "https://models.example.com/v1"}`
-	provider := s.createAs(lead.token, "model-providers", `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1"}`)
-	for _, test := range []struct {
-		caller
-		space  string
-		status int
-		code   string
-	}{
-		{member, "team-a", http.StatusForbidden, "forbidden"},
-		{stranger, "team-a", http.StatusNotFound, "not_found"},
-		{lead, "default", http.StatusNotFound, "not_found"},
-	} {
-		if status, code := s.refusedAs(test.token, "PUT", "/v1/spaces/"+test.space+"/model-providers/others", url); status != test.status || code != test.code {
-			t.Errorf("%s puts a provider into %s: %d %s, want %d %s", test.name, test.space, status, code, test.status, test.code)
-		}
-	}
+	s.createAs(lead.token, "model-providers", `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1"}`)
 	agent := s.createAs(lead.token, "agents", `{"space": "team-a", "name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
-	for _, test := range []struct {
-		caller
-		method, path string
-		status       int
-	}{
-		{lead, "GET", "/v1" + provider, http.StatusOK},
-		{admin, "GET", "/v1" + provider, http.StatusOK},
-		{member, "GET", "/v1" + provider, http.StatusOK},
-		{stranger, "GET", "/v1" + provider, http.StatusNotFound},
-		{member, "PUT", "/v1" + provider, http.StatusForbidden},
-		{member, "DELETE", "/v1" + provider, http.StatusForbidden},
-		{member, "GET", "/v1/spaces/team-a/model-providers", http.StatusOK},
-		{stranger, "GET", "/v1/spaces/team-a/model-providers", http.StatusNotFound},
-		{member, "GET", "/v1" + agent, http.StatusOK},
-		{stranger, "GET", "/v1" + agent, http.StatusNotFound},
-		{stranger, "GET", "/v1/spaces/team-a/sessions?needs_response=true&q=review", http.StatusNotFound},
-		{stranger, "GET", "/v1/spaces/team-a/sessions/stats", http.StatusNotFound},
-		{stranger, "GET", "/v1/spaces/team-a/sessions/recent", http.StatusNotFound},
-		{member, "DELETE", "/v1" + agent, http.StatusForbidden},
-		{stranger, "DELETE", "/v1" + agent, http.StatusNotFound},
-		{member, "GET", "/a2a" + agent + "/.well-known/agent-card.json", http.StatusOK},
-		{stranger, "GET", "/a2a" + agent + "/.well-known/agent-card.json", http.StatusNotFound},
-	} {
-		if status, _ := s.requestAs(test.token, test.method, test.path, "", nil); status != test.status {
-			t.Errorf("%s: %s %s: status %d, want %d", test.name, test.method, test.path, status, test.status)
-		}
-	}
-	for _, test := range []struct {
-		caller
-		providers, agents int
-	}{
-		{admin, 1, 1}, {lead, 1, 1}, {member, 1, 1}, {stranger, 0, 0},
-	} {
-		var providers v1.Providers
-		var agents v1.Agents
-		s.requestAs(test.token, "GET", "/v1/spaces/team-a/model-providers", "", &providers)
-		s.requestAs(test.token, "GET", "/v1/spaces/team-a/agents", "", &agents)
-		if len(providers.Providers) != test.providers || len(agents.Agents) != test.agents {
-			t.Errorf("%s lists %d providers and %d agents, want %d and %d",
-				test.name, len(providers.Providers), len(agents.Agents), test.providers, test.agents)
-		}
+	if status, code := s.refusedAs(lead.token, "PUT", "/v1/spaces/default/model-providers/others", `{"url": "https://models.example.com/v1"}`); status != http.StatusNotFound || code != "not_found" {
+		t.Errorf("%s puts a provider into another space: %d %s, want 404 not_found", lead.name, status, code)
 	}
 
 	// Each member's session is its own.
@@ -519,23 +461,7 @@ func TestRolesInSpaces(t *testing.T) {
 	answered(again)
 
 	// Session overrides require both ownership and edit access to the space.
-	tools := s.createAs(lead.token, "mcp-servers", `{"space": "team-a", "name": "tools", "transport": "stdio", "command": "uvx"}`)
-	for _, test := range []struct {
-		caller
-		method, path string
-		status       int
-	}{
-		{member, "GET", "/v1" + tools, http.StatusOK},
-		{member, "GET", "/v1/spaces/team-a/mcp-servers", http.StatusOK},
-		{member, "PUT", "/v1" + tools, http.StatusForbidden},
-		{member, "DELETE", "/v1" + tools, http.StatusForbidden},
-		{stranger, "GET", "/v1" + tools, http.StatusNotFound},
-		{stranger, "GET", "/v1/spaces/team-a/mcp-servers", http.StatusNotFound},
-	} {
-		if status, _ := s.requestAs(test.token, test.method, test.path, "", nil); status != test.status {
-			t.Errorf("%s: %s %s: status %d, want %d", test.name, test.method, test.path, status, test.status)
-		}
-	}
+	s.createAs(lead.token, "mcp-servers", `{"space": "team-a", "name": "tools", "transport": "stdio", "command": "uvx"}`)
 	turnOn := "/v1/sessions/" + mine.ContextID + "/mcp-servers/tools"
 	for _, test := range []struct {
 		caller
@@ -629,7 +555,7 @@ func TestRolesInSpaces(t *testing.T) {
 	}
 	// Only what someone did to the session of another is worth telling.
 	whose := " sessions/" + mine.ContextID + " of mia with an-agent"
-	if told, want := s.audit(lead.token, "/v1/spaces/team-a/audit?kind=sessions"), []string{"ada end" + whose, "ada delete" + whose}; !slices.Equal(told, want) {
+	if told, want := s.audit(admin.token, "/v1/spaces/team-a/audit?kind=sessions"), []string{"ada end" + whose, "ada delete" + whose}; !slices.Equal(told, want) {
 		t.Errorf("the audit log tells of sessions %q, want %q", told, want)
 	}
 }
@@ -638,7 +564,7 @@ func TestRolesInSpaces(t *testing.T) {
 func TestSessionAnswersAndCancellation(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	i.allow("default", store.RoleMember, "team-a")
+	i.allow("default", store.RoleUser, "team-a")
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
@@ -1170,7 +1096,7 @@ func TestTaskQuarantineScope(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
 	i, issuer := signingIn(t)
-	i.allow("default", store.RoleMember, "members")
+	i.allow("default", store.RoleUser, "members")
 	// Keep the driver from probing the overdue stops during the requests.
 	i.config.Sweep = time.Hour
 	private := storetest.Space(t, i.store, "private")

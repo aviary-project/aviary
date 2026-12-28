@@ -30,7 +30,8 @@ test("opens the settings of a space beside its name: what it is, and what it has
   await waitFor(() => expect(row("Model providers")).toBe("Model providers4"));
   await waitFor(() => expect(row("MCP servers")).toBe("MCP servers24"));
 
-  expect(row("Members")).toBe("Members2 rules");
+  // Who uses it is for its owners to know.
+  expect(within(page).queryByText("Members")).toBeNull();
 
   // Its secret stores have a page of their own.
   await user.click(within(page).getByRole("link", { name: "2" }));
@@ -44,7 +45,7 @@ test("opens the settings of a space beside its name: what it is, and what it has
   ).toBe("page");
 });
 
-test("shows a member what a space is, without what only its editors check", async () => {
+test("shows a user what a space is, without what only its editors check", async () => {
   const user = userEvent.setup();
   const requests: string[] = [];
   const send: Fetch = (input, init) => {
@@ -56,9 +57,7 @@ test("shows a member what a space is, without what only its editors check", asyn
   expect(within(page).getByText("Name").parentElement!.textContent).toBe(
     "Namedefault",
   );
-  // Who else uses it is for its editors to know.
-  expect(within(page).queryByText("Members")).toBeNull();
-  expect(within(page).getByText("Member")).toBeTruthy();
+  expect(within(page).getByText("User")).toBeTruthy();
   expect(await within(page).findByText("None")).toBeTruthy();
   await user.click(sidebar().getByRole("link", { name: "Connections" }));
   await screen.findByRole("region", { name: "Model providers" });

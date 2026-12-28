@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -48,34 +48,61 @@ type Identity struct {
 	Issuer, Subject string
 }
 
-// Person returns the principal of the identity, which it adds if there is none,
-// with the name from now on.
-func (s *Store) Person(ctx context.Context, who Identity, name string) (Principal, error) {
-	name = strings.ReplaceAll(name, "\x00", "")
+// SignIn is what a token of an identity provider tells of a person.
+type SignIn struct {
+	Identity
+	// Username and Groups are the person's user name and groups there, and Name is
+	// what clients show.
+	Username, Name string
+	Groups         []string
+	Issued         time.Time
+	// Member is the name of the members that are the user.
+	Member string
+	// Replaces is the issuer in whose place the token's is, or empty.
+	Replaces string
+}
+
+// Person returns the principal whose token tells the sign-in, which it adds if there
+// is none. What the token tells replaces what an earlier one did.
+func (s *Store) Person(ctx context.Context, by SignIn) (Principal, error) {
+	groups := append([]string{}, by.Groups...)
 	for {
-		row, err := s.queries.FindPerson(ctx, db.FindPersonParams{Issuer: who.Issuer, Subject: who.Subject})
-		if err == nil {
-			if row.Name != name {
-				err = s.queries.RenamePrincipal(ctx, db.RenamePrincipalParams{ID: row.ID, Name: name})
-			}
-			return Principal{ID: row.ID, Kind: v1.KindPerson, Name: name}, err
-		}
+		row, err := s.queries.SignIn(ctx, db.SignInParams{
+			Issuer: by.Issuer, Subject: by.Subject, Username: by.Username, Name: by.Name, Groups: groups, IssuedAt: by.Issued, Member: by.Member,
+		})
 		if !errors.Is(err, pgx.ErrNoRows) {
-			return Principal{}, err
+			return Principal{ID: row.ID, Kind: v1.KindPerson, Name: row.Name}, err
 		}
 		id, err := uuid.NewV7()
 		if err != nil {
 			return Principal{}, err
 		}
-		added, err := s.queries.AddPerson(ctx, db.AddPersonParams{Issuer: who.Issuer, Subject: who.Subject, ID: id, Name: name})
-		if err != nil {
-			return Principal{}, err
-		}
-		if added != 0 {
-			return Principal{ID: id, Kind: v1.KindPerson, Name: name}, nil
+		id, err = s.queries.AddPerson(ctx, db.AddPersonParams{
+			Issuer: by.Issuer, Subject: by.Subject, ID: id, Username: by.Username, Name: by.Name, Groups: groups, IssuedAt: by.Issued,
+			Member: by.Member, Replaces: by.Replaces,
+		})
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return Principal{ID: id, Kind: v1.KindPerson, Name: by.Name}, err
 		}
 		// Another request has added the person since. No one is ever removed.
 	}
+}
+
+// Username is a user name at an identity provider.
+type Username struct{ Issuer, Name string }
+
+// PersonKnownAs returns who signed in last under one of the user names, or a zero
+// principal if no one did.
+func (h holdings) PersonKnownAs(ctx context.Context, any []Username) (Principal, error) {
+	var issuers, usernames []string
+	for _, one := range any {
+		issuers, usernames = append(issuers, one.Issuer), append(usernames, one.Name)
+	}
+	row, err := h.queries.PersonKnownAs(ctx, db.PersonKnownAsParams{Issuers: issuers, Usernames: usernames})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Principal{}, nil
+	}
+	return Principal(row), err
 }
 
 // Principals returns the principals with the IDs, by ID. uuid.Nil has none.

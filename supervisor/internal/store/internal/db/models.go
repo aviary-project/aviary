@@ -5,20 +5,54 @@
 package db
 
 import (
+	"database/sql/driver"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 )
 
-type AccessRule struct {
-	SpaceID     uuid.UUID
-	Name        string
-	Role        string
-	Claim       string
-	ClaimValues []string
-	Declared    bool
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+type SpaceRole string
+
+const (
+	SpaceRoleUser   SpaceRole = "user"
+	SpaceRoleEditor SpaceRole = "editor"
+	SpaceRoleOwner  SpaceRole = "owner"
+)
+
+func (e *SpaceRole) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = SpaceRole(s)
+	case string:
+		*e = SpaceRole(s)
+	default:
+		return fmt.Errorf("unsupported scan type for SpaceRole: %T", src)
+	}
+	return nil
+}
+
+type NullSpaceRole struct {
+	SpaceRole SpaceRole
+	Valid     bool // Valid is true if SpaceRole is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullSpaceRole) Scan(value interface{}) error {
+	if value == nil {
+		ns.SpaceRole, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.SpaceRole.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullSpaceRole) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.SpaceRole), nil
 }
 
 type Agent struct {
@@ -68,6 +102,17 @@ type McpServer struct {
 	Declared  bool
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+type Member struct {
+	SpaceID     uuid.UUID
+	Name        string
+	Role        SpaceRole
+	PrincipalID *uuid.UUID
+	Resource    *string
+	AddedBy     *uuid.UUID
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 type Principal struct {
@@ -145,18 +190,6 @@ type Space struct {
 	CreatedAt time.Time
 	DeletedAt *time.Time
 	EmptiedAt *time.Time
-}
-
-type SpaceAccess struct {
-	ID        uuid.UUID
-	Name      string
-	Atespace  string
-	Declared  bool
-	Editable  []string
-	CreatedAt time.Time
-	DeletedAt *time.Time
-	EmptiedAt *time.Time
-	Access    []byte
 }
 
 type Turn struct {

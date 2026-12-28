@@ -69,6 +69,11 @@ interface Provider {
   };
 }
 
+// The provider with which the app signs people in: that of the client which the
+// server names for command-line tools, or the first that it takes tokens of.
+const issuerOf = ({ issuers, cli }: Auth) =>
+  issuers.find(({ url }) => url === cli?.issuer) ?? issuers[0];
+
 // The names under which the platform holds a sign-in.
 const KEY = "aviary.key";
 const TOKENS = "aviary.tokens";
@@ -77,8 +82,9 @@ const SIGNED_OUT = "aviary.signed-out";
 const REFUSED = "aviary.refused";
 
 export class SignIn {
-  // Whether the installation has an identity provider, once the server told.
-  byProvider = false;
+  // What the installation calls the identity provider with which people sign in, once
+  // the server told, if there is one.
+  provider?: string;
   readonly #platform: Platform;
   readonly #lost: () => void;
   #asked?: Promise<Auth>;
@@ -119,7 +125,7 @@ export class SignIn {
     await this.auth();
     if (this.#key() !== null) return;
     // Of a provider that the installation had.
-    if (!this.byProvider) this.#platform.secrets.write(TOKENS, null);
+    if (!this.provider) this.#platform.secrets.write(TOKENS, null);
     const tokens = this.#tokens();
     if (tokens && !expired(tokens)) {
       // A window that was loaded again has the token from before.
@@ -131,7 +137,7 @@ export class SignIn {
     const refused = secrets.read(REFUSED);
     if (refused) throw new SignInError(refused);
     if (secrets.read(SIGNED_OUT)) throw new SignedOut();
-    if (this.byProvider) return this.begin(back);
+    if (this.provider) return this.begin(back);
   }
 
   // Signs in with the key, if the server takes it: for as long as the window, or
@@ -397,7 +403,7 @@ export class SignIn {
     return (this.#asked ??= new Api(this.#platform.server, this.#reach)
       .auth()
       .then((auth) => {
-        this.byProvider = auth.issuers.length > 0;
+        this.provider = issuerOf(auth)?.name;
         return auth;
       })
       .catch((error: unknown) => {
@@ -413,14 +419,13 @@ export class SignIn {
     }));
   }
 
-  // The provider is that of the client which the server names for
-  // command-line tools, or the first that it takes tokens of. The app asks
-  // for the scopes of that client, but not for a token that outlives the
-  // person's session with the provider, unless the platform names it so.
+  // The app asks for the scopes of the client which the server names for
+  // command-line tools, but not for a token that outlives the person's session
+  // with the provider, unless the platform names it so.
   async #discover(): Promise<Provider> {
     const auth = await this.auth();
     const named = await this.#platform.client();
-    const issuer = auth.cli?.issuer ?? auth.issuers[0];
+    const issuer = issuerOf(auth)?.url;
     const id = named.client_id ?? auth.cli?.client_id;
     if (!issuer || !id) {
       throw new SignInError("The server names no client to sign in with.");

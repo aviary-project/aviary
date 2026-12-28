@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, expect, test } from "vitest";
 import { exampleFetch } from "./example/fetch.ts";
-import { accessRules, me, spaces } from "./example/installation.ts";
+import { me, members, spaces } from "./example/installation.ts";
 import { approve } from "./example/provider.ts";
 import type { Fetch } from "./platform/platform.ts";
 import {
@@ -38,7 +38,7 @@ test("opens the first space, and names who is signed in", async () => {
     await screen.findByRole("region", { name: "점심 메뉴 추천" }),
   ).toBeTruthy();
   expect(history.location.pathname).toMatch(/^\/s\/default\/chat\/[0-9a-f-]+$/);
-  expect(await said(user)).toBe("Ada KimMember of default");
+  expect(await said(user)).toBe("Ada KimUser of default");
 });
 
 test("goes to another space: to its chats from a chat, and to the same page from another page", async () => {
@@ -196,7 +196,7 @@ test("has whoever may create spaces create the first one", async () => {
   const user = userEvent.setup();
   me.admin = true;
   spaces.splice(0);
-  accessRules.splice(0);
+  members.splice(0);
   const { history } = open("/");
   await user.click(await screen.findByRole("button", { name: "New space" }));
   await user.type(
@@ -204,7 +204,7 @@ test("has whoever may create spaces create the first one", async () => {
     "default{Enter}",
   );
   // It has no members yet.
-  expect(await screen.findByText("No access rules yet")).toBeTruthy();
+  expect(await screen.findByText("No members yet")).toBeTruthy();
   expect(history.location.pathname).toBe("/s/default/manage/members");
   expect(screen.getByRole("combobox", { name: /default/ })).toBeTruthy();
 });
@@ -322,7 +322,7 @@ test("signs in with a key at an address of its own where there is an identity pr
     send: keyed({ provider: true }),
   });
   expect(
-    await screen.findByRole("button", { name: "Continue with SSO" }),
+    await screen.findByRole("button", { name: "Continue with Example" }),
   ).toBeTruthy();
   expect(left).toEqual([]);
   await withKey(user, masterKey);
@@ -365,7 +365,7 @@ test("signs out, and in again as whom the provider asks for", async () => {
   await user.click(await screen.findByRole("button", { name: "Ada Kim" }));
   await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
   expect(
-    await screen.findByRole("button", { name: "Continue with SSO" }),
+    await screen.findByRole("button", { name: "Continue with Example" }),
   ).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Ada Kim" })).toBeNull();
   expect(left).toHaveLength(1);
@@ -374,7 +374,7 @@ test("signs out, and in again as whom the provider asks for", async () => {
   close();
   const again = open("/s/payments/agents", { on });
   await user.click(
-    await screen.findByRole("button", { name: "Continue with SSO" }),
+    await screen.findByRole("button", { name: "Continue with Example" }),
   );
   expect(await screen.findByRole("button", { name: "Ada Kim" })).toBeTruthy();
   expect(again.left).toHaveLength(1);
@@ -398,7 +398,9 @@ test("says why the provider did not sign the person in, and tries again", async 
     "The identity provider refused: access_denied",
   );
   allowed = true;
-  await user.click(screen.getByRole("button", { name: "Continue with SSO" }));
+  await user.click(
+    screen.getByRole("button", { name: "Continue with Example" }),
+  );
   expect(await screen.findByRole("button", { name: "Ada Kim" })).toBeTruthy();
   expect(left).toHaveLength(2);
 });

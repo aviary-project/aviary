@@ -7,9 +7,9 @@ import { limited } from "./limited.ts";
 
 // How people sign in to the API.
 export interface Auth {
-  // The identity providers whose tokens the API takes. Without one, it takes
-  // only keys.
-  issuers: string[];
+  // The identity providers whose tokens the API takes, and what to call them.
+  // Without one, it takes only keys.
+  issuers: { name: string; url: string }[];
   // The client of one of them with which command-line tools sign people
   // in, if the installation names one.
   cli?: { issuer: string; client_id: string; scopes?: string[] };
@@ -29,6 +29,9 @@ export interface Me extends Principal {
   // Of a person, the identity provider, and their ID there.
   issuer?: string;
   subject?: string;
+  // The user name and the groups by which spaces name a person among their members.
+  user?: string;
+  groups?: string[];
   // True for administrators, who may do everything.
   admin: boolean;
   // The caller's roles, by the names of the spaces in which it has one.
@@ -37,12 +40,14 @@ export interface Me extends Principal {
   working?: boolean;
 }
 
-export type Role = "editor" | "member";
+// What a member of a space may do there. Each may do what the ones before may.
+export const roles = ["user", "editor", "owner"] as const;
+export type Role = (typeof roles)[number];
 
 // The kinds of what a space holds, each with that of the Kubernetes resources
 // that can declare one.
 export const kinds = {
-  access_rules: "AccessRule",
+  members: "Member",
   secret_stores: "SecretStore",
   model_providers: "ModelProvider",
   mcp_servers: "MCPServer",
@@ -56,7 +61,7 @@ export interface Space {
   // Whether a Space resource declares the space, which is then changed and
   // deleted only there.
   declared?: boolean;
-  // The kinds that the space's editors change. Only resources change the others.
+  // The kinds that people change by hand. Only resources change the others.
   editable: Kind[];
   // The caller's role in the space. An administrator may have none.
   role?: Role;
@@ -71,18 +76,28 @@ interface Registered {
   updated_at: string;
 }
 
-// Who has a role in a space: those whose token of the identity provider has one of
-// the values in the claim.
-export interface AccessRule extends Registered {
+// A person or a service with a role in a space, by the user name, or a group whose
+// people have the role.
+export interface Member {
+  user?: string;
+  group?: string;
   role: Role;
-  claim: string;
-  values: string[];
+  // Who the user is, once they signed in.
+  person?: Principal;
+  // Whether a resource declares the member, who is then changed only there.
+  declared?: boolean;
+  // Who added the member by hand.
+  added_by?: Principal;
+  created_at: string;
+  updated_at: string;
 }
 
-export type AccessRuleDraft = Pick<
-  AccessRule,
-  "name" | "role" | "claim" | "values"
->;
+export type MemberDraft = Pick<Member, "user" | "group" | "role">;
+
+// The name of a member, whose first part tells what it is: groups/leads is the group
+// leads.
+export const memberName = ({ user, group }: MemberDraft): string =>
+  group ? `groups/${group}` : `users/${user}`;
 
 // A secret store of a space, whose keys the values of the space's providers
 // and MCP servers can name: where the server is, the mount of its secrets
@@ -991,8 +1006,14 @@ export class Api {
   }
 
   // What a space holds. Deleting an agent stops its turns and ends its sessions.
-  accessRules(space: string): Held<AccessRule, AccessRuleDraft> {
-    return this.#held(space, "access-rules");
+  members(space: string): Held<Member, MemberDraft> {
+    // Only the first slash of a name parts it.
+    const at = (name: string) =>
+      name
+        .split(/\/(.*)/s, 2)
+        .map(encodeURIComponent)
+        .join("/");
+    return this.#held(space, "members", memberName, at);
   }
   secretStores(
     space: string,
@@ -1009,12 +1030,16 @@ export class Api {
     return this.#held(space, "mcp-servers");
   }
 
-  #held<Kept, Draft extends { name: string }, Found>(
+  // What a space holds of the kind, of which nameOf tells the name of a draft, and at
+  // the path of a name.
+  #held<Kept, Draft extends object, Found>(
     space: string,
     kind: string,
+    nameOf = (draft: Draft) => (draft as { name: string }).name,
+    at: (name: string) => string = encodeURIComponent,
   ): Endpoints<Kept, Draft, Found> {
     const all = `/v1/spaces/${encodeURIComponent(space)}/${kind}`;
-    const one = (name: string) => `${all}/${encodeURIComponent(name)}`;
+    const one = (name: string) => `${all}/${at(name)}`;
     return {
       list: async (signal) => {
         const answer = await this.#get<Record<string, Kept[]>>(all, signal);
@@ -1022,9 +1047,9 @@ export class Api {
       },
       read: (name, signal) => this.#read(one(name), signal),
       register: (body) =>
-        this.#send("PUT", one(body.name), { body, unless: true }),
+        this.#send("PUT", one(nameOf(body)), { body, unless: true }),
       replace: (body, version) =>
-        this.#send("PUT", one(body.name), { body, version }),
+        this.#send("PUT", one(nameOf(body)), { body, version }),
       delete: (name, version) => this.#send("DELETE", one(name), { version }),
       check: (name, signal) =>
         this.#send("POST", `${one(name)}/check`, { signal }),

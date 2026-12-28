@@ -190,8 +190,8 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
 	s := i.supervisor()
 	i.make("team-b")
-	i.allow("default", store.RoleMember, "team-a")
-	i.allow("team-b", store.RoleMember, "team-b")
+	i.allow("default", store.RoleUser, "team-a")
+	i.allow("team-b", store.RoleUser, "team-b")
 	as := func(name string, claims map[string]any) string {
 		claims["sub"] = name
 		return people.TokenWith(t, claims)

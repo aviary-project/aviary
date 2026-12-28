@@ -181,7 +181,7 @@ func (a *api) respondSession(w http.ResponseWriter, r *http.Request, session sto
 
 // listSessions lists the agent's sessions, as respondSessions does.
 func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
-	agent, err := a.agent(r, memberRole)
+	agent, err := a.agent(r, readSessions)
 	if err != nil {
 		return err
 	}
@@ -210,7 +210,7 @@ func (a *api) listSpaceSessions(w http.ResponseWriter, r *http.Request) error {
 // respondNamedSessions responds with the sessions of the space that the
 // request names by their IDs. One that is not there is left out.
 func (a *api) respondNamedSessions(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.spaceAs(r, memberRole)
+	space, err := a.spaceAs(r, readSessions)
 	if err != nil {
 		return err
 	}
@@ -234,7 +234,7 @@ func (a *api) respondNamedSessions(w http.ResponseWriter, r *http.Request) error
 // sessionAgents restricts both the list and its statistics to the same
 // agents, after checking access to the space.
 func (a *api) sessionAgents(r *http.Request) ([]uuid.UUID, error) {
-	space, err := a.spaceAs(r, memberRole)
+	space, err := a.spaceAs(r, readSessions)
 	if err != nil {
 		return nil, err
 	}
@@ -374,13 +374,14 @@ func (a *api) respondSessionList(w http.ResponseWriter, r *http.Request, session
 // errNotOwner refuses to act in a session to a caller who may only read it.
 var errNotOwner = refusal(http.StatusForbidden, "forbidden", "only the session's owner may do this")
 
-// session returns the session that the path names, if the caller may read
-// it: an editor or a member of its agent's space, or an administrator.
+// session returns the session that the path names, if the caller may read it.
 func (a *api) session(r *http.Request) (store.Session, error) {
-	return a.sessionFor(r, memberRole)
+	return a.sessionFor(r, readSessions)
 }
 
-func (a *api) sessionFor(r *http.Request, need role) (store.Session, error) {
+// sessionFor returns the session that the path names, if the caller may do that in
+// the space of its agent.
+func (a *api) sessionFor(r *http.Request, do act) (store.Session, error) {
 	id, err := pathID(r, "session")
 	if err != nil {
 		return store.Session{}, err
@@ -393,11 +394,11 @@ func (a *api) sessionFor(r *http.Request, need role) (store.Session, error) {
 	if err != nil {
 		return store.Session{}, err
 	}
-	return session, a.mayIn(r.Context(), agent.Space, need)
+	return session, a.mayIn(r.Context(), agent.Space, do)
 }
 
-func (a *api) ownedSession(r *http.Request, need role) (store.Session, error) {
-	session, err := a.sessionFor(r, need)
+func (a *api) ownedSession(r *http.Request, do act) (store.Session, error) {
+	session, err := a.sessionFor(r, do)
 	if err == nil && !a.owns(r.Context(), session) {
 		err = errNotOwner
 	}
@@ -437,21 +438,11 @@ func (a *api) listCalls(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	sees, err := a.spacesWith(ctx, memberRole)
+	seen, _, err := a.spacesTo(ctx, readSessions)
 	if err != nil {
 		return err
 	}
-	spaces, err := a.store.Spaces(ctx)
-	if err != nil {
-		return err
-	}
-	var seen []uuid.UUID
-	for _, space := range spaces {
-		if sees(space.ID) {
-			seen = append(seen, space.ID)
-		}
-	}
-	calls, err := a.store.Calls(ctx, session.ID, seen, before, limit)
+	calls, err := a.store.Calls(ctx, session.ID, each(seen, func(space store.Space) uuid.UUID { return space.ID }), before, limit)
 	if err != nil {
 		return err
 	}
@@ -482,7 +473,7 @@ const maxTitle = 200
 // replaceSession gives the session the title of the body, which is a
 // session, and returns it. A client changes nothing else of a session.
 func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.ownedSession(r, memberRole)
+	session, err := a.ownedSession(r, talk)
 	if err != nil {
 		return err
 	}
@@ -503,7 +494,7 @@ func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
 // setSessionMcpServer turns an MCP server of the space on or off for the
 // session's next turns, and returns the session.
 func (a *api) setSessionMcpServer(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.ownedSession(r, editorRole)
+	session, err := a.ownedSession(r, build)
 	if err != nil {
 		return err
 	}
@@ -527,7 +518,7 @@ func (a *api) setSessionMcpServer(w http.ResponseWriter, r *http.Request) error 
 // resetSessionMcpServers gives the session's next turns its agent's MCP
 // servers again, and returns the session.
 func (a *api) resetSessionMcpServers(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.ownedSession(r, editorRole)
+	session, err := a.ownedSession(r, build)
 	if err != nil {
 		return err
 	}

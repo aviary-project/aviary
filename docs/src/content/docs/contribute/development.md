@@ -57,7 +57,7 @@ You can add more to the cluster:
 `make keycloak` installs Aviary again with the values in
 `hack/kind/keycloak-values.yaml`, after `make deploy`, which installs it
 without an identity provider. Each user's password is its name: alice administers the
-installation, and in the space `default` bob is an editor and carol a member.
+installation, and in the space `default` bob is an editor and carol a user.
 dave has no role. Sign in as one of them on the page that this shows:
 
 ```bash

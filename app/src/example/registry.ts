@@ -2,13 +2,13 @@
 // API lists, registers, replaces, deletes and checks it for a space's
 // editors, and the secret stores of the spaces.
 import {
-  type AccessRuleDraft,
   type AgentDraft,
   type Check,
   type Header,
   type Kind as KindName,
   kinds as resources,
   type McpServerDraft,
+  type MemberDraft,
   type ProviderDraft,
   type SecretStore,
   type SecretStoreDraft,
@@ -20,10 +20,11 @@ import { stopped } from "./a2a.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { tell } from "./events.ts";
 import {
-  accessRules,
+  ada,
   agents,
   mcpServers,
   me,
+  members,
   missingKeys,
   providers,
   secretStores,
@@ -36,9 +37,9 @@ interface Kept {
   space: string;
   name: string;
   declared?: boolean;
+  user?: string;
+  group?: string;
   role?: string;
-  claim?: string;
-  values?: string[];
   vault?: SecretStore["vault"];
   transport?: string;
   url?: string;
@@ -57,7 +58,10 @@ interface Kind<Draft> {
   event: string;
   ofSpace?: boolean;
   // What the API keeps of a draft beside its names, or its refusal of the draft.
-  taken: (draft: Draft) => Omit<Kept, "space" | "name"> | Response;
+  taken: (
+    draft: Draft,
+    name: string,
+  ) => Omit<Kept, "space" | "name"> | Response;
   // What deleting one does besides.
   gone?: (kept: Kept) => void;
   // What a check of a draft finds, and of one that is kept if that is another.
@@ -70,19 +74,23 @@ const kinds: Record<
   | Kind<ProviderDraft>
   | Kind<McpServerDraft>
   | Kind<AgentDraft>
-  | Kind<AccessRuleDraft>
+  | Kind<MemberDraft>
   | Kind<SecretStoreDraft>
 > = {
-  "access-rules": {
-    all: accessRules,
-    event: "access_rule",
+  members: {
+    all: members,
+    event: "member",
     ofSpace: true,
-    taken: ({ role, claim, values }: AccessRuleDraft) => {
-      if (!claim || !values.length)
-        return refused(400, "invalid", "a rule needs a claim and values");
-      return { role, claim, values };
+    taken: ({ role }: MemberDraft, name) => {
+      const [kind, who] = name.split(/\/(.*)/s);
+      return {
+        ...(kind === "groups" ? { group: who } : { user: who }),
+        ...(name === `users/${me.user}` && { person: ada }),
+        role,
+        added_by: ada,
+      };
     },
-  } satisfies Kind<AccessRuleDraft>,
+  } satisfies Kind<MemberDraft>,
   "secret-stores": {
     all: secretStores,
     event: "secret_store",
@@ -211,7 +219,7 @@ export const register: Handler = (url, init) => {
     });
   }
   const asked =
-    /^\/v1\/spaces\/([^/]+)\/(access-rules|secret-stores|model-providers|mcp-servers|agents)(?:\/([^/]+?))?(\/check)?$/.exec(
+    /^\/v1\/spaces\/([^/]+)\/(members|secret-stores|model-providers|mcp-servers|agents)(?:\/((?:(?:users|groups)\/)?[^/]+?))?(\/check)?$/.exec(
       url.pathname,
     );
   if (!asked) return null;
@@ -223,7 +231,8 @@ export const register: Handler = (url, init) => {
   if (!of) return notFound(`no space named "${space}" that you may use`);
   const listed = asked[2]!.replaceAll("-", "_") as KindName;
   const agent = listed === "agents";
-  if (listed === "access_rules" && !edits(space)) return forbidden();
+  const member = listed === "members";
+  if (member && !owns(space)) return forbidden();
   const kind = kinds[asked[2]!] as Kind<ProviderDraft & McpServerDraft>;
   if (method === "GET" && !name) {
     const all = kind.all
@@ -276,13 +285,20 @@ export const register: Handler = (url, init) => {
   }
   if (locked) return locked;
   if (
-    listed === "access_rules" &&
+    member &&
     !me.admin &&
-    [had, method === "PUT" ? body() : undefined].some(
-      (rule) => (rule as Kept | undefined)?.role === "editor",
+    had?.role === "owner" &&
+    (method === "DELETE" || (body() as { role?: string }).role !== "owner") &&
+    !kind.all.some(
+      (other) =>
+        other.space === space && other !== had && other.role === "owner",
     )
   )
-    return refused(403, "forbidden", "only administrators decide on editors");
+    return refused(
+      403,
+      "forbidden",
+      "only an administrator removes the last owner of a space, or gives them another role",
+    );
   const told = (event: string, data: object) =>
     kind.ofSpace ? tell(space, "space", of) : tell(space, event, data);
   if (method === "PUT") {
@@ -290,7 +306,7 @@ export const register: Handler = (url, init) => {
       return refused(412, "exists", "there is one of the name already");
     }
     if (changed) return changed;
-    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name)) {
+    if (!member && !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name)) {
       return refused(400, "invalid", "a name has letters, digits and dashes");
     }
     const draft = body();
@@ -307,7 +323,7 @@ export const register: Handler = (url, init) => {
         "a stored value must be given again: where it goes has changed",
       );
     }
-    const kept = kind.taken(draft);
+    const kept = kind.taken(draft, name);
     if (kept instanceof Response) return kept;
     const { harness } = (had ?? {}) as { harness?: string };
     if (harness && draft.harness && draft.harness !== harness) {
@@ -376,9 +392,9 @@ function version(kept: Kept): string {
   return `"${Date.parse(kept.updated_at ?? "") * 1000}"`;
 }
 
-function edits(space: string): boolean {
-  return me.admin || me.roles?.[space] === "editor";
-}
+const edits = (space: string) => owns(space) || me.roles?.[space] === "editor";
+
+const owns = (space: string) => me.admin || me.roles?.[space] === "owner";
 
 // The refusal of what an endpoint at a URL lacks, if the API would not
 // take it.

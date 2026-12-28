@@ -59,7 +59,7 @@ export function SignInPage({
             {said(failed)}
           </p>
         )}
-        {signIn.byProvider && (
+        {signIn.provider && (
           <>
             <Button
               tone="primary"
@@ -69,7 +69,7 @@ export function SignInPage({
                   .catch(setStopped)
               }
             >
-              Continue with SSO
+              Continue with {signIn.provider}
             </Button>
             <span className={styles.or}>or with a key</span>
           </>
@@ -98,7 +98,7 @@ export function SignInPage({
         </label>
         <Button
           type="submit"
-          tone={signIn.byProvider ? undefined : "primary"}
+          tone={signIn.provider ? undefined : "primary"}
           disabled={busy || !key.trim()}
         >
           Sign in with the key

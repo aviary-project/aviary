@@ -17,7 +17,7 @@ import {
   type Turn,
   waits,
 } from "../client/api.ts";
-import { actsIn, isMe, manages } from "../shell/roles.ts";
+import { actsIn, editsIn, isMe, manages } from "../shell/roles.ts";
 import { ended } from "../client/turn.ts";
 import { startOf } from "../surfaces/usage/period.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
@@ -880,11 +880,8 @@ function serve(
 ): Response {
   const agent = agentOf(session);
   if (!agent) return notFound("no such session");
-  if (
-    !actsIn(me, session) ||
-    (!me.admin && me.roles?.[agent.space] !== "editor")
-  )
-    return forbidden();
+  const of = spaces.find(({ name }) => name === agent.space)!;
+  if (!actsIn(me, session) || !editsIn(me, of)) return forbidden();
   if (session.ended_at) {
     return refused(409, "session_ended", "the session has ended");
   }

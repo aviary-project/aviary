@@ -21,7 +21,10 @@ function store(): Store {
 // tokens and the keys that takes says it does, and with added, as if the app's
 // server had a key, requests that come with none.
 function world({
-  auth = { issuers: [issuer], cli: { issuer, client_id: "aviary-cli" } },
+  auth = {
+    issuers: [{ name: "Example", url: issuer }],
+    cli: { issuer, client_id: "aviary-cli" },
+  },
   takes = () => true,
   added = false,
   lifetime = 3600,
@@ -155,7 +158,7 @@ test("sends requests as they are where there is no provider, for the app's serve
   // What a person signed in with before the provider went.
   w.platform.secrets.write("aviary.tokens", '{"access":"left","taken":true}');
   await signIn.ready("/");
-  expect(signIn.byProvider).toBe(false);
+  expect(signIn.provider).toBeUndefined();
   expect(signIn.signedIn).toBe(false);
   await signIn.fetch(`${server}/v1/me`);
   expect(w.sent).toEqual([null]);
@@ -294,7 +297,11 @@ test.each([
 ])("signs in as the platform names, $named, and the server else", async (c) => {
   const w = world({
     auth: {
-      issuers: [issuer],
+      // The app signs people in with the provider of the client.
+      issuers: [
+        { name: "Another", url: "https://another.example.com" },
+        { name: "Example", url: issuer },
+      ],
       cli: {
         issuer,
         client_id: "aviary-cli",
@@ -303,7 +310,8 @@ test.each([
     },
   });
   w.platform.client = async () => c.named;
-  await signedIn(w);
+  const signIn = await signedIn(w);
+  expect(signIn.provider).toBe("Example");
   expect(Object.fromEntries(w.left[0]!.searchParams)).toMatchObject(c.asked);
 });
 
@@ -697,7 +705,7 @@ test("says why the provider did not sign the person in", async () => {
 });
 
 test("says that the server names no client to sign in with", async () => {
-  const w = world({ auth: { issuers: [issuer] } });
+  const w = world({ auth: { issuers: [{ name: "Example", url: issuer }] } });
   await expect(w.signIn().ready("/")).rejects.toThrow(
     "The server names no client to sign in with.",
   );

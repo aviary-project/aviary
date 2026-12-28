@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -19,9 +20,9 @@ import (
 )
 
 // The resources that declare what the space of their namespace holds, each what
-// has its name.
+// has its name, but for a Member, which names the member that it declares.
 var (
-	AccessRules    = declaring("accessrules")
+	Members        = declaring("members")
 	SecretStores   = declaring("secretstores")
 	ModelProviders = declaring("modelproviders")
 	McpServers     = declaring("mcpservers")
@@ -33,7 +34,7 @@ func declaring(plural string) schema.GroupVersionResource {
 }
 
 // kinds are the kinds of what spaces hold.
-var kinds = []kind{accessRules, secretStores, modelProviders, mcpServers, agents}
+var kinds = []kind{members, secretStores, modelProviders, mcpServers, agents}
 
 // Kind names a kind of what spaces hold: by the kind of its resources, as in
 // "ModelProvider", and as the API lists it, as in "model_providers".
@@ -103,6 +104,7 @@ type change struct {
 // holder tells what spaces hold. It is implemented by *store.Store and by
 // store.LockedSpace.
 type holder interface {
+	Members(ctx context.Context, space uuid.UUID) ([]store.Member, error)
 	SecretStores(ctx context.Context, space uuid.UUID) ([]store.SecretStore, error)
 	Providers(ctx context.Context, space uuid.UUID) ([]store.Provider, error)
 	McpServers(ctx context.Context, space uuid.UUID) ([]store.McpServer, error)
@@ -113,7 +115,8 @@ type holder interface {
 type kindOf[T any] struct {
 	of   schema.GroupVersionResource
 	kind Kind
-	// names returns why none can have the name, if none can.
+	// names returns why nothing can have the name of a resource, if nothing can. It is
+	// nil for a kind of which a resource names what it declares.
 	names func(name string) error
 	// declares returns what the resource declares in the space, or why it cannot be
 	// read.
@@ -126,7 +129,10 @@ type kindOf[T any] struct {
 	holds func(holds holder, ctx context.Context, space store.Space) ([]T, error)
 	// facts returns the name of a T, and whether a resource declared it.
 	facts func(T) (name string, declared bool)
-	put   func(locked store.LockedSpace, ctx context.Context, declared T) (T, error)
+	// by returns the name of the resource that declared a T, or "" if none did. It is
+	// nil for a kind of which a resource declares what has its name.
+	by  func(T) string
+	put func(locked store.LockedSpace, ctx context.Context, declared T) (T, error)
 	// drop is what becomes of what a resource declared, once none does. If it
 	// could not be made again as it was, that is not to delete it, which deletes
 	// does then, but only for a resource that is being deleted. The resources of
@@ -149,40 +155,67 @@ var same = conversion.EqualitiesOrDie(
 	func(_, _ time.Time) bool { return true },
 )
 
+// resourceOf returns the name of the resource that declares what a space holds, or
+// that would take it over.
+func (k kindOf[T]) resourceOf(held T) string {
+	if k.by != nil {
+		return k.by(held)
+	}
+	name, _ := k.facts(held)
+	return name
+}
+
 func (k kindOf[T]) compare(ctx context.Context, rules Rules, holds holder, space store.Space, resources []*unstructured.Unstructured) (difference, error) {
 	held, err := k.holds(holds, ctx, space)
 	if err != nil {
 		return difference{}, err
 	}
-	had := make(map[string]T, len(held))
+	// What the space holds, by its name, and the names, by the resources of each.
+	had, heldFor := make(map[string]T, len(held)), make(map[string]string, len(held))
 	for _, each := range held {
 		name, _ := k.facts(each)
 		had[name] = each
+		if resource := k.resourceOf(each); resource != "" {
+			heldFor[resource] = name
+		}
 	}
-	differs, kept := difference{refused: map[string]error{}}, map[string]bool{}
-	changes := func(name string, do func(ctx context.Context, locked store.LockedSpace) error) {
-		differs.changes = append(differs.changes, change{name, func(ctx context.Context, locked store.LockedSpace) error {
-			return do(store.WithAuthor(ctx, store.Author{Resource: k.kind.Resource + "/" + name}), locked)
+	differs := difference{refused: map[string]error{}}
+	// Of what the resources declare, which of them does, and what else stays.
+	declaredBy, kept := map[string]string{}, map[string]bool{}
+	changes := func(resource string, do func(ctx context.Context, locked store.LockedSpace) error) {
+		differs.changes = append(differs.changes, change{resource, func(ctx context.Context, locked store.LockedSpace) error {
+			return do(store.WithAuthor(ctx, store.Author{Resource: k.kind.Resource + "/" + resource}), locked)
 		}})
 	}
+	// Of two that declare the same, it is always the same one that does.
+	resources = slices.SortedFunc(slices.Values(resources), func(a, b *unstructured.Unstructured) int { return strings.Compare(a.GetName(), b.GetName()) })
 	for _, resource := range resources {
-		name := resource.GetName()
-		before, found := had[name]
-		_, declared := k.facts(before)
+		of := resource.GetName()
+		name, found := heldFor[of]
+		_, declared := k.facts(had[name])
 		if going(resource) {
 			if k.deletes != nil && marked(resource) && declared {
 				kept[name] = true
-				changes(name, func(ctx context.Context, locked store.LockedSpace) error {
+				changes(of, func(ctx context.Context, locked store.LockedSpace) error {
 					return k.deletes(locked, ctx, space.ID, name)
 				})
 			}
 			continue
 		}
-		kept[name] = true
 		given, err := k.given(rules, space, resource)
+		if err == nil {
+			// It can be another than what the resource declared before.
+			declares, _ := k.facts(given)
+			if other := declaredBy[declares]; other != "" {
+				err = fmt.Errorf("%s %s declares %s already", k.kind.Resource, other, declares)
+			} else {
+				name = declares
+				_, found = had[name]
+			}
+		}
 		if err == nil && k.fits != nil {
 			var replaced *T
-			if found {
+			if before, found := had[name]; found {
 				replaced = &before
 			}
 			err = k.fits(rules, replaced, given)
@@ -192,11 +225,14 @@ func (k kindOf[T]) compare(ctx context.Context, rules Rules, holds holder, space
 			differs.unmarked = append(differs.unmarked, resource)
 		}
 		if err != nil {
-			differs.refused[name] = err
+			// What it declared before stays.
+			differs.refused[of] = err
+			kept[name] = true
 			continue
 		}
-		if !found || !same.DeepEqual(before, given) {
-			changes(name, func(ctx context.Context, locked store.LockedSpace) error {
+		declaredBy[name], kept[name] = of, true
+		if !found || !same.DeepEqual(had[name], given) {
+			changes(of, func(ctx context.Context, locked store.LockedSpace) error {
 				_, err := k.put(locked, ctx, given)
 				return err
 			})
@@ -208,7 +244,7 @@ func (k kindOf[T]) compare(ctx context.Context, rules Rules, holds holder, space
 			continue
 		}
 		if declared {
-			changes(name, func(ctx context.Context, locked store.LockedSpace) error { return k.drop(locked, ctx, space.ID, name) })
+			changes(k.resourceOf(each), func(ctx context.Context, locked store.LockedSpace) error { return k.drop(locked, ctx, space.ID, name) })
 		}
 		if !declared || k.deletes != nil {
 			differs.others = append(differs.others, name)
@@ -221,7 +257,7 @@ func (k kindOf[T]) compare(ctx context.Context, rules Rules, holds holder, space
 // have it.
 func (k kindOf[T]) given(rules Rules, space store.Space, resource *unstructured.Unstructured) (T, error) {
 	declared, err := k.declares(space, resource)
-	if err == nil {
+	if err == nil && k.names != nil {
 		err = k.names(resource.GetName())
 	}
 	if err == nil {
@@ -293,24 +329,34 @@ func (a auth) kept() string {
 	return store.AuthFixed
 }
 
-var accessRules = kindOf[store.AccessRule]{
-	of: AccessRules, kind: Kind{"AccessRule", "access_rules"}, names: CheckHeldName, check: Rules.CheckAccessRule,
-	declares: func(space store.Space, resource *unstructured.Unstructured) (store.AccessRule, error) {
+var members = kindOf[store.Member]{
+	of: Members, kind: Kind{"Member", "members"}, check: Rules.CheckMember,
+	declares: func(space store.Space, resource *unstructured.Unstructured) (store.Member, error) {
 		var spec struct {
-			Role   string   `json:"role"`
-			Claim  string   `json:"claim"`
-			Values []string `json:"values"`
+			Role  string `json:"role"`
+			User  string `json:"user"`
+			Group string `json:"group"`
 		}
 		err := specOf(resource, &spec)
-		return store.AccessRule{
-			Space: space.ID, Name: resource.GetName(), Role: strings.ToLower(spec.Role), Claim: spec.Claim, Values: spec.Values, Declared: true,
-		}, err
+		name, named := MemberName(spec.User, spec.Group)
+		return store.Member{
+			Space: space.ID, Name: name, Role: store.RoleNamed(strings.ToLower(spec.Role)), Resource: resource.GetName(),
+		}, cmp.Or(err, named)
 	},
-	holds: func(_ holder, _ context.Context, space store.Space) ([]store.AccessRule, error) {
-		return space.Access, nil
+	holds: func(holds holder, ctx context.Context, space store.Space) ([]store.Member, error) {
+		return holds.Members(ctx, space.ID)
 	},
-	facts: func(rule store.AccessRule) (string, bool) { return rule.Name, rule.Declared },
-	put:   store.LockedSpace.PutAccessRule, drop: store.LockedSpace.DeleteAccessRule,
+	facts: func(member store.Member) (string, bool) { return member.Name, member.Resource != "" },
+	by:    func(member store.Member) string { return member.Resource },
+	put:   store.LockedSpace.PutMember, drop: store.LockedSpace.DeleteMember,
+	needs: func(_ context.Context, rules Rules, _ *credentials.Opener, _ holder, _ store.Space) (func(store.Member) error, error) {
+		return func(store.Member) error {
+			if !rules.SignIn {
+				return errors.New("the installation has no identity provider, so nobody signs in")
+			}
+			return nil
+		}, nil
+	},
 }
 
 // DefaultMount is the mount path of the secrets engine of a secret store that

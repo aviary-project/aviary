@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"sync"
 	"time"
@@ -16,8 +15,8 @@ import (
 // maxKnown is how many people a Supervisor remembers at once.
 const maxKnown = 10_000
 
-// known remembers the principals of the people who called, so that only the
-// first request of each asks the store, and one whose token has another name.
+// known remembers the principals of the people who called, so that the store is asked
+// only about a token that is newer than those before it.
 type known struct {
 	mu     sync.Mutex
 	people map[store.Identity]knownPerson
@@ -25,27 +24,31 @@ type known struct {
 
 type knownPerson struct {
 	store.Principal
-	// token tells when the token with the name was issued.
-	token auth.Caller
+	// latest is when the latest token of the person was issued, as personOf tells it.
+	latest time.Time
 }
 
-// personOf returns the principal of the person whose token it is. Its name is
-// the one that the token has, or else the person's ID at the identity provider.
+// personOf returns the principal of the person whose token it is, with the name that
+// the person's latest token has.
 func (a *api) personOf(ctx context.Context, token auth.Caller) (store.Principal, error) {
 	who := store.Identity{Issuer: token.Issuer, Subject: token.Subject}
-	name := token.Subject
-	if a.callers.NameClaim != "" {
-		name = cmp.Or(token.Name(a.callers.NameClaim), name)
+	issued := token.Issued
+	if issued.IsZero() {
+		// Of the tokens of a provider that does not tell, the later one ends later.
+		issued = token.Expiry
 	}
 	a.known.mu.Lock()
 	last, found := a.known.people[who]
 	a.known.mu.Unlock()
 	// Each window of a person has a token of its own, which can be older.
-	if found && (last.Name == name || token.IssuedBefore(last.token)) {
+	if found && !issued.After(last.latest) {
 		return last.Principal, nil
 	}
 	// Whose share the question takes is not known yet.
-	person, err := a.store.Person(store.ByPrincipal(ctx, uuid.Nil, time.Now), who, name)
+	person, err := a.store.Person(store.ByPrincipal(ctx, uuid.Nil, time.Now), store.SignIn{
+		Identity: who, Username: token.Username, Name: token.Name, Groups: token.Groups, Issued: issued,
+		Member: v1.Users + token.User(), Replaces: token.Replaces(),
+	})
 	if err != nil {
 		return store.Principal{}, err
 	}
@@ -54,7 +57,9 @@ func (a *api) personOf(ctx context.Context, token auth.Caller) (store.Principal,
 	if a.known.people == nil || len(a.known.people) >= maxKnown {
 		a.known.people = map[store.Identity]knownPerson{}
 	}
-	a.known.people[who] = knownPerson{person, auth.Caller{Issued: token.Issued}}
+	if !a.known.people[who].latest.After(issued) {
+		a.known.people[who] = knownPerson{person, issued}
+	}
 	return person, nil
 }
 

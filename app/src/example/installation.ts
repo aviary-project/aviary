@@ -1,11 +1,12 @@
 // An example of an installation, for development without one and for tests.
 import {
-  type AccessRule,
   type Agent,
   type Kind,
   kinds,
   type McpServer,
   type Me,
+  type Member,
+  memberName,
   type Principal,
   type Provider,
   type SecretStore,
@@ -25,14 +26,16 @@ export const me: Me = {
   ...ada,
   issuer,
   subject: "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13",
+  user: "ada.kim",
+  groups: ["engineering", "platform-leads"],
   admin: false,
   roles: {
-    default: "member",
-    growth: "member",
-    payments: "editor",
+    default: "user",
+    growth: "user",
+    payments: "owner",
     platform: "editor",
-    research: "member",
-    support: "member",
+    research: "user",
+    support: "user",
   },
 };
 
@@ -48,27 +51,16 @@ export const spaces: Space[] = Object.entries(me.roles ?? {}).map(
   ([name, role]) => ({ name, created_at: at.created_at, role, editable }),
 );
 
-// Who has a role in each space: the groups of its name.
-export const accessRules: (AccessRule & { space: string })[] = spaces.flatMap(
-  ({ name: space }) => [
-    {
-      space,
-      name: "leads",
-      role: "editor",
-      claim: "groups",
-      values: [`${space}-leads`],
-      ...at,
-    },
-    {
-      space,
-      name: "team",
-      role: "member",
-      claim: "groups",
-      values: [space, "contractors"],
-      ...at,
-    },
-  ],
-);
+// The members of each space: the groups of its name and, in payments, two people by
+// their user names, of whom one has not signed in yet.
+export const members: (Member & { space: string; name: string })[] = [
+  { space: "payments", user: "ada.kim", role: "owner", person: ada } as const,
+  { space: "payments", user: "mina.park", role: "user" } as const,
+  ...spaces.flatMap(({ name: space }) => [
+    { space, group: `${space}-leads`, role: "editor" } as const,
+    { space, group: space, role: "user" } as const,
+  ]),
+].map((member) => ({ ...member, name: memberName(member), ...at }));
 
 // The secret stores of the spaces that have one, of which the person edits two.
 // One has another besides.

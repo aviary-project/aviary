@@ -103,8 +103,12 @@ func (s Space) object() object {
 	}{s.Declared, s.Editable}}
 }
 
-func (r AccessRule) object() object {
-	return object{space: r.Space, kind: "access_rules", name: r.Name, shown: r.Shown(declared)}
+func (m Member) object() object {
+	return object{space: m.Space, kind: "members", name: m.Name, shown: struct {
+		Role     string        `json:"role"`
+		Person   *v1.Principal `json:"person,omitempty"`
+		Declared bool          `json:"declared,omitempty"`
+	}{m.Role.String(), m.Person.Shown(), m.Resource != ""}}
 }
 
 func (s SecretStore) object() object {

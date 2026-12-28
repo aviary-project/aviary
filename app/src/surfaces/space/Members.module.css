@@ -6,16 +6,10 @@
   }
 }
 
-/* Who has the role, under the name of the rule. */
+/* Whom the member stands for, under its name. */
 .who {
   overflow: hidden;
   color: var(--ink-3);
   text-overflow: ellipsis;
   white-space: nowrap;
-
-  & code {
-    margin-right: 6px;
-    font: var(--text-code);
-    letter-spacing: 0;
-  }
 }

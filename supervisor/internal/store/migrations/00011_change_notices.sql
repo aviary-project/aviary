@@ -17,7 +17,7 @@ $$;
 
 create trigger spaces_changed after insert or update or delete on spaces
     for each row execute function aviary_notify_change('space', 'id', 'id');
-create trigger access_rules_changed after insert or update or delete on access_rules
+create trigger members_changed after insert or update or delete on members
     for each row execute function aviary_notify_change('space', 'space_id', 'space_id');
 create trigger secret_stores_changed after insert or update or delete on secret_stores
     for each row execute function aviary_notify_change('space', 'space_id', 'space_id');
@@ -116,5 +116,5 @@ drop trigger mcp_servers_changed on mcp_servers;
 drop trigger providers_changed on providers;
 drop trigger agents_changed on agents;
 drop trigger secret_stores_changed on secret_stores;
-drop trigger access_rules_changed on access_rules;
+drop trigger members_changed on members;
 drop function aviary_notify_change();

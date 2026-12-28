@@ -157,7 +157,7 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.Handle("GET /v1/spaces", handler(a.listSpaces))
 	mux.Handle("PUT /v1/spaces/{space}", handler(a.createSpace))
 	mux.Handle("DELETE /v1/spaces/{space}", handler(a.deleteSpace))
-	serveHeld(mux, a, accessRules)
+	serveHeld(mux, a, members)
 	serveHeld(mux, a, secretStores)
 	serveHeld(mux, a, providers)
 	serveHeld(mux, a, mcpServers)

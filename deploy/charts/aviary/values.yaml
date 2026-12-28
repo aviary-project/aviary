@@ -27,24 +27,34 @@ auth:
     secret: ""
   # The identity providers whose tokens the API takes as bearer tokens. url
   # is the issuer's, which its tokens name and under which it publishes its
-  # discovery document. audiences, if set, are those of which a token must
-  # name one. Without them, the API takes a token that the issuer gave for
-  # any application. caBundle, if set, holds the certificates in PEM that
-  # sign the issuer's, in place of the public authorities. For example:
-  #   - url: https://idp.example.com/realms/company
+  # discovery document. name is what clients call the provider, or else its
+  # host. audiences, if set, are those of which a token must name one. Without
+  # them, the API takes a token that the issuer gave for any application.
+  # caBundle, if set, holds the certificates in PEM that sign the issuer's, in
+  # place of the public authorities. claims names the claims of a token that
+  # hold the user name, the name that clients show and the groups, which are
+  # preferred_username, name and groups unless it says otherwise. Use a dotted
+  # path for nested claims such as realm_access.roles.
+  #
+  # Of several providers, all but one need a prefix, with which the names of
+  # their users and groups begin in this installation, so that nobody is taken
+  # for a user of another provider. None can begin with that of another.
+  # replaces, if set, is the url of the provider in whose place this one is.
+  # Whoever comes from this one is then whoever had the user name there last.
+  # For example:
+  #   - name: Example
+  #     url: https://idp.example.com/realms/company
   #     audiences: [aviary]
+  #   - url: https://partner.example.com
+  #     claims: {username: email}
+  #     prefix: "partner:"
   issuers: []
   # Administrators can edit every space and stop or delete other users'
-  # sessions. A rule matches when the token's claim contains one of its
-  # values. Use a dotted path for nested claims such as realm_access.roles.
-  #   - claim: groups
-  #     values: [aviary-admins]
-  admins: []
-  # The claim of a token that holds its caller's name, named as the claim
-  # of a rule. Each sender's name is kept as their latest message's token
-  # has it, and shown with their turns, so that others in a session see who
-  # sent them.
-  nameClaim: preferred_username
+  # sessions. They are named as the members of a space are, by their user
+  # names or by groups.
+  admins:
+    users: []
+    groups: []
   # The hosts of the model providers and MCP servers that may take the token
   # of a turn's sender in place of a key of their own, as URLs whose paths
   # are ignored, as egress.allowedHosts has them. The egress gateway puts the

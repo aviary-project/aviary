@@ -53,7 +53,7 @@ func meOf(t *testing.T, token string) v1.Me {
 // TestSignIn runs the tests on the installation after `make keycloak`, where
 // people sign in with the tokens of its Keycloak: alice administers the
 // installation, and in the space default bob is an editor and carol a
-// member. dave has no role there.
+// user. dave has no role there.
 func TestSignIn(t *testing.T) {
 	if !signingIn {
 		t.Skip("no one signs in: make keycloak has people sign in")
@@ -91,19 +91,27 @@ func TestSignIn(t *testing.T) {
 		}
 	}
 
-	// An AccessRule makes carol an editor of its space, and she makes dave a
-	// member by hand.
+	// A Member makes carol an owner of its space, and she makes dave a user by hand.
 	name := unique("signed")
 	declare(t, name)
-	apply(t, name, "AccessRule", "leads", map[string]any{"role": "Editor", "claim": "groups", "values": []any{"team-a"}})
-	eventually(t, soon, "carol did not become an editor of the declared space", func() bool {
-		return meOf(t, carol).Roles[name] == "editor"
+	apply(t, name, "Member", "leads", map[string]any{"role": "Owner", "group": "team-a"})
+	eventually(t, soon, "carol did not become an owner of the declared space", func() bool {
+		return meOf(t, carol).Roles[name] == "owner"
 	})
-	for path, want := range map[string]int{"/guests": http.StatusCreated, "/leads": http.StatusForbidden} {
-		if status := requestAs(t, carol, "PUT", "/v1/spaces/"+name+"/access-rules"+path,
-			`{"role": "member", "claim": "preferred_username", "values": ["dave"]}`, nil); status != want {
-			t.Errorf("carol puts the access rule %s: status %d, want %d", path, status, want)
+	for path, want := range map[string]int{"/users/Dave": http.StatusCreated, "/groups/team-a": http.StatusConflict} {
+		if status := requestAs(t, carol, "PUT", "/v1/spaces/"+name+"/members"+path, `{"role": "user"}`, nil); status != want {
+			t.Errorf("carol puts the member %s: status %d, want %d", path, status, want)
 		}
+	}
+	// Whoever signs in first with the user name is the member.
+	signedIn := meOf(t, dave).Principal
+	var members v1.Members
+	if status := requestAs(t, carol, "GET", "/v1/spaces/"+name+"/members", "", &members); status != http.StatusOK || len(members.Members) != 2 ||
+		!members.Members[0].Declared || members.Members[1].User != "dave" || members.Members[1].Person == nil || *members.Members[1].Person != signedIn {
+		t.Errorf("the members of the declared space: status %d, %+v, want carol's group and dave", status, members)
+	}
+	if status := requestAs(t, bob, "GET", "/v1/spaces/default/members", "", nil); status != http.StatusForbidden {
+		t.Errorf("bob, an editor, lists the members of the space default: status %d, want 403", status)
 	}
 	for _, test := range []struct {
 		user, token string
@@ -112,11 +120,12 @@ func TestSignIn(t *testing.T) {
 	}{
 		{"alice", alice, true, nil},
 		{"bob", bob, false, map[string]string{"default": "editor"}},
-		{"carol", carol, false, map[string]string{"default": "member", name: "editor"}},
-		{"dave", dave, false, map[string]string{name: "member"}},
+		{"carol", carol, false, map[string]string{"default": "user", name: "owner"}},
+		{"dave", dave, false, map[string]string{name: "user"}},
 	} {
-		if me := meOf(t, test.token); me.Kind != "person" || me.Issuer != issuer || me.Name != test.user || me.Admin != test.admin || !maps.Equal(me.Roles, test.roles) {
-			t.Errorf("%s is %+v, want one of that name, an administrator: %t, with the roles %v", test.user, me, test.admin, test.roles)
+		if me := meOf(t, test.token); me.Kind != "person" || me.Issuer != issuer || me.User != test.user || !strings.HasPrefix(strings.ToLower(me.Name), test.user+" ") ||
+			me.Admin != test.admin || !maps.Equal(me.Roles, test.roles) {
+			t.Errorf("%s is %+v, want the user of that name, an administrator: %t, with the roles %v", test.user, me, test.admin, test.roles)
 		}
 	}
 

@@ -9,9 +9,9 @@ import {
 } from "../client/api.ts";
 import type { SignIn } from "../client/signin.ts";
 
-export function roleName(role: Role): string {
-  return role === "editor" ? "Editor" : "Member";
-}
+const names = { user: "User", editor: "Editor", owner: "Owner" };
+
+export const roleName = (role: Role): string => names[role];
 
 export function isMe(me: Me, principal: Principal): boolean {
   return principal.id === me.id;
@@ -33,9 +33,14 @@ export function manages(me: Me, session: Session): boolean {
 }
 
 // Whether the caller registers and changes what the space has, and checks
-// it: its editors, and administrators. Its members read it.
+// it: its editors and owners, and administrators. Its other members read it.
 export function editsIn(me: Me, space: Space): boolean {
-  return me.admin || space.role === "editor";
+  return me.admin || space.role === "editor" || space.role === "owner";
+}
+
+// Whether the caller decides who the members of the space are.
+export function ownsIn(me: Me, space: Space): boolean {
+  return me.admin || space.role === "owner";
 }
 
 // What of a kind only resources change in the space: all of it, or one that a
@@ -66,5 +71,6 @@ export function changes(
   kind: Kind,
   one?: { declared?: boolean },
 ): boolean {
-  return editsIn(me, space) && !changedBy(space, kind, one);
+  const may = kind === "members" ? ownsIn : editsIn;
+  return may(me, space) && !changedBy(space, kind, one);
 }
