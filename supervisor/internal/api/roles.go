@@ -78,8 +78,8 @@ type decision struct {
 	space   uuid.UUID
 	do      act
 	session *store.Session
-	// gave is set for what goes on telling of the whole space: what the space gave the
-	// caller, which must stay the same.
+	// gave is set for what goes on telling of the whole space: what the caller saw there
+	// at first, which must stay the same.
 	gave *store.Access
 }
 
@@ -137,13 +137,22 @@ func (a *api) accessIn(ctx context.Context, space uuid.UUID) (store.Access, erro
 	if callerOf(ctx).admin {
 		return store.Access{}, nil
 	}
-	return a.store.AccessIn(ctx, space, callerOf(ctx).asMember())
+	return a.givenIn(ctx, space)
+}
+
+// givenIn returns what the space gives the caller, as far as what they call with lets them
+// have it.
+func (a *api) givenIn(ctx context.Context, space uuid.UUID) (store.Access, error) {
+	who := callerOf(ctx)
+	access, err := a.store.AccessIn(ctx, space, who.asMember())
+	return who.lets(access), err
 }
 
 // spacesTo returns the spaces, in the order of their names, in which the caller may do
 // that, and what the spaces give the caller.
 func (a *api) spacesTo(ctx context.Context, do act) ([]store.Space, map[uuid.UUID]store.Access, error) {
-	access, err := a.store.AccessOf(ctx, callerOf(ctx).asMember())
+	who := callerOf(ctx)
+	access, err := a.store.AccessOf(ctx, who.asMember())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -153,6 +162,7 @@ func (a *api) spacesTo(ctx context.Context, do act) ([]store.Space, map[uuid.UUI
 	}
 	var among []store.Space
 	for _, space := range all {
+		access[space.ID] = who.lets(access[space.ID])
 		if a.may(ctx, access[space.ID], do) == nil {
 			among = append(among, space)
 		}

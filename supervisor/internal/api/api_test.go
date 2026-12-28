@@ -98,6 +98,10 @@ func TestLogOfWhoSendsARequest(t *testing.T) {
 	a := &api{metrics: metrics.New(nil)}
 	for want, who := range map[string]*caller{
 		"caller=person user=ada issuer=https://idp.example.com": {principal: alice, person: &auth.Caller{Issuer: "https://idp.example.com", Subject: "ada"}},
+		"caller=person user=ada issuer=https://idp.example.com credential=laptop": {
+			principal: alice, person: &auth.Caller{Issuer: "https://idp.example.com", Subject: "ada"}, token: &store.PersonalToken{Name: "laptop"},
+			key: "laptop", secret: "avp_secret",
+		},
 		"caller=key credential=bot space=team-a": {
 			principal: store.Principal{ID: uuid.New(), Kind: v1.KindKey, Name: "bot"}, key: "bot", space: "team-a", secret: "avk_secret",
 		},
@@ -106,7 +110,7 @@ func TestLogOfWhoSendsARequest(t *testing.T) {
 		logged.Reset()
 		a.logged(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			caller := callerOf(r.Context())
-			caller.principal, caller.person, caller.admin = who.principal, who.person, who.admin
+			caller.principal, caller.person, caller.admin, caller.token = who.principal, who.person, who.admin, who.token
 			caller.key, caller.space, caller.secret = who.key, who.space, who.secret
 		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/me", nil))
 		if line := strings.TrimSpace(logged.String()); !strings.HasSuffix(line, want) || strings.Contains(line, "_secret") {

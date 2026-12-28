@@ -379,7 +379,7 @@ func TestAuditPages(t *testing.T) {
 	other := storetest.Space(t, st.Store, "other")
 	ada := storetest.Person(t, st.Store, "Ada Kim")
 	for _, name := range []string{"one", "two", "Three%"} {
-		if err := st.LockSpace(store.WithAuthor(ctx, store.Author{Principal: ada}), "default", func(ctx context.Context, locked store.LockedSpace) error {
+		if err := st.LockSpace(store.WithAuthor(ctx, store.Author{Principal: ada, Credential: "laptop of " + name}), "default", func(ctx context.Context, locked store.LockedSpace) error {
 			_, err := locked.PutProvider(ctx, store.Provider{Space: st.space, Name: name, URL: "https://example.com/v1"})
 			return err
 		}); err != nil {
@@ -414,6 +414,7 @@ func TestAuditPages(t *testing.T) {
 		"part of a name":       {store.AuditListing{Search: "TH"}, []string{"Three%", "other"}},
 		"a pattern's sign":     {store.AuditListing{Search: "%"}, []string{"Three%"}},
 		"part of who did it":   {store.AuditListing{Search: "da k"}, []string{"Three%", "two", "one"}},
+		"what they had":        {store.AuditListing{Search: "LAPTOP OF T"}, []string{"Three%", "two"}},
 		"what no name has":     {store.AuditListing{Search: "nothing"}, nil},
 		"a space and its kind": {store.AuditListing{Space: st.space, Kinds: []string{"spaces"}}, []string{"default"}},
 	} {

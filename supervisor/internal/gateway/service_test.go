@@ -528,7 +528,7 @@ func TestOriginOfAConnection(t *testing.T) {
 	}
 	// Of a session that a key owns, it is named in place of a person.
 	key := storetest.Put(t, in.store, store.LockedSpace.PutKey, store.Key{
-		Space: in.space, Name: "pipeline", Role: store.RoleUser, Secrets: []store.KeySecret{{Hash: []byte("hash"), Begins: "avk_hash"}},
+		Space: in.space, Name: "pipeline", Role: store.RoleUser, Secrets: []store.Secret{{Hash: []byte("hash"), Begins: "avk_hash"}},
 	})
 	storetest.Exec(t, in.database, "update sessions set owner_id = $1 where id = $2", key.ID, in.session)
 	delete(want, "user")

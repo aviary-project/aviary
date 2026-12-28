@@ -203,22 +203,12 @@ func TestSpaceEventsFollowTheRoles(t *testing.T) {
 			t.Fatalf("make the people %s: status %d", role, status)
 		}
 	}
-	ends := func(when string, told <-chan spaceEvent) {
-		t.Helper()
-		for deadline, open := time.After(patience), true; open; {
-			select {
-			case _, open = <-told:
-			case <-deadline:
-				t.Fatalf("the events of the space go on %s", when)
-			}
-		}
-	}
 	give("user")
 	for _, role := range []string{"editor", "user"} {
 		told := s.followSpace(of("people"), "default")
 		give(role)
 		spaceTold(t, told, "space", func(space v1.Space) bool { return space.Name == "default" && space.Role == role })
-		ends("after the role has changed", told)
+		ends(t, "of another role", told)
 	}
 	// What someone else gets changes nothing.
 	told := s.followSpace(of("people"), "default")
@@ -229,7 +219,7 @@ func TestSpaceEventsFollowTheRoles(t *testing.T) {
 	if status, _ := s.requestAs(admin, "DELETE", people, "", nil); status != http.StatusNoContent {
 		t.Fatalf("remove the people: status %d", status)
 	}
-	ends("for a caller without a role", told)
+	ends(t, "of a caller without a role", told)
 }
 
 // A space's events tell the space as its declaration changes, and that it

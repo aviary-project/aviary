@@ -18,8 +18,8 @@ import (
 
 // secretOf returns a secret for a key, whose hash is the text, and which expires after
 // the time, or never if it is zero.
-func secretOf(text string, after time.Duration) store.KeySecret {
-	secret := store.KeySecret{Hash: []byte(text), Secret: text, Begins: text[:min(4, len(text))]}
+func secretOf(text string, after time.Duration) store.Secret {
+	secret := store.Secret{Hash: []byte(text), Text: text, Begins: text[:min(4, len(text))]}
 	if after != 0 {
 		secret.ExpiresAt = new(time.Now().Add(after).Truncate(time.Second))
 	}
@@ -37,12 +37,12 @@ func (s supervisor) key(key store.Key) store.Key {
 		key.Role = store.RoleUser
 	}
 	if key.Secrets == nil {
-		key.Secrets = []store.KeySecret{secretOf(key.Name, 0)}
+		key.Secrets = []store.Secret{secretOf(key.Name, 0)}
 	}
 	return storetest.Put(s.t, s.Store, store.LockedSpace.PutKey, key)
 }
 
-func (s supervisor) rotate(name string, secret store.KeySecret, endNow bool) (key store.Key) {
+func (s supervisor) rotate(name string, secret store.Secret, endNow bool) (key store.Key) {
 	s.t.Helper()
 	if err := s.LockSpace(storetest.ByAdmin(), "default", func(ctx context.Context, locked store.LockedSpace) (err error) {
 		key, err = locked.RotateKey(ctx, s.space, name, secret, endNow)
@@ -79,18 +79,18 @@ func TestKeys(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	made := st.key(store.Key{Name: "slack-bot", Agents: []string{agent.Name}, Secrets: []store.KeySecret{secretOf("one", time.Hour)}})
-	if made.Secrets[0].Secret != "one" || made.CreatedBy != store.Admin || made.Principal() != (store.Principal{ID: made.ID, Kind: v1.KindKey, Name: "slack-bot"}) {
+	made := st.key(store.Key{Name: "slack-bot", Agents: []string{agent.Name}, Secrets: []store.Secret{secretOf("one", time.Hour)}})
+	if made.Secrets[0].Text != "one" || made.CreatedBy != store.Admin || made.Principal() != (store.Principal{ID: made.ID, Kind: v1.KindKey, Name: "slack-bot"}) {
 		t.Errorf("the key that was made = %+v", made)
 	}
 	if who, err := st.Principals(ctx, made.ID); err != nil || who[made.ID] != made.Principal() {
 		t.Errorf("the principal that the key is = %+v, %v", who, err)
 	}
-	st.key(store.Key{Name: "slack-bot", Role: store.RoleEditor, MaxActiveSessions: 3, Secrets: []store.KeySecret{secretOf("never", 0)}})
+	st.key(store.Key{Name: "slack-bot", Role: store.RoleEditor, MaxActiveSessions: 3, Secrets: []store.Secret{secretOf("never", 0)}})
 	same(t, "after a change", st.taken("one", "never"), []string{"one default/slack-bot"})
 
 	second := st.rotate("slack-bot", secretOf("two", 48*time.Hour), false)
-	if second.ID != made.ID || second.Secrets[0].Secret != "two" || len(second.Secrets) != 2 || !second.Secrets[1].ExpiresAt.Equal(*made.Secrets[0].ExpiresAt) {
+	if second.ID != made.ID || second.Secrets[0].Text != "two" || len(second.Secrets) != 2 || !second.Secrets[1].ExpiresAt.Equal(*made.Secrets[0].ExpiresAt) {
 		t.Errorf("the key that was rotated = %+v", second)
 	}
 	third := st.rotate("slack-bot", secretOf("three", 0), false)
@@ -119,7 +119,7 @@ func TestKeys(t *testing.T) {
 	if _, err := st.Key(ctx, st.space, "slack-bot"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("the revoked key is found: %v", err)
 	}
-	if another := st.key(store.Key{Name: "slack-bot", Secrets: []store.KeySecret{secretOf("six", 0)}}); another.ID == made.ID {
+	if another := st.key(store.Key{Name: "slack-bot", Secrets: []store.Secret{secretOf("six", 0)}}); another.ID == made.ID {
 		t.Error("the next key of the name is the one before")
 	}
 
@@ -182,10 +182,10 @@ func TestFindKeys(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	team := storetest.Space(t, st.Store, "team").ID
-	st.key(store.Key{Name: "slack-bot", Secrets: []store.KeySecret{secretOf("avk_1", 0)}})
-	st.key(store.Key{Name: "ci", Space: team, Secrets: []store.KeySecret{secretOf("abcd1", 0)}})
-	st.key(store.Key{Name: "slack-two", Space: team, Secrets: []store.KeySecret{secretOf("zyx", 0)}})
-	st.key(store.Key{Name: "old", Secrets: []store.KeySecret{secretOf("old", 0)}})
+	st.key(store.Key{Name: "slack-bot", Secrets: []store.Secret{secretOf("avk_1", 0)}})
+	st.key(store.Key{Name: "ci", Space: team, Secrets: []store.Secret{secretOf("abcd1", 0)}})
+	st.key(store.Key{Name: "slack-two", Space: team, Secrets: []store.Secret{secretOf("zyx", 0)}})
+	st.key(store.Key{Name: "old", Secrets: []store.Secret{secretOf("old", 0)}})
 	storetest.Drop(t, st.Store, store.LockedSpace.RevokeKey, st.space, "old")
 	find := func(search string, before uuid.UUID, limit int) (names []string, last uuid.UUID) {
 		t.Helper()

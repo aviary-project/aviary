@@ -34,7 +34,7 @@ func TestPeople(t *testing.T) {
 	}
 	for what, token := range map[string]string{
 		"a token for another audience":  strict.TokenWith(t, map[string]any{"sub": "bob", "aud": "elsewhere"}),
-		"a token for no audience":       strict.TokenWith(t, map[string]any{"sub": "bob"}),
+		"a token for no audience":       strict.TokenWith(t, map[string]any{"sub": "bob", "aud": nil}),
 		"a token of an unknown issuer":  authtest.New(t).TokenWith(t, map[string]any{"sub": "eve"}),
 		"an expired token":              open.TokenWith(t, map[string]any{"sub": "alice", "exp": time.Now().Add(-time.Minute).Unix()}),
 		"a token without a subject":     open.TokenWith(t, map[string]any{}),

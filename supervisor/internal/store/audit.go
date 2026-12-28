@@ -40,8 +40,8 @@ type Author struct {
 	// Resource names the resource by its kind and its name in the namespace of the
 	// space, such as "Agent/reviewer".
 	Resource string
-	// Credential names what the principal calls with, if there is more than one
-	// way: the master key of Admin.
+	// Credential names what the principal calls with, if it has a name: the master key
+	// of Admin, or a person's token.
 	Credential string
 }
 
@@ -63,7 +63,7 @@ func authorOf(ctx context.Context) Author {
 type AuditEntry struct {
 	ID uuid.UUID
 	At time.Time
-	// Space is the name of the space.
+	// Space is the name of the space, or empty for a personal token, which is in none.
 	Space string
 	// Principal is the ID of its Author's, with the Credential, or else Resource is
 	// set.
@@ -74,15 +74,16 @@ type AuditEntry struct {
 	Action, Kind, Name string
 	// Before and After have the fields that changed, as they were and as they are.
 	Before, After map[string]json.RawMessage
-	// Owner and Agent are those of a session.
+	// Owner is whose session or personal token it was, and Agent that of the session.
 	Owner uuid.UUID
 	Agent string
 }
 
 // object is what is changed, as the audit log tells it.
 type object struct {
-	space      uuid.UUID
-	kind, name string
+	// space is where it is, unless it is a personal token, whose is that of owner.
+	space, owner uuid.UUID
+	kind, name   string
 	// shown has the fields as responses show them, but leftOut in place of values
 	// that can be secret.
 	shown any
@@ -112,13 +113,13 @@ func (m Member) object() object {
 }
 
 func (s SecretStore) object() object {
-	return object{s.Space, "secret_stores", s.Name, s.Shown(declared), map[string]any{"vault": s.Token}}
+	return object{space: s.Space, kind: "secret_stores", name: s.Name, shown: s.Shown(declared), hidden: map[string]any{"vault": s.Token}}
 }
 
 func (p Provider) object() object {
 	hidden := map[string]any{"api_key": p.APIKey, "headers": p.Headers}
 	p.APIKey, p.Headers = p.APIKey.withoutValue(), withoutValues(p.Headers)
-	return object{p.Space, "model_providers", p.Name, p.Shown(declared), hidden}
+	return object{space: p.Space, kind: "model_providers", name: p.Name, shown: p.Shown(declared), hidden: hidden}
 }
 
 func (s McpServer) object() object {
@@ -127,7 +128,7 @@ func (s McpServer) object() object {
 	for variable := range s.Env {
 		s.Env[variable] = leftOut
 	}
-	return object{s.Space, "mcp_servers", s.Name, s.Shown(declared), hidden}
+	return object{space: s.Space, kind: "mcp_servers", name: s.Name, shown: s.Shown(declared), hidden: hidden}
 }
 
 func (a Agent) object() object {
@@ -292,10 +293,11 @@ func (t *trail) changed(ctx context.Context, space string, before, after *object
 	}
 	entry := AuditEntry{
 		ID: id, Space: space, Principal: author.Principal.ID, Resource: author.Resource,
-		Action: action, Kind: of.kind, Name: of.name, Before: was, After: is,
+		Action: action, Kind: of.kind, Name: of.name, Before: was, After: is, Owner: of.owner,
 	}
 	added := db.AddAuditParams{
-		ID: id, SpaceID: of.space, PrincipalID: optionalID(entry.Principal), Action: action, Kind: of.kind, Name: of.name,
+		ID: id, SpaceID: optionalID(of.space), PrincipalID: optionalID(entry.Principal), Action: action, Kind: of.kind, Name: of.name,
+		OwnerID: optionalID(of.owner),
 	}
 	if author.Resource != "" {
 		added.Resource = &author.Resource
@@ -347,7 +349,11 @@ func (t *trail) did(ctx context.Context, action string, session uuid.UUID) error
 // line returns the attributes of the entry's log line, which names the author as
 // the lines of requests do too.
 func (e AuditEntry) line(author Author) []any {
-	line := []any{"id", e.ID, "space", e.Space, "action", e.Action, "kind", e.Kind, "name", e.Name}
+	line := []any{"id", e.ID}
+	if e.Space != "" {
+		line = append(line, "space", e.Space)
+	}
+	line = append(line, "action", e.Action, "kind", e.Kind, "name", e.Name)
 	if author.Resource != "" {
 		line = append(line, "resource", author.Resource)
 	} else {
@@ -360,7 +366,10 @@ func (e AuditEntry) line(author Author) []any {
 		line = append(line, "credential", author.Credential)
 	}
 	if e.Owner != uuid.Nil {
-		line = append(line, "owner", e.Owner, "agent", e.Agent)
+		line = append(line, "owner", e.Owner)
+	}
+	if e.Agent != "" {
+		line = append(line, "agent", e.Agent)
 	}
 	if len(e.Before) > 0 {
 		line = append(line, "before", logged(e.Before))
@@ -390,8 +399,9 @@ type AuditListing struct {
 	// empty, is its name.
 	Kinds []string
 	Name  string
-	// Search, if not empty, is part of the name of what an entry tells about or of
-	// its author, or of the agent or the owner of a session, whatever its case.
+	// Search, if not empty, is part of the name of what an entry tells about, of its
+	// author or of what they called with, or of the agent or the owner of a session,
+	// whatever its case.
 	Search string
 	// Before is the ID of the entry that the page goes on from, or uuid.Max.
 	Before uuid.UUID
@@ -416,13 +426,13 @@ func (s *Store) Audit(ctx context.Context, listing AuditListing) ([]AuditEntry, 
 		also("a.name = $%d", listing.Name)
 	}
 	if listing.Search != "" {
-		also(`(strpos(lower(a.name), lower($%[1]d)) > 0 or strpos(lower(a.agent), lower($%[1]d)) > 0
+		also(`(strpos(lower(a.name), lower($%[1]d)) > 0 or strpos(lower(a.agent), lower($%[1]d)) > 0 or strpos(lower(a.credential), lower($%[1]d)) > 0
 			or a.principal_id in (select id from principals where strpos(lower(name), lower($%[1]d)) > 0)
 			or a.owner_id in (select id from principals where strpos(lower(name), lower($%[1]d)) > 0))`, listing.Search)
 	}
-	rows, err := s.pool.Query(ctx, `select a.id, a.at, s.name, coalesce(a.principal_id, $3), coalesce(a.credential, ''), coalesce(a.resource, ''), a.action, a.kind, a.name,
+	rows, err := s.pool.Query(ctx, `select a.id, a.at, coalesce(s.name, ''), coalesce(a.principal_id, $3), coalesce(a.credential, ''), coalesce(a.resource, ''), a.action, a.kind, a.name,
 		a.before, a.after, coalesce(a.owner_id, $3), coalesce(a.agent, '')
-		from audit a join spaces s on s.id = a.space_id where a.id < $1`+which.String()+` order by a.id desc limit $2`, arguments...)
+		from audit a left join spaces s on s.id = a.space_id where a.id < $1`+which.String()+` order by a.id desc limit $2`, arguments...)
 	if err != nil {
 		return nil, false, err
 	}

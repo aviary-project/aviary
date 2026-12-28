@@ -61,6 +61,7 @@
           }
         },
         "signInDays": {"type": "integer", "minimum": 1},
+        "personalTokens": {"type": "boolean"},
         "userTokenHosts": {"type": "array", "items": {"type": "string", "pattern": "^https?://"}},
         "cli": {
           "type": "object",

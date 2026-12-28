@@ -18,7 +18,7 @@ func loginCommand(o *options) *cobra.Command {
 	var withKey bool
 	command := &cobra.Command{
 		Use:   "login [--key]",
-		Short: "Sign in to the installation's identity provider, or with a key, for the other commands",
+		Short: "Sign in to the installation's identity provider, or keep a key or a personal token, for the other commands",
 		Long: `Sign in to the identity provider that the installation names for the
 command line, and keep the token in the token file, ~/.config/aviary/token
 unless --token-file or $AVIARY_TOKEN_FILE names another, with a refresh
@@ -30,8 +30,9 @@ open in a browser, on any device, and a code to enter there, which also
 works over SSH. Otherwise it shows a page to open in a browser on this
 machine.
 
-With --key, it keeps a key in the token file in place of that. It asks for the
-key, or reads it from the standard input if that is not a terminal.`,
+With --key, it keeps a key or a personal token in the token file in place of
+that. It asks for it, or reads it from the standard input if that is not a
+terminal.`,
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			file, _ := o.tokenPath()
@@ -69,7 +70,7 @@ key, or reads it from the standard input if that is not a terminal.`,
 			return nil
 		},
 	}
-	command.Flags().BoolVar(&withKey, "key", false, "keep a key, which the command asks for")
+	command.Flags().BoolVar(&withKey, "key", false, "keep a key or a personal token, which the command asks for")
 	return command
 }
 

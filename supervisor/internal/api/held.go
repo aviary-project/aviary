@@ -345,6 +345,7 @@ func (a *api) spaceAs(r *http.Request, do act) (store.Space, error) {
 // that there.
 func (a *api) spaceFor(ctx context.Context, from holdings, name string, do act) (store.Space, store.Access, error) {
 	space, access, err := from.SpaceFor(ctx, name, callerOf(ctx).asMember())
+	access = callerOf(ctx).lets(access)
 	if err == nil {
 		err = a.allow(ctx, access, decision{space: space.ID, do: do})
 	}

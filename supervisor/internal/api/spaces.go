@@ -112,7 +112,7 @@ func (a *api) createSpace(w http.ResponseWriter, r *http.Request) error {
 	case !created && r.Header.Get("If-None-Match") == "*":
 		return errExists
 	}
-	access, err := a.store.AccessIn(r.Context(), space.ID, callerOf(r.Context()).asMember())
+	access, err := a.givenIn(r.Context(), space.ID)
 	if err != nil {
 		return err
 	}
@@ -158,7 +158,12 @@ func (a *api) deleteSpace(w http.ResponseWriter, r *http.Request) error {
 func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 	space, access, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), talk)
 	if err == nil {
-		err = a.allow(r.Context(), access, decision{space: space.ID, do: talk, gave: &access})
+		gave := access
+		if callerOf(r.Context()).admin {
+			// They see what its owners do, whatever it gives them.
+			gave = store.Access{Role: store.RoleOwner}
+		}
+		err = a.allow(r.Context(), access, decision{space: space.ID, do: talk, gave: &gave})
 	}
 	if err != nil {
 		return err
@@ -194,7 +199,7 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 				return nil
 			}
 			if event.space != nil {
-				now, err := a.store.AccessIn(ctx, space.ID, callerOf(ctx).asMember())
+				now, err := a.givenIn(ctx, space.ID)
 				if err != nil || a.may(ctx, now, talk) != nil {
 					return nil
 				}

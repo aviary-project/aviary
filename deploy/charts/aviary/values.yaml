@@ -58,6 +58,10 @@ auth:
   # Days after someone signed in last for which their agents still call other
   # agents as them. Whoever uses the app or the CLI signs in again all the while.
   signInDays: 30
+  # Whether people can make personal tokens, with which their scripts and tools
+  # call the API as them, for as long as they sign in now and then as above. They
+  # can only where their issuer has audiences.
+  personalTokens: true
   # The hosts of the model providers and MCP servers that may take the token
   # of a turn's sender in place of a key of their own, as URLs whose paths
   # are ignored, as egress.allowedHosts has them. The egress gateway puts the

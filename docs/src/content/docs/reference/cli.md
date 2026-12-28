@@ -20,7 +20,7 @@ The command sends the [token or the key](../operate/sign-in.md) in the file at
 `--token-file`, or at `AVIARY_TOKEN_FILE`, or else in `~/.config/aviary/token`
 if it exists. `aviary login` writes the file, with a refresh token next to it,
 with which the command renews the token before it expires and when the API
-refuses it, or with `--key` a key. The command reads the file for each request, so that a tool that
+refuses it, or with `--key` a key or a personal token. The command reads the file for each request, so that a tool that
 renews the token can rewrite it.
 
 If the installation has no identity provider, and the command reaches it with
@@ -62,7 +62,8 @@ show the API's fields.
 | `aviary shell <session> [-- <command>…]` | Opens a shell in the session's sandbox, or runs the command there, and exits with its exit code: see [Open a shell in the sandbox](../use/conversations.md#open-a-shell-in-the-sandbox). |
 | `aviary cp <session>:<path> <local>` | Copies a file or a folder out of the session's sandbox: see [Copy files out of the sandbox](../use/conversations.md#copy-files-out-of-the-sandbox). |
 | `aviary tui` | Opens a [terminal UI](../use/terminal-ui.md) over the installation. |
-| `aviary login` | Signs you in to the installation's identity provider and writes the token file. With `--key`, asks for a key, or reads it from the standard input, and writes that. |
+| `aviary tokens list`, `create`, `delete`, `find` | Makes your [personal tokens](../operate/sign-in.md#personal-tokens). `create` writes the token to the standard output, and takes `--role` and `--expires`. `delete` revokes one. `find [<text>]` lists everyone's to an administrator, who revokes one with `delete --id`. |
+| `aviary login` | Signs you in to the installation's identity provider and writes the token file. With `--key`, asks for a key or a personal token, or reads it from the standard input, and writes that. |
 | `aviary logout` | Deletes the token file and its refresh token. |
 | `aviary whoami` | Shows who the API takes you for, whether you are an administrator, your roles in spaces, and the user name and groups that give you them. |
 

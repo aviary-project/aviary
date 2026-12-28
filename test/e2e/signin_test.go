@@ -269,6 +269,17 @@ func TestSignIn(t *testing.T) {
 	if heard := asked.run("use " + web + ` headers {"names": ["authorization"]}`); !strings.Contains(heard.said(), "authorization: Bearer "+carol) {
 		t.Errorf("the MCP server of the user's token was not sent carol's token: said %q", heard.said())
 	}
+	// A script with a personal token of hers goes on with her session, but her model
+	// still gets the token of her sign-in.
+	var personal v1.Token
+	if status := requestAs(t, carol, "POST", "/v1/me/tokens", `{"name": "`+unique("script")+`", "role": "user"}`, &personal); status != http.StatusCreated {
+		t.Fatalf("carol makes a personal token: status %d", status)
+	}
+	script := talkAs(t, personal.Secret, helper)
+	script.session = asked.session
+	if whose := script.run("whose"); !strings.Contains(whose.said(), "the token of "+subject) {
+		t.Errorf("the model of the user's token said %q to carol's script, want the token of carol, %s", whose.said(), subject)
+	}
 	administrator := meOf(t, alice).Subject
 	own := talkAs(t, alice, helper).run("whose")
 	if !strings.Contains(own.said(), "the token of "+administrator) {

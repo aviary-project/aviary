@@ -27,9 +27,10 @@ func (a *api) spaceAudit(w http.ResponseWriter, r *http.Request) error {
 	return a.respondAudit(w, r, space.ID, kinds)
 }
 
-// auditedKinds are the kinds of what the audit log tells about.
+// auditedKinds are the kinds of what the audit log tells about. Personal tokens are in no
+// space.
 func auditedKinds() []string {
-	kinds := []string{"spaces", "sessions"}
+	kinds := []string{"spaces", "sessions", "tokens"}
 	for _, kind := range spaces.Kinds() {
 		kinds = append(kinds, kind.Listed)
 	}

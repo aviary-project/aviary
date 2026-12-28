@@ -18,6 +18,7 @@ auth:
   admins:
     groups: [aviary-admins]
   signInDays: 7
+  personalTokens: false
   userTokenHosts:
     - https://ai-gateway.example.com
   cli:

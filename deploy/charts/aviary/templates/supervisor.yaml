@@ -125,6 +125,8 @@ spec:
               value: {{ .Values.auth.admins | toJson | quote }}
             - name: AVIARY_AUTH_SIGN_IN_SECONDS
               value: {{ mul .Values.auth.signInDays 86400 | quote }}
+            - name: AVIARY_AUTH_PERSONAL_TOKENS
+              value: {{ .Values.auth.personalTokens | quote }}
             - name: AVIARY_AUTH_USER_TOKEN_HOSTS
               value: {{ .Values.auth.userTokenHosts | toJson | quote }}
             - name: AVIARY_AUTH_CLI

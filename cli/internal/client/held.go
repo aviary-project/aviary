@@ -118,32 +118,70 @@ func (c *Client) RotateKey(ctx context.Context, space, name string, rotation v1.
 	return rotated, c.do(ctx, http.MethodPost, c.Keys(space).named(name)+"/rotate", rotation, &rotated)
 }
 
-// begins is how many letters of a key the API tells.
+// begins is how many letters of a key or of a personal token the API tells.
 const begins = 8
 
 // FindKeys collects the newest keys of all spaces that have the text in their names, or
 // begin with it, up to the limit. Of a whole key it sends only how it begins.
 func (c *Client) FindKeys(ctx context.Context, text string, limit int) (v1.Keys, error) {
+	keys, more, err := find(ctx, c, "/v1/keys", text, limit, func(page v1.Keys) ([]v1.Key, bool) { return page.Keys, page.More },
+		func(key v1.Key) string { return key.ID })
+	return v1.Keys{Keys: keys, More: more}, err
+}
+
+// FindTokens does so with the personal tokens of everyone, also by whose they are.
+func (c *Client) FindTokens(ctx context.Context, text string, limit int) (v1.Tokens, error) {
+	tokens, more, err := find(ctx, c, "/v1/tokens", text, limit, func(page v1.Tokens) ([]v1.Token, bool) { return page.Tokens, page.More },
+		func(token v1.Token) string { return token.ID })
+	return v1.Tokens{Tokens: tokens, More: more}, err
+}
+
+// find collects what the pages at the path have with the text, up to the limit, and
+// returns whether there is more. in returns what is in a page, and whether another follows.
+func find[P, T any](ctx context.Context, c *Client, path, text string, limit int, in func(P) ([]T, bool), id func(T) string) (found []T, more bool, err error) {
 	query := url.Values{}
-	if strings.HasPrefix(text, "avk_") {
+	if strings.HasPrefix(text, "avk_") || strings.HasPrefix(text, "avp_") {
 		text = text[:min(begins, len(text))]
 	}
 	if text != "" {
 		query.Set("q", text)
 	}
-	found := v1.Keys{Keys: []v1.Key{}, More: true}
-	for found.More && len(found.Keys) < limit {
-		query.Set("limit", strconv.Itoa(min(limit-len(found.Keys), 100)))
-		var page v1.Keys
-		if err := c.do(ctx, http.MethodGet, "/v1/keys?"+query.Encode(), nil, &page); err != nil {
-			return v1.Keys{}, err
+	for found, more = []T{}, true; more && len(found) < limit; {
+		query.Set("limit", strconv.Itoa(min(limit-len(found), 100)))
+		var page P
+		if err := c.do(ctx, http.MethodGet, path+"?"+query.Encode(), nil, &page); err != nil {
+			return nil, false, err
 		}
-		found.Keys, found.More = append(found.Keys, page.Keys...), page.More
-		if page.More {
-			query.Set("before", page.Keys[len(page.Keys)-1].ID)
+		var some []T
+		some, more = in(page)
+		found = append(found, some...)
+		if more {
+			query.Set("before", id(some[len(some)-1]))
 		}
 	}
-	return found, nil
+	return found, more, nil
+}
+
+// Tokens returns the personal tokens of the caller.
+func (c *Client) Tokens(ctx context.Context) (v1.Tokens, error) {
+	var tokens v1.Tokens
+	return tokens, c.do(ctx, http.MethodGet, "/v1/me/tokens", nil, &tokens)
+}
+
+// CreateToken makes a personal token for the caller, and returns it with its secret.
+func (c *Client) CreateToken(ctx context.Context, given v1.Token) (v1.Token, error) {
+	var made v1.Token
+	return made, c.do(ctx, http.MethodPost, "/v1/me/tokens", given, &made)
+}
+
+// DeleteToken revokes the caller's personal token of the name.
+func (c *Client) DeleteToken(ctx context.Context, name string) error {
+	return c.do(ctx, http.MethodDelete, "/v1/me/tokens/"+url.PathEscape(name), nil, nil)
+}
+
+// RevokeToken revokes anyone's personal token, by its ID.
+func (c *Client) RevokeToken(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/v1/tokens/"+url.PathEscape(id), nil, nil)
 }
 
 // CheckSecretStore reads the named secret store of the space: whether it can be

@@ -35,8 +35,10 @@ type Callers struct {
 	// administrators among them, as members of spaces are named.
 	People *auth.People
 	Admins []string
-	// SignedInFor is how long after someone signed in last agents act for them.
-	SignedInFor time.Duration
+	// SignedInFor is how long after someone signed in last agents act for them, and
+	// their personal tokens work, if PersonalTokens is set.
+	SignedInFor    time.Duration
+	PersonalTokens bool
 	// LookAgain is how often it is decided again whether a request that stays open may
 	// go on: every minute, unless it is set.
 	LookAgain time.Duration
@@ -51,13 +53,20 @@ type caller struct {
 	session    *store.Session
 	delegation store.Delegation
 	principal  store.Principal
-	// person is whom the token of the request names, if it has one, or else the
-	// person for whom an agent acts, as they signed in last.
+	// person is whom the token of the request names, if it has one of a provider, or else
+	// the person whose personal token it has or for whom an agent acts, as they signed in
+	// last.
 	person *auth.Caller
-	admin  bool
-	// key is the name of the key that the request has, if it has one, master or of a
-	// space, or for which an agent acts, and secret the key itself. space is the name of
-	// its space, and expires when it does, if it is one of a space.
+	// token is the personal token that the request has, if it has one, with which the
+	// person may do no more than it says.
+	token *store.PersonalToken
+	// admin is set for whoever may do everything, and everywhere for an administrator
+	// whose personal token says less: they may do that in every space.
+	admin, everywhere bool
+	// key is the name of what the request has, if it is a key, master or of a space, or a
+	// personal token, or of the key for which an agent acts, and secret the thing itself.
+	// expires is when it does, unless it is a master key, and space the name of the space
+	// that a key is of.
 	key, secret, space string
 	expires            *time.Time
 	// busy is set if the request found no place.
@@ -77,15 +86,27 @@ func (c *caller) kind() string {
 	return "unknown"
 }
 
-// named returns the attributes that name the caller in the log: a person, or a key.
-func (c *caller) named() []any {
-	switch {
-	case c.person != nil:
-		return []any{"user", c.person.Subject, "issuer", c.person.Issuer}
-	case c.key != "":
-		return []any{"credential", c.key}
+// named returns the attributes that name the caller in the log: a person, and what they
+// call with if it has a name, or a key.
+func (c *caller) named() (attributes []any) {
+	if c.person != nil {
+		attributes = append(attributes, "user", c.person.Subject, "issuer", c.person.Issuer)
 	}
-	return nil
+	if c.key != "" {
+		attributes = append(attributes, "credential", c.key)
+	}
+	return attributes
+}
+
+// lets returns what is left to the caller of the access that a space gives them.
+func (c *caller) lets(given store.Access) store.Access {
+	switch {
+	case c.everywhere:
+		given.Role = c.token.Role
+	case c.token != nil:
+		given.Role = min(given.Role, c.token.Role)
+	}
+	return given
 }
 
 // asMember returns by what the members of spaces name the caller.
@@ -100,7 +121,7 @@ func (c *caller) asMember() store.Caller {
 // author returns the caller as the audit log names who did something.
 func (c *caller) author() store.Author {
 	author := store.Author{Principal: c.principal}
-	if c.admin {
+	if c.principal.Kind != v1.KindKey {
 		// The key of a space is the principal itself.
 		author.Credential = c.key
 	}
@@ -132,13 +153,13 @@ func callingSession(ctx context.Context) (store.Session, bool) {
 
 var (
 	errNoCredential = refusal(http.StatusUnauthorized, "unauthenticated",
-		"the request needs a bearer token that the API takes: one of the installation's identity providers, or a key")
+		"the request needs a bearer token that the API takes: one of the installation's identity providers, a personal one, or a key")
 	errKeyExpired    = refusal(http.StatusUnauthorized, "unauthenticated", "the key has expired: an owner of its space can rotate it")
 	errKeyRevoked    = refusal(http.StatusUnauthorized, "unauthenticated", "the key is revoked")
 	errOnlyAdmins    = refusal(http.StatusForbidden, "forbidden", "only the installation's administrators may do this")
 	errNoOneToActFor = refusal(http.StatusForbidden, "forbidden", "the session owner does not match the installation's sign-in settings")
 	errAwayTooLong   = refusal(http.StatusForbidden, "forbidden",
-		"the person for whom the agent works has not signed in for too long: they have to open Aviary or send a message")
+		"the person for whom the agent works has not signed in for too long: they have to sign in to Aviary")
 )
 
 func probe(r *http.Request) bool {
@@ -286,8 +307,9 @@ func (a *api) authenticate(w http.ResponseWriter, r *http.Request, who *caller) 
 		}
 		return a.signIn(r.Context(), who, person)
 	}
-	switch err := a.byKey(r.Context(), who, token); {
-	case err == errNoCredential, err == errKeyExpired, err == errKeyRevoked:
+	var refused *apiError
+	switch err := a.bySecret(r.Context(), who, token); {
+	case errors.As(err, &refused) && refused.status == http.StatusUnauthorized:
 		// A key tells by how it begins which one it was.
 		return refuse(err, metrics.WrongKey, "begins", auth.Begins(token))
 	case err != nil:
@@ -299,31 +321,39 @@ func (a *api) authenticate(w http.ResponseWriter, r *http.Request, who *caller) 
 	return nil
 }
 
-// byKey has the request be that of the key: one of a space, which is a principal of its
-// own, or a master key, with which the administrator calls. It returns errNoCredential for
-// one that is neither.
-func (a *api) byKey(ctx context.Context, who *caller, secret string) error {
-	if auth.IsSecret(secret, auth.KeyPrefix) {
-		key, err := a.store.UseKey(store.ByUnknown(ctx), auth.HashOf(secret))
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			return errNoCredential
-		case err != nil:
-			return err
-		case key.RevokedAt != nil:
-			return errKeyRevoked
-		case key.Secrets[0].Expired:
-			return errKeyExpired
-		}
-		who.principal, who.key, who.secret = key.Principal(), key.Name, secret
-		who.space, who.expires = key.SpaceName, key.Secrets[0].ExpiresAt
-		return nil
+// bySecret has the request be that of whose the secret is: a key of a space, the person who
+// made a personal token, or the administrator if it is a master key. It returns
+// errNoCredential for one that is none of these.
+func (a *api) bySecret(ctx context.Context, who *caller, secret string) error {
+	switch {
+	case auth.IsSecret(secret, auth.KeyPrefix):
+		return a.byKey(ctx, who, secret)
+	case auth.IsSecret(secret, auth.TokenPrefix):
+		return a.byToken(ctx, who, secret)
 	}
 	name, err := a.callers.Master.Name(secret)
 	if err != nil || name == "" {
 		return cmp.Or(err, error(errNoCredential))
 	}
 	who.principal, who.admin, who.key, who.secret = store.Admin, true, name, secret
+	return nil
+}
+
+// byKey has the request be that of the key of a space, which is a principal of its own.
+func (a *api) byKey(ctx context.Context, who *caller, secret string) error {
+	key, err := a.store.UseKey(store.ByUnknown(ctx), auth.HashOf(secret))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return errNoCredential
+	case err != nil:
+		return err
+	case key.RevokedAt != nil:
+		return errKeyRevoked
+	case key.Secrets[0].Expired:
+		return errKeyExpired
+	}
+	who.principal, who.key, who.secret = key.Principal(), key.Name, secret
+	who.space, who.expires = key.SpaceName, key.Secrets[0].ExpiresAt
 	return nil
 }
 
@@ -387,9 +417,9 @@ func (a *api) again(ctx context.Context) (*caller, error) {
 			err = a.actFor(ctx, now, who.session.Owner)
 		}
 		return now, err
-	case who.key != "":
+	case who.secret != "":
 		now := &caller{}
-		return now, a.byKey(ctx, now, who.secret)
+		return now, a.bySecret(ctx, now, who.secret)
 	}
 	return who, nil
 }
@@ -440,6 +470,9 @@ func (a *api) howToSignIn(w http.ResponseWriter, _ *http.Request) error {
 func (a *api) me(w http.ResponseWriter, r *http.Request) error {
 	who := callerOf(r.Context())
 	me := v1.Me{Principal: *who.principal.Shown(), Admin: who.admin, ExpiresAt: who.expires}
+	if who.token != nil {
+		me.Token = who.token.Name
+	}
 	if who.person != nil {
 		me.Issuer, me.Subject, me.User = who.person.Issuer, who.person.Subject, who.person.User()
 		for _, name := range who.person.Names() {

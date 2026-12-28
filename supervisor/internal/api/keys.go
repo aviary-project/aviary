@@ -58,8 +58,8 @@ func keyOf(_ *api, request v1.Key, space store.Space, name string, had *store.Ke
 	case request.Agents != nil && len(request.Agents) == 0:
 		return given, invalid("agents names one at least: leave it out for a key that may use all")
 	case had == nil:
-		secret, err := newSecret(request.ExpiresAt)
-		given.Secrets = []store.KeySecret{secret}
+		secret, err := newSecret(auth.KeyPrefix, request.ExpiresAt)
+		given.Secrets = []store.Secret{secret}
 		return given, err
 	}
 	if at, has := request.ExpiresAt, had.Secrets[0].ExpiresAt; at != nil && (has == nil || !at.Equal(*has)) {
@@ -68,13 +68,14 @@ func keyOf(_ *api, request v1.Key, space store.Space, name string, had *store.Ke
 	return given, nil
 }
 
-// newSecret returns a secret for a key that expires at the time, or never if there is none.
-func newSecret(expires *time.Time) (store.KeySecret, error) {
+// newSecret returns a secret that begins with the prefix and expires at the time, or never
+// if there is none.
+func newSecret(prefix string, expires *time.Time) (store.Secret, error) {
 	if expires != nil && !expires.After(time.Now()) {
-		return store.KeySecret{}, invalid("expires_at is in the past")
+		return store.Secret{}, invalid("expires_at is in the past")
 	}
-	secret := auth.NewSecret(auth.KeyPrefix)
-	return store.KeySecret{Hash: auth.HashOf(secret), Secret: secret, Begins: auth.Begins(secret), ExpiresAt: expires}, nil
+	secret := auth.NewSecret(prefix)
+	return store.Secret{Hash: auth.HashOf(secret), Text: secret, Begins: auth.Begins(secret), ExpiresAt: expires}, nil
 }
 
 // settleKey refuses to narrow a key to an agent that the space does not have, unless it was
@@ -105,7 +106,7 @@ func (a *api) rotateKey(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(w, r, &rotation); err != nil {
 		return err
 	}
-	secret, err := newSecret(rotation.ExpiresAt)
+	secret, err := newSecret(auth.KeyPrefix, rotation.ExpiresAt)
 	if err != nil {
 		return err
 	}
@@ -124,24 +125,32 @@ func (a *api) rotateKey(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// finds reads which page of the keys or the tokens of everyone an administrator asks for:
+// limit after the one that before names, with the text q.
+func finds(r *http.Request) (limit int, before uuid.UUID, search string, err error) {
+	if !callerOf(r.Context()).admin {
+		return 0, uuid.Nil, "", errOnlyAdmins
+	}
+	if limit, err = queryNumber(r, "limit", defaultListed, maxListed); err != nil {
+		return 0, uuid.Nil, "", err
+	}
+	if before, err = queryID(r, "before", uuid.Max); err != nil {
+		return 0, uuid.Nil, "", err
+	}
+	search = strings.TrimSpace(r.URL.Query().Get("q"))
+	if !utf8.ValidString(search) || strings.ContainsRune(search, 0) {
+		err = invalid("q must be UTF-8 text without a null character")
+	}
+	return limit, before, search, err
+}
+
 // findKeys lists the keys of every space to administrators, newest first, a page at a time:
 // limit keys after the one that before names. q narrows them to those with the text in
 // their names, or whose secrets begin with it, such as one that has leaked.
 func (a *api) findKeys(w http.ResponseWriter, r *http.Request) error {
-	if !callerOf(r.Context()).admin {
-		return errOnlyAdmins
-	}
-	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
+	limit, before, search, err := finds(r)
 	if err != nil {
 		return err
-	}
-	before, err := queryID(r, "before", uuid.Max)
-	if err != nil {
-		return err
-	}
-	search := strings.TrimSpace(r.URL.Query().Get("q"))
-	if !utf8.ValidString(search) || strings.ContainsRune(search, 0) {
-		return invalid("q must be UTF-8 text without a null character")
 	}
 	found, err := a.store.FindKeys(r.Context(), search, before, limit+1)
 	if err != nil {

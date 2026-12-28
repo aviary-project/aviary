@@ -389,7 +389,7 @@ or deleted the session of someone else or answered in it.
 | --- | --- |
 | `kind` | Only entries of this kind. Repeatable. |
 | `name` | Only entries of what has this name. |
-| `q` | Only entries with this text in `name` or `agent`, or in the name of `by` or `owner`, whatever its case. |
+| `q` | Only entries with this text in `name`, `credential` or `agent`, or in the name of `by` or `owner`, whatever its case. |
 | `limit` | The most entries on a page: 20 by default, and at most 100. |
 | `before` | Only entries older than the one with this `id`, for the next page. |
 
@@ -411,12 +411,12 @@ or deleted the session of someone else or answered in it.
 | --- | --- |
 | `more` | `true` if there are older entries. A page can have fewer than `limit` and still have more after it. |
 | `by` | Who did it. |
-| `credential` | If `by` used a [master key](../../operate/sign-in.md#master-keys), its name. |
+| `credential` | If `by` used a [master key](../../operate/sign-in.md#master-keys) or a [personal token](../../operate/sign-in.md#personal-tokens), its name. |
 | `resource` | In place of `by`, the resource that declares what changed, by its kind and name in the space's namespace, such as `Agent/reviewer`. The audit log of the Kubernetes cluster tells who changed the resource. |
 | `action` | `create`, `update` or `delete`. For a session, `stop` for a turn or background work, `answer` for what it asked, `end`, or `delete` for its record. |
-| `kind`, `name` | What it was done to: one of the `spaces`, `members`, `keys`, `secret_stores`, `model_providers`, `mcp_servers` or `agents`, by its name, which for a member is as in its path, such as `users/ada.kim`, or of the `sessions`, by its ID. |
+| `kind`, `name` | What it was done to: one of the `spaces`, `members`, `keys`, `secret_stores`, `model_providers`, `mcp_servers` or `agents`, by its name, which for a member is as in its path, such as `users/ada.kim`, or of the `sessions`, by its ID. `GET /v1/audit` also has the personal `tokens`, which are in no space. |
 | `before`, `after` | The fields that changed, as they were and as they are, in the form in which `GET` of the resource shows them. |
-| `owner`, `agent` | For a session: its owner, and the name of its agent. |
+| `owner`, `agent` | For a session: its owner, and the name of its agent. For a personal token: whose it is. |
 
 Values that can be secret are left out: a field that is the same in `before` and
 `after` has a secret that was replaced, and `…` stands for the value of a key, a

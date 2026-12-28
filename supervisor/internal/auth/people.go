@@ -76,6 +76,10 @@ func (c Caller) IssuedBefore(other Caller) bool {
 	return !c.Issued.IsZero() && c.Issued.Before(other.Issued)
 }
 
+// ForAudience reports whether the caller's token names an audience that the installation
+// asks for, and not just any application of the provider.
+func (c Caller) ForAudience() bool { return len(c.provider.Audiences) > 0 }
+
 // User returns the caller's user name with the prefix of the provider, in lowercase.
 func (c Caller) User() string { return strings.ToLower(c.provider.Prefix) + c.Username }
 

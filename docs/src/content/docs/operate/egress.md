@@ -122,7 +122,8 @@ Supervisor that runs it logs each of its requests as
 
 - `session`, `agent`, `space` and `sandbox`;
 - `user` and `issuer`: the person who runs the command, if they
-  [signed in](./sign-in.md#sessions), or `credential`: the name of their key;
+  [signed in](./sign-in.md#sessions);
+- `credential`: the name of their key or personal token, if they use one;
 - `method`, `host` and `port`, and the `path` of a plain HTTP request;
 - `address`: where the runner connected;
 - `status`, `sent`, `received` and `duration_ms`, and `error` for a request

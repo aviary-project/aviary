@@ -125,7 +125,7 @@ func TestEmptyKeys(t *testing.T) {
 	t.Parallel()
 	i, d, session := runningSandbox(t)
 	key := storetest.Put(t, i.store, store.LockedSpace.PutKey, store.Key{
-		Space: i.space, Name: "bot", Role: store.RoleUser, Secrets: []store.KeySecret{{Hash: []byte("hash"), Begins: "avk_hash"}},
+		Space: i.space, Name: "bot", Role: store.RoleUser, Secrets: []store.Secret{{Hash: []byte("hash"), Begins: "avk_hash"}},
 	})
 	storetest.Exec(t, i.database, "update sessions set owner_id = $1 where id = $2", key.ID, session.ID)
 	d.EmptyKeys(ctx)

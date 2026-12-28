@@ -74,8 +74,11 @@ func (i *Issuer) Token(t testing.TB, subject, audience string) string {
 	return i.TokenWith(t, map[string]any{"sub": subject, "aud": []string{audience}})
 }
 
-// TokenWith returns a token that names the issuer, with the claims, and
-// without those that are nil. It lasts 15 minutes unless the claims say
+// Audience is that of the tokens whose claims name none.
+const Audience = "aviary"
+
+// TokenWith returns a token that names the issuer and the Audience, with the claims,
+// and without those that are nil. It lasts 15 minutes unless the claims say
 // otherwise.
 func (i *Issuer) TokenWith(t testing.TB, claims map[string]any) string {
 	t.Helper()
@@ -86,7 +89,7 @@ func (i *Issuer) TokenWith(t testing.TB, claims map[string]any) string {
 	}
 	now := time.Now()
 	all := map[string]any{
-		"iss": i.URL, "iat": now.Unix(), "nbf": now.Add(-5 * time.Minute).Unix(), "exp": now.Add(15 * time.Minute).Unix(),
+		"iss": i.URL, "aud": Audience, "iat": now.Unix(), "nbf": now.Add(-5 * time.Minute).Unix(), "exp": now.Add(15 * time.Minute).Unix(),
 	}
 	for name, value := range claims {
 		if all[name] = value; value == nil {

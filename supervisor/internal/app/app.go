@@ -100,6 +100,7 @@ const (
 	authIssuers        = "AVIARY_AUTH_ISSUERS"
 	authAdmins         = "AVIARY_AUTH_ADMINS"
 	authSignIn         = "AVIARY_AUTH_SIGN_IN_SECONDS"
+	personalTokens     = "AVIARY_AUTH_PERSONAL_TOKENS"
 	authCLI            = "AVIARY_AUTH_CLI"
 	spacesEditable     = "AVIARY_SPACES_EDITABLE"
 	userTokenHosts     = "AVIARY_AUTH_USER_TOKEN_HOSTS"
@@ -324,6 +325,10 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 	if err != nil {
 		return err
 	}
+	takesTokens, err := boolean(personalTokens, true)
+	if err != nil {
+		return err
+	}
 	cli, err := cliClient(people)
 	if err != nil {
 		return err
@@ -353,7 +358,8 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 		return err
 	}
 	callers := api.Callers{
-		Master: master, Sandboxes: tokens, People: people, Admins: admins, SignedInFor: signedInFor, CLI: cli,
+		Master: master, Sandboxes: tokens, People: people, Admins: admins, SignedInFor: signedInFor,
+		PersonalTokens: takesTokens, CLI: cli,
 	}
 	return serveOn(ctx, stop, on, st, ev, client, config, address, secured, callers, making, keys, outbound.Client(config.Localhost))
 }

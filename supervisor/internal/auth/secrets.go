@@ -8,9 +8,12 @@ import (
 	"strings"
 )
 
-// KeyPrefix begins the keys of spaces. What scans texts for secrets that leaked knows
-// them by it, and by the checksum at their end.
-const KeyPrefix = "avk_"
+// KeyPrefix begins the keys of spaces, and TokenPrefix the personal tokens. What scans
+// texts for secrets that leaked knows them by it, and by the checksum at their end.
+const (
+	KeyPrefix   = "avk_"
+	TokenPrefix = "avp_"
+)
 
 const (
 	digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"

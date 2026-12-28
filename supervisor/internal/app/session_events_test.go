@@ -155,8 +155,8 @@ func sessionTold(t *testing.T, told <-chan sessionEvent, holds func(v1.Session) 
 	}
 }
 
-// ends fails the test unless the session's stream ends.
-func ends(t *testing.T, told <-chan sessionEvent) {
+// ends fails the test unless the stream ends.
+func ends[T any](t *testing.T, stream string, told <-chan T) {
 	t.Helper()
 	deadline := time.After(patience)
 	for {
@@ -166,7 +166,7 @@ func ends(t *testing.T, told <-chan sessionEvent) {
 				return
 			}
 		case <-deadline:
-			t.Fatal("the session's stream did not end")
+			t.Fatalf("the stream %s goes on", stream)
 		}
 	}
 }
@@ -403,7 +403,7 @@ func TestSessionEventsTellTheSession(t *testing.T) {
 
 	storetest.Exec(t, s.database, `select pg_terminate_backend(pid) from pg_stat_activity
 		where datname = current_database() and query = 'listen aviary_changes'`)
-	ends(t, told)
+	ends(t, "of a Supervisor that listens no more", told)
 	told = s.followSession("", sent.ContextID, "")
 	if again := sessionTold(t, told, func(v1.Session) bool { return true }); again.Title != "Greetings" {
 		t.Errorf("the session for a client that connects again = %+v", again)
@@ -411,10 +411,10 @@ func TestSessionEventsTellTheSession(t *testing.T) {
 
 	s.request("DELETE", "/v1/sessions/"+sent.ContextID, "", nil)
 	sessionTold(t, told, func(session v1.Session) bool { return session.EndedAt != nil })
-	ends(t, told)
+	ends(t, "of a session that ended", told)
 	late := s.followSession("", sent.ContextID, "")
 	if first := sessionTold(t, late, func(v1.Session) bool { return true }); first.EndedAt == nil {
 		t.Errorf("the session for a client of an ended session = %+v", first)
 	}
-	ends(t, late)
+	ends(t, "of a session that had ended", late)
 }

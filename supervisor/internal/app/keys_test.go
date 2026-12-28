@@ -299,13 +299,7 @@ func TestNarrowedKeys(t *testing.T) {
 			t.Errorf("GET %s of an agent that the key uses no more: status %d, want 404", path, status)
 		}
 	}
-	for open, deadline := true, time.After(patience); open; {
-		select {
-		case _, open = <-events:
-		case <-deadline:
-			t.Fatal("a stream goes on that the key had before it was narrowed")
-		}
-	}
+	ends(t, "that the key had before it was narrowed", events)
 	s.keyAs(owner, "bot", `{"role": "user"}`)
 	talk(key, inside)
 }
@@ -379,13 +373,7 @@ func TestRotatedKeys(t *testing.T) {
 	if got := read(t, terminal); got.closed.Code != websocket.StatusPolicyViolation {
 		t.Errorf("the terminal of a secret that ended closed with %+v", got.closed)
 	}
-	for deadline, open := time.After(patience), true; open; {
-		select {
-		case _, open = <-stays:
-		case <-deadline:
-			t.Fatal("a stream goes on with a secret that ended")
-		}
-	}
+	ends(t, "of a secret that ended", stays)
 	for _, ended := range []string{first.Secret, second.Secret} {
 		if status, _ := s.refusalOf(ended, "GET", "/v1/me", ""); status != http.StatusUnauthorized {
 			t.Errorf("a secret that ended: status %d, want 401", status)

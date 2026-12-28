@@ -15,7 +15,7 @@ import (
 )
 
 // audit returns what the audit log at the path tells the token's owner, oldest
-// first: who did what to which, and whose session it was.
+// first: who did what to which, and whose session or personal token it was.
 func (s *supervisor) audit(token, path string) []string {
 	s.t.Helper()
 	var listed v1.Audit
@@ -30,7 +30,10 @@ func (s *supervisor) audit(token, path string) []string {
 		}
 		text := by + " " + entry.Action + " " + entry.Kind + "/" + entry.Name
 		if entry.Owner != nil {
-			text += " of " + entry.Owner.Name + " with " + entry.Agent
+			text += " of " + entry.Owner.Name
+		}
+		if entry.Agent != "" {
+			text += " with " + entry.Agent
 		}
 		told = append(told, text)
 	}

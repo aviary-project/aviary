@@ -106,6 +106,8 @@ type installation struct {
 	// signedInFor is how long after someone signed in last agents act for them, and
 	// lookAgain how often it is decided again whether a connection may stay.
 	signedInFor, lookAgain time.Duration
+	// noTokens has the installation take no personal tokens.
+	noTokens bool
 	// keys seal the secrets that the API takes, unless a test takes them
 	// away.
 	keys *secret.Keys
@@ -209,7 +211,8 @@ func (i *installation) start(on ports, service sandboxes) (*supervisor, context.
 	ev := events.New(i.log, i.retention)
 	go func() {
 		callers := api.Callers{
-			Master: master, Sandboxes: i.tokens, People: i.people, Admins: i.admins, SignedInFor: i.signedInFor, LookAgain: i.lookAgain, CLI: i.cli,
+			Master: master, Sandboxes: i.tokens, People: i.people, Admins: i.admins, SignedInFor: i.signedInFor, LookAgain: i.lookAgain,
+			PersonalTokens: !i.noTokens, CLI: i.cli,
 		}
 		// The tests' model providers are on the loopback address, which the
 		// installation's client refuses.

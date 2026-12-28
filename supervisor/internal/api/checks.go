@@ -293,9 +293,9 @@ func refusalOf(refusal []byte) string {
 // request, and the installation sends the users' tokens to the address. A key
 // goes nowhere else.
 func (a *api) callersToken(r *http.Request, address string) (string, bool) {
-	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if callerOf(r.Context()).person == nil || !bearer || token == "" || a.spaces.Rules.UserTokens(address) != nil {
+	person := callerOf(r.Context()).person
+	if person == nil || person.Token == "" || a.spaces.Rules.UserTokens(address) != nil {
 		return "", false
 	}
-	return token, true
+	return person.Token, true
 }

@@ -56,7 +56,7 @@ type Principal struct {
 
 // The kinds of principals.
 const (
-	// KindPerson is a person or a service with a token of one of the
+	// KindPerson is a person or a service that signs in with one of the
 	// installation's identity providers.
 	KindPerson = "person"
 	// KindKey is a key of a space, whoever calls with it.
@@ -81,8 +81,10 @@ type Me struct {
 	// Roles are the caller's roles in spaces, by the spaces' names: "user", "editor"
 	// or "owner". A space in which the caller has none is not named.
 	Roles map[string]string `json:"roles,omitempty"`
-	// ExpiresAt is when the key of a space with which the caller calls expires, if it
-	// does.
+	// Token is the name of the personal token with which a person calls, if it is one.
+	Token string `json:"token,omitempty"`
+	// ExpiresAt is when the key of a space or the personal token with which the caller
+	// calls expires, if it does.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	// Working is true while the caller has a turn that has not ended, queued
 	// ones included, or background work.
@@ -272,11 +274,11 @@ type Key struct {
 	// Secret is the key itself, to send as the bearer token. Only the response to the
 	// request that makes or rotates the key has it.
 	Secret string `json:"secret,omitempty"`
-	// KeySecret tells of the secret. The request that makes the key says when it expires,
+	// SecretInfo tells of the secret. The request that makes the key says when it expires,
 	// if it does.
-	KeySecret
+	SecretInfo
 	// Replaced are the secrets before that, which are still taken for a while.
-	Replaced []KeySecret `json:"replaced,omitempty"`
+	Replaced []SecretInfo `json:"replaced,omitempty"`
 	// CreatedBy is who made the key, and CreatorActiveAt when a person got a token last,
 	// as Member.ActiveAt tells it.
 	CreatedBy       *Principal `json:"created_by,omitempty"`
@@ -286,8 +288,8 @@ type Key struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// KeySecret tells of a secret of a key without telling it.
-type KeySecret struct {
+// SecretInfo tells of the secret of a key or of a personal token without telling it.
+type SecretInfo struct {
 	// Begins is how it begins, by which people know which one it is.
 	Begins string `json:"begins,omitempty"`
 	// ExpiresAt is when it is no longer taken, unless it does not expire.
@@ -304,6 +306,43 @@ type Keys struct {
 	// not say so itself, or zero for any number.
 	MaxActiveSessions int `json:"max_active_sessions,omitempty"`
 	// More is set if there are keys after the last one.
+	More bool `json:"more,omitempty"`
+}
+
+// RoleAdmin is the role of a personal token that lets an administrator do everything.
+const RoleAdmin = "admin"
+
+// Token is a personal token, with which the scripts and tools of a person call the API as
+// them.
+type Token struct {
+	ID string `json:"id"`
+	// Name is one of its own among the person's tokens: lowercase letters, digits and
+	// hyphens.
+	Name string `json:"name"`
+	// Role is the most that the token lets the person do in each space, "user", "editor" or
+	// "owner", where they do no more with it than without it, or RoleAdmin to let an
+	// administrator do everything.
+	Role string `json:"role"`
+	// Secret is the token itself, to send as the bearer token. Only the response to the
+	// request that makes it has it.
+	Secret string `json:"secret,omitempty"`
+	// SecretInfo tells of it. The request that makes the token says when it expires, if it
+	// does.
+	SecretInfo
+	// Person is whose token it is, where administrators find everyone's, and Paused is
+	// true there if it is not taken since the person signed in too long ago.
+	Person    *Principal `json:"person,omitempty"`
+	Paused    bool       `json:"paused,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+// Tokens is the response that lists the personal tokens of the caller, in the order of
+// their names, or a page of everyone's, the newest first.
+type Tokens struct {
+	Tokens []Token `json:"tokens"`
+	// Unavailable tells why the caller can make none, if so.
+	Unavailable string `json:"unavailable,omitempty"`
+	// More is set if there are tokens after the last one.
 	More bool `json:"more,omitempty"`
 }
 
@@ -512,22 +551,23 @@ type Agents struct {
 	Agents []Agent `json:"agents"`
 }
 
-// AuditEntry tells of a change to a space or to what it holds, or of what someone
-// did to the session of another.
+// AuditEntry tells of a change to a space, to what it holds or to a personal token, or of
+// what someone did to the session of another.
 type AuditEntry struct {
 	ID string    `json:"id"`
 	At time.Time `json:"at"`
-	// Space is the name of the space.
+	// Space is the name of the space, or empty for a personal token, which is in none.
 	Space string `json:"space"`
 	// By is who did it. If it is nil, a resource did, which Resource names by its
 	// kind and its name in the namespace of the space, such as Agent/reviewer.
 	By       *Principal `json:"by,omitempty"`
 	Resource string     `json:"resource,omitempty"`
-	// Credential names the master key with which the administrator called.
+	// Credential names what By called with: the master key of the administrator, or a
+	// person's token.
 	Credential string `json:"credential,omitempty"`
 	// Action is what was done, one of the audit actions.
 	Action string `json:"action"`
-	// Kind is of what it was done to: "spaces", "sessions", or a kind as
+	// Kind is of what it was done to: "spaces", "sessions", "tokens", or a kind as
 	// Space.Editable has it. Name is its name, or the ID of a session.
 	Kind string `json:"kind"`
 	Name string `json:"name"`
@@ -538,7 +578,8 @@ type AuditEntry struct {
 	// environment variable in plain text.
 	Before map[string]json.RawMessage `json:"before,omitempty"`
 	After  map[string]json.RawMessage `json:"after,omitempty"`
-	// Owner is whose session it is, and Agent the name of the session's agent.
+	// Owner is whose session or personal token it is, and Agent the name of the
+	// session's agent.
 	Owner *Principal `json:"owner,omitempty"`
 	Agent string     `json:"agent,omitempty"`
 }

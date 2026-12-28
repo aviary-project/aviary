@@ -129,6 +129,20 @@ type Member struct {
 	UpdatedAt   time.Time
 }
 
+type PersonalToken struct {
+	ID        uuid.UUID
+	PersonID  uuid.UUID
+	Name      string
+	Hash      []byte
+	Begins    string
+	Role      SpaceRole
+	Admin     bool
+	CreatedAt time.Time
+	ExpiresAt *time.Time
+	UsedAt    *time.Time
+	RevokedAt *time.Time
+}
+
 type Principal struct {
 	ID   uuid.UUID
 	Kind string

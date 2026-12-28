@@ -1878,6 +1878,44 @@ where keys.principal_id = @key_id
   and not exists (select from sessions where sessions.agent_id in (select agents.id from agents where agents.space_id = @space_id)
                   and sessions.owner_id = @key_id and sessions.ended_at is null);
 
+-- name: UsePersonalToken :one
+-- Returns the token, also one that is revoked or has expired, and notes when it was used,
+-- as UseKey does.
+with used as (
+    update personal_tokens set used_at = now()
+    where personal_tokens.hash = @hash and revoked_at is null and (used_at is null or used_at < now() - interval '1 minute')
+        and (expires_at is null or expires_at > now())
+)
+select sqlc.embed(personal_tokens), coalesce(expires_at <= now(), false)::boolean as expired from personal_tokens
+where personal_tokens.hash = @hash;
+
+-- name: PersonalTokens :many
+select sqlc.embed(personal_tokens), coalesce(expires_at <= now(), false)::boolean as expired from personal_tokens
+where person_id = @person_id and revoked_at is null order by name;
+
+-- name: FindPersonalTokens :many
+-- Lists everyone's tokens as FindKeys does the keys of all spaces, also by whose they are.
+select sqlc.embed(personal_tokens), coalesce(personal_tokens.expires_at <= now(), false)::boolean as expired, principals.name as person,
+       not exists (select from identities where identities.principal_id = personal_tokens.person_id and identities.issuer = any(@issuers::text[])
+                   and identities.issued_at >= now() - make_interval(secs => @seconds::float8)) as paused
+from personal_tokens join principals on principals.id = personal_tokens.person_id
+where personal_tokens.revoked_at is null and personal_tokens.id < @before::uuid
+    and (strpos(personal_tokens.name, lower(@search::text)) > 0 or strpos(lower(principals.name), lower(@search::text)) > 0
+         or starts_with(personal_tokens.begins, @search::text) or starts_with(@search::text, personal_tokens.begins))
+order by personal_tokens.id desc limit @count;
+
+-- name: AddPersonalToken :one
+-- Returns no row if the person has a token of the name.
+insert into personal_tokens (id, person_id, name, hash, begins, role, admin, expires_at)
+values (@id, @person_id, @name, @hash, @begins, @role, @admin, sqlc.narg(expires_at))
+on conflict (person_id, name) where revoked_at is null do nothing returning *;
+
+-- name: RevokePersonalToken :one
+update personal_tokens set revoked_at = now() where id = @id and revoked_at is null returning *;
+
+-- name: RevokePersonalTokenOf :one
+update personal_tokens set revoked_at = now() where person_id = @person_id and name = @name and revoked_at is null returning *;
+
 -- name: CreateSpace :one
 insert into spaces (id, name, atespace, declared, editable)
 values (@id, @name, @atespace, @declared, sqlc.narg(editable)) returning *;
@@ -2023,8 +2061,8 @@ select pg_advisory_xact_lock(hashtextextended('aviary:space:' || current_schema(
 update spaces set deleted_at = now() where id = @id and deleted_at is null returning *;
 
 -- name: AddAudit :exec
-insert into audit (id, space_id, principal_id, credential, resource, action, kind, name, before, after)
-values (@id, @space_id, sqlc.narg(principal_id), sqlc.narg(credential), sqlc.narg(resource), @action, @kind, @name, sqlc.narg(before), sqlc.narg(after));
+insert into audit (id, space_id, principal_id, credential, resource, action, kind, name, before, after, owner_id)
+values (@id, sqlc.narg(space_id), sqlc.narg(principal_id), sqlc.narg(credential), sqlc.narg(resource), @action, @kind, @name, sqlc.narg(before), sqlc.narg(after), sqlc.narg(owner_id));
 
 -- name: AuditSession :one
 -- Adds what the principal does to the session, and returns no row if the session

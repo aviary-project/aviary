@@ -87,9 +87,8 @@ aviary --space team-a audit --search reviewer
 An entry is deleted after 365 days: set
 [`audit.retentionDays`](../reference/configuration.md#audit-log) to change
 that. To keep the entries elsewhere, collect the Supervisors' log lines whose
-`msg` is `audit`. Each has an entry, with a person's `user` and `issuer` or the
-name of a master key as in the lines of [requests](./sign-in.md#logs), and `…` in
-place of a field of more than 4 KiB.
+`msg` is `audit`. Each has an entry, with who did it as in the lines of
+[requests](./sign-in.md#logs), and `…` in place of a field of more than 4 KiB.
 
 ## Logs
 

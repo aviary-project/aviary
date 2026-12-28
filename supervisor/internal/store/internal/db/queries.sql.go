@@ -141,13 +141,13 @@ func (q *Queries) AccessOf(ctx context.Context, arg AccessOfParams) ([]AccessOfR
 }
 
 const addAudit = `-- name: AddAudit :exec
-insert into audit (id, space_id, principal_id, credential, resource, action, kind, name, before, after)
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+insert into audit (id, space_id, principal_id, credential, resource, action, kind, name, before, after, owner_id)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 `
 
 type AddAuditParams struct {
 	ID          uuid.UUID
-	SpaceID     uuid.UUID
+	SpaceID     *uuid.UUID
 	PrincipalID *uuid.UUID
 	Credential  *string
 	Resource    *string
@@ -156,6 +156,7 @@ type AddAuditParams struct {
 	Name        string
 	Before      []byte
 	After       []byte
+	OwnerID     *uuid.UUID
 }
 
 func (q *Queries) AddAudit(ctx context.Context, arg AddAuditParams) error {
@@ -170,6 +171,7 @@ func (q *Queries) AddAudit(ctx context.Context, arg AddAuditParams) error {
 		arg.Name,
 		arg.Before,
 		arg.After,
+		arg.OwnerID,
 	)
 	return err
 }
@@ -290,6 +292,52 @@ func (q *Queries) AddPerson(ctx context.Context, arg AddPersonParams) (uuid.UUID
 	var principal_id uuid.UUID
 	err := row.Scan(&principal_id)
 	return principal_id, err
+}
+
+const addPersonalToken = `-- name: AddPersonalToken :one
+insert into personal_tokens (id, person_id, name, hash, begins, role, admin, expires_at)
+values ($1, $2, $3, $4, $5, $6, $7, $8)
+on conflict (person_id, name) where revoked_at is null do nothing returning id, person_id, name, hash, begins, role, admin, created_at, expires_at, used_at, revoked_at
+`
+
+type AddPersonalTokenParams struct {
+	ID        uuid.UUID
+	PersonID  uuid.UUID
+	Name      string
+	Hash      []byte
+	Begins    string
+	Role      SpaceRole
+	Admin     bool
+	ExpiresAt *time.Time
+}
+
+// Returns no row if the person has a token of the name.
+func (q *Queries) AddPersonalToken(ctx context.Context, arg AddPersonalTokenParams) (PersonalToken, error) {
+	row := q.db.QueryRow(ctx, addPersonalToken,
+		arg.ID,
+		arg.PersonID,
+		arg.Name,
+		arg.Hash,
+		arg.Begins,
+		arg.Role,
+		arg.Admin,
+		arg.ExpiresAt,
+	)
+	var i PersonalToken
+	err := row.Scan(
+		&i.ID,
+		&i.PersonID,
+		&i.Name,
+		&i.Hash,
+		&i.Begins,
+		&i.Role,
+		&i.Admin,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.UsedAt,
+		&i.RevokedAt,
+	)
+	return i, err
 }
 
 const agentNames = `-- name: AgentNames :many
@@ -2496,6 +2544,74 @@ func (q *Queries) FindPeople(ctx context.Context, arg FindPeopleParams) ([]FindP
 			&i.Username,
 			&i.By,
 			&i.Role,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const findPersonalTokens = `-- name: FindPersonalTokens :many
+select personal_tokens.id, personal_tokens.person_id, personal_tokens.name, personal_tokens.hash, personal_tokens.begins, personal_tokens.role, personal_tokens.admin, personal_tokens.created_at, personal_tokens.expires_at, personal_tokens.used_at, personal_tokens.revoked_at, coalesce(personal_tokens.expires_at <= now(), false)::boolean as expired, principals.name as person,
+       not exists (select from identities where identities.principal_id = personal_tokens.person_id and identities.issuer = any($1::text[])
+                   and identities.issued_at >= now() - make_interval(secs => $2::float8)) as paused
+from personal_tokens join principals on principals.id = personal_tokens.person_id
+where personal_tokens.revoked_at is null and personal_tokens.id < $3::uuid
+    and (strpos(personal_tokens.name, lower($4::text)) > 0 or strpos(lower(principals.name), lower($4::text)) > 0
+         or starts_with(personal_tokens.begins, $4::text) or starts_with($4::text, personal_tokens.begins))
+order by personal_tokens.id desc limit $5
+`
+
+type FindPersonalTokensParams struct {
+	Issuers []string
+	Seconds float64
+	Before  uuid.UUID
+	Search  string
+	Count   int32
+}
+
+type FindPersonalTokensRow struct {
+	PersonalToken PersonalToken
+	Expired       bool
+	Person        string
+	Paused        bool
+}
+
+// Lists everyone's tokens as FindKeys does the keys of all spaces, also by whose they are.
+func (q *Queries) FindPersonalTokens(ctx context.Context, arg FindPersonalTokensParams) ([]FindPersonalTokensRow, error) {
+	rows, err := q.db.Query(ctx, findPersonalTokens,
+		arg.Issuers,
+		arg.Seconds,
+		arg.Before,
+		arg.Search,
+		arg.Count,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FindPersonalTokensRow
+	for rows.Next() {
+		var i FindPersonalTokensRow
+		if err := rows.Scan(
+			&i.PersonalToken.ID,
+			&i.PersonalToken.PersonID,
+			&i.PersonalToken.Name,
+			&i.PersonalToken.Hash,
+			&i.PersonalToken.Begins,
+			&i.PersonalToken.Role,
+			&i.PersonalToken.Admin,
+			&i.PersonalToken.CreatedAt,
+			&i.PersonalToken.ExpiresAt,
+			&i.PersonalToken.UsedAt,
+			&i.PersonalToken.RevokedAt,
+			&i.Expired,
+			&i.Person,
+			&i.Paused,
 		); err != nil {
 			return nil, err
 		}
@@ -6240,6 +6356,49 @@ func (q *Queries) PersonKnownAs(ctx context.Context, arg PersonKnownAsParams) (P
 	return i, err
 }
 
+const personalTokens = `-- name: PersonalTokens :many
+select personal_tokens.id, personal_tokens.person_id, personal_tokens.name, personal_tokens.hash, personal_tokens.begins, personal_tokens.role, personal_tokens.admin, personal_tokens.created_at, personal_tokens.expires_at, personal_tokens.used_at, personal_tokens.revoked_at, coalesce(expires_at <= now(), false)::boolean as expired from personal_tokens
+where person_id = $1 and revoked_at is null order by name
+`
+
+type PersonalTokensRow struct {
+	PersonalToken PersonalToken
+	Expired       bool
+}
+
+func (q *Queries) PersonalTokens(ctx context.Context, personID uuid.UUID) ([]PersonalTokensRow, error) {
+	rows, err := q.db.Query(ctx, personalTokens, personID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PersonalTokensRow
+	for rows.Next() {
+		var i PersonalTokensRow
+		if err := rows.Scan(
+			&i.PersonalToken.ID,
+			&i.PersonalToken.PersonID,
+			&i.PersonalToken.Name,
+			&i.PersonalToken.Hash,
+			&i.PersonalToken.Begins,
+			&i.PersonalToken.Role,
+			&i.PersonalToken.Admin,
+			&i.PersonalToken.CreatedAt,
+			&i.PersonalToken.ExpiresAt,
+			&i.PersonalToken.UsedAt,
+			&i.PersonalToken.RevokedAt,
+			&i.Expired,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const placeHolders = `-- name: PlaceHolders :many
 select sessions.id, sessions.agent_id, agents.name as agent, spaces.name as space, sessions.title, array_agg(distinct p.held_by)::text[] as held_by
 from used_worker_places p
@@ -7130,6 +7289,57 @@ func (q *Queries) RevokeKeys(ctx context.Context, spaceID uuid.UUID) ([]Key, err
 		return nil, err
 	}
 	return items, nil
+}
+
+const revokePersonalToken = `-- name: RevokePersonalToken :one
+update personal_tokens set revoked_at = now() where id = $1 and revoked_at is null returning id, person_id, name, hash, begins, role, admin, created_at, expires_at, used_at, revoked_at
+`
+
+func (q *Queries) RevokePersonalToken(ctx context.Context, id uuid.UUID) (PersonalToken, error) {
+	row := q.db.QueryRow(ctx, revokePersonalToken, id)
+	var i PersonalToken
+	err := row.Scan(
+		&i.ID,
+		&i.PersonID,
+		&i.Name,
+		&i.Hash,
+		&i.Begins,
+		&i.Role,
+		&i.Admin,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.UsedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
+const revokePersonalTokenOf = `-- name: RevokePersonalTokenOf :one
+update personal_tokens set revoked_at = now() where person_id = $1 and name = $2 and revoked_at is null returning id, person_id, name, hash, begins, role, admin, created_at, expires_at, used_at, revoked_at
+`
+
+type RevokePersonalTokenOfParams struct {
+	PersonID uuid.UUID
+	Name     string
+}
+
+func (q *Queries) RevokePersonalTokenOf(ctx context.Context, arg RevokePersonalTokenOfParams) (PersonalToken, error) {
+	row := q.db.QueryRow(ctx, revokePersonalTokenOf, arg.PersonID, arg.Name)
+	var i PersonalToken
+	err := row.Scan(
+		&i.ID,
+		&i.PersonID,
+		&i.Name,
+		&i.Hash,
+		&i.Begins,
+		&i.Role,
+		&i.Admin,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.UsedAt,
+		&i.RevokedAt,
+	)
+	return i, err
 }
 
 const revokedKeys = `-- name: RevokedKeys :many
@@ -8343,6 +8553,43 @@ func (q *Queries) UseKey(ctx context.Context, hash []byte) (UseKeyRow, error) {
 		&i.Key.EmptiedAt,
 		&i.Space,
 		&i.ExpiresAt,
+		&i.Expired,
+	)
+	return i, err
+}
+
+const usePersonalToken = `-- name: UsePersonalToken :one
+with used as (
+    update personal_tokens set used_at = now()
+    where personal_tokens.hash = $1 and revoked_at is null and (used_at is null or used_at < now() - interval '1 minute')
+        and (expires_at is null or expires_at > now())
+)
+select personal_tokens.id, personal_tokens.person_id, personal_tokens.name, personal_tokens.hash, personal_tokens.begins, personal_tokens.role, personal_tokens.admin, personal_tokens.created_at, personal_tokens.expires_at, personal_tokens.used_at, personal_tokens.revoked_at, coalesce(expires_at <= now(), false)::boolean as expired from personal_tokens
+where personal_tokens.hash = $1
+`
+
+type UsePersonalTokenRow struct {
+	PersonalToken PersonalToken
+	Expired       bool
+}
+
+// Returns the token, also one that is revoked or has expired, and notes when it was used,
+// as UseKey does.
+func (q *Queries) UsePersonalToken(ctx context.Context, hash []byte) (UsePersonalTokenRow, error) {
+	row := q.db.QueryRow(ctx, usePersonalToken, hash)
+	var i UsePersonalTokenRow
+	err := row.Scan(
+		&i.PersonalToken.ID,
+		&i.PersonalToken.PersonID,
+		&i.PersonalToken.Name,
+		&i.PersonalToken.Hash,
+		&i.PersonalToken.Begins,
+		&i.PersonalToken.Role,
+		&i.PersonalToken.Admin,
+		&i.PersonalToken.CreatedAt,
+		&i.PersonalToken.ExpiresAt,
+		&i.PersonalToken.UsedAt,
+		&i.PersonalToken.RevokedAt,
 		&i.Expired,
 	)
 	return i, err

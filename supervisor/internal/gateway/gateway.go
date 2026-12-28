@@ -164,7 +164,7 @@ func (s *Service) sealedToken(ctx context.Context, origin store.Origin) ([]byte,
 	case err != nil:
 		return nil, failed(ctx, "read the token of a turn's sender", err)
 	case !found:
-		return nil, status.Error(codes.PermissionDenied, "the token of the turn's sender has expired: a new one comes once they open Aviary or send a message")
+		return nil, status.Error(codes.PermissionDenied, "the token of the turn's sender has expired: a new one comes once they use Aviary signed in, and not with a personal token")
 	}
 	return sealed, nil
 }

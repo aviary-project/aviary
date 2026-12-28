@@ -37,7 +37,7 @@ type Key struct {
 	MaxActiveSessions int
 	// Secrets are those with which it calls, the newest first. The others are taken only
 	// for a while. A key that is given has the one to add.
-	Secrets []KeySecret
+	Secrets []Secret
 	// CreatedBy is who made it, and CreatorActiveAt when a person did something last, as
 	// Member.ActiveAt tells it.
 	CreatedBy       Principal
@@ -49,11 +49,11 @@ type Key struct {
 	RevokedAt *time.Time
 }
 
-// KeySecret is a secret of a key, which is kept only as its hash.
-type KeySecret struct {
+// Secret is one of a key or a personal token, which is kept only as its hash.
+type Secret struct {
 	Hash []byte
-	// Secret is the secret itself. Only a key that was just made or rotated has it.
-	Secret string
+	// Text is the secret itself. Only one that was just made has it.
+	Text string
 	// Begins is how it begins, by which people know which one it is.
 	Begins    string
 	CreatedAt time.Time
@@ -78,7 +78,7 @@ func (k Key) Shown() v1.Key {
 	}
 	for i, secret := range k.Secrets {
 		if i == 0 {
-			shown.KeySecret, shown.Secret = secret.shown(), secret.Secret
+			shown.SecretInfo, shown.Secret = secret.shown(), secret.Text
 		} else if !secret.Expired {
 			shown.Replaced = append(shown.Replaced, secret.shown())
 		}
@@ -86,8 +86,8 @@ func (k Key) Shown() v1.Key {
 	return shown
 }
 
-func (s KeySecret) shown() v1.KeySecret {
-	return v1.KeySecret{Begins: s.Begins, ExpiresAt: s.ExpiresAt, UsedAt: s.UsedAt}
+func (s Secret) shown() v1.SecretInfo {
+	return v1.SecretInfo{Begins: s.Begins, ExpiresAt: s.ExpiresAt, UsedAt: s.UsedAt}
 }
 
 // Keys returns the keys of the space that are not revoked, in the order of their names.
@@ -140,7 +140,7 @@ func (h holdings) withSecrets(ctx context.Context, keys []Key) error {
 	rows, err := h.queries.KeySecrets(ctx, ids)
 	for _, row := range rows {
 		of := &keys[at[row.KeyID]]
-		of.Secrets = append(of.Secrets, KeySecret{
+		of.Secrets = append(of.Secrets, Secret{
 			Begins: row.Begins, CreatedAt: row.CreatedAt, ExpiresAt: row.ExpiresAt, UsedAt: row.UsedAt, Expired: row.Expired,
 		})
 	}
@@ -173,7 +173,7 @@ func (s *Store) UseKey(ctx context.Context, hash []byte) (Key, error) {
 		return Key{}, ErrNotFound
 	}
 	key := keyFrom(row.Key)
-	key.SpaceName, key.Secrets = row.Space, []KeySecret{{ExpiresAt: row.ExpiresAt, Expired: row.Expired}}
+	key.SpaceName, key.Secrets = row.Space, []Secret{{ExpiresAt: row.ExpiresAt, Expired: row.Expired}}
 	return key, err
 }
 
@@ -217,7 +217,7 @@ func (l LockedSpace) giveSecret(ctx context.Context, id uuid.UUID, given Key) (K
 	}
 	key, err := l.Key(ctx, given.Space, given.Name)
 	if err == nil {
-		key.Secrets[0].Secret = secret.Secret
+		key.Secrets[0].Text = secret.Text
 	}
 	return key, err
 }
@@ -225,7 +225,7 @@ func (l LockedSpace) giveSecret(ctx context.Context, id uuid.UUID, given Key) (K
 // RotateKey has the key of the name in the space call with the secret in place of those
 // before, which are taken for a while after that, unless they end now. It returns
 // ErrNotFound if there is no such key.
-func (l LockedSpace) RotateKey(ctx context.Context, space uuid.UUID, name string, secret KeySecret, endNow bool) (Key, error) {
+func (l LockedSpace) RotateKey(ctx context.Context, space uuid.UUID, name string, secret Secret, endNow bool) (Key, error) {
 	return put(ctx, l, Key{Space: space, Name: name}, l.Key, func() (Key, error) {
 		key, err := l.Key(ctx, space, name)
 		if err != nil {
@@ -240,7 +240,7 @@ func (l LockedSpace) RotateKey(ctx context.Context, space uuid.UUID, name string
 		if _, err := l.queries.TouchKey(ctx, key.ID); err != nil {
 			return Key{}, err
 		}
-		return l.giveSecret(ctx, key.ID, Key{Space: space, Name: name, Secrets: []KeySecret{secret}})
+		return l.giveSecret(ctx, key.ID, Key{Space: space, Name: name, Secrets: []Secret{secret}})
 	})
 }
 
@@ -298,12 +298,12 @@ func (s *Store) EmptyKey(ctx context.Context, id uuid.UUID) ([]Session, error) {
 
 func (k Key) object() object {
 	shown := struct {
-		Role              string         `json:"role"`
-		Agents            []string       `json:"agents,omitempty"`
-		MaxActiveSessions int            `json:"max_active_sessions,omitempty"`
-		Begins            string         `json:"begins"`
-		ExpiresAt         *time.Time     `json:"expires_at,omitempty"`
-		Replaced          []v1.KeySecret `json:"replaced,omitempty"`
+		Role              string          `json:"role"`
+		Agents            []string        `json:"agents,omitempty"`
+		MaxActiveSessions int             `json:"max_active_sessions,omitempty"`
+		Begins            string          `json:"begins"`
+		ExpiresAt         *time.Time      `json:"expires_at,omitempty"`
+		Replaced          []v1.SecretInfo `json:"replaced,omitempty"`
 	}{Role: k.Role.String(), Agents: k.Agents, MaxActiveSessions: k.MaxActiveSessions}
 	for i, secret := range k.Secrets {
 		// When it was used is no change of the key.

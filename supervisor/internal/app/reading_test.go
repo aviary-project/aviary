@@ -530,19 +530,6 @@ func TestConnectionsEndWithTheAccess(t *testing.T) {
 		given.Tell("started", started)
 		return sent, given
 	}
-	ends := func(what string, events <-chan streamed) {
-		t.Helper()
-		for deadline := time.After(patience); ; {
-			select {
-			case _, open := <-events:
-				if !open {
-					return
-				}
-			case <-deadline:
-				t.Fatalf("%s goes on", what)
-			}
-		}
-	}
 
 	mia, eli := as("mia", "users"), as("eli", "editors")
 	sent, given := begin(mia)
@@ -562,7 +549,7 @@ func TestConnectionsEndWithTheAccess(t *testing.T) {
 	time.Sleep(4 * i.lookAgain)
 
 	member("leads", asRole("user"))
-	ends("the stream of a session that lee reads no more", reads)
+	ends(t, "of a session that lee reads no more", reads)
 	writeTo(t, shell, 0, "still ")
 	member("users", "")
 	if got := read(t, shell); got.closed.Code != websocket.StatusPolicyViolation || got.closed.Reason != "you may no longer run commands in this session" {
@@ -587,13 +574,7 @@ func TestConnectionsEndWithTheAccess(t *testing.T) {
 	storetest.Exec(t, i.database, "alter table members disable trigger members_changed")
 	space := s.followSpace(eli, "default")
 	member("editors", asRole("owner"))
-	for deadline, open := time.After(patience), true; open; {
-		select {
-		case _, open = <-space:
-		case <-deadline:
-			t.Fatal("the stream of the space goes on with what it told before")
-		}
-	}
+	ends(t, "of a space with what it told before", space)
 
 	// So does what a master key opened, once it is taken away.
 	byKey := s.watchSession(masterKey, sent.ContextID)
@@ -601,5 +582,5 @@ func TestConnectionsEndWithTheAccess(t *testing.T) {
 	if err := os.Remove(filepath.Join(i.masterKeys, "key")); err != nil {
 		t.Fatal(err)
 	}
-	ends("the stream of a master key that is gone", byKey)
+	ends(t, "of a master key that is gone", byKey)
 }

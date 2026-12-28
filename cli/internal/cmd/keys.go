@@ -17,19 +17,16 @@ import (
 )
 
 // expiresHelp tells what --expires takes.
-const expiresHelp = "when the key expires: after days, as 90d, on a date, as 2027-03-31, or never"
+const expiresHelp = "when it expires: after days, as 90d, on a date, as 2027-03-31, or never"
 
 func keysCommand(o *options) *cobra.Command {
 	columns := []string{"ROLE", "AGENTS", "BEGINS", "EXPIRES", "USED", "CREATED BY"}
 	row := func(key v1.Key) []string {
-		used, by := "", ""
-		if key.UsedAt != nil {
-			used = key.UsedAt.Local().Format("2006-01-02 15:04")
-		}
+		by := ""
 		if key.CreatedBy != nil {
 			by = key.CreatedBy.Name
 		}
-		return []string{key.Role, cmp.Or(strings.Join(key.Agents, ","), "all"), key.Begins, expiresCell(key.ExpiresAt), orNone(used), orNone(by)}
+		return []string{key.Role, cmp.Or(strings.Join(key.Agents, ","), "all"), key.Begins, expiresCell(key.ExpiresAt), usedCell(key.UsedAt), orNone(by)}
 	}
 	made := func(command *cobra.Command, key v1.Key) error {
 		return o.showOnce(command, key, key.Secret, "Keep the key: it is not shown again.")
@@ -160,6 +157,14 @@ func expiry(given string) (*time.Time, error) {
 		}
 	}
 	return nil, fmt.Errorf("--expires takes days, as 90d, a date, as 2027-03-31, or never, not %q", given)
+}
+
+// usedCell tells in a table when something was used last.
+func usedCell(at *time.Time) string {
+	if at == nil {
+		return orNone("")
+	}
+	return at.Local().Format("2006-01-02 15:04")
 }
 
 // expiresCell tells in a table when something expires.

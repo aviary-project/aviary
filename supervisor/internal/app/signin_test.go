@@ -68,12 +68,19 @@ func (i *installation) allow(space string, role store.Role, groups ...string) {
 func signInTo(t *testing.T, i *installation) *authtest.Issuer {
 	t.Helper()
 	issuer := authtest.New(t)
-	people, err := auth.NewPeople([]auth.Issuer{{URL: issuer.URL, CABundle: issuer.CA()}})
+	i.people, i.admins = peopleOf(t, issuer, authtest.Audience), []string{"groups/aviary-admins"}
+	return issuer
+}
+
+// peopleOf takes the tokens of the issuer that name one of the audiences, or all if there
+// are none.
+func peopleOf(t *testing.T, issuer *authtest.Issuer, audiences ...string) *auth.People {
+	t.Helper()
+	people, err := auth.NewPeople([]auth.Issuer{{URL: issuer.URL, CABundle: issuer.CA(), Audiences: audiences}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	i.people, i.admins = people, []string{"groups/aviary-admins"}
-	return issuer
+	return people
 }
 
 // nobody is a token in whose place bearing sends none.
@@ -897,6 +904,7 @@ func TestNewerTokensForWork(t *testing.T) {
 func TestKeptTokenThatIsNoLongerTaken(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
+	i.people = peopleOf(t, issuer)
 	host := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}
 	i.making.tokenHosts = []sandbox.Host{host}
 	s := i.supervisor()
@@ -913,13 +921,9 @@ func TestKeptTokenThatIsNoLongerTaken(t *testing.T) {
 
 	// From now on the installation takes only tokens for itself.
 	changed := *i
-	people, err := auth.NewPeople([]auth.Issuer{{URL: issuer.URL, CABundle: issuer.CA(), Audiences: []string{"aviary"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	changed.people, changed.store = people, storetest.Open(t, i.database)
+	changed.people, changed.store = peopleOf(t, issuer, authtest.Audience), storetest.Open(t, i.database)
 	next := changed.supervisor()
-	before := issued(1, "aviary")
+	before := issued(1, authtest.Audience)
 	if status, _ := next.requestAs(before, "GET", "/v1/spaces/default/agents", "", nil); status != http.StatusOK {
 		t.Fatalf("GET the agents: status %d", status)
 	}

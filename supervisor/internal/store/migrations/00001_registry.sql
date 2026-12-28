@@ -144,6 +144,31 @@ create table key_secrets (
 
 create index key_secrets_key on key_secrets (key_id);
 
+-- The tokens that people make for their scripts and tools, which call with them as the
+-- person. Only the hash of each is kept.
+create table personal_tokens (
+    id uuid primary key,
+    person_id uuid not null references principals (id),
+    name text not null,
+    hash bytea not null unique,
+    -- How it begins, by which people know which one it is.
+    begins text not null,
+    -- The most that it lets the person do in each space, and whether it lets an
+    -- administrator do everything.
+    role space_role not null,
+    admin boolean not null,
+    created_at timestamptz not null default now(),
+    expires_at timestamptz,
+    -- To the minute.
+    used_at timestamptz,
+    -- A revoked token leaves its name to another.
+    revoked_at timestamptz,
+
+    constraint personal_tokens_admin check (not admin or role = 'owner')
+);
+
+create unique index personal_tokens_name on personal_tokens (person_id, name) where revoked_at is null;
+
 -- With user_token authentication the sender's token supplies the credential. A
 -- key has one of value, sealed, secret and store, and so has each of the headers,
 -- with its name.
@@ -240,12 +265,13 @@ create table audit (
     -- Later entries have greater IDs.
     id uuid primary key,
     at timestamptz not null default clock_timestamp(),
-    space_id uuid not null references spaces (id),
+    -- Where it was done, unless it was to a personal token.
+    space_id uuid references spaces (id),
     -- Who did it: a principal, or the resource that declares what changed, such as
     -- Agent/reviewer.
     principal_id uuid references principals (id),
     resource text,
-    -- What the principal called with, such as the name of a master key.
+    -- What the principal called with: the name of a master key or of a personal token.
     credential text,
     action text not null,
     -- What it was done to. The name of a session is its ID.
@@ -254,7 +280,7 @@ create table audit (
     -- The fields that changed, as they were and as they are, without secrets.
     before jsonb,
     after jsonb,
-    -- Whose session it was, and with which agent.
+    -- Whose session or personal token it was, and with which agent the session.
     owner_id uuid references principals (id),
     agent text,
     constraint audit_author check ((principal_id is null) <> (resource is null))
@@ -268,6 +294,7 @@ drop function aviary_agents_named(uuid, text[]);
 drop table agents;
 drop table mcp_servers;
 drop table providers;
+drop table personal_tokens;
 drop table key_secrets;
 drop table keys;
 drop table members;

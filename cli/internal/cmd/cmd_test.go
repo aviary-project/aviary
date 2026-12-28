@@ -436,7 +436,7 @@ func TestKeys(t *testing.T) {
 	const secret = "avk_the-key-itself"
 	kept := v1.Key{
 		ID: "k1", Space: "default", Name: "slack-bot", Role: "user", Agents: []string{"reviewer"},
-		KeySecret: v1.KeySecret{Begins: "avk_3fK9", ExpiresAt: new(time.Now().Add(time.Hour).UTC())}, UpdatedAt: time.Unix(1, 0),
+		SecretInfo: v1.SecretInfo{Begins: "avk_3fK9", ExpiresAt: new(time.Now().Add(time.Hour).UTC())}, UpdatedAt: time.Unix(1, 0),
 	}
 	var sent v1.Key
 	var rotation v1.KeyRotation
@@ -546,6 +546,72 @@ func TestKeys(t *testing.T) {
 	}
 	if out, err := run(t, server.URL, "keys", "delete", "slack-bot"); err != nil || out != "deleted slack-bot\n" {
 		t.Errorf("delete: %q, %v", out, err)
+	}
+}
+
+// The commands for personal tokens write one once, alone in a table's place, and revoke
+// one's own by its name and anyone's by its ID.
+func TestTokens(t *testing.T) {
+	const secret = "avp_the-token-itself"
+	kept := v1.Token{ID: "t1", Name: "laptop", Role: "user", SecretInfo: v1.SecretInfo{Begins: "avp_Hc4e"}}
+	var sent v1.Token
+	var asked []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		asked = append(asked, r.Method+" "+r.URL.RequestURI())
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/me/tokens":
+			sent = v1.Token{}
+			json.NewDecoder(r.Body).Decode(&sent)
+			made := kept
+			made.Secret = secret
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(made)
+		case "GET /v1/me/tokens":
+			json.NewEncoder(w).Encode(v1.Tokens{Tokens: []v1.Token{kept}})
+		case "GET /v1/tokens":
+			found := kept
+			found.Person, found.Paused = &v1.Principal{Name: "Ada Kim"}, true
+			json.NewEncoder(w).Encode(v1.Tokens{Tokens: []v1.Token{found}})
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+	command := root()
+	var out, notes bytes.Buffer
+	command.SetOut(&out)
+	command.SetErr(&notes)
+	command.SetArgs([]string{"--server", server.URL, "tokens", "create", "laptop"})
+	if err := command.Execute(); err != nil || out.String() != secret+"\n" || notes.Len() == 0 {
+		t.Errorf("create writes %q, and next to it %q, %v, want the token alone", out.String(), notes.String(), err)
+	}
+	if sent.Name != "laptop" || sent.Role != "user" || sent.ExpiresAt == nil || time.Until(*sent.ExpiresAt).Round(24*time.Hour) != 90*24*time.Hour {
+		t.Errorf("create sent %+v, want a user's for 90 days", sent)
+	}
+	for _, test := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"list"}, []string{"laptop", "avp_Hc4e", "never"}},
+		{[]string{"find", "avp_Hc4e"}, []string{"t1", "Ada Kim", "laptop", "paused"}},
+		{[]string{"delete", "laptop"}, []string{"deleted laptop"}},
+		{[]string{"delete", "--id", "t1"}, []string{"deleted t1"}},
+	} {
+		out, err := run(t, server.URL, append([]string{"tokens"}, test.args...)...)
+		if err != nil || slices.ContainsFunc(test.want, func(text string) bool { return !strings.Contains(out, text) }) {
+			t.Errorf("tokens %v: %q, %v, want %v", test.args, out, err, test.want)
+		}
+	}
+	if want := []string{"POST /v1/me/tokens", "GET /v1/me/tokens", "GET /v1/tokens?limit=20&q=avp_Hc4e", "DELETE /v1/me/tokens/laptop", "DELETE /v1/tokens/t1"}; !slices.Equal(asked, want) {
+		t.Errorf("the commands ask for %v, want %v", asked, want)
+	}
+	for _, wrong := range [][]string{
+		{"delete"}, {"delete", "laptop", "--id", "t1"}, {"delete", "laptop", "phone", "--id", "t1"}, {"delete", "laptop", "phone"}, {"create", "laptop", "--expires", "soon"},
+	} {
+		if out, err := run(t, server.URL, append([]string{"tokens"}, wrong...)...); err == nil {
+			t.Errorf("tokens %v: %q, want an error", wrong, out)
+		}
 	}
 }
 

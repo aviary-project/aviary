@@ -1,11 +1,12 @@
 ---
 title: Sign-in
-description: The credentials that the API takes, which are master keys, keys of spaces and tokens of OpenID Connect identity providers, and what each caller may do in each space.
+description: The credentials that the API takes, which are tokens of OpenID Connect identity providers, personal tokens, keys of spaces and master keys, and what each caller may do in each space.
 ---
 
 Every request to the API needs a credential, which it carries as a bearer
 token: a token of one of your identity providers, with which people and
-services sign in, a key of a space, or a master key of the installation.
+services sign in, a personal token that a person made, a key of a space, or a
+master key of the installation.
 
 ```http
 GET /v1/me HTTP/1.1
@@ -140,6 +141,39 @@ account at the old one. To have them keep their sessions and roles, set
 then the person who had the same user name at the old provider, so set it only
 if the user names at both are the same people's.
 
+## Personal tokens
+
+A person who signs in makes tokens for their own scripts and tools, which call
+the API as that person:
+
+```bash
+aviary tokens create laptop-scripts --role user > laptop.token
+```
+
+The token is shown only then. Its sessions are the person's, so they go on with
+them in the app. With `--role`, `user` by default, it does what this role does,
+in each space no more than the person may. `--expires` is that of
+[keys](#keys-of-a-space).
+
+Personal tokens work while the person signs in now and then: they stop
+[`auth.signInDays`](../reference/configuration.md#sign-in) after the last time,
+30 by default, and go on once the person signs in again. Give a program that runs
+without anyone a key of its space instead.
+
+`aviary tokens delete laptop-scripts` revokes a token. An administrator finds
+anyone's by how it begins, with `aviary tokens find avp_Hc4e`, and revokes it
+with `aviary tokens delete --id`.
+
+People make personal tokens only if their provider has `audiences`: otherwise a
+token that they gave another application could make one. Set
+`auth.personalTokens` to `false` for an installation without them.
+
+:::caution
+A token with the role `owner` or `admin` can add members and make keys, which stay
+when the token is revoked. The [audit log](./observability.md#the-audit-log) tells
+what was done with each token.
+:::
+
 ## Roles
 
 A caller who signs in has the highest role that its user name and its groups give
@@ -208,9 +242,13 @@ since browsers slow down hidden tabs. If it gives one only with the scope
 variable of its image, such as `openid offline_access`.
 
 When the last token expires, requests that need it are refused until the
-person opens the app again or sends a message. For agents that work
-unattended, such as overnight, or for a [key](#keys-of-a-space), which Aviary
-never passes on, give the provider or the server a key of its own instead.
+person opens the app again or sends a request with a newer one. For agents that work
+unattended, such as overnight, or for a [key](#keys-of-a-space), give the
+provider or the server a key of its own instead. Aviary passes on neither keys
+nor personal tokens.
+
+Whoever runs such a host can act as the people whose tokens it gets, and make
+personal tokens as them. List only hosts that you trust with that.
 
 ## Clients
 
@@ -267,7 +305,8 @@ set `auth.cli.scopes` if the identity provider needs others.
 aviary login
 ```
 
-With a key in place of a token, `aviary login --key` asks for the key.
+With a key or a personal token in place of that, `aviary login --key` asks for
+it.
 
 The token goes to `~/.config/aviary/token`, or to the file at
 `--token-file` or `$AVIARY_TOKEN_FILE`, with its refresh token next to it,
@@ -278,8 +317,8 @@ write the file instead: the command reads it for each request.
 ## Logs
 
 The Supervisors log each request with its caller's `user` (subject) and
-`issuer`, or the name of the key as its `credential`, with the `space` of a key
-of a space. A refused credential is logged with the reason, and of a key only how
-it begins. For a request about someone else's session, `owner` is the ID of whose
-it is. The egress gateway's [log](./egress.md#the-log) names the sender of each
-turn in the same way.
+`issuer`, and the name of a personal token or a key as its `credential`, with the
+`space` of a key of a space. A refused credential is logged with the reason, and of
+a key or a personal token only how it begins. For a request about someone else's
+session, `owner` is the ID of whose it is. The egress gateway's
+[log](./egress.md#the-log) names whose session the traffic is for.
