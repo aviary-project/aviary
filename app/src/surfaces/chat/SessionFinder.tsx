@@ -20,7 +20,7 @@ import {
   type SessionFilters,
 } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
-import { actsIn } from "../../shell/roles.ts";
+import { actsIn, callerName } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
@@ -182,7 +182,7 @@ function Results({
 }) {
   const api = useApi();
   const me = useMe();
-  const anyone = me.kind === "anyone";
+  const anyone = me.kind === "admin";
   const [settings] = useSettings();
   const [whose, setWhose] = useState(settings.sessions);
   const signedIn = me.kind === "person";
@@ -398,7 +398,8 @@ function Results({
                   )}
                   <span>
                     {agent}
-                    {session.owner?.name && ` · ${session.owner.name}`}
+                    {callerName(session.owner) &&
+                      ` · ${callerName(session.owner)}`}
                     <code> · {session.id.slice(-8)}</code>
                   </span>
                 </span>

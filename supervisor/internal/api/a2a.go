@@ -296,13 +296,13 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 	}
 	// A missing context is a request to open a session. Keep it distinct
 	// from the ID of the session that the server assigns.
-	sender := personOf(ctx)
+	sender := principalOf(ctx)
 	agent := agentOf(ctx).ID
-	scope, _ := json.Marshal([]string{sender.Issuer, sender.Subject, agent.String(), calling.ID.String(), session.String(), message.ID})
+	scope, _ := json.Marshal([]string{sender.ID.String(), agent.String(), calling.ID.String(), session.String(), message.ID})
 	key := sha256.Sum256(scope)
 	in := store.Submission{
 		AgentID: agent, SessionID: session, ParentSession: parentSession, Title: titleOf(message),
-		Delegation: callerOf(ctx).delegation, Sender: sender, Name: h.nameOf(ctx), Key: key[:],
+		Delegation: callerOf(ctx).delegation, Sender: sender, Key: key[:],
 	}
 	if wait && fromSandbox {
 		in.Waiter = calling.ID
@@ -371,7 +371,7 @@ func (h a2aHandler) previousSubmission(ctx context.Context, in store.Submission,
 	}
 	// Even a retry must not wait for a task that might never start then.
 	if in.Waiter != uuid.Nil && turn.State == store.TurnQueued {
-		if starts, err := h.driver.CanStart(ctx, in.Sender, in.Waiter, turn.SessionID); err != nil {
+		if starts, err := h.driver.CanStart(ctx, in.Sender.ID, in.Waiter, turn.SessionID); err != nil {
 			return store.Turn{}, err
 		} else if !starts {
 			return store.Turn{}, busyTask(id)
@@ -697,8 +697,7 @@ func (page historyPage) task(ctx context.Context, view *turnView, artifacts bool
 	if err != nil {
 		return nil, err
 	}
-	names := named{sender: card.SenderName, canceller: card.CancellerName}
-	return taskOf(ctx, view, names, message, artifacts, history)
+	return taskOf(ctx, view, message, artifacts, history)
 }
 
 // CancelTask may return a working task if the stop could not be confirmed.
@@ -712,7 +711,7 @@ func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskReque
 		err = coded(a2a.ErrUnauthorized, "only the owner or an administrator may cancel a task", errForbidden.body.Code)
 	}
 	if err == nil && turn.EndedAt == nil {
-		turn, err = h.driver.Cancel(urgent, turn.ID, personOf(ctx), h.nameOf(ctx))
+		turn, err = h.driver.Cancel(urgent, turn.ID, principalOf(ctx).ID)
 	}
 	if err != nil {
 		return nil, err

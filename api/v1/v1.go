@@ -42,18 +42,33 @@ type Harnesses struct {
 	Harnesses []Harness `json:"harnesses"`
 }
 
+// Principal is who calls the API: who sent a turn's message, who owns a session,
+// or who cancelled a turn.
+type Principal struct {
+	// ID stays the same, whatever the principal calls with.
+	ID string `json:"id"`
+	// Kind is one of the kinds of principals.
+	Kind string `json:"kind"`
+	// Name is what clients show. That of a person is from their latest token.
+	Name string `json:"name"`
+}
+
+// The kinds of principals.
+const (
+	// KindPerson is a person or a service with a token of one of the
+	// installation's identity providers.
+	KindPerson = "person"
+	// KindAdmin is the administrator who calls where callers do not sign in.
+	KindAdmin = "admin"
+)
+
 // Me is who calls the API, as GET /v1/me tells it.
 type Me struct {
-	// Kind is "person" for a person or a service with a token of one of the
-	// installation's identity providers, and "anyone" where callers do not
-	// sign in.
-	Kind string `json:"kind"`
-	// Issuer and Subject name a caller with a token: its identity provider,
-	// and the caller's ID there. Name is the caller's name, from the claim
-	// that the installation names, if the token has it.
+	Principal
+	// Issuer and Subject name a person's identity provider, and the person
+	// there.
 	Issuer  string `json:"issuer,omitempty"`
 	Subject string `json:"subject,omitempty"`
-	Name    string `json:"name,omitempty"`
 	// Admin is true for administrators and where callers do not sign in.
 	Admin bool `json:"admin"`
 	// Roles are the caller's roles in spaces, by the spaces' names: "editor"
@@ -403,10 +418,10 @@ type Session struct {
 	// opened. Both are empty for a session that a client opened.
 	ParentSession string `json:"parent_session,omitempty"`
 	RootSession   string `json:"root_session,omitempty"`
-	// Owner is the only caller who can send messages or answer requests
-	// where callers sign in. Administrators can also cancel turns and end
-	// or delete the session.
-	Owner *Sender `json:"owner,omitempty"`
+	// Owner opened the session, and is the only caller who can send messages
+	// or answer requests. Administrators can also cancel turns and end or
+	// delete the session.
+	Owner Principal `json:"owner"`
 	// LastTurn is the session's newest turn.
 	LastTurn *Turn `json:"last_turn,omitempty"`
 	// WaitingTurnID names the turn waiting for an answer, even if a newer
@@ -534,8 +549,8 @@ type Work struct {
 // EndedAt is set, and can end by itself before the harness stops it.
 type WorkCancel struct {
 	At time.Time `json:"at"`
-	// By is who asked, where callers sign in.
-	By *Sender `json:"by,omitempty"`
+	// By is who asked.
+	By *Principal `json:"by,omitempty"`
 	// ConfirmBy is until when the harness has to end the work. The work can
 	// be cancelled again after that.
 	ConfirmBy time.Time `json:"confirm_by"`
@@ -723,17 +738,8 @@ type SessionEvent struct {
 	// Seq is the turn's number in its session, in whose order the turns
 	// run.
 	Seq int `json:"seq"`
-	// Sender is who sent the turn's message, where callers sign in.
-	Sender *Sender `json:"sender,omitempty"`
-}
-
-// Sender is the person or service that sent a turn's message, that owns a
-// session, or that cancelled a turn: the issuer of its token, its subject
-// there, and its name if the token has one.
-type Sender struct {
-	Issuer  string `json:"issuer"`
-	Subject string `json:"subject"`
-	Name    string `json:"name,omitempty"`
+	// Sender is who sent the turn's message.
+	Sender Principal `json:"sender"`
 }
 
 // Sessions is the response that lists sessions, newest first: the latest
@@ -906,12 +912,11 @@ type Turn struct {
 	// ParentSession is the session of ParentTurn, unless it was deleted.
 	// Only the list of a session's turns has it.
 	ParentSession string `json:"parent_session,omitempty"`
-	// Sender is who sent the turn's message, where callers sign in.
-	Sender *Sender `json:"sender,omitempty"`
-	// CancelledBy is who cancelled a cancelled turn, where callers sign in.
-	// A turn that was cancelled at no one's request, as when its space was
-	// deleted, has none.
-	CancelledBy *Sender `json:"cancelled_by,omitempty"`
+	// Sender is who sent the turn's message.
+	Sender *Principal `json:"sender,omitempty"`
+	// CancelledBy is who cancelled a cancelled turn. A turn that was
+	// cancelled at no one's request, as when its space was deleted, has none.
+	CancelledBy *Principal `json:"cancelled_by,omitempty"`
 	// Message is the A2A message that began the turn, as its sender sent it,
 	// if it is kept.
 	Message json.RawMessage `json:"message,omitempty"`

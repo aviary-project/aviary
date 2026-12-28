@@ -17,6 +17,7 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/events/eventstest"
+	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 )
 
@@ -466,13 +467,13 @@ func TestTaskCursorAcrossContexts(t *testing.T) {
 	s := install(t).supervisor()
 	agent := s.agent()
 	first, last := uuid.UUID{15: 2}, uuid.UUID{15: 1}
-	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $3), ($2, $3)", first, last, s.idOf(agent))
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id, owner_id) values ($1, $3, $4), ($2, $3, $4)", first, last, s.idOf(agent), store.Admin.ID)
 	// The timestamps tie at the precision clients see. The smaller
 	// context ID has the later underlying timestamp.
 	storetest.Exec(t, s.database, `
-		insert into turns (id, session_id, seq, state, ended_at) values
-		(gen_random_uuid(), $1, 1, 'completed', date_trunc('milliseconds', now())),
-		(gen_random_uuid(), $2, 1, 'completed', date_trunc('milliseconds', now()) + interval '500 microseconds')`, first, last)
+		insert into turns (id, session_id, seq, state, sender_id, ended_at) values
+		(gen_random_uuid(), $1, 1, 'completed', $3, date_trunc('milliseconds', now())),
+		(gen_random_uuid(), $2, 1, 'completed', $3, date_trunc('milliseconds', now()) + interval '500 microseconds')`, first, last, store.Admin.ID)
 	rest := s.remote(agent, a2a.TransportProtocolHTTPJSON)
 	page, err := rest.ListTasks(t.Context(), &a2a.ListTasksRequest{PageSize: 1})
 	if err != nil || page.TotalSize != 2 || len(page.Tasks) != 1 || page.Tasks[0].ContextID != first.String() || page.NextPageToken == "" {
@@ -501,18 +502,18 @@ func TestListingTasksByStatusAcrossPages(t *testing.T) {
 	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
 	session, first, last := uuid.New(), uuid.New(), uuid.New()
 	after := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Hour)
-	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, s.idOf(agent))
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id, owner_id) values ($1, $2, $3)", session, s.idOf(agent), store.Admin.ID)
 	// The cancellations at both ends have the same status time. In
 	// between, one task was cancelled within the cutoff millisecond
 	// and a full batch expired after it.
 	storetest.Exec(t, s.database, `
-		insert into turns (id, session_id, seq, state, created_at, ended_at, status_changed_at)
+		insert into turns (id, session_id, seq, state, sender_id, created_at, ended_at, status_changed_at)
 		select case n when 1 then $2::uuid when 103 then $3::uuid else gen_random_uuid() end,
-		       $1, n, case when n in (1, 2, 103) then 'cancelled' else 'expired' end,
+		       $1, n, case when n in (1, 2, 103) then 'cancelled' else 'expired' end, $5,
 		       $4::timestamptz - interval '1 second',
 		       $4::timestamptz + case when n = 2 then interval '500 microseconds' else interval '1 millisecond' end,
 		       $4::timestamptz + case when n = 2 then interval '0' else interval '1 millisecond' end
-		from generate_series(1, 103) n`, session, first, last, after)
+		from generate_series(1, 103) n`, session, first, last, after, store.Admin.ID)
 
 	cutoff := after.Add(time.Millisecond)
 	request := &a2a.ListTasksRequest{ContextID: session.String(), Status: a2a.TaskStateCanceled, StatusTimestampAfter: &cutoff, PageSize: 1}
@@ -566,13 +567,13 @@ func TestListingTasksActivityNames(t *testing.T) {
 	agent := s.agent()
 	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON, activity)
 	session := uuid.New()
-	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, s.idOf(agent))
-	storetest.Exec(t, s.database, `insert into people (issuer, subject, name) values ('a','1','Ann'), ('b','1','Ben')`)
+	ann, ben := storetest.Person(t, s.store, "Ann").ID, storetest.Person(t, s.store, "Ben").ID
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id, owner_id) values ($1, $2, $3)", session, s.idOf(agent), ann)
 	storetest.Exec(t, s.database, `
-		insert into turns (id, session_id, seq, state, ended_at, sender_issuer, sender_subject, cancelled_by_issuer, cancelled_by_subject)
-		values (gen_random_uuid(), $1, 1, 'cancelled', now(), 'a', '1', 'b', '1'),
-		       (gen_random_uuid(), $1, 2, 'cancelled', now(), 'b', '1', 'a', '1'),
-		       (gen_random_uuid(), $1, 3, 'completed', now(), 'c', '1', null, null)`, session)
+		insert into turns (id, session_id, seq, state, ended_at, sender_id, cancelled_by)
+		values (gen_random_uuid(), $1, 1, 'cancelled', now(), $2, $3),
+		       (gen_random_uuid(), $1, 2, 'cancelled', now(), $3, $2),
+		       (gen_random_uuid(), $1, 3, 'completed', now(), $2, null)`, session, ann, ben)
 	request := &a2a.ListTasksRequest{ContextID: session.String(), HistoryLength: new(int)}
 	check := func(name string) {
 		t.Helper()
@@ -580,18 +581,17 @@ func TestListingTasksActivityNames(t *testing.T) {
 		if err != nil || len(page.Tasks) != 3 {
 			t.Fatal(page, err)
 		}
-		for i, want := range []struct{ sender, canceller string }{{"", ""}, {"Ben", name}, {name, "Ben"}} {
+		for i, want := range []struct{ sender, canceller any }{{name, nil}, {"Ben", name}, {name, "Ben"}} {
 			record, _ := page.Tasks[i].Metadata[activity].(map[string]any)
 			sender, _ := record["sender"].(map[string]any)
 			by, _ := record["cancelled_by"].(map[string]any)
-			if sender["subject"] != "1" || i == 0 && (sender["name"] != nil || by != nil) ||
-				i > 0 && (sender["name"] != want.sender || by["name"] != want.canceller) {
+			if sender["name"] != want.sender || by["name"] != want.canceller {
 				t.Fatalf("task %d: sender %v, canceller %v, want %+v", i, sender, by, want)
 			}
 		}
 	}
 	check("Ann")
-	storetest.Exec(t, s.database, "update people set name = 'Anne' where issuer = 'a' and subject = '1'")
+	storetest.Exec(t, s.database, "update principals set name = 'Anne' where id = $1", ann)
 	check("Anne")
 }
 
@@ -733,10 +733,10 @@ func TestListTasksWire(t *testing.T) {
 	agent := s.agent()
 	session := uuid.New()
 	stamp := time.Date(2026, 1, 1, 0, 0, 0, 123000000, time.UTC)
-	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, s.idOf(agent))
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id, owner_id) values ($1, $2, $3)", session, s.idOf(agent), store.Admin.ID)
 	storetest.Exec(t, s.database, `
-		insert into turns (id, session_id, seq, state, ended_at, status_changed_at)
-		values (gen_random_uuid(), $1, 1, 'completed', $2::timestamptz + interval '999 microseconds', $2)`, session, stamp)
+		insert into turns (id, session_id, seq, state, sender_id, ended_at, status_changed_at)
+		values (gen_random_uuid(), $1, 1, 'completed', $3, $2::timestamptz + interval '999 microseconds', $2)`, session, stamp, store.Admin.ID)
 	for _, binding := range bindings {
 		for _, delta := range []time.Duration{0, time.Nanosecond} {
 			after := stamp.Add(delta).Format(time.RFC3339Nano)

@@ -5,7 +5,7 @@ import {
   type Agent,
   type Bucket,
   type Item,
-  type Person,
+  type Principal,
   type Queued,
   type Session,
   type SessionCounts,
@@ -17,7 +17,7 @@ import {
   type Turn,
   waits,
 } from "../client/api.ts";
-import { actsIn, manages } from "../shell/roles.ts";
+import { actsIn, isMe, manages } from "../shell/roles.ts";
 import { ended } from "../client/turn.ts";
 import { startOf } from "../surfaces/usage/period.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
@@ -30,17 +30,24 @@ import {
   goOn,
 } from "./background.ts";
 import { changed, follow, tell, timed } from "./events.ts";
-import { agentOf, agents, id, mcpServers, me, spaces } from "./installation.ts";
+import {
+  ada,
+  agentOf,
+  agents,
+  id,
+  mcpServers,
+  me,
+  spaces,
+} from "./installation.ts";
 import { discount, draft, latency, rollout, signups } from "./surfaces.ts";
 
 const now = Date.now();
 const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
 
-const ada: Person = { issuer: me.issuer!, subject: me.subject!, name: me.name };
-const others: Person[] = ["Jiwoo Han", "Minseo Park", "ci-bot"].map(
+const others: Principal[] = ["Jiwoo Han", "Minseo Park", "ci-bot"].map(
   (name, index) => ({
-    issuer: ada.issuer,
-    subject: `0e7a4c12-5b9d-4f60-8a31-${String(index).padStart(12, "0")}`,
+    id: `0e7a4c12-5b9d-4f60-8a31-${String(index).padStart(12, "0")}`,
+    kind: "person",
     name,
   }),
 );
@@ -191,7 +198,7 @@ type Opened = [
   string,
   string,
   number,
-  Person,
+  Principal,
   Said[],
   { ended: number; reason?: string }?,
 ];
@@ -848,8 +855,7 @@ function queuedOf(told: Turn[], turn: Turn): Queued {
     ...(session.last_turn?.state === "running" ? (["turn"] as const) : []),
   ];
   const holding = sessions.filter(
-    (other) =>
-      other.owner?.subject === turn.sender?.subject && at(other).length > 0,
+    (other) => other.owner.id === turn.sender?.id && at(other).length > 0,
   );
   return {
     waits_for: "sender",
@@ -1019,9 +1025,7 @@ function matching(of: Session[], asked: URLSearchParams): Session[] {
   const statuses = asked.getAll("status");
   return of
     .filter((session) => {
-      const mine =
-        session.owner?.issuer === me.issuer &&
-        session.owner?.subject === me.subject;
+      const mine = isMe(me, session.owner);
       if (asked.get("mine") === "true" && !mine) return false;
       if (asked.get("needs_response") === "true" && !needsResponse(session))
         return false;
@@ -1033,7 +1037,7 @@ function matching(of: Session[], asked: URLSearchParams): Session[] {
         session.id.toLowerCase().endsWith(text) ||
         [
           session.title,
-          session.owner?.name,
+          session.owner.name,
           agent?.name,
           agent?.display_name,
         ].some((field) => field?.toLowerCase().includes(text))

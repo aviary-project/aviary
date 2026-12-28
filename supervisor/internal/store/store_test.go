@@ -56,6 +56,12 @@ func (s supervisor) supervisors(count int) []supervisor {
 	return all
 }
 
+// person returns the ID of the person of the name.
+func (s supervisor) person(name string) uuid.UUID {
+	s.t.Helper()
+	return storetest.Person(s.t, s.Store, name).ID
+}
+
 // provider puts a model provider of the name.
 func (s supervisor) provider(name string) store.Provider {
 	s.t.Helper()
@@ -74,7 +80,7 @@ func (s supervisor) agentOf(harness string) store.Agent {
 // turn, which is queued.
 func (s supervisor) begin(harness string) (uuid.UUID, store.Turn) {
 	s.t.Helper()
-	session, turn, _, err := s.CreateSession(ctx, s.agentOf(harness).ID, uuid.New(), nil, 0, nil, store.Person{}, "")
+	session, turn, _, err := s.CreateSession(ctx, s.agentOf(harness).ID, uuid.New(), nil, 0, nil, store.Admin.ID)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -90,21 +96,21 @@ func (s supervisor) session() uuid.UUID {
 
 func (s supervisor) sessionOf(agent uuid.UUID) uuid.UUID {
 	s.t.Helper()
-	return s.ownedSession(agent, store.Person{})
+	return s.ownedSession(agent, store.Admin.ID)
 }
 
-func (s supervisor) sessionAs(owner store.Person) uuid.UUID {
+func (s supervisor) sessionAs(owner uuid.UUID) uuid.UUID {
 	s.t.Helper()
 	return s.ownedSession(s.agentOf("opencode").ID, owner)
 }
 
-func (s supervisor) ownedSession(agent uuid.UUID, owner store.Person) uuid.UUID {
+func (s supervisor) ownedSession(agent uuid.UUID, owner uuid.UUID) uuid.UUID {
 	s.t.Helper()
-	session, turn, _, err := s.CreateSession(ctx, agent, uuid.New(), nil, 0, nil, owner, "")
+	session, turn, _, err := s.CreateSession(ctx, agent, uuid.New(), nil, 0, nil, owner)
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	if _, _, err := s.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+	if _, _, err := s.CancelTurn(ctx, turn.ID, uuid.Nil); err != nil {
 		s.t.Fatal(err)
 	}
 	return session.ID
@@ -117,7 +123,7 @@ func (s supervisor) queue(session uuid.UUID) store.Turn {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	turn, _, err := s.CreateTurn(ctx, uuid.New(), session, nil, current.Owner, "", 0)
+	turn, _, err := s.CreateTurn(ctx, uuid.New(), session, nil, current.Owner, 0)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -216,7 +222,7 @@ func (s supervisor) sandbox(session uuid.UUID, name, state string) {
 
 // HasWorkerRoom reports whether the sender's work leaves one of the places
 // to the session, which can also hold one of them already.
-func (s supervisor) HasWorkerRoom(ctx context.Context, sender store.Person, session uuid.UUID, places int) (bool, error) {
+func (s supervisor) HasWorkerRoom(ctx context.Context, sender uuid.UUID, session uuid.UUID, places int) (bool, error) {
 	holders, err := s.PlaceHolders(ctx, sender)
 	return len(holders) < places || slices.ContainsFunc(holders, func(h store.PlaceHolder) bool { return h.ID == session }), err
 }

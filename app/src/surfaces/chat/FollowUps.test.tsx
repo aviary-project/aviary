@@ -606,7 +606,7 @@ test("sends an answer again only if the harness did not take it in time", async 
 });
 
 test("shows what background work asks to those who may not answer", async () => {
-  tickets().owner = { issuer: "idp", subject: "jiwoo", name: "Jiwoo Han" };
+  tickets().owner = { id: "jiwoo", kind: "person", name: "Jiwoo Han" };
   open(`/s/support/chat/${tickets().id}`);
   const asked = await screen.findByRole("group", {
     name: "Waits for an answer",

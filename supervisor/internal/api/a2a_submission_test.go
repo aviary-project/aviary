@@ -14,15 +14,16 @@ import (
 	"aviary/supervisor/internal/events/memory"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
 )
 
 func TestSubmissionBusy(t *testing.T) {
 	t.Parallel()
 	ctx, st, _, _ := newRecordedTurn(t)
-	ctx = fromPerson(ctx, store.Person{Issuer: "test", Subject: "alice"})
+	ctx = from(ctx, storetest.Person(t, st, "alice"))
 	h := answerHandler(st, memory.New())
 	q := newTaskResponses(t.Context())
-	free, err := q.pages.Acquire(ctx, store.Person{}, 2*historyBytes, 0)
+	free, err := q.pages.Acquire(ctx, uuid.Nil, 2*historyBytes, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +78,7 @@ func TestSubmissionFiles(t *testing.T) {
 	ctx, st, _, _ := newRecordedTurn(t)
 	h := answerHandler(st, memory.New())
 	agent := agentOf(ctx)
-	file := store.File{ID: uuid.New(), AgentID: agent.ID, SpaceID: agent.Space, Name: "test", MediaType: "text/plain"}
+	file := store.File{ID: uuid.New(), AgentID: agent.ID, SpaceID: agent.Space, Uploader: store.Admin.ID, Name: "test", MediaType: "text/plain"}
 	if err := st.CreateFile(ctx, file); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +122,7 @@ func TestSubmissionLifetime(t *testing.T) {
 	first := submit("")
 	second := submit(first.SessionID.String())
 	for _, turn := range []store.Turn{first, second} {
-		if _, ok, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); !ok || err != nil {
+		if _, ok, err := st.CancelTurn(ctx, turn.ID, uuid.Nil); !ok || err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -163,7 +164,7 @@ func TestSubmissionRefused(t *testing.T) {
 	if _, err := send("two"); !errors.Is(err, a2a.ErrServerError) || !strings.Contains(err.Error(), "queued") {
 		t.Fatal(err)
 	}
-	if _, ok, err := st.CancelTurn(ctx, first.ID, store.Person{}, ""); !ok || err != nil {
+	if _, ok, err := st.CancelTurn(ctx, first.ID, uuid.Nil); !ok || err != nil {
 		t.Fatal(err)
 	}
 	second, err := send("two")
@@ -178,7 +179,7 @@ func TestSubmissionRefused(t *testing.T) {
 func TestSubmissionAtStorageLimit(t *testing.T) {
 	t.Parallel()
 	ctx, st, _, _ := newRecordedTurn(t)
-	ctx = fromPerson(ctx, store.Person{Issuer: "example", Subject: "alice"})
+	ctx = from(ctx, storetest.Person(t, st, "alice"))
 	h := answerHandler(st, memory.New())
 	h.driver = driver.New(driver.Config{Storage: store.StorageLimits{ActionsPerMinute: 1}}, nil, st, h.events, metrics.New(nil))
 	req := &a2a.SendMessageRequest{Message: a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("once"))}

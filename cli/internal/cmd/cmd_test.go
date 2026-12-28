@@ -83,7 +83,7 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		})
 	case "GET /v1/spaces/default/agents/reviewer/sessions", "GET /v1/spaces/default/sessions", "GET /v1/spaces/team-a/sessions":
 		json.NewEncoder(w).Encode(v1.Sessions{Sessions: []v1.Session{
-			{ID: "s1", Owner: &v1.Sender{Issuer: "https://idp.example.com", Subject: "ada", Name: "Ada"}},
+			{ID: "s1", Owner: v1.Principal{ID: "ada", Kind: v1.KindPerson, Name: "Ada"}},
 		}})
 	case "GET /v1/sessions/s1":
 		json.NewEncoder(w).Encode(v1.Session{ID: "s1", ActiveAt: time.UnixMicro(1733480000123456).UTC()})
@@ -512,7 +512,7 @@ func TestSigningIn(t *testing.T) {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(v1.Me{
-			Kind: "person", Issuer: "https://idp.example.com", Subject: "alice", Roles: map[string]string{"team-b": "member", "team-a": "editor"},
+			Principal: v1.Principal{Kind: v1.KindPerson, Name: "alice"}, Issuer: "https://idp.example.com", Subject: "alice", Roles: map[string]string{"team-b": "member", "team-a": "editor"},
 		})
 	}))
 	defer server.Close()
@@ -562,7 +562,7 @@ func TestLoggingIn(t *testing.T) {
 			}
 			json.NewEncoder(w).Encode(told)
 		case "/v1/me":
-			json.NewEncoder(w).Encode(v1.Me{Kind: "person", Issuer: provider.URL, Subject: "ada", Name: "Ada"})
+			json.NewEncoder(w).Encode(v1.Me{Principal: v1.Principal{Kind: v1.KindPerson, Name: "Ada"}, Issuer: provider.URL, Subject: "ada"})
 		}
 	}))
 	defer server.Close()

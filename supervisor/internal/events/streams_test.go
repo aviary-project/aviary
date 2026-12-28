@@ -9,9 +9,9 @@ import (
 
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/events/memory"
-	"aviary/supervisor/internal/store"
 )
 
 var ctx = context.Background()
@@ -19,8 +19,7 @@ var ctx = context.Background()
 func TestSessionStream(t *testing.T) {
 	t.Parallel()
 	streams, session := events.New(memory.New(), time.Hour), uuid.New()
-	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
-	first := events.SessionTold{Turn: uuid.New(), Sender: &ada, SenderName: "Ada"}
+	first := events.SessionTold{Turn: uuid.New(), Seq: 1, Sender: v1.Principal{ID: uuid.NewString(), Kind: v1.KindPerson, Name: "Ada"}}
 	if err := streams.TellSession(ctx, session, first); err != nil {
 		t.Fatal(err)
 	}
@@ -29,8 +28,7 @@ func TestSessionStream(t *testing.T) {
 		t.Fatalf("ReadSession = %+v, %v, want the turn", read, err)
 	}
 	var told events.SessionTold
-	if err := json.Unmarshal([]byte(read[0].Data), &told); err != nil || told.Turn != first.Turn || told.Sender == nil ||
-		*told.Sender != ada || told.SenderName != "Ada" {
+	if err := json.Unmarshal([]byte(read[0].Data), &told); err != nil || told != first {
 		t.Errorf("the event tells %+v, %v, want %+v", told, err, first)
 	}
 	second := uuid.New()

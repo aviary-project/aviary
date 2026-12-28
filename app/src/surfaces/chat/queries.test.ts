@@ -15,7 +15,7 @@ import {
   turnsQuery,
 } from "./queries.ts";
 
-const me: Me = { kind: "person", issuer: "idp", subject: "ada", admin: false };
+const me: Me = { id: "ada", kind: "person", name: "Ada Kim", admin: false };
 
 // A session that got its newest message at the minute, by its ID.
 function session(id: string, minute: number, more?: Partial<Session>): Session {
@@ -27,7 +27,7 @@ function session(id: string, minute: number, more?: Partial<Session>): Session {
     title: id,
     created_at: at,
     active_at: at,
-    owner: { issuer: "idp", subject: "ada" },
+    owner: me,
     ...more,
   };
 }
@@ -105,15 +105,10 @@ test("leaves a session that is older than a list has read to the page that has i
 test("keeps the sessions of others out of the lists of the person's own, and of other spaces", () => {
   const mine = { space: "platform", mine: true };
   const queryClient = read(mine, false);
-  const theirs = { owner: { issuer: "idp", subject: "jiwoo" } };
-  keepSession(queryClient, "platform", me, session("f", 55, theirs));
+  // A name can be of several people.
+  const owner = { ...me, id: "another" };
+  keepSession(queryClient, "platform", me, session("f", 55, { owner }));
   keepSession(queryClient, "payments", me, session("g", 56));
-  keepSession(
-    queryClient,
-    "platform",
-    me,
-    session("h", 57, { owner: { issuer: "other", subject: "ada" } }),
-  );
   expect(pages(queryClient, mine)).toEqual([
     ["e", "d"],
     ["c", "b"],

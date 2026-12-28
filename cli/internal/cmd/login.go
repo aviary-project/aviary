@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -56,7 +55,7 @@ machine.`,
 			if err != nil {
 				return fmt.Errorf("the API refuses the token of your sign-in: %w", err)
 			}
-			fmt.Fprintf(command.OutOrStdout(), "Signed in as %s.\n", cmp.Or(me.Name, me.Subject))
+			fmt.Fprintf(command.OutOrStdout(), "Signed in as %s.\n", me.Name)
 			return nil
 		},
 	}

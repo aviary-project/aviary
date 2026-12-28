@@ -5,19 +5,18 @@ create table worker_places (
     session_id uuid not null references sessions (id) on delete cascade,
     turn_id uuid unique references turns (id) on delete cascade,
     workspace_uid text,
-    issuer text not null,
-    subject text not null,
+    principal_id uuid not null,
     expires_at timestamptz not null,
     check (turn_id is null or workspace_uid is null)
 );
 
 create index worker_places_expiry on worker_places (expires_at);
 create index worker_places_session on worker_places (session_id, workspace_uid, expires_at);
-create index worker_places_sender on worker_places (issuer, subject);
+create index worker_places_principal on worker_places (principal_id);
 
 -- Places a session can hold between prompts. Multiple handles may share one.
 create view held_worker_places as
-    select p.session_id, p.issuer, p.subject,
+    select p.session_id, p.principal_id,
            case when p.workspace_uid is null then 'turn' else 'workspace' end as held_by
     from worker_places p
     where p.expires_at > now() and (p.workspace_uid is null or exists (
@@ -25,7 +24,7 @@ create view held_worker_places as
           and s.sandbox_state <> 'lost' and s.ended_at is null))
     union all
     -- A prompt can time out before its first child event arrives.
-    select r.session_id, s.owner_issuer, s.owner_subject, 'background'
+    select r.session_id, s.owner_id, 'background'
     from session_receivers r join sessions s on s.id = r.session_id
     where r.listening and (r.busy or greatest(r.tail_until, r.model_until) > now() or r.through < r.required_through)
       and s.sandbox_state is distinct from 'asleep';
@@ -34,9 +33,9 @@ create view held_worker_places as
 -- Dispatched work owns its place across follower changes. An answer alone
 -- cannot take a sleeping sandbox's place back.
 create view used_worker_places as
-    select session_id, issuer, subject, held_by, null::uuid as turn_id from held_worker_places
+    select session_id, principal_id, held_by, null::uuid as turn_id from held_worker_places
     union all
-    select t.session_id, t.sender_issuer, t.sender_subject, 'turn', t.id
+    select t.session_id, t.sender_id, 'turn', t.id
     from turns t join sessions s on s.id = t.session_id
     where t.ended_at is null and t.state <> 'queued'
       and (t.state = 'dispatching' or s.sandbox_state is distinct from 'asleep' or t.failure_reason is not null);

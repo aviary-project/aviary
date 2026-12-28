@@ -20,7 +20,7 @@ func TestNextTurnsSharesEachGroupBeforeLimit(t *testing.T) {
 	var lastAlice uuid.UUID
 	for _, awake := range []bool{false, true} {
 		for _, who := range []string{"alice", "alice", "alice", "bob"} {
-			session, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{Issuer: "issuer", Subject: who}, "")
+			session, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, st.person(who))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -45,9 +45,9 @@ func TestNextTurnsSharesEachGroupBeforeLimit(t *testing.T) {
 	if err != nil || len(got) != 4 {
 		t.Fatalf("NextTurns = %+v, %v", got, err)
 	}
-	count := map[string]int{}
+	bob, count := st.person("bob"), map[string]int{}
 	for _, next := range got {
-		if st.turn(next.TurnID).Sender.Subject == "bob" {
+		if next.Sender == bob {
 			count[next.SandboxState]++
 		} else if next.SandboxState == store.SandboxAwake && next.SessionID != last.ID {
 			t.Fatal("missed a reusable worker place", next.SessionID)
@@ -76,7 +76,7 @@ func TestNextTurnsSharesEachGroupBeforeLimit(t *testing.T) {
 func TestNextTurnsWithoutPlaces(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	alice, bob := store.Person{Issuer: "issuer", Subject: "alice"}, store.Person{Issuer: "issuer", Subject: "bob"}
+	alice, bob := st.person("alice"), st.person("bob")
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	busy := st.sessionAs(alice)
 	r := st.startActivity(busy, pos)
@@ -147,10 +147,10 @@ func TestWorkerPlaceFencesAndRotation(t *testing.T) {
 	st := open(t)
 	other := st.another()
 	agent := st.agentOf("opencode")
-	alice := store.Person{Issuer: "test", Subject: "alice"}
-	bob := store.Person{Issuer: "test", Subject: "bob"}
-	for _, who := range []store.Person{alice, alice, alice, bob, bob} {
-		if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, who, ""); err != nil {
+	alice := st.person("alice")
+	bob := st.person("bob")
+	for _, who := range []uuid.UUID{alice, alice, alice, bob, bob} {
+		if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, who); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -210,7 +210,7 @@ func TestConcurrentWorkerReservations(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	peers := st.supervisors(8)
-	sender := store.Person{Issuer: "issuer", Subject: "same"}
+	sender := st.person("same")
 	sessions := make([]uuid.UUID, len(peers))
 	for i := range sessions {
 		sessions[i] = st.sessionAs(sender)
@@ -227,8 +227,8 @@ func TestConcurrentWorkerReservations(t *testing.T) {
 	if won.Load() != 3 {
 		t.Errorf("reserved %d, want 3", won.Load())
 	}
-	sender.Issuer = "other"
-	if token, err := st.ReserveWorkerPlace(ctx, sender, st.sessionAs(sender), nil, 3, time.Minute); err != nil || token == uuid.Nil {
+	other := st.person("other")
+	if token, err := st.ReserveWorkerPlace(ctx, other, st.sessionAs(other), nil, 3, time.Minute); err != nil || token == uuid.Nil {
 		t.Fatal(token, err)
 	}
 }
@@ -239,20 +239,21 @@ func TestConcurrentWorkerReservations(t *testing.T) {
 func TestIsWorking(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	alice := store.Person{Issuer: "issuer", Subject: "alice"}
+	alice, bob := s.person("alice"), s.person("bob")
 	check := func(when string, want bool) {
 		t.Helper()
-		for who, want := range map[store.Person]bool{alice: want, {Issuer: "issuer", Subject: "bob"}: false, {Issuer: "another", Subject: "alice"}: false} {
-			if got, err := s.IsWorking(ctx, who); err != nil || got != want {
-				t.Errorf("%s: %s of %s works = %t, %v, want %t", when, who.Subject, who.Issuer, got, err, want)
-			}
+		if got, err := s.IsWorking(ctx, alice); err != nil || got != want {
+			t.Errorf("%s: alice works = %t, %v, want %t", when, got, err, want)
+		}
+		if got, err := s.IsWorking(ctx, bob); err != nil || got {
+			t.Errorf("%s: bob works = %t, %v", when, got, err)
 		}
 	}
 	session := s.sessionAs(alice)
 	check("before the message", false)
 	queued := s.queue(session)
 	check("the turn waits", true)
-	if _, _, err := s.CancelTurn(ctx, queued.ID, alice, ""); err != nil {
+	if _, _, err := s.CancelTurn(ctx, queued.ID, alice); err != nil {
 		t.Fatal(err)
 	}
 	check("the turn was cancelled", false)
@@ -283,7 +284,7 @@ func TestIsWorking(t *testing.T) {
 func TestWorkerPlaceRequiresOpenSession(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	sender := store.Person{Issuer: "issuer", Subject: "alice"}
+	sender := st.person("alice")
 	reserve := func(id uuid.UUID, want bool) uuid.UUID {
 		t.Helper()
 		token, err := st.ReserveWorkerPlace(ctx, sender, id, nil, 1, time.Minute)
@@ -325,7 +326,7 @@ func TestDeleteSessionDuringWorkspaceRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := st.ReserveWorkspace(ctx, store.Person{}, id, session.SandboxUID, 0, time.Minute)
+	token, err := st.ReserveWorkspace(ctx, store.Admin.ID, id, session.SandboxUID, 0, time.Minute)
 	if err != nil || token == uuid.Nil {
 		t.Fatal(token, err)
 	}
@@ -352,8 +353,8 @@ func TestReclaimAndReservationExcludeEachOther(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	other := st.another()
-	who := store.Person{Issuer: "issuer", Subject: "alice"}
-	session, _, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 0, nil, who, "")
+	who := st.person("alice")
+	session, _, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 0, nil, who)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,9 +402,9 @@ func TestWorkspaceLeasesFollowTheActor(t *testing.T) {
 		t.Fatal(err)
 	}
 	uid := session.SandboxUID
-	alice := store.Person{Issuer: "issuer", Subject: "alice"}
-	bob := store.Person{Issuer: "issuer", Subject: "bob"}
-	openHandle := func(who store.Person) uuid.UUID {
+	alice := st.person("alice")
+	bob := st.person("bob")
+	openHandle := func(who uuid.UUID) uuid.UUID {
 		t.Helper()
 		token, err := st.ReserveWorkspace(ctx, who, id, uid, 1, time.Minute)
 		if err != nil || token == uuid.Nil {
@@ -431,7 +432,7 @@ func TestWorkspaceLeasesFollowTheActor(t *testing.T) {
 			}
 		}
 	}
-	a1, a2, b, anonymous := openHandle(alice), openHandle(alice), openHandle(bob), openHandle(store.Person{})
+	a1, a2, b, anonymous := openHandle(alice), openHandle(alice), openHandle(bob), openHandle(store.Admin.ID)
 	closeHandle(a1)
 	check(true, false)
 	if ok, err := other.RenewWorkerPlace(ctx, a2, time.Minute); err != nil || !ok {

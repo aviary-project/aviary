@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store/internal/db"
 	"aviary/supervisor/internal/turnrecord"
 )
@@ -211,7 +212,7 @@ func saveRequest(ctx context.Context, q *db.Queries, next TurnCheckpoint, reques
 
 // AnsweredRequest returns the request this message already answered, or
 // an empty ID. A reused message ID with a different sender or body conflicts.
-func (s *Store) AnsweredRequest(ctx context.Context, turnID uuid.UUID, message json.RawMessage, by *turnrecord.Person) (string, error) {
+func (s *Store) AnsweredRequest(ctx context.Context, turnID uuid.UUID, message json.RawMessage, by *v1.Principal) (string, error) {
 	messageID, hash, err := turnrecord.AnswerIdentity(message, by)
 	if err != nil {
 		return "", err
@@ -249,9 +250,7 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 		TurnID: turnID, RequestID: requestID, MessageID: messageID, AnswerHash: hash,
 		OptionID: answer.OptionID, Reply: answer.Reply, Message: answer.Message,
 	}
-	var author Person
-	if by := answer.By; by != nil {
-		author = Person{Issuer: by.Issuer, Subject: by.Subject}
+	if answer.By != nil {
 		params.AnsweredBy, _ = json.Marshal(answer.By)
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -266,7 +265,7 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 	} else if err != nil {
 		return "", 0, err
 	}
-	if author != storedPerson(locked.OwnerIssuer, locked.OwnerSubject) {
+	if answer.By == nil || answer.By.ID != locked.OwnerID.String() {
 		return "", 0, ErrNotOwner
 	}
 	accepted, err := q.AcceptTurnAnswer(ctx, params)

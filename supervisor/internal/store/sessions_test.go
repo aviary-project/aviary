@@ -24,7 +24,7 @@ func TestCreateSession(t *testing.T) {
 	st := open(t)
 	agent := st.agentOf("opencode")
 	id := uuid.New()
-	session, turn, queued, err := st.CreateSession(ctx, agent.ID, id, nil, 0, nil, store.Person{}, "")
+	session, turn, queued, err := st.CreateSession(ctx, agent.ID, id, nil, 0, nil, store.Admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,11 +34,11 @@ func TestCreateSession(t *testing.T) {
 	if turn.ID != id || turn.SessionID != session.ID || turn.Seq != 1 || turn.State != store.TurnQueued || queued != 1 {
 		t.Errorf("turn = %+v, queued = %d, want the first turn of the session, queued", turn, queued)
 	}
-	if _, _, _, err := st.CreateSession(ctx, uuid.New(), uuid.New(), nil, 0, nil, store.Person{}, ""); !errors.Is(err, store.ErrNotFound) {
+	if _, _, _, err := st.CreateSession(ctx, uuid.New(), uuid.New(), nil, 0, nil, store.Admin.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("CreateSession of no agent: %v, want ErrNotFound", err)
 	}
 	// With one turn queued and room for one, a second session is refused.
-	if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 1, nil, store.Person{}, ""); !errors.Is(err, store.ErrQueueFull) {
+	if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 1, nil, store.Admin.ID); !errors.Is(err, store.ErrQueueFull) {
 		t.Errorf("CreateSession beyond the queue limit: %v, want ErrQueueFull", err)
 	}
 	if listed, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, store.Listing{Limit: 10}); err != nil || len(listed) != 1 {
@@ -52,18 +52,18 @@ func TestSessionChains(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	first, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{}, "")
+	first, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first.Parent != uuid.Nil || first.Root != uuid.Nil || first.Depth != 0 || first.RootID() != first.ID {
 		t.Errorf("a client's session = %+v, want no chain", first)
 	}
-	second, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, &first, store.Person{}, "")
+	second, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, &first, store.Admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	third, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, &second, store.Person{}, "")
+	third, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, &second, store.Admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,12 +87,10 @@ func TestOwnedSessions(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	alice := store.Person{Issuer: "https://idp.example.com", Subject: "alice"}
-	// The same subject of another issuer is someone else.
-	elsewhere := store.Person{Issuer: "https://other.example.com", Subject: "alice"}
+	alice := st.person("alice")
 	var hers []uuid.UUID
-	for _, owner := range []store.Person{alice, elsewhere, alice, {}} {
-		session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, owner, "")
+	for _, owner := range []uuid.UUID{alice, st.person("bob"), alice, store.Admin.ID} {
+		session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, owner)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -115,7 +113,7 @@ func TestOwnedSessions(t *testing.T) {
 	if older, err := st.Sessions(ctx, agents, store.Listing{Owner: alice, Before: hers[1], Limit: 10}); err != nil || len(older) != 1 || older[0].ID != hers[0] {
 		t.Errorf("the sessions of alice before the newest = %+v, %v, want the first", older, err)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), hers[0], nil, alice, "", 0); err != nil {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), hers[0], nil, alice, 0); err != nil {
 		t.Fatal(err)
 	}
 	active, err := st.Sessions(ctx, agents, store.Listing{Owner: alice, Order: store.LatestActiveFirst, Limit: 1})
@@ -191,28 +189,27 @@ func TestFindSessions(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	ada := store.Person{Issuer: "https://idp.example.com", Subject: "one"}
-	other := store.Person{Issuer: "https://other.example.com", Subject: "one"}
-	open := func(owner store.Person, name string) uuid.UUID {
+	ada := st.person("Ada Lovelace")
+	open := func(owner uuid.UUID) uuid.UUID {
 		t.Helper()
-		session, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, owner, name)
+		session, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, owner)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return session.ID
 	}
-	failed := open(ada, "Ada Lovelace")
+	failed := open(ada)
 	failedTurn := st.dispatch().TurnID
 	st.claim(failedTurn, st.writer)
 	st.end(failedTurn, store.Outcome{Failure: store.Failure{Reason: store.FailureHarness}})
 	if err := st.SetSessionTitle(ctx, failed, "배포 100%_Done"); err != nil {
 		t.Fatal(err)
 	}
-	running := open(other, "Grace")
+	running := open(st.person("Grace"))
 	st.authorize(st.dispatch().TurnID)
-	dispatching := open(ada, "Ada Lovelace")
+	dispatching := open(ada)
 	st.dispatch()
-	queued := open(store.Person{}, "")
+	queued := open(store.Admin.ID)
 	idle := st.sessionOf(agent.ID)
 	// Every session has the same activity time. The ID breaks the tie.
 	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
@@ -233,6 +230,7 @@ func TestFindSessions(t *testing.T) {
 		{store.Listing{Search: "_"}, []uuid.UUID{failed}},
 		{store.Listing{Search: "LOVELACE"}, []uuid.UUID{dispatching, failed}},
 		{store.Listing{Search: "grace", Owner: ada}, nil},
+		{store.Listing{Search: "administrator"}, nil},
 		{store.Listing{Owner: ada, Statuses: []string{"running"}}, []uuid.UUID{dispatching}},
 		{store.Listing{Statuses: []string{"failed"}}, []uuid.UUID{failed}},
 		{store.Listing{Statuses: []string{"queued"}}, []uuid.UUID{queued}},
@@ -282,14 +280,14 @@ func TestCalledSessions(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
+	ada := st.person("ada")
 	begin := func(parent *store.Session) store.Session {
 		t.Helper()
-		session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, parent, ada, "Ada")
+		session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, parent, ada)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+		if _, _, err := st.CancelTurn(ctx, turn.ID, uuid.Nil); err != nil {
 			t.Fatal(err)
 		}
 		return session
@@ -459,14 +457,14 @@ func TestRequestStats(t *testing.T) {
 	st := open(t)
 	agents := []uuid.UUID{st.agentOf("opencode").ID, st.agentOf("opencode").ID}
 	slices.SortFunc(agents, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
-	ada, bob := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}, store.Person{Issuer: "https://idp.example.com", Subject: "bob"}
+	ada, bob := st.person("ada"), st.person("bob")
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	at := func(hours float64) time.Time { return start.Add(time.Duration(hours * float64(time.Hour))) }
 	asked := func(session uuid.UUID, state string, hours float64, tokens, cached any) {
 		t.Helper()
-		storetest.Exec(t, st.database, `insert into turns (id, session_id, seq, state, created_at, ended_at, total_tokens, input_tokens, output_tokens, cached_read_tokens)
-			select gen_random_uuid(), $1, max(seq) + 1, $2, $3::timestamptz, case when $2 <> 'queued' then $3 end, $4::bigint, $4, 0, $5
-			from turns where session_id = $1`, session, state, at(hours), tokens, cached)
+		storetest.Exec(t, st.database, `insert into turns (id, session_id, seq, state, sender_id, created_at, ended_at, total_tokens, input_tokens, output_tokens, cached_read_tokens)
+			select gen_random_uuid(), $1, max(seq) + 1, $2, sender_id, $3::timestamptz, case when $2 <> 'queued' then $3 end, $4::bigint, $4, 0, $5
+			from turns where session_id = $1 group by sender_id`, session, state, at(hours), tokens, cached)
 		storetest.Exec(t, st.database, "update sessions set active_at = $2 where id = $1", session, at(hours))
 	}
 	first, second := st.ownedSession(agents[0], ada), st.ownedSession(agents[0], bob)
@@ -526,10 +524,10 @@ func TestLongestWaitingSessions(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	one, two := st.agentOf("opencode").ID, st.agentOf("opencode").ID
-	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
+	ada := st.person("ada")
 	noon := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	since := map[uuid.UUID]time.Time{}
-	waiting := func(agent uuid.UUID, owner store.Person, at time.Time) uuid.UUID {
+	waiting := func(agent uuid.UUID, owner uuid.UUID, at time.Time) uuid.UUID {
 		t.Helper()
 		id := st.ownedSession(agent, owner)
 		storetest.Exec(t, st.database, "update session_status set asking = true where session_id = $1", id)
@@ -538,7 +536,7 @@ func TestLongestWaitingSessions(t *testing.T) {
 		return id
 	}
 	last := waiting(one, ada, noon.Add(time.Hour))
-	second := waiting(two, store.Person{}, noon)
+	second := waiting(two, store.Admin.ID, noon)
 	third := waiting(one, ada, noon)
 	first := waiting(two, ada, noon.Add(-time.Hour))
 	st.ownedSession(one, ada)
@@ -558,9 +556,9 @@ func TestLongestWaitingSessions(t *testing.T) {
 		{store.Listing{Before: last, BeforeAt: noon.Add(time.Hour)}, nil},
 		{store.Listing{Owner: ada}, []uuid.UUID{first, third, last}},
 		{store.Listing{Owner: ada, Limit: 1, Before: second, BeforeAt: noon}, []uuid.UUID{third}},
-		{store.Listing{Ownerless: true}, []uuid.UUID{second}},
+		{store.Listing{Owner: store.Admin.ID}, []uuid.UUID{second}},
 		{store.Listing{Search: "deploy"}, []uuid.UUID{last}},
-		{store.Listing{Search: "deploy", Owner: store.Person{Issuer: ada.Issuer, Subject: "bob"}}, nil},
+		{store.Listing{Search: "deploy", Owner: st.person("bob")}, nil},
 	} {
 		listing := test.listing
 		listing.Order, listing.Limit = store.LongestWaitingFirst, cmp.Or(listing.Limit, 10)
@@ -584,7 +582,7 @@ func TestLongestWaitingReads(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode").ID
-	storetest.Exec(t, st.database, "insert into sessions (id, agent_id) select gen_random_uuid(), $1 from generate_series(1, 5000)", agent)
+	storetest.Exec(t, st.database, "insert into sessions (id, agent_id, owner_id) select gen_random_uuid(), $1, $2 from generate_series(1, 5000)", agent, store.Admin.ID)
 	storetest.Exec(t, st.database, "update session_status set asking = true")
 	noon := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	storetest.Exec(t, st.database, `update session_status st set waiting_since = $1::timestamptz + n * interval '1 second'
@@ -611,7 +609,7 @@ func TestEndSession(t *testing.T) {
 	if _, err := st.EndSession(ctx, session, ""); !errors.Is(err, store.ErrSessionBusy) {
 		t.Errorf("EndSession with an unfinished turn: %v, want ErrSessionBusy", err)
 	}
-	if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, turn.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	ended, err := st.EndSession(ctx, session, store.EndExpired)
@@ -622,7 +620,7 @@ func TestEndSession(t *testing.T) {
 	if err != nil || !again.EndedAt.Equal(*ended.EndedAt) || again.EndReason != store.EndExpired {
 		t.Errorf("second EndSession = %+v, %v, want the session unchanged", again, err)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 0); !errors.Is(err, store.ErrSessionEnded) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Admin.ID, 0); !errors.Is(err, store.ErrSessionEnded) {
 		t.Errorf("CreateTurn in an ended session: %v, want ErrSessionEnded", err)
 	}
 	if _, err := st.EndSession(ctx, uuid.New(), ""); !errors.Is(err, store.ErrNotFound) {
@@ -636,21 +634,21 @@ func TestSessionsEndedOrNot(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
-	begin := func(owner store.Person) uuid.UUID {
+	ada := st.person("ada")
+	begin := func(owner uuid.UUID) uuid.UUID {
 		t.Helper()
-		session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, owner, "")
+		session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, owner)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+		if _, _, err := st.CancelTurn(ctx, turn.ID, uuid.Nil); err != nil {
 			t.Fatal(err)
 		}
 		return session.ID
 	}
 	// Four sessions, the second and the fourth of which are Ada's: the first
 	// two end.
-	ids := []uuid.UUID{begin(store.Person{}), begin(ada), begin(store.Person{}), begin(ada)}
+	ids := []uuid.UUID{begin(store.Admin.ID), begin(ada), begin(store.Admin.ID), begin(ada)}
 	for _, id := range ids[:2] {
 		if _, err := st.EndSession(ctx, id, ""); err != nil {
 			t.Fatal(err)
@@ -705,19 +703,19 @@ func TestDeleteSession(t *testing.T) {
 	st := open(t)
 	agent := st.agentOf("opencode")
 	file := uuid.New()
-	if err := st.CreateFile(ctx, store.File{ID: file, AgentID: agent.ID, Name: "notes.txt", MediaType: "text/plain", Size: 5}); err != nil {
+	if err := st.CreateFile(ctx, store.File{ID: file, AgentID: agent.ID, Uploader: store.Admin.ID, Name: "notes.txt", MediaType: "text/plain", Size: 5}); err != nil {
 		t.Fatal(err)
 	}
-	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), []byte(`{"parts": []}`), 0, nil, store.Person{}, "", file)
+	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), []byte(`{"parts": []}`), 0, nil, store.Admin.ID, file)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Its agent opened a session, whose agent opened another.
-	child, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, &session, store.Person{}, "")
+	child, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, &session, store.Admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	grandchild, second, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, &child, store.Person{}, "")
+	grandchild, second, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, &child, store.Admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -725,7 +723,7 @@ func TestDeleteSession(t *testing.T) {
 		t.Errorf("DeleteSession of a session that has not ended: %v, want ErrSessionOpen", err)
 	}
 	for _, queued := range []store.Turn{turn, first, second} {
-		if _, _, err := st.CancelTurn(ctx, queued.ID, store.Person{}, ""); err != nil {
+		if _, _, err := st.CancelTurn(ctx, queued.ID, uuid.Nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -859,7 +857,7 @@ func TestConcurrentEndSessionAndCreateTurn(t *testing.T) {
 			if i == 0 {
 				_, ended = supervisors[i].EndSession(ctx, session, "")
 			} else {
-				_, _, accepted = supervisors[i].CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 0)
+				_, _, accepted = supervisors[i].CreateTurn(ctx, uuid.New(), session, nil, store.Admin.ID, 0)
 			}
 		})
 		switch {
@@ -1132,7 +1130,7 @@ func TestIdleSandboxes(t *testing.T) {
 	st.sandbox(stopping, "stopping", store.SandboxAwake)
 	stopped := st.running(stopping)
 	st.request(stopped.ID, st.writer, "approval.requested", `{"id":"1"}`)
-	if _, _, err := st.CancelTurn(ctx, stopped.ID, store.Person{}, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, stopped.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	// Two sessions whose turns ended, one long ago.

@@ -17,11 +17,13 @@ import (
 // A card contains display values only. Never resume a writer from this view.
 type Card struct {
 	Turn
-	Revision                  int64
-	SenderName, CancellerName string
-	ParentSession             uuid.UUID
-	Message                   json.RawMessage
-	Items                     []turnrecord.Item
+	Revision int64
+	// From sent the turn's message, and Canceller cancelled the turn, if it
+	// ended cancelled at someone's request.
+	From, Canceller Principal
+	ParentSession   uuid.UUID
+	Message         json.RawMessage
+	Items           []turnrecord.Item
 	// Excerpts tell of the turn's message and failure. Each item has its own.
 	Excerpts                         []v1.Excerpt
 	NextItem, LastMessageItem        int
@@ -40,7 +42,7 @@ func cardTurn(r db.ListTurnCardsRow) db.Turn {
 		StopReason: r.StopReason, FailureReason: r.FailureReason, FailureMessage: &r.FailureMessage, FailureData: r.FailureData,
 		TotalTokens: r.TotalTokens, InputTokens: r.InputTokens, OutputTokens: r.OutputTokens, ThoughtTokens: r.ThoughtTokens,
 		CachedReadTokens: r.CachedReadTokens, CachedWriteTokens: r.CachedWriteTokens,
-		SenderIssuer: r.SenderIssuer, SenderSubject: r.SenderSubject, CancelledByIssuer: r.CancelledByIssuer, CancelledBySubject: r.CancelledBySubject,
+		SenderID: r.SenderID, CancelledBy: r.CancelledBy,
 		RecordIncomplete: r.RecordIncomplete, ForgottenAt: r.ForgottenAt, ForgottenAfter: r.ForgottenAfter, ControlDeadline: r.ControlDeadline,
 		ExecutionID: r.ExecutionID, OutcomeUnknown: r.OutcomeUnknown,
 		LastOutputSeq: r.LastOutputSeq, RecordedSeq: r.RecordedSeq, GeneratedBytes: r.GeneratedBytes,
@@ -107,7 +109,10 @@ func cardsFrom(rows []db.ListTurnCardsRow) []Card {
 	for i, row := range rows {
 		c := &cards[i]
 		c.Turn = turnFromAt(cardTurn(row), row.ObservedAt)
-		c.SenderName, c.CancellerName = row.SenderName, row.CancellerName
+		c.From = Principal{ID: row.SenderID, Kind: row.SenderKind, Name: row.SenderName}
+		if row.CancellerKind != "" {
+			c.Canceller = Principal{ID: *row.CancelledBy, Kind: row.CancellerKind, Name: row.CancellerName}
+		}
 		if row.ParentSessionID != nil {
 			c.ParentSession = *row.ParentSessionID
 		}

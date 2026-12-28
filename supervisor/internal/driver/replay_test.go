@@ -460,7 +460,7 @@ func TestRecordReplayWireGap(t *testing.T) {
 
 func TestRecordReplayRequests(t *testing.T) {
 	t.Parallel()
-	i, d, r, runner := recordingAs(t, store.Person{Issuer: "i", Subject: "ada"})
+	i, d, r, runner := recordingAs(t, "ada")
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
 	given.Tell("started", started)
@@ -476,7 +476,7 @@ func TestRecordReplayRequests(t *testing.T) {
 		t.Fatal("missing surface")
 	}
 	c.disconnect()
-	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`), By: &turnrecord.Person{Issuer: "i", Subject: "ada"}}
+	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`), By: i.principal("ada").Shown()}
 	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", answer); err != nil {
 		t.Fatal(err)
 	}
@@ -740,7 +740,7 @@ func TestRecoveryDoesNotExtendAnAnswer(t *testing.T) {
 		readRecording(t, c, r)
 	}
 	c.disconnect()
-	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`)}); err != nil {
+	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`), By: store.Admin.Shown()}); err != nil {
 		t.Fatal(err)
 	}
 	until := time.Now().Add(10 * time.Second).Truncate(time.Microsecond)

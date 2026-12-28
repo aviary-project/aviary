@@ -84,14 +84,14 @@ func streams(t *testing.T, open func(*testing.T) events.Log) {
 		log, id, writer := open(t), uuid.New(), uuid.New()
 		follow(t, log, id, writer)
 		turn := store.Turn{ID: id, State: store.TurnExpired}
-		if err := events.New(log, time.Second).PublishLast(ctx, turn, writer, 0, ""); !errors.Is(err, events.ErrConflict) {
+		if err := events.New(log, time.Second).PublishLast(ctx, turn, writer, 0, store.Principal{}); !errors.Is(err, events.ErrConflict) {
 			t.Fatal(err)
 		}
 		ended := time.Now()
 		turn.EndedAt = &ended
 		for _, ttl := range []time.Duration{-time.Second, 0, time.Microsecond} {
 			s := events.New(log, ttl)
-			if err := s.PublishLast(ctx, turn, writer, 0, ""); !errors.Is(err, events.ErrTTL) {
+			if err := s.PublishLast(ctx, turn, writer, 0, store.Principal{}); !errors.Is(err, events.ErrTTL) {
 				t.Fatal(ttl, err)
 			}
 			if err := s.TellContext(ctx, id, events.ContextTold{}); !errors.Is(err, events.ErrTTL) {
@@ -101,7 +101,7 @@ func streams(t *testing.T, open func(*testing.T) events.Log) {
 		if tail, err := log.Tail(ctx, id); err != nil || tail != events.Start {
 			t.Fatal("invalid write left a key", tail, err)
 		}
-		if err := events.New(log, time.Minute).PublishLast(ctx, turn, writer, 0, ""); err != nil {
+		if err := events.New(log, time.Minute).PublishLast(ctx, turn, writer, 0, store.Principal{}); err != nil {
 			t.Fatal(err)
 		}
 		if got := all(t, log, id); len(got) != 1 || got[0].ID != "0-1" || got[0].Prev != "0" || got[0].Type != events.TurnExpired {
@@ -314,10 +314,10 @@ func expiry(t *testing.T, open func(*testing.T) events.Log) {
 	}
 	ended := time.Now()
 	turn := store.Turn{ID: id, State: store.TurnCancelled, EndedAt: &ended}
-	if err := s.PublishLast(ctx, turn, writer, 9, ""); err != nil {
+	if err := s.PublishLast(ctx, turn, writer, 9, store.Principal{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := long.PublishLast(ctx, turn, writer, 9, ""); err != nil {
+	if err := long.PublishLast(ctx, turn, writer, 9, store.Principal{}); err != nil {
 		t.Fatal(err)
 	}
 	WaitEmpty(t, reader, id)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 	"aviary/supervisor/internal/turnrecord"
@@ -69,30 +70,30 @@ func choice(messageID string) turnrecord.Answer {
 	return turnrecord.Answer{
 		OptionID: "once",
 		Message:  json.RawMessage(fmt.Sprintf(`{"messageId":%q,"parts":[{"text":"once"}]}`, messageID)),
+		By:       store.Admin.Shown(),
 	}
 }
 
-var requestOwner = store.Person{Issuer: "issuer", Subject: "ada"}
-
-func namedChoice(messageID string) turnrecord.Answer {
+// namedChoice is choice as ada sends it.
+func (s supervisor) namedChoice(messageID string) turnrecord.Answer {
+	s.t.Helper()
 	a := choice(messageID)
-	a.By = &turnrecord.Person{Issuer: requestOwner.Issuer, Subject: requestOwner.Subject, Name: "Ada"}
+	a.By = storetest.Person(s.t, s.Store, "ada").Shown()
 	return a
 }
 
 func TestSessionOwnerAtAnswer(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	owner := requestOwner
-	_, turn, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 0, nil, owner, "")
+	_, turn, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 0, nil, st.person("ada"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	st.dispatch()
 	st.authorize(turn.ID)
 	st.request(turn.ID, st.writer, turnrecord.ApprovalRequested, `{"id":"1","options":[{"id":"once"}]}`)
-	for _, by := range []*turnrecord.Person{nil, {Issuer: "other", Subject: owner.Subject}, {Issuer: owner.Issuer, Subject: "other"}} {
-		wrong := namedChoice("answer")
+	for _, by := range []*v1.Principal{nil, storetest.Person(t, st.Store, "bob").Shown(), store.Admin.Shown()} {
+		wrong := st.namedChoice("answer")
 		wrong.By = by
 		if _, _, err := st.AnswerTurnRequest(ctx, turn.ID, "1", wrong); !errors.Is(err, store.ErrNotOwner) {
 			t.Errorf("accepted answer from %+v", by)
@@ -101,7 +102,7 @@ func TestSessionOwnerAtAnswer(t *testing.T) {
 	if got := st.openRequests(turn.ID); len(got) != 1 || !got[0].Waiting() {
 		t.Fatal("request changed after refusal", got)
 	}
-	if _, _, err := st.AnswerTurnRequest(ctx, turn.ID, "1", namedChoice("answer")); err != nil {
+	if _, _, err := st.AnswerTurnRequest(ctx, turn.ID, "1", st.namedChoice("answer")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -170,7 +171,7 @@ func TestAnswerDuringSleepRelease(t *testing.T) {
 func TestTurnRequests(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	session := st.sessionAs(requestOwner)
+	session := st.sessionAs(st.person("ada"))
 	id, writer := st.running(session).ID, uuid.New()
 	st.claim(id, writer)
 	first := st.request(id, writer,
@@ -192,7 +193,7 @@ func TestTurnRequests(t *testing.T) {
 	if got := st.turn(id).StatusChangedAt; since == nil || !got.Equal(since.Truncate(time.Millisecond)) {
 		t.Fatalf("a second question displaced the first at %v", got)
 	}
-	if _, duration, err := other.AnswerTurnRequest(ctx, id, "9", namedChoice("m1")); err != nil || duration != 0 {
+	if _, duration, err := other.AnswerTurnRequest(ctx, id, "9", st.namedChoice("m1")); err != nil || duration != 0 {
 		t.Fatalf("overlapping wait = %v, %v", duration, err)
 	}
 	if got := st.turn(id).WaitingSince; got == nil || since == nil || !got.Equal(*since) {
@@ -211,7 +212,7 @@ func TestTurnRequests(t *testing.T) {
 	}
 	reply := turnrecord.Answer{
 		Message: json.RawMessage(`{"messageId":"m2","parts":[{"text":"Send"}]}`),
-		Reply:   json.RawMessage(`{"text":"Send","data":{"body":"Hi"}}`), By: namedChoice("m1").By,
+		Reply:   json.RawMessage(`{"text":"Send","data":{"body":"Hi"}}`), By: st.namedChoice("m1").By,
 	}
 	if _, duration, err := other.AnswerTurnRequest(ctx, id, "10", reply); err != nil || duration < 48*time.Hour {
 		t.Fatalf("last wait = %v, %v", duration, err)
@@ -251,8 +252,9 @@ func TestTurnRequests(t *testing.T) {
 	if a := got.Requests[1]; !a.Answered() || !a.Resolved || a.Reply != nil || a.Message != nil {
 		t.Fatalf("confirmed surface reply = %+v", a)
 	}
-	if len(got.Items) != 4 || string(got.Items[1].Item) != `{"answer":{"messageId":"m1","parts":[{"text":"once"}]},"answered_by":{"issuer":"issuer","subject":"ada","name":"Ada"},"id":"9","option_id":"once","options":[{"id":"once"}],"outcome":"selected","tool_call":{"n":9007199254740993},"type":"approval"}` ||
-		string(got.Items[3].Item) != `{"answer":{"messageId":"m2","parts":[{"text":"Send"}]},"answered_by":{"issuer":"issuer","subject":"ada","name":"Ada"},"request":"10","surface":"mail","text":"Send","type":"answer"}` {
+	by := `{"id":"` + st.person("ada").String() + `","kind":"person","name":"ada"}`
+	if len(got.Items) != 4 || string(got.Items[1].Item) != `{"answer":{"messageId":"m1","parts":[{"text":"once"}]},"answered_by":`+by+`,"id":"9","option_id":"once","options":[{"id":"once"}],"outcome":"selected","tool_call":{"n":9007199254740993},"type":"approval"}` ||
+		string(got.Items[3].Item) != `{"answer":{"messageId":"m2","parts":[{"text":"Send"}]},"answered_by":`+by+`,"request":"10","surface":"mail","text":"Send","type":"answer"}` {
 		t.Fatalf("items = %+v", got.Items)
 	}
 	other.request(id, writer, turnrecord.SurfaceWaiting, `{"id":"mail","request":"11"}`)
@@ -267,7 +269,7 @@ func TestTurnRequests(t *testing.T) {
 func TestWhatATurnAsks(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	session := st.sessionAs(requestOwner)
+	session := st.sessionAs(st.person("ada"))
 	id, writer := st.running(session).ID, uuid.New()
 	st.claim(id, writer)
 	asks := func(when string, want *store.Asked) {
@@ -293,11 +295,11 @@ func TestWhatATurnAsks(t *testing.T) {
 	// A harness need not name what it asks leave for.
 	storetest.Exec(t, st.database, "update turn_requests set tool_kind = null, title = null, description = null")
 	asks("an approval without a name", &store.Asked{})
-	if _, _, err := st.AnswerTurnRequest(ctx, id, "1", namedChoice("m1")); err != nil {
+	if _, _, err := st.AnswerTurnRequest(ctx, id, "1", st.namedChoice("m1")); err != nil {
 		t.Fatal(err)
 	}
 	asks("the first answered", &store.Asked{Surface: true})
-	reply := turnrecord.Answer{Message: json.RawMessage(`{"messageId":"m2"}`), Reply: json.RawMessage(`{"text":"Send"}`), By: namedChoice("m1").By}
+	reply := turnrecord.Answer{Message: json.RawMessage(`{"messageId":"m2"}`), Reply: json.RawMessage(`{"text":"Send"}`), By: st.namedChoice("m1").By}
 	if _, _, err := st.AnswerTurnRequest(ctx, id, "2", reply); err != nil {
 		t.Fatal(err)
 	}
@@ -307,18 +309,18 @@ func TestWhatATurnAsks(t *testing.T) {
 func TestTurnRequestRetries(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	id, writer := st.running(st.sessionAs(requestOwner)).ID, uuid.New()
+	id, writer := st.running(st.sessionAs(st.person("ada"))).ID, uuid.New()
 	st.claim(id, writer)
 	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"A"}`)
 	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"B"}`)
-	if accepted, _, err := st.AnswerTurnRequest(ctx, id, "A", namedChoice("m")); err != nil || accepted != "A" {
+	if accepted, _, err := st.AnswerTurnRequest(ctx, id, "A", st.namedChoice("m")); err != nil || accepted != "A" {
 		t.Fatalf("answer = %q, %v", accepted, err)
 	}
 	st.request(id, writer, turnrecord.ApprovalResolved, `{"id":"A","outcome":"selected","option_id":"once"}`)
 	before := st.record(id)
 	// B is now the oldest unanswered request. The user's display name and
 	// JSON formatting can change between attempts.
-	retry := namedChoice("m")
+	retry := st.namedChoice("m")
 	retry.By.Name = "New name"
 	retry.Message = json.RawMessage(`{"parts":[{"text":"once"}], "messageId":"\u006d"}`)
 	other := st.another()
@@ -328,10 +330,10 @@ func TestTurnRequestRetries(t *testing.T) {
 	if got, _, err := other.AnswerTurnRequest(ctx, id, "B", retry); err != nil || got != "A" {
 		t.Fatalf("retry = %q, %v", got, err)
 	}
-	different := namedChoice("m")
+	different := st.namedChoice("m")
 	different.Message = json.RawMessage(`{"messageId":"m","parts":[{"text":"never"}]}`)
-	someone := namedChoice("m")
-	someone.By.Subject = "bob"
+	someone := st.namedChoice("m")
+	someone.By = storetest.Person(t, st.Store, "bob").Shown()
 	if _, _, err := other.AnswerTurnRequest(ctx, id, "B", different); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("conflicting message: %v", err)
 	}
@@ -341,7 +343,7 @@ func TestTurnRequestRetries(t *testing.T) {
 	if got := st.record(id); !reflect.DeepEqual(got, before) || got.Requests[1].Answered() {
 		t.Fatalf("retry changed the record: %+v", got)
 	}
-	if _, _, err := st.AnswerTurnRequest(ctx, id, "B", namedChoice("new")); err != nil {
+	if _, _, err := st.AnswerTurnRequest(ctx, id, "B", st.namedChoice("new")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -400,7 +402,7 @@ func TestTurnRequestStopTime(t *testing.T) {
 		storetest.Age(t, st.database, time.Second, id)
 		waiting := st.turn(id)
 		if cancel {
-			if _, _, err := st.CancelTurn(ctx, id, store.Person{}, ""); err != nil {
+			if _, _, err := st.CancelTurn(ctx, id, uuid.Nil); err != nil {
 				t.Fatal(err)
 			}
 		} else if _, err := st.RequestStop(ctx, cp, store.StopDecision{
@@ -432,7 +434,7 @@ func TestTurnRequestCancellation(t *testing.T) {
 		if i == 0 {
 			_, _, accepted = st.AnswerTurnRequest(ctx, id, "1", choice("m"))
 		} else {
-			_, _, cancelled = other.CancelTurn(ctx, id, store.Person{}, "")
+			_, _, cancelled = other.CancelTurn(ctx, id, uuid.Nil)
 		}
 	})
 	if cancelled != nil || accepted != nil && !errors.Is(accepted, store.ErrChanged) {

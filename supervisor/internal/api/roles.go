@@ -38,7 +38,7 @@ func (a *api) signingIn() bool {
 
 // Access to all spaces does not grant ownership of their sessions.
 func (a *api) allSpaces(ctx context.Context) bool {
-	return !a.signingIn() || callerOf(ctx).admin
+	return callerOf(ctx).admin
 }
 
 // roleIn returns the greatest role that the space's access rules give the
@@ -106,29 +106,8 @@ func (a *api) spacesWith(ctx context.Context, need role) (func(uuid.UUID) bool, 
 	return func(id uuid.UUID) bool { return with[id] }, nil
 }
 
-// personOf returns the caller as the person who owns the sessions that it
-// opens and sends their turns: no one where callers do not sign in.
-func personOf(ctx context.Context) store.Person {
-	if person := callerOf(ctx).person; person != nil {
-		return store.Person{Issuer: person.Issuer, Subject: person.Subject}
-	}
-	return store.Person{}
-}
-
-// nameOf returns the caller's name, as its token's name claim has it, or ""
-// where callers do not sign in or the token has none.
-func (a *api) nameOf(ctx context.Context) string {
-	if person := callerOf(ctx).person; person != nil && a.callers.NameClaim != "" {
-		return person.Name(a.callers.NameClaim)
-	}
-	return ""
-}
-
 func (a *api) owns(ctx context.Context, session store.Session) bool {
-	if session.Owner.IsZero() {
-		return !a.signingIn()
-	}
-	return session.Owner == personOf(ctx)
+	return session.Owner == principalOf(ctx).ID
 }
 
 // An agent calling on behalf of an administrator cannot stop other owners' work.

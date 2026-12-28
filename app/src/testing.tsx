@@ -3,6 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import { App } from "./App.tsx";
+import type { Me } from "./client/api.ts";
 import { exampleFetch } from "./example/fetch.ts";
 import { accessToken, approve } from "./example/provider.ts";
 import { exampleShell } from "./example/shell.ts";
@@ -128,12 +129,20 @@ export const cells = (row: HTMLElement) =>
     .getAllByRole("cell")
     .map((cell) => cell.textContent);
 
+// Who calls where callers do not sign in.
+export const admin: Me = {
+  id: "00000000-0000-0000-0000-000000000001",
+  kind: "admin",
+  name: "Administrator",
+  admin: true,
+};
+
 // The example installation, as one whose callers do not sign in.
 export const openToAnyone: Fetch = async (input, init) => {
   const { pathname } = new URL(String(input));
   if (pathname === "/v1/auth") return Response.json({ issuers: [] });
   if (pathname === "/v1/me") {
-    return Response.json({ kind: "anyone", admin: true });
+    return Response.json(admin);
   }
   const headers = new Headers(init?.headers);
   headers.set("authorization", `Bearer ${accessToken}`);

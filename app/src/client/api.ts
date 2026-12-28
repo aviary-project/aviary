@@ -15,13 +15,20 @@ export interface Auth {
   cli?: { issuer: string; client_id: string; scopes?: string[] };
 }
 
+// Who calls the API: who opened a session, sent a message or stopped a turn.
+export interface Principal {
+  // The same whatever it calls with.
+  id: string;
+  // "admin" is the administrator who calls where callers do not sign in.
+  kind: "person" | "admin";
+  name: string;
+}
+
 // Who the API takes the caller for.
-export interface Me {
-  // "anyone" where callers do not sign in.
-  kind: "person" | "anyone";
+export interface Me extends Principal {
+  // Of a person, the identity provider, and their ID there.
   issuer?: string;
   subject?: string;
-  name?: string;
   // True for administrators and where callers do not sign in.
   admin: boolean;
   // The caller's roles, by the names of the spaces in which it has one.
@@ -287,13 +294,6 @@ export function together(all: readonly (Usage | undefined)[]) {
   return sum;
 }
 
-// A person, where callers sign in: who opened a session, or sent a message.
-export interface Person {
-  issuer: string;
-  subject: string;
-  name?: string;
-}
-
 // How an open session is, one of these at a time. In the background only
 // work beside its turns goes on.
 export type SessionStatus =
@@ -385,7 +385,7 @@ export interface Session {
   active_at: string;
   // The session whose agent opened this one over A2A, if one did.
   parent_session?: string;
-  owner?: Person;
+  owner: Principal;
   ended_at?: string;
   end_reason?: string;
   sandbox?: "awake" | "asleep" | "lost";
@@ -543,9 +543,9 @@ export interface ItemPage {
 export interface Turn extends TurnState, ItemPage {
   // The session of the parent turn, while it is kept.
   parent_session?: string;
-  sender?: Person;
-  // Who stopped a turn that was cancelled, where callers sign in.
-  cancelled_by?: Person;
+  sender?: Principal;
+  // Who stopped a turn that was cancelled, if anyone did.
+  cancelled_by?: Principal;
   message: Message;
   waiting_item?: number;
   last_message_item?: number;
@@ -594,7 +594,7 @@ export interface Work {
   usage?: Usage;
   // The last request to stop it. The harness has until confirm_by to end
   // the work, which can be asked for again after that.
-  cancel?: { at: string; by?: Person; confirm_by: string };
+  cancel?: { at: string; by?: Principal; confirm_by: string };
   // The last events of a response, in the list of turns, where that has room
   // for them.
   events?: WorkEvents;
@@ -741,7 +741,7 @@ export interface Resources {
 // events. id is the event's, from which a later stream goes on.
 export type SessionEvent = { id?: string } & (
   | { type: "session"; session: Session }
-  | { type: "task"; task: string; seq: number; sender?: Person }
+  | { type: "task"; task: string; seq: number; sender: Principal }
   | { type: "context"; context: Context }
   // The title that the harness gives the conversation, which the session
   // does not have by that.
@@ -797,7 +797,7 @@ export interface AnswerItem {
   text?: string;
   // It is null where the button sent more than an item has.
   action?: { name: string; context?: Record<string, unknown> } | null;
-  answered_by?: Person;
+  answered_by?: Principal;
 }
 
 // The MCP servers of the agent that its harness cannot use, as their
@@ -818,7 +818,7 @@ export interface Approval {
   options?: ApprovalOption[];
   waiting?: boolean;
   answer?: Message;
-  answered_by?: Person;
+  answered_by?: Principal;
   outcome?: "selected" | "cancelled";
   // The option that was chosen.
   option_id?: string;

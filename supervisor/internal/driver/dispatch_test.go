@@ -64,7 +64,7 @@ func TestDispatchDuringPlacement(t *testing.T) {
 
 	// New arrivals and the next turn of the awake session must be
 	// reconsidered while the first creation is still blocked.
-	if _, err := d.Cancel(t.Context(), cancelled.ID, store.Person{}, ""); err != nil {
+	if _, err := d.Cancel(t.Context(), cancelled.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	later := i.send(d, i.session(store.Agent{}), "also needs a worker")

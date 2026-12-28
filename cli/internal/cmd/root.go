@@ -167,8 +167,8 @@ func whoamiCommand(o *options) *cobra.Command {
 		Use:   "whoami",
 		Short: "Show who the API takes you for",
 		Long: `Show who the API takes you for: a person or a service with a token of
-an identity provider, by its issuer, subject and name, or anyone where
-callers do not sign in. ADMIN tells whether you may do everything, and ROLES
+an identity provider, by its issuer, subject and name, or the administrator
+where callers do not sign in. ADMIN tells whether you may do everything, and ROLES
 your roles in spaces.`,
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {

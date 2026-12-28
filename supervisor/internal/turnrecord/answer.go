@@ -6,33 +6,29 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+
+	v1 "aviary/api/v1"
 )
 
-// Person includes the display name at the time of the answer.
-type Person struct {
-	Issuer  string `json:"issuer"`
-	Subject string `json:"subject"`
-	Name    string `json:"name,omitempty"`
-}
-
-// Answer is the user's message and the input to deliver to the runner.
+// Answer is the user's message and the input to deliver to the runner. By has
+// the name that its sender had at the time.
 type Answer struct {
 	OptionID string
 	Reply    json.RawMessage
 	Message  json.RawMessage
-	By       *Person
+	By       *v1.Principal
 }
 
-// AnswerIdentity identifies retries by the original message and the sender's stable identity.
+// AnswerIdentity identifies retries by the original message and the sender's ID.
 // A retry can arrive after the next request has become the oldest one.
-func AnswerIdentity(message json.RawMessage, by *Person) (string, []byte, error) {
+func AnswerIdentity(message json.RawMessage, by *v1.Principal) (string, []byte, error) {
 	id, err := messageID(message)
 	if err != nil || id == "" {
 		return "", nil, errors.New("missing answer message ID")
 	}
-	var sender [2]string
+	var sender string
 	if by != nil {
-		sender = [2]string{by.Issuer, by.Subject}
+		sender = by.ID
 	}
 	prefix, _ := json.Marshal(sender)
 	canonical, err := jsontext.AppendFormat(prefix, message, jsontext.ReorderRawObjects(true))
@@ -132,7 +128,7 @@ func (r *Record) accept(id string, answer Answer, saved bool) error {
 
 func (a Answer) same(b Answer) bool {
 	return a.OptionID == b.OptionID && sameJSON(a.Reply, b.Reply) && sameJSON(a.Message, b.Message) &&
-		(a.By == b.By || a.By != nil && b.By != nil && a.By.Issuer == b.By.Issuer && a.By.Subject == b.By.Subject)
+		(a.By == b.By || a.By != nil && b.By != nil && a.By.ID == b.By.ID)
 }
 
 // show puts the answer on the item. No event tells of an answer, but each

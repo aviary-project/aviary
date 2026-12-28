@@ -254,13 +254,13 @@ var (
 )
 
 // ada is the caller of the installation, as the owner of a session names it.
-var ada = &v1.Sender{Issuer: "https://idp.example.com", Subject: "ada", Name: "ada"}
+var ada = v1.Principal{ID: "ada", Kind: v1.KindPerson, Name: "ada"}
 
 // installation returns the responses of an installation with the space
 // team-a, as an editor of it sees them.
 func installation() map[string]any {
 	return map[string]any{
-		"GET /v1/me":                          v1.Me{Kind: "person", Issuer: "https://idp.example.com", Subject: "ada", Roles: map[string]string{"team-a": "editor"}},
+		"GET /v1/me":                          v1.Me{Principal: ada, Issuer: "https://idp.example.com", Subject: "ada", Roles: map[string]string{"team-a": "editor"}},
 		"GET /v1/spaces":                      v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, team}},
 		"GET /v1/spaces/team-a/secret-stores": v1.SecretStores{SecretStores: []v1.SecretStore{vault}},
 		"POST /v1/spaces/team-a/secret-stores/vault/check":                     v1.SecretStoreCheck{Reached: true, Keys: []v1.SecretKey{{Key: "openai", Present: true}}},
@@ -1095,9 +1095,9 @@ func sessions(responses map[string]any) {
 	responses["GET /v1/spaces/team-a/agents/reviewer/sessions?limit=50&order=active"] = v1.Sessions{Sessions: []v1.Session{ongoing, ended}}
 	responses["GET /v1/sessions/s1"] = ongoing
 	responses["GET /v1/sessions/s1/turns?limit=50"] = v1.Turns{Turns: []v1.Turn{
-		{ID: "t2", Seq: 2, State: "failed", Message: said("And the docs?"), Sender: &v1.Sender{Name: "mia"},
+		{ID: "t2", Seq: 2, State: "failed", Message: said("And the docs?"), Sender: &v1.Principal{ID: "mia", Kind: v1.KindPerson, Name: "mia"},
 			Failure: &v1.Failure{Reason: "timed_out", Message: "the turn ran for longer than 1h"}},
-		{ID: "t1", Seq: 1, State: "completed", Message: said("Review the release notes"), Sender: &v1.Sender{Name: "ada"},
+		{ID: "t1", Seq: 1, State: "completed", Message: said("Review the release notes"), Sender: &ada,
 			ForgottenAt: &now, Items: []json.RawMessage{
 				json.RawMessage(`{"type": "thought", "text": "The notes first."}`),
 				json.RawMessage(`{"type": "tool_call", "id": "c1", "title": "cat NOTES.md", "status": "completed",
@@ -1227,7 +1227,7 @@ func TestMineOrAllSessions(t *testing.T) {
 	responses := installation()
 	sessions(responses)
 	now := time.Now()
-	carol := &v1.Sender{Issuer: "https://idp.example.com", Subject: "carol", Name: "carol"}
+	carol := v1.Principal{ID: "carol", Kind: v1.KindPerson, Name: "carol"}
 	responses["GET /v1/spaces/team-a/agents/reviewer/sessions?limit=50&order=active"] = v1.Sessions{Sessions: []v1.Session{
 		{Owner: ada, ID: "s1", Agent: "reviewer", Title: "Mine", Sandbox: "awake", CreatedAt: now, ActiveAt: now},
 		{Owner: carol, ID: "s5", Agent: "reviewer", Title: "Hers", Sandbox: "asleep", CreatedAt: now.Add(-time.Hour), ActiveAt: now.Add(-time.Hour)}}}
@@ -1266,7 +1266,7 @@ func TestNoSpaces(t *testing.T) {
 	fake.set("GET /v1/spaces", v1.Spaces{Editable: true})
 	shows(t, open(t, api, ""), "There are no spaces yet. Create one with aviary spaces create NAME.")
 	fake.set("GET /v1/spaces", v1.Spaces{})
-	fake.set("GET /v1/me", v1.Me{Kind: "anyone", Admin: true})
+	fake.set("GET /v1/me", v1.Me{Principal: v1.Principal{Kind: v1.KindAdmin}, Admin: true})
 	shows(t, open(t, api, ""), "There are no spaces yet. Declare one with a Space resource.")
 }
 

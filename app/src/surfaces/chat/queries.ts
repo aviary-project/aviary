@@ -16,7 +16,7 @@ import {
   waitingTurn,
   waits,
 } from "../../client/api.ts";
-import { owns } from "../../shell/roles.ts";
+import { actsIn } from "../../shell/roles.ts";
 import { keepFollowUps } from "./background.ts";
 import { wholeTurn } from "./items.ts";
 
@@ -250,7 +250,7 @@ export function keepSession(
   const cache = queryClient.getQueryCache();
   const read = cache.find({ queryKey: ["session", session.id] });
   if (read) change(queryClient, read, () => session);
-  const own = owns(me, session);
+  const own = actsIn(me, session);
   for (const query of cache.findAll({ queryKey: ["sessions"] })) {
     const of = query.queryKey[1] as {
       space: string;

@@ -54,10 +54,10 @@ type installation struct {
 
 // tokens holds the sealed tokens of the turns' senders, as the event log
 // does.
-type tokens map[store.Person][]byte
+type tokens map[uuid.UUID][]byte
 
-func (t tokens) Token(_ context.Context, person store.Person) ([]byte, bool, error) {
-	token, found := t[person]
+func (t tokens) Token(_ context.Context, principal uuid.UUID) ([]byte, bool, error) {
+	token, found := t[principal]
 	return token, found, nil
 }
 
@@ -87,7 +87,7 @@ func install(t *testing.T) *installation {
 	in.agent = storetest.Put(t, st, store.LockedSpace.PutAgent, store.Agent{
 		Space: in.space, Name: "agent", Harness: "opencode", Provider: "example", Model: "a-model", McpServers: []string{"used"},
 	})
-	session, _, _, err := st.CreateSession(ctx, in.agent.ID, in.turn, nil, 0, nil, store.Person{Issuer: "https://idp.example.com", Subject: "alice"}, "")
+	session, _, _, err := st.CreateSession(ctx, in.agent.ID, in.turn, nil, 0, nil, storetest.Person(t, st, "alice").ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func (in *installation) send() {
 		in.t.Fatal(err)
 	}
 	in.turn = uuid.New()
-	if _, _, err := in.store.CreateTurn(ctx, in.turn, in.session, nil, session.Owner, "", 0); err != nil {
+	if _, _, err := in.store.CreateTurn(ctx, in.turn, in.session, nil, session.Owner, 0); err != nil {
 		in.t.Fatal(err)
 	}
 }
@@ -203,7 +203,7 @@ func TestProviderAccessFollowsStartAuthorization(t *testing.T) {
 	if value, err := in.fetch(key); err != nil || value != "sk-1" {
 		t.Fatalf("provider key before harness readiness: %q, %v", value, err)
 	}
-	if _, _, err := in.store.CancelTurn(ctx, in.turn, store.Person{}, ""); err != nil {
+	if _, _, err := in.store.CancelTurn(ctx, in.turn, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	denied("after cancellation")
@@ -659,7 +659,7 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 		t.Errorf("headers set = %v, want those of the server that the session turned on", set)
 	}
 	without("a server that the session turned off", to("used"))
-	if _, _, err := in.store.CancelTurn(ctx, in.turn, store.Person{}, ""); err != nil {
+	if _, _, err := in.store.CancelTurn(ctx, in.turn, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	without("after cancellation", to("unused"))
@@ -673,8 +673,7 @@ func TestUserTokens(t *testing.T) {
 	t.Parallel()
 	in := install(t)
 	in.run()
-	alice := store.Person{Issuer: "https://idp.example.com", Subject: "alice"}
-	bob := store.Person{Issuer: alice.Issuer, Subject: "bob"}
+	alice, bob := storetest.Person(t, in.store, "alice").ID, storetest.Person(t, in.store, "bob").ID
 	model := request{actor: in.actor(), chain: mitmChain, host: "api.example.com", port: "443"}
 	passes := func(what string, asked request) {
 		t.Helper()
@@ -705,7 +704,7 @@ func TestUserTokens(t *testing.T) {
 	elsewhere.host, connect.chain = "packages.example.com", "egress_connect"
 	passes("a request to another host", elsewhere)
 	passes("a connection to the provider", connect)
-	in.tokens[alice] = secrettest.Sealed(t, in.keys, "alices-token", alice.TokenPlace()).Sealed
+	in.tokens[alice] = secrettest.Sealed(t, in.keys, "alices-token", store.TokenPlace(alice)).Sealed
 	if value, err := in.fetch(key); err != nil || value != "alices-token" {
 		t.Errorf("the user's token = %q, %v", value, err)
 	}
@@ -738,14 +737,14 @@ func TestUserTokens(t *testing.T) {
 	in.Tokens = in.tokens
 
 	// A token opens only for the person for whom it was sealed.
-	in.tokens[alice] = secrettest.Sealed(t, in.keys, "bobs-token", bob.TokenPlace()).Sealed
+	in.tokens[alice] = secrettest.Sealed(t, in.keys, "bobs-token", store.TokenPlace(bob)).Sealed
 	if _, err := in.fetch(key); status.Code(err) != codes.Unavailable {
 		t.Errorf("a token that was sealed for another person: %v, want Unavailable", err)
 	}
 
 	in.finish(store.Outcome{StopReason: "end_turn"})
-	in.tokens[bob] = secrettest.Sealed(t, in.keys, "bobs-token", bob.TokenPlace()).Sealed
-	in.tokens[alice] = secrettest.Sealed(t, in.keys, "refreshed", alice.TokenPlace()).Sealed
+	in.tokens[bob] = secrettest.Sealed(t, in.keys, "bobs-token", store.TokenPlace(bob)).Sealed
+	in.tokens[alice] = secrettest.Sealed(t, in.keys, "refreshed", store.TokenPlace(alice)).Sealed
 	in.next()
 	if value, err := in.fetch(key); err != nil || value != "refreshed" {
 		t.Errorf("owner's next turn = %q, %v", value, err)

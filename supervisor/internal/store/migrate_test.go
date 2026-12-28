@@ -19,14 +19,14 @@ import (
 )
 
 // rows returns the rows of the query, each formatted as text.
-func rows(t *testing.T, database, query string) []string {
+func rows(t *testing.T, database, query string, arguments ...any) []string {
 	t.Helper()
 	conn, err := pgx.Connect(ctx, database)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close(ctx)
-	found, err := conn.Query(ctx, query)
+	found, err := conn.Query(ctx, query, arguments...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestSchemaOfItsOwn(t *testing.T) {
 	}
 	st := supervisor{Store: storetest.Open(t, own), t: t, database: database}
 	st.space = storetest.Space(t, st.Store, "default").ID
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), nil, store.Person{}, "", 1); err != nil {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), nil, store.Admin.ID, 1); err != nil {
 		t.Fatal(err)
 	}
 	holding := rows(t, database, `select distinct schemaname from pg_tables

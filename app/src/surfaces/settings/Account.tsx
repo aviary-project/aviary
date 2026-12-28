@@ -19,7 +19,7 @@ export function Account() {
   const spaces = useSpaces();
   const signIn = useSignIn();
   const signOut = useSignOut();
-  const name = me.name ?? me.subject ?? "";
+  const { name } = me;
   return (
     <SettingsPage name="Account">
       <Group>

@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/gateway"
@@ -24,39 +26,40 @@ type Callers struct {
 	Sandboxes *auth.Sandboxes
 	// People checks the tokens with which people and services call the API,
 	// if they sign in, and Admins match the administrators of the
-	// installation. Without People, callers administer the installation and
-	// share sessions opened without sign-in.
+	// installation. Without People, every caller is store.Admin.
 	People *auth.People
 	Admins []auth.Rule
 	// NameClaim names the claim of a token that holds its caller's name, as
-	// a rule names one. The name goes with the turns that the caller sends.
+	// a rule names one. Clients show the name with what the caller did.
 	NameClaim string
 	// CLI is the client of one of the issuers with which command-line tools
 	// sign people in, or nil if the installation names none.
 	CLI *v1.AuthClient
 }
 
-// caller is who sends a request: an agent from its session's sandbox, a
-// person or a service with a token, or, where callers do not sign in,
-// anyone.
+// caller is who sends a request: a principal, or an agent from its session's
+// sandbox, which acts for one.
 type caller struct {
 	session    *store.Session
 	delegation store.Delegation
-	person     *auth.Caller
-	admin      bool
+	principal  store.Principal
+	// person is whom the token of the request names, if it has one, or else
+	// the one that is kept of the person for whom an agent acts.
+	person *auth.Caller
+	admin  bool
 	// busy is set if the request found no place.
 	busy atomic.Bool
 }
 
-// kind names the caller's kind, as GET /v1/me and the log tell it.
+// kind names the caller's kind in the log.
 func (c *caller) kind() string {
 	switch {
 	case c.session != nil:
 		return "agent"
-	case c.person != nil:
-		return "person"
+	case c.principal.ID != uuid.Nil:
+		return c.principal.Kind
 	}
-	return "anyone"
+	return "unknown"
 }
 
 type callerKey struct{}
@@ -160,7 +163,7 @@ func (r *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 }
 
 // A sandbox can only call agents over A2A while its session has active work.
-// When sign-in is enabled it acts for the session owner.
+// It acts for the session's owner.
 func (a *api) identify(next http.Handler) http.Handler {
 	return handler(func(w http.ResponseWriter, r *http.Request) error {
 		who := callerOf(r.Context())
@@ -178,14 +181,8 @@ func (a *api) identify(next http.Handler) http.Handler {
 			if !strings.HasPrefix(r.URL.Path, "/a2a/") {
 				return errOnlyA2A
 			}
-			if a.signingIn() {
-				person, err := a.onBehalfOf(r.Context(), session)
-				if err != nil {
-					return err
-				}
-				who.person, who.admin = &person, person.Matches(a.callers.Admins)
-			} else if !session.Owner.IsZero() {
-				return errNoOneToActFor
+			if err := a.actFor(r.Context(), who, session.Owner); err != nil {
+				return err
 			}
 			next.ServeHTTP(w, r)
 			return nil
@@ -195,8 +192,8 @@ func (a *api) identify(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return nil
 		}
-		if a.callers.People == nil {
-			who.admin = true
+		if !a.signingIn() {
+			who.principal, who.admin = store.Admin, true
 			next.ServeHTTP(w, r)
 			return nil
 		}
@@ -211,10 +208,48 @@ func (a *api) identify(next http.Handler) http.Handler {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="aviary", error="invalid_token"`)
 			return errNoToken
 		}
-		who.person, who.admin = &person, person.Matches(a.callers.Admins)
+		if err := a.signIn(r.Context(), who, person); err != nil {
+			return err
+		}
 		next.ServeHTTP(w, r)
 		return nil
 	})
+}
+
+// signIn has the request be the person's.
+func (a *api) signIn(ctx context.Context, who *caller, person auth.Caller) error {
+	principal, err := a.personOf(ctx, person)
+	if err != nil {
+		return err
+	}
+	who.principal, who.person, who.admin = principal, &person, person.Matches(a.callers.Admins)
+	return nil
+}
+
+// actFor has the request of an agent be the owner's, with the rights that the
+// owner has by now.
+func (a *api) actFor(ctx context.Context, who *caller, owner uuid.UUID) error {
+	switch {
+	case a.signingIn() == (owner == store.Admin.ID):
+		// Sign-in was turned on or off since the session was opened.
+		return errNoOneToActFor
+	case owner == store.Admin.ID:
+		who.principal, who.admin = store.Admin, true
+		return nil
+	case a.secrets.Keys == nil:
+		return errSenderTokenGone
+	}
+	person, err := a.keptToken(ctx, owner)
+	if err != nil {
+		return err
+	}
+	if err := a.signIn(ctx, who, person); err != nil {
+		return err
+	}
+	if who.principal.ID != owner {
+		return errSenderTokenGone
+	}
+	return nil
 }
 
 // bearerProtocol begins the subprotocol in which a request that opens a
@@ -244,17 +279,6 @@ func bearer(r *http.Request) string {
 	return ""
 }
 
-// A running turn authorizes the call. The session owner supplies the identity.
-func (a *api) onBehalfOf(ctx context.Context, session store.Session) (auth.Caller, error) {
-	if session.Owner.IsZero() {
-		return auth.Caller{}, errNoOneToActFor
-	}
-	if a.secrets.Keys == nil {
-		return auth.Caller{}, errSenderTokenGone
-	}
-	return a.keptToken(ctx, session.Owner)
-}
-
 // howToSignIn answers how callers sign in, to anyone: the issuers whose
 // tokens the API takes, and the client with which command-line tools sign
 // people in.
@@ -273,9 +297,9 @@ func (a *api) howToSignIn(w http.ResponseWriter, _ *http.Request) error {
 // have work.
 func (a *api) me(w http.ResponseWriter, r *http.Request) error {
 	who := callerOf(r.Context())
-	me := v1.Me{Kind: who.kind(), Admin: who.admin}
+	me := v1.Me{Principal: *who.principal.Shown(), Admin: who.admin}
 	if who.person != nil {
-		me.Issuer, me.Subject, me.Name = who.person.Issuer, who.person.Subject, a.nameOf(r.Context())
+		me.Issuer, me.Subject = who.person.Issuer, who.person.Subject
 		spaces, err := a.store.Spaces(r.Context())
 		if err != nil {
 			return err
@@ -288,7 +312,7 @@ func (a *api) me(w http.ResponseWriter, r *http.Request) error {
 				me.Roles[space.Name] = role.String()
 			}
 		}
-		if me.Working, err = a.store.IsWorking(r.Context(), personOf(r.Context())); err != nil {
+		if me.Working, err = a.store.IsWorking(r.Context(), who.principal.ID); err != nil {
 			return err
 		}
 	}

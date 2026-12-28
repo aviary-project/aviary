@@ -232,7 +232,7 @@ func TestFinishTurnRecordAfterStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.CancelTurn(ctx, id, store.Person{}, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, id, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	outcome := store.Outcome{Unknown: true}
@@ -300,7 +300,7 @@ func TestTurnRecordWriterHandoff(t *testing.T) {
 	if _, _, err := other.StartTurnRecord(ctx, other.writer, next, start, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, turn.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	failure := store.Failure{Reason: store.FailureSandboxLost, Message: "lost the actor"}

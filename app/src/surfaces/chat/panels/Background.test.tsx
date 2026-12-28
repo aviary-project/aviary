@@ -206,7 +206,7 @@ test("says what its harness cannot stop, and has nothing to stop for those who m
 });
 
 test("shows someone else's background work without what stops it", async () => {
-  probes().owner = { issuer: "idp", subject: "jiwoo", name: "Jiwoo Han" };
+  probes().owner = { id: "jiwoo", kind: "person", name: "Jiwoo Han" };
   const { user, region } = await panel(chat(probes()));
   await user.click(await region.findByTitle(runs(server)));
   await waitFor(() => expect(screens.at(-1)!.output()).toContain("VITE"));

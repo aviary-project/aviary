@@ -392,18 +392,17 @@ func remoteAs(t *testing.T, token, agent string) *a2aclient.Client {
 // turn is a turn as its agent tells it to a client of the activity
 // extension.
 type turn struct {
-	ID         string                           `json:"id"`
-	SessionID  string                           `json:"session_id"`
-	Seq        int                              `json:"seq"`
-	Sender     struct{ Issuer, Subject string } `json:"sender"`
-	State      string                           `json:"state"`
-	Incomplete bool                             `json:"incomplete"`
-	StartedAt  *time.Time                       `json:"started_at"`
-	EndedAt    *time.Time                       `json:"ended_at"`
-	StopReason string                           `json:"stop_reason"`
-	Failure    map[string]any                   `json:"failure"`
-	Usage      map[string]int64                 `json:"usage"`
-	Items      []json.RawMessage                `json:"items"`
+	ID         string            `json:"id"`
+	SessionID  string            `json:"session_id"`
+	Seq        int               `json:"seq"`
+	State      string            `json:"state"`
+	Incomplete bool              `json:"incomplete"`
+	StartedAt  *time.Time        `json:"started_at"`
+	EndedAt    *time.Time        `json:"ended_at"`
+	StopReason string            `json:"stop_reason"`
+	Failure    map[string]any    `json:"failure"`
+	Usage      map[string]int64  `json:"usage"`
+	Items      []json.RawMessage `json:"items"`
 }
 
 // said returns what the agent said in the turn.

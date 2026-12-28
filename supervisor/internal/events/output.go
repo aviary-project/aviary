@@ -90,7 +90,7 @@ func (s *Streams) Publish(ctx context.Context, turnID, follower uuid.UUID, outpu
 	return s.log.Publish(ctx, turnID, follower, output, s.kept)
 }
 
-func (s *Streams) PublishLast(ctx context.Context, turn store.Turn, follower uuid.UUID, last uint64, canceller string) error {
+func (s *Streams) PublishLast(ctx context.Context, turn store.Turn, follower uuid.UUID, last uint64, canceller store.Principal) error {
 	if turn.EndedAt == nil {
 		return ErrConflict
 	}

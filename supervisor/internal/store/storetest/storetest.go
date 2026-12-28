@@ -113,6 +113,17 @@ func Open(t testing.TB, database string) *store.Store {
 	return st
 }
 
+// Person returns the principal of the person that an identity provider knows by
+// the name.
+func Person(t testing.TB, st *store.Store, name string) store.Principal {
+	t.Helper()
+	person, err := st.Person(context.Background(), store.Identity{Issuer: "https://idp.example.com", Subject: name}, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return person
+}
+
 // Space creates a space, whose atespace has its name.
 func Space(t testing.TB, st *store.Store, name string) (space store.Space) {
 	t.Helper()
@@ -183,7 +194,7 @@ func Dispatch(t testing.TB, st *store.Store) store.QueuedTurn {
 	}
 	turn := next[0]
 	var token *uuid.UUID
-	if !turn.Sender.IsZero() {
+	if store.Limited(turn.Sender) {
 		place, err := st.ReserveWorkerPlace(ctx, turn.Sender, turn.SessionID, &turn, 0, time.Minute)
 		if err != nil {
 			t.Fatal(err)

@@ -257,13 +257,13 @@ func TestRecalling(t *testing.T) {
 	now := time.Now()
 	// As the API lists them, newest first.
 	turns := []v1.Turn{
-		{Seq: 4, State: v1.TurnRunning, Message: said("and you?"), Items: items(`{"type": "message", "text": "Let"}`)},
+		{Seq: 4, State: v1.TurnRunning, Sender: &v1.Principal{Kind: v1.KindAdmin, Name: "Administrator"}, Message: said("and you?"), Items: items(`{"type": "message", "text": "Let"}`)},
 		{
 			Seq: 3, State: v1.TurnCancelled, Message: said("again"), ForgottenAt: &now, ForgottenAfter: "1",
 			Items: items(asked + `, "outcome": "cancelled"}`),
 		},
 		{
-			Seq: 2, State: v1.TurnFailed, Sender: &v1.Sender{Name: "ada"}, Message: said("clean up"), ForgottenAt: &now,
+			Seq: 2, State: v1.TurnFailed, Sender: &v1.Principal{Kind: v1.KindPerson, Name: "ada"}, Message: said("clean up"), ForgottenAt: &now,
 			Failure: &v1.Failure{Reason: "timed_out", Message: "the turn ran for longer than 1h0m0s"},
 			Items: items(
 				asked+`, "outcome": "selected", "option_id": "once"}`,

@@ -90,8 +90,7 @@ create table session_work (
     stop_reason text,
     started_at timestamptz not null default now(),
     ended_at timestamptz,
-    cancel_issuer text,
-    cancel_subject text,
+    cancelled_by uuid,
     cancel_at timestamptz,
     confirm_by timestamptz,
 

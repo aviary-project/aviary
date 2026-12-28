@@ -50,9 +50,8 @@ type turnRecord struct {
 	ID               string       `json:"id"`
 	SessionID        string       `json:"session_id"`
 	Seq              int          `json:"seq"`
-	// Sender is the person or service that sent the turn's message, where
-	// callers sign in.
-	Sender     *sender        `json:"sender,omitempty"`
+	// Sender sent the turn's message.
+	Sender     *v1.Principal  `json:"sender,omitempty"`
 	State      string         `json:"state"`
 	Execution  string         `json:"execution,omitempty"`
 	CreatedAt  time.Time      `json:"created_at"`
@@ -61,40 +60,26 @@ type turnRecord struct {
 	StopReason *string        `json:"stop_reason,omitempty"`
 	Failure    *store.Failure `json:"failure,omitempty"`
 	Usage      *store.Usage   `json:"usage,omitempty"`
-	// CancelledBy is the person or service that cancelled the turn, if it
-	// ended cancelled at someone's request.
-	CancelledBy     *sender             `json:"cancelled_by,omitempty"`
+	// CancelledBy cancelled the turn, if it ended cancelled at someone's
+	// request.
+	CancelledBy     *v1.Principal       `json:"cancelled_by,omitempty"`
 	Incomplete      bool                `json:"incomplete,omitempty"`
 	Approvals       []json.RawMessage   `json:"approvals,omitempty"`
 	Surfaces        []string            `json:"surfaces,omitempty"`
 	SurfaceRequests []v1.SurfaceRequest `json:"surface_requests,omitempty"`
 }
 
-// sender is a person whom the record of a turn names, as the sender or the
-// canceller of the turn, with the name that the store keeps for them.
-type sender struct {
-	Issuer  string `json:"issuer"`
-	Subject string `json:"subject"`
-	Name    string `json:"name,omitempty"`
-}
-
 // recorded returns the metadata of a turn's task for a caller of the
-// activity extension: the turn's record, with its items if withItems, and
-// with the names of the people whom it names.
-func recorded(turn store.Turn, names named, items []turnrecord.Item, waiting []turnrecord.Request, withItems bool, contents taskContent) (map[string]any, error) {
+// activity extension: the turn's record, with its items if withItems.
+func recorded(turn store.Turn, items []turnrecord.Item, waiting []turnrecord.Request, withItems bool, contents taskContent) (map[string]any, error) {
 	shown := turnRecord{
 		InitialMessageID: contents.initial, Sources: contents.sources,
 		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State, Execution: executionOf(turn),
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
 		StopReason: turn.StopReason, Failure: turn.Failure, Usage: turn.Usage, Incomplete: turn.RecordIncomplete,
 	}
-	if !turn.Sender.IsZero() {
-		shown.Sender = &sender{Issuer: turn.Sender.Issuer, Subject: turn.Sender.Subject, Name: names.sender}
-	}
-	if turn.State == store.TurnCancelled && !turn.CancelledBy.IsZero() {
-		shown.CancelledBy = &sender{Issuer: turn.CancelledBy.Issuer, Subject: turn.CancelledBy.Subject, Name: names.canceller}
-	}
 	if c := contents.card; c != nil {
+		shown.Sender, shown.CancelledBy = c.From.Shown(), c.Canceller.Shown()
 		if withItems {
 			shown.NextItem = c.NextItem
 			if c.NextItem != 0 {
@@ -173,7 +158,7 @@ func telling(told a2a.Event, eventType, data string, begins bool) a2a.Event {
 }
 
 // Reconstruct the final event from the committed outcome, even after stream expiry.
-func lastOf(turn store.Turn, canceller string) (eventType, data string) {
+func lastOf(turn store.Turn, canceller store.Principal) (eventType, data string) {
 	eventType, fields := events.Last(turn, canceller)
 	fields.Execution = executionOf(turn)
 	encoded, _ := json.Marshal(fields)

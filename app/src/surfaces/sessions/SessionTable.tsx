@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { busy, fresh, type Session } from "../../client/api.ts";
 import { useMe } from "../../shell/queries.ts";
-import { actsIn, manages } from "../../shell/roles.ts";
+import { actsIn, callerName, manages } from "../../shell/roles.ts";
 import { Avatar } from "../../ui/Avatar.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { Select } from "../../ui/Select.tsx";
@@ -48,7 +48,7 @@ export function SessionTable({
   picking?: Picking;
   children?: ReactNode;
 }) {
-  const anyone = useMe().kind === "anyone";
+  const anyone = useMe().kind === "admin";
   const by = order ?? "active";
   const change = (to: typeof by = "active") =>
     onOrder(to === "active" ? undefined : to);
@@ -116,7 +116,7 @@ function Line({
   picking?: Picking;
 }) {
   const me = useMe();
-  const { owner, last_turn: turn } = session;
+  const { last_turn: turn } = session;
   const tokens = fresh(session.usage);
   const came = picking?.came.get(session.id);
   const failure =
@@ -127,7 +127,7 @@ function Line({
   const asked = asks(session);
   const not = came instanceof Error && `Not ended: ${came.message}`;
   const said = not || asked || failure;
-  const who = owner && (owner.name ?? owner.subject);
+  const who = callerName(session.owner);
   const title = (
     <>
       {session.parent_session && <CalledMark className={styles.called} />}

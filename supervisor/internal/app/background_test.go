@@ -295,7 +295,7 @@ func TestBackgroundWork(t *testing.T) {
 	if status, _ := other.requestAs(root, http.MethodPost, at+"/work/"+work.ID+"/cancel", "", &asked); status != http.StatusOK {
 		t.Fatal("an administrator could not stop the command", status)
 	}
-	if asked.EndedAt != nil || asked.Cancel == nil || asked.Cancel.By == nil || asked.Cancel.By.Subject != "root" || !asked.Cancel.ConfirmBy.After(asked.Cancel.At) {
+	if asked.EndedAt != nil || asked.Cancel == nil || asked.Cancel.By == nil || *asked.Cancel.By != s.whoIs(root) || !asked.Cancel.ConfirmBy.After(asked.Cancel.At) {
 		t.Errorf("asked to stop: %+v", asked)
 	}
 	if command := b.command(t); command.op != "stop_work" || command.Work != a {
@@ -320,7 +320,7 @@ func TestBackgroundWork(t *testing.T) {
 	if ended.ID != work.ID || ended.State != v1.WorkEnded || ended.Cancel == nil {
 		t.Errorf("ended %+v", ended)
 	}
-	if status, _ := s.requestAs(alice, http.MethodPost, at+"/work/"+work.ID+"/cancel", "", &asked); status != http.StatusOK || asked.EndedAt == nil || asked.Cancel.By.Subject != "root" {
+	if status, _ := s.requestAs(alice, http.MethodPost, at+"/work/"+work.ID+"/cancel", "", &asked); status != http.StatusOK || asked.EndedAt == nil || *asked.Cancel.By != s.whoIs(root) {
 		t.Errorf("stop a command that has ended: status %d, %+v", status, asked)
 	}
 	if s.requestAs(alice, http.MethodGet, at+"/work", "", &listed); len(listed.Work) != 1 || listed.Work[0].ID != kept.ID || listed.Work[0].State != v1.WorkRunning {

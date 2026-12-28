@@ -161,8 +161,8 @@ func TestCallersSignIn(t *testing.T) {
 	if s.requestAs(alice, "GET", "/v1/me", "", &me); me.Kind != "person" || me.Subject != "alice" || me.Issuer != issuer.URL || me.Name != "Alice" || !me.Admin {
 		t.Errorf("alice is %+v, want an administrator named Alice", me)
 	}
-	if s.requestAs(bob, "GET", "/v1/me", "", &bobs); bobs.Subject != "bob" || bobs.Name != "" || bobs.Admin || bobs.Roles != nil {
-		t.Errorf("bob is %+v, want no administrator, without a name or roles", bobs)
+	if s.requestAs(bob, "GET", "/v1/me", "", &bobs); bobs.Subject != "bob" || bobs.Name != "bob" || bobs.ID == me.ID || bobs.Admin || bobs.Roles != nil {
+		t.Errorf("bob is %+v, want no administrator, named by his subject, without roles", bobs)
 	}
 
 	s.createAs(alice, "model-providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"value": "sk-a-key"}}}`)
@@ -188,13 +188,13 @@ func TestCallersSignIn(t *testing.T) {
 	}
 }
 
-// Where callers do not sign in, anyone may do everything.
-func TestAnyoneWithoutSigningIn(t *testing.T) {
+// Where callers do not sign in, everyone is the administrator.
+func TestWithoutSigningIn(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
 	var me v1.Me
-	if status := s.request("GET", "/v1/me", "", &me); status != http.StatusOK || me.Kind != "anyone" || !me.Admin || me.Subject != "" {
-		t.Errorf("GET /v1/me: status %d, %+v, want anyone who may do everything", status, me)
+	if status := s.request("GET", "/v1/me", "", &me); status != http.StatusOK || me.Principal != *store.Admin.Shown() || !me.Admin || me.Issuer != "" || me.Subject != "" {
+		t.Errorf("GET /v1/me: status %d, %+v, want the administrator", status, me)
 	}
 	var told v1.Auth
 	if status := s.request("GET", "/v1/auth", "", &told); status != http.StatusOK || told.Issuers == nil || len(told.Issuers) != 0 || told.CLI != nil {
@@ -209,6 +209,16 @@ func (s *supervisor) refusedAs(token, method, path, body string) (int, string) {
 	var refusal v1.Error
 	status, _ := s.requestAs(token, method, path, body, &refusal)
 	return status, refusal.Code
+}
+
+// whoIs returns the principal of the token's owner.
+func (s *supervisor) whoIs(token string) v1.Principal {
+	s.t.Helper()
+	var me v1.Me
+	if status, _ := s.requestAs(token, "GET", "/v1/me", "", &me); status != http.StatusOK || me.ID == "" {
+		s.t.Fatalf("GET /v1/me: status %d, %+v", status, me)
+	}
+	return me.Principal
 }
 
 // sendAs sends the message to the agent with the token, without waiting for
@@ -393,7 +403,7 @@ func TestRolesInSpaces(t *testing.T) {
 		var read v1.Session
 		if status, _ := s.requestAs(test.token, "GET", "/v1/sessions/"+mine.ContextID, "", &read); status != test.status {
 			t.Errorf("%s reads the session of %s: status %d, want %d", test.name, member.name, status, test.status)
-		} else if status == http.StatusOK && (read.Owner == nil || *read.Owner != (v1.Sender{Issuer: issuer.URL, Subject: member.name})) {
+		} else if status == http.StatusOK && read.Owner != s.whoIs(member.token) {
 			t.Errorf("the owner of the session of %s, as %s reads it = %+v", member.name, test.name, read.Owner)
 		}
 		if status, _ := s.requestAs(test.token, "GET", "/v1/sessions/"+mine.ContextID+"/turns", "", nil); status != test.status {
@@ -494,27 +504,27 @@ func TestRolesInSpaces(t *testing.T) {
 		t.Errorf("owner writes a file: status %d", status)
 	}
 
-	// No one can continue an ownerless session after sign-in is enabled.
-	ownerless, first, _, err := s.store.CreateSession(context.Background(), s.idOf(agent), uuid.New(), nil, 0, nil, store.Person{}, "")
+	// No one can continue a session from before sign-in was turned on.
+	before, first, _, err := s.store.CreateSession(context.Background(), s.idOf(agent), uuid.New(), nil, 0, nil, store.Admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.store.CancelTurn(context.Background(), first.ID, store.Person{}, ""); err != nil {
+	if _, _, err := s.store.CancelTurn(context.Background(), first.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the first turn of the session without an owner ends", func() bool {
-		last, err := s.store.LastTurns(context.Background(), []uuid.UUID{ownerless.ID})
-		return err == nil && last[ownerless.ID].EndedAt != nil
+	eventually(t, "the first turn of the session ends", func() bool {
+		last, err := s.store.LastTurns(context.Background(), []uuid.UUID{before.ID})
+		return err == nil && last[before.ID].EndedAt != nil
 	})
 	var read v1.Session
-	if status, _ := s.requestAs(member.token, "GET", "/v1/sessions/"+ownerless.ID.String(), "", &read); status != http.StatusOK || read.Owner != nil {
-		t.Errorf("%s reads a session without an owner: status %d, owner %+v, want none", member.name, status, read.Owner)
+	if status, _ := s.requestAs(member.token, "GET", "/v1/sessions/"+before.ID.String(), "", &read); status != http.StatusOK || read.Owner != *store.Admin.Shown() {
+		t.Errorf("%s reads a session from before: status %d, owner %+v, want store.Admin", member.name, status, read.Owner)
 	}
-	if _, err := s.sendAs(member.token, agent, saying(ownerless.ID.String(), "anyone there?")); !errors.Is(err, a2a.ErrUnauthorized) {
-		t.Errorf("%s sends to a session without an owner: %v, want permission denied", member.name, err)
+	if _, err := s.sendAs(member.token, agent, saying(before.ID.String(), "anyone there?")); !errors.Is(err, a2a.ErrUnauthorized) {
+		t.Errorf("%s sends to a session from before: %v, want permission denied", member.name, err)
 	}
-	if _, err := s.sendAs(admin.token, agent, saying(ownerless.ID.String(), "anyone there?")); !errors.Is(err, a2a.ErrUnauthorized) {
-		t.Errorf("the administrator sends to a session without an owner: %v", err)
+	if _, err := s.sendAs(admin.token, agent, saying(before.ID.String(), "anyone there?")); !errors.Is(err, a2a.ErrUnauthorized) {
+		t.Errorf("the administrator sends to a session from before: %v", err)
 	}
 
 	if status, _ := s.requestAs(other.token, "DELETE", "/v1/sessions/"+theirs.ContextID, "", nil); status != http.StatusOK {
@@ -578,7 +588,7 @@ func TestSessionAnswersAndCancellation(t *testing.T) {
 		return asked.Status.State == a2a.TaskStateInputRequired
 	})
 	record, _ := asked.Metadata[activity].(map[string]any)
-	if sender, _ := record["sender"].(map[string]any); sender["issuer"] != issuer.URL || sender["subject"] != "mia" {
+	if sender, _ := record["sender"].(map[string]any); sender["id"] != s.whoIs(owner).ID {
 		t.Errorf("the record names %v as its sender, want mia", record["sender"])
 	}
 	if _, err := s.sendAs(reader, agent, answering(t, asked, "1", "once")); !errors.Is(err, a2a.ErrUnauthorized) {
@@ -656,22 +666,21 @@ func TestSessionAnswersAndCancellation(t *testing.T) {
 	var turns v1.Turns
 	s.requestAs(admin, "GET", "/v1/sessions/"+first.ContextID+"/turns?limit=1", "", &turns)
 	var approval struct {
-		AnsweredBy *v1.Sender `json:"answered_by"`
+		AnsweredBy v1.Principal `json:"answered_by"`
 	}
 	if len(turns.Turns) == 1 && len(turns.Turns[0].Items) == 1 {
 		_ = json.Unmarshal(turns.Turns[0].Items[0], &approval)
 	}
-	if approval.AnsweredBy == nil || approval.AnsweredBy.Issuer != issuer.URL || approval.AnsweredBy.Subject != "mia" {
+	if approval.AnsweredBy != s.whoIs(owner) {
 		t.Errorf("mia's turn = %+v, want its approval answered by mia", turns.Turns)
 	}
 
 	for _, test := range []struct {
 		what      string
 		canceller string
-		by        string
 	}{
-		{"mia cancels her turn", owner, "mia"},
-		{"the administrator cancels mia's turn", admin, "ada"},
+		{"mia cancels her turn", owner},
+		{"the administrator cancels mia's turn", admin},
 	} {
 		sent := tell(t, owning, saying(first.ContextID, "wait"))
 		given := s.service.TurnWith(t, string(sent.ID))
@@ -692,12 +701,13 @@ func TestSessionAnswersAndCancellation(t *testing.T) {
 		}
 		var turns v1.Turns
 		s.requestAs(admin, "GET", "/v1/sessions/"+first.ContextID+"/turns?limit=1", "", &turns)
-		if len(turns.Turns) != 1 || turns.Turns[0].CancelledBy == nil || turns.Turns[0].CancelledBy.Subject != test.by {
-			t.Errorf("%s: the turn = %+v, want it cancelled by %s", test.what, turns.Turns, test.by)
+		canceller := s.whoIs(test.canceller)
+		if len(turns.Turns) != 1 || turns.Turns[0].CancelledBy == nil || *turns.Turns[0].CancelledBy != canceller {
+			t.Errorf("%s: the turn = %+v, want it cancelled by %+v", test.what, turns.Turns, canceller)
 		}
 		record, _ := task(t, administering, sent.ID).Metadata[activity].(map[string]any)
-		if by, _ := record["cancelled_by"].(map[string]any); by["subject"] != test.by {
-			t.Errorf("%s: the task's record names %v as who cancelled it, want %s", test.what, record["cancelled_by"], test.by)
+		if by, _ := record["cancelled_by"].(map[string]any); by["id"] != canceller.ID {
+			t.Errorf("%s: the task's record names %v as who cancelled it, want %+v", test.what, record["cancelled_by"], canceller)
 		}
 	}
 }
@@ -1103,10 +1113,10 @@ func TestTaskQuarantineScope(t *testing.T) {
 	for _, method := range methods {
 		id := uuid.New()
 		_, err := conn.Exec(ctx, `with session as (
-			insert into sessions(id,agent_id) values(gen_random_uuid(),$1) returning id
+			insert into sessions(id,agent_id,owner_id) values(gen_random_uuid(),$1,$3) returning id
 		)
-		insert into turns(id, session_id, seq, state, execution_id, failure_reason, stop_control_seq, control_deadline, status_changed_at)
-		select $2,id,1,'running',gen_random_uuid(),'runner_error',1,now()-interval '1 minute',date_trunc('milliseconds', now()-interval '2 minutes') from session`, i.idOf(hidden), id)
+		insert into turns(id, session_id, seq, state, sender_id, execution_id, failure_reason, stop_control_seq, control_deadline, status_changed_at)
+		select $2,id,1,'running',$3,gen_random_uuid(),'runner_error',1,now()-interval '1 minute',date_trunc('milliseconds', now()-interval '2 minutes') from session`, i.idOf(hidden), id, store.Admin.ID)
 		if err != nil {
 			t.Fatal(err)
 		}

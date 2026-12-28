@@ -20,6 +20,7 @@ import { SpaceSwitcher } from "../../shell/SpaceSwitcher.tsx";
 import {
   actsIn,
   addedBy,
+  callerName,
   changedBy,
   changes,
   editsIn,
@@ -385,8 +386,8 @@ function Recent({
           >
             <span className={styles.title}>
               {session.title}
-              {!mine && session.owner?.name && (
-                <small>{session.owner.name}</small>
+              {!mine && callerName(session.owner) && (
+                <small>{callerName(session.owner)}</small>
               )}
             </span>
             <StatusLabel state={stateOf(session, actsIn(me, session))} />

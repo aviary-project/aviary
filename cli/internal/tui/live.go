@@ -239,10 +239,10 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) {
 	case "turn.cancelled":
 		b.state = v1.TurnCancelled
 		var cancelled struct {
-			By *v1.Sender `json:"by"`
+			By *v1.Principal `json:"by"`
 		}
-		if json.Unmarshal(data, &cancelled) == nil && cancelled.By != nil {
-			b.cancelledBy = " by " + senderName(*cancelled.By)
+		if json.Unmarshal(data, &cancelled) == nil {
+			b.cancelledBy = chat.NameOf(cancelled.By)
 		}
 	case "turn.expired":
 		b.state = v1.TurnExpired
@@ -435,10 +435,7 @@ func (s *chatScreen) queued(event v1.SessionEvent) tea.Cmd {
 		s.held = append(s.held, event)
 		return nil
 	}
-	b := &turnBlock{id: event.Task, seq: event.Seq, state: v1.TurnQueued, changed: true}
-	if event.Sender != nil {
-		b.sender, b.issuer, b.subject = event.Sender.Name, event.Sender.Issuer, event.Sender.Subject
-	}
+	b := &turnBlock{id: event.Task, seq: event.Seq, state: v1.TurnQueued, sender: chat.NameOf(&event.Sender), senderID: event.Sender.ID, changed: true}
 	s.put(b)
 	s.refresh(false)
 	return s.followTask(event.Task)

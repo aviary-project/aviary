@@ -4,16 +4,14 @@ package events
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
-	"aviary/supervisor/internal/turnrecord"
 )
 
 // Events that the Supervisor writes. All other events come from the runner.
@@ -75,21 +73,12 @@ func (s *Streams) CheckWrites(ctx context.Context) error {
 	return s.log.CheckWrites(ctx)
 }
 
-// PersonOf returns the person with the name, or nil for no one.
-func PersonOf(person store.Person, name string) *turnrecord.Person {
-	if person.IsZero() {
-		return nil
-	}
-	return &turnrecord.Person{Issuer: person.Issuer, Subject: person.Subject, Name: name}
-}
-
 // SessionTold is the data of a SessionTurn event: the turn and its number in
-// the session, and who sent it where callers sign in.
+// the session, and who sent it.
 type SessionTold struct {
-	Turn       uuid.UUID     `json:"turn"`
-	Seq        int           `json:"seq"`
-	Sender     *store.Person `json:"sender,omitempty"`
-	SenderName string        `json:"sender_name,omitempty"`
+	Turn   uuid.UUID    `json:"turn"`
+	Seq    int          `json:"seq"`
+	Sender v1.Principal `json:"sender"`
 }
 
 // ContextTold is the data of a SessionContext event: how full the context
@@ -212,14 +201,14 @@ func (s *Streams) Leave(ctx context.Context, turnID, follower uuid.UUID) error {
 // token expires, in place of the one kept before. The egress gateway puts it
 // into the requests of their turns to the endpoints that take it, and agents
 // call agents with it.
-func (s *Streams) KeepToken(ctx context.Context, person store.Person, sealed []byte, until time.Time) error {
-	return s.log.Keep(ctx, tokenName(person), base64.StdEncoding.EncodeToString(sealed), until)
+func (s *Streams) KeepToken(ctx context.Context, principal uuid.UUID, sealed []byte, until time.Time) error {
+	return s.log.Keep(ctx, tokenName(principal), base64.StdEncoding.EncodeToString(sealed), until)
 }
 
 // Token returns the sealed token that is kept for a person or a service, and
 // false if none is, as when it expired.
-func (s *Streams) Token(ctx context.Context, person store.Person) ([]byte, bool, error) {
-	kept, found, err := s.log.Kept(ctx, tokenName(person))
+func (s *Streams) Token(ctx context.Context, principal uuid.UUID) ([]byte, bool, error) {
+	kept, found, err := s.log.Kept(ctx, tokenName(principal))
 	if err != nil || !found {
 		return nil, false, err
 	}
@@ -227,11 +216,8 @@ func (s *Streams) Token(ctx context.Context, person store.Person) ([]byte, bool,
 	return sealed, err == nil, err
 }
 
-// tokenName names the token of the person by a hash of its issuer and
-// subject, which may hold any characters.
-func tokenName(person store.Person) string {
-	sum := sha256.Sum256([]byte(person.Issuer + "\x00" + person.Subject))
-	return "token:" + hex.EncodeToString(sum[:])
+func tokenName(principal uuid.UUID) string {
+	return "token:" + principal.String()
 }
 
 // AnnounceCancel tells every Supervisor that the turn was asked to stop,
@@ -274,26 +260,27 @@ func (s *Streams) WatchOutputs(ctx context.Context, saved func(sessionID uuid.UU
 // Final contains the fields of the terminal notice. The API adds the
 // public execution classification when projecting a saved turn.
 type Final struct {
-	StopReason *string            `json:"stop_reason,omitempty"`
-	Usage      *store.Usage       `json:"usage,omitempty"`
-	By         *turnrecord.Person `json:"by,omitempty"`
-	Reason     string             `json:"reason,omitempty"`
-	Message    string             `json:"message,omitempty"`
-	Data       json.RawMessage    `json:"data,omitempty"`
-	Failure    *store.Failure     `json:"failure,omitempty"`
-	Execution  string             `json:"execution,omitempty"`
-	Incomplete bool               `json:"incomplete,omitempty"`
+	StopReason *string         `json:"stop_reason,omitempty"`
+	Usage      *store.Usage    `json:"usage,omitempty"`
+	By         *v1.Principal   `json:"by,omitempty"`
+	Reason     string          `json:"reason,omitempty"`
+	Message    string          `json:"message,omitempty"`
+	Data       json.RawMessage `json:"data,omitempty"`
+	Failure    *store.Failure  `json:"failure,omitempty"`
+	Execution  string          `json:"execution,omitempty"`
+	Incomplete bool            `json:"incomplete,omitempty"`
 }
 
-// Last returns the last event of an ended turn.
-func Last(turn store.Turn, canceller string) (string, Final) {
+// Last returns the last event of an ended turn. canceller is the principal of
+// its CancelledBy.
+func Last(turn store.Turn, canceller store.Principal) (string, Final) {
 	data := Final{Incomplete: turn.RecordIncomplete}
 	switch turn.State {
 	case store.TurnCompleted:
 		data.StopReason, data.Usage = turn.StopReason, turn.Usage
 		return TurnCompleted, data
 	case store.TurnCancelled:
-		data.By, data.Failure = PersonOf(turn.CancelledBy, canceller), turn.Failure
+		data.By, data.Failure = canceller.Shown(), turn.Failure
 		return TurnCancelled, data
 	case store.TurnExpired:
 		return TurnExpired, data

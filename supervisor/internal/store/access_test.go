@@ -16,10 +16,15 @@ import (
 	"aviary/supervisor/internal/capacity"
 )
 
+// named returns the ID of the principal of the name.
+func named(who string) uuid.UUID {
+	return uuid.NewSHA1(uuid.Nil, []byte(who))
+}
+
 func TestDatabasePlaces(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := newAccess(4)
-		one, two := ByPerson(t.Context(), Person{"one", "guest"}, time.Now), ByPerson(t.Context(), Person{"two", "guest"}, time.Now)
+		one, two := ByPrincipal(t.Context(), uuid.New(), time.Now), ByPrincipal(t.Context(), uuid.New(), time.Now)
 		enter := func(ctx context.Context) func() {
 			t.Helper()
 			start := time.Now()
@@ -85,7 +90,7 @@ func TestDatabaseOrder(t *testing.T) {
 			defer looks.Wait()
 			defer stop()
 			by := func(who string, since func() time.Time) context.Context {
-				ctx := ByPerson(ctx, Person{"one", who}, since)
+				ctx := ByPrincipal(ctx, named(who), since)
 				if reserve {
 					return WithReserve(ctx)
 				}
@@ -127,7 +132,7 @@ func TestReserveOrder(t *testing.T) {
 		a := newAccess(2)
 		began := time.Now()
 		old := func() time.Time { return began }
-		urgent := WithReserve(ByPerson(t.Context(), Person{"one", "guest"}, time.Now))
+		urgent := WithReserve(ByPrincipal(t.Context(), named("one"), time.Now))
 		leave, err := a.enter(urgent)
 		if err != nil {
 			t.Fatal(err)
@@ -150,7 +155,7 @@ func TestReserveOrder(t *testing.T) {
 			synctest.Wait()
 		}
 		wait("urgent", urgent)
-		wait("ordinary", ByPerson(t.Context(), Person{"two", "guest"}, old))
+		wait("ordinary", ByPrincipal(t.Context(), named("two"), old))
 		leave()
 		if first := <-order; first != "urgent" {
 			t.Error("first came the", first)
@@ -177,7 +182,7 @@ func TestDatabaseBurst(t *testing.T) {
 			})
 		}
 		for n := range 3000 {
-			use(ByPerson(t.Context(), Person{"one", fmt.Sprint(n % 4)}, time.Now), "a person")
+			use(ByPrincipal(t.Context(), named(fmt.Sprint(n%4)), time.Now), "a person")
 		}
 		synctest.Wait()
 		use(BySandbox(t.Context(), uuid.New()), "a sandbox")
@@ -196,7 +201,7 @@ func TestDatabaseBurst(t *testing.T) {
 func TestSumOfWaits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := &pool{access: newAccess(3)}
-		by := func(who string) context.Context { return ByPerson(t.Context(), Person{"one", who}, time.Now) }
+		by := func(who string) context.Context { return ByPrincipal(t.Context(), named(who), time.Now) }
 		waited := func(want time.Duration) {
 			t.Helper()
 			if got := p.waits.add(0); got != want {
@@ -236,8 +241,8 @@ func TestSmallPool(t *testing.T) {
 	for n := int64(1); n <= 3; n++ {
 		a := newAccess(n)
 		for _, by := range []func(context.Context) context.Context{
-			func(ctx context.Context) context.Context { return ByPerson(ctx, Person{}, time.Now) },
-			func(ctx context.Context) context.Context { return WithReserve(ByPerson(ctx, Person{}, time.Now)) },
+			func(ctx context.Context) context.Context { return ByPrincipal(ctx, uuid.Nil, time.Now) },
+			func(ctx context.Context) context.Context { return WithReserve(ByPrincipal(ctx, uuid.Nil, time.Now)) },
 			func(ctx context.Context) context.Context { return BySandbox(ctx, uuid.New()) },
 		} {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -257,8 +262,8 @@ func TestPlaceOfConnection(t *testing.T) {
 	if address == "" {
 		t.Fatal("run the tests with `make test-supervisor`")
 	}
-	who := Person{"one", "guest"}
-	ctx := ByPerson(t.Context(), who, time.Now)
+	who := uuid.New()
+	ctx := ByPrincipal(t.Context(), who, time.Now)
 	connections, err := connect(ctx, address)
 	if err != nil {
 		t.Fatal(err)
@@ -270,7 +275,7 @@ func TestPlaceOfConnection(t *testing.T) {
 	}
 	p := &pool{connections: connections, access: newAccess(4)}
 	used := func() bool {
-		leave, err := p.ordinary.Acquire(ctx, source{person: who}, 1, 0)
+		leave, err := p.ordinary.Acquire(ctx, source{principal: who}, 1, 0)
 		if err == nil {
 			leave()
 		}

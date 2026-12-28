@@ -157,11 +157,7 @@ func (s *spaceSessions) show() {
 		if session.EndedAt != nil {
 			last = "ended"
 		}
-		owner := ownerOf(session)
-		if ownsSession(s.env.me, session) {
-			owner = "you"
-		}
-		cells = append(cells, []string{sandboxMark(session.Sandbox), calledIn(s.agents, session.Agent), session.Title, owner, last, mutedStyle.Render(ago(session.ActiveAt))})
+		cells = append(cells, []string{sandboxMark(session.Sandbox), calledIn(s.agents, session.Agent), session.Title, ownerCell(s.env.me, session), last, mutedStyle.Render(ago(session.ActiveAt))})
 	}
 	s.list.setTable([]string{"", "Agent", "Session", "Owner", "Last turn", "Last activity"}, cells, 2, ids)
 }

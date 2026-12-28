@@ -16,11 +16,7 @@ func (a *api) statsScope(r *http.Request) (store.StatsScope, error) {
 	if err != nil {
 		return store.StatsScope{}, err
 	}
-	scope := store.StatsScope{Caller: personOf(r.Context()), Mine: mine && a.signingIn()}
-	if a.signingIn() && scope.Caller.IsZero() {
-		return store.StatsScope{}, errNotOwner
-	}
-	return scope, nil
+	return store.StatsScope{Caller: principalOf(r.Context()).ID, Mine: mine}, nil
 }
 
 func (a *api) recentSessions(w http.ResponseWriter, r *http.Request) error {

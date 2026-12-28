@@ -122,9 +122,9 @@ from agent_usage where agent_id = @agent_id;
 -- Returns no row if the agent does not exist or is deleted. It takes the key
 -- share lock that the insert takes anyway, but before reading the agent, so
 -- that an agent being deleted is read as deleted.
-insert into sessions (id, agent_id, title, parent_id, root_id, depth, owner_issuer, owner_subject)
+insert into sessions (id, agent_id, title, parent_id, root_id, depth, owner_id)
 select @id::uuid, agents.id, @title::text, sqlc.narg(parent_id)::uuid, sqlc.narg(root_id)::uuid, @depth::integer,
-       sqlc.narg(owner_issuer)::text, sqlc.narg(owner_subject)::text
+       @owner_id::uuid
 from agents
 where agents.id = @agent_id and agents.deleted_at is null
 for key share
@@ -233,8 +233,8 @@ order by listed.id desc limit @count;
 -- Lists the owner's sessions of the agents with IDs below @before, newest
 -- first, as ListSessions does.
 select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
-cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_subject = @owner_subject
-                    and sessions.owner_issuer = @owner_issuer and sessions.id < @before
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_id = @owner_id
+                    and sessions.id < @before
                     and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.id desc limit @count) as listed
 order by listed.id desc limit @count;
@@ -253,8 +253,7 @@ order by listed.active_at desc, listed.id desc limit @count;
 -- name: ListOwnedActiveSessions :many
 -- Lists the owner's sessions of the agents as ListActiveSessions does.
 select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
-cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_subject = @owner_subject
-                    and sessions.owner_issuer = @owner_issuer
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_id = @owner_id
                     and (sessions.active_at, sessions.id) < (@active_before::timestamptz, @before::uuid)
                     and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.active_at desc, sessions.id desc limit @count) as listed
@@ -267,8 +266,7 @@ order by listed.active_at desc, listed.id desc limit @count;
 select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
 cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.ended_at is null
                     and sessions.id < @before
-                    and (sqlc.narg(owner_subject)::text is null
-                         or (sessions.owner_subject = sqlc.narg(owner_subject) and sessions.owner_issuer = sqlc.narg(owner_issuer)))
+                    and (sqlc.narg(owner_id)::uuid is null or sessions.owner_id = sqlc.narg(owner_id))
                     and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.id desc limit @count) as listed
 order by listed.id desc limit @count;
@@ -279,8 +277,7 @@ order by listed.id desc limit @count;
 select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
 cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.ended_at is null
                     and (sessions.active_at, sessions.id) < (@active_before::timestamptz, @before::uuid)
-                    and (sqlc.narg(owner_subject)::text is null
-                         or (sessions.owner_subject = sqlc.narg(owner_subject) and sessions.owner_issuer = sqlc.narg(owner_issuer)))
+                    and (sqlc.narg(owner_id)::uuid is null or sessions.owner_id = sqlc.narg(owner_id))
                     and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.active_at desc, sessions.id desc limit @count) as listed
 order by listed.active_at desc, listed.id desc limit @count;
@@ -298,8 +295,8 @@ order by listed.id desc limit @count;
 -- Lists the owner's sessions of the agents that have ended, as
 -- ListOwnedSessions does.
 select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
-cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_subject = @owner_subject
-                    and sessions.owner_issuer = @owner_issuer and sessions.ended_at is not null and sessions.id < @before
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_id = @owner_id
+                    and sessions.ended_at is not null and sessions.id < @before
                     and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.id desc limit @count) as listed
 order by listed.id desc limit @count;
@@ -318,8 +315,8 @@ order by listed.active_at desc, listed.id desc limit @count;
 -- Lists the owner's sessions of the agents that have ended, as
 -- ListOwnedActiveSessions does.
 select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
-cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_subject = @owner_subject
-                    and sessions.owner_issuer = @owner_issuer and sessions.ended_at is not null
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_id = @owner_id
+                    and sessions.ended_at is not null
                     and (sessions.active_at, sessions.id) < (@active_before::timestamptz, @before::uuid)
                     and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.active_at desc, sessions.id desc limit @count) as listed
@@ -338,9 +335,7 @@ select s.* from (
           and st.status = case wanted.status when 'background' then 'idle' else wanted.status end
           and (st.status <> 'idle' or (wanted.status = 'background')
                = (st.session_id in (select w.session_id from session_work w where w.ended_at is null)))
-          and (not @ownerless::boolean or st.owner_subject is null)
-          and (sqlc.narg(owner_subject)::text is null
-               or (st.owner_subject = sqlc.narg(owner_subject) and st.owner_issuer = sqlc.narg(owner_issuer)))
+          and (sqlc.narg(owner_id)::uuid is null or st.owner_id = sqlc.narg(owner_id))
           and (sqlc.narg(called)::boolean is null
                or (select s.depth > 0 from sessions s where s.id = st.session_id) = sqlc.narg(called))
           -- With a status selected, search just that part of the open list.
@@ -350,8 +345,7 @@ select s.* from (
                   strpos(lower(s.title), lower(@search)) > 0
                   or right(s.id::text, length(@search)) = lower(@search)
                   or s.agent_id in (select id from agents where strpos(searched, lower(@search)) > 0)
-                  or (s.owner_issuer, s.owner_subject) in
-                     (select issuer, subject from people where strpos(lower(name), lower(@search)) > 0))))
+                  or s.owner_id in (select id from principals where kind <> 'admin' and strpos(lower(name), lower(@search)) > 0))))
           and (case when @active::boolean then (st.active_at, st.session_id) < (@active_before::timestamptz, @before::uuid)
                     else st.session_id < @before end)
         order by case when @active::boolean then st.active_at end desc, st.session_id desc limit @count
@@ -369,9 +363,7 @@ select sqlc.embed(sessions), page.waiting_since from (
     cross join lateral (
         select st.session_id, st.waiting_since from session_status st
         where st.agent_id = agent.id and st.status = 'waiting'
-          and (not @ownerless::boolean or st.owner_subject is null)
-          and (sqlc.narg(owner_subject)::text is null
-               or (st.owner_subject = sqlc.narg(owner_subject) and st.owner_issuer = sqlc.narg(owner_issuer)))
+          and (sqlc.narg(owner_id)::uuid is null or st.owner_id = sqlc.narg(owner_id))
           and (sqlc.narg(called)::boolean is null
                or (select s.depth > 0 from sessions s where s.id = st.session_id) = sqlc.narg(called))
           and (@search::text = '' or st.session_id in (
@@ -380,8 +372,7 @@ select sqlc.embed(sessions), page.waiting_since from (
                   strpos(lower(s.title), lower(@search)) > 0
                   or right(s.id::text, length(@search)) = lower(@search)
                   or s.agent_id in (select id from agents where strpos(searched, lower(@search)) > 0)
-                  or (s.owner_issuer, s.owner_subject) in
-                     (select issuer, subject from people where strpos(lower(name), lower(@search)) > 0))))
+                  or s.owner_id in (select id from principals where kind <> 'admin' and strpos(lower(name), lower(@search)) > 0))))
           and (st.waiting_since, st.session_id) > (@waiting_after::timestamptz, @after::uuid)
         order by st.waiting_since, st.session_id limit @count
     ) part
@@ -400,20 +391,18 @@ order by page.waiting_since, page.session_id;
 -- Filters as ListSessionsByStatus does.
 select s.* from (
     select scoped.id, scoped.tokens, scoped.active_at from (
-        select o.id, o.agent_id, o.title, o.owner_issuer, o.owner_subject, o.depth, o.active_at,
+        select o.id, o.agent_id, o.title, o.owner_id, o.depth, o.active_at,
                o.total_tokens - coalesce(o.cached_read_tokens, 0) as tokens
         from sessions o where @open::boolean and o.agent_id = any(@agent_ids::uuid[]) and o.ended_at is null
         union all
-        select e.id, e.agent_id, e.title, e.owner_issuer, e.owner_subject, e.depth, e.active_at,
+        select e.id, e.agent_id, e.title, e.owner_id, e.depth, e.active_at,
                e.total_tokens - coalesce(e.cached_read_tokens, 0)
         from sessions e where @ended::boolean and e.agent_id = any(@agent_ids::uuid[]) and e.ended_at is not null
     ) scoped
     where (case when @by_tokens::boolean then (scoped.tokens, scoped.id) < (@tokens_before::bigint, @cursor_id::uuid)
                 else (scoped.active_at, scoped.id) > (@active_after::timestamptz, @cursor_id) end)
       and (sqlc.narg(called)::boolean is null or (scoped.depth > 0) = sqlc.narg(called))
-      and (not @ownerless::boolean or scoped.owner_subject is null)
-      and (sqlc.narg(owner_subject)::text is null
-           or (scoped.owner_subject = sqlc.narg(owner_subject)::text and scoped.owner_issuer = sqlc.narg(owner_issuer)::text))
+      and (sqlc.narg(owner_id)::uuid is null or scoped.owner_id = sqlc.narg(owner_id))
       and (coalesce(cardinality(@statuses::text[]), 0) = 0 or scoped.id in (
           select st.session_id from session_status st
           where case when st.status = 'idle' and st.session_id in (select w.session_id from session_work w where w.ended_at is null)
@@ -422,8 +411,7 @@ select s.* from (
            or strpos(lower(scoped.title), lower(@search)) > 0
            or right(scoped.id::text, length(@search)) = lower(@search)
            or scoped.agent_id in (select id from agents where strpos(searched, lower(@search)) > 0)
-           or (scoped.owner_issuer, scoped.owner_subject) in
-              (select issuer, subject from people where strpos(lower(name), lower(@search)) > 0))
+           or scoped.owner_id in (select id from principals where kind <> 'admin' and strpos(lower(name), lower(@search)) > 0))
     order by case when @by_tokens then scoped.tokens end desc, case when @by_tokens then scoped.id end desc,
              scoped.active_at, scoped.id limit @count
 ) page join sessions s on s.id = page.id
@@ -435,11 +423,10 @@ order by case when @by_tokens then page.tokens end desc, case when @by_tokens th
 -- matching more than one field once. Each branch has the same cursor
 -- and order, so rows beyond its first page cannot reach the final page.
 with scoped as not materialized (
-    select s.id, s.title, s.agent_id, s.owner_issuer, s.owner_subject, s.active_at
+    select s.id, s.title, s.agent_id, s.owner_id, s.active_at
     from sessions s
     where s.agent_id = any(@agent_ids::uuid[])
-      and (sqlc.narg(owner_subject)::text is null
-           or (s.owner_subject = sqlc.narg(owner_subject) and s.owner_issuer = sqlc.narg(owner_issuer)))
+      and (sqlc.narg(owner_id)::uuid is null or s.owner_id = sqlc.narg(owner_id))
       and (sqlc.narg(ended)::boolean is null or (s.ended_at is not null) = sqlc.narg(ended))
       and (sqlc.narg(called)::boolean is null or (s.depth > 0) = sqlc.narg(called))
       and (case when @active::boolean then (s.active_at, s.id) < (@active_before::timestamptz, @before::uuid)
@@ -461,7 +448,7 @@ with scoped as not materialized (
        and strpos(a.searched, lower(@search)) > 0
      order by case when @active::boolean then s.active_at end desc, s.id desc limit @count)
     union
-    (select s.id, s.active_at from scoped s join people p on p.issuer = s.owner_issuer and p.subject = s.owner_subject
+    (select s.id, s.active_at from scoped s join principals p on p.id = s.owner_id and p.kind <> 'admin'
      where aviary_search_keys(lower(p.name)) @> aviary_search_keys(left(lower(@search), 200))
        and strpos(lower(p.name), lower(@search)) > 0
      order by case when @active::boolean then s.active_at end desc, s.id desc limit @count)
@@ -479,12 +466,11 @@ select recent.id, recent.agent_id, recent.title, recent.active_at,
        (case when recent.ended_at is not null then 'ended'
              when st.status = 'idle' and exists (select from session_work w where w.session_id = recent.id and w.ended_at is null)
              then 'background' else coalesce(st.status, 'unknown') end)::text as status,
-       coalesce(st.status = 'waiting' and coalesce(st.owner_subject, '') = @subject::text
-           and coalesce(st.owner_issuer, '') = @issuer::text, false)::boolean as needs_response
+       coalesce(st.status = 'waiting' and st.owner_id = @caller::uuid, false)::boolean as needs_response
 from unnest(@agent_ids::uuid[]) as agent(id)
 cross join lateral (
     select s.id, s.agent_id, s.title, s.active_at, s.ended_at from sessions s
-    where s.agent_id = agent.id and (not @mine::boolean or (s.owner_issuer = @issuer::text and s.owner_subject = @subject::text))
+    where s.agent_id = agent.id and (not @mine::boolean or s.owner_id = @caller::uuid)
     order by s.active_at desc, s.id desc limit @per_agent
 ) recent
 left join session_status st on st.session_id = recent.id
@@ -500,31 +486,30 @@ with working as (
     from (select distinct w.session_id from session_work w where w.ended_at is null) going
     cross join lateral (select * from session_status where session_status.session_id = going.session_id limit 1) st
     where st.status = 'idle' and st.agent_id = any(@agent_ids::uuid[])
-      and (not @mine::boolean or (st.owner_issuer = @issuer::text and st.owner_subject = @subject::text))
+      and (not @mine::boolean or st.owner_id = @caller::uuid)
     group by st.agent_id
 ), live as (
     select st.agent_id, count(*) as opened,
            count(*) filter (where st.status = 'waiting') as waiting,
-           count(*) filter (where st.status = 'waiting' and coalesce(st.owner_subject, '') = @subject::text
-               and coalesce(st.owner_issuer, '') = @issuer::text) as needs_response,
+           count(*) filter (where st.status = 'waiting' and st.owner_id = @caller::uuid) as needs_response,
            count(*) filter (where st.status = 'running') as running,
            count(*) filter (where st.status = 'queued') as queued,
            count(*) filter (where st.status = 'failed') as failed,
            count(*) filter (where st.status = 'idle') as idle
     from session_status st
     where st.agent_id = any(@agent_ids::uuid[])
-      and (not @mine::boolean or (st.owner_issuer = @issuer::text and st.owner_subject = @subject::text))
+      and (not @mine::boolean or st.owner_id = @caller::uuid)
     group by st.agent_id
 ), ended as (
     select s.agent_id, count(*) as ended_sessions from sessions s
     where s.agent_id = any(@agent_ids::uuid[]) and s.ended_at >= sqlc.narg(since)::timestamptz
       and s.ended_at < coalesce(sqlc.narg(until)::timestamptz, statement_timestamp())
-      and (not @mine::boolean or (s.owner_issuer = @issuer::text and s.owner_subject = @subject::text))
+      and (not @mine::boolean or s.owner_id = @caller::uuid)
     group by s.agent_id
 )
 select agent.id::uuid as agent_id, statement_timestamp()::timestamptz as observed_at,
        coalesce((select s.active_at from sessions s where s.agent_id = agent.id
-                 and (not @mine::boolean or (s.owner_issuer = @issuer::text and s.owner_subject = @subject::text))
+                 and (not @mine::boolean or s.owner_id = @caller::uuid)
                  order by s.active_at desc, s.id desc limit 1), '0001-01-01 00:00:00+00')::timestamptz as last_active_at,
        coalesce(live.opened, 0)::bigint as opened, coalesce(live.waiting, 0)::bigint as waiting,
        coalesce(live.needs_response, 0)::bigint as needs_response, coalesce(live.running, 0)::bigint as running,
@@ -565,7 +550,7 @@ from (
     where s.agent_id = any(@agent_ids::uuid[]) and t.created_at >= @since and t.created_at < @until
       -- A request makes its session active, so the others need no look.
       and s.active_at >= @since
-      and (not @mine::boolean or (s.owner_issuer = @issuer::text and s.owner_subject = @subject::text))
+      and (not @mine::boolean or s.owner_id = @caller::uuid)
     group by 1, 2, 3
     union all
     select s.agent_id, w.session_id, width_bucket(w.started_at, @starts::timestamptz[]),
@@ -573,7 +558,7 @@ from (
     from session_work w join sessions s on s.id = w.session_id
     where s.agent_id = any(@agent_ids::uuid[]) and w.total_tokens is not null
       and w.started_at >= @since and w.started_at < @until
-      and (not @mine::boolean or (s.owner_issuer = @issuer::text and s.owner_subject = @subject::text))
+      and (not @mine::boolean or s.owner_id = @caller::uuid)
     group by 1, 2, 3
 ) part
 group by grouping sets ((part.agent_id), (part.bucket));
@@ -647,7 +632,7 @@ delete from file_storage using done where file_storage.file_id = done.file_id;
 update sessions set active_at = greatest(active_at, now())
 from pg_advisory_xact_lock(hashtextextended('aviary:session:' || (@id::uuid)::text, 0))
 where id = @id
-returning owner_issuer, owner_subject;
+returning owner_id;
 
 -- name: SessionInactiveBefore :one
 -- active_at already includes this turn and may include turns queued after it.
@@ -661,10 +646,10 @@ from sessions where sessions.id = @session_id;
 -- Returns no row if the session does not exist or has ended, or its agent is
 -- deleted, with which it is about to end.
 with queued as (
-    insert into turns (id, session_id, seq, state, sender_issuer, sender_subject, parent_turn_id, root_turn_id, depth)
+    insert into turns (id, session_id, seq, state, sender_id, parent_turn_id, root_turn_id, depth)
     select @id::uuid, sessions.id,
            (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
-           'queued', sessions.owner_issuer, sessions.owner_subject,
+           'queued', sessions.owner_id,
            sqlc.narg(parent_turn_id)::uuid, sqlc.narg(root_turn_id)::uuid, @depth
     from sessions where sessions.id = @session_id and sessions.ended_at is null
       and exists (select from agents where agents.id = sessions.agent_id and agents.deleted_at is null)
@@ -688,8 +673,7 @@ with caller as (
     join sessions target on target.id = @target_id::uuid
     where t.id = @parent_id::uuid and coalesce(t.root_turn_id, t.id) = @root_id::uuid
       and source.ended_at is null and aviary_caller(source.id) = t.id
-      and source.owner_issuer is not distinct from target.owner_issuer
-      and source.owner_subject is not distinct from target.owner_subject
+      and source.owner_id = target.owner_id
 ), active as (
     select t.id from turns t join caller c on t.id = c.id
     where c.session_id <> @target_id::uuid and t.state = 'running'
@@ -723,13 +707,24 @@ select t.id, t.session_id, t.seq, t.state, t.ended_at, t.cancel_requested_at, t.
 from turns t join sessions s on s.id = t.session_id
 where t.id = @id and s.agent_id = @agent_id;
 
--- name: NamePerson :exec
--- Keeps the person's name, writing nothing if it is the one kept.
-insert into people (issuer, subject, name) values (@issuer, @subject, @name)
-on conflict (issuer, subject) do update set name = excluded.name where people.name <> excluded.name;
+-- name: FindPerson :one
+select principals.id, principals.name from identities
+join principals on principals.id = identities.principal_id
+where identities.issuer = @issuer and identities.subject = @subject;
 
--- name: GetPersonName :one
-select name from people where issuer = @issuer and subject = @subject;
+-- name: AddPerson :execrows
+-- Adds nothing if another request has just added the person.
+with known as (
+    insert into identities (issuer, subject, principal_id) values (@issuer, @subject, @id)
+    on conflict (issuer, subject) do nothing returning principal_id
+)
+insert into principals (id, kind, name) select principal_id, 'person', @name from known;
+
+-- name: RenamePrincipal :exec
+update principals set name = @name where id = @id and name <> @name;
+
+-- name: GetPrincipals :many
+select * from principals where id = any(@ids::uuid[]);
 
 -- name: ClaimTurnWriter :one
 -- Only the version observed before renewing the lease can be claimed.
@@ -911,7 +906,7 @@ where turn_id = @turn_id and request_id = @request_id and item_seq = @item_seq
 
 -- name: LockTurnForAnswer :one
 -- Serialize acceptance with checkpoints before reading the latest requests.
-select t.record_revision, s.owner_issuer, s.owner_subject
+select t.record_revision, s.owner_id
 from turns t join sessions s on s.id = t.session_id
 where t.id = @id and t.state = 'running' and t.ended_at is null and t.cancel_requested_at is null and t.failure_reason is null
 for update of t;
@@ -1058,7 +1053,7 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        case when @history::boolean and not @omit_data::boolean and octet_length(t.failure_data::text) <= 4096 then t.failure_data end::json as failure_data,
        case when @omit_data then 0 else coalesce(octet_length(t.failure_data::text),0) end::int as data_bytes,
        t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens,
-       t.sender_issuer, t.sender_subject, t.cancelled_by_issuer, t.cancelled_by_subject, t.record_incomplete,
+       t.sender_id, t.cancelled_by, t.record_incomplete,
        t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.outcome_unknown,
        t.record_revision, t.last_output_seq, t.recorded_seq, t.generated_bytes, t.parent_turn_id, t.root_turn_id,
        waiting.id as waiting_turn_id, st.waiting_since as session_waits_since, now()::timestamptz as observed_at,
@@ -1085,7 +1080,8 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
            from (select aviary_receipt_size(q) as bytes from turn_requests q
                  where q.turn_id=t.id limit (sqlc.arg(request_limit)::int + 1)) r
        ) else false end::boolean as partial_requests,
-       coalesce(sender.name,'')::text as sender_name, coalesce(canceller.name,'')::text as canceller_name,
+       coalesce(sender.kind,'')::text as sender_kind, coalesce(sender.name,'')::text as sender_name,
+       coalesce(canceller.kind,'')::text as canceller_kind, coalesce(canceller.name,'')::text as canceller_name,
        parent.session_id as parent_session_id
 from (
     select page.* from unnest(@session_ids::uuid[]) as listed(session_id)
@@ -1103,9 +1099,8 @@ left join lateral (select r.request_seq, r.surface_id, r.tool_kind, r.title, r.d
 left join session_status st on not @history and @task_ids::uuid[] is null and st.session_id = t.session_id
 left join turn_messages m on @history and not @omit_input::boolean and m.turn_id = t.id
 left join turns parent on @history and parent.id = t.parent_turn_id
-left join people sender on @history and sender.issuer = t.sender_issuer and sender.subject = t.sender_subject
-left join people canceller on @history and t.state = 'cancelled'
-    and canceller.issuer = t.cancelled_by_issuer and canceller.subject = t.cancelled_by_subject
+left join principals sender on @history and sender.id = t.sender_id
+left join principals canceller on @history and t.state = 'cancelled' and canceller.id = t.cancelled_by
 order by array_position(@task_ids::uuid[], t.id), t.seq desc;
 
 -- name: ListCalls :many
@@ -1143,17 +1138,16 @@ where turns.id = @id;
 
 -- name: CountQueuedTurns :one
 select count(*) as total,
-       count(*) filter (where sender_issuer = @issuer::text and sender_subject = @subject::text) as by_sender
+       count(*) filter (where sender_id = @sender_id) as by_sender
 from turns where state = 'queued';
 
 -- name: LockWorkerPlaces :exec
-select pg_advisory_xact_lock(hashtextextended('aviary:worker:' || current_schema() || ':' ||
-    @issuer::text || ':' || @subject::text, 0));
+select pg_advisory_xact_lock(hashtextextended('aviary:worker:' || current_schema() || ':' || (@principal_id::uuid)::text, 0));
 
 -- name: HasWorkerRoom :one
 -- Several uses of one sandbox take one place.
 select (count(distinct session_id) < @places::int or count(*) filter (where session_id = @session_id::uuid) > 0)::boolean
-from used_worker_places where issuer = @issuer::text and subject = @subject::text;
+from used_worker_places where principal_id = @principal_id::uuid;
 
 -- name: StuckWorkerPlaces :one
 -- Counts the places, a person's and all, that nothing frees by itself:
@@ -1163,26 +1157,26 @@ from used_worker_places where issuer = @issuer::text and subject = @subject::tex
 -- that can be waiting for a turn it began. Also tells whether the target
 -- has a place in which nothing holds up its next turn.
 with uses as (
-    select p.session_id, p.issuer, p.subject, p.held_by, p.session_id = @waiter::uuid or exists (
+    select p.session_id, p.principal_id, p.held_by, p.session_id = @waiter::uuid or exists (
         select from turns t where t.id = p.turn_id and (t.failure_reason is not null and t.control_deadline <= now()
             or exists (select from turns begun where begun.root_turn_id = coalesce(t.root_turn_id, t.id)
                        and begun.ended_at is null and begun.parent_turn_id = t.id))) as holds_up
     from used_worker_places p
 )
 select count(distinct session_id) filter (where (held_by <> 'turn' or holds_up)
-           and issuer = @issuer::text and subject = @subject::text) as by_sender,
+           and principal_id = @sender_id::uuid) as by_sender,
        count(distinct session_id) filter (where held_by <> 'turn' or holds_up) as total,
        coalesce(bool_and(not holds_up) filter (where session_id = @target::uuid), false)::boolean as target_goes_on
 from uses;
 
 -- name: PlaceHolders :many
--- Lists the sessions whose work holds the person's places, and by what.
+-- Lists the sessions whose work holds the principal's places, and by what.
 select sessions.id, agents.name as agent, spaces.name as space, sessions.title, array_agg(distinct p.held_by)::text[] as held_by
 from used_worker_places p
 join sessions on sessions.id = p.session_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
-where p.issuer = @issuer::text and p.subject = @subject::text
+where p.principal_id = @principal_id::uuid
 group by sessions.id, agents.name, spaces.name
 order by sessions.id;
 
@@ -1201,10 +1195,10 @@ from turns t join turns c on c.root_turn_id = coalesce(t.root_turn_id, t.id) and
 where t.id = @id;
 
 -- name: IsWorking :one
--- Tells whether a turn of the person has not ended, or background work of
+-- Tells whether a turn of the principal has not ended, or background work of
 -- theirs goes on.
-select (exists (select from turns where ended_at is null and sender_issuer = @issuer::text and sender_subject = @subject::text)
-     or exists (select from held_worker_places where held_by = 'background' and issuer = @issuer::text and subject = @subject::text))::boolean;
+select (exists (select from turns where ended_at is null and sender_id = @principal_id)
+     or exists (select from held_worker_places where held_by = 'background' and principal_id = @principal_id))::boolean;
 
 -- name: HasTurnAhead :one
 select exists (select from turns where session_id = @session_id and ended_at is null and seq < @seq);
@@ -1212,13 +1206,13 @@ select exists (select from turns where session_id = @session_id and ended_at is 
 -- name: ReserveWorkerPlace :execrows
 -- Check the head again after locking the session. The remote operation
 -- happens only after commit. A late release cannot remove a replacement.
-insert into worker_places (token, issuer, subject, session_id, turn_id, expires_at)
-select @token, @issuer, @subject, @session_id, sqlc.narg(turn_id)::uuid,
+insert into worker_places (token, principal_id, session_id, turn_id, expires_at)
+select @token, @principal_id, @session_id, sqlc.narg(turn_id)::uuid,
        clock_timestamp() + make_interval(secs => @seconds::float8)
 where sqlc.narg(turn_id)::uuid is null or exists (
     select 1 from turns t join sessions s on s.id = t.session_id
     where t.id = sqlc.narg(turn_id)::uuid and t.session_id = @session_id
-      and t.sender_issuer = @issuer and t.sender_subject = @subject
+      and t.sender_id = @principal_id
       and t.state = 'queued' and s.ended_at is null
       and coalesce(s.sandbox_uid, '') = @uid::text
       and coalesce(s.sandbox_state, '') = @sandbox_state::text
@@ -1231,8 +1225,8 @@ where worker_places.expires_at <= clock_timestamp();
 
 -- name: ReserveWorkspace :execrows
 -- One handle, one lease. The caller has locked the session against sleep.
-insert into worker_places (token, issuer, subject, session_id, workspace_uid, expires_at)
-select @token, @issuer, @subject, s.id, s.sandbox_uid,
+insert into worker_places (token, principal_id, session_id, workspace_uid, expires_at)
+select @token, @principal_id, s.id, s.sandbox_uid,
        clock_timestamp() + make_interval(secs => @seconds::float8)
 from sessions s
 where s.id = @session_id and s.sandbox_uid = @uid::text and s.ended_at is null and s.sandbox_state <> 'lost'
@@ -1282,22 +1276,22 @@ from ends where sessions.id = ends.session_id and sessions.sandbox_uid = ends.wo
 -- of them delays everyone else. A turn that waits for a person in one of
 -- these places can give it up to another, so try its sender.
 with used as materialized (
-    select session_id, issuer, subject from used_worker_places where @places::int > 0 and subject <> ''
+    select session_id, principal_id from used_worker_places where @places::int > 0 and principal_id <> @unlimited::uuid
 ), full_senders as (
-    select issuer, subject from used
-    group by issuer, subject having count(distinct session_id) >= @places::int and not bool_or(
+    select principal_id from used
+    group by principal_id having count(distinct session_id) >= @places::int and not bool_or(
         session_id in (select session_id from turns where ended_at is null and waiting_since is not null))
 ), eligible as (
     select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
            coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
            spaces.atespace, next.since::timestamptz as queued_since,
-           turns.sender_issuer, turns.sender_subject, coalesce(sessions.sandbox_state = 'awake', false) as awake,
+           turns.sender_id, coalesce(sessions.sandbox_state = 'awake', false) as awake,
            -- Dispatch skips a sender after a refusal. Try its reusable places first.
            row_number() over (
-               partition by coalesce(sessions.sandbox_state = 'awake', false), turns.sender_issuer, turns.sender_subject
-               order by case when sessions.sandbox_state = 'awake' and turns.sender_subject is not null then
+               partition by coalesce(sessions.sandbox_state = 'awake', false), turns.sender_id
+               order by case when sessions.sandbox_state = 'awake' and turns.sender_id <> @unlimited then
                    exists (select from held_worker_places p where p.session_id = turns.session_id
-                           and p.issuer = turns.sender_issuer and p.subject = turns.sender_subject)
+                           and p.principal_id = turns.sender_id)
                else false end desc, next.since, turns.id
            ) as round
     from turns
@@ -1311,7 +1305,7 @@ with used as materialized (
       and not exists (select 1 from worker_places p where p.turn_id = turns.id and p.expires_at > now())
       and not exists (select 1 from turns ahead
                       where ahead.session_id = turns.session_id and ahead.ended_at is null and ahead.seq < turns.seq)
-      and (not exists (select from full_senders f where f.issuer = turns.sender_issuer and f.subject = turns.sender_subject)
+      and (not exists (select from full_senders f where f.principal_id = turns.sender_id)
            or turns.session_id in (select session_id from used))
 ), ranked as (
     select eligible.*, row_number() over (partition by awake order by round,
@@ -1319,13 +1313,12 @@ with used as materialized (
     from eligible
     left join lateral (
         select t.dispatched_at from turns t
-        where t.dispatched_awake is not null and t.sender_issuer = eligible.sender_issuer and t.sender_subject = eligible.sender_subject
+        where t.dispatched_awake is not null and t.sender_id = eligible.sender_id
           and t.dispatched_awake = eligible.awake
         order by t.dispatched_at desc limit 1
     ) recent on true
 )
-select turn_id, session_id, harness, sandbox, sandbox_uid, sandbox_state, atespace, queued_since,
-       coalesce(sender_issuer, '')::text as issuer, coalesce(sender_subject, '')::text as subject
+select turn_id, session_id, sender_id, harness, sandbox, sandbox_uid, sandbox_state, atespace, queued_since
 from ranked where position <= @max::int
 order by position, queued_since, turn_id;
 
@@ -1340,7 +1333,7 @@ from sessions
 left join lateral (select max(p.expires_at) as until from worker_places p
                    where p.session_id = sessions.id and p.workspace_uid = sessions.sandbox_uid) as workspace on true
 left join lateral (select max(w.ended_at) as ended_at from session_work w where w.session_id = sessions.id) as work on true
-left join lateral (select turns.id, turns.state, turns.sender_issuer, turns.sender_subject, turns.waiting_since, turns.cancel_requested_at, turns.failure_reason,
+left join lateral (select turns.id, turns.state, turns.sender_id, turns.waiting_since, turns.cancel_requested_at, turns.failure_reason,
                           turns.control_deadline, turns.replay_through from turns
                    where turns.session_id = sessions.id and turns.ended_at is null
                    order by turns.seq limit 1) as oldest on true
@@ -1349,9 +1342,8 @@ left join lateral (select turns.ended_at from turns
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
   and not exists (select from session_receivers r where r.session_id = sessions.id
                   and (r.busy or greatest(r.tail_until, r.model_until) > now() or r.recover_by is not null or r.listening and r.through < r.required_through))
-  and (@subject::text = '' or (oldest.sender_issuer = @issuer::text and oldest.sender_subject = @subject::text
-                             and oldest.waiting_since is not null))
-  and (oldest.id is null or (@pressure::boolean and oldest.state = 'queued' and oldest.sender_subject is not null
+  and (sqlc.narg(sender_id)::uuid is null or (oldest.sender_id = sqlc.narg(sender_id) and oldest.waiting_since is not null))
+  and (oldest.id is null or (@pressure::boolean and oldest.state = 'queued' and oldest.sender_id <> @unlimited::uuid
        and not exists (select 1 from worker_places p where p.turn_id = oldest.id and p.expires_at > now()))
        or (oldest.waiting_since is not null and oldest.cancel_requested_at is null and oldest.failure_reason is null
        and oldest.control_deadline is null and oldest.replay_through = 0
@@ -1373,7 +1365,7 @@ where sessions.id = @id and sandbox_uid = @uid::text and sessions.ended_at is nu
   and not exists (select 1 from worker_places p where p.session_id = sessions.id
                   and p.workspace_uid = sessions.sandbox_uid and p.expires_at > clock_timestamp())
   and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
-  and coalesce((select (@pressure::boolean and state = 'queued' and sender_subject is not null
+  and coalesce((select (@pressure::boolean and state = 'queued' and sender_id <> @unlimited::uuid
                        and not exists (select 1 from worker_places p where p.turn_id = turns.id and p.expires_at > now()))
                        or waiting_since is not null and cancel_requested_at is null
                        and failure_reason is null and control_deadline is null and replay_through = 0
@@ -1409,7 +1401,7 @@ update turns set state = 'dispatching', dispatched_at = d.at, dispatched_awake =
        status_changed_at = greatest(status_changed_at, date_trunc('milliseconds', d.at))
 from (select clock_timestamp() as at) d
 where id = @id and state = 'queued'
-  and ((sqlc.narg(token)::uuid is null and sender_subject is null) or exists (select 1 from reserved))
+  and ((sqlc.narg(token)::uuid is null and sender_id = @unlimited::uuid) or exists (select 1 from reserved))
 returning dispatched_at::timestamptz as dispatched;
 
 -- name: DispatchedTurns :many
@@ -1462,9 +1454,10 @@ where caller.id is not null;
 -- the one that the harness was set up with: the agent may have another by now.
 with caller as materialized (select aviary_caller(@session_id::uuid)::uuid as id)
 select caller.id as turn_id, agents.name as agent, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       sessions.owner_issuer, sessions.owner_subject,
+       sessions.owner_id, coalesce(owner.issuer, '')::text as issuer, coalesce(owner.subject, '')::text as subject,
        sqlc.embed(providers)
 from sessions cross join caller
+left join identities owner on owner.principal_id = sessions.owner_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 join session_receivers harness on harness.session_id = sessions.id
@@ -1485,9 +1478,10 @@ from session_receivers harness where harness.session_id = @session_id;
 -- A session override takes precedence over the agent's MCP configuration.
 with caller as materialized (select aviary_caller(@session_id::uuid)::uuid as id)
 select caller.id as turn_id, agents.name as agent, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       sessions.owner_issuer, sessions.owner_subject,
+       sessions.owner_id, coalesce(owner.issuer, '')::text as issuer, coalesce(owner.subject, '')::text as subject,
        sqlc.embed(mcp_servers)
 from sessions cross join caller
+left join identities owner on owner.principal_id = sessions.owner_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 join mcp_servers on mcp_servers.space_id = agents.space_id
@@ -1505,9 +1499,10 @@ select coalesce(sessions.sandbox, '')::text as sandbox, agents.name as agent, sp
        coalesce(case when r.session_id is null then turns.id else aviary_caller(sessions.id) end,
                 '00000000-0000-0000-0000-000000000000')::uuid as turn_id,
        (turns.id is not null or r.session_id is not null)::boolean as active,
-       sessions.owner_issuer, sessions.owner_subject,
+       sessions.owner_id, coalesce(owner.issuer, '')::text as issuer, coalesce(owner.subject, '')::text as subject,
        (case providers.auth when 'user_token' then providers.url else '' end)::text as token_url
 from sessions
+left join identities owner on owner.principal_id = sessions.owner_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 left join session_receivers harness on harness.session_id = sessions.id
@@ -1575,8 +1570,7 @@ update turns set
                                 then greatest(status_changed_at, date_trunc('milliseconds', statement_timestamp()))
                                 else status_changed_at end,
        ended_at = case when state = 'queued' then now() end,
-       cancelled_by_issuer = sqlc.narg(by_issuer)::text,
-       cancelled_by_subject = sqlc.narg(by_subject)::text,
+       cancelled_by = sqlc.narg(cancelled_by)::uuid,
        record_revision = record_revision + 1,
        cancel_requested_at = now()
 where id = @id and ended_at is null and cancel_requested_at is null
@@ -1745,19 +1739,19 @@ select (exists (select from agents where agents.space_id = @space_id and agents.
 -- name: CreateFile :one
 -- Reserve even an empty upload. Either both records commit or neither does.
 with decision as (
-    select aviary_allocate(coalesce(sqlc.narg(uploader_issuer)::text, ''), coalesce(sqlc.narg(uploader_subject)::text, ''),
+    select aviary_allocate(sqlc.arg(uploader_id)::uuid,
         sqlc.arg(metadata)::bigint, sqlc.arg(size)::bigint, sqlc.arg(max_records)::bigint, sqlc.arg(max_files)::bigint,
         sqlc.arg(action_rate)::bigint, sqlc.arg(byte_rate)::bigint, false)::text as refusal
 ), created as (
-    insert into files (id, agent_id, name, media_type, size, uploader_issuer, uploader_subject, upload_until)
+    insert into files (id, agent_id, name, media_type, size, uploader_id, upload_until)
     select sqlc.arg(id)::uuid, sqlc.arg(agent_id)::uuid, sqlc.arg(name)::text, sqlc.arg(media_type)::text, sqlc.arg(size),
-           sqlc.narg(uploader_issuer), sqlc.narg(uploader_subject),
+           sqlc.arg(uploader_id),
            case when sqlc.arg(seconds)::float8 > 0 then clock_timestamp() + make_interval(secs => sqlc.arg(seconds)) end
     from decision where refusal = ''
     returning *
 ), charged as (
-    insert into file_storage (file_id, issuer, subject, bytes, metadata)
-    select id, coalesce(uploader_issuer, ''), coalesce(uploader_subject, ''), size, sqlc.arg(metadata)
+    insert into file_storage (file_id, principal_id, bytes, metadata)
+    select id, uploader_id, size, sqlc.arg(metadata)
     from created
 )
 select refusal from decision;
@@ -1799,15 +1793,15 @@ delete from files where id = @id and turn_id is null
 -- name: AllocateTurnStorage :one
 -- A preview avoids generating WAL on every retry after exhaustion.
 -- Only the preview supplies a message. Admission uses its stored size.
-select aviary_allocate(sqlc.arg(issuer)::text, sqlc.arg(subject)::text,
+select aviary_allocate(sqlc.arg(principal_id)::uuid,
     sqlc.arg(records)::bigint + coalesce(octet_length(sqlc.narg(message)::jsonb::text), 0), 0,
     sqlc.arg(max_records)::bigint, 0, sqlc.arg(action_rate)::bigint, sqlc.arg(byte_rate)::bigint,
     sqlc.narg(message)::jsonb is not null, sqlc.arg(lock_queue)::boolean)::text as refusal;
 
 -- name: ChargeTurn :one
 -- Use the bytes actually stored after jsonb normalization.
-insert into turn_storage (turn_id, issuer, subject, bytes)
-values (sqlc.arg(turn_id), sqlc.arg(issuer), sqlc.arg(subject), sqlc.arg(base)::bigint +
+insert into turn_storage (turn_id, principal_id, bytes)
+values (sqlc.arg(turn_id), sqlc.arg(principal_id), sqlc.arg(base)::bigint +
     coalesce((select octet_length(message::text) from turn_messages where turn_id = sqlc.arg(turn_id)), 0))
 returning bytes;
 

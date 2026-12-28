@@ -6,8 +6,7 @@ create table sessions (
     parent_id uuid references sessions (id),
     root_id uuid references sessions (id),
     depth integer not null default 0,
-    owner_issuer text,
-    owner_subject text,
+    owner_id uuid not null references principals (id),
     title text not null default '',
 
     created_at timestamptz not null default now(),
@@ -42,9 +41,8 @@ create index sessions_active on sessions (agent_id, active_at, id);
 create index sessions_open on sessions (agent_id, id) where ended_at is null;
 create index sessions_open_active on sessions (agent_id, active_at, id) where ended_at is null;
 create index sessions_ended_at on sessions (agent_id, ended_at) where ended_at is not null;
-create index sessions_owner on sessions (agent_id, owner_subject, owner_issuer, id) where owner_subject is not null;
-create index sessions_owner_active on sessions (agent_id, owner_subject, owner_issuer, active_at, id)
-    where owner_subject is not null;
+create index sessions_owner on sessions (agent_id, owner_id, id);
+create index sessions_owner_active on sessions (agent_id, owner_id, active_at, id);
 create index sessions_parent on sessions (parent_id) where parent_id is not null;
 create index sessions_root on sessions (root_id) where root_id is not null;
 create index sessions_with_sandbox on sessions (id) where sandbox is not null;

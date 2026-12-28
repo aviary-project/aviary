@@ -215,7 +215,7 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 	opened := tell(t, s.sandboxRemote(callee, actor), saying("", "hello from an agent of ali"))
 	var session v1.Session
 	if status, _ := s.requestAs(both, "GET", "/v1/sessions/"+opened.ContextID, "", &session); status != http.StatusOK || session.ParentSession != sent.ContextID ||
-		session.Owner == nil || session.Owner.Subject != "ali" {
+		session.Owner != s.whoIs(both) {
 		t.Errorf("ali reads the session that ali's agent opened: status %d, %+v, want ali's, called from %s", status, session, sent.ContextID)
 	}
 	if status, _ := s.requestAs(one, "GET", "/v1/sessions/"+opened.ContextID, "", nil); status != http.StatusNotFound {
@@ -245,10 +245,10 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 		t.Fatalf("agent writes in ali's session as an administrator: %v", err)
 	}
 	opened = tell(t, s.sandboxRemote(callee, actor), saying("", "hello from the administrator's turn"))
-	if child := checkDelegation(t, s, opened, adminTurn, adminTurn); child.Sender.Subject != "ada" {
+	if child := checkDelegation(t, s, opened, adminTurn, adminTurn); child.Sender.String() != s.whoIs(admin).ID {
 		t.Errorf("administrator's call attributed to %+v", child.Sender)
 	}
-	if status, _ := s.requestAs(both, "GET", "/v1/sessions/"+opened.ContextID, "", &session); status != http.StatusOK || session.Owner == nil || session.Owner.Subject != "ada" {
+	if status, _ := s.requestAs(both, "GET", "/v1/sessions/"+opened.ContextID, "", &session); status != http.StatusOK || session.Owner != s.whoIs(admin) {
 		t.Errorf("ali reads the session that the agent opened in the administrator's turn: status %d, owner %+v, want the administrator", status, session.Owner)
 	}
 	if status, _ := s.requestAs(both, "DELETE", "/v1/sessions/"+opened.ContextID, "", nil); status != http.StatusForbidden {

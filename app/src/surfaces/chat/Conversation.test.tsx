@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, expect, onTestFinished, test, vi } from "vitest";
+import type { Principal } from "../../client/api.ts";
 import { decide, pacing, say } from "../../example/a2a.ts";
 import { agents, me } from "../../example/installation.ts";
 import { exampleFetch } from "../../example/fetch.ts";
@@ -24,9 +25,9 @@ beforeAll(async () => {
 // No PDF is read in a test: one has its pages, with nothing drawn on them.
 vi.mock("./files/pdf.ts");
 
-const jiwoo = {
-  issuer: "https://idp.example.invalid",
-  subject: "0e7a4c12-5b9d-4f60-8a31-000000000000",
+const jiwoo: Principal = {
+  id: "0e7a4c12-5b9d-4f60-8a31-000000000000",
+  kind: "person",
   name: "Jiwoo Han",
 };
 

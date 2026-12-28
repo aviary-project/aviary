@@ -145,9 +145,9 @@ func TestSignIn(t *testing.T) {
 			t.Errorf("the sessions that %s lists with %q = %v, want %v", test.user, test.query, listed, test.want)
 		}
 	}
+	caller := meOf(t, carol)
 	var read v1.Session
-	if status := requestAs(t, bob, "GET", "/v1/sessions/"+c.session, "", &read); status != http.StatusOK ||
-		read.Owner == nil || read.Owner.Issuer != issuer || read.Owner.Name != "carol" {
+	if status := requestAs(t, bob, "GET", "/v1/sessions/"+c.session, "", &read); status != http.StatusOK || read.Owner != caller.Principal {
 		t.Errorf("bob gets the session of carol: status %d, owner %+v, want carol", status, read.Owner)
 	}
 	if status := requestAs(t, bob, "DELETE", "/v1/sessions/"+c.session, "", nil); status != http.StatusForbidden {
@@ -161,7 +161,7 @@ func TestSignIn(t *testing.T) {
 	if read := turnOf(t, listed.Tasks[0]); !strings.Contains(read.said(), strings.TrimPrefix(said, "say ")) {
 		t.Errorf("the administrator reads carol's turn as saying %q", read.said())
 	}
-	subject := meOf(t, carol).Subject
+	subject := caller.Subject
 	following := followSession(t, alice, c.session)
 	join := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("say hello"))
 	join.ContextID = c.session
@@ -180,8 +180,7 @@ func TestSignIn(t *testing.T) {
 	for _, want := range []turn{first, again} {
 		select {
 		case event := <-following:
-			if event.Task != want.ID || event.Seq != want.Seq || event.Sender == nil ||
-				event.Sender.Issuer != issuer || event.Sender.Subject != subject || event.Sender.Name != "carol" {
+			if event.Task != want.ID || event.Seq != want.Seq || event.Sender != caller.Principal {
 				t.Errorf("alice is told %+v, want carol's task %s", event, want.ID)
 			}
 		case <-time.After(soon):
@@ -250,7 +249,8 @@ func TestSignIn(t *testing.T) {
 		})
 	}
 
-	// Sessions from before sign-in have no owner and remain read-only.
+	// Sessions from before sign-in belong to no one who signs in, and remain
+	// read-only.
 	var agents v1.Agents
 	if status := requestAs(t, alice, "GET", "/v1/spaces/default/agents", "", &agents); status != http.StatusOK {
 		t.Fatalf("the administrator lists the agents: status %d", status)
@@ -264,12 +264,12 @@ func TestSignIn(t *testing.T) {
 				t.Errorf("carol lists sessions from before sign-in as hers: %v", mine)
 			}
 			var read v1.Session
-			if status := requestAs(t, carol, "GET", "/v1/sessions/"+sessions[0], "", &read); status != http.StatusOK || read.Owner != nil {
-				t.Errorf("carol gets a session from before sign-in: status %d, owner %+v, want none", status, read.Owner)
+			if status := requestAs(t, carol, "GET", "/v1/sessions/"+sessions[0], "", &read); status != http.StatusOK || read.Owner.Kind != v1.KindAdmin {
+				t.Errorf("carol gets a session from before sign-in: status %d, owner %+v, want the administrator", status, read.Owner)
 			}
 			for _, token := range []string{carol, alice} {
 				if status := requestAs(t, token, "PUT", "/v1/sessions/"+sessions[0], `{"title": "mine"}`, nil); status != http.StatusForbidden {
-					t.Errorf("title an ownerless session: status %d, want 403", status)
+					t.Errorf("title a session from before sign-in: status %d, want 403", status)
 				}
 			}
 			break

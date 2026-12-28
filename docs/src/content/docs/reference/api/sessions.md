@@ -50,7 +50,7 @@ agent's space read every session: see
 The lists take the query parameters `limit`, from 1 to 100, 20 by default,
 and `before`, the ID of a session: the page lists the sessions older than
 that one. To read the next page, pass the ID of the last session of this
-one. Where callers sign in, `mine=true` lists only the caller's own.
+one. `mine=true` lists only the caller's own.
 `ended=false` lists only the sessions that have not ended, and `ended=true`
 only those that have. `called=false` lists only the sessions that clients
 opened, and `called=true` only those that agents opened over A2A, even if the
@@ -109,7 +109,7 @@ agents, which the other lists leave out.
   "title": "Review the release notes",
   "created_at": "2026-12-01T09:00:01Z",
   "active_at": "2026-12-01T09:00:01Z",
-  "owner": {"issuer": "https://idp.example.com/realms/company", "subject": "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13", "name": "ada"},
+  "owner": {"id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714", "kind": "person", "name": "ada"},
   "sandbox": "asleep",
   "last_turn": {
     "id": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70",
@@ -127,7 +127,7 @@ agents, which the other lists leave out.
 | --- | --- |
 | `space`, `agent` | The names of the session's agent and of its space. Another agent can have the name of a deleted one, whose sessions have ended. |
 | `title` | The title that a client gave the session. Until one does, it comes from the session's first message: the first line of its text that is not blank, or else the name of its first file, or else its first part as JSON, cut to 200 characters. The title that the harness gives the conversation comes in a [`title` event](#events). |
-| `owner` | Where callers [sign in](../../operate/sign-in.md#sessions), who opened the session: the `issuer` of its token, its `subject` there, and its `name`, as a turn's [`sender`](#turns) has them. |
+| `owner` | Who opened the session: the `id`, `kind` and `name` that [`GET /v1/me`](./overview.md#who-calls) tells that caller. |
 | `active_at` | When the session last received a message. |
 | `ended_at` | When the session ended, if it has. |
 | `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, and `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are. Empty for a session that a client ended. |
@@ -295,8 +295,8 @@ its [long values](#long-values) is. For live output, subscribe to the task.
 | `failure` | The cause of failure or the decision to stop. A `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, a `message`, and the `data` that the harness gave with its error, if it gave any. |
 | `usage` | The token usage that the harness reported: `total_tokens`, `input_tokens`, `output_tokens`, and `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if it gave them. Harnesses count differently. `total_tokens` is the harness's sum of all kinds, since some harnesses count cached tokens in `input_tokens` and others apart from it. |
 | `parent_turn`, `parent_session` | For a message that an agent sent over A2A, the turn from which it [called](#calls) and that turn's session. `parent_session` is absent once that session's record is deleted. |
-| `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, as the claim that `auth.nameClaim` names had it in the sender's latest message, if it had one. |
-| `cancelled_by` | Where callers sign in, who cancelled a `cancelled` turn, as `sender` has it. A turn that stopped because its space was deleted has none. |
+| `sender` | Who sent the turn's message, in the form of a session's `owner`. |
+| `cancelled_by` | Who cancelled a `cancelled` turn, in the same form. A turn that stopped because its space was deleted has none. |
 | `message` | The A2A message that began the turn, or only its beginning if `excerpts` lists `/message`. |
 | `items` | What the agent said and did in the turn, in the order in which each began, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) describes them: what it said and thought, its tool calls, its plan and the approval requests of its harness, with who answered each. |
 | `sources` | How much of each message and thought is saved, as [long values](#long-values) at `/text`. Live text can go on after the `end`. |
@@ -660,8 +660,8 @@ Other events have the data of the harness's ACP message:
 
 `POST …/work/{work}/cancel` asks the harness to stop one piece of work.
 Turns and other work go on. The response has the request in `cancel`: when
-it came (`at`), who sent it where callers sign in (`by`), and until when the
-harness has to end the work (`confirm_by`).
+it came (`at`), who sent it (`by`), and until when the harness has to end
+the work (`confirm_by`).
 
 The work has stopped once it has an `ended_at`. If it goes on after
 `confirm_by`, send the request again. `409 cancel_unsupported` means that
@@ -720,7 +720,7 @@ data: {"work": [], "approvals": [], "tracked": true}
 
 id: 1733400000000-0
 event: task
-data: {"task": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "seq": 2, "sender": {"issuer": "https://idp.example.com/realms/company", "subject": "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13", "name": "ada"}}
+data: {"task": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "seq": 2, "sender": {"id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714", "kind": "person", "name": "ada"}}
 
 id: 1733400001000-0
 event: sandbox
@@ -763,7 +763,7 @@ A `task` event has:
 | --- | --- |
 | `task` | The ID of the turn's task. |
 | `seq` | The turn's number in the session. The turns run in this order, which the events can miss when messages come at nearly the same time. |
-| `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, from the claim that `auth.nameClaim` names, if the token has one. |
+| `sender` | Who sent the turn's message, in the form of a session's `owner`. |
 
 A `context` event tells how full the context of the session's harness is,
 as the harness tells it while a turn runs: the tokens in the context,

@@ -212,7 +212,7 @@ test("clears an answered request from both windows and their sidebars", async ()
   // command.
   const session = sessions.find(
     (other) =>
-      other.owner?.subject === me.subject &&
+      other.owner.id === me.id &&
       !other.ended_at &&
       other.last_turn?.state === "completed" &&
       other.space === "platform",

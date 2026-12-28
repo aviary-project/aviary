@@ -47,6 +47,7 @@ const session = (
   title: `${of} ${hours}`,
   created_at: at(hours),
   active_at: at(hours),
+  owner: { id: "ada", kind: "person", name: "Ada Kim" },
   last_turn: {
     id: "t",
     seq: 1,

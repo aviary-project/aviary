@@ -179,7 +179,7 @@ func TestSessionEvents(t *testing.T) {
 	i.allow("default", store.RoleMember, "team-a")
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "preferred_username": "Ada", "groups": []string{"aviary-admins"}})
-	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "preferred_username": "Mia", "groups": []string{"team-a"}})
+	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "preferred_username": "Mia", "groups": []string{"team-a"}, "iat": time.Now().Add(-time.Minute).Unix()})
 	member := issuer.TokenWith(t, map[string]any{"sub": "max", "groups": []string{"team-a"}})
 	stranger := issuer.TokenWith(t, map[string]any{"sub": "sam"})
 	s.createAs(admin, "model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
@@ -193,11 +193,11 @@ func TestSessionEvents(t *testing.T) {
 	behind := tell(t, owning, saying(first.ContextID, "one more"))
 	again := tell(t, owning, saying(first.ContextID, "again"))
 	second := nextEvent(t, told)
-	if second.told.Task != string(behind.ID) || second.told.Seq != 2 || second.told.Sender == nil ||
-		*second.told.Sender != (v1.Sender{Issuer: issuer.URL, Subject: "mia", Name: "Mia"}) {
+	mia := s.whoIs(owner)
+	if second.told.Task != string(behind.ID) || second.told.Seq != 2 || second.told.Sender != mia || mia.Name != "Mia" {
 		t.Errorf("the first event = %+v, want the owner's turn", second)
 	}
-	if mias := nextEvent(t, told); mias.told.Task != string(again.ID) || mias.told.Seq != 3 || mias.told.Sender == nil || mias.told.Sender.Name != "Mia" {
+	if mias := nextEvent(t, told); mias.told.Task != string(again.ID) || mias.told.Seq != 3 || mias.told.Sender != mia {
 		t.Errorf("the second event = %+v, want mia's turn", mias)
 	}
 	if later := nextEvent(t, s.followSession(member, first.ContextID, second.id)); later.told.Task != string(again.ID) {
@@ -207,7 +207,7 @@ func TestSessionEvents(t *testing.T) {
 	// A queued turn has no output stream. Its record names the sender.
 	read := task(t, administering, behind.ID)
 	record, _ := read.Metadata[activity].(map[string]any)
-	if sender, _ := record["sender"].(map[string]any); sender["name"] != "Mia" || sender["subject"] != "mia" {
+	if sender, _ := record["sender"].(map[string]any); sender["name"] != "Mia" || sender["id"] != mia.ID {
 		t.Errorf("the record of the owner's turn names %v as its sender, want Mia", record["sender"])
 	}
 	// The record names the sender as the sender's latest message names it.
@@ -218,11 +218,15 @@ func TestSessionEvents(t *testing.T) {
 	if sender, _ := record["sender"].(map[string]any); sender["name"] != "Mia L." {
 		t.Errorf("the record of the owner's turn names %v as its sender after a rename, want Mia L.", record["sender"])
 	}
+	// Another window can still have the token from before.
+	if still := s.whoIs(owner); still.ID != mia.ID || still.Name != "Mia L." {
+		t.Errorf("by the older token, mia is %+v, want Mia L.", still)
+	}
 
 	// Every member of the space follows the session, and sees whose it is.
 	// Others do not see it.
 	sessionTold(t, s.followSession(member, first.ContextID, ""), func(session v1.Session) bool {
-		return session.Owner != nil && *session.Owner == (v1.Sender{Issuer: issuer.URL, Subject: "mia", Name: "Mia L."})
+		return session.Owner == v1.Principal{ID: mia.ID, Kind: v1.KindPerson, Name: "Mia L."}
 	})
 	if status, _ := s.requestAs(stranger, "GET", "/v1/sessions/"+first.ContextID+"/events", "", nil); status != http.StatusNotFound {
 		t.Errorf("a stranger follows the session: status %d, want 404", status)
@@ -239,7 +243,7 @@ func TestSessionEvents(t *testing.T) {
 	}
 }
 
-// Where callers do not sign in, a session's events have no sender.
+// Where callers do not sign in, the administrator sends every turn.
 func TestSessionEventsWithoutSigningIn(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
@@ -251,8 +255,8 @@ func TestSessionEventsWithoutSigningIn(t *testing.T) {
 	given.Tell("finished", finished)
 	eventually(t, "the task completes", func() bool { return task(t, remote, first.ID).Status.State == a2a.TaskStateCompleted })
 	next := tell(t, remote, saying(first.ContextID, "again"))
-	if event := nextEvent(t, told); event.name != "task" || event.told.Task != string(next.ID) || event.told.Seq != 2 || event.told.Sender != nil {
-		t.Errorf("the event = %+v, want the next turn without a sender", event)
+	if event := nextEvent(t, told); event.name != "task" || event.told.Task != string(next.ID) || event.told.Seq != 2 || event.told.Sender != *store.Admin.Shown() {
+		t.Errorf("the event = %+v, want the administrator's next turn", event)
 	}
 }
 

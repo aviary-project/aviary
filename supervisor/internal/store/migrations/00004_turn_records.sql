@@ -42,8 +42,7 @@ create table files (
     agent_id uuid not null references agents (id),
     -- The turn whose message named the file first.
     turn_id uuid references turns (id),
-    uploader_issuer text,
-    uploader_subject text,
+    uploader_id uuid not null references principals (id),
     name text not null,
     media_type text not null,
     size bigint not null,

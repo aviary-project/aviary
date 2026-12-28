@@ -14,12 +14,17 @@ function answering(respond: (request: Request) => Response) {
   return { send, requests };
 }
 
+const caller = {
+  id: "00000000-0000-0000-0000-000000000001",
+  kind: "admin",
+  name: "Administrator",
+  admin: true,
+} as const;
+
 test("asks the API at its address", async () => {
-  const { send, requests } = answering(() =>
-    Response.json({ kind: "anyone", admin: true }),
-  );
+  const { send, requests } = answering(() => Response.json(caller));
   const me = await new Api("https://aviary.example.com", send).me();
-  expect(me).toEqual({ kind: "anyone", admin: true });
+  expect(me).toEqual(caller);
   expect(requests.map((request) => request.url)).toEqual([
     "https://aviary.example.com/v1/me",
   ]);
@@ -84,6 +89,7 @@ test("lists the sessions of a space a page at a time", async () => {
       title: "Clean the build.",
       created_at: "2026-12-01T09:00:01Z",
       active_at: "2026-12-01T09:00:12.48Z",
+      owner: caller,
     },
   ];
   const { send, requests } = answering(() => Response.json({ sessions }));
@@ -112,6 +118,7 @@ test("passes literal search text, repeated statuses and the response filter befo
     agent: "review",
     title: "Review the queue",
     created_at: "2026-12-15T10:00:00Z",
+    owner: caller,
   };
   await api.sessions("team a", {
     before,

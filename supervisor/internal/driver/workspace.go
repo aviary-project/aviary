@@ -43,7 +43,7 @@ func (d *Driver) Idle() time.Duration {
 // sandbox, sandbox.ErrNoWorker if no worker has room for the sandbox, and
 // another error of waking it, such as sandbox.ErrCrashed or
 // sandbox.ErrOperating if another operation on it does not end in time.
-func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID, sender store.Person) (*Workspace, error) {
+func (d *Driver) Workspace(ctx context.Context, sessionID, sender uuid.UUID) (*Workspace, error) {
 	session, err := d.store.Session(ctx, sessionID)
 	if err != nil {
 		return nil, err

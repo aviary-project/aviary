@@ -49,7 +49,7 @@ type Work struct {
 	EndedAt   *time.Time
 	// CancelledBy asked last to stop the work, at CancelAt. The harness has
 	// until ConfirmBy to end it.
-	CancelledBy         Person
+	CancelledBy         uuid.UUID
 	CancelAt, ConfirmBy *time.Time
 }
 
@@ -57,7 +57,7 @@ const selectWork = `select w.session_id, w.stream_id, w.start_seq, w.id,
 	case when w.parent is not null then 'response' when w.child is not null then 'subagent' else 'terminal' end,
 	left(coalesce(w.title, ''), 300), left(coalesce(w.description, ''), 300), coalesce(w.child, ''), coalesce(w.terminal_id, ''),
 	coalesce(t.id, '00000000-0000-0000-0000-000000000000'), coalesce(t.seq, 0), w.state, coalesce(w.stop_reason, ''),
-	w.cancellable, w.started_at, w.ended_at, coalesce(w.cancel_issuer, ''), coalesce(w.cancel_subject, ''), w.cancel_at, w.confirm_by,
+	w.cancellable, w.started_at, w.ended_at, coalesce(w.cancelled_by, '00000000-0000-0000-0000-000000000000'), w.cancel_at, w.confirm_by,
 	case when w.parent is not null then coalesce((select bool_and(e.origin_id = w.origin_id) from session_work e
 		where e.session_id = w.session_id and e.parent is null and e.ended_at <= w.started_at
 		and e.ended_at > greatest(w.started_at - interval '1 minute', (select p.started_at from session_work p
@@ -73,7 +73,7 @@ func scanWork(row pgx.CollectableRow) (Work, error) {
 	var total *int64
 	var used Usage
 	err := row.Scan(&w.Session, &w.Stream, &w.Seq, &w.ID, &w.Kind, &w.Title, &w.Description, &w.Child, &w.Terminal, &w.Turn, &w.TurnSeq,
-		&w.State, &w.StopReason, &w.Cancellable, &w.StartedAt, &w.EndedAt, &w.CancelledBy.Issuer, &w.CancelledBy.Subject, &w.CancelAt, &w.ConfirmBy,
+		&w.State, &w.StopReason, &w.Cancellable, &w.StartedAt, &w.EndedAt, &w.CancelledBy, &w.CancelAt, &w.ConfirmBy,
 		&w.Continues, &total, &used.InputTokens, &used.OutputTokens, &used.ThoughtTokens, &used.CachedReadTokens, &used.CachedWriteTokens)
 	if total != nil {
 		used.TotalTokens, w.Usage = *total, &used

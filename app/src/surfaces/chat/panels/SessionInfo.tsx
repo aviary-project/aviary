@@ -11,6 +11,7 @@ import {
 } from "../../../client/api.ts";
 import { Panel } from "../../../shell/Panel.tsx";
 import { useApi } from "../../../shell/queries.ts";
+import { callerName } from "../../../shell/roles.ts";
 import { Section } from "../../../shell/Section.tsx";
 import { CopyButton } from "../../../ui/CopyButton.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
@@ -34,7 +35,8 @@ export function SessionInfo() {
   const session = useSuspenseQuery(sessionQuery(api, id)).data;
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   const agent = agents.find((other) => other.name === session.agent);
-  const { usage, owner, last_turn: last } = session;
+  const { usage, last_turn: last } = session;
+  const owner = callerName(session.owner);
   const servers = session.mcp_servers ?? [];
   const context = useContext(id);
   const readying = useReadying(id);
@@ -147,7 +149,7 @@ export function SessionInfo() {
               {owner && (
                 <>
                   <dt>Owner</dt>
-                  <dd>{owner.name ?? owner.subject}</dd>
+                  <dd>{owner}</dd>
                 </>
               )}
               {caller && (

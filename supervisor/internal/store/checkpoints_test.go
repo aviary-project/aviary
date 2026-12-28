@@ -383,7 +383,7 @@ func TestTurnCheckpointNotices(t *testing.T) {
 	expect(st.agentOf("opencode").ID)
 	st.request(id, writer, "approval.requested", `{"id":"1"}`)
 	expect(session)
-	if _, _, err := st.CancelTurn(ctx, id, store.Person{}, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, id, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	expect(session)
@@ -421,7 +421,7 @@ func TestHandoffDuringPreparation(t *testing.T) {
 	if running, err := st.SandboxCaller(ctx, session); err != nil || running.Parent != id || st.turn(id).StartedAt != nil {
 		t.Fatalf("authorized turn = %+v, %v", running, err)
 	}
-	if _, _, err := st.CancelTurn(ctx, id, store.Person{}, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, id, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := other.SandboxCaller(ctx, session); !errors.Is(err, store.ErrNotFound) {
@@ -518,7 +518,7 @@ func TestRunnerStartCancellation(t *testing.T) {
 	st.begin("opencode")
 	id, writer := st.dispatch().TurnID, uuid.New()
 	claimed := st.claim(id, writer)
-	if _, _, err := st.another().CancelTurn(ctx, id, store.Person{}, ""); err != nil {
+	if _, _, err := st.another().CancelTurn(ctx, id, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.GrantTurn(ctx, writer, claimed, st.grant(id), time.Minute); !errors.Is(err, store.ErrChanged) {
@@ -545,7 +545,7 @@ func TestConcurrentGrantAndCancel(t *testing.T) {
 			return
 		}
 		var err error
-		cancelled, _, err = other.CancelTurn(ctx, id, store.Person{}, "")
+		cancelled, _, err = other.CancelTurn(ctx, id, uuid.Nil)
 		if err != nil {
 			t.Error(err)
 		}
@@ -625,7 +625,7 @@ func TestStoppingRetainsTheGrantAndUnknownOutcome(t *testing.T) {
 	if _, err := st.RequestStop(ctx, turn.Checkpoint, store.StopDecision{Failure: failure, Deadline: time.Now().Add(time.Minute), ControlSeq: turn.Checkpoint.Revision()}); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("stale stop: %v", err)
 	}
-	if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, turn.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	other := st.another()
@@ -759,9 +759,9 @@ func TestHistoryFailureCards(t *testing.T) {
 	agent := st.agentOf("opencode")
 	session := st.sessionOf(agent.ID)
 	storetest.Exec(t, st.database, `insert into turns
-		(id, session_id, seq, state, ended_at, failure_reason, failure_message, failure_data)
-		select gen_random_uuid(), $1, n, 'failed', now(), 'harness_error', '오류', '{"info":"detail"}'::jsonb
-		from generate_series(2, 4) n`, session)
+		(id, session_id, seq, state, sender_id, ended_at, failure_reason, failure_message, failure_data)
+		select gen_random_uuid(), $1, n, 'failed', $2, now(), 'harness_error', '오류', '{"info":"detail"}'::jsonb
+		from generate_series(2, 4) n`, session, store.Admin.ID)
 
 	for _, details := range []bool{false, true} {
 		for count := 1; count <= 3; count++ {

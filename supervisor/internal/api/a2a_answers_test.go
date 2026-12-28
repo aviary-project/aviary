@@ -10,7 +10,6 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
 	"github.com/google/uuid"
 
-	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/events/memory"
@@ -33,7 +32,7 @@ func newRecordedTurn(t *testing.T) (context.Context, *store.Store, store.Turn, s
 
 func recordedTurnIn(t *testing.T, database string) (context.Context, *store.Store, store.Turn, store.TurnCheckpoint) {
 	t.Helper()
-	ctx := t.Context()
+	ctx := from(t.Context(), store.Admin)
 	st := storetest.Open(t, database)
 	space := storetest.Space(t, st, "default").ID
 	storetest.Put(t, st, store.LockedSpace.PutProvider, store.Provider{Space: space, Name: "provider", URL: "https://api.example.com/v1"})
@@ -45,7 +44,7 @@ func recordedTurnIn(t *testing.T, database string) (context.Context, *store.Stor
 
 func runningTurn(t *testing.T, ctx context.Context, st *store.Store) (store.Turn, store.TurnCheckpoint) {
 	t.Helper()
-	session, turn, _, err := st.CreateSession(ctx, agentOf(ctx).ID, uuid.New(), nil, 0, nil, store.Person{}, "")
+	session, turn, _, err := st.CreateSession(ctx, agentOf(ctx).ID, uuid.New(), nil, 0, nil, store.Admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +160,7 @@ func TestRecordedAnswer(t *testing.T) {
 	log := &observedLog{Log: lostAnnouncement{memory.New()}}
 	h := answerHandler(st, log)
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
-	send := func(message *a2a.Message) error {
+	send := func(ctx context.Context, message *a2a.Message) error {
 		t.Helper()
 		_, again, err := h.answer(ctx, message)
 		if again != nil {
@@ -173,11 +172,9 @@ func TestRecordedAnswer(t *testing.T) {
 		return a2a.NewMessageForTask(a2a.MessageRoleUser, task, a2a.NewTextPart(value))
 	}
 	msg := text("once")
-	h.callers.People = &auth.People{}
-	if err := send(msg); !errors.Is(err, errNotOwnContext) {
+	if err := send(from(ctx, alice), msg); !errors.Is(err, errNotOwnContext) {
 		t.Fatal(err)
 	}
-	h.callers.People = nil
 	if _, again, err := h.answer(ctx, text("unknown")); err != nil || again == nil {
 		t.Fatal(again, err)
 	}
@@ -189,7 +186,7 @@ func TestRecordedAnswer(t *testing.T) {
 	chosen.Extensions = []string{structuredinput.URI}
 	// Acceptance can race the stream read without changing its tail.
 	log.tail = func() {
-		if err := send(chosen); err != nil {
+		if err := send(ctx, chosen); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -201,12 +198,12 @@ func TestRecordedAnswer(t *testing.T) {
 		t.Fatal(waiting)
 	}
 	log.tail = nil
-	if err := send(chosen); err != nil {
+	if err := send(ctx, chosen); err != nil {
 		t.Fatal(err)
 	}
 	changed := text("once")
 	changed.ID = chosen.ID
-	if err := send(changed); err == nil {
+	if err := send(ctx, changed); err == nil {
 		t.Fatal("accepted a different message for the same ID")
 	}
 	action := func(id string) *a2a.Message {
@@ -214,20 +211,20 @@ func TestRecordedAnswer(t *testing.T) {
 		p.MediaType = a2uiType
 		return a2a.NewMessageForTask(a2a.MessageRoleUser, task, p, a2a.NewTextPart("once"))
 	}
-	if err := send(action("other")); err == nil {
+	if err := send(ctx, action("other")); err == nil {
 		t.Fatal("an unknown surface answered the first question")
 	}
-	if err := send(action("form")); err != nil {
+	if err := send(ctx, action("form")); err != nil {
 		t.Fatal(err)
 	}
 	open, err := st.OpenTurnRequests(ctx, turn.ID)
 	if err != nil || len(open) != 3 || !open[0].Waiting() || open[1].AnswerMessageID != chosen.ID || !open[2].Pending() {
 		t.Fatal(open, err)
 	}
-	if err := send(msg); err != nil {
+	if err := send(ctx, msg); err != nil {
 		t.Fatal(err)
 	}
-	if err := send(msg); err != nil {
+	if err := send(ctx, msg); err != nil {
 		t.Fatal(err)
 	}
 	savedRecord, err := storetest.ReadRecord(ctx, st, turn.ID)
@@ -240,7 +237,7 @@ func TestRecordedAnswer(t *testing.T) {
 	if _, err := st.FinishTurnRecord(ctx, writer, savedRecord.Checkpoint, nil, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner, Message: "lost"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := send(msg); !errors.Is(err, errTaskEnded) {
+	if err := send(ctx, msg); !errors.Is(err, errTaskEnded) {
 		t.Fatal(err)
 	}
 }

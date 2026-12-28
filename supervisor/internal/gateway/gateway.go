@@ -144,7 +144,7 @@ type Sources struct {
 
 // Tokens reads sealed credentials for endpoints using store.AuthUserToken.
 type Tokens interface {
-	Token(ctx context.Context, person store.Person) ([]byte, bool, error)
+	Token(ctx context.Context, principal uuid.UUID) ([]byte, bool, error)
 }
 
 // New returns the service. localhost, if not empty, is the host that sandboxes
@@ -156,7 +156,7 @@ func New(st *store.Store, localhost string, sources Sources) *Service {
 // sealedToken returns the session owner's token, or the reason for which a
 // request cannot carry it.
 func (s *Service) sealedToken(ctx context.Context, origin store.Origin) ([]byte, error) {
-	if origin.Owner.IsZero() || s.Tokens == nil || s.Keys == nil {
+	if origin.Identity == (store.Identity{}) || s.Tokens == nil || s.Keys == nil {
 		return nil, status.Error(codes.PermissionDenied, "the turn has no sender whose token the request may carry")
 	}
 	sealed, found, err := s.Tokens.Token(ctx, origin.Owner)
@@ -175,7 +175,7 @@ func (s *Service) userToken(ctx context.Context, origin store.Origin) (string, e
 	if err != nil {
 		return "", err
 	}
-	token, err := s.Keys.Open(sealed, origin.Owner.TokenPlace())
+	token, err := s.Keys.Open(sealed, store.TokenPlace(origin.Owner))
 	if err != nil {
 		return "", failed(ctx, "open the token of a turn's sender", err)
 	}
@@ -367,8 +367,8 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID uuid.UUID
 // logger returns a logger that names the turn, and its sender if it has one.
 func logger(origin store.Origin) *slog.Logger {
 	log := slog.With("turn", origin.TurnID, "session", origin.SessionID, "agent", origin.Agent, "space", origin.Space)
-	if !origin.Owner.IsZero() {
-		log = log.With("user", origin.Owner.Subject, "issuer", origin.Owner.Issuer)
+	if person := origin.Identity; person != (store.Identity{}) {
+		log = log.With("user", person.Subject, "issuer", person.Issuer)
 	}
 	return log
 }

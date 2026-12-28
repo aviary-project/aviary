@@ -620,7 +620,7 @@ func givenUpParent(t *testing.T, delayed bool) {
 	output := i.holdSessionEvents()
 	d, stop := i.supervisor()
 	session := i.session(store.Agent{})
-	session.Owner = store.Person{Issuer: "local", Subject: "alice"}
+	session.Owner = i.principal("alice").ID
 	turn := i.send(d, session, "start a child")
 	given := i.service.Turn(t)
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
@@ -812,7 +812,7 @@ func TestDispatchReusesBackgroundPlace(t *testing.T) {
 	output := i.holdSessionEvents()
 	d, stop := i.supervisor()
 	a := i.session(store.Agent{})
-	a.Owner = store.Person{Issuer: "local", Subject: "alice"}
+	a.Owner = i.principal("alice").ID
 	b := &store.Session{AgentID: a.AgentID, Owner: a.Owner}
 
 	warm := i.send(d, b, "warm up")
@@ -960,7 +960,7 @@ func delayedParent(t *testing.T, child bool) {
 		Space: i.space, Name: "models", URL: "https://models.example.com/v1", APIKey: store.Credential{Plain: "sk-1"},
 	})
 	agent := storetest.Put(t, i.store, store.LockedSpace.PutAgent, store.Agent{Space: i.space, Name: "agent", Harness: "opencode", Provider: "models", Model: "model"})
-	session := &store.Session{AgentID: agent.ID}
+	session := &store.Session{AgentID: agent.ID, Owner: store.Admin.ID}
 	d, stop := i.supervisor()
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	send := func(work int64, turn uuid.UUID, name, data string) {
@@ -1000,7 +1000,7 @@ func delayedParent(t *testing.T, child bool) {
 		t.Error("attributed possible parent response to child", caller, err)
 	}
 	if child {
-		in := store.Submission{AgentID: agent.ID, Delegation: first.Delegate()}
+		in := store.Submission{AgentID: agent.ID, Sender: store.Admin, Delegation: first.Delegate()}
 		if _, _, _, err := i.store.Submit(ctx, uuid.New(), in, store.Limits{}); !errors.Is(err, store.ErrDelegation) {
 			t.Fatalf("accepted a new delegation for A after B exited: %v", err)
 		}

@@ -51,7 +51,7 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.mu.Unlock()
 	if answer == nil {
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"kind": "anyone", "admin": true}`)
+		io.WriteString(w, `{"id": "00000000-0000-0000-0000-000000000001", "kind": "admin", "name": "Administrator", "admin": true}`)
 		return
 	}
 	answer(w, r)

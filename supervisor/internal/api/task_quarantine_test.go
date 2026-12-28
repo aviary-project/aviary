@@ -107,7 +107,7 @@ func TestTaskQuarantineCommit(t *testing.T) {
 				case <-time.After(time.Millisecond):
 				}
 			}
-			_, other, _, err := st.CreateSession(ctx, agentOf(ctx).ID, uuid.New(), nil, 0, nil, store.Person{}, "")
+			_, other, _, err := st.CreateSession(ctx, agentOf(ctx).ID, uuid.New(), nil, 0, nil, store.Admin.ID)
 			if err != nil || !other.StatusChangedAt.After(*before.Status.Timestamp) || !other.StatusChangedAt.Before(deadline) {
 				t.Fatal(other, err)
 			}
@@ -256,7 +256,7 @@ func TestTaskQuarantineTime(t *testing.T) {
 			}
 			// Place a second task strictly between stopping and quarantine.
 			<-time.After(time.Until(cutoff))
-			queued, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Person{}, "", 0)
+			queued, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Admin.ID, 0)
 			if err != nil {
 				t.Fatal(err)
 			}

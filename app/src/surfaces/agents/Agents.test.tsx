@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { exampleFetch } from "../../example/fetch.ts";
-import { agents, providers } from "../../example/installation.ts";
+import { agents, me, providers } from "../../example/installation.ts";
 import { accessToken } from "../../example/provider.ts";
 import { sessions } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
@@ -636,6 +636,7 @@ test("pages through a busy agent's sessions without losing the agent filter", as
               title: "First imported session",
               active_at: at,
               created_at: at,
+              owner: me,
             },
           ]
         : Array.from({ length: 50 }, (_, i) => ({
@@ -645,6 +646,7 @@ test("pages through a busy agent's sessions without losing the agent filter", as
             title: "Call " + i,
             active_at: at,
             created_at: at,
+            owner: me,
           })),
     });
   };

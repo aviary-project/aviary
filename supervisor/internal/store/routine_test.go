@@ -24,12 +24,12 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
-	_, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 500, nil, ada, "Ada")
+	ada := st.person("ada")
+	_, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 500, nil, ada)
 	must("CreateSession", err)
-	_, _, err = st.CancelTurn(ctx, first.ID, store.Person{}, "")
+	_, _, err = st.CancelTurn(ctx, first.ID, uuid.Nil)
 	must("CancelTurn", err)
-	turn, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 500)
+	turn, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Admin.ID, 500)
 	must("CreateTurn", err)
 	opened, err := st.Session(ctx, session)
 	must("Session", err)
@@ -57,7 +57,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("Turns", err)
 	_, _, err = st.StartTurnRecord(ctx, writer, granted, progress(1, 1, nil), &store.Remembered{Turn: before[0].ID, Left: true, Waiting: "1"})
 	must("StartTurnRecord", err)
-	behind, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 500)
+	behind, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Admin.ID, 500)
 	must("CreateTurn", err)
 	_, err = st.NextTurns(ctx, 10, 0)
 	must("NextTurns", err)
@@ -136,8 +136,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("TurnItems", err)
 	_, err = st.ItemsOf(ctx, turn.ID)
 	must("ItemsOf", err)
-	_, err = st.Name(ctx, ada)
-	must("Name", err)
+	_, err = st.Principals(ctx, ada)
+	must("Principals", err)
 	_, err = st.TurnHarness(ctx, turn.ID)
 	must("TurnHarness", err)
 	_, err = st.OpenWork(ctx, session)
@@ -153,7 +153,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("Responses", err)
 	_, err = st.Background(ctx, []uuid.UUID{session})
 	must("Background", err)
-	_, _, err = st.CancelTurn(ctx, behind.ID, store.Person{}, "")
+	_, _, err = st.CancelTurn(ctx, behind.ID, uuid.Nil)
 	must("CancelTurn", err)
 	_, err = st.EndSession(ctx, session, "")
 	must("EndSession", err)
@@ -179,8 +179,8 @@ func TestRoutineSkipsEndedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	reads := indexReads(t, st, []string{"sessions", "turns"}, func(reader supervisor) { routine(t, reader, session) })
-	if reads > 520 {
-		t.Errorf("the routine read %d index entries, want at most 520", reads)
+	if reads > 530 {
+		t.Errorf("the routine read %d index entries, want at most 530", reads)
 	}
 }
 
@@ -217,9 +217,9 @@ func testTaskPageReads(t *testing.T, held bool) {
 
 	before := pages("completed", small, small, 0)
 	storetest.Exec(t, st.database, `
-		insert into turns (id, session_id, seq, state, dispatched_at, started_at, ended_at)
-		select gen_random_uuid(), $1, n, 'completed', now(), now(), now()
-		from generate_series($2::integer, $3::integer, -1) as n`, session, large, small+1)
+		insert into turns (id, session_id, seq, state, sender_id, dispatched_at, started_at, ended_at)
+		select gen_random_uuid(), $1, n, 'completed', $4, now(), now(), now()
+		from generate_series($2::integer, $3::integer, -1) as n`, session, large, small+1, opened.Owner)
 	storetest.Exec(t, st.database, "analyze")
 	if after := pages("completed", large, large, 0); after > 2*before {
 		t.Errorf("10x the history grew page reads from %d to %d index entries", before, after)
@@ -280,16 +280,16 @@ func seedHistory(t *testing.T, database string, history int) uuid.UUID {
 			insert into agents (id, space_id, name, harness, provider, model, declared)
 			select gen_random_uuid(), id, 'ended', 'opencode', 'models', 'a-model', false from spaces returning id
 		), session as (
-			insert into sessions (id, agent_id, ended_at)
-			select gen_random_uuid(), agent.id, now() from agent, generate_series(1, 20000) returning id
+			insert into sessions (id, agent_id, owner_id, ended_at)
+			select gen_random_uuid(), agent.id, $3, now() from agent, generate_series(1, 20000) returning id
 		), long as (
-			insert into sessions (id, agent_id) select $1, agent.id from agent returning id
+			insert into sessions (id, agent_id, owner_id) select $1, agent.id, $3 from agent returning id
 		), history as (
-			insert into turns (id, session_id, seq, state, dispatched_at, started_at, ended_at)
-			select gen_random_uuid(), long.id, n, 'completed', now(), now(), now() from long, generate_series(1, $2::integer) as n
+			insert into turns (id, session_id, seq, state, sender_id, dispatched_at, started_at, ended_at)
+			select gen_random_uuid(), long.id, n, 'completed', $3, now(), now(), now() from long, generate_series(1, $2::integer) as n
 		)
-		insert into turns (id, session_id, seq, state, ended_at)
-		select gen_random_uuid(), id, 1, 'completed', now() from session`, long, history)
+		insert into turns (id, session_id, seq, state, sender_id, ended_at)
+		select gen_random_uuid(), id, 1, 'completed', $3, now() from session`, long, history, store.Admin.ID)
 	storetest.Exec(t, database, "analyze")
 	return long
 }

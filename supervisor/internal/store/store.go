@@ -325,47 +325,12 @@ type Session struct {
 	// session: 0 for a session that a client opened.
 	Parent, Root uuid.UUID
 	Depth        int
-	// Owner is the person or service that opened the session where callers
-	// sign in. It is zero for a session opened where they do not.
-	Owner Person
+	// Owner is the principal that opened the session.
+	Owner uuid.UUID
 	// Usage is the sum of the token usage of the session's turns and
 	// responses that have ended. A kind that only some harnesses report is
 	// nil until one reports it.
 	Usage Usage
-}
-
-// Person is a person or a service with a token of one of the installation's
-// identity providers: its issuer, and its subject there. It owns sessions,
-// sends their turns, and cancels them.
-type Person struct {
-	Issuer, Subject string
-}
-
-func storedPerson(issuer, subject *string) Person {
-	if issuer == nil || subject == nil {
-		return Person{}
-	}
-	return Person{Issuer: *issuer, Subject: *subject}
-}
-
-// IsZero reports whether the person is no one.
-func (p Person) IsZero() bool {
-	return p.Subject == ""
-}
-
-// TokenPlace is where the person's token is kept: a token that was sealed
-// for it opens only there.
-func (p Person) TokenPlace() string {
-	return "tokens/" + p.Issuer + "\n" + p.Subject
-}
-
-// nullable returns the person's issuer and subject as the columns hold
-// them: null for no one.
-func (p Person) nullable() (*string, *string) {
-	if p.IsZero() {
-		return nil, nil
-	}
-	return &p.Issuer, &p.Subject
 }
 
 // RootID returns the first session of the session's chain: the session
@@ -417,10 +382,10 @@ type Turn struct {
 	Failure    *Failure
 	Usage      *Usage
 	// Sender copies the session owner for history and queue ordering.
-	Sender Person
-	// CancelledBy is the person or service that first asked the turn to
-	// stop, where callers sign in. It is zero if no one did.
-	CancelledBy      Person
+	Sender uuid.UUID
+	// CancelledBy is the principal that first asked the turn to stop, or
+	// uuid.Nil if none did.
+	CancelledBy      uuid.UUID
 	RecordIncomplete bool
 	// ForgottenAt is when the Supervisor learned that the agent no longer
 	// remembers the turn, as after the session's sandbox went back to an

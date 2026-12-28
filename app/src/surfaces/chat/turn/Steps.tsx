@@ -22,6 +22,7 @@ import type {
   ToolCall,
 } from "../../../client/api.ts";
 import { useApi } from "../../../shell/queries.ts";
+import { callerName } from "../../../shell/roles.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useNow } from "../../../ui/now.ts";
@@ -587,7 +588,7 @@ export function Asked({ request }: { request: Approval }) {
     (option) => option.id === request.option_id,
   );
   const allowed = chosen?.kind?.startsWith("allow");
-  const by = request.answered_by?.name;
+  const by = callerName(request.answered_by);
   return (
     <div className={styles.step}>
       <span

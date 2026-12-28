@@ -2,7 +2,7 @@ import {
   type Kind,
   kinds,
   type Me,
-  type Person,
+  type Principal,
   type Role,
   type Session,
   type Space,
@@ -12,16 +12,21 @@ export function roleName(role: Role): string {
   return role === "editor" ? "Editor" : "Member";
 }
 
-export function isMe(me: Me, person: Person): boolean {
-  return person.issuer === me.issuer && person.subject === me.subject;
+export function isMe(me: Me, principal: Principal): boolean {
+  return principal.id === me.id;
 }
 
-export function owns(me: Me, session: Session): boolean {
-  return !!session.owner && isMe(me, session.owner);
+// The name of who did something, or nothing for no one and where no one signs
+// in: whatever is done there, the same administrator does.
+export function callerName(
+  principal: Principal | undefined,
+): string | undefined {
+  return principal?.kind === "admin" ? undefined : principal?.name;
 }
 
+// Whether the caller opened the session, and so writes there.
 export function actsIn(me: Me, session: Session): boolean {
-  return session.owner ? owns(me, session) : me.kind === "anyone";
+  return isMe(me, session.owner);
 }
 
 export function manages(me: Me, session: Session): boolean {

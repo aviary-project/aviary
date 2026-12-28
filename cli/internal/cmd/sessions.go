@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -27,12 +26,8 @@ func sessionsCommand(o *options) *cobra.Command {
 			if s.EndedAt != nil {
 				ended = s.EndedAt.Local().Format(time.DateTime)
 			}
-			owner := "-"
-			if s.Owner != nil {
-				owner = cmp.Or(s.Owner.Name, s.Owner.Subject)
-			}
 			rows = append(rows, []string{
-				s.ID, orNone(s.Title), owner, s.CreatedAt.Local().Format(time.DateTime), s.ActiveAt.Local().Format(time.DateTime),
+				s.ID, orNone(s.Title), s.Owner.Name, s.CreatedAt.Local().Format(time.DateTime), s.ActiveAt.Local().Format(time.DateTime),
 				last, orNone(s.Sandbox), ended,
 			})
 		}
@@ -77,7 +72,7 @@ func sessionsCommand(o *options) *cobra.Command {
 	list.Flags().IntVar(&limit, "limit", 20, "the most sessions to list, up to 100")
 	list.Flags().StringVar(&before, "before", "", "list the sessions after the one with this ID")
 	list.Flags().StringVar(&order, "order", "created", "created, for the sessions that began last first, or active, for those that were active last first")
-	list.Flags().BoolVar(&mine, "mine", false, "list only the sessions that you opened, where callers sign in")
+	list.Flags().BoolVar(&mine, "mine", false, "list only the sessions that you opened")
 	var title string
 	update := &cobra.Command{
 		Use:   "update SESSION",

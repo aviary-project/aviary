@@ -142,7 +142,7 @@ func (a *api) workspaceOf(r *http.Request, session store.Session) (*driver.Works
 	ctx := r.Context()
 	var workspace *driver.Workspace
 	err := a.aside(ctx, func() (err error) {
-		workspace, err = a.driver.Workspace(ctx, session.ID, personOf(ctx))
+		workspace, err = a.driver.Workspace(ctx, session.ID, principalOf(ctx).ID)
 		return err
 	})
 	if err != nil && workspace != nil {

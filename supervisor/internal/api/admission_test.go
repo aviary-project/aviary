@@ -16,15 +16,16 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
-	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/store"
 )
 
-func fromPerson(ctx context.Context, person store.Person) context.Context {
-	return context.WithValue(ctx, callerKey{}, &caller{person: &auth.Caller{Issuer: person.Issuer, Subject: person.Subject}})
+// from returns a context for a request of the principal, who may use every
+// space.
+func from(ctx context.Context, who store.Principal) context.Context {
+	return context.WithValue(ctx, callerKey{}, &caller{principal: who, admin: true})
 }
 
 func admissionAPI(size int64) *api {
@@ -33,23 +34,23 @@ func admissionAPI(size int64) *api {
 }
 
 var (
-	alice = store.Person{Issuer: "test", Subject: "alice"}
-	bob   = store.Person{Issuer: "test", Subject: "bob"}
+	alice = store.Principal{ID: uuid.New(), Kind: v1.KindPerson, Name: "alice"}
+	bob   = store.Principal{ID: uuid.New(), Kind: v1.KindPerson, Name: "bob"}
 )
 
 // hold takes so much of the limit for the person.
-func hold(t *testing.T, limit *capacity.Limit[store.Person], who store.Person, n int64) func() {
+func hold(t *testing.T, limit *capacity.Limit[uuid.UUID], who store.Principal, n int64) func() {
 	t.Helper()
-	free, err := limit.Acquire(t.Context(), who, n, 0)
+	free, err := limit.Acquire(t.Context(), who.ID, n, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return free
 }
 
-func full(t *testing.T, limit *capacity.Limit[store.Person], who store.Person, n int64) bool {
+func full(t *testing.T, limit *capacity.Limit[uuid.UUID], who store.Principal, n int64) bool {
 	t.Helper()
-	free, err := limit.Acquire(t.Context(), who, n, 0)
+	free, err := limit.Acquire(t.Context(), who.ID, n, 0)
 	if err == nil {
 		free()
 	}
@@ -58,9 +59,9 @@ func full(t *testing.T, limit *capacity.Limit[store.Person], who store.Person, n
 
 // sending passes a request to an agent, with a body of the size, through the
 // admission, and returns what refused it, if it did not get to do.
-func sending(t *testing.T, a *api, who store.Person, method string, size int64, do func(ctx context.Context)) (code string) {
+func sending(t *testing.T, a *api, who store.Principal, method string, size int64, do func(ctx context.Context)) (code string) {
 	t.Helper()
-	r := httptest.NewRequestWithContext(fromPerson(t.Context(), who), method, "/a2a/spaces/default/agents/test", nil)
+	r := httptest.NewRequestWithContext(from(t.Context(), who), method, "/a2a/spaces/default/agents/test", nil)
 	r.ContentLength = size
 	w := httptest.NewRecorder()
 	a.admit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { do(r.Context()) })).ServeHTTP(w, r)
@@ -304,7 +305,7 @@ func TestBodyAdmission(t *testing.T) {
 			t.Error("a body that waits has a place at work")
 		}
 		for _, other := range []struct {
-			who  store.Person
+			who  store.Principal
 			size int64
 		}{{bob, -1}, {bob, size}, {alice, 1}} {
 			code := sending(t, a, other.who, "POST", other.size, func(ctx context.Context) {
@@ -342,7 +343,7 @@ func TestDownloadAdmission(t *testing.T) {
 				t.Error("the file is in the wrong place")
 			}
 		})
-		alice, bob := fromPerson(t.Context(), alice), fromPerson(t.Context(), bob)
+		alice, bob := from(t.Context(), alice), from(t.Context(), bob)
 		for _, size := range []int64{8 << 20, -1} {
 			free, err := a.download(alice, size)
 			if err != nil {

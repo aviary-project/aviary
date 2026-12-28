@@ -51,7 +51,7 @@ import {
   useTalk,
   useTerminals,
 } from "../../shell/queries.ts";
-import { actsIn, isMe, manages } from "../../shell/roles.ts";
+import { actsIn, callerName, isMe, manages } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import {
   useArrangement,
@@ -501,7 +501,7 @@ export function Conversation() {
     left: left.get(turn.id),
     stoppedBy:
       turn.cancelled_by && !isMe(me, turn.cancelled_by)
-        ? (turn.cancelled_by.name ?? turn.cancelled_by.subject)
+        ? callerName(turn.cancelled_by)
         : undefined,
     onCancel: canStop ? stop : undefined,
     onAnswer: mine ? answer : undefined,
@@ -840,7 +840,8 @@ export function Conversation() {
         </p>
       ) : !mine ? (
         <p className={styles.closed}>
-          Only {session.owner?.name ?? "the owner"} can write in this session
+          Only {callerName(session.owner) ?? "the owner"} can write in this
+          session
         </p>
       ) : (
         <Composer

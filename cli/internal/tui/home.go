@@ -205,9 +205,6 @@ func whoIs(me v1.Me) string {
 		return mutedStyle.Render("No sign-in: every caller may do everything.")
 	}
 	who := "Signed in as " + headingStyle.Render(me.Name)
-	if me.Name == "" {
-		who = "Signed in as " + headingStyle.Render(me.Subject) + mutedStyle.Render(" at "+me.Issuer)
-	}
 	if me.Admin {
 		who += " · " + warnStyle.Render("administrator")
 	}
@@ -225,20 +222,14 @@ func roleOf(me v1.Me, space v1.Space) string {
 	return ""
 }
 
-// ownsSession reports whether the caller opened the session.
+// ownsSession reports whether the caller opened the session, and so may write
+// there.
 func ownsSession(me v1.Me, session v1.Session) bool {
-	return session.Owner != nil && session.Owner.Issuer == me.Issuer && session.Owner.Subject == me.Subject
-}
-
-func actsOn(me v1.Me, session v1.Session) bool {
-	if session.Owner == nil {
-		return me.Kind != "person"
-	}
-	return ownsSession(me, session)
+	return session.Owner.ID == me.ID
 }
 
 func manages(me v1.Me, session v1.Session) bool {
-	return me.Admin || actsOn(me, session)
+	return me.Admin || ownsSession(me, session)
 }
 
 // edits reports whether the caller may register what the space holds, but for what

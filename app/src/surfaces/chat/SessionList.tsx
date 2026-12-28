@@ -5,7 +5,7 @@ import { SquarePen } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ApiError, displayName, type Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
-import { actsIn } from "../../shell/roles.ts";
+import { actsIn, callerName } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { SpaceSwitcher } from "../../shell/SpaceSwitcher.tsx";
 import { Who } from "../../shell/Who.tsx";
@@ -257,8 +257,8 @@ export function SessionList({
                           <span>
                             {agent}
                             {!mine &&
-                              session.owner?.name &&
-                              ` · ${session.owner.name}`}
+                              callerName(session.owner) &&
+                              ` · ${callerName(session.owner)}`}
                           </span>
                           <time dateTime={session.active_at}>
                             {when(session.active_at)}

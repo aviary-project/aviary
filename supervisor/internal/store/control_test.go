@@ -115,7 +115,7 @@ func TestEndingWithAQuarantinedTurn(t *testing.T) {
 	if _, err := st.EndSession(ctx, turn.SessionID, ""); !errors.Is(err, store.ErrSessionBusy) {
 		t.Fatalf("end with a queued turn: %v", err)
 	}
-	if _, _, err := st.CancelTurn(ctx, behind.ID, store.Person{}, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, behind.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	ended, err := st.EndSession(ctx, turn.SessionID, "")
@@ -152,7 +152,7 @@ func TestFirstUnfinished(t *testing.T) {
 		}
 	}
 	check(first.Seq)
-	if _, _, err := st.CancelTurn(ctx, first.ID, store.Person{}, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, first.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	check(first.Seq + 1)
@@ -260,7 +260,7 @@ func TestStalledForWithCalledTurns(t *testing.T) {
 		{"one that has ended", func(st supervisor, call func(uuid.UUID) store.Turn) {
 			first, second := call(uuid.Nil), call(uuid.Nil)
 			for _, called := range []store.Turn{first, second} {
-				if _, _, err := st.CancelTurn(ctx, called.ID, store.Person{}, ""); err != nil {
+				if _, _, err := st.CancelTurn(ctx, called.ID, uuid.Nil); err != nil {
 					st.t.Fatal(err)
 				}
 			}
@@ -269,7 +269,7 @@ func TestStalledForWithCalledTurns(t *testing.T) {
 		}, 20 * time.Minute},
 		{"one that ended before", func(st supervisor, call func(uuid.UUID) store.Turn) {
 			called := call(uuid.Nil)
-			if _, _, err := st.CancelTurn(ctx, called.ID, store.Person{}, ""); err != nil {
+			if _, _, err := st.CancelTurn(ctx, called.ID, uuid.Nil); err != nil {
 				st.t.Fatal(err)
 			}
 			storetest.Age(st.t, st.database, 3*time.Hour, called.ID)
@@ -287,7 +287,7 @@ func TestStalledForWithCalledTurns(t *testing.T) {
 			caller := st.running(st.session())
 			c.arrange(st, func(target uuid.UUID) store.Turn {
 				st.t.Helper()
-				in := store.Submission{SessionID: target, Delegation: caller.Delegate()}
+				in := store.Submission{SessionID: target, Sender: store.Admin, Delegation: caller.Delegate()}
 				if target == uuid.Nil {
 					in.AgentID = caller.AgentID
 				}

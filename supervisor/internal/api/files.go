@@ -80,7 +80,7 @@ func (a *api) uploadFile(w http.ResponseWriter, r *http.Request) error {
 	if err := a.stayOpen(ctx); err != nil {
 		return err
 	}
-	file, err := a.driver.CreateFile(ctx, agent, name, mediaType(r.Header.Get("Content-Type")), r.ContentLength, personOf(ctx))
+	file, err := a.driver.CreateFile(ctx, agent, name, mediaType(r.Header.Get("Content-Type")), r.ContentLength, principalOf(ctx).ID)
 	switch {
 	case errors.Is(err, driver.ErrLengthRequired):
 		return errLengthRequired
@@ -113,7 +113,7 @@ func (a *api) downloadFile(w http.ResponseWriter, r *http.Request) error {
 	if err := a.mayIn(ctx, file.SpaceID, memberRole); err != nil {
 		return err
 	}
-	if who := personOf(ctx); file.SessionID == nil && !who.IsZero() && who != file.Uploader {
+	if file.SessionID == nil && file.Uploader != principalOf(ctx).ID {
 		return errNotFound
 	}
 	done, err := a.download(ctx, file.Size)
@@ -159,7 +159,7 @@ func (a *api) downloadFile(w http.ResponseWriter, r *http.Request) error {
 // same session named, in session. The part then names the file by its path.
 func (h a2aHandler) filesOf(ctx context.Context, message *a2a.Message, session uuid.UUID) ([]uuid.UUID, error) {
 	agent := agentOf(ctx)
-	sender := personOf(ctx)
+	sender := principalOf(ctx).ID
 	var named []uuid.UUID
 	for _, part := range message.Parts {
 		switch content := part.Content.(type) {
@@ -180,7 +180,7 @@ func (h a2aHandler) filesOf(ctx context.Context, message *a2a.Message, session u
 				if *file.SessionID != session {
 					return nil, errNoFile
 				}
-			case !sender.IsZero() && file.Uploader != sender:
+			case file.Uploader != sender:
 				return nil, errNoFile
 			default:
 				named = append(named, id)

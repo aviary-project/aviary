@@ -224,7 +224,7 @@ func (i *installation) call(driver *Driver, caller store.Turn, target *store.Ses
 	i.t.Helper()
 	i.eventually("the caller runs", func() bool { return i.turn(caller.ID).StartedAt != nil })
 	called, err := driver.Accept(ctx, store.Submission{
-		AgentID: target.AgentID, SessionID: target.ID, Message: sent("for the caller"), Sender: target.Owner,
+		AgentID: target.AgentID, SessionID: target.ID, Message: sent("for the caller"), Sender: store.Principal{ID: target.Owner},
 		Delegation: caller.Delegate(), Waiter: caller.SessionID,
 	})
 	if err != nil {
@@ -404,7 +404,7 @@ func TestProgressIsCheckedOnceItCanHaveStalled(t *testing.T) {
 	if step, _ := c.plan(r, d.config, time.Now()); step != cancelExecution {
 		t.Fatal(step)
 	}
-	if seen := i.turn(r.turn.ID); seen.CancelRequestedAt == nil || seen.CancelledBy != (store.Person{}) || seen.ID == uuid.Nil {
+	if seen := i.turn(r.turn.ID); seen.CancelRequestedAt == nil || seen.CancelledBy != uuid.Nil || seen.ID == uuid.Nil {
 		t.Fatalf("turn = %+v", seen)
 	}
 }

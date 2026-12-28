@@ -300,7 +300,7 @@ func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 	// the other user's place. It runs when the parent returns its own.
 	sent := saying("", "asynchronous")
 	queued := tell(t, remote, sent)
-	if accepted := checkDelegation(t, a, queued, head, head); accepted.ExecutionID != uuid.Nil || accepted.Sender.Subject != "alice" {
+	if accepted := checkDelegation(t, a, queued, head, head); accepted.ExecutionID != uuid.Nil || accepted.Sender.String() != a.whoIs(alice).ID {
 		t.Fatal("wrong queued child", accepted)
 	}
 	// Losing the initial response and changing the wait mode must not
@@ -318,7 +318,7 @@ func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 	}
 	probe.Tell("started", started)
 	pending, err := a.store.NextTurns(t.Context(), 10, 0)
-	if err != nil || len(pending) != 1 || pending[0].TurnID.String() != string(queued.ID) || pending[0].Sender.Subject != "alice" {
+	if err != nil || len(pending) != 1 || pending[0].TurnID.String() != string(queued.ID) || pending[0].Sender.String() != a.whoIs(alice).ID {
 		t.Fatalf("pending %+v, %v", pending, err)
 	}
 	running.Tell("finished", finished)

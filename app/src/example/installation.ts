@@ -6,6 +6,7 @@ import {
   kinds,
   type McpServer,
   type Me,
+  type Principal,
   type Provider,
   type SecretStore,
   type Space,
@@ -14,11 +15,16 @@ import {
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { issuer } from "./provider.ts";
 
-export const me: Me = {
+export const ada: Principal = {
+  id: "0199e2b4-6a10-7c31-8f02-5d6b1f0e8c3a",
   kind: "person",
+  name: "Ada Kim",
+};
+
+export const me: Me = {
+  ...ada,
   issuer,
   subject: "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13",
-  name: "Ada Kim",
   admin: false,
   roles: {
     default: "member",

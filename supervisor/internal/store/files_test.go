@@ -17,7 +17,7 @@ func TestFiles(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
+	ada := st.person("ada")
 	file := func() uuid.UUID {
 		t.Helper()
 		id := uuid.New()
@@ -30,7 +30,7 @@ func TestFiles(t *testing.T) {
 	}
 	named, also, left := file(), file(), file()
 
-	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, ada, "", named, also)
+	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, ada, named, also)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestFiles(t *testing.T) {
 		t.Errorf("the file that no message names = %+v", got)
 	}
 	// A file that a turn has taken is not taken again.
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), session.ID, nil, ada, "", 0, named); !errors.Is(err, store.ErrFileTaken) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), session.ID, nil, ada, 0, named); !errors.Is(err, store.ErrFileTaken) {
 		t.Errorf("CreateTurn that names a taken file = %v, want ErrFileTaken", err)
 	}
 

@@ -41,7 +41,7 @@ func TestWorkerRoomForDifferentHarnesses(t *testing.T) {
 	d := i.driverWithLog(i.log)
 	pool := &mixedPool{Sandboxes: i.service}
 	d.sandboxes = pool
-	alice := store.Person{Issuer: "test", Subject: "alice"}
+	alice := i.principal("alice")
 	send := func(agent, session uuid.UUID) store.Turn {
 		t.Helper()
 		turn, err := d.Accept(ctx, store.Submission{AgentID: agent, SessionID: session, Message: sent("hello"), Sender: alice})
@@ -87,7 +87,7 @@ func TestWorkerRoomAcrossSupervisors(t *testing.T) {
 	i.start(second)
 	send := func(d *Driver, subject string) store.Turn {
 		t.Helper()
-		turn, err := d.Accept(ctx, store.Submission{AgentID: agent, SessionID: uuid.Nil, Message: sent("hello"), Sender: store.Person{Issuer: "issuer", Subject: subject}})
+		turn, err := d.Accept(ctx, store.Submission{AgentID: agent, SessionID: uuid.Nil, Message: sent("hello"), Sender: i.principal(subject)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,29 +124,29 @@ func TestWorkspaceAndResumeShareWorkerPlaces(t *testing.T) {
 	i, d, session := runningSandbox(t)
 	i.service.Room(2)
 	other := New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
-	who := store.Person{Issuer: "test", Subject: "alice"}
-	first, err := d.Workspace(ctx, session.ID, who)
+	who := i.principal("alice")
+	first, err := d.Workspace(ctx, session.ID, who.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := other.Workspace(ctx, session.ID, who)
+	second, err := other.Workspace(ctx, session.ID, who.ID)
 	if err != nil {
 		first.Close()
 		t.Fatal(err)
 	}
 	first.Close()
 	next := i.sendAs(d, session.AgentID, who).SessionID
-	_, _, err = other.usePlace(ctx, who, next, "", true)
+	_, _, err = other.usePlace(ctx, who.ID, next, "", true)
 	second.Close()
 	if !errors.Is(err, sandbox.ErrNoWorker) {
 		t.Fatalf("resume took the last place: %v", err)
 	}
-	_, release, err := d.usePlace(ctx, who, next, "", true)
+	_, release, err := d.usePlace(ctx, who.ID, next, "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	if ws, err := other.Workspace(ctx, session.ID, who); !errors.Is(err, sandbox.ErrNoWorker) {
+	if ws, err := other.Workspace(ctx, session.ID, who.ID); !errors.Is(err, sandbox.ErrNoWorker) {
 		if ws != nil {
 			ws.Close()
 		}
@@ -154,7 +154,7 @@ func TestWorkspaceAndResumeShareWorkerPlaces(t *testing.T) {
 	}
 }
 
-func (i *installation) sendAs(d *Driver, agent uuid.UUID, sender store.Person) store.Turn {
+func (i *installation) sendAs(d *Driver, agent uuid.UUID, sender store.Principal) store.Turn {
 	i.t.Helper()
 	turn, err := d.Accept(ctx, store.Submission{AgentID: agent, Message: sent("new"), Sender: sender})
 	if err != nil {
@@ -175,7 +175,7 @@ func reclaimSenderPlace(t *testing.T, handoff bool) {
 	i.service.KeepProcesses()
 	d, stop := i.supervisor()
 	agent := i.session(store.Agent{}).AgentID
-	alice := store.Person{Issuer: "test", Subject: "alice"}
+	alice := i.principal("alice")
 	first := i.sendAs(d, agent, alice)
 	a := i.service.TurnWith(t, first.ID.String())
 	a.Tell("started", started)
@@ -188,7 +188,7 @@ func reclaimSenderPlace(t *testing.T, handoff bool) {
 	b.Tell("started", started)
 	b.Tell("approval.requested", asks)
 	i.eventually("second turn waiting", func() bool { return i.turn(second.ID).WaitingSince != nil })
-	idle, err := i.store.ReclaimableSandboxes(ctx, 8, alice)
+	idle, err := i.store.ReclaimableSandboxes(ctx, 8, alice.ID)
 	if err != nil || len(idle) != 1 || idle[0].SessionID != second.SessionID || i.service.State(a.Sandbox) != sandbox.Asleep {
 		t.Fatalf("expected only the second sandbox to be reclaimable: %v, %v", idle, err)
 	}
@@ -229,7 +229,7 @@ func TestSleepingTurnReacquiresWorkerOnHandoff(t *testing.T) {
 	i.service.KeepProcesses()
 	d, stop := i.supervisor()
 	agent := i.session(store.Agent{}).AgentID
-	alice := store.Person{Issuer: "test", Subject: "alice"}
+	alice := i.principal("alice")
 	first := i.sendAs(d, agent, alice)
 	g := i.service.TurnWith(t, first.ID.String())
 	g.Tell("started", started)
@@ -246,7 +246,7 @@ func TestSleepingTurnReacquiresWorkerOnHandoff(t *testing.T) {
 	d = New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
 	i.start(d)
 	i.answer(first.ID, "1", nil)
-	probe := i.sendAs(d, agent, store.Person{Issuer: "test", Subject: "bob"})
+	probe := i.sendAs(d, agent, i.principal("bob"))
 	other := i.service.TurnWith(t, probe.ID.String())
 	other.Tell("started", started)
 	if state := i.service.State(g.Sandbox); state != sandbox.Asleep {
@@ -291,7 +291,7 @@ func TestWaitsForSenderOrWorker(t *testing.T) {
 	i.service.Room(4)
 	// Nothing dispatches by itself.
 	d := New(i.config, i.service, i.store, i.events, metrics.New(nil))
-	alice := store.Person{Issuer: "test", Subject: "alice"}
+	alice := i.principal("alice")
 	agent := i.session(store.Agent{}).AgentID
 	for n, want := range []string{v1.WaitsForWorker, v1.WaitsForWorker, v1.WaitsForSender} {
 		turn, err := d.Accept(ctx, store.Submission{AgentID: agent, Message: sent("work"), Sender: alice})
@@ -317,13 +317,12 @@ func TestWaitsForSenderOrWorker(t *testing.T) {
 
 func TestPlacementDoesNotHoldLocksAcrossCreate(t *testing.T) {
 	t.Parallel()
-	bob := store.Person{Issuer: "test", Subject: "bob"}
-	i, first, awake := runningSandboxAs(t, bob)
+	i, first, awake := runningSandboxAs(t, "bob")
 	i.service.Room(2)
 	blocked := blockedCreation{i.service, make(chan uuid.UUID, 1), make(chan struct{})}
 	first.sandboxes = blocked
-	alice := store.Person{Issuer: "test", Subject: "alice"}
-	spare := i.idleAs(alice)
+	alice, bob := i.principal("alice"), i.principal("bob")
+	spare := i.idleAs(alice.ID)
 	cold, err := first.Accept(ctx, store.Submission{AgentID: awake.AgentID, SessionID: uuid.Nil, Message: sent("cold"), Sender: alice})
 	if err != nil {
 		t.Fatal(err)
@@ -338,7 +337,7 @@ func TestPlacementDoesNotHoldLocksAcrossCreate(t *testing.T) {
 	other := New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
 	timed, cancel := context.WithTimeout(ctx, placing/2)
 	defer cancel()
-	if token, err := other.store.ReserveWorkerPlace(timed, alice, spare.ID, nil, 1, time.Minute); token != uuid.Nil || !errors.Is(err, store.ErrWorkerLimit) {
+	if token, err := other.store.ReserveWorkerPlace(timed, alice.ID, spare.ID, nil, 1, time.Minute); token != uuid.Nil || !errors.Is(err, store.ErrWorkerLimit) {
 		t.Fatal("reservation during create", token, err)
 	}
 	if _, err := other.Accept(timed, store.Submission{AgentID: awake.AgentID, SessionID: cold.SessionID, Message: sent("next"), Sender: alice}); err != nil {
@@ -362,8 +361,8 @@ func TestClosedWorkspacesLeaveRoomAcrossSupervisors(t *testing.T) {
 	i.service.Room(4)
 	a := i.driverWithLog(i.log)
 	b := New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
-	alice := store.Person{Issuer: "test", Subject: "alice"}
-	bob := store.Person{Issuer: "test", Subject: "bob"}
+	alice := i.principal("alice")
+	bob := i.principal("bob")
 	var sessions [4]uuid.UUID
 	for j := range sessions {
 		id := i.idle().ID
@@ -375,7 +374,7 @@ func TestClosedWorkspacesLeaveRoomAcrossSupervisors(t *testing.T) {
 	agent := i.session(store.Agent{}).AgentID
 	for pass := range 3 {
 		for _, id := range sessions {
-			ws, err := a.Workspace(ctx, id, alice)
+			ws, err := a.Workspace(ctx, id, alice.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -389,7 +388,7 @@ func TestClosedWorkspacesLeaveRoomAcrossSupervisors(t *testing.T) {
 		if i.turn(z.ID).State == store.TurnQueued {
 			idle, err := b.store.IdleSandboxes(ctx, 4)
 			t.Errorf("pass %d: Bob queued after Alice closed all four workspaces, reclaimable %d, error %v", pass, len(idle), err)
-			if _, err := b.Cancel(ctx, z.ID, bob, ""); err != nil {
+			if _, err := b.Cancel(ctx, z.ID, bob.ID); err != nil {
 				t.Fatal(err)
 			}
 			continue
@@ -409,11 +408,11 @@ func TestReservationDuringBlockedRead(t *testing.T) {
 	t.Parallel()
 	i, d, session := runningSandbox(t)
 	d.store = storetest.Open(t, i.database+"?pool_max_conns=4")
-	alice := store.Person{Issuer: "test", Subject: "alice"}
-	asked := store.ByPerson(ctx, alice, time.Now)
+	alice := i.principal("alice")
+	asked := store.ByPrincipal(ctx, alice.ID, time.Now)
 	const lease = time.Second
 	until := time.Now().Add(lease)
-	token, err := d.store.ReserveWorkspace(asked, alice, session.ID, session.SandboxUID, 4, lease)
+	token, err := d.store.ReserveWorkspace(asked, alice.ID, session.ID, session.SandboxUID, 4, lease)
 	if err != nil || token == uuid.Nil {
 		t.Fatal(token, err)
 	}
@@ -457,7 +456,7 @@ func TestReclaimDuringBlockedRead(t *testing.T) {
 	d.store = storetest.Open(t, i.database+"?pool_max_conns=4")
 	s := blockedSleep{i.service, make(chan string, 1), make(chan struct{})}
 	d.sandboxes = s
-	asked := store.ByPerson(ctx, store.Person{Issuer: "test", Subject: "alice"}, time.Now)
+	asked := store.ByPrincipal(ctx, i.principal("alice").ID, time.Now)
 	made := make(chan bool, 1)
 	go func() { made <- d.makeRoom(asked) }()
 	s.expect(t, session.Sandbox)

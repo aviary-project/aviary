@@ -172,8 +172,8 @@ type queuedFor struct {
 func newChat(e *env, space v1.Space, agent v1.Agent, session v1.Session) *chatScreen {
 	ctx, stop := context.WithCancel(e.ctx)
 	// The first task can ask for approval before the first session event.
-	if me := e.me; session.ID == "" && me.Kind == "person" {
-		session.Owner = &v1.Sender{Issuer: me.Issuer, Subject: me.Subject, Name: me.Name}
+	if session.ID == "" {
+		session.Owner = e.me.Principal
 	}
 	input := textarea.New()
 	input.ShowLineNumbers = false
@@ -213,7 +213,7 @@ func (s *chatScreen) repaint() {
 }
 
 func (s *chatScreen) acts() bool {
-	return actsOn(s.env.me, s.session)
+	return ownsSession(s.env.me, s.session)
 }
 
 // over reports that the session has ended, or that its agent is gone, which
@@ -222,19 +222,10 @@ func (s *chatScreen) over() bool {
 	return s.session.EndedAt != nil || s.gone
 }
 
-// ownerOf returns the name of the session's owner, or empty if it is not
-// known.
-func ownerOf(session v1.Session) string {
-	if session.Owner == nil {
-		return ""
-	}
-	return cmpOr(session.Owner.Name, session.Owner.Subject)
-}
-
 // whose returns the owner's name as a possessive, such as "carol's", or
 // "its owner's".
 func whose(session v1.Session) string {
-	if name := ownerOf(session); name != "" {
+	if name := chat.NameOf(&session.Owner); name != "" {
 		return name + "'s"
 	}
 	return "its owner's"
@@ -792,7 +783,7 @@ func (s *chatScreen) cancelable() (*turnBlock, bool) {
 
 // own reports whether the turn is the person's.
 func (s *chatScreen) own(b *turnBlock) bool {
-	return b.issuer == s.env.me.Issuer && b.subject == s.env.me.Subject
+	return b.senderID == s.env.me.ID
 }
 
 // send sends what the input holds as a message.
@@ -817,7 +808,7 @@ func (s *chatScreen) send() tea.Cmd {
 	}
 	s.input.Reset()
 	s.recalling = 0
-	sent := &turnBlock{said: text, issuer: s.env.me.Issuer, subject: s.env.me.Subject, state: sending, changed: true}
+	sent := &turnBlock{said: text, senderID: s.env.me.ID, state: sending, changed: true}
 	s.put(sent)
 	st := streamOf(s.sendingOf(text), s.ctx.Done())
 	st.sent, st.text = sent, text
@@ -1152,7 +1143,7 @@ func (s *chatScreen) head(width int) string {
 	right := mutedStyle.Render("new") + " "
 	if s.session.ID != "" {
 		prefix := ""
-		if !s.acts() && s.session.Owner != nil {
+		if !s.acts() && chat.NameOf(&s.session.Owner) != "" {
 			prefix = mutedStyle.Render(whose(s.session) + " session · ")
 		}
 		right = prefix + sessionState(s.session, s.sandboxState(), s.window, false) + " "
@@ -1197,7 +1188,7 @@ func (s *chatScreen) bottom(width int) string {
 		return " " + mutedStyle.Render(text)
 	case !s.acts():
 		lead := "This session"
-		if name := ownerOf(s.session); name != "" {
+		if name := chat.NameOf(&s.session.Owner); name != "" {
 			lead = name + "'s session"
 		}
 		return " " + mutedStyle.Render(lead+": only its owner can write here")

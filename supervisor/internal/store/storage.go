@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
+
 	"aviary/supervisor/internal/store/internal/db"
 )
 
@@ -29,9 +31,9 @@ func (s *Store) WithStorageLimits(limits StorageLimits) *Store {
 	return &view
 }
 
-func (s *Store) allocateTurn(ctx context.Context, q *db.Queries, sender Person, records int64, preview []byte, lockQueue bool) error {
+func (s *Store) allocateTurn(ctx context.Context, q *db.Queries, sender uuid.UUID, records int64, preview []byte, lockQueue bool) error {
 	return storageResult(q.AllocateTurnStorage(ctx, db.AllocateTurnStorageParams{
-		Issuer: sender.Issuer, Subject: sender.Subject, Records: records, MaxRecords: s.storage.RecordBytes,
+		PrincipalID: sender, Records: records, MaxRecords: s.storage.RecordBytes,
 		ActionRate: s.storage.ActionsPerMinute, ByteRate: s.storage.BytesPerMinute,
 		Message: preview, LockQueue: lockQueue,
 	}))
@@ -60,7 +62,7 @@ const (
 	fileOverhead = 1024
 )
 
-func (s *Store) previewTurn(ctx context.Context, sender Person, message []byte) error {
+func (s *Store) previewTurn(ctx context.Context, sender uuid.UUID, message []byte) error {
 	if s.storage == (StorageLimits{}) || message == nil {
 		return nil
 	}

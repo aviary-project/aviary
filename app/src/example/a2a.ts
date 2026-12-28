@@ -8,7 +8,7 @@ import {
   displayName,
   type Message,
   type Part,
-  type Person,
+  type Principal,
   type Session,
   type SurfaceRequest,
   type Turn,
@@ -17,7 +17,7 @@ import {
 import { after, ended, type TurnEvent, unanswered } from "../client/turn.ts";
 import { asks, giveWork, takeWork } from "./background.ts";
 import { changed, happened, inUse } from "./events.ts";
-import { agentOf, id, me, sequence } from "./installation.ts";
+import { ada, agentOf, id, me, sequence } from "./installation.ts";
 import { serversOf, sessions, turns } from "./sessions.ts";
 import { work } from "./work.ts";
 
@@ -146,13 +146,12 @@ export function converse(url: URL, init?: RequestInit): Response | null {
     const session = sessions.find((s) => s.id === message.contextId);
     if (session && !actsIn(me, session))
       return refused(403, "Only the owner can send messages.");
-    const sender = { issuer: me.issuer!, subject: me.subject!, name: me.name };
     return stream(
       begin(
         { space: agent.space, agent: agent.name },
         message.contextId,
         message,
-        sender,
+        ada,
       ),
       init?.signal,
     );
@@ -184,7 +183,7 @@ export function converse(url: URL, init?: RequestInit): Response | null {
 
 // Sends the text to the session as another client would, by whom it says,
 // and returns the turn that it begins.
-export function say(session: string, text: string, by: Person): Turn {
+export function say(session: string, text: string, by: Principal): Turn {
   const of = sessions.find((other) => other.id === session)!;
   return begin(of, session, { parts: [{ text }] }, by);
 }
@@ -262,7 +261,7 @@ function begin(
   { space, agent }: Pick<Session, "space" | "agent">,
   context: string | undefined,
   { parts, metadata, referenceTaskIds }: Omit<Message, "messageId" | "role">,
-  sender: Person,
+  sender: Principal,
 ): Turn {
   let session = sessions.find((other) => other.id === context);
   if (!session) {
@@ -400,12 +399,11 @@ function answer(
   if (!turn || !request || !chosen) {
     return refused(400, "the task waits for no such answer");
   }
-  const person = { issuer: me.issuer!, subject: me.subject!, name: me.name };
   const answered = keep({
     ...turn,
     waiting: false,
     items: turn.items!.map((item) =>
-      item === request ? { ...request, answered_by: person } : item,
+      item === request ? { ...request, answered_by: ada } : item,
     ),
   });
   const allowed = chosen.kind?.startsWith("allow") ?? false;
@@ -572,7 +570,7 @@ async function run(turn: string, said: string, before?: Promise<void>) {
   // The example's one caller is who stops a turn.
   if (stopped.has(turn)) {
     happen(turn, "turn.cancelled", {
-      by: { issuer: me.issuer!, subject: me.subject!, name: me.name },
+      by: ada,
       execution: found(turn)?.started_at ? "granted" : "not_granted",
     });
   } else {

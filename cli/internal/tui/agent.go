@@ -11,6 +11,7 @@ import (
 	"charm.land/huh/v2"
 
 	v1 "aviary/api/v1"
+	"aviary/cli/internal/chat"
 	"aviary/cli/internal/client"
 )
 
@@ -153,7 +154,7 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		switch shortcut(msg) {
 		case "t":
 			if at := s.list.index(); at >= 0 {
-				if !actsOn(s.env.me, s.shown[at]) {
+				if !ownsSession(s.env.me, s.shown[at]) {
 					return refuse("only the session's owner can rename it.")
 				}
 				return push(titleForm(s.env, s.shown[at]))
@@ -270,7 +271,7 @@ func (s *agentScreen) show() {
 		if session.EndedAt != nil {
 			last = "ended"
 		}
-		cells = append(cells, []string{sandboxMark(session.Sandbox), session.Title, s.ownerCell(session), last, mutedStyle.Render(ago(lastActive(session))), mutedStyle.Render(when(session.CreatedAt)), mutedStyle.Render(sessionTokens(session))})
+		cells = append(cells, []string{sandboxMark(session.Sandbox), session.Title, ownerCell(s.env.me, session), last, mutedStyle.Render(ago(lastActive(session))), mutedStyle.Render(when(session.CreatedAt)), mutedStyle.Render(sessionTokens(session))})
 	}
 	s.list.setTable([]string{"", "Session", "Owner", "Last turn", "Last activity", "Created", "Tokens"}, cells, 1, ids)
 }
@@ -284,14 +285,12 @@ func sessionTokens(session v1.Session) string {
 }
 
 // ownerCell says who owns the session: "you" for the caller.
-func (s *agentScreen) ownerCell(session v1.Session) string {
-	switch {
-	case session.Owner == nil:
-		return ""
-	case ownsSession(s.env.me, session):
+func ownerCell(me v1.Me, session v1.Session) string {
+	owner := chat.NameOf(&session.Owner)
+	if owner != "" && ownsSession(me, session) {
 		return "you"
 	}
-	return ownerOf(session)
+	return owner
 }
 
 // lastActive returns when the session was last active: when its newest turn

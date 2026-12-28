@@ -52,8 +52,7 @@ type access struct {
 
 // source is whose requests share the places evenly.
 type source struct {
-	person  Person
-	sandbox uuid.UUID
+	principal, sandbox uuid.UUID
 }
 
 func newAccess(n int64) access {
@@ -81,13 +80,14 @@ type request struct {
 	reserve bool
 }
 
-// ByPerson returns a context for a request of the person. What it does in the
-// database waits for its turn and is not refused: the API limits how many
-// requests there are. since tells from when on the request is in line. If
-// that were each time that it uses the database, what needs one use, such as
-// a stream that looks for changes, would crowd out what needs ten.
-func ByPerson(ctx context.Context, who Person, since func() time.Time) context.Context {
-	return context.WithValue(ctx, requestKey{}, request{source: source{person: who}, since: since})
+// ByPrincipal returns a context for a request of the principal, or of uuid.Nil
+// for one that has no share of its own. What it does in the database waits for
+// its turn and is not refused: the API limits how many requests there are.
+// since tells from when on the request is in line. If that were each time that
+// it uses the database, what needs one use, such as a stream that looks for
+// changes, would crowd out what needs ten.
+func ByPrincipal(ctx context.Context, principal uuid.UUID, since func() time.Time) context.Context {
+	return context.WithValue(ctx, requestKey{}, request{source: source{principal: principal}, since: since})
 }
 
 // BySandbox returns a context for a request of the session's sandbox, before

@@ -30,9 +30,26 @@ var (
 	errUnknownReply = invalid("option_id must be one of the request's options")
 )
 
-// workShown returns the work as a response shows it. names holds the names
-// read so far.
-func (a *api) workShown(ctx context.Context, w store.Work, names map[store.Person]string) (v1.Work, error) {
+// workShown returns the work as a response shows it.
+func (a *api) workShown(ctx context.Context, w store.Work) (v1.Work, error) {
+	shown, err := a.worksShown(ctx, []store.Work{w})
+	if err != nil {
+		return v1.Work{}, err
+	}
+	return shown[0], nil
+}
+
+func (a *api) worksShown(ctx context.Context, works []store.Work) ([]v1.Work, error) {
+	people, err := a.principalsShown(ctx, each(works, func(w store.Work) uuid.UUID { return w.CancelledBy })...)
+	if err != nil {
+		return nil, err
+	}
+	return each(works, func(w store.Work) v1.Work { return workBy(w, people[w.CancelledBy]) }), nil
+}
+
+// workBy returns the work, which by asked to end if anyone did, as a response
+// shows it.
+func workBy(w store.Work, by *v1.Principal) v1.Work {
 	shown := v1.Work{
 		ID: w.ID.String(), Kind: w.Kind, Title: w.Title, Description: w.Description, StopReason: w.StopReason,
 		SubagentID: w.Child, TerminalID: w.Terminal, StartedAt: w.StartedAt, EndedAt: w.EndedAt,
@@ -53,25 +70,9 @@ func (a *api) workShown(ctx context.Context, w store.Work, names map[store.Perso
 		shown.TurnID, shown.TurnSeq = w.Turn.String(), w.TurnSeq
 	}
 	if w.CancelAt != nil && w.ConfirmBy != nil {
-		by, err := a.personShown(ctx, w.CancelledBy, names)
-		if err != nil {
-			return v1.Work{}, err
-		}
 		shown.Cancel = &v1.WorkCancel{At: *w.CancelAt, By: by, ConfirmBy: *w.ConfirmBy}
 	}
-	return shown, nil
-}
-
-func (a *api) worksShown(ctx context.Context, works []store.Work) ([]v1.Work, error) {
-	names := map[store.Person]string{}
-	shown := make([]v1.Work, len(works))
-	for i, w := range works {
-		var err error
-		if shown[i], err = a.workShown(ctx, w, names); err != nil {
-			return nil, err
-		}
-	}
-	return shown, nil
+	return shown
 }
 
 func approvalShown(p store.WorkApproval) (v1.WorkApproval, error) {
@@ -152,7 +153,7 @@ func (a *api) backgroundTold(ctx context.Context, session uuid.UUID) (told, erro
 		}
 	}
 	if len(responses) > 0 {
-		response, err := a.workShown(ctx, responses[len(responses)-1], map[store.Person]string{})
+		response, err := a.workShown(ctx, responses[len(responses)-1])
 		if err != nil {
 			return told{}, err
 		}
@@ -163,7 +164,7 @@ func (a *api) backgroundTold(ctx context.Context, session uuid.UUID) (told, erro
 }
 
 func (a *api) workTold(ctx context.Context, w store.Work) (told, error) {
-	shown, err := a.workShown(ctx, w, map[store.Person]string{})
+	shown, err := a.workShown(ctx, w)
 	if err != nil {
 		return told{}, err
 	}
@@ -268,7 +269,7 @@ func (a *api) cancelWork(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if work.EndedAt == nil {
-		err = a.driver.CancelWork(ctx, work.ActivityID, personOf(ctx), !a.owns(ctx, session))
+		err = a.driver.CancelWork(ctx, work.ActivityID, principalOf(ctx).ID, !a.owns(ctx, session))
 		if errors.Is(err, store.ErrCancelUnsupported) {
 			return errNoCancel
 		}
@@ -280,7 +281,7 @@ func (a *api) cancelWork(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	shown, err := a.workShown(ctx, work, map[store.Person]string{})
+	shown, err := a.workShown(ctx, work)
 	if err != nil {
 		return err
 	}
@@ -311,7 +312,7 @@ func (a *api) answerApproval(w http.ResponseWriter, r *http.Request) error {
 	if session.EndedAt != nil {
 		return errSessionOver
 	}
-	switch err := a.driver.AnswerActivity(ctx, approval.ActivityID, personOf(ctx), answer.OptionID); {
+	switch err := a.driver.AnswerActivity(ctx, approval.ActivityID, principalOf(ctx).ID, answer.OptionID); {
 	case errors.Is(err, store.ErrNoOption):
 		return errUnknownReply
 	case errors.Is(err, store.ErrChanged):
@@ -459,7 +460,7 @@ func (a *api) followUpsOf(ctx context.Context, session uuid.UUID, turns []uuid.U
 	}
 	events, err := a.store.LastEvents(ctx, session, works, func(bytes int) error {
 		var err error
-		room.finish, err = a.responses.pages.Acquire(ctx, personOf(ctx), int64(bytes), 0)
+		room.finish, err = a.responses.pages.Acquire(ctx, shareOf(ctx), int64(bytes), 0)
 		return err
 	})
 	// The turns are not refused for what a client can read on its own.

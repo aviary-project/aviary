@@ -64,6 +64,35 @@ func (q *Queries) AcceptTurnAnswer(ctx context.Context, arg AcceptTurnAnswerPara
 	return i, err
 }
 
+const addPerson = `-- name: AddPerson :execrows
+with known as (
+    insert into identities (issuer, subject, principal_id) values ($2, $3, $4)
+    on conflict (issuer, subject) do nothing returning principal_id
+)
+insert into principals (id, kind, name) select principal_id, 'person', $1 from known
+`
+
+type AddPersonParams struct {
+	Name    string
+	Issuer  string
+	Subject string
+	ID      uuid.UUID
+}
+
+// Adds nothing if another request has just added the person.
+func (q *Queries) AddPerson(ctx context.Context, arg AddPersonParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addPerson,
+		arg.Name,
+		arg.Issuer,
+		arg.Subject,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const agentNames = `-- name: AgentNames :many
 select agents.id, agents.name, spaces.name as space
 from agents join spaces on spaces.id = agents.space_id
@@ -97,29 +126,27 @@ func (q *Queries) AgentNames(ctx context.Context, ids []uuid.UUID) ([]AgentNames
 }
 
 const allocateTurnStorage = `-- name: AllocateTurnStorage :one
-select aviary_allocate($1::text, $2::text,
-    $3::bigint + coalesce(octet_length($4::jsonb::text), 0), 0,
-    $5::bigint, 0, $6::bigint, $7::bigint,
-    $4::jsonb is not null, $8::boolean)::text as refusal
+select aviary_allocate($1::uuid,
+    $2::bigint + coalesce(octet_length($3::jsonb::text), 0), 0,
+    $4::bigint, 0, $5::bigint, $6::bigint,
+    $3::jsonb is not null, $7::boolean)::text as refusal
 `
 
 type AllocateTurnStorageParams struct {
-	Issuer     string
-	Subject    string
-	Records    int64
-	Message    []byte
-	MaxRecords int64
-	ActionRate int64
-	ByteRate   int64
-	LockQueue  bool
+	PrincipalID uuid.UUID
+	Records     int64
+	Message     []byte
+	MaxRecords  int64
+	ActionRate  int64
+	ByteRate    int64
+	LockQueue   bool
 }
 
 // A preview avoids generating WAL on every retry after exhaustion.
 // Only the preview supplies a message. Admission uses its stored size.
 func (q *Queries) AllocateTurnStorage(ctx context.Context, arg AllocateTurnStorageParams) (string, error) {
 	row := q.db.QueryRow(ctx, allocateTurnStorage,
-		arg.Issuer,
-		arg.Subject,
+		arg.PrincipalID,
 		arg.Records,
 		arg.Message,
 		arg.MaxRecords,
@@ -140,7 +167,7 @@ where sessions.id = $2 and sandbox_uid = $3::text and sessions.ended_at is null 
   and not exists (select 1 from worker_places p where p.session_id = sessions.id
                   and p.workspace_uid = sessions.sandbox_uid and p.expires_at > clock_timestamp())
   and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
-  and coalesce((select ($4::boolean and state = 'queued' and sender_subject is not null
+  and coalesce((select ($4::boolean and state = 'queued' and sender_id <> $5::uuid
                        and not exists (select 1 from worker_places p where p.turn_id = turns.id and p.expires_at > now()))
                        or waiting_since is not null and cancel_requested_at is null
                        and failure_reason is null and control_deadline is null and replay_through = 0
@@ -155,10 +182,11 @@ returning sandbox_sleep_lease_until
 `
 
 type BeginSandboxSleepParams struct {
-	Seconds  float64
-	ID       uuid.UUID
-	Uid      string
-	Pressure bool
+	Seconds   float64
+	ID        uuid.UUID
+	Uid       string
+	Pressure  bool
+	Unlimited uuid.UUID
 }
 
 // Compete with workspace use on the same row, without holding a database
@@ -169,6 +197,7 @@ func (q *Queries) BeginSandboxSleep(ctx context.Context, arg BeginSandboxSleepPa
 		arg.ID,
 		arg.Uid,
 		arg.Pressure,
+		arg.Unlimited,
 	)
 	var sandbox_sleep_lease_until *time.Time
 	err := row.Scan(&sandbox_sleep_lease_until)
@@ -256,24 +285,22 @@ update turns set
                                 then greatest(status_changed_at, date_trunc('milliseconds', statement_timestamp()))
                                 else status_changed_at end,
        ended_at = case when state = 'queued' then now() end,
-       cancelled_by_issuer = $1::text,
-       cancelled_by_subject = $2::text,
+       cancelled_by = $1::uuid,
        record_revision = record_revision + 1,
        cancel_requested_at = now()
-where id = $3 and ended_at is null and cancel_requested_at is null
-returning id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_issuer, sender_subject, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by_issuer, cancelled_by_subject, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+where id = $2 and ended_at is null and cancel_requested_at is null
+returning id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_id, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 `
 
 type CancelTurnParams struct {
-	ByIssuer  *string
-	BySubject *string
-	ID        uuid.UUID
+	CancelledBy *uuid.UUID
+	ID          uuid.UUID
 }
 
 // Ends a queued turn at once, and only requests cancellation of a dispatched
 // one. The first request names who made it, if anyone did.
 func (q *Queries) CancelTurn(ctx context.Context, arg CancelTurnParams) (Turn, error) {
-	row := q.db.QueryRow(ctx, cancelTurn, arg.ByIssuer, arg.BySubject, arg.ID)
+	row := q.db.QueryRow(ctx, cancelTurn, arg.CancelledBy, arg.ID)
 	var i Turn
 	err := row.Scan(
 		&i.ID,
@@ -282,8 +309,7 @@ func (q *Queries) CancelTurn(ctx context.Context, arg CancelTurnParams) (Turn, e
 		&i.ParentTurnID,
 		&i.RootTurnID,
 		&i.Depth,
-		&i.SenderIssuer,
-		&i.SenderSubject,
+		&i.SenderID,
 		&i.State,
 		&i.StatusChangedAt,
 		&i.CreatedAt,
@@ -295,8 +321,7 @@ func (q *Queries) CancelTurn(ctx context.Context, arg CancelTurnParams) (Turn, e
 		&i.Waited,
 		&i.ExecutionID,
 		&i.CancelRequestedAt,
-		&i.CancelledByIssuer,
-		&i.CancelledBySubject,
+		&i.CancelledBy,
 		&i.LimitReason,
 		&i.LimitMessage,
 		&i.ControlDeadline,
@@ -378,27 +403,21 @@ func (q *Queries) CardRequests(ctx context.Context, arg CardRequestsParams) ([]C
 }
 
 const chargeTurn = `-- name: ChargeTurn :one
-insert into turn_storage (turn_id, issuer, subject, bytes)
-values ($1, $2, $3, $4::bigint +
+insert into turn_storage (turn_id, principal_id, bytes)
+values ($1, $2, $3::bigint +
     coalesce((select octet_length(message::text) from turn_messages where turn_id = $1), 0))
 returning bytes
 `
 
 type ChargeTurnParams struct {
-	TurnID  uuid.UUID
-	Issuer  string
-	Subject string
-	Base    int64
+	TurnID      uuid.UUID
+	PrincipalID uuid.UUID
+	Base        int64
 }
 
 // Use the bytes actually stored after jsonb normalization.
 func (q *Queries) ChargeTurn(ctx context.Context, arg ChargeTurnParams) (int64, error) {
-	row := q.db.QueryRow(ctx, chargeTurn,
-		arg.TurnID,
-		arg.Issuer,
-		arg.Subject,
-		arg.Base,
-	)
+	row := q.db.QueryRow(ctx, chargeTurn, arg.TurnID, arg.PrincipalID, arg.Base)
 	var bytes int64
 	err := row.Scan(&bytes)
 	return bytes, err
@@ -569,22 +588,17 @@ func (q *Queries) CountOpenSessions(ctx context.Context, agentIds []uuid.UUID) (
 
 const countQueuedTurns = `-- name: CountQueuedTurns :one
 select count(*) as total,
-       count(*) filter (where sender_issuer = $1::text and sender_subject = $2::text) as by_sender
+       count(*) filter (where sender_id = $1) as by_sender
 from turns where state = 'queued'
 `
-
-type CountQueuedTurnsParams struct {
-	Issuer  string
-	Subject string
-}
 
 type CountQueuedTurnsRow struct {
 	Total    int64
 	BySender int64
 }
 
-func (q *Queries) CountQueuedTurns(ctx context.Context, arg CountQueuedTurnsParams) (CountQueuedTurnsRow, error) {
-	row := q.db.QueryRow(ctx, countQueuedTurns, arg.Issuer, arg.Subject)
+func (q *Queries) CountQueuedTurns(ctx context.Context, senderID uuid.UUID) (CountQueuedTurnsRow, error) {
+	row := q.db.QueryRow(ctx, countQueuedTurns, senderID)
 	var i CountQueuedTurnsRow
 	err := row.Scan(&i.Total, &i.BySender)
 	return i, err
@@ -624,45 +638,43 @@ func (q *Queries) CountSandboxes(ctx context.Context) ([]CountSandboxesRow, erro
 
 const createFile = `-- name: CreateFile :one
 with decision as (
-    select aviary_allocate(coalesce($1::text, ''), coalesce($2::text, ''),
-        $3::bigint, $4::bigint, $5::bigint, $6::bigint,
-        $7::bigint, $8::bigint, false)::text as refusal
+    select aviary_allocate($1::uuid,
+        $2::bigint, $3::bigint, $4::bigint, $5::bigint,
+        $6::bigint, $7::bigint, false)::text as refusal
 ), created as (
-    insert into files (id, agent_id, name, media_type, size, uploader_issuer, uploader_subject, upload_until)
-    select $9::uuid, $10::uuid, $11::text, $12::text, $4,
-           $1, $2,
-           case when $13::float8 > 0 then clock_timestamp() + make_interval(secs => $13) end
+    insert into files (id, agent_id, name, media_type, size, uploader_id, upload_until)
+    select $8::uuid, $9::uuid, $10::text, $11::text, $3,
+           $1,
+           case when $12::float8 > 0 then clock_timestamp() + make_interval(secs => $12) end
     from decision where refusal = ''
-    returning id, agent_id, turn_id, uploader_issuer, uploader_subject, name, media_type, size, created_at, upload_until
+    returning id, agent_id, turn_id, uploader_id, name, media_type, size, created_at, upload_until
 ), charged as (
-    insert into file_storage (file_id, issuer, subject, bytes, metadata)
-    select id, coalesce(uploader_issuer, ''), coalesce(uploader_subject, ''), size, $3
+    insert into file_storage (file_id, principal_id, bytes, metadata)
+    select id, uploader_id, size, $2
     from created
 )
 select refusal from decision
 `
 
 type CreateFileParams struct {
-	UploaderIssuer  *string
-	UploaderSubject *string
-	Metadata        int64
-	Size            int64
-	MaxRecords      int64
-	MaxFiles        int64
-	ActionRate      int64
-	ByteRate        int64
-	ID              uuid.UUID
-	AgentID         uuid.UUID
-	Name            string
-	MediaType       string
-	Seconds         float64
+	UploaderID uuid.UUID
+	Metadata   int64
+	Size       int64
+	MaxRecords int64
+	MaxFiles   int64
+	ActionRate int64
+	ByteRate   int64
+	ID         uuid.UUID
+	AgentID    uuid.UUID
+	Name       string
+	MediaType  string
+	Seconds    float64
 }
 
 // Reserve even an empty upload. Either both records commit or neither does.
 func (q *Queries) CreateFile(ctx context.Context, arg CreateFileParams) (string, error) {
 	row := q.db.QueryRow(ctx, createFile,
-		arg.UploaderIssuer,
-		arg.UploaderSubject,
+		arg.UploaderID,
 		arg.Metadata,
 		arg.Size,
 		arg.MaxRecords,
@@ -681,24 +693,23 @@ func (q *Queries) CreateFile(ctx context.Context, arg CreateFileParams) (string,
 }
 
 const createSession = `-- name: CreateSession :one
-insert into sessions (id, agent_id, title, parent_id, root_id, depth, owner_issuer, owner_subject)
+insert into sessions (id, agent_id, title, parent_id, root_id, depth, owner_id)
 select $1::uuid, agents.id, $2::text, $3::uuid, $4::uuid, $5::integer,
-       $6::text, $7::text
+       $6::uuid
 from agents
-where agents.id = $8 and agents.deleted_at is null
+where agents.id = $7 and agents.deleted_at is null
 for key share
-returning id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 `
 
 type CreateSessionParams struct {
-	ID           uuid.UUID
-	Title        string
-	ParentID     *uuid.UUID
-	RootID       *uuid.UUID
-	Depth        int32
-	OwnerIssuer  *string
-	OwnerSubject *string
-	AgentID      uuid.UUID
+	ID       uuid.UUID
+	Title    string
+	ParentID *uuid.UUID
+	RootID   *uuid.UUID
+	Depth    int32
+	OwnerID  uuid.UUID
+	AgentID  uuid.UUID
 }
 
 // Returns no row if the agent does not exist or is deleted. It takes the key
@@ -711,8 +722,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 		arg.ParentID,
 		arg.RootID,
 		arg.Depth,
-		arg.OwnerIssuer,
-		arg.OwnerSubject,
+		arg.OwnerID,
 		arg.AgentID,
 	)
 	var i Session
@@ -722,8 +732,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 		&i.ParentID,
 		&i.RootID,
 		&i.Depth,
-		&i.OwnerIssuer,
-		&i.OwnerSubject,
+		&i.OwnerID,
 		&i.Title,
 		&i.CreatedAt,
 		&i.ActiveAt,
@@ -779,20 +788,20 @@ func (q *Queries) CreateSpace(ctx context.Context, arg CreateSpaceParams) (Space
 
 const createTurn = `-- name: CreateTurn :one
 with queued as (
-    insert into turns (id, session_id, seq, state, sender_issuer, sender_subject, parent_turn_id, root_turn_id, depth)
+    insert into turns (id, session_id, seq, state, sender_id, parent_turn_id, root_turn_id, depth)
     select $1::uuid, sessions.id,
            (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
-           'queued', sessions.owner_issuer, sessions.owner_subject,
+           'queued', sessions.owner_id,
            $2::uuid, $3::uuid, $4
     from sessions where sessions.id = $5 and sessions.ended_at is null
       and exists (select from agents where agents.id = sessions.agent_id and agents.deleted_at is null)
-    returning id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_issuer, sender_subject, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by_issuer, cancelled_by_subject, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+    returning id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_id, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 ), sent as (
     insert into turn_messages (turn_id, message, submission_key)
     select id, $6::jsonb::json, $7::bytea
     from queued where $6::jsonb is not null
 )
-select id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_issuer, sender_subject, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by_issuer, cancelled_by_subject, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from queued
+select id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_id, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from queued
 `
 
 type CreateTurnParams struct {
@@ -806,53 +815,51 @@ type CreateTurnParams struct {
 }
 
 type CreateTurnRow struct {
-	ID                 uuid.UUID
-	SessionID          uuid.UUID
-	Seq                int32
-	ParentTurnID       *uuid.UUID
-	RootTurnID         *uuid.UUID
-	Depth              int32
-	SenderIssuer       *string
-	SenderSubject      *string
-	State              string
-	StatusChangedAt    time.Time
-	CreatedAt          time.Time
-	DispatchedAt       *time.Time
-	DispatchedAwake    *bool
-	StartedAt          *time.Time
-	EndedAt            *time.Time
-	WaitingSince       *time.Time
-	Waited             float64
-	ExecutionID        *uuid.UUID
-	CancelRequestedAt  *time.Time
-	CancelledByIssuer  *string
-	CancelledBySubject *string
-	LimitReason        *string
-	LimitMessage       *string
-	ControlDeadline    *time.Time
-	StopControlSeq     *int64
-	WriterID           *uuid.UUID
-	RecordRevision     int64
-	RecordDigest       []byte
-	RecordIncomplete   bool
-	RecordedSeq        int64
-	LastOutputSeq      int64
-	GeneratedBytes     int64
-	ReplayThrough      int64
-	ReplayFinished     bool
-	StopReason         *string
-	FailureReason      *string
-	FailureMessage     *string
-	FailureData        []byte
-	OutcomeUnknown     bool
-	ForgottenAt        *time.Time
-	ForgottenAfter     *string
-	TotalTokens        *int64
-	InputTokens        *int64
-	OutputTokens       *int64
-	ThoughtTokens      *int64
-	CachedReadTokens   *int64
-	CachedWriteTokens  *int64
+	ID                uuid.UUID
+	SessionID         uuid.UUID
+	Seq               int32
+	ParentTurnID      *uuid.UUID
+	RootTurnID        *uuid.UUID
+	Depth             int32
+	SenderID          uuid.UUID
+	State             string
+	StatusChangedAt   time.Time
+	CreatedAt         time.Time
+	DispatchedAt      *time.Time
+	DispatchedAwake   *bool
+	StartedAt         *time.Time
+	EndedAt           *time.Time
+	WaitingSince      *time.Time
+	Waited            float64
+	ExecutionID       *uuid.UUID
+	CancelRequestedAt *time.Time
+	CancelledBy       *uuid.UUID
+	LimitReason       *string
+	LimitMessage      *string
+	ControlDeadline   *time.Time
+	StopControlSeq    *int64
+	WriterID          *uuid.UUID
+	RecordRevision    int64
+	RecordDigest      []byte
+	RecordIncomplete  bool
+	RecordedSeq       int64
+	LastOutputSeq     int64
+	GeneratedBytes    int64
+	ReplayThrough     int64
+	ReplayFinished    bool
+	StopReason        *string
+	FailureReason     *string
+	FailureMessage    *string
+	FailureData       []byte
+	OutcomeUnknown    bool
+	ForgottenAt       *time.Time
+	ForgottenAfter    *string
+	TotalTokens       *int64
+	InputTokens       *int64
+	OutputTokens      *int64
+	ThoughtTokens     *int64
+	CachedReadTokens  *int64
+	CachedWriteTokens *int64
 }
 
 // Returns no row if the session does not exist or has ended, or its agent is
@@ -875,8 +882,7 @@ func (q *Queries) CreateTurn(ctx context.Context, arg CreateTurnParams) (CreateT
 		&i.ParentTurnID,
 		&i.RootTurnID,
 		&i.Depth,
-		&i.SenderIssuer,
-		&i.SenderSubject,
+		&i.SenderID,
 		&i.State,
 		&i.StatusChangedAt,
 		&i.CreatedAt,
@@ -888,8 +894,7 @@ func (q *Queries) CreateTurn(ctx context.Context, arg CreateTurnParams) (CreateT
 		&i.Waited,
 		&i.ExecutionID,
 		&i.CancelRequestedAt,
-		&i.CancelledByIssuer,
-		&i.CancelledBySubject,
+		&i.CancelledBy,
 		&i.LimitReason,
 		&i.LimitMessage,
 		&i.ControlDeadline,
@@ -979,8 +984,7 @@ with caller as (
     join sessions target on target.id = $1::uuid
     where t.id = $2::uuid and coalesce(t.root_turn_id, t.id) = $3::uuid
       and source.ended_at is null and aviary_caller(source.id) = t.id
-      and source.owner_issuer is not distinct from target.owner_issuer
-      and source.owner_subject is not distinct from target.owner_subject
+      and source.owner_id = target.owner_id
 ), active as (
     select t.id from turns t join caller c on t.id = c.id
     where c.session_id <> $1::uuid and t.state = 'running'
@@ -1273,20 +1277,26 @@ update turns set state = 'dispatching', dispatched_at = d.at, dispatched_awake =
        status_changed_at = greatest(status_changed_at, date_trunc('milliseconds', d.at))
 from (select clock_timestamp() as at) d
 where id = $2 and state = 'queued'
-  and (($3::uuid is null and sender_subject is null) or exists (select 1 from reserved))
+  and (($3::uuid is null and sender_id = $4::uuid) or exists (select 1 from reserved))
 returning dispatched_at::timestamptz as dispatched
 `
 
 type DispatchTurnParams struct {
-	Awake bool
-	ID    uuid.UUID
-	Token *uuid.UUID
+	Awake     bool
+	ID        uuid.UUID
+	Token     *uuid.UUID
+	Unlimited uuid.UUID
 }
 
 // Dispatches the turn if it is still queued: it may have been cancelled since
 // it was read.
 func (q *Queries) DispatchTurn(ctx context.Context, arg DispatchTurnParams) (time.Time, error) {
-	row := q.db.QueryRow(ctx, dispatchTurn, arg.Awake, arg.ID, arg.Token)
+	row := q.db.QueryRow(ctx, dispatchTurn,
+		arg.Awake,
+		arg.ID,
+		arg.Token,
+		arg.Unlimited,
+	)
 	var dispatched time.Time
 	err := row.Scan(&dispatched)
 	return dispatched, err
@@ -1363,7 +1373,7 @@ update sessions set ended_at = now(), end_reason = 'agent_deleted'
 where agent_id = $1 and ended_at is null
   and not exists (select 1 from turns where turns.session_id = sessions.id and turns.ended_at is null
                   and not (turns.failure_reason is not null and turns.control_deadline <= now()))
-returning id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 `
 
 // Ends the agent's sessions but those with an unfinished turn, as EndSession
@@ -1383,8 +1393,7 @@ func (q *Queries) EndAgentSessions(ctx context.Context, agentID uuid.UUID) ([]Se
 			&i.ParentID,
 			&i.RootID,
 			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
+			&i.OwnerID,
 			&i.Title,
 			&i.CreatedAt,
 			&i.ActiveAt,
@@ -1449,7 +1458,7 @@ update sessions set ended_at = now(), end_reason = nullif($1::text, '')
 where sessions.id = $2
   and not exists (select 1 from turns where turns.session_id = sessions.id and turns.ended_at is null
                   and not (turns.failure_reason is not null and turns.control_deadline <= now()))
-returning id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 `
 
 type EndSessionParams struct {
@@ -1469,8 +1478,7 @@ func (q *Queries) EndSession(ctx context.Context, arg EndSessionParams) (Session
 		&i.ParentID,
 		&i.RootID,
 		&i.Depth,
-		&i.OwnerIssuer,
-		&i.OwnerSubject,
+		&i.OwnerID,
 		&i.Title,
 		&i.CreatedAt,
 		&i.ActiveAt,
@@ -1546,7 +1554,7 @@ update turns set ended_at = statement_timestamp(), state = case ending.result wh
        waiting_since = null
 from ending
 where turns.id = ending.id and turns.ended_at is null
-returning turns.id, turns.session_id, turns.seq, turns.parent_turn_id, turns.root_turn_id, turns.depth, turns.sender_issuer, turns.sender_subject, turns.state, turns.status_changed_at, turns.created_at, turns.dispatched_at, turns.dispatched_awake, turns.started_at, turns.ended_at, turns.waiting_since, turns.waited, turns.execution_id, turns.cancel_requested_at, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.limit_reason, turns.limit_message, turns.control_deadline, turns.stop_control_seq, turns.writer_id, turns.record_revision, turns.record_digest, turns.record_incomplete, turns.recorded_seq, turns.last_output_seq, turns.generated_bytes, turns.replay_through, turns.replay_finished, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.failure_data, turns.outcome_unknown, turns.forgotten_at, turns.forgotten_after, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, ending.stopping, ending.control_deadline
+returning turns.id, turns.session_id, turns.seq, turns.parent_turn_id, turns.root_turn_id, turns.depth, turns.sender_id, turns.state, turns.status_changed_at, turns.created_at, turns.dispatched_at, turns.dispatched_awake, turns.started_at, turns.ended_at, turns.waiting_since, turns.waited, turns.execution_id, turns.cancel_requested_at, turns.cancelled_by, turns.limit_reason, turns.limit_message, turns.control_deadline, turns.stop_control_seq, turns.writer_id, turns.record_revision, turns.record_digest, turns.record_incomplete, turns.recorded_seq, turns.last_output_seq, turns.generated_bytes, turns.replay_through, turns.replay_finished, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.failure_data, turns.outcome_unknown, turns.forgotten_at, turns.forgotten_after, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, ending.stopping, ending.control_deadline
 `
 
 type EndTurnParams struct {
@@ -1611,8 +1619,7 @@ func (q *Queries) EndTurn(ctx context.Context, arg EndTurnParams) (EndTurnRow, e
 		&i.Turn.ParentTurnID,
 		&i.Turn.RootTurnID,
 		&i.Turn.Depth,
-		&i.Turn.SenderIssuer,
-		&i.Turn.SenderSubject,
+		&i.Turn.SenderID,
 		&i.Turn.State,
 		&i.Turn.StatusChangedAt,
 		&i.Turn.CreatedAt,
@@ -1624,8 +1631,7 @@ func (q *Queries) EndTurn(ctx context.Context, arg EndTurnParams) (EndTurnRow, e
 		&i.Turn.Waited,
 		&i.Turn.ExecutionID,
 		&i.Turn.CancelRequestedAt,
-		&i.Turn.CancelledByIssuer,
-		&i.Turn.CancelledBySubject,
+		&i.Turn.CancelledBy,
 		&i.Turn.LimitReason,
 		&i.Turn.LimitMessage,
 		&i.Turn.ControlDeadline,
@@ -1667,7 +1673,7 @@ where state = 'queued'
   and greatest(created_at, (select max(earlier.ended_at) from turns earlier
                             where earlier.session_id = turns.session_id and earlier.seq < turns.seq))
       < now() - make_interval(secs => $1::float8)
-returning id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_issuer, sender_subject, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by_issuer, cancelled_by_subject, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+returning id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_id, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 `
 
 // Expires the queued turns that are next in their sessions and have waited
@@ -1688,8 +1694,7 @@ func (q *Queries) ExpireTurns(ctx context.Context, seconds float64) ([]Turn, err
 			&i.ParentTurnID,
 			&i.RootTurnID,
 			&i.Depth,
-			&i.SenderIssuer,
-			&i.SenderSubject,
+			&i.SenderID,
 			&i.State,
 			&i.StatusChangedAt,
 			&i.CreatedAt,
@@ -1701,8 +1706,7 @@ func (q *Queries) ExpireTurns(ctx context.Context, seconds float64) ([]Turn, err
 			&i.Waited,
 			&i.ExecutionID,
 			&i.CancelRequestedAt,
-			&i.CancelledByIssuer,
-			&i.CancelledBySubject,
+			&i.CancelledBy,
 			&i.LimitReason,
 			&i.LimitMessage,
 			&i.ControlDeadline,
@@ -1740,51 +1744,72 @@ func (q *Queries) ExpireTurns(ctx context.Context, seconds float64) ([]Turn, err
 	return items, nil
 }
 
+const findPerson = `-- name: FindPerson :one
+select principals.id, principals.name from identities
+join principals on principals.id = identities.principal_id
+where identities.issuer = $1 and identities.subject = $2
+`
+
+type FindPersonParams struct {
+	Issuer  string
+	Subject string
+}
+
+type FindPersonRow struct {
+	ID   uuid.UUID
+	Name string
+}
+
+func (q *Queries) FindPerson(ctx context.Context, arg FindPersonParams) (FindPersonRow, error) {
+	row := q.db.QueryRow(ctx, findPerson, arg.Issuer, arg.Subject)
+	var i FindPersonRow
+	err := row.Scan(&i.ID, &i.Name)
+	return i, err
+}
+
 const findSessions = `-- name: FindSessions :many
 with scoped as not materialized (
-    select s.id, s.title, s.agent_id, s.owner_issuer, s.owner_subject, s.active_at
+    select s.id, s.title, s.agent_id, s.owner_id, s.active_at
     from sessions s
     where s.agent_id = any($2::uuid[])
-      and ($3::text is null
-           or (s.owner_subject = $3 and s.owner_issuer = $4))
-      and ($5::boolean is null or (s.ended_at is not null) = $5)
-      and ($6::boolean is null or (s.depth > 0) = $6)
-      and (case when $1::boolean then (s.active_at, s.id) < ($7::timestamptz, $8::uuid)
-                else s.id < $8 end)
+      and ($3::uuid is null or s.owner_id = $3)
+      and ($4::boolean is null or (s.ended_at is not null) = $4)
+      and ($5::boolean is null or (s.depth > 0) = $5)
+      and (case when $1::boolean then (s.active_at, s.id) < ($6::timestamptz, $7::uuid)
+                else s.id < $7 end)
 ), matches as (
     (select id, active_at from scoped
-     where title <> '' and aviary_search_keys(lower(title)) @> aviary_search_keys(left(lower($9::text), 200))
-       and strpos(lower(title), lower($9)) > 0
-     order by case when $1::boolean then active_at end desc, id desc limit $10)
+     where title <> '' and aviary_search_keys(lower(title)) @> aviary_search_keys(left(lower($8::text), 200))
+       and strpos(lower(title), lower($8)) > 0
+     order by case when $1::boolean then active_at end desc, id desc limit $9)
     union
-    select id, active_at from scoped where id = $11::uuid
+    select id, active_at from scoped where id = $10::uuid
     union
     (select id, active_at from scoped
-     where $9 ~ '^[0-9a-fA-F-]{1,35}$' and reverse(id::text) like reverse(lower($9)) || '%'
-     order by case when $1::boolean then active_at end desc, id desc limit $10)
+     where $8 ~ '^[0-9a-fA-F-]{1,35}$' and reverse(id::text) like reverse(lower($8)) || '%'
+     order by case when $1::boolean then active_at end desc, id desc limit $9)
     union
     (select s.id, s.active_at from scoped s join agents a on a.id = s.agent_id
-     where aviary_search_keys(a.searched) @> aviary_search_keys(left(lower($9), 200))
-       and strpos(a.searched, lower($9)) > 0
-     order by case when $1::boolean then s.active_at end desc, s.id desc limit $10)
+     where aviary_search_keys(a.searched) @> aviary_search_keys(left(lower($8), 200))
+       and strpos(a.searched, lower($8)) > 0
+     order by case when $1::boolean then s.active_at end desc, s.id desc limit $9)
     union
-    (select s.id, s.active_at from scoped s join people p on p.issuer = s.owner_issuer and p.subject = s.owner_subject
-     where aviary_search_keys(lower(p.name)) @> aviary_search_keys(left(lower($9), 200))
-       and strpos(lower(p.name), lower($9)) > 0
-     order by case when $1::boolean then s.active_at end desc, s.id desc limit $10)
+    (select s.id, s.active_at from scoped s join principals p on p.id = s.owner_id and p.kind <> 'admin'
+     where aviary_search_keys(lower(p.name)) @> aviary_search_keys(left(lower($8), 200))
+       and strpos(lower(p.name), lower($8)) > 0
+     order by case when $1::boolean then s.active_at end desc, s.id desc limit $9)
 ), page as (
     select m.id, m.active_at from matches m
-    order by case when $1::boolean then m.active_at end desc, m.id desc limit $10
+    order by case when $1::boolean then m.active_at end desc, m.id desc limit $9
 )
-select s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_issuer, s.owner_subject, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_used_until, s.sandbox_sleep_lease_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens from page join sessions s on s.id = page.id
+select s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_id, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_used_until, s.sandbox_sleep_lease_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens from page join sessions s on s.id = page.id
 order by case when $1::boolean then page.active_at end desc, page.id desc
 `
 
 type FindSessionsParams struct {
 	Active       bool
 	AgentIds     []uuid.UUID
-	OwnerSubject *string
-	OwnerIssuer  *string
+	OwnerID      *uuid.UUID
 	Ended        *bool
 	Called       *bool
 	ActiveBefore time.Time
@@ -1801,8 +1826,7 @@ func (q *Queries) FindSessions(ctx context.Context, arg FindSessionsParams) ([]S
 	rows, err := q.db.Query(ctx, findSessions,
 		arg.Active,
 		arg.AgentIds,
-		arg.OwnerSubject,
-		arg.OwnerIssuer,
+		arg.OwnerID,
 		arg.Ended,
 		arg.Called,
 		arg.ActiveBefore,
@@ -1824,8 +1848,7 @@ func (q *Queries) FindSessions(ctx context.Context, arg FindSessionsParams) ([]S
 			&i.ParentID,
 			&i.RootID,
 			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
+			&i.OwnerID,
 			&i.Title,
 			&i.CreatedAt,
 			&i.ActiveAt,
@@ -1930,7 +1953,7 @@ func (q *Queries) FirstWaitingRequest(ctx context.Context, turnID uuid.UUID) (Fi
 }
 
 const followedTurn = `-- name: FollowedTurn :one
-select turns.id, turns.session_id, turns.seq, turns.parent_turn_id, turns.root_turn_id, turns.depth, turns.sender_issuer, turns.sender_subject, turns.state, turns.status_changed_at, turns.created_at, turns.dispatched_at, turns.dispatched_awake, turns.started_at, turns.ended_at, turns.waiting_since, turns.waited, turns.execution_id, turns.cancel_requested_at, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.limit_reason, turns.limit_message, turns.control_deadline, turns.stop_control_seq, turns.writer_id, turns.record_revision, turns.record_digest, turns.record_incomplete, turns.recorded_seq, turns.last_output_seq, turns.generated_bytes, turns.replay_through, turns.replay_finished, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.failure_data, turns.outcome_unknown, turns.forgotten_at, turns.forgotten_after, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, agents.id as agent_id, agents.harness,
+select turns.id, turns.session_id, turns.seq, turns.parent_turn_id, turns.root_turn_id, turns.depth, turns.sender_id, turns.state, turns.status_changed_at, turns.created_at, turns.dispatched_at, turns.dispatched_awake, turns.started_at, turns.ended_at, turns.waiting_since, turns.waited, turns.execution_id, turns.cancel_requested_at, turns.cancelled_by, turns.limit_reason, turns.limit_message, turns.control_deadline, turns.stop_control_seq, turns.writer_id, turns.record_revision, turns.record_digest, turns.record_incomplete, turns.recorded_seq, turns.last_output_seq, turns.generated_bytes, turns.replay_through, turns.replay_finished, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.failure_data, turns.outcome_unknown, turns.forgotten_at, turns.forgotten_after, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, agents.id as agent_id, agents.harness,
        coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
        sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, spaces.atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
@@ -1966,8 +1989,7 @@ func (q *Queries) FollowedTurn(ctx context.Context, id uuid.UUID) (FollowedTurnR
 		&i.Turn.ParentTurnID,
 		&i.Turn.RootTurnID,
 		&i.Turn.Depth,
-		&i.Turn.SenderIssuer,
-		&i.Turn.SenderSubject,
+		&i.Turn.SenderID,
 		&i.Turn.State,
 		&i.Turn.StatusChangedAt,
 		&i.Turn.CreatedAt,
@@ -1979,8 +2001,7 @@ func (q *Queries) FollowedTurn(ctx context.Context, id uuid.UUID) (FollowedTurnR
 		&i.Turn.Waited,
 		&i.Turn.ExecutionID,
 		&i.Turn.CancelRequestedAt,
-		&i.Turn.CancelledByIssuer,
-		&i.Turn.CancelledBySubject,
+		&i.Turn.CancelledBy,
 		&i.Turn.LimitReason,
 		&i.Turn.LimitMessage,
 		&i.Turn.ControlDeadline,
@@ -2131,7 +2152,7 @@ func (q *Queries) GetAgentNamed(ctx context.Context, arg GetAgentNamedParams) (A
 }
 
 const getAgentTurn = `-- name: GetAgentTurn :one
-select t.id, t.session_id, t.seq, t.state, t.ended_at, t.cancel_requested_at, t.failure_reason, s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_issuer, s.owner_subject, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_used_until, s.sandbox_sleep_lease_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens
+select t.id, t.session_id, t.seq, t.state, t.ended_at, t.cancel_requested_at, t.failure_reason, s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_id, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_used_until, s.sandbox_sleep_lease_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens
 from turns t join sessions s on s.id = t.session_id
 where t.id = $1 and s.agent_id = $2
 `
@@ -2168,8 +2189,7 @@ func (q *Queries) GetAgentTurn(ctx context.Context, arg GetAgentTurnParams) (Get
 		&i.Session.ParentID,
 		&i.Session.RootID,
 		&i.Session.Depth,
-		&i.Session.OwnerIssuer,
-		&i.Session.OwnerSubject,
+		&i.Session.OwnerID,
 		&i.Session.Title,
 		&i.Session.CreatedAt,
 		&i.Session.ActiveAt,
@@ -2220,7 +2240,7 @@ func (q *Queries) GetAgentUsage(ctx context.Context, agentID uuid.UUID) (GetAgen
 }
 
 const getFiles = `-- name: GetFiles :many
-select files.id, files.agent_id, files.turn_id, files.uploader_issuer, files.uploader_subject, files.name, files.media_type, files.size, files.created_at, files.upload_until, agents.space_id, turns.session_id
+select files.id, files.agent_id, files.turn_id, files.uploader_id, files.name, files.media_type, files.size, files.created_at, files.upload_until, agents.space_id, turns.session_id
 from files
 join agents on agents.id = files.agent_id
 left join turns on turns.id = files.turn_id
@@ -2248,8 +2268,7 @@ func (q *Queries) GetFiles(ctx context.Context, ids []uuid.UUID) ([]GetFilesRow,
 			&i.File.ID,
 			&i.File.AgentID,
 			&i.File.TurnID,
-			&i.File.UploaderIssuer,
-			&i.File.UploaderSubject,
+			&i.File.UploaderID,
 			&i.File.Name,
 			&i.File.MediaType,
 			&i.File.Size,
@@ -2297,20 +2316,28 @@ func (q *Queries) GetMcpServer(ctx context.Context, arg GetMcpServerParams) (Mcp
 	return i, err
 }
 
-const getPersonName = `-- name: GetPersonName :one
-select name from people where issuer = $1 and subject = $2
+const getPrincipals = `-- name: GetPrincipals :many
+select id, kind, name from principals where id = any($1::uuid[])
 `
 
-type GetPersonNameParams struct {
-	Issuer  string
-	Subject string
-}
-
-func (q *Queries) GetPersonName(ctx context.Context, arg GetPersonNameParams) (string, error) {
-	row := q.db.QueryRow(ctx, getPersonName, arg.Issuer, arg.Subject)
-	var name string
-	err := row.Scan(&name)
-	return name, err
+func (q *Queries) GetPrincipals(ctx context.Context, ids []uuid.UUID) ([]Principal, error) {
+	rows, err := q.db.Query(ctx, getPrincipals, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Principal
+	for rows.Next() {
+		var i Principal
+		if err := rows.Scan(&i.ID, &i.Kind, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getProvider = `-- name: GetProvider :one
@@ -2366,7 +2393,7 @@ func (q *Queries) GetSecretStore(ctx context.Context, arg GetSecretStoreParams) 
 }
 
 const getSession = `-- name: GetSession :one
-select id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where id = $1
+select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where id = $1
 `
 
 func (q *Queries) GetSession(ctx context.Context, id uuid.UUID) (Session, error) {
@@ -2378,8 +2405,7 @@ func (q *Queries) GetSession(ctx context.Context, id uuid.UUID) (Session, error)
 		&i.ParentID,
 		&i.RootID,
 		&i.Depth,
-		&i.OwnerIssuer,
-		&i.OwnerSubject,
+		&i.OwnerID,
 		&i.Title,
 		&i.CreatedAt,
 		&i.ActiveAt,
@@ -2444,7 +2470,7 @@ func (q *Queries) GetSpaceNamed(ctx context.Context, name string) (SpaceAccess, 
 }
 
 const getTurn = `-- name: GetTurn :one
-select t.id, t.session_id, t.seq, t.parent_turn_id, t.root_turn_id, t.depth, t.sender_issuer, t.sender_subject, t.state, t.status_changed_at, t.created_at, t.dispatched_at, t.dispatched_awake, t.started_at, t.ended_at, t.waiting_since, t.waited, t.execution_id, t.cancel_requested_at, t.cancelled_by_issuer, t.cancelled_by_subject, t.limit_reason, t.limit_message, t.control_deadline, t.stop_control_seq, t.writer_id, t.record_revision, t.record_digest, t.record_incomplete, t.recorded_seq, t.last_output_seq, t.generated_bytes, t.replay_through, t.replay_finished, t.stop_reason, t.failure_reason, t.failure_message, t.failure_data, t.outcome_unknown, t.forgotten_at, t.forgotten_after, t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens, now()::timestamptz as observed_at from turns t where t.id = $1
+select t.id, t.session_id, t.seq, t.parent_turn_id, t.root_turn_id, t.depth, t.sender_id, t.state, t.status_changed_at, t.created_at, t.dispatched_at, t.dispatched_awake, t.started_at, t.ended_at, t.waiting_since, t.waited, t.execution_id, t.cancel_requested_at, t.cancelled_by, t.limit_reason, t.limit_message, t.control_deadline, t.stop_control_seq, t.writer_id, t.record_revision, t.record_digest, t.record_incomplete, t.recorded_seq, t.last_output_seq, t.generated_bytes, t.replay_through, t.replay_finished, t.stop_reason, t.failure_reason, t.failure_message, t.failure_data, t.outcome_unknown, t.forgotten_at, t.forgotten_after, t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens, now()::timestamptz as observed_at from turns t where t.id = $1
 `
 
 type GetTurnRow struct {
@@ -2462,8 +2488,7 @@ func (q *Queries) GetTurn(ctx context.Context, id uuid.UUID) (GetTurnRow, error)
 		&i.Turn.ParentTurnID,
 		&i.Turn.RootTurnID,
 		&i.Turn.Depth,
-		&i.Turn.SenderIssuer,
-		&i.Turn.SenderSubject,
+		&i.Turn.SenderID,
 		&i.Turn.State,
 		&i.Turn.StatusChangedAt,
 		&i.Turn.CreatedAt,
@@ -2475,8 +2500,7 @@ func (q *Queries) GetTurn(ctx context.Context, id uuid.UUID) (GetTurnRow, error)
 		&i.Turn.Waited,
 		&i.Turn.ExecutionID,
 		&i.Turn.CancelRequestedAt,
-		&i.Turn.CancelledByIssuer,
-		&i.Turn.CancelledBySubject,
+		&i.Turn.CancelledBy,
 		&i.Turn.LimitReason,
 		&i.Turn.LimitMessage,
 		&i.Turn.ControlDeadline,
@@ -2546,7 +2570,7 @@ func (q *Queries) GetTurnHarness(ctx context.Context, id uuid.UUID) (string, err
 }
 
 const getTurnInput = `-- name: GetTurnInput :one
-select t.id, t.session_id, t.seq, t.parent_turn_id, t.root_turn_id, t.depth, t.sender_issuer, t.sender_subject, t.state, t.status_changed_at, t.created_at, t.dispatched_at, t.dispatched_awake, t.started_at, t.ended_at, t.waiting_since, t.waited, t.execution_id, t.cancel_requested_at, t.cancelled_by_issuer, t.cancelled_by_subject, t.limit_reason, t.limit_message, t.control_deadline, t.stop_control_seq, t.writer_id, t.record_revision, t.record_digest, t.record_incomplete, t.recorded_seq, t.last_output_seq, t.generated_bytes, t.replay_through, t.replay_finished, t.stop_reason, t.failure_reason, t.failure_message, t.failure_data, t.outcome_unknown, t.forgotten_at, t.forgotten_after, t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens, greatest(0, extract(epoch from s.sandbox_sleep_lease_until - now()))::float8 as sleep_remaining
+select t.id, t.session_id, t.seq, t.parent_turn_id, t.root_turn_id, t.depth, t.sender_id, t.state, t.status_changed_at, t.created_at, t.dispatched_at, t.dispatched_awake, t.started_at, t.ended_at, t.waiting_since, t.waited, t.execution_id, t.cancel_requested_at, t.cancelled_by, t.limit_reason, t.limit_message, t.control_deadline, t.stop_control_seq, t.writer_id, t.record_revision, t.record_digest, t.record_incomplete, t.recorded_seq, t.last_output_seq, t.generated_bytes, t.replay_through, t.replay_finished, t.stop_reason, t.failure_reason, t.failure_message, t.failure_data, t.outcome_unknown, t.forgotten_at, t.forgotten_after, t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens, greatest(0, extract(epoch from s.sandbox_sleep_lease_until - now()))::float8 as sleep_remaining
 from turns t join sessions s on s.id = t.session_id
 where t.id = $1
 `
@@ -2566,8 +2590,7 @@ func (q *Queries) GetTurnInput(ctx context.Context, id uuid.UUID) (GetTurnInputR
 		&i.Turn.ParentTurnID,
 		&i.Turn.RootTurnID,
 		&i.Turn.Depth,
-		&i.Turn.SenderIssuer,
-		&i.Turn.SenderSubject,
+		&i.Turn.SenderID,
 		&i.Turn.State,
 		&i.Turn.StatusChangedAt,
 		&i.Turn.CreatedAt,
@@ -2579,8 +2602,7 @@ func (q *Queries) GetTurnInput(ctx context.Context, id uuid.UUID) (GetTurnInputR
 		&i.Turn.Waited,
 		&i.Turn.ExecutionID,
 		&i.Turn.CancelRequestedAt,
-		&i.Turn.CancelledByIssuer,
-		&i.Turn.CancelledBySubject,
+		&i.Turn.CancelledBy,
 		&i.Turn.LimitReason,
 		&i.Turn.LimitMessage,
 		&i.Turn.ControlDeadline,
@@ -2739,24 +2761,18 @@ func (q *Queries) HasUnfinishedTurn(ctx context.Context, sessionID uuid.UUID) (b
 
 const hasWorkerRoom = `-- name: HasWorkerRoom :one
 select (count(distinct session_id) < $1::int or count(*) filter (where session_id = $2::uuid) > 0)::boolean
-from used_worker_places where issuer = $3::text and subject = $4::text
+from used_worker_places where principal_id = $3::uuid
 `
 
 type HasWorkerRoomParams struct {
-	Places    int32
-	SessionID uuid.UUID
-	Issuer    string
-	Subject   string
+	Places      int32
+	SessionID   uuid.UUID
+	PrincipalID uuid.UUID
 }
 
 // Several uses of one sandbox take one place.
 func (q *Queries) HasWorkerRoom(ctx context.Context, arg HasWorkerRoomParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasWorkerRoom,
-		arg.Places,
-		arg.SessionID,
-		arg.Issuer,
-		arg.Subject,
-	)
+	row := q.db.QueryRow(ctx, hasWorkerRoom, arg.Places, arg.SessionID, arg.PrincipalID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -2770,7 +2786,7 @@ from sessions
 left join lateral (select max(p.expires_at) as until from worker_places p
                    where p.session_id = sessions.id and p.workspace_uid = sessions.sandbox_uid) as workspace on true
 left join lateral (select max(w.ended_at) as ended_at from session_work w where w.session_id = sessions.id) as work on true
-left join lateral (select turns.id, turns.state, turns.sender_issuer, turns.sender_subject, turns.waiting_since, turns.cancel_requested_at, turns.failure_reason,
+left join lateral (select turns.id, turns.state, turns.sender_id, turns.waiting_since, turns.cancel_requested_at, turns.failure_reason,
                           turns.control_deadline, turns.replay_through from turns
                    where turns.session_id = sessions.id and turns.ended_at is null
                    order by turns.seq limit 1) as oldest on true
@@ -2779,9 +2795,8 @@ left join lateral (select turns.ended_at from turns
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
   and not exists (select from session_receivers r where r.session_id = sessions.id
                   and (r.busy or greatest(r.tail_until, r.model_until) > now() or r.recover_by is not null or r.listening and r.through < r.required_through))
-  and ($1::text = '' or (oldest.sender_issuer = $2::text and oldest.sender_subject = $1::text
-                             and oldest.waiting_since is not null))
-  and (oldest.id is null or ($3::boolean and oldest.state = 'queued' and oldest.sender_subject is not null
+  and ($1::uuid is null or (oldest.sender_id = $1 and oldest.waiting_since is not null))
+  and (oldest.id is null or ($2::boolean and oldest.state = 'queued' and oldest.sender_id <> $3::uuid
        and not exists (select 1 from worker_places p where p.turn_id = oldest.id and p.expires_at > now()))
        or (oldest.waiting_since is not null and oldest.cancel_requested_at is null and oldest.failure_reason is null
        and oldest.control_deadline is null and oldest.replay_through = 0
@@ -2795,10 +2810,10 @@ limit $4
 `
 
 type IdleSandboxesParams struct {
-	Subject  string
-	Issuer   string
-	Pressure bool
-	Max      int32
+	SenderID  *uuid.UUID
+	Pressure  bool
+	Unlimited uuid.UUID
+	Max       int32
 }
 
 type IdleSandboxesRow struct {
@@ -2813,9 +2828,9 @@ type IdleSandboxesRow struct {
 // A session's oldest unfinished turn is the one that runs, if any does.
 func (q *Queries) IdleSandboxes(ctx context.Context, arg IdleSandboxesParams) ([]IdleSandboxesRow, error) {
 	rows, err := q.db.Query(ctx, idleSandboxes,
-		arg.Subject,
-		arg.Issuer,
+		arg.SenderID,
 		arg.Pressure,
+		arg.Unlimited,
 		arg.Max,
 	)
 	if err != nil {
@@ -2858,19 +2873,14 @@ func (q *Queries) IsSpaceInUse(ctx context.Context, spaceID uuid.UUID) (bool, er
 }
 
 const isWorking = `-- name: IsWorking :one
-select (exists (select from turns where ended_at is null and sender_issuer = $1::text and sender_subject = $2::text)
-     or exists (select from held_worker_places where held_by = 'background' and issuer = $1::text and subject = $2::text))::boolean
+select (exists (select from turns where ended_at is null and sender_id = $1)
+     or exists (select from held_worker_places where held_by = 'background' and principal_id = $1))::boolean
 `
 
-type IsWorkingParams struct {
-	Issuer  string
-	Subject string
-}
-
-// Tells whether a turn of the person has not ended, or background work of
+// Tells whether a turn of the principal has not ended, or background work of
 // theirs goes on.
-func (q *Queries) IsWorking(ctx context.Context, arg IsWorkingParams) (bool, error) {
-	row := q.db.QueryRow(ctx, isWorking, arg.Issuer, arg.Subject)
+func (q *Queries) IsWorking(ctx context.Context, principalID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, isWorking, principalID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -2914,8 +2924,8 @@ func (q *Queries) LimitTurn(ctx context.Context, arg LimitTurnParams) (LimitTurn
 }
 
 const listActiveSessions = `-- name: ListActiveSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id
                     and (sessions.active_at, sessions.id) < ($2::timestamptz, $3::uuid)
                     and ($4::boolean is null or (sessions.depth > 0) = $4)
                     order by sessions.active_at desc, sessions.id desc limit $5) as listed
@@ -2954,8 +2964,7 @@ func (q *Queries) ListActiveSessions(ctx context.Context, arg ListActiveSessions
 			&i.ParentID,
 			&i.RootID,
 			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
+			&i.OwnerID,
 			&i.Title,
 			&i.CreatedAt,
 			&i.ActiveAt,
@@ -3029,7 +3038,7 @@ func (q *Queries) ListAgents(ctx context.Context, spaceID uuid.UUID) ([]Agent, e
 }
 
 const listCalls = `-- name: ListCalls :many
-select calls.id as turn_id, sessions.id, sessions.agent_id, sessions.parent_id, sessions.root_id, sessions.depth, sessions.owner_issuer, sessions.owner_subject, sessions.title, sessions.created_at, sessions.active_at, sessions.ended_at, sessions.end_reason, sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_version, sessions.sandbox_used_until, sessions.sandbox_sleep_lease_until, sessions.total_tokens, sessions.input_tokens, sessions.output_tokens, sessions.thought_tokens, sessions.cached_read_tokens, sessions.cached_write_tokens
+select calls.id as turn_id, sessions.id, sessions.agent_id, sessions.parent_id, sessions.root_id, sessions.depth, sessions.owner_id, sessions.title, sessions.created_at, sessions.active_at, sessions.ended_at, sessions.end_reason, sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_version, sessions.sandbox_used_until, sessions.sandbox_sleep_lease_until, sessions.total_tokens, sessions.input_tokens, sessions.output_tokens, sessions.thought_tokens, sessions.cached_read_tokens, sessions.cached_write_tokens
 from turns callers
 join turns calls on calls.root_turn_id = coalesce(callers.root_turn_id, callers.id)
     and calls.parent_turn_id = callers.id
@@ -3076,8 +3085,7 @@ func (q *Queries) ListCalls(ctx context.Context, arg ListCallsParams) ([]ListCal
 			&i.Session.ParentID,
 			&i.Session.RootID,
 			&i.Session.Depth,
-			&i.Session.OwnerIssuer,
-			&i.Session.OwnerSubject,
+			&i.Session.OwnerID,
 			&i.Session.Title,
 			&i.Session.CreatedAt,
 			&i.Session.ActiveAt,
@@ -3150,8 +3158,8 @@ func (q *Queries) ListCheckpointRequests(ctx context.Context, turnID uuid.UUID) 
 }
 
 const listEndedActiveSessions = `-- name: ListEndedActiveSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
                     and (sessions.active_at, sessions.id) < ($2::timestamptz, $3::uuid)
                     and ($4::boolean is null or (sessions.depth > 0) = $4)
                     order by sessions.active_at desc, sessions.id desc limit $5) as listed
@@ -3189,8 +3197,7 @@ func (q *Queries) ListEndedActiveSessions(ctx context.Context, arg ListEndedActi
 			&i.ParentID,
 			&i.RootID,
 			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
+			&i.OwnerID,
 			&i.Title,
 			&i.CreatedAt,
 			&i.ActiveAt,
@@ -3220,8 +3227,8 @@ func (q *Queries) ListEndedActiveSessions(ctx context.Context, arg ListEndedActi
 }
 
 const listEndedSessions = `-- name: ListEndedSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
                     and sessions.id < $2
                     and ($3::boolean is null or (sessions.depth > 0) = $3)
                     order by sessions.id desc limit $4) as listed
@@ -3256,8 +3263,7 @@ func (q *Queries) ListEndedSessions(ctx context.Context, arg ListEndedSessionsPa
 			&i.ParentID,
 			&i.RootID,
 			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
+			&i.OwnerID,
 			&i.Title,
 			&i.CreatedAt,
 			&i.ActiveAt,
@@ -3369,22 +3375,20 @@ func (q *Queries) ListMcpServers(ctx context.Context, spaceID uuid.UUID) ([]McpS
 }
 
 const listOpenActiveSessions = `-- name: ListOpenActiveSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is null
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is null
                     and (sessions.active_at, sessions.id) < ($2::timestamptz, $3::uuid)
-                    and ($4::text is null
-                         or (sessions.owner_subject = $4 and sessions.owner_issuer = $5))
-                    and ($6::boolean is null or (sessions.depth > 0) = $6)
-                    order by sessions.active_at desc, sessions.id desc limit $7) as listed
-order by listed.active_at desc, listed.id desc limit $7
+                    and ($4::uuid is null or sessions.owner_id = $4)
+                    and ($5::boolean is null or (sessions.depth > 0) = $5)
+                    order by sessions.active_at desc, sessions.id desc limit $6) as listed
+order by listed.active_at desc, listed.id desc limit $6
 `
 
 type ListOpenActiveSessionsParams struct {
 	AgentIds     []uuid.UUID
 	ActiveBefore time.Time
 	Before       uuid.UUID
-	OwnerSubject *string
-	OwnerIssuer  *string
+	OwnerID      *uuid.UUID
 	Called       *bool
 	Count        int32
 }
@@ -3396,8 +3400,7 @@ func (q *Queries) ListOpenActiveSessions(ctx context.Context, arg ListOpenActive
 		arg.AgentIds,
 		arg.ActiveBefore,
 		arg.Before,
-		arg.OwnerSubject,
-		arg.OwnerIssuer,
+		arg.OwnerID,
 		arg.Called,
 		arg.Count,
 	)
@@ -3414,8 +3417,7 @@ func (q *Queries) ListOpenActiveSessions(ctx context.Context, arg ListOpenActive
 			&i.ParentID,
 			&i.RootID,
 			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
+			&i.OwnerID,
 			&i.Title,
 			&i.CreatedAt,
 			&i.ActiveAt,
@@ -3445,23 +3447,21 @@ func (q *Queries) ListOpenActiveSessions(ctx context.Context, arg ListOpenActive
 }
 
 const listOpenSessions = `-- name: ListOpenSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is null
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is null
                     and sessions.id < $2
-                    and ($3::text is null
-                         or (sessions.owner_subject = $3 and sessions.owner_issuer = $4))
-                    and ($5::boolean is null or (sessions.depth > 0) = $5)
-                    order by sessions.id desc limit $6) as listed
-order by listed.id desc limit $6
+                    and ($3::uuid is null or sessions.owner_id = $3)
+                    and ($4::boolean is null or (sessions.depth > 0) = $4)
+                    order by sessions.id desc limit $5) as listed
+order by listed.id desc limit $5
 `
 
 type ListOpenSessionsParams struct {
-	AgentIds     []uuid.UUID
-	Before       uuid.UUID
-	OwnerSubject *string
-	OwnerIssuer  *string
-	Called       *bool
-	Count        int32
+	AgentIds []uuid.UUID
+	Before   uuid.UUID
+	OwnerID  *uuid.UUID
+	Called   *bool
+	Count    int32
 }
 
 // Lists the sessions of the agents that have not ended, as ListSessions
@@ -3471,8 +3471,7 @@ func (q *Queries) ListOpenSessions(ctx context.Context, arg ListOpenSessionsPara
 	rows, err := q.db.Query(ctx, listOpenSessions,
 		arg.AgentIds,
 		arg.Before,
-		arg.OwnerSubject,
-		arg.OwnerIssuer,
+		arg.OwnerID,
 		arg.Called,
 		arg.Count,
 	)
@@ -3489,8 +3488,7 @@ func (q *Queries) ListOpenSessions(ctx context.Context, arg ListOpenSessionsPara
 			&i.ParentID,
 			&i.RootID,
 			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
+			&i.OwnerID,
 			&i.Title,
 			&i.CreatedAt,
 			&i.ActiveAt,
@@ -3566,19 +3564,17 @@ func (q *Queries) ListOpenTurnRequests(ctx context.Context, turnID uuid.UUID) ([
 }
 
 const listOwnedActiveSessions = `-- name: ListOwnedActiveSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_subject = $2
-                    and sessions.owner_issuer = $3
-                    and (sessions.active_at, sessions.id) < ($4::timestamptz, $5::uuid)
-                    and ($6::boolean is null or (sessions.depth > 0) = $6)
-                    order by sessions.active_at desc, sessions.id desc limit $7) as listed
-order by listed.active_at desc, listed.id desc limit $7
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_id = $2
+                    and (sessions.active_at, sessions.id) < ($3::timestamptz, $4::uuid)
+                    and ($5::boolean is null or (sessions.depth > 0) = $5)
+                    order by sessions.active_at desc, sessions.id desc limit $6) as listed
+order by listed.active_at desc, listed.id desc limit $6
 `
 
 type ListOwnedActiveSessionsParams struct {
 	AgentIds     []uuid.UUID
-	OwnerSubject *string
-	OwnerIssuer  *string
+	OwnerID      uuid.UUID
 	ActiveBefore time.Time
 	Before       uuid.UUID
 	Called       *bool
@@ -3589,8 +3585,7 @@ type ListOwnedActiveSessionsParams struct {
 func (q *Queries) ListOwnedActiveSessions(ctx context.Context, arg ListOwnedActiveSessionsParams) ([]Session, error) {
 	rows, err := q.db.Query(ctx, listOwnedActiveSessions,
 		arg.AgentIds,
-		arg.OwnerSubject,
-		arg.OwnerIssuer,
+		arg.OwnerID,
 		arg.ActiveBefore,
 		arg.Before,
 		arg.Called,
@@ -3609,8 +3604,7 @@ func (q *Queries) ListOwnedActiveSessions(ctx context.Context, arg ListOwnedActi
 			&i.ParentID,
 			&i.RootID,
 			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
+			&i.OwnerID,
 			&i.Title,
 			&i.CreatedAt,
 			&i.ActiveAt,
@@ -3640,19 +3634,18 @@ func (q *Queries) ListOwnedActiveSessions(ctx context.Context, arg ListOwnedActi
 }
 
 const listOwnedEndedActiveSessions = `-- name: ListOwnedEndedActiveSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_subject = $2
-                    and sessions.owner_issuer = $3 and sessions.ended_at is not null
-                    and (sessions.active_at, sessions.id) < ($4::timestamptz, $5::uuid)
-                    and ($6::boolean is null or (sessions.depth > 0) = $6)
-                    order by sessions.active_at desc, sessions.id desc limit $7) as listed
-order by listed.active_at desc, listed.id desc limit $7
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_id = $2
+                    and sessions.ended_at is not null
+                    and (sessions.active_at, sessions.id) < ($3::timestamptz, $4::uuid)
+                    and ($5::boolean is null or (sessions.depth > 0) = $5)
+                    order by sessions.active_at desc, sessions.id desc limit $6) as listed
+order by listed.active_at desc, listed.id desc limit $6
 `
 
 type ListOwnedEndedActiveSessionsParams struct {
 	AgentIds     []uuid.UUID
-	OwnerSubject *string
-	OwnerIssuer  *string
+	OwnerID      uuid.UUID
 	ActiveBefore time.Time
 	Before       uuid.UUID
 	Called       *bool
@@ -3664,8 +3657,7 @@ type ListOwnedEndedActiveSessionsParams struct {
 func (q *Queries) ListOwnedEndedActiveSessions(ctx context.Context, arg ListOwnedEndedActiveSessionsParams) ([]Session, error) {
 	rows, err := q.db.Query(ctx, listOwnedEndedActiveSessions,
 		arg.AgentIds,
-		arg.OwnerSubject,
-		arg.OwnerIssuer,
+		arg.OwnerID,
 		arg.ActiveBefore,
 		arg.Before,
 		arg.Called,
@@ -3684,8 +3676,7 @@ func (q *Queries) ListOwnedEndedActiveSessions(ctx context.Context, arg ListOwne
 			&i.ParentID,
 			&i.RootID,
 			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
+			&i.OwnerID,
 			&i.Title,
 			&i.CreatedAt,
 			&i.ActiveAt,
@@ -3715,21 +3706,20 @@ func (q *Queries) ListOwnedEndedActiveSessions(ctx context.Context, arg ListOwne
 }
 
 const listOwnedEndedSessions = `-- name: ListOwnedEndedSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_subject = $2
-                    and sessions.owner_issuer = $3 and sessions.ended_at is not null and sessions.id < $4
-                    and ($5::boolean is null or (sessions.depth > 0) = $5)
-                    order by sessions.id desc limit $6) as listed
-order by listed.id desc limit $6
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_id = $2
+                    and sessions.ended_at is not null and sessions.id < $3
+                    and ($4::boolean is null or (sessions.depth > 0) = $4)
+                    order by sessions.id desc limit $5) as listed
+order by listed.id desc limit $5
 `
 
 type ListOwnedEndedSessionsParams struct {
-	AgentIds     []uuid.UUID
-	OwnerSubject *string
-	OwnerIssuer  *string
-	Before       uuid.UUID
-	Called       *bool
-	Count        int32
+	AgentIds []uuid.UUID
+	OwnerID  uuid.UUID
+	Before   uuid.UUID
+	Called   *bool
+	Count    int32
 }
 
 // Lists the owner's sessions of the agents that have ended, as
@@ -3737,8 +3727,7 @@ type ListOwnedEndedSessionsParams struct {
 func (q *Queries) ListOwnedEndedSessions(ctx context.Context, arg ListOwnedEndedSessionsParams) ([]Session, error) {
 	rows, err := q.db.Query(ctx, listOwnedEndedSessions,
 		arg.AgentIds,
-		arg.OwnerSubject,
-		arg.OwnerIssuer,
+		arg.OwnerID,
 		arg.Before,
 		arg.Called,
 		arg.Count,
@@ -3756,8 +3745,7 @@ func (q *Queries) ListOwnedEndedSessions(ctx context.Context, arg ListOwnedEnded
 			&i.ParentID,
 			&i.RootID,
 			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
+			&i.OwnerID,
 			&i.Title,
 			&i.CreatedAt,
 			&i.ActiveAt,
@@ -3787,21 +3775,20 @@ func (q *Queries) ListOwnedEndedSessions(ctx context.Context, arg ListOwnedEnded
 }
 
 const listOwnedSessions = `-- name: ListOwnedSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_subject = $2
-                    and sessions.owner_issuer = $3 and sessions.id < $4
-                    and ($5::boolean is null or (sessions.depth > 0) = $5)
-                    order by sessions.id desc limit $6) as listed
-order by listed.id desc limit $6
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_id = $2
+                    and sessions.id < $3
+                    and ($4::boolean is null or (sessions.depth > 0) = $4)
+                    order by sessions.id desc limit $5) as listed
+order by listed.id desc limit $5
 `
 
 type ListOwnedSessionsParams struct {
-	AgentIds     []uuid.UUID
-	OwnerSubject *string
-	OwnerIssuer  *string
-	Before       uuid.UUID
-	Called       *bool
-	Count        int32
+	AgentIds []uuid.UUID
+	OwnerID  uuid.UUID
+	Before   uuid.UUID
+	Called   *bool
+	Count    int32
 }
 
 // Lists the owner's sessions of the agents with IDs below @before, newest
@@ -3809,8 +3796,7 @@ type ListOwnedSessionsParams struct {
 func (q *Queries) ListOwnedSessions(ctx context.Context, arg ListOwnedSessionsParams) ([]Session, error) {
 	rows, err := q.db.Query(ctx, listOwnedSessions,
 		arg.AgentIds,
-		arg.OwnerSubject,
-		arg.OwnerIssuer,
+		arg.OwnerID,
 		arg.Before,
 		arg.Called,
 		arg.Count,
@@ -3828,8 +3814,7 @@ func (q *Queries) ListOwnedSessions(ctx context.Context, arg ListOwnedSessionsPa
 			&i.ParentID,
 			&i.RootID,
 			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
+			&i.OwnerID,
 			&i.Title,
 			&i.CreatedAt,
 			&i.ActiveAt,
@@ -3966,8 +3951,8 @@ func (q *Queries) ListSessionMcpServers(ctx context.Context, sessionIds []uuid.U
 }
 
 const listSessions = `-- name: ListSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.id < $2
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.id < $2
                     and ($3::boolean is null or (sessions.depth > 0) = $3)
                     order by sessions.id desc limit $4) as listed
 order by listed.id desc limit $4
@@ -4003,8 +3988,7 @@ func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]S
 			&i.ParentID,
 			&i.RootID,
 			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
+			&i.OwnerID,
 			&i.Title,
 			&i.CreatedAt,
 			&i.ActiveAt,
@@ -4034,7 +4018,7 @@ func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]S
 }
 
 const listSessionsByStatus = `-- name: ListSessionsByStatus :many
-select s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_issuer, s.owner_subject, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_used_until, s.sandbox_sleep_lease_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens from (
+select s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_id, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_used_until, s.sandbox_sleep_lease_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens from (
     select part.session_id, part.active_at from unnest($1::uuid[]) as agent(id)
     cross join (select distinct unnest($2::text[]) as status) as wanted
     cross join lateral (
@@ -4043,35 +4027,30 @@ select s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_issuer, s.owne
           and st.status = case wanted.status when 'background' then 'idle' else wanted.status end
           and (st.status <> 'idle' or (wanted.status = 'background')
                = (st.session_id in (select w.session_id from session_work w where w.ended_at is null)))
-          and (not $3::boolean or st.owner_subject is null)
-          and ($4::text is null
-               or (st.owner_subject = $4 and st.owner_issuer = $5))
-          and ($6::boolean is null
-               or (select s.depth > 0 from sessions s where s.id = st.session_id) = $6)
+          and ($3::uuid is null or st.owner_id = $3)
+          and ($4::boolean is null
+               or (select s.depth > 0 from sessions s where s.id = st.session_id) = $4)
           -- With a status selected, search just that part of the open list.
-          and ($7::text = '' or st.session_id in (
+          and ($5::text = '' or st.session_id in (
               select s.id from sessions s
               where s.id = st.session_id and (
-                  strpos(lower(s.title), lower($7)) > 0
-                  or right(s.id::text, length($7)) = lower($7)
-                  or s.agent_id in (select id from agents where strpos(searched, lower($7)) > 0)
-                  or (s.owner_issuer, s.owner_subject) in
-                     (select issuer, subject from people where strpos(lower(name), lower($7)) > 0))))
-          and (case when $8::boolean then (st.active_at, st.session_id) < ($9::timestamptz, $10::uuid)
-                    else st.session_id < $10 end)
-        order by case when $8::boolean then st.active_at end desc, st.session_id desc limit $11
+                  strpos(lower(s.title), lower($5)) > 0
+                  or right(s.id::text, length($5)) = lower($5)
+                  or s.agent_id in (select id from agents where strpos(searched, lower($5)) > 0)
+                  or s.owner_id in (select id from principals where kind <> 'admin' and strpos(lower(name), lower($5)) > 0))))
+          and (case when $6::boolean then (st.active_at, st.session_id) < ($7::timestamptz, $8::uuid)
+                    else st.session_id < $8 end)
+        order by case when $6::boolean then st.active_at end desc, st.session_id desc limit $9
     ) part
-    order by case when $8::boolean then part.active_at end desc, part.session_id desc limit $11
+    order by case when $6::boolean then part.active_at end desc, part.session_id desc limit $9
 ) page join sessions s on s.id = page.session_id
-order by case when $8::boolean then page.active_at end desc, page.session_id desc
+order by case when $6::boolean then page.active_at end desc, page.session_id desc
 `
 
 type ListSessionsByStatusParams struct {
 	AgentIds     []uuid.UUID
 	Statuses     []string
-	Ownerless    bool
-	OwnerSubject *string
-	OwnerIssuer  *string
+	OwnerID      *uuid.UUID
 	Called       *bool
 	Search       string
 	Active       bool
@@ -4087,9 +4066,7 @@ func (q *Queries) ListSessionsByStatus(ctx context.Context, arg ListSessionsBySt
 	rows, err := q.db.Query(ctx, listSessionsByStatus,
 		arg.AgentIds,
 		arg.Statuses,
-		arg.Ownerless,
-		arg.OwnerSubject,
-		arg.OwnerIssuer,
+		arg.OwnerID,
 		arg.Called,
 		arg.Search,
 		arg.Active,
@@ -4110,8 +4087,7 @@ func (q *Queries) ListSessionsByStatus(ctx context.Context, arg ListSessionsBySt
 			&i.ParentID,
 			&i.RootID,
 			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
+			&i.OwnerID,
 			&i.Title,
 			&i.CreatedAt,
 			&i.ActiveAt,
@@ -4141,34 +4117,31 @@ func (q *Queries) ListSessionsByStatus(ctx context.Context, arg ListSessionsBySt
 }
 
 const listSortedSessions = `-- name: ListSortedSessions :many
-select s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_issuer, s.owner_subject, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_used_until, s.sandbox_sleep_lease_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens from (
+select s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_id, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_used_until, s.sandbox_sleep_lease_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens from (
     select scoped.id, scoped.tokens, scoped.active_at from (
-        select o.id, o.agent_id, o.title, o.owner_issuer, o.owner_subject, o.depth, o.active_at,
+        select o.id, o.agent_id, o.title, o.owner_id, o.depth, o.active_at,
                o.total_tokens - coalesce(o.cached_read_tokens, 0) as tokens
         from sessions o where $1::boolean and o.agent_id = any($2::uuid[]) and o.ended_at is null
         union all
-        select e.id, e.agent_id, e.title, e.owner_issuer, e.owner_subject, e.depth, e.active_at,
+        select e.id, e.agent_id, e.title, e.owner_id, e.depth, e.active_at,
                e.total_tokens - coalesce(e.cached_read_tokens, 0)
         from sessions e where $3::boolean and e.agent_id = any($2::uuid[]) and e.ended_at is not null
     ) scoped
     where (case when $4::boolean then (scoped.tokens, scoped.id) < ($5::bigint, $6::uuid)
                 else (scoped.active_at, scoped.id) > ($7::timestamptz, $6) end)
       and ($8::boolean is null or (scoped.depth > 0) = $8)
-      and (not $9::boolean or scoped.owner_subject is null)
-      and ($10::text is null
-           or (scoped.owner_subject = $10::text and scoped.owner_issuer = $11::text))
-      and (coalesce(cardinality($12::text[]), 0) = 0 or scoped.id in (
+      and ($9::uuid is null or scoped.owner_id = $9)
+      and (coalesce(cardinality($10::text[]), 0) = 0 or scoped.id in (
           select st.session_id from session_status st
           where case when st.status = 'idle' and st.session_id in (select w.session_id from session_work w where w.ended_at is null)
-                     then 'background' else st.status end = any($12)))
-      and ($13::text = ''
-           or strpos(lower(scoped.title), lower($13)) > 0
-           or right(scoped.id::text, length($13)) = lower($13)
-           or scoped.agent_id in (select id from agents where strpos(searched, lower($13)) > 0)
-           or (scoped.owner_issuer, scoped.owner_subject) in
-              (select issuer, subject from people where strpos(lower(name), lower($13)) > 0))
+                     then 'background' else st.status end = any($10)))
+      and ($11::text = ''
+           or strpos(lower(scoped.title), lower($11)) > 0
+           or right(scoped.id::text, length($11)) = lower($11)
+           or scoped.agent_id in (select id from agents where strpos(searched, lower($11)) > 0)
+           or scoped.owner_id in (select id from principals where kind <> 'admin' and strpos(lower(name), lower($11)) > 0))
     order by case when $4 then scoped.tokens end desc, case when $4 then scoped.id end desc,
-             scoped.active_at, scoped.id limit $14
+             scoped.active_at, scoped.id limit $12
 ) page join sessions s on s.id = page.id
 order by case when $4 then page.tokens end desc, case when $4 then page.id end desc,
          page.active_at, page.id
@@ -4183,9 +4156,7 @@ type ListSortedSessionsParams struct {
 	CursorID     uuid.UUID
 	ActiveAfter  time.Time
 	Called       *bool
-	Ownerless    bool
-	OwnerSubject *string
-	OwnerIssuer  *string
+	OwnerID      *uuid.UUID
 	Statuses     []string
 	Search       string
 	Count        int32
@@ -4209,9 +4180,7 @@ func (q *Queries) ListSortedSessions(ctx context.Context, arg ListSortedSessions
 		arg.CursorID,
 		arg.ActiveAfter,
 		arg.Called,
-		arg.Ownerless,
-		arg.OwnerSubject,
-		arg.OwnerIssuer,
+		arg.OwnerID,
 		arg.Statuses,
 		arg.Search,
 		arg.Count,
@@ -4229,8 +4198,7 @@ func (q *Queries) ListSortedSessions(ctx context.Context, arg ListSortedSessions
 			&i.ParentID,
 			&i.RootID,
 			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
+			&i.OwnerID,
 			&i.Title,
 			&i.CreatedAt,
 			&i.ActiveAt,
@@ -4302,7 +4270,7 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        case when $1::boolean and not $2::boolean and octet_length(t.failure_data::text) <= 4096 then t.failure_data end::json as failure_data,
        case when $2 then 0 else coalesce(octet_length(t.failure_data::text),0) end::int as data_bytes,
        t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens,
-       t.sender_issuer, t.sender_subject, t.cancelled_by_issuer, t.cancelled_by_subject, t.record_incomplete,
+       t.sender_id, t.cancelled_by, t.record_incomplete,
        t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.outcome_unknown,
        t.record_revision, t.last_output_seq, t.recorded_seq, t.generated_bytes, t.parent_turn_id, t.root_turn_id,
        waiting.id as waiting_turn_id, st.waiting_since as session_waits_since, now()::timestamptz as observed_at,
@@ -4329,14 +4297,15 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
            from (select aviary_receipt_size(q) as bytes from turn_requests q
                  where q.turn_id=t.id limit ($5::int + 1)) r
        ) else false end::boolean as partial_requests,
-       coalesce(sender.name,'')::text as sender_name, coalesce(canceller.name,'')::text as canceller_name,
+       coalesce(sender.kind,'')::text as sender_kind, coalesce(sender.name,'')::text as sender_name,
+       coalesce(canceller.kind,'')::text as canceller_kind, coalesce(canceller.name,'')::text as canceller_name,
        parent.session_id as parent_session_id
 from (
-    select page.id, page.session_id, page.seq, page.parent_turn_id, page.root_turn_id, page.depth, page.sender_issuer, page.sender_subject, page.state, page.status_changed_at, page.created_at, page.dispatched_at, page.dispatched_awake, page.started_at, page.ended_at, page.waiting_since, page.waited, page.execution_id, page.cancel_requested_at, page.cancelled_by_issuer, page.cancelled_by_subject, page.limit_reason, page.limit_message, page.control_deadline, page.stop_control_seq, page.writer_id, page.record_revision, page.record_digest, page.record_incomplete, page.recorded_seq, page.last_output_seq, page.generated_bytes, page.replay_through, page.replay_finished, page.stop_reason, page.failure_reason, page.failure_message, page.failure_data, page.outcome_unknown, page.forgotten_at, page.forgotten_after, page.total_tokens, page.input_tokens, page.output_tokens, page.thought_tokens, page.cached_read_tokens, page.cached_write_tokens from unnest($6::uuid[]) as listed(session_id)
-    cross join lateral (select id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_issuer, sender_subject, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by_issuer, cancelled_by_subject, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where turns.session_id = listed.session_id
+    select page.id, page.session_id, page.seq, page.parent_turn_id, page.root_turn_id, page.depth, page.sender_id, page.state, page.status_changed_at, page.created_at, page.dispatched_at, page.dispatched_awake, page.started_at, page.ended_at, page.waiting_since, page.waited, page.execution_id, page.cancel_requested_at, page.cancelled_by, page.limit_reason, page.limit_message, page.control_deadline, page.stop_control_seq, page.writer_id, page.record_revision, page.record_digest, page.record_incomplete, page.recorded_seq, page.last_output_seq, page.generated_bytes, page.replay_through, page.replay_finished, page.stop_reason, page.failure_reason, page.failure_message, page.failure_data, page.outcome_unknown, page.forgotten_at, page.forgotten_after, page.total_tokens, page.input_tokens, page.output_tokens, page.thought_tokens, page.cached_read_tokens, page.cached_write_tokens from unnest($6::uuid[]) as listed(session_id)
+    cross join lateral (select id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_id, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where turns.session_id = listed.session_id
                         and turns.seq < $7::bigint order by turns.seq desc limit $8::int) as page
     union all
-    select id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_issuer, sender_subject, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by_issuer, cancelled_by_subject, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where turns.id = any($9::uuid[])
+    select id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_id, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where turns.id = any($9::uuid[])
 ) t
 left join turns waiting on not $1 and $9::uuid[] is null and waiting.session_id = t.session_id and waiting.ended_at is null
     and waiting.state <> 'queued' and waiting.waiting_since is not null
@@ -4347,9 +4316,8 @@ left join lateral (select r.request_seq, r.surface_id, r.tool_kind, r.title, r.d
 left join session_status st on not $1 and $9::uuid[] is null and st.session_id = t.session_id
 left join turn_messages m on $1 and not $10::boolean and m.turn_id = t.id
 left join turns parent on $1 and parent.id = t.parent_turn_id
-left join people sender on $1 and sender.issuer = t.sender_issuer and sender.subject = t.sender_subject
-left join people canceller on $1 and t.state = 'cancelled'
-    and canceller.issuer = t.cancelled_by_issuer and canceller.subject = t.cancelled_by_subject
+left join principals sender on $1 and sender.id = t.sender_id
+left join principals canceller on $1 and t.state = 'cancelled' and canceller.id = t.cancelled_by
 order by array_position($9::uuid[], t.id), t.seq desc
 `
 
@@ -4367,65 +4335,65 @@ type ListTurnCardsParams struct {
 }
 
 type ListTurnCardsRow struct {
-	ID                 uuid.UUID
-	SessionID          uuid.UUID
-	Seq                int32
-	State              string
-	CreatedAt          time.Time
-	StatusChangedAt    time.Time
-	DispatchedAt       *time.Time
-	StartedAt          *time.Time
-	CancelRequestedAt  *time.Time
-	EndedAt            *time.Time
-	WaitingSince       *time.Time
-	StopReason         *string
-	FailureReason      *string
-	FailureMessage     string
-	FailureBytes       int32
-	FailureData        []byte
-	DataBytes          int32
-	TotalTokens        *int64
-	InputTokens        *int64
-	OutputTokens       *int64
-	ThoughtTokens      *int64
-	CachedReadTokens   *int64
-	CachedWriteTokens  *int64
-	SenderIssuer       *string
-	SenderSubject      *string
-	CancelledByIssuer  *string
-	CancelledBySubject *string
-	RecordIncomplete   bool
-	ForgottenAt        *time.Time
-	ForgottenAfter     *string
-	ControlDeadline    *time.Time
-	ExecutionID        *uuid.UUID
-	OutcomeUnknown     bool
-	RecordRevision     int64
-	LastOutputSeq      int64
-	RecordedSeq        int64
-	GeneratedBytes     int64
-	ParentTurnID       *uuid.UUID
-	RootTurnID         *uuid.UUID
-	WaitingTurnID      *uuid.UUID
-	SessionWaitsSince  *time.Time
-	ObservedAt         time.Time
-	Asks               bool
-	AsksSurface        bool
-	AsksToolKind       string
-	AsksTitle          string
-	AsksDescription    string
-	LastMessageItem    int32
-	ResultSurfaces     []int32
-	Message            []byte
-	MessageBytes       int32
-	Preview            string
-	PreviewFiles       bool
-	SurfaceTask        string
-	PreviewMessageID   string
-	PartialRequests    bool
-	SenderName         string
-	CancellerName      string
-	ParentSessionID    *uuid.UUID
+	ID                uuid.UUID
+	SessionID         uuid.UUID
+	Seq               int32
+	State             string
+	CreatedAt         time.Time
+	StatusChangedAt   time.Time
+	DispatchedAt      *time.Time
+	StartedAt         *time.Time
+	CancelRequestedAt *time.Time
+	EndedAt           *time.Time
+	WaitingSince      *time.Time
+	StopReason        *string
+	FailureReason     *string
+	FailureMessage    string
+	FailureBytes      int32
+	FailureData       []byte
+	DataBytes         int32
+	TotalTokens       *int64
+	InputTokens       *int64
+	OutputTokens      *int64
+	ThoughtTokens     *int64
+	CachedReadTokens  *int64
+	CachedWriteTokens *int64
+	SenderID          uuid.UUID
+	CancelledBy       *uuid.UUID
+	RecordIncomplete  bool
+	ForgottenAt       *time.Time
+	ForgottenAfter    *string
+	ControlDeadline   *time.Time
+	ExecutionID       *uuid.UUID
+	OutcomeUnknown    bool
+	RecordRevision    int64
+	LastOutputSeq     int64
+	RecordedSeq       int64
+	GeneratedBytes    int64
+	ParentTurnID      *uuid.UUID
+	RootTurnID        *uuid.UUID
+	WaitingTurnID     *uuid.UUID
+	SessionWaitsSince *time.Time
+	ObservedAt        time.Time
+	Asks              bool
+	AsksSurface       bool
+	AsksToolKind      string
+	AsksTitle         string
+	AsksDescription   string
+	LastMessageItem   int32
+	ResultSurfaces    []int32
+	Message           []byte
+	MessageBytes      int32
+	Preview           string
+	PreviewFiles      bool
+	SurfaceTask       string
+	PreviewMessageID  string
+	PartialRequests   bool
+	SenderKind        string
+	SenderName        string
+	CancellerKind     string
+	CancellerName     string
+	ParentSessionID   *uuid.UUID
 }
 
 // Session lists need only the latest state, the waiting turn ID, what that
@@ -4475,10 +4443,8 @@ func (q *Queries) ListTurnCards(ctx context.Context, arg ListTurnCardsParams) ([
 			&i.ThoughtTokens,
 			&i.CachedReadTokens,
 			&i.CachedWriteTokens,
-			&i.SenderIssuer,
-			&i.SenderSubject,
-			&i.CancelledByIssuer,
-			&i.CancelledBySubject,
+			&i.SenderID,
+			&i.CancelledBy,
 			&i.RecordIncomplete,
 			&i.ForgottenAt,
 			&i.ForgottenAfter,
@@ -4508,7 +4474,9 @@ func (q *Queries) ListTurnCards(ctx context.Context, arg ListTurnCardsParams) ([
 			&i.SurfaceTask,
 			&i.PreviewMessageID,
 			&i.PartialRequests,
+			&i.SenderKind,
 			&i.SenderName,
+			&i.CancellerKind,
 			&i.CancellerName,
 			&i.ParentSessionID,
 		); err != nil {
@@ -4523,7 +4491,7 @@ func (q *Queries) ListTurnCards(ctx context.Context, arg ListTurnCardsParams) ([
 }
 
 const listTurns = `-- name: ListTurns :many
-select id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_issuer, sender_subject, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by_issuer, cancelled_by_subject, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns
+select id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_id, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns
 where session_id = $1 and seq < $2
 order by seq desc limit $3
 `
@@ -4550,8 +4518,7 @@ func (q *Queries) ListTurns(ctx context.Context, arg ListTurnsParams) ([]Turn, e
 			&i.ParentTurnID,
 			&i.RootTurnID,
 			&i.Depth,
-			&i.SenderIssuer,
-			&i.SenderSubject,
+			&i.SenderID,
 			&i.State,
 			&i.StatusChangedAt,
 			&i.CreatedAt,
@@ -4563,8 +4530,7 @@ func (q *Queries) ListTurns(ctx context.Context, arg ListTurnsParams) ([]Turn, e
 			&i.Waited,
 			&i.ExecutionID,
 			&i.CancelRequestedAt,
-			&i.CancelledByIssuer,
-			&i.CancelledBySubject,
+			&i.CancelledBy,
 			&i.LimitReason,
 			&i.LimitMessage,
 			&i.ControlDeadline,
@@ -4692,37 +4658,32 @@ func (q *Queries) ListUnnamedFiles(ctx context.Context, arg ListUnnamedFilesPara
 }
 
 const listWaitingSessions = `-- name: ListWaitingSessions :many
-select sessions.id, sessions.agent_id, sessions.parent_id, sessions.root_id, sessions.depth, sessions.owner_issuer, sessions.owner_subject, sessions.title, sessions.created_at, sessions.active_at, sessions.ended_at, sessions.end_reason, sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_version, sessions.sandbox_used_until, sessions.sandbox_sleep_lease_until, sessions.total_tokens, sessions.input_tokens, sessions.output_tokens, sessions.thought_tokens, sessions.cached_read_tokens, sessions.cached_write_tokens, page.waiting_since from (
+select sessions.id, sessions.agent_id, sessions.parent_id, sessions.root_id, sessions.depth, sessions.owner_id, sessions.title, sessions.created_at, sessions.active_at, sessions.ended_at, sessions.end_reason, sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_version, sessions.sandbox_used_until, sessions.sandbox_sleep_lease_until, sessions.total_tokens, sessions.input_tokens, sessions.output_tokens, sessions.thought_tokens, sessions.cached_read_tokens, sessions.cached_write_tokens, page.waiting_since from (
     select part.session_id, part.waiting_since from unnest($1::uuid[]) as agent(id)
     cross join lateral (
         select st.session_id, st.waiting_since from session_status st
         where st.agent_id = agent.id and st.status = 'waiting'
-          and (not $2::boolean or st.owner_subject is null)
-          and ($3::text is null
-               or (st.owner_subject = $3 and st.owner_issuer = $4))
-          and ($5::boolean is null
-               or (select s.depth > 0 from sessions s where s.id = st.session_id) = $5)
-          and ($6::text = '' or st.session_id in (
+          and ($2::uuid is null or st.owner_id = $2)
+          and ($3::boolean is null
+               or (select s.depth > 0 from sessions s where s.id = st.session_id) = $3)
+          and ($4::text = '' or st.session_id in (
               select s.id from sessions s
               where s.id = st.session_id and (
-                  strpos(lower(s.title), lower($6)) > 0
-                  or right(s.id::text, length($6)) = lower($6)
-                  or s.agent_id in (select id from agents where strpos(searched, lower($6)) > 0)
-                  or (s.owner_issuer, s.owner_subject) in
-                     (select issuer, subject from people where strpos(lower(name), lower($6)) > 0))))
-          and (st.waiting_since, st.session_id) > ($7::timestamptz, $8::uuid)
-        order by st.waiting_since, st.session_id limit $9
+                  strpos(lower(s.title), lower($4)) > 0
+                  or right(s.id::text, length($4)) = lower($4)
+                  or s.agent_id in (select id from agents where strpos(searched, lower($4)) > 0)
+                  or s.owner_id in (select id from principals where kind <> 'admin' and strpos(lower(name), lower($4)) > 0))))
+          and (st.waiting_since, st.session_id) > ($5::timestamptz, $6::uuid)
+        order by st.waiting_since, st.session_id limit $7
     ) part
-    order by part.waiting_since, part.session_id limit $9
+    order by part.waiting_since, part.session_id limit $7
 ) page join sessions on sessions.id = page.session_id
 order by page.waiting_since, page.session_id
 `
 
 type ListWaitingSessionsParams struct {
 	AgentIds     []uuid.UUID
-	Ownerless    bool
-	OwnerSubject *string
-	OwnerIssuer  *string
+	OwnerID      *uuid.UUID
 	Called       *bool
 	Search       string
 	WaitingAfter time.Time
@@ -4741,9 +4702,7 @@ type ListWaitingSessionsRow struct {
 func (q *Queries) ListWaitingSessions(ctx context.Context, arg ListWaitingSessionsParams) ([]ListWaitingSessionsRow, error) {
 	rows, err := q.db.Query(ctx, listWaitingSessions,
 		arg.AgentIds,
-		arg.Ownerless,
-		arg.OwnerSubject,
-		arg.OwnerIssuer,
+		arg.OwnerID,
 		arg.Called,
 		arg.Search,
 		arg.WaitingAfter,
@@ -4763,8 +4722,7 @@ func (q *Queries) ListWaitingSessions(ctx context.Context, arg ListWaitingSessio
 			&i.Session.ParentID,
 			&i.Session.RootID,
 			&i.Session.Depth,
-			&i.Session.OwnerIssuer,
-			&i.Session.OwnerSubject,
+			&i.Session.OwnerID,
 			&i.Session.Title,
 			&i.Session.CreatedAt,
 			&i.Session.ActiveAt,
@@ -4854,7 +4812,7 @@ func (q *Queries) LockAgentSessions(ctx context.Context, agentID uuid.UUID) ([]u
 }
 
 const lockSession = `-- name: LockSession :one
-select id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where id = $1 for update
+select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where id = $1 for update
 `
 
 // Locks the session until the transaction ends, so that no message is
@@ -4868,8 +4826,7 @@ func (q *Queries) LockSession(ctx context.Context, id uuid.UUID) (Session, error
 		&i.ParentID,
 		&i.RootID,
 		&i.Depth,
-		&i.OwnerIssuer,
-		&i.OwnerSubject,
+		&i.OwnerID,
 		&i.Title,
 		&i.CreatedAt,
 		&i.ActiveAt,
@@ -4907,7 +4864,7 @@ func (q *Queries) LockSpace(ctx context.Context, name string) error {
 }
 
 const lockTurnForAnswer = `-- name: LockTurnForAnswer :one
-select t.record_revision, s.owner_issuer, s.owner_subject
+select t.record_revision, s.owner_id
 from turns t join sessions s on s.id = t.session_id
 where t.id = $1 and t.state = 'running' and t.ended_at is null and t.cancel_requested_at is null and t.failure_reason is null
 for update of t
@@ -4915,30 +4872,23 @@ for update of t
 
 type LockTurnForAnswerRow struct {
 	RecordRevision int64
-	OwnerIssuer    *string
-	OwnerSubject   *string
+	OwnerID        uuid.UUID
 }
 
 // Serialize acceptance with checkpoints before reading the latest requests.
 func (q *Queries) LockTurnForAnswer(ctx context.Context, id uuid.UUID) (LockTurnForAnswerRow, error) {
 	row := q.db.QueryRow(ctx, lockTurnForAnswer, id)
 	var i LockTurnForAnswerRow
-	err := row.Scan(&i.RecordRevision, &i.OwnerIssuer, &i.OwnerSubject)
+	err := row.Scan(&i.RecordRevision, &i.OwnerID)
 	return i, err
 }
 
 const lockWorkerPlaces = `-- name: LockWorkerPlaces :exec
-select pg_advisory_xact_lock(hashtextextended('aviary:worker:' || current_schema() || ':' ||
-    $1::text || ':' || $2::text, 0))
+select pg_advisory_xact_lock(hashtextextended('aviary:worker:' || current_schema() || ':' || ($1::uuid)::text, 0))
 `
 
-type LockWorkerPlacesParams struct {
-	Issuer  string
-	Subject string
-}
-
-func (q *Queries) LockWorkerPlaces(ctx context.Context, arg LockWorkerPlacesParams) error {
-	_, err := q.db.Exec(ctx, lockWorkerPlaces, arg.Issuer, arg.Subject)
+func (q *Queries) LockWorkerPlaces(ctx context.Context, principalID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockWorkerPlaces, principalID)
 	return err
 }
 
@@ -4980,41 +4930,24 @@ func (q *Queries) NameFiles(ctx context.Context, arg NameFilesParams) (int64, er
 	return result.RowsAffected(), nil
 }
 
-const namePerson = `-- name: NamePerson :exec
-insert into people (issuer, subject, name) values ($1, $2, $3)
-on conflict (issuer, subject) do update set name = excluded.name where people.name <> excluded.name
-`
-
-type NamePersonParams struct {
-	Issuer  string
-	Subject string
-	Name    string
-}
-
-// Keeps the person's name, writing nothing if it is the one kept.
-func (q *Queries) NamePerson(ctx context.Context, arg NamePersonParams) error {
-	_, err := q.db.Exec(ctx, namePerson, arg.Issuer, arg.Subject, arg.Name)
-	return err
-}
-
 const nextTurns = `-- name: NextTurns :many
 with used as materialized (
-    select session_id, issuer, subject from used_worker_places where $2::int > 0 and subject <> ''
+    select session_id, principal_id from used_worker_places where $2::int > 0 and principal_id <> $3::uuid
 ), full_senders as (
-    select issuer, subject from used
-    group by issuer, subject having count(distinct session_id) >= $2::int and not bool_or(
+    select principal_id from used
+    group by principal_id having count(distinct session_id) >= $2::int and not bool_or(
         session_id in (select session_id from turns where ended_at is null and waiting_since is not null))
 ), eligible as (
     select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
            coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
            spaces.atespace, next.since::timestamptz as queued_since,
-           turns.sender_issuer, turns.sender_subject, coalesce(sessions.sandbox_state = 'awake', false) as awake,
+           turns.sender_id, coalesce(sessions.sandbox_state = 'awake', false) as awake,
            -- Dispatch skips a sender after a refusal. Try its reusable places first.
            row_number() over (
-               partition by coalesce(sessions.sandbox_state = 'awake', false), turns.sender_issuer, turns.sender_subject
-               order by case when sessions.sandbox_state = 'awake' and turns.sender_subject is not null then
+               partition by coalesce(sessions.sandbox_state = 'awake', false), turns.sender_id
+               order by case when sessions.sandbox_state = 'awake' and turns.sender_id <> $3 then
                    exists (select from held_worker_places p where p.session_id = turns.session_id
-                           and p.issuer = turns.sender_issuer and p.subject = turns.sender_subject)
+                           and p.principal_id = turns.sender_id)
                else false end desc, next.since, turns.id
            ) as round
     from turns
@@ -5028,41 +4961,40 @@ with used as materialized (
       and not exists (select 1 from worker_places p where p.turn_id = turns.id and p.expires_at > now())
       and not exists (select 1 from turns ahead
                       where ahead.session_id = turns.session_id and ahead.ended_at is null and ahead.seq < turns.seq)
-      and (not exists (select from full_senders f where f.issuer = turns.sender_issuer and f.subject = turns.sender_subject)
+      and (not exists (select from full_senders f where f.principal_id = turns.sender_id)
            or turns.session_id in (select session_id from used))
 ), ranked as (
-    select eligible.turn_id, eligible.session_id, eligible.harness, eligible.sandbox, eligible.sandbox_uid, eligible.sandbox_state, eligible.atespace, eligible.queued_since, eligible.sender_issuer, eligible.sender_subject, eligible.awake, eligible.round, row_number() over (partition by awake order by round,
+    select eligible.turn_id, eligible.session_id, eligible.harness, eligible.sandbox, eligible.sandbox_uid, eligible.sandbox_state, eligible.atespace, eligible.queued_since, eligible.sender_id, eligible.awake, eligible.round, row_number() over (partition by awake order by round,
         greatest(queued_since, recent.dispatched_at), queued_since, turn_id) as position
     from eligible
     left join lateral (
         select t.dispatched_at from turns t
-        where t.dispatched_awake is not null and t.sender_issuer = eligible.sender_issuer and t.sender_subject = eligible.sender_subject
+        where t.dispatched_awake is not null and t.sender_id = eligible.sender_id
           and t.dispatched_awake = eligible.awake
         order by t.dispatched_at desc limit 1
     ) recent on true
 )
-select turn_id, session_id, harness, sandbox, sandbox_uid, sandbox_state, atespace, queued_since,
-       coalesce(sender_issuer, '')::text as issuer, coalesce(sender_subject, '')::text as subject
+select turn_id, session_id, sender_id, harness, sandbox, sandbox_uid, sandbox_state, atespace, queued_since
 from ranked where position <= $1::int
 order by position, queued_since, turn_id
 `
 
 type NextTurnsParams struct {
-	Max    int32
-	Places int32
+	Max       int32
+	Places    int32
+	Unlimited uuid.UUID
 }
 
 type NextTurnsRow struct {
 	TurnID       uuid.UUID
 	SessionID    uuid.UUID
+	SenderID     uuid.UUID
 	Harness      string
 	Sandbox      string
 	SandboxUid   string
 	SandboxState string
 	Atespace     string
 	QueuedSince  time.Time
-	Issuer       string
-	Subject      string
 }
 
 // Take one head per sender before second heads, separately in each group.
@@ -5072,7 +5004,7 @@ type NextTurnsRow struct {
 // of them delays everyone else. A turn that waits for a person in one of
 // these places can give it up to another, so try its sender.
 func (q *Queries) NextTurns(ctx context.Context, arg NextTurnsParams) ([]NextTurnsRow, error) {
-	rows, err := q.db.Query(ctx, nextTurns, arg.Max, arg.Places)
+	rows, err := q.db.Query(ctx, nextTurns, arg.Max, arg.Places, arg.Unlimited)
 	if err != nil {
 		return nil, err
 	}
@@ -5083,14 +5015,13 @@ func (q *Queries) NextTurns(ctx context.Context, arg NextTurnsParams) ([]NextTur
 		if err := rows.Scan(
 			&i.TurnID,
 			&i.SessionID,
+			&i.SenderID,
 			&i.Harness,
 			&i.Sandbox,
 			&i.SandboxUid,
 			&i.SandboxState,
 			&i.Atespace,
 			&i.QueuedSince,
-			&i.Issuer,
-			&i.Subject,
 		); err != nil {
 			return nil, err
 		}
@@ -5108,15 +5039,10 @@ from used_worker_places p
 join sessions on sessions.id = p.session_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
-where p.issuer = $1::text and p.subject = $2::text
+where p.principal_id = $1::uuid
 group by sessions.id, agents.name, spaces.name
 order by sessions.id
 `
-
-type PlaceHoldersParams struct {
-	Issuer  string
-	Subject string
-}
 
 type PlaceHoldersRow struct {
 	ID     uuid.UUID
@@ -5126,9 +5052,9 @@ type PlaceHoldersRow struct {
 	HeldBy []string
 }
 
-// Lists the sessions whose work holds the person's places, and by what.
-func (q *Queries) PlaceHolders(ctx context.Context, arg PlaceHoldersParams) ([]PlaceHoldersRow, error) {
-	rows, err := q.db.Query(ctx, placeHolders, arg.Issuer, arg.Subject)
+// Lists the sessions whose work holds the principal's places, and by what.
+func (q *Queries) PlaceHolders(ctx context.Context, principalID uuid.UUID) ([]PlaceHoldersRow, error) {
+	rows, err := q.db.Query(ctx, placeHolders, principalID)
 	if err != nil {
 		return nil, err
 	}
@@ -5477,21 +5403,19 @@ select recent.id, recent.agent_id, recent.title, recent.active_at,
        (case when recent.ended_at is not null then 'ended'
              when st.status = 'idle' and exists (select from session_work w where w.session_id = recent.id and w.ended_at is null)
              then 'background' else coalesce(st.status, 'unknown') end)::text as status,
-       coalesce(st.status = 'waiting' and coalesce(st.owner_subject, '') = $1::text
-           and coalesce(st.owner_issuer, '') = $2::text, false)::boolean as needs_response
-from unnest($3::uuid[]) as agent(id)
+       coalesce(st.status = 'waiting' and st.owner_id = $1::uuid, false)::boolean as needs_response
+from unnest($2::uuid[]) as agent(id)
 cross join lateral (
     select s.id, s.agent_id, s.title, s.active_at, s.ended_at from sessions s
-    where s.agent_id = agent.id and (not $4::boolean or (s.owner_issuer = $2::text and s.owner_subject = $1::text))
-    order by s.active_at desc, s.id desc limit $5
+    where s.agent_id = agent.id and (not $3::boolean or s.owner_id = $1::uuid)
+    order by s.active_at desc, s.id desc limit $4
 ) recent
 left join session_status st on st.session_id = recent.id
 order by recent.agent_id, recent.active_at desc, recent.id desc
 `
 
 type RecentSessionsParams struct {
-	Subject  string
-	Issuer   string
+	Caller   uuid.UUID
 	AgentIds []uuid.UUID
 	Mine     bool
 	PerAgent int32
@@ -5510,8 +5434,7 @@ type RecentSessionsRow struct {
 // for rows in the preview. A quiet agent still gets its entire preview.
 func (q *Queries) RecentSessions(ctx context.Context, arg RecentSessionsParams) ([]RecentSessionsRow, error) {
 	rows, err := q.db.Query(ctx, recentSessions,
-		arg.Subject,
-		arg.Issuer,
+		arg.Caller,
 		arg.AgentIds,
 		arg.Mine,
 		arg.PerAgent,
@@ -5593,6 +5516,20 @@ func (q *Queries) ReleaseWorkerPlace(ctx context.Context, token *uuid.UUID) erro
 	return err
 }
 
+const renamePrincipal = `-- name: RenamePrincipal :exec
+update principals set name = $1 where id = $2 and name <> $1
+`
+
+type RenamePrincipalParams struct {
+	Name string
+	ID   uuid.UUID
+}
+
+func (q *Queries) RenamePrincipal(ctx context.Context, arg RenamePrincipalParams) error {
+	_, err := q.db.Exec(ctx, renamePrincipal, arg.Name, arg.ID)
+	return err
+}
+
 const renewUpload = `-- name: RenewUpload :execrows
 update files set upload_until = case when $1::float8 > 0 then clock_timestamp() + make_interval(secs => $1) end
 where id = $2 and upload_until > clock_timestamp()
@@ -5661,7 +5598,7 @@ from (
     where s.agent_id = any($2::uuid[]) and t.created_at >= $3 and t.created_at < $4
       -- A request makes its session active, so the others need no look.
       and s.active_at >= $3
-      and (not $5::boolean or (s.owner_issuer = $6::text and s.owner_subject = $7::text))
+      and (not $5::boolean or s.owner_id = $6::uuid)
     group by 1, 2, 3
     union all
     select s.agent_id, w.session_id, width_bucket(w.started_at, $1::timestamptz[]),
@@ -5669,7 +5606,7 @@ from (
     from session_work w join sessions s on s.id = w.session_id
     where s.agent_id = any($2::uuid[]) and w.total_tokens is not null
       and w.started_at >= $3 and w.started_at < $4
-      and (not $5::boolean or (s.owner_issuer = $6::text and s.owner_subject = $7::text))
+      and (not $5::boolean or s.owner_id = $6::uuid)
     group by 1, 2, 3
 ) part
 group by grouping sets ((part.agent_id), (part.bucket))
@@ -5681,8 +5618,7 @@ type RequestStatsParams struct {
 	Since    time.Time
 	Until    time.Time
 	Mine     bool
-	Issuer   string
-	Subject  string
+	Caller   uuid.UUID
 }
 
 type RequestStatsRow struct {
@@ -5711,8 +5647,7 @@ func (q *Queries) RequestStats(ctx context.Context, arg RequestStatsParams) ([]R
 		arg.Since,
 		arg.Until,
 		arg.Mine,
-		arg.Issuer,
-		arg.Subject,
+		arg.Caller,
 	)
 	if err != nil {
 		return nil, err
@@ -5783,16 +5718,16 @@ func (q *Queries) RequestStop(ctx context.Context, arg RequestStopParams) (int64
 }
 
 const reserveWorkerPlace = `-- name: ReserveWorkerPlace :execrows
-insert into worker_places (token, issuer, subject, session_id, turn_id, expires_at)
-select $1, $2, $3, $4, $5::uuid,
-       clock_timestamp() + make_interval(secs => $6::float8)
-where $5::uuid is null or exists (
+insert into worker_places (token, principal_id, session_id, turn_id, expires_at)
+select $1, $2, $3, $4::uuid,
+       clock_timestamp() + make_interval(secs => $5::float8)
+where $4::uuid is null or exists (
     select 1 from turns t join sessions s on s.id = t.session_id
-    where t.id = $5::uuid and t.session_id = $4
-      and t.sender_issuer = $2 and t.sender_subject = $3
+    where t.id = $4::uuid and t.session_id = $3
+      and t.sender_id = $2
       and t.state = 'queued' and s.ended_at is null
-      and coalesce(s.sandbox_uid, '') = $7::text
-      and coalesce(s.sandbox_state, '') = $8::text
+      and coalesce(s.sandbox_uid, '') = $6::text
+      and coalesce(s.sandbox_state, '') = $7::text
       and (s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())
       and not exists (select 1 from turns ahead
                       where ahead.session_id = t.session_id and ahead.ended_at is null and ahead.seq < t.seq)
@@ -5803,8 +5738,7 @@ where worker_places.expires_at <= clock_timestamp()
 
 type ReserveWorkerPlaceParams struct {
 	Token        uuid.UUID
-	Issuer       string
-	Subject      string
+	PrincipalID  uuid.UUID
 	SessionID    uuid.UUID
 	TurnID       *uuid.UUID
 	Seconds      float64
@@ -5817,8 +5751,7 @@ type ReserveWorkerPlaceParams struct {
 func (q *Queries) ReserveWorkerPlace(ctx context.Context, arg ReserveWorkerPlaceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, reserveWorkerPlace,
 		arg.Token,
-		arg.Issuer,
-		arg.Subject,
+		arg.PrincipalID,
 		arg.SessionID,
 		arg.TurnID,
 		arg.Seconds,
@@ -5832,29 +5765,27 @@ func (q *Queries) ReserveWorkerPlace(ctx context.Context, arg ReserveWorkerPlace
 }
 
 const reserveWorkspace = `-- name: ReserveWorkspace :execrows
-insert into worker_places (token, issuer, subject, session_id, workspace_uid, expires_at)
-select $1, $2, $3, s.id, s.sandbox_uid,
-       clock_timestamp() + make_interval(secs => $4::float8)
+insert into worker_places (token, principal_id, session_id, workspace_uid, expires_at)
+select $1, $2, s.id, s.sandbox_uid,
+       clock_timestamp() + make_interval(secs => $3::float8)
 from sessions s
-where s.id = $5 and s.sandbox_uid = $6::text and s.ended_at is null and s.sandbox_state <> 'lost'
+where s.id = $4 and s.sandbox_uid = $5::text and s.ended_at is null and s.sandbox_state <> 'lost'
   and (s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())
 `
 
 type ReserveWorkspaceParams struct {
-	Token     uuid.UUID
-	Issuer    string
-	Subject   string
-	Seconds   float64
-	SessionID uuid.UUID
-	Uid       string
+	Token       uuid.UUID
+	PrincipalID uuid.UUID
+	Seconds     float64
+	SessionID   uuid.UUID
+	Uid         string
 }
 
 // One handle, one lease. The caller has locked the session against sleep.
 func (q *Queries) ReserveWorkspace(ctx context.Context, arg ReserveWorkspaceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, reserveWorkspace,
 		arg.Token,
-		arg.Issuer,
-		arg.Subject,
+		arg.PrincipalID,
 		arg.Seconds,
 		arg.SessionID,
 		arg.Uid,
@@ -5904,9 +5835,10 @@ func (q *Queries) ResolveTurnRequest(ctx context.Context, arg ResolveTurnRequest
 const runningMcpServer = `-- name: RunningMcpServer :one
 with caller as materialized (select aviary_caller($1::uuid)::uuid as id)
 select caller.id as turn_id, agents.name as agent, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       sessions.owner_issuer, sessions.owner_subject,
+       sessions.owner_id, coalesce(owner.issuer, '')::text as issuer, coalesce(owner.subject, '')::text as subject,
        mcp_servers.space_id, mcp_servers.name, mcp_servers.transport, mcp_servers.url, mcp_servers.auth, mcp_servers.headers, mcp_servers.command, mcp_servers.args, mcp_servers.env, mcp_servers.declared, mcp_servers.created_at, mcp_servers.updated_at
 from sessions cross join caller
+left join identities owner on owner.principal_id = sessions.owner_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 join mcp_servers on mcp_servers.space_id = agents.space_id
@@ -5922,13 +5854,14 @@ type RunningMcpServerParams struct {
 }
 
 type RunningMcpServerRow struct {
-	TurnID       uuid.UUID
-	Agent        string
-	Sandbox      string
-	Space        string
-	OwnerIssuer  *string
-	OwnerSubject *string
-	McpServer    McpServer
+	TurnID    uuid.UUID
+	Agent     string
+	Sandbox   string
+	Space     string
+	OwnerID   uuid.UUID
+	Issuer    string
+	Subject   string
+	McpServer McpServer
 }
 
 // A session override takes precedence over the agent's MCP configuration.
@@ -5940,8 +5873,9 @@ func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerPara
 		&i.Agent,
 		&i.Sandbox,
 		&i.Space,
-		&i.OwnerIssuer,
-		&i.OwnerSubject,
+		&i.OwnerID,
+		&i.Issuer,
+		&i.Subject,
 		&i.McpServer.SpaceID,
 		&i.McpServer.Name,
 		&i.McpServer.Transport,
@@ -5961,9 +5895,10 @@ func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerPara
 const runningProvider = `-- name: RunningProvider :one
 with caller as materialized (select aviary_caller($1::uuid)::uuid as id)
 select caller.id as turn_id, agents.name as agent, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       sessions.owner_issuer, sessions.owner_subject,
+       sessions.owner_id, coalesce(owner.issuer, '')::text as issuer, coalesce(owner.subject, '')::text as subject,
        providers.space_id, providers.name, providers.url, providers.auth, providers.api_key, providers.headers, providers.declared, providers.created_at, providers.updated_at
 from sessions cross join caller
+left join identities owner on owner.principal_id = sessions.owner_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 join session_receivers harness on harness.session_id = sessions.id
@@ -5972,13 +5907,14 @@ where sessions.id = $1 and sessions.ended_at is null and caller.id is not null
 `
 
 type RunningProviderRow struct {
-	TurnID       uuid.UUID
-	Agent        string
-	Sandbox      string
-	Space        string
-	OwnerIssuer  *string
-	OwnerSubject *string
-	Provider     Provider
+	TurnID   uuid.UUID
+	Agent    string
+	Sandbox  string
+	Space    string
+	OwnerID  uuid.UUID
+	Issuer   string
+	Subject  string
+	Provider Provider
 }
 
 // A session can use its owner's credentials even when several turns could
@@ -5992,8 +5928,9 @@ func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Run
 		&i.Agent,
 		&i.Sandbox,
 		&i.Space,
-		&i.OwnerIssuer,
-		&i.OwnerSubject,
+		&i.OwnerID,
+		&i.Issuer,
+		&i.Subject,
 		&i.Provider.SpaceID,
 		&i.Provider.Name,
 		&i.Provider.Url,
@@ -6050,9 +5987,10 @@ select coalesce(sessions.sandbox, '')::text as sandbox, agents.name as agent, sp
        coalesce(case when r.session_id is null then turns.id else aviary_caller(sessions.id) end,
                 '00000000-0000-0000-0000-000000000000')::uuid as turn_id,
        (turns.id is not null or r.session_id is not null)::boolean as active,
-       sessions.owner_issuer, sessions.owner_subject,
+       sessions.owner_id, coalesce(owner.issuer, '')::text as issuer, coalesce(owner.subject, '')::text as subject,
        (case providers.auth when 'user_token' then providers.url else '' end)::text as token_url
 from sessions
+left join identities owner on owner.principal_id = sessions.owner_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 left join session_receivers harness on harness.session_id = sessions.id
@@ -6063,15 +6001,16 @@ where sessions.id = $1
 `
 
 type SandboxOriginRow struct {
-	Sandbox      string
-	Agent        string
-	Space        string
-	Held         bool
-	TurnID       uuid.UUID
-	Active       bool
-	OwnerIssuer  *string
-	OwnerSubject *string
-	TokenUrl     string
+	Sandbox  string
+	Agent    string
+	Space    string
+	Held     bool
+	TurnID   uuid.UUID
+	Active   bool
+	OwnerID  uuid.UUID
+	Issuer   string
+	Subject  string
+	TokenUrl string
 }
 
 // Attribute a sandbox request to the dispatched turn unless background
@@ -6086,8 +6025,9 @@ func (q *Queries) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (Sandb
 		&i.Held,
 		&i.TurnID,
 		&i.Active,
-		&i.OwnerIssuer,
-		&i.OwnerSubject,
+		&i.OwnerID,
+		&i.Issuer,
+		&i.Subject,
 		&i.TokenUrl,
 	)
 	return i, err
@@ -6241,33 +6181,32 @@ with working as (
     -- could read all that are open.
     select st.agent_id, count(*) as background
     from (select distinct w.session_id from session_work w where w.ended_at is null) going
-    cross join lateral (select session_id, agent_id, owner_issuer, owner_subject, active_at, seq, state, waiting_seq, asking, waiting_since, status from session_status where session_status.session_id = going.session_id limit 1) st
-    where st.status = 'idle' and st.agent_id = any($4::uuid[])
-      and (not $1::boolean or (st.owner_issuer = $2::text and st.owner_subject = $3::text))
+    cross join lateral (select session_id, agent_id, owner_id, active_at, seq, state, waiting_seq, asking, waiting_since, status from session_status where session_status.session_id = going.session_id limit 1) st
+    where st.status = 'idle' and st.agent_id = any($3::uuid[])
+      and (not $1::boolean or st.owner_id = $2::uuid)
     group by st.agent_id
 ), live as (
     select st.agent_id, count(*) as opened,
            count(*) filter (where st.status = 'waiting') as waiting,
-           count(*) filter (where st.status = 'waiting' and coalesce(st.owner_subject, '') = $3::text
-               and coalesce(st.owner_issuer, '') = $2::text) as needs_response,
+           count(*) filter (where st.status = 'waiting' and st.owner_id = $2::uuid) as needs_response,
            count(*) filter (where st.status = 'running') as running,
            count(*) filter (where st.status = 'queued') as queued,
            count(*) filter (where st.status = 'failed') as failed,
            count(*) filter (where st.status = 'idle') as idle
     from session_status st
-    where st.agent_id = any($4::uuid[])
-      and (not $1::boolean or (st.owner_issuer = $2::text and st.owner_subject = $3::text))
+    where st.agent_id = any($3::uuid[])
+      and (not $1::boolean or st.owner_id = $2::uuid)
     group by st.agent_id
 ), ended as (
     select s.agent_id, count(*) as ended_sessions from sessions s
-    where s.agent_id = any($4::uuid[]) and s.ended_at >= $5::timestamptz
-      and s.ended_at < coalesce($6::timestamptz, statement_timestamp())
-      and (not $1::boolean or (s.owner_issuer = $2::text and s.owner_subject = $3::text))
+    where s.agent_id = any($3::uuid[]) and s.ended_at >= $4::timestamptz
+      and s.ended_at < coalesce($5::timestamptz, statement_timestamp())
+      and (not $1::boolean or s.owner_id = $2::uuid)
     group by s.agent_id
 )
 select agent.id::uuid as agent_id, statement_timestamp()::timestamptz as observed_at,
        coalesce((select s.active_at from sessions s where s.agent_id = agent.id
-                 and (not $1::boolean or (s.owner_issuer = $2::text and s.owner_subject = $3::text))
+                 and (not $1::boolean or s.owner_id = $2::uuid)
                  order by s.active_at desc, s.id desc limit 1), '0001-01-01 00:00:00+00')::timestamptz as last_active_at,
        coalesce(live.opened, 0)::bigint as opened, coalesce(live.waiting, 0)::bigint as waiting,
        coalesce(live.needs_response, 0)::bigint as needs_response, coalesce(live.running, 0)::bigint as running,
@@ -6275,7 +6214,7 @@ select agent.id::uuid as agent_id, statement_timestamp()::timestamptz as observe
        (coalesce(live.idle, 0) - coalesce(working.background, 0))::bigint as idle,
        coalesce(working.background, 0)::bigint as background,
        coalesce(ended.ended_sessions, 0)::bigint as ended_sessions
-from unnest($4::uuid[]) as agent(id)
+from unnest($3::uuid[]) as agent(id)
 left join live on live.agent_id = agent.id
 left join working on working.agent_id = agent.id
 left join ended on ended.agent_id = agent.id
@@ -6284,8 +6223,7 @@ order by agent.id
 
 type SessionStatsParams struct {
 	Mine     bool
-	Issuer   string
-	Subject  string
+	Caller   uuid.UUID
 	AgentIds []uuid.UUID
 	Since    *time.Time
 	Until    *time.Time
@@ -6311,8 +6249,7 @@ type SessionStatsRow struct {
 func (q *Queries) SessionStats(ctx context.Context, arg SessionStatsParams) ([]SessionStatsRow, error) {
 	rows, err := q.db.Query(ctx, sessionStats,
 		arg.Mine,
-		arg.Issuer,
-		arg.Subject,
+		arg.Caller,
 		arg.AgentIds,
 		arg.Since,
 		arg.Until,
@@ -6438,21 +6375,16 @@ const setSessionActive = `-- name: SetSessionActive :one
 update sessions set active_at = greatest(active_at, now())
 from pg_advisory_xact_lock(hashtextextended('aviary:session:' || ($1::uuid)::text, 0))
 where id = $1
-returning owner_issuer, owner_subject
+returning owner_id
 `
-
-type SetSessionActiveRow struct {
-	OwnerIssuer  *string
-	OwnerSubject *string
-}
 
 // Queue concurrent submissions on a stable session key. Waiting on the
 // row alone can make a writer wait again for each new version of the row.
-func (q *Queries) SetSessionActive(ctx context.Context, id uuid.UUID) (SetSessionActiveRow, error) {
+func (q *Queries) SetSessionActive(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, setSessionActive, id)
-	var i SetSessionActiveRow
-	err := row.Scan(&i.OwnerIssuer, &i.OwnerSubject)
-	return i, err
+	var owner_id uuid.UUID
+	err := row.Scan(&owner_id)
+	return owner_id, err
 }
 
 const setSessionMcpServer = `-- name: SetSessionMcpServer :exec
@@ -6512,7 +6444,7 @@ func (q *Queries) SpaceAtespaces(ctx context.Context) ([]string, error) {
 }
 
 const spaceSessions = `-- name: SpaceSessions :many
-select sessions.id, sessions.agent_id, sessions.parent_id, sessions.root_id, sessions.depth, sessions.owner_issuer, sessions.owner_subject, sessions.title, sessions.created_at, sessions.active_at, sessions.ended_at, sessions.end_reason, sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_version, sessions.sandbox_used_until, sessions.sandbox_sleep_lease_until, sessions.total_tokens, sessions.input_tokens, sessions.output_tokens, sessions.thought_tokens, sessions.cached_read_tokens, sessions.cached_write_tokens from sessions join agents on agents.id = sessions.agent_id
+select sessions.id, sessions.agent_id, sessions.parent_id, sessions.root_id, sessions.depth, sessions.owner_id, sessions.title, sessions.created_at, sessions.active_at, sessions.ended_at, sessions.end_reason, sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_version, sessions.sandbox_used_until, sessions.sandbox_sleep_lease_until, sessions.total_tokens, sessions.input_tokens, sessions.output_tokens, sessions.thought_tokens, sessions.cached_read_tokens, sessions.cached_write_tokens from sessions join agents on agents.id = sessions.agent_id
 where sessions.id = any($1::uuid[]) and agents.space_id = $2
 order by sessions.id desc
 `
@@ -6539,8 +6471,7 @@ func (q *Queries) SpaceSessions(ctx context.Context, arg SpaceSessionsParams) ([
 			&i.ParentID,
 			&i.RootID,
 			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
+			&i.OwnerID,
 			&i.Title,
 			&i.CreatedAt,
 			&i.ActiveAt,
@@ -6660,24 +6591,23 @@ func (q *Queries) StartTurn(ctx context.Context, arg StartTurnParams) (StartTurn
 
 const stuckWorkerPlaces = `-- name: StuckWorkerPlaces :one
 with uses as (
-    select p.session_id, p.issuer, p.subject, p.held_by, p.session_id = $4::uuid or exists (
+    select p.session_id, p.principal_id, p.held_by, p.session_id = $3::uuid or exists (
         select from turns t where t.id = p.turn_id and (t.failure_reason is not null and t.control_deadline <= now()
             or exists (select from turns begun where begun.root_turn_id = coalesce(t.root_turn_id, t.id)
                        and begun.ended_at is null and begun.parent_turn_id = t.id))) as holds_up
     from used_worker_places p
 )
 select count(distinct session_id) filter (where (held_by <> 'turn' or holds_up)
-           and issuer = $1::text and subject = $2::text) as by_sender,
+           and principal_id = $1::uuid) as by_sender,
        count(distinct session_id) filter (where held_by <> 'turn' or holds_up) as total,
-       coalesce(bool_and(not holds_up) filter (where session_id = $3::uuid), false)::boolean as target_goes_on
+       coalesce(bool_and(not holds_up) filter (where session_id = $2::uuid), false)::boolean as target_goes_on
 from uses
 `
 
 type StuckWorkerPlacesParams struct {
-	Issuer  string
-	Subject string
-	Target  uuid.UUID
-	Waiter  uuid.UUID
+	SenderID uuid.UUID
+	Target   uuid.UUID
+	Waiter   uuid.UUID
 }
 
 type StuckWorkerPlacesRow struct {
@@ -6693,12 +6623,7 @@ type StuckWorkerPlacesRow struct {
 // that can be waiting for a turn it began. Also tells whether the target
 // has a place in which nothing holds up its next turn.
 func (q *Queries) StuckWorkerPlaces(ctx context.Context, arg StuckWorkerPlacesParams) (StuckWorkerPlacesRow, error) {
-	row := q.db.QueryRow(ctx, stuckWorkerPlaces,
-		arg.Issuer,
-		arg.Subject,
-		arg.Target,
-		arg.Waiter,
-	)
+	row := q.db.QueryRow(ctx, stuckWorkerPlaces, arg.SenderID, arg.Target, arg.Waiter)
 	var i StuckWorkerPlacesRow
 	err := row.Scan(&i.BySender, &i.Total, &i.TargetGoesOn)
 	return i, err

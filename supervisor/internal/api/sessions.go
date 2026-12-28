@@ -116,7 +116,14 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 	if err != nil {
 		return nil, err
 	}
-	names := map[store.Person]string{}
+	var who []uuid.UUID
+	for _, session := range sessions {
+		who = append(who, session.Owner, cancellerOf(last[session.ID].Turn))
+	}
+	people, err := a.principalsShown(ctx, who...)
+	if err != nil {
+		return nil, err
+	}
 	shown := make([]v1.Session, len(sessions))
 	for i, session := range sessions {
 		var turn *store.Turn
@@ -131,13 +138,9 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 		// Keep the time by which a list placed the session, since the next
 		// page goes on from it.
 		shown[i].WaitingSince = cmp.Or(session.WaitingSince, found.SessionWaitsSince)
-		if shown[i].Owner, err = a.personShown(ctx, session.Owner, names); err != nil {
-			return nil, err
-		}
+		shown[i].Owner = *people[session.Owner]
 		if turn != nil {
-			if shown[i].LastTurn.CancelledBy, err = a.cancellerShown(ctx, *turn, names); err != nil {
-				return nil, err
-			}
+			shown[i].LastTurn.CancelledBy = people[cancellerOf(*turn)]
 		}
 		goes, ok := background[session.ID]
 		if ok {
@@ -164,33 +167,6 @@ func waitingForShown(asked *store.Asked) *v1.WaitingFor {
 		return &v1.WaitingFor{Kind: v1.WaitingForSurface}
 	}
 	return &v1.WaitingFor{Kind: v1.WaitingForApproval, ToolKind: asked.ToolKind, Title: asked.Title, Description: asked.Description}
-}
-
-// personShown returns the person as a response shows the sender of a turn or
-// the owner of a session, with the name that the store keeps for them, or
-// nil for no one. names holds the names read so far.
-func (a *api) personShown(ctx context.Context, person store.Person, names map[store.Person]string) (*v1.Sender, error) {
-	if person.IsZero() {
-		return nil, nil
-	}
-	name, found := names[person]
-	if !found {
-		var err error
-		if name, err = a.store.Name(ctx, person); err != nil {
-			return nil, err
-		}
-		names[person] = name
-	}
-	return &v1.Sender{Issuer: person.Issuer, Subject: person.Subject, Name: name}, nil
-}
-
-// cancellerShown returns who cancelled the turn, as a response shows them, if
-// it ended cancelled at someone's request. names holds the names read so far.
-func (a *api) cancellerShown(ctx context.Context, turn store.Turn, names map[store.Person]string) (*v1.Sender, error) {
-	if turn.State != store.TurnCancelled {
-		return nil, nil
-	}
-	return a.personShown(ctx, turn.CancelledBy, names)
 }
 
 // respondSession responds with the session as a response shows it.
@@ -280,10 +256,10 @@ func (a *api) sessionAgents(r *http.Request) ([]uuid.UUID, error) {
 // and before names a session by its waiting_since in the same way. With
 // order=tokens, those with the most tokens are first, but for the tokens that
 // the model read again from its cache, and before begins with that number.
-// Where callers sign in, mine=true lists only the caller's own. ended=true
-// lists only the sessions that have ended, and ended=false only those that
-// have not. called does the same for the sessions that agents opened. Search
-// and status filters apply before pagination.
+// mine=true lists only the caller's own. ended=true lists only the sessions
+// that have ended, and ended=false only those that have not. called does the
+// same for the sessions that agents opened. Search and status filters apply
+// before pagination.
 func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []uuid.UUID) error {
 	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
 	if err != nil {
@@ -345,11 +321,8 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 	if err != nil {
 		return err
 	}
-	if (mine || needsResponse) && a.signingIn() {
-		listing.Owner = personOf(r.Context())
-		if listing.Owner.IsZero() {
-			return errNotOwner
-		}
+	if mine || needsResponse {
+		listing.Owner = principalOf(r.Context()).ID
 	}
 	if needsResponse {
 		if len(listing.Statuses) != 0 && !slices.Contains(listing.Statuses, "waiting") {
@@ -357,7 +330,6 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 			return nil
 		}
 		listing.Statuses = []string{"waiting"}
-		listing.Ownerless = !a.signingIn()
 	}
 	if listing.Order == store.LongestWaitingFirst && !slices.Equal(listing.Statuses, []string{"waiting"}) {
 		return invalid("order=waiting takes needs_response=true, or waiting as the only status")
@@ -492,13 +464,14 @@ func (a *api) listCalls(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	names := map[store.Person]string{}
+	people, err := a.principalsShown(ctx, each(calls, func(call store.Call) uuid.UUID { return cancellerOf(call.Turn) })...)
+	if err != nil {
+		return err
+	}
 	shown := make([]v1.Call, len(calls))
 	for i, call := range calls {
 		shown[i] = v1.Call{Turn: turnShown(call.Turn), Session: in[i]}
-		if shown[i].Turn.CancelledBy, err = a.cancellerShown(ctx, call.Turn, names); err != nil {
-			return err
-		}
+		shown[i].Turn.CancelledBy = people[cancellerOf(call.Turn)]
 	}
 	respond(w, http.StatusOK, v1.Calls{Calls: shown})
 	return nil
@@ -652,7 +625,7 @@ func (a *api) queuedTurn(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		shown.WaitsFor, shown.Limit = waiting.For, waiting.Limit
-		if personOf(ctx) == turn.Sender {
+		if principalOf(ctx).ID == turn.Sender {
 			for _, holder := range waiting.Holders {
 				shown.Sessions = append(shown.Sessions, v1.ActiveSession{
 					ID: holder.ID.String(), Space: holder.Agent.Space, Agent: holder.Agent.Name, Title: holder.Title, At: holder.By,
@@ -664,20 +637,19 @@ func (a *api) queuedTurn(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// sessionEvents streams the session's events, as server-sent events: first
-// the session and its background work as they are, then a session, work or
-// approval event each time that one changes, an output event as work has more
-// events, a task event as each turn of the session is queued, with its sender where
-// callers sign in, a context event as the session's harness tells how full
-// its context is, a title event as it gives the conversation a title, a
-// sandbox event as the session's sandbox is readied for a turn, and a
-// resources event as a turn's runner tells how much of the sandbox's CPU and
-// memory is in use. A client that reconnects with Last-Event-ID gets the
-// task, context, title, sandbox and resources events after that one, and a
-// new client those that come after it, with the newest context, title,
-// sandbox and resources events that the log holds. The stream ends after the
-// session ends, when its life is over, when the client falls behind or
-// changes may have been missed, and when the Supervisor stops.
+// sessionEvents streams the session's events, as server-sent events: first the
+// session and its background work as they are, then a session, work or approval
+// event each time that one changes, an output event as work has more events, a
+// task event as each turn of the session is queued, with its sender, a context
+// event as the session's harness tells how full its context is, a title event
+// as it gives the conversation a title, a sandbox event as the session's
+// sandbox is readied for a turn, and a resources event as a turn's runner tells
+// how much of the sandbox's CPU and memory is in use. A client that reconnects
+// with Last-Event-ID gets the task, context, title, sandbox and resources
+// events after that one, and a new client those that come after it, with the
+// newest context, title, sandbox and resources events that the log holds. The
+// stream ends after the session ends, when its life is over, when the client
+// falls behind or changes may have been missed, and when the Supervisor stops.
 func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	session, err := a.session(r)
 	if err != nil {
@@ -827,11 +799,7 @@ func sessionEventShown(event events.Event) (string, any) {
 		if json.Unmarshal([]byte(event.Data), &told) != nil {
 			return "", nil
 		}
-		shown := v1.SessionEvent{Task: told.Turn.String(), Seq: told.Seq}
-		if told.Sender != nil {
-			shown.Sender = &v1.Sender{Issuer: told.Sender.Issuer, Subject: told.Sender.Subject, Name: told.SenderName}
-		}
-		return "task", shown
+		return "task", v1.SessionEvent{Task: told.Turn.String(), Seq: told.Seq, Sender: told.Sender}
 	case events.SessionContext:
 		var told events.ContextTold
 		if json.Unmarshal([]byte(event.Data), &told) != nil {

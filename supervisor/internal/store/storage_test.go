@@ -20,7 +20,7 @@ func TestStorageAdmissionRace(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	alice := store.Person{Issuer: "issuer", Subject: "alice"}
+	alice := st.person("alice")
 	limits := store.StorageLimits{RecordBytes: 4 * 4096, ActionsPerMinute: 4}
 	stores := []*store.Store{st.WithStorageLimits(limits), st.another().WithStorageLimits(limits)}
 	type result struct {
@@ -31,7 +31,7 @@ func TestStorageAdmissionRace(t *testing.T) {
 	var writers sync.WaitGroup
 	for j := range cap(results) {
 		writers.Go(func() {
-			s, x, _, err := stores[j%2].CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, alice, "")
+			s, x, _, err := stores[j%2].CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, alice)
 			results <- result{s.ID, x.ID, err}
 		})
 	}
@@ -46,7 +46,7 @@ func TestStorageAdmissionRace(t *testing.T) {
 			t.Fatal(r.err)
 		}
 		n++
-		if _, _, err := st.CancelTurn(ctx, r.turn, alice, ""); err != nil {
+		if _, _, err := st.CancelTurn(ctx, r.turn, alice); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.EndSession(ctx, r.session, ""); err != nil {
@@ -60,17 +60,17 @@ func TestStorageAdmissionRace(t *testing.T) {
 		t.Fatalf("admitted %d sessions, want 4", n)
 	}
 	again := st.another().WithStorageLimits(limits)
-	send := func(person store.Person, want error) {
+	send := func(person uuid.UUID, want error) {
 		t.Helper()
-		_, _, _, err := again.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, person, "")
+		_, _, _, err := again.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, person)
 		if !errors.Is(err, want) {
 			t.Fatalf("after restart: %v, want %v", err, want)
 		}
 	}
 	send(alice, store.ErrStorageRate)
-	send(store.Person{Issuer: "another", Subject: "alice"}, nil)
+	send(st.person("bob"), nil)
 	// The next action becomes available during the minute. No boundary burst.
-	storetest.Exec(t, st.database, "update storage_accounts set actions_at = actions_at - interval '16 seconds' where issuer='issuer'")
+	storetest.Exec(t, st.database, "update storage_accounts set actions_at = actions_at - interval '16 seconds' where principal_id = $1", alice)
 	send(alice, nil)
 	send(alice, store.ErrStorageRate)
 }
@@ -80,7 +80,7 @@ func TestStorageRateSurvivesDeletion(t *testing.T) {
 	st := open(t)
 	agent := st.agentOf("opencode")
 	a := st.WithStorageLimits(store.StorageLimits{FileBytes: 8192, BytesPerMinute: 4096})
-	file := store.File{ID: uuid.New(), AgentID: agent.ID, Name: "data", Size: 8192}
+	file := store.File{ID: uuid.New(), AgentID: agent.ID, Uploader: store.Admin.ID, Name: "data", Size: 8192}
 	// A single large file can borrow from future minutes when idle.
 	if err := a.CreateFile(ctx, file); err != nil {
 		t.Fatal(err)
@@ -111,16 +111,16 @@ func TestStorageUntilFileCleanup(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	bob := store.Person{Issuer: "issuer", Subject: "bob"}
+	bob := st.person("bob")
 	original := store.File{ID: uuid.New(), AgentID: agent.ID, SpaceID: agent.Space, Uploader: bob, Name: "file", Size: 4096}
 	if err := st.CreateFile(ctx, original); err != nil {
 		t.Fatal(err)
 	}
-	source, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, bob, "", original.ID)
+	source, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, bob, original.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.CancelTurn(ctx, turn.ID, bob, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, turn.ID, bob); err != nil {
 		t.Fatal(err)
 	}
 	a := st.WithStorageLimits(store.StorageLimits{FileBytes: original.Size})
@@ -161,7 +161,7 @@ func TestStorageCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Person{}, "", 0); !errors.Is(err, store.ErrStorageFull) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Admin.ID, 0); !errors.Is(err, store.ErrStorageFull) {
 		t.Fatal(err)
 	}
 	// Replacement reduces retained bytes. A retry with the old revision
@@ -183,7 +183,7 @@ func TestStorageCheckpoint(t *testing.T) {
 	}
 	// Output took more than is left of the minute's allowance, which only
 	// what clients send counts toward: two turns before, and one more.
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Person{}, "", 0); err != nil {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Admin.ID, 0); err != nil {
 		t.Fatalf("output counted as written by the sender: %v", err)
 	}
 	if got := rows(t, st.database, "select written between 2 * 4096 and 3 * 4096 from storage_accounts"); got[0] != "true" {
@@ -233,7 +233,7 @@ func TestStorageExpiredUpload(t *testing.T) {
 	st := open(t)
 	agent := st.agentOf("opencode")
 	a := st.WithStorageLimits(store.StorageLimits{FileBytes: 1})
-	pending := store.File{ID: uuid.New(), AgentID: agent.ID, Name: "x", Size: 1}
+	pending := store.File{ID: uuid.New(), AgentID: agent.ID, Uploader: store.Admin.ID, Name: "x", Size: 1}
 	if err := a.CreateUpload(ctx, pending, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -258,16 +258,16 @@ func TestStorageExpiredUpload(t *testing.T) {
 func TestStorageAccountDoesNotBlockQueue(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	bob := store.Person{Issuer: "issuer", Subject: "bob"}
+	bob := st.person("bob")
 	first, second := st.session(), st.sessionAs(bob)
-	tx := st.hold("select * from storage_accounts where issuer='' and subject='' for update")
+	tx := st.hold("select * from storage_accounts where principal_id = $1 for update", store.Admin.ID)
 	_, blocked := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
-		_, _, err := st.CreateTurn(t.Context(), uuid.New(), first, nil, store.Person{}, "", 1)
+		_, _, err := st.CreateTurn(t.Context(), uuid.New(), first, nil, store.Admin.ID, 1)
 		return err
 	})
 	live, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if _, n, err := st.CreateTurn(live, uuid.New(), second, nil, bob, "", 1); err != nil || n != 1 {
+	if _, n, err := st.CreateTurn(live, uuid.New(), second, nil, bob, 1); err != nil || n != 1 {
 		t.Fatalf("other sender: queued %d, %v", n, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -285,14 +285,17 @@ func TestStorageConcurrentFirstUse(t *testing.T) {
 	st := open(t)
 	agent := st.agentOf("opencode")
 	const n = 16
-	senders := st.supervisors(n)
+	senders, people := st.supervisors(n), make([]uuid.UUID, n)
+	for j := range people {
+		people[j] = st.person(fmt.Sprint(j))
+	}
 	tx := st.hold("select pg_advisory_xact_lock(hashtextextended('aviary:queue:' || current_schema(), 0))")
 	wait, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	done := make(chan error, n)
 	for j := range n {
 		go func() {
-			_, _, _, err := senders[j].CreateSession(wait, agent.ID, uuid.New(), nil, 500, nil, store.Person{Issuer: "issuer", Subject: fmt.Sprint(j)}, "")
+			_, _, _, err := senders[j].CreateSession(wait, agent.ID, uuid.New(), nil, 500, nil, people[j])
 			done <- err
 		}()
 	}

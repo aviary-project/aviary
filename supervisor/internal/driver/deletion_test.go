@@ -27,7 +27,7 @@ func (i *installation) sessionWithFiles(d *Driver) (store.Session, []uuid.UUID) 
 	}
 	var files []uuid.UUID
 	for _, name := range []string{"a.txt", "b.txt"} {
-		file, err := d.CreateFile(ctx, agent, name, "text/plain", 5, store.Person{})
+		file, err := d.CreateFile(ctx, agent, name, "text/plain", 5, store.Admin.ID)
 		if err != nil {
 			i.t.Fatal(err)
 		}
@@ -36,11 +36,11 @@ func (i *installation) sessionWithFiles(d *Driver) (store.Session, []uuid.UUID) 
 		}
 		files = append(files, file.ID)
 	}
-	session, turn, _, err := i.store.CreateSession(ctx, agent.ID, uuid.New(), sent("hello"), 0, nil, store.Person{}, "", files...)
+	session, turn, _, err := i.store.CreateSession(ctx, agent.ID, uuid.New(), sent("hello"), 0, nil, store.Admin.ID, files...)
 	if err != nil {
 		i.t.Fatal(err)
 	}
-	if _, err := d.Cancel(ctx, turn.ID, store.Person{}, ""); err != nil {
+	if _, err := d.Cancel(ctx, turn.ID, uuid.Nil); err != nil {
 		i.t.Fatal(err)
 	}
 	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
@@ -209,7 +209,7 @@ func TestSandboxCreatedAfterSessionDeletion(t *testing.T) {
 	}
 
 	next := New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
-	if _, err := next.Cancel(ctx, turn.ID, store.Person{}, ""); err != nil {
+	if _, err := next.Cancel(ctx, turn.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := next.EndSession(ctx, turn.SessionID); err != nil {

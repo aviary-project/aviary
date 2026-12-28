@@ -217,7 +217,7 @@ type SessionQuery struct {
 	// Space is the space whose agents' sessions to list, or only those of Agent
 	// if it is not empty.
 	Space, Agent string
-	// Mine lists only the caller's own sessions, where callers sign in.
+	// Mine lists only the caller's own sessions.
 	Mine bool
 	// Active lists the sessions that were active last first, rather than
 	// those that began last.

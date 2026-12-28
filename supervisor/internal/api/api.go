@@ -3,8 +3,8 @@
 // the Agent2Agent (A2A) protocol under /a2a. A sandbox's request is an
 // agent's, which may call agents over A2A and nothing else. Where callers
 // sign in, the API takes the tokens of the installation's identity
-// providers; otherwise anyone may do everything, and an installation puts in
-// front of the API what decides who may call it.
+// providers; otherwise every caller is the administrator, and an installation
+// puts in front of the API what decides who may call it.
 package api
 
 import (
@@ -60,8 +60,10 @@ type api struct {
 	callers Callers
 	spaces  Spaces
 	secrets Secrets
-	// kept remembers which tokens of callers were kept with them.
-	kept keptTokens
+	// known remembers who the callers are, and kept which of their tokens were
+	// kept.
+	known known
+	kept  keptTokens
 	// reach sends the Supervisor's own requests to the model providers and
 	// the MCP servers, to check them.
 	reach   *http.Client

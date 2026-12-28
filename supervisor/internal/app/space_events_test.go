@@ -186,9 +186,8 @@ func TestSpaceEventsByRole(t *testing.T) {
 	}
 	sent := tell(t, s.remoteAs(agent, member), saying("", "hello"))
 	spaceTold(t, members, "session", func(session v1.Session) bool { return session.ID == sent.ContextID })
-	spaceTold(t, others, "session", func(session v1.Session) bool {
-		return session.ID == sent.ContextID && session.Owner != nil && session.Owner.Subject == "mia"
-	})
+	mia := s.whoIs(member)
+	spaceTold(t, others, "session", func(session v1.Session) bool { return session.ID == sent.ContextID && session.Owner == mia })
 }
 
 // A space's events tell a caller its role as the access rules change it, and end

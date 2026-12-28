@@ -33,7 +33,7 @@ import (
 
 func pageHeld(t *testing.T, q *taskResponses) bool {
 	t.Helper()
-	done, err := q.pages.Acquire(t.Context(), store.Person{}, 2*historyBytes, 0)
+	done, err := q.pages.Acquire(t.Context(), uuid.Nil, 2*historyBytes, 0)
 	if errors.Is(err, capacity.ErrBusy) {
 		return true
 	}
@@ -50,7 +50,7 @@ func TestTaskPageQueue(t *testing.T) {
 		closing, stop := context.WithCancel(t.Context())
 		defer stop()
 		q := newTaskResponses(closing)
-		release, err := q.pages.Acquire(t.Context(), store.Person{}, 2*historyBytes, 0)
+		release, err := q.pages.Acquire(t.Context(), uuid.Nil, 2*historyBytes, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -58,7 +58,7 @@ func TestTaskPageQueue(t *testing.T) {
 		queued := func(ctx context.Context) <-chan error {
 			result := make(chan error, 1)
 			handler := q.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, err := q.pages.Acquire(r.Context(), store.Person{}, 1, pageWait)
+				_, err := q.pages.Acquire(r.Context(), uuid.Nil, 1, pageWait)
 				result <- err
 			}))
 			go handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, "GET", "/", nil))
@@ -119,7 +119,7 @@ func TestLargeTaskBlockedWrite(t *testing.T) {
 				serve := q.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					response := r.Context().Value(taskResponseKey{}).(*taskResponse)
 					var err error
-					response.finish, err = q.pages.Acquire(r.Context(), store.Person{}, 256<<10, 0)
+					response.finish, err = q.pages.Acquire(r.Context(), uuid.Nil, 256<<10, 0)
 					until := time.Now().Add(pageTimeout / 2)
 					response.pageDeadline.Store(&until)
 					if err != nil {
@@ -178,7 +178,7 @@ func (s slowSubscription) SubscribeToTask(ctx context.Context, req *a2a.Subscrib
 			response.initial.Lock()
 			read, cancel := response.beginPage(ctx)
 			var err error
-			response.finish, err = response.queue.pages.Acquire(read, store.Person{}, taskBytes, 0)
+			response.finish, err = response.queue.pages.Acquire(read, uuid.Nil, taskBytes, 0)
 			if err == nil {
 				select {
 				case <-read.Done():
@@ -253,7 +253,7 @@ func checkStreamWrite(t *testing.T, binding, stop string) {
 		admission: newAdmission(8<<20, metrics.New(nil)),
 		driver:    driver.New(driver.Config{MaxMessageBytes: 8 << 20}, nil, nil, nil, nil),
 	}
-	a.calls = capacity.New[store.Person](2, 2, 0)
+	a.calls = capacity.New[uuid.UUID](2, 2, 0)
 	req.URL.Path = "/a2a" + req.URL.Path
 	q := newTaskResponses(closing)
 	wrapped := a.logged(a.admit(http.StripPrefix("/a2a", q.wrap(handler))))
@@ -294,12 +294,12 @@ func checkStreamWrite(t *testing.T, binding, stop string) {
 		start = time.Now()
 	}
 	synctest.Wait()
-	other, err := a.calls.Acquire(t.Context(), store.Person{}, 1, 0)
+	other, err := a.calls.Acquire(t.Context(), uuid.Nil, 1, 0)
 	if err != nil {
 		t.Fatal("other requests blocked", err)
 	}
 	defer other()
-	if _, err := a.calls.Acquire(t.Context(), store.Person{}, 1, 0); !errors.Is(err, capacity.ErrBusy) {
+	if _, err := a.calls.Acquire(t.Context(), uuid.Nil, 1, 0); !errors.Is(err, capacity.ErrBusy) {
 		t.Fatal("connection not held", err)
 	}
 	wait := pageTimeout
@@ -335,7 +335,7 @@ func checkStreamWrite(t *testing.T, binding, stop string) {
 	if pageHeld(t, q) {
 		t.Fatal("page not released")
 	}
-	free, err := a.calls.Acquire(t.Context(), store.Person{}, 1, 0)
+	free, err := a.calls.Acquire(t.Context(), uuid.Nil, 1, 0)
 	if err != nil {
 		t.Fatal("connection not released", err)
 	}
@@ -502,7 +502,7 @@ func TestDueTask(t *testing.T) {
 		if _, err := st.FinishTurnRecord(ctx, cp.WriterID, cp, nil, store.Outcome{StopReason: "end_turn"}); err != nil {
 			t.Fatal(err)
 		}
-		free, err := q.pages.Acquire(ctx, store.Person{}, 2*historyBytes, 0)
+		free, err := q.pages.Acquire(ctx, uuid.Nil, 2*historyBytes, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -552,7 +552,7 @@ func TestLargeTaskBindings(t *testing.T) {
 	}
 
 	// A large original fits in one ordinary reservation on both bindings.
-	free, err := q.pages.Acquire(ctx, store.Person{}, 2*historyBytes-taskBytes, 0)
+	free, err := q.pages.Acquire(ctx, uuid.Nil, 2*historyBytes-taskBytes, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +584,7 @@ func TestLargeTaskBindings(t *testing.T) {
 	if err := json.Unmarshal(status.Body.Bytes(), &page); err != nil || len(page.Tasks) != 1 || len(page.Tasks[0].History) != 0 {
 		t.Fatalf("status while busy: %.500s, %v", status.Body.String(), err)
 	}
-	next, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Person{}, "", 0)
+	next, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Admin.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -612,7 +612,7 @@ func TestTaskContent(t *testing.T) {
 		{Seq: 4, Item: json.RawMessage(`{"type":"message","content":[{"type":"resource_link","uri":"https://example.org/file"}]}`)},
 	}}
 	limit := 2
-	task, err := taskOf(t.Context(), v, named{}, nil, true, &limit)
+	task, err := taskOf(t.Context(), v, nil, true, &limit)
 	if err != nil || len(task.History) != 2 || len(task.Artifacts) != 1 {
 		t.Fatal(task, err)
 	}
@@ -685,7 +685,7 @@ func TestLargeTaskKeepalive(t *testing.T) {
 	serve := q.wrap(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		response := req.Context().Value(taskResponseKey{}).(*taskResponse)
 		var err error
-		response.finish, err = q.pages.Acquire(req.Context(), store.Person{}, 256<<10, 0)
+		response.finish, err = q.pages.Acquire(req.Context(), uuid.Nil, 256<<10, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -722,7 +722,7 @@ func TestLargeTaskCancelWhileBusy(t *testing.T) {
 	t.Parallel()
 	ctx, st, turn, cp := newRecordedTurn(t)
 	q := newTaskResponses(t.Context())
-	free, err := q.pages.Acquire(ctx, store.Person{}, 2*historyBytes, 0)
+	free, err := q.pages.Acquire(ctx, uuid.Nil, 2*historyBytes, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -774,7 +774,7 @@ func TestTaskBehindOthers(t *testing.T) {
 	waiting, release := storetest.Stall(t, database, "providers")
 	read := make(chan error, 1)
 	go func() {
-		_, err := st.Providers(store.ByPerson(ctx, alice, time.Now), agentOf(ctx).Space)
+		_, err := st.Providers(store.ByPrincipal(ctx, alice.ID, time.Now), agentOf(ctx).Space)
 		read <- err
 	}()
 	for waiting() == 0 {
@@ -786,7 +786,7 @@ func TestTaskBehindOthers(t *testing.T) {
 		start := time.Now()
 		var err error
 		h.responses.wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-			_, _, err = h.snapshot(store.ByPerson(r.Context(), bob, time.Now), turn, nil)
+			_, _, err = h.snapshot(store.ByPrincipal(r.Context(), bob.ID, time.Now), turn, nil)
 		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), "POST", "/", nil))
 		var refusal *a2a.Error
 		if !errors.As(err, &refusal) || !strings.Contains(refusal.Error(), turn.ID.String()) || time.Since(start) >= pageTimeout {
@@ -805,13 +805,13 @@ func TestShortSessionUsesSelectedTurns(t *testing.T) {
 	h := answerHandler(st, memory.New())
 	q := h.responses
 	// Other readers leave just enough room for one small response.
-	free, err := q.pages.Acquire(ctx, store.Person{}, 2*historyBytes-taskBytes, 0)
+	free, err := q.pages.Acquire(ctx, uuid.Nil, 2*historyBytes-taskBytes, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer free()
 	w := admittedWriter{httptest.NewRecorder(), func() {
-		if release, err := q.pages.Acquire(ctx, store.Person{}, 1, 0); !errors.Is(err, capacity.ErrBusy) {
+		if release, err := q.pages.Acquire(ctx, uuid.Nil, 1, 0); !errors.Is(err, capacity.ErrBusy) {
 			if release != nil {
 				release()
 			}
@@ -824,7 +824,7 @@ func TestShortSessionUsesSelectedTurns(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), turn.ID.String()) {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	release, err := q.pages.Acquire(ctx, store.Person{}, taskBytes, 0)
+	release, err := q.pages.Acquire(ctx, uuid.Nil, taskBytes, 0)
 	if err != nil {
 		t.Fatal("page reservation not returned", err)
 	}
@@ -842,22 +842,22 @@ func TestSharedHistoryBudget(t *testing.T) {
 	}
 	h := answerHandler(st, memory.New())
 	q := newTaskResponses(t.Context())
-	free, err := q.pages.Acquire(ctx, alice, historyBytes, 0)
+	free, err := q.pages.Acquire(ctx, alice.ID, historyBytes, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rpc := q.wrap(a2asrv.NewJSONRPCHandler(h))
 	result := httptest.NewRecorder()
-	rpc.ServeHTTP(result, httptest.NewRequestWithContext(fromPerson(ctx, alice), "POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"`+turn.ID.String()+`"}}`)))
+	rpc.ServeHTTP(result, httptest.NewRequestWithContext(from(ctx, alice), "POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"`+turn.ID.String()+`"}}`)))
 	if !strings.Contains(result.Body.String(), "task_response_busy") || !strings.Contains(result.Body.String(), turn.ID.String()) {
 		t.Fatal(result.Body.String())
 	}
 	h.responses = q
-	for i, who := range []store.Person{alice, bob, alice} {
+	for i, who := range []store.Principal{alice, bob, alice} {
 		if i == 2 {
 			free()
 		}
-		req := httptest.NewRequestWithContext(fromPerson(ctx, who), "GET", "/v1/sessions/"+turn.SessionID.String()+"/turns", nil)
+		req := httptest.NewRequestWithContext(from(ctx, who), "GET", "/v1/sessions/"+turn.SessionID.String()+"/turns", nil)
 		req.SetPathValue("session", turn.SessionID.String())
 		w := httptest.NewRecorder()
 		handler(h.listTurns).ServeHTTP(w, req)
@@ -871,7 +871,7 @@ func TestSharedHistoryBudget(t *testing.T) {
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}
-	release, err := q.pages.Acquire(ctx, store.Person{}, 2*historyBytes, 0)
+	release, err := q.pages.Acquire(ctx, uuid.Nil, 2*historyBytes, 0)
 	if err != nil {
 		t.Fatal("page budget leaked", err)
 	}
@@ -897,11 +897,11 @@ func TestFollowUpsWithoutRoom(t *testing.T) {
 		has  bool
 	}{{"with room", taskBytes + int64(len(body)), true}, {"a byte short", taskBytes + int64(len(body)) - 1, false}} {
 		t.Run(test.name, func(t *testing.T) {
-			free, err := h.responses.pages.Acquire(ctx, alice, historyBytes-test.left, 0)
+			free, err := h.responses.pages.Acquire(ctx, alice.ID, historyBytes-test.left, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := httptest.NewRequestWithContext(fromPerson(ctx, alice), "GET", "/v1/sessions/"+turn.SessionID.String()+"/turns", nil)
+			req := httptest.NewRequestWithContext(from(ctx, alice), "GET", "/v1/sessions/"+turn.SessionID.String()+"/turns", nil)
 			req.SetPathValue("session", turn.SessionID.String())
 			w := httptest.NewRecorder()
 			handler(h.listTurns).ServeHTTP(w, req)
@@ -913,7 +913,7 @@ func TestFollowUpsWithoutRoom(t *testing.T) {
 				t.Errorf("listed with events %v, want %v", events != nil, test.has)
 			}
 			free()
-			all, err := h.responses.pages.Acquire(ctx, alice, historyBytes, 0)
+			all, err := h.responses.pages.Acquire(ctx, alice.ID, historyBytes, 0)
 			if err != nil {
 				t.Fatal("page budget leaked", err)
 			}

@@ -24,7 +24,7 @@ export function Who({ below = false }: { below?: boolean }) {
   const space = useSpace();
   const signIn = useSignIn();
   const signOut = useSignOut();
-  if (me.kind === "anyone") {
+  if (me.kind === "admin") {
     return (
       <Tooltip label="Settings" side={below ? "bottom" : "right"}>
         <Link {...settings} className={`${styles.who} ${styles.settings}`}>
@@ -33,7 +33,7 @@ export function Who({ below = false }: { below?: boolean }) {
       </Tooltip>
     );
   }
-  const name = me.name ?? me.subject ?? "";
+  const { name } = me;
   const role = me.admin ? "Administrator" : space?.role && roleName(space.role);
   return (
     <Menu.Root>

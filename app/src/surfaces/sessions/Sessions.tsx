@@ -33,7 +33,7 @@ export function Sessions() {
   const navigate = useNavigate();
   const api = useApi();
   const me = useMe();
-  const anyone = me.kind === "anyone";
+  const anyone = me.kind === "admin";
   const { ask, question } = useEnding(space);
   const agents = useQuery(agentsQuery(api, space));
   const names = new Map(

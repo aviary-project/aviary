@@ -70,10 +70,11 @@ if the installation names one in `auth.cli`.
 
 ```json
 {
+  "id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714",
   "kind": "person",
+  "name": "ada",
   "issuer": "https://idp.example.com/realms/company",
   "subject": "f3b1c2d4",
-  "name": "ada",
   "admin": false,
   "roles": {"default": "member", "team-a": "editor"},
   "working": true
@@ -82,9 +83,10 @@ if the installation names one in `auth.cli`.
 
 | Field | |
 | --- | --- |
-| `kind` | `person` for a caller with a token of one of the identity providers, a person or a service. `anyone` where callers do not sign in. |
+| `id` | The caller's ID in Aviary, which stays the same. |
+| `kind` | `person` for a caller with a token of one of the identity providers, a person or a service. `admin` where callers do not sign in. |
+| `name` | The caller's name, from the claim that `auth.nameClaim` names, or else its `subject`. |
 | `issuer`, `subject` | The caller's identity provider, and its ID there. |
-| `name` | The caller's name, from the claim that `auth.nameClaim` names, if the token has one. |
 | `admin` | True for administrators and when sign-in is disabled. |
 | `roles` | The caller's roles, `editor` or `member`, by the names of the spaces in which it has one. |
 | `working` | True while the caller has a turn that has not ended, queued turns included, or background work. A client that renews its token meanwhile and sends a request with it keeps that work [authorized](../../operate/sign-in.md#users-tokens). |

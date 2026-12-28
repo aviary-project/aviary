@@ -1,6 +1,7 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
+import type { Principal } from "../../client/api.ts";
 import { pacing, say } from "../../example/a2a.ts";
 import { changed, happened } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
@@ -18,9 +19,9 @@ import {
   sidebar,
 } from "../../testing.tsx";
 
-const jiwoo = {
-  issuer: "https://idp.example.invalid",
-  subject: "0e7a4c12-5b9d-4f60-8a31-000000000000",
+const jiwoo: Principal = {
+  id: "0e7a4c12-5b9d-4f60-8a31-000000000000",
+  kind: "person",
   name: "Jiwoo Han",
 };
 
@@ -960,7 +961,7 @@ test("ends a session from its line in the list, unless a turn of it goes on", as
   // A session whose turn goes on has no action to end it.
   const busy = sessions.find(
     (session) =>
-      session.owner?.subject === me.subject &&
+      session.owner.id === me.id &&
       !session.ended_at &&
       session.last_turn !== undefined &&
       !session.last_turn.ended_at &&

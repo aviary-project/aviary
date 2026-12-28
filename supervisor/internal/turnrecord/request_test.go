@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+
+	v1 "aviary/api/v1"
 )
 
 // No number is that of two events of a record.
@@ -25,7 +27,7 @@ func TestConflictingAnswersLeaveNoEdits(t *testing.T) {
 	addEvent(t, r, ApprovalRequested, `{"id":"1","options":[{"id":"once"}],"tool_call":{"n":9007199254740993,"title":"a\u0000b"}}`)
 	addEvent(t, r, SurfaceUpdate, `{"id":"mail","message":{}}`)
 	addEvent(t, r, SurfaceWaiting, `{"id":"mail","request":"2"}`)
-	approved := Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"a","n":9007199254740993}`), By: &Person{Issuer: "i", Subject: "s", Name: "Ada"}}
+	approved := Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"a","n":9007199254740993}`), By: &v1.Principal{ID: "s", Kind: v1.KindPerson, Name: "Ada"}}
 	sent := Answer{Reply: json.RawMessage(`{"text":"Send","data":{"n":9007199254740993}}`), Message: json.RawMessage(`{"messageId":"s"}`)}
 	if err := r.Accept("1", approved); err != nil {
 		t.Fatal(err)
@@ -36,7 +38,7 @@ func TestConflictingAnswersLeaveNoEdits(t *testing.T) {
 	r.MarkSaved()
 	before := r.Requests()
 	retry := approved
-	retry.By = &Person{Issuer: "i", Subject: "s", Name: "New name"}
+	retry.By = &v1.Principal{ID: "s", Kind: v1.KindPerson, Name: "New name"}
 	retry.Message = json.RawMessage(`{"n":9007199254740993,"messageId":"\u0061"}`)
 	if err := r.Accept("1", retry); err != nil {
 		t.Fatal(err)
@@ -45,7 +47,7 @@ func TestConflictingAnswersLeaveNoEdits(t *testing.T) {
 	addEvent(t, r, SurfaceWaiting, `{"id":"mail","request":"2"}`)
 	otherBody, otherPerson, otherChoice := approved, approved, approved
 	otherBody.Message = json.RawMessage(`{"messageId":"a","n":9007199254740992}`)
-	otherPerson.By = &Person{Issuer: "other", Subject: "s"}
+	otherPerson.By = &v1.Principal{ID: "other", Kind: v1.KindPerson, Name: "Ada"}
 	otherChoice.OptionID = "never"
 	for _, answer := range []Answer{otherBody, otherPerson, otherChoice, sent} {
 		if err := r.Accept("1", answer); !errors.Is(err, ErrConflict) {
@@ -87,7 +89,7 @@ func TestSurfaceConfirmation(t *testing.T) {
 	addEvent(t, r, SurfaceWaiting, `{"id":"mail","request":"2"}`)
 	for _, data := range []string{
 		`{"id":"mail","request":"2","text":"Send","answer":{"messageId":"forged"}}`,
-		`{"id":"mail","request":"2","text":"Send","answered_by":{"subject":"s"}}`,
+		`{"id":"mail","request":"2","text":"Send","answered_by":{"id":"s"}}`,
 		`{"id":"mail","request":"2","data":{}}`,
 	} {
 		if _, err := r.Add(1000, SurfaceAnswered, data); err == nil {

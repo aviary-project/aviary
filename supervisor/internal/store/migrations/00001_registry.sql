@@ -66,11 +66,22 @@ create table secret_stores (
     primary key (space_id, name)
 );
 
--- The display name comes from the person's latest token.
-create table people (
+-- Who calls the API. A principal owns sessions and stays the same, whatever it
+-- calls with. The administrator calls where no one signs in.
+create table principals (
+    id uuid primary key,
+    kind text not null,
+    -- What clients show: the name that a person's latest token had.
+    name text not null,
+    constraint principals_kind check (kind in ('person', 'admin'))
+);
+insert into principals (id, kind, name) values ('00000000-0000-0000-0000-000000000001', 'admin', 'Administrator');
+
+-- By what the identity providers know a person.
+create table identities (
     issuer text not null,
     subject text not null,
-    name text not null,
+    principal_id uuid not null unique references principals (id),
     primary key (issuer, subject)
 );
 
@@ -160,7 +171,8 @@ create index agents_deleted on agents (deleted_at, id) where deleted_at is not n
 drop table agents;
 drop table mcp_servers;
 drop table providers;
-drop table people;
+drop table identities;
+drop table principals;
 drop table secret_stores;
 drop view space_access;
 drop table access_rules;

@@ -104,7 +104,7 @@ func TestWorkBodyStalled(t *testing.T) {
 		cross join lateral (select substring($3::bytea from n::integer + 1 for 65536)) f(part)`, turn.SessionID, stream, []byte(encoded))
 	h := answerHandler(st, memory.New())
 	h.admission = newAdmission(1<<20, metrics.New(nil))
-	req := httptest.NewRequestWithContext(fromPerson(ctx, alice), "GET", fmt.Sprintf("/?end=%d&decode=base64", len(encoded)), nil)
+	req := httptest.NewRequestWithContext(from(ctx, alice), "GET", fmt.Sprintf("/?end=%d&decode=base64", len(encoded)), nil)
 	for name, value := range map[string]string{"session": turn.SessionID.String(), "work": work.String(), "body": "2"} {
 		req.SetPathValue(name, value)
 	}
@@ -115,8 +115,8 @@ func TestWorkBodyStalled(t *testing.T) {
 		handler(h.readWorkBody).ServeHTTP(w, req)
 	}()
 	<-w.sent
-	all := func(limit *capacity.Limit[store.Person], cost int64) error {
-		free, err := limit.Acquire(ctx, alice, cost, 0)
+	all := func(limit *capacity.Limit[uuid.UUID], cost int64) error {
+		free, err := limit.Acquire(ctx, alice.ID, cost, 0)
 		if err == nil {
 			free()
 		}

@@ -35,9 +35,7 @@ export function Servers({
   const me = useMe();
   const role = useSpace()?.role;
   const changes =
-    !session.ended_at &&
-    actsIn(me, session) &&
-    (me.kind === "anyone" || me.admin || role === "editor");
+    !session.ended_at && actsIn(me, session) && (me.admin || role === "editor");
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [find, setFind] = useState("");

@@ -15,16 +15,16 @@ import (
 var ErrWorkerLimit = errors.New("sender has no more worker places")
 
 // ReserveWorkerPlace holds a sandbox's place during placement or restore.
-// A queued turn must still be eligible and unclaimed. A signed-in sender's
+// A queued turn must still be eligible and unclaimed. A limited sender's
 // sandboxes hold up to limit places, or any number if it is zero.
 // A zero token means another operation won that race.
-func (s *Store) ReserveWorkerPlace(ctx context.Context, sender Person, session uuid.UUID, queued *QueuedTurn, limit int, lease time.Duration) (uuid.UUID, error) {
+func (s *Store) ReserveWorkerPlace(ctx context.Context, sender uuid.UUID, session uuid.UUID, queued *QueuedTurn, limit int, lease time.Duration) (uuid.UUID, error) {
 	return s.reservePlace(ctx, sender, session, queued, "", limit, lease)
 }
 
 // ReserveWorkspace protects this incarnation of the sandbox from sleep
-// for one handle. Anonymous workspaces also need that protection.
-func (s *Store) ReserveWorkspace(ctx context.Context, sender Person, session uuid.UUID, uid string, limit int, lease time.Duration) (uuid.UUID, error) {
+// for one handle. Those of an unlimited sender also need that protection.
+func (s *Store) ReserveWorkspace(ctx context.Context, sender uuid.UUID, session uuid.UUID, uid string, limit int, lease time.Duration) (uuid.UUID, error) {
 	if uid == "" {
 		return uuid.Nil, nil
 	}
@@ -42,8 +42,8 @@ type PlaceHolder struct {
 }
 
 // PlaceHolders returns the sessions that hold the sender's places.
-func (s *Store) PlaceHolders(ctx context.Context, sender Person) ([]PlaceHolder, error) {
-	rows, err := s.queries.PlaceHolders(ctx, db.PlaceHoldersParams{Issuer: sender.Issuer, Subject: sender.Subject})
+func (s *Store) PlaceHolders(ctx context.Context, sender uuid.UUID) ([]PlaceHolder, error) {
+	rows, err := s.queries.PlaceHolders(ctx, sender)
 	if err != nil {
 		return nil, err
 	}
@@ -54,10 +54,10 @@ func (s *Store) PlaceHolders(ctx context.Context, sender Person) ([]PlaceHolder,
 	return holders, nil
 }
 
-// IsWorking reports whether a turn of the person has not ended, queued ones
+// IsWorking reports whether a turn of the principal has not ended, queued ones
 // included, or background work of theirs goes on.
-func (s *Store) IsWorking(ctx context.Context, person Person) (bool, error) {
-	return s.queries.IsWorking(ctx, db.IsWorkingParams{Issuer: person.Issuer, Subject: person.Subject})
+func (s *Store) IsWorking(ctx context.Context, principal uuid.UUID) (bool, error) {
+	return s.queries.IsWorking(ctx, principal)
 }
 
 // HasTurnAhead reports whether an earlier turn of the session has not ended.
@@ -65,7 +65,7 @@ func (s *Store) HasTurnAhead(ctx context.Context, turn Turn) (bool, error) {
 	return s.queries.HasTurnAhead(ctx, db.HasTurnAheadParams{SessionID: turn.SessionID, Seq: int32(turn.Seq)})
 }
 
-func (s *Store) reservePlace(ctx context.Context, sender Person, session uuid.UUID, queued *QueuedTurn, uid string, limit int, lease time.Duration) (uuid.UUID, error) {
+func (s *Store) reservePlace(ctx context.Context, sender, session uuid.UUID, queued *QueuedTurn, uid string, limit int, lease time.Duration) (uuid.UUID, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return uuid.Nil, err
@@ -80,16 +80,16 @@ func (s *Store) reservePlace(ctx context.Context, sender Person, session uuid.UU
 	if err != nil || row.EndedAt != nil {
 		return uuid.Nil, err
 	}
-	if uid == "" && storedPerson(row.OwnerIssuer, row.OwnerSubject) != sender {
+	if uid == "" && row.OwnerID != sender {
 		return uuid.Nil, ErrNotOwner
 	}
 	// Count in a new statement after the previous holder commits. No
 	// database lock or connection is held while waiting for a worker.
-	if !sender.IsZero() && limit > 0 {
-		if err := q.LockWorkerPlaces(ctx, db.LockWorkerPlacesParams{Issuer: sender.Issuer, Subject: sender.Subject}); err != nil {
+	if Limited(sender) && limit > 0 {
+		if err := q.LockWorkerPlaces(ctx, sender); err != nil {
 			return uuid.Nil, err
 		}
-		room, err := q.HasWorkerRoom(ctx, db.HasWorkerRoomParams{Issuer: sender.Issuer, Subject: sender.Subject, SessionID: session, Places: int32(limit)})
+		room, err := q.HasWorkerRoom(ctx, db.HasWorkerRoomParams{PrincipalID: sender, SessionID: session, Places: int32(limit)})
 		if err != nil {
 			return uuid.Nil, err
 		}
@@ -101,10 +101,10 @@ func (s *Store) reservePlace(ctx context.Context, sender Person, session uuid.UU
 	var n int64
 	if uid != "" {
 		n, err = q.ReserveWorkspace(ctx, db.ReserveWorkspaceParams{
-			Token: token, Issuer: sender.Issuer, Subject: sender.Subject, SessionID: session, Uid: uid, Seconds: lease.Seconds(),
+			Token: token, PrincipalID: sender, SessionID: session, Uid: uid, Seconds: lease.Seconds(),
 		})
 	} else {
-		params := db.ReserveWorkerPlaceParams{Token: token, Issuer: sender.Issuer, Subject: sender.Subject, SessionID: session, Seconds: lease.Seconds()}
+		params := db.ReserveWorkerPlaceParams{Token: token, PrincipalID: sender, SessionID: session, Seconds: lease.Seconds()}
 		if queued != nil {
 			params.TurnID, params.Uid, params.SandboxState = &queued.TurnID, queued.SandboxUID, queued.SandboxState
 		}
