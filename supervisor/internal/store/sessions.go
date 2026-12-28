@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store/internal/db"
 )
 
@@ -324,32 +325,30 @@ func (s *Store) ExpireSession(ctx context.Context, id uuid.UUID, lastActive time
 }
 
 func (s *Store) endSession(ctx context.Context, id uuid.UUID, reason string, lastActive *time.Time) (Session, error) {
-	tx, err := s.pool.Begin(ctx)
+	var row db.Session
+	err := s.audited(ctx, func(_ pgx.Tx, trail *trail) (err error) {
+		// Lock the session before checking its turns, so that a concurrent
+		// message either has added its turn or finds the session ended.
+		row, err = trail.queries.LockSession(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil || row.EndedAt != nil || lastActive != nil && row.ActiveAt.After(*lastActive) {
+			return err
+		}
+		row, err = trail.queries.EndSession(ctx, db.EndSessionParams{ID: id, Reason: reason})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrSessionBusy
+		}
+		if err != nil || reason != "" {
+			return err
+		}
+		return trail.did(ctx, v1.AuditEnd, id)
+	})
 	if err != nil {
 		return Session{}, err
 	}
-	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
-	// Lock the session before checking its turns, so that a concurrent
-	// message either has added its turn or finds the session ended.
-	row, err := queries.LockSession(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Session{}, ErrNotFound
-	}
-	if err != nil {
-		return Session{}, err
-	}
-	if row.EndedAt != nil || lastActive != nil && row.ActiveAt.After(*lastActive) {
-		return sessionFrom(row), nil
-	}
-	row, err = queries.EndSession(ctx, db.EndSessionParams{ID: id, Reason: reason})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Session{}, ErrSessionBusy
-	}
-	if err != nil {
-		return Session{}, err
-	}
-	return sessionFrom(row), tx.Commit(ctx)
+	return sessionFrom(row), nil
 }
 
 // SessionInactiveBefore reports whether, just before turn seq, the session
@@ -362,31 +361,31 @@ func (s *Store) SessionInactiveBefore(ctx context.Context, id uuid.UUID, seq int
 // external resources for deletion in the same transaction. Sessions that
 // its agent opened stay, without it as their parent or root.
 func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
-	row, err := queries.LockSession(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if row.EndedAt == nil {
-		return ErrSessionOpen
-	}
-	for _, remove := range []func(context.Context, uuid.UUID) error{
-		queries.DetachSessions, queries.DeleteSessionFiles, queries.DeleteSessionItems,
-		queries.DeleteSessionMessages, queries.DeleteSessionTurns, queries.DeleteSession,
-	} {
-		if err := remove(ctx, id); err != nil {
+	return s.audited(ctx, func(_ pgx.Tx, trail *trail) error {
+		queries := trail.queries
+		row, err := queries.LockSession(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
 			return err
 		}
-	}
-	return tx.Commit(ctx)
+		if row.EndedAt == nil {
+			return ErrSessionOpen
+		}
+		if err := trail.did(ctx, v1.AuditDelete, id); err != nil {
+			return err
+		}
+		for _, remove := range []func(context.Context, uuid.UUID) error{
+			queries.DetachSessions, queries.DeleteSessionFiles, queries.DeleteSessionItems,
+			queries.DeleteSessionMessages, queries.DeleteSessionTurns, queries.DeleteSession,
+		} {
+			if err := remove(ctx, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // SessionCleanup identifies a file or sandbox to remove.

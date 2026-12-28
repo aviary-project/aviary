@@ -355,16 +355,8 @@ func (r *Reconciler) reconcile(ctx context.Context, name string) error {
 // this Supervisor's copies, which may be behind, could make a space again that
 // another has just deleted.
 func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, space store.Space, differed differences, err error) {
-	ctx, done := context.WithTimeout(ctx, applying)
+	ctx, done := context.WithTimeout(store.WithAuthor(ctx, store.Author{Resource: "Space/" + Name}), applying)
 	defer done()
-	const (
-		created  = "space created"
-		taken    = "a Space declares the space from now on"
-		released = "no Space declares the space any more: it is managed by hand from now on"
-		deleted  = "space deleted"
-	)
-	var did string
-	var changed []string
 	err = r.registry.store.LockSpace(ctx, name, func(ctx context.Context, locked store.LockedSpace) error {
 		if now, err = r.read(ctx, name); err != nil {
 			return err
@@ -376,13 +368,13 @@ func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, s
 		case err != nil && found:
 			return err
 		case declares == nil && found && space.Declared:
-			did, space.Declared = released, false
-			return locked.Declare(ctx, space.ID, false, nil)
+			err := locked.Declare(ctx, space, false, nil)
+			space.Declared = false
+			return err
 		case declares == nil:
 			// What has the name was made by hand, if anything has.
 			return nil
 		case going(declares) && marked(declares) && found && space.Declared:
-			did = deleted
 			return locked.Delete(ctx, space.ID)
 		case going(declares):
 			// Its own space is deleted already, or it never took one over.
@@ -395,21 +387,15 @@ func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, s
 				return err
 			}
 		}
-		var isNew bool
-		if space, isNew, err = create(ctx, locked, name, true); err != nil {
+		editable := editableOf(declares)
+		if space, _, err = create(ctx, locked, name, true, editable); err != nil {
 			return err
 		}
-		switch {
-		case isNew:
-			did = created
-		case !space.Declared:
-			did = taken
-		}
-		if editable := editableOf(declares); !space.Declared || !lockedAs(space, editable) {
-			space.Declared, space.Editable = true, editable
-			if err := locked.Declare(ctx, space.ID, true, editable); err != nil {
+		if !space.Declared || !lockedAs(space, editable) {
+			if err := locked.Declare(ctx, space, true, editable); err != nil {
 				return err
 			}
+			space.Declared, space.Editable = true, editable
 		}
 		if differed, err = r.compare(ctx, now, locked, space); err != nil {
 			return err
@@ -431,20 +417,12 @@ func (r *Reconciler) apply(ctx context.Context, name string) (now declaration, s
 				if err := change.do(ctx, locked); err != nil {
 					return err
 				}
-				changed = append(changed, change.does+" "+of.Resource+"/"+change.of)
 			}
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, space, nil, err
-	}
-	if did != "" {
-		slog.InfoContext(ctx, did, "space", name, "atespace", space.Atespace)
-	}
-	if len(changed) > 0 {
-		slices.Sort(changed)
-		slog.InfoContext(ctx, "resources changed what a space holds", "space", name, "changes", changed)
 	}
 	return now, space, differed, nil
 }

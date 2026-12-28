@@ -26,13 +26,7 @@ var mcpServers = held[store.McpServer, v1.McpServer]{
 	},
 	put: store.LockedSpace.PutMcpServer, drop: store.LockedSpace.DeleteMcpServer,
 	shown: func(_ *api, _ context.Context, space store.Space, all []store.McpServer) ([]v1.McpServer, error) {
-		return each(all, func(server store.McpServer) v1.McpServer {
-			return v1.McpServer{
-				Space: space.Name, Name: server.Name, Transport: server.Transport, URL: server.URL,
-				Headers: headersShown(server.Headers), Auth: authShown(server.Auth), Command: server.Command, Args: server.Args,
-				Env: server.Env, Declared: server.Declared && space.Declared, CreatedAt: server.CreatedAt, UpdatedAt: server.UpdatedAt,
-			}
-		}), nil
+		return each(all, func(server store.McpServer) v1.McpServer { return server.Shown(space) }), nil
 	},
 	listed: func(all []v1.McpServer) any { return v1.McpServers{McpServers: all} },
 }

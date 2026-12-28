@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	v1 "aviary/api/v1"
 )
 
 // ActivityID always refers to the original stream, even after replacement.
@@ -27,8 +29,9 @@ var (
 // Asking again before then changes nothing. The work can still finish
 // normally before its harness acts on the request.
 func (s *Store) CancelWork(ctx context.Context, id ActivityID, by uuid.UUID, operator bool, grace time.Duration) error {
-	var accepted bool
-	err := s.pool.QueryRow(ctx, `with target as (
+	err := s.audited(ctx, func(tx pgx.Tx, trail *trail) error {
+		var cancellable, asked bool
+		if err := tx.QueryRow(ctx, `with target as (
 			select w.session_id, w.stream_id, w.start_seq, w.cancellable, coalesce(w.confirm_by > now(), false) as asked
 			from session_work w join sessions s on s.id = w.session_id
 			where w.session_id = $1 and w.stream_id = $2 and w.start_seq = $3 and w.ended_at is null and s.ended_at is null
@@ -40,13 +43,17 @@ func (s *Store) CancelWork(ctx context.Context, id ActivityID, by uuid.UUID, ope
 			from target t where w.session_id = t.session_id and w.stream_id = t.stream_id and w.start_seq = t.start_seq
 			and t.cancellable and not t.asked
 		)
-		select cancellable or asked from target`,
-		id.Session, id.Stream, id.Seq, by, operator, grace.Seconds()).Scan(&accepted)
+		select cancellable, asked from target`,
+			id.Session, id.Stream, id.Seq, by, operator, grace.Seconds()).Scan(&cancellable, &asked); err != nil || asked {
+			return err
+		}
+		if !cancellable {
+			return ErrCancelUnsupported
+		}
+		return trail.did(ctx, v1.AuditStop, id.Session)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
-	}
-	if err == nil && !accepted {
-		return ErrCancelUnsupported
 	}
 	return err
 }

@@ -45,6 +45,7 @@ var settings = map[string]string{
 	maxMessageBytes:    "1048576",
 	maxFileBytes:       "536870912",
 	unnamedFile:        "86400",
+	auditRetention:     "31536000",
 	maxAgentDepth:      "3",
 	sandboxAPI:         "http://aviary-supervisor.aviary.svc.cluster.local/",
 }
@@ -102,7 +103,7 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 		config.Idle != time.Minute || config.Retention != 0 || config.MaxTurn != 30*time.Minute || config.MaxStall != time.Hour || config.MaxQueueWait != time.Hour ||
 		config.MaxQueuedTurns != 500 || config.MaxQueuedTurnsPerSender != 100 || config.MaxActiveSessionsPerSender != 10 ||
 		config.Storage != (store.StorageLimits{ActionsPerMinute: 1024, BytesPerMinute: 1 << 30, FileBytes: 4 << 30}) ||
-		config.MaxMessageBytes != 1<<20 || config.MaxFileBytes != 512<<20 || config.UnnamedFile != 24*time.Hour ||
+		config.MaxMessageBytes != 1<<20 || config.MaxFileBytes != 512<<20 || config.UnnamedFile != 24*time.Hour || config.AuditRetention != 365*24*time.Hour ||
 		config.MaxAgentDepth != 3 || config.SandboxAPI != "http://aviary-supervisor.aviary.svc.cluster.local" {
 		t.Errorf("config = %+v", config)
 	}
@@ -125,6 +126,7 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 		maxSenderRecords:   "-1",
 		maxSenderFiles:     "-1",
 		unnamedFile:        "0",
+		auditRetention:     "-1",
 		maxAgentDepth:      "-1",
 		sandboxAPI:         "http://aviary-supervisor.aviary.svc.cluster.local/a2a",
 	} {

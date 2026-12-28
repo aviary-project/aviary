@@ -11,8 +11,11 @@ on conflict (space_id, name) do update set url = excluded.url, headers = exclude
     auth = excluded.auth, declared = excluded.declared, updated_at = now()
 returning *;
 
--- name: DeleteProvider :exec
-delete from providers where space_id = @space_id and name = @name;
+-- name: DeleteProvider :one
+delete from providers where space_id = @space_id and name = @name returning *;
+
+-- name: DeleteProviders :many
+delete from providers where space_id = @space_id returning *;
 
 -- name: ListMcpServers :many
 select * from mcp_servers where space_id = @space_id order by name;
@@ -29,8 +32,11 @@ on conflict (space_id, name) do update set transport = excluded.transport, url =
     updated_at = now()
 returning *;
 
--- name: DeleteMcpServer :exec
-delete from mcp_servers where space_id = @space_id and name = @name;
+-- name: DeleteMcpServer :one
+delete from mcp_servers where space_id = @space_id and name = @name returning *;
+
+-- name: DeleteMcpServers :many
+delete from mcp_servers where space_id = @space_id returning *;
 
 -- name: ListAgents :many
 select * from agents where space_id = @space_id and deleted_at is null order by name;
@@ -60,18 +66,23 @@ on conflict (space_id, name) where deleted_at is null do update set display_name
     examples = excluded.examples, declared = excluded.declared, updated_at = now()
 returning *;
 
--- name: ReleaseAgent :exec
-update agents set declared = false, updated_at = now() where space_id = @space_id and name = @name and deleted_at is null;
+-- name: ReleaseAgent :one
+update agents set declared = false, updated_at = now() where space_id = @space_id and name = @name and deleted_at is null
+returning *;
 
 -- name: SessionAgentIDs :many
 -- A list and its statistics need only the IDs, without agent settings.
 select id from agents where deleted_at is null and space_id = @space_id
     and (@selected::text[] is null or name = any(@selected::text[]));
 
--- name: DeleteAgent :exec
+-- name: DeleteAgent :one
 -- Does not wait for sessions that are being opened: those that still get in
 -- are ended with the others.
-update agents set deleted_at = now() where space_id = @space_id and name = @name and deleted_at is null;
+update agents set deleted_at = now() where space_id = @space_id and name = @name and deleted_at is null
+returning *;
+
+-- name: DeleteAgents :many
+update agents set deleted_at = now() where space_id = @space_id and deleted_at is null returning *;
 
 -- name: DeletedAgents :many
 -- Lists the deleted agents that may have sessions that have not ended.
@@ -1664,10 +1675,11 @@ select * from space_access where id = @id;
 select * from space_access where name = @name and deleted_at is null;
 
 -- name: CreateSpace :one
-insert into spaces (id, name, atespace, declared) values (@id, @name, @atespace, @declared) returning *;
+insert into spaces (id, name, atespace, declared, editable)
+values (@id, @name, @atespace, @declared, sqlc.narg(editable)) returning *;
 
--- name: DeclareSpace :exec
-update spaces set declared = @declared, editable = sqlc.narg(editable) where id = @id;
+-- name: DeclareSpace :one
+update spaces set declared = @declared, editable = sqlc.narg(editable) where id = @id returning *;
 
 -- name: PutAccessRule :one
 insert into access_rules (space_id, name, role, claim, claim_values, declared)
@@ -1676,15 +1688,14 @@ on conflict (space_id, name) do update set role = excluded.role, claim = exclude
     declared = excluded.declared, updated_at = now()
 returning *;
 
--- name: DeleteAccessRule :exec
-delete from access_rules where space_id = @space_id and name = @name;
+-- name: GetAccessRule :one
+select * from access_rules where space_id = @space_id and name = @name;
 
--- name: DeleteHeldBySpace :exec
--- Deletes what the space holds besides its agents.
-with rules as (delete from access_rules where access_rules.space_id = @space_id),
-     stores as (delete from secret_stores where secret_stores.space_id = @space_id),
-     servers as (delete from mcp_servers where mcp_servers.space_id = @space_id)
-delete from providers where providers.space_id = @space_id;
+-- name: DeleteAccessRule :one
+delete from access_rules where space_id = @space_id and name = @name returning *;
+
+-- name: DeleteAccessRules :many
+delete from access_rules where space_id = @space_id returning *;
 
 -- name: ListSecretStores :many
 select * from secret_stores where space_id = @space_id order by name;
@@ -1699,8 +1710,11 @@ on conflict (space_id, name) do update set address = excluded.address, mount = e
     token = excluded.token, declared = excluded.declared, updated_at = now()
 returning *;
 
--- name: DeleteSecretStore :exec
-delete from secret_stores where space_id = @space_id and name = @name;
+-- name: DeleteSecretStore :one
+delete from secret_stores where space_id = @space_id and name = @name returning *;
+
+-- name: DeleteSecretStores :many
+delete from secret_stores where space_id = @space_id returning *;
 
 -- name: LockSpace :exec
 -- Holds the space of the name, whether there is one or not, until the
@@ -1711,11 +1725,26 @@ with limits as materialized (
 )
 select pg_advisory_xact_lock(hashtextextended('aviary:space:' || current_schema() || ':' || @name::text, 0)) from limits;
 
--- name: DeleteSpace :exec
-update spaces set deleted_at = now() where id = @id and deleted_at is null;
+-- name: DeleteSpace :one
+update spaces set deleted_at = now() where id = @id and deleted_at is null returning *;
 
--- name: DeleteAgentsOfSpace :exec
-update agents set deleted_at = now() where space_id = @space_id and deleted_at is null;
+-- name: AddAudit :exec
+insert into audit (id, space_id, principal_id, resource, action, kind, name, before, after)
+values (@id, @space_id, sqlc.narg(principal_id), sqlc.narg(resource), @action, @kind, @name, sqlc.narg(before), sqlc.narg(after));
+
+-- name: AuditSession :one
+-- Adds what the principal does to the session, and returns no row if the session
+-- is the principal's own.
+insert into audit (id, space_id, principal_id, action, kind, name, owner_id, agent)
+select @id, agents.space_id, @principal_id, @action, 'sessions', sessions.id::text, sessions.owner_id, agents.name
+from sessions join agents on agents.id = sessions.agent_id
+where sessions.id = @session_id and sessions.owner_id <> @principal_id
+returning owner_id, agent, (select spaces.name from spaces where spaces.id = audit.space_id) as space;
+
+-- name: ForgetAudit :execrows
+-- Deletes the oldest entries that are too old, some at a time.
+delete from audit where id in (select id from audit order by id limit 1000)
+    and at < now() - make_interval(secs => @seconds);
 
 -- name: DeletedSpaces :many
 -- Lists the deleted spaces in which something may be left.

@@ -374,12 +374,7 @@ var accessRules = held[store.AccessRule, v1.AccessRule]{
 	},
 	put: store.LockedSpace.PutAccessRule, drop: store.LockedSpace.DeleteAccessRule,
 	shown: func(_ *api, _ context.Context, space store.Space, all []store.AccessRule) ([]v1.AccessRule, error) {
-		return each(all, func(rule store.AccessRule) v1.AccessRule {
-			return v1.AccessRule{
-				Name: rule.Name, Role: rule.Role, Claim: rule.Claim, Values: rule.Values, Declared: rule.Declared && space.Declared,
-				CreatedAt: rule.CreatedAt, UpdatedAt: rule.UpdatedAt,
-			}
-		}), nil
+		return each(all, func(rule store.AccessRule) v1.AccessRule { return rule.Shown(space) }), nil
 	},
 	listed: func(all []v1.AccessRule) any { return v1.AccessRules{AccessRules: all} },
 }

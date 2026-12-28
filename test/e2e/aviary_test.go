@@ -1310,6 +1310,15 @@ func spacesFollowDeclarations(t *testing.T) {
 			t.Errorf("the deleted space is still listed")
 		}
 	}
+	var told v1.Audit
+	request(t, "GET", "/v1/audit?kind=spaces&name="+name, "", &told)
+	var changes []string
+	for _, entry := range told.Entries {
+		changes = append(changes, entry.Resource+" "+entry.Action)
+	}
+	if want := []string{"Space/space delete", "Space/space update", "Space/space create"}; !slices.Equal(changes, want) {
+		t.Errorf("the audit log tells of the space %q, want %q", changes, want)
+	}
 }
 
 // A SecretStore, OpenBao with its token in a Secret that a RoleBinding lets the

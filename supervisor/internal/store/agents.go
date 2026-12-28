@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store/internal/db"
 )
 
@@ -35,17 +36,43 @@ func (l LockedSpace) PutAgent(ctx context.Context, agent Agent) (Agent, error) {
 	if err != nil {
 		return Agent{}, err
 	}
-	return agentFrom(l.queries.PutAgent(ctx, db.PutAgentParams{
-		ID: id, SpaceID: agent.Space, Name: agent.Name, DisplayName: agent.DisplayName, Description: agent.Description,
-		Harness: agent.Harness, Instructions: agent.Instructions, Provider: agent.Provider, Model: agent.Model,
-		McpServers: agent.McpServers, A2UI: agent.A2UI, Look: agent.Look, Examples: agent.Examples, Declared: agent.Declared,
-	}))
+	return put(ctx, l, agent, l.agent, func() (Agent, error) {
+		return agentFrom(l.queries.PutAgent(ctx, db.PutAgentParams{
+			ID: id, SpaceID: agent.Space, Name: agent.Name, DisplayName: agent.DisplayName, Description: agent.Description,
+			Harness: agent.Harness, Instructions: agent.Instructions, Provider: agent.Provider, Model: agent.Model,
+			McpServers: agent.McpServers, A2UI: agent.A2UI, Look: agent.Look, Examples: agent.Examples, Declared: agent.Declared,
+		}))
+	})
+}
+
+// agent returns the agent of the name in the space, or ErrNotFound if there is
+// none now.
+func (l LockedSpace) agent(ctx context.Context, space uuid.UUID, name string) (Agent, error) {
+	agent, err := l.AgentNamed(ctx, space, name)
+	if err == nil && agent.DeletedAt != nil {
+		err = ErrNotFound
+	}
+	return agent, err
 }
 
 // ReleaseAgent has the agent of the name in the space managed by hand, which a
 // resource declared.
 func (l LockedSpace) ReleaseAgent(ctx context.Context, space uuid.UUID, name string) error {
-	return l.queries.ReleaseAgent(ctx, db.ReleaseAgentParams{SpaceID: space, Name: name})
+	_, err := put(ctx, l, Agent{Space: space, Name: name}, l.agent, func() (Agent, error) {
+		return agentFrom(l.queries.ReleaseAgent(ctx, db.ReleaseAgentParams{SpaceID: space, Name: name}))
+	})
+	return err
+}
+
+// Shown returns the space's agent as responses show it, but for what they tell of
+// its sessions.
+func (a Agent) Shown(space Space) v1.Agent {
+	return v1.Agent{
+		Space: space.Name, Name: a.Name, DisplayName: a.DisplayName, Description: a.Description,
+		Harness: a.Harness, Instructions: a.Instructions, Provider: a.Provider, Model: a.Model,
+		McpServers: a.McpServers, A2UI: a.A2UI, Examples: a.Examples, Look: a.Look,
+		Declared: a.Declared && space.Declared, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
+	}
 }
 
 // AgentName names an agent as clients do.
@@ -110,7 +137,8 @@ func (s *Store) AgentUsage(ctx context.Context, agentID uuid.UUID) (Usage, error
 // listed, takes no session and no message, and leaves its name to another.
 // EmptyAgent then ends its sessions.
 func (l LockedSpace) DeleteAgent(ctx context.Context, space uuid.UUID, name string) error {
-	return l.queries.DeleteAgent(ctx, db.DeleteAgentParams{SpaceID: space, Name: name})
+	had, err := agentFrom(l.queries.DeleteAgent(ctx, db.DeleteAgentParams{SpaceID: space, Name: name}))
+	return deleted(ctx, l, had, err)
 }
 
 // DeletedAgents returns the deleted agents that may have sessions that have

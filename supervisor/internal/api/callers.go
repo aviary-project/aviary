@@ -62,6 +62,15 @@ func (c *caller) kind() string {
 	return "unknown"
 }
 
+// author returns the caller as the audit log names who did something.
+func (c *caller) author() store.Author {
+	author := store.Author{Principal: c.principal}
+	if c.person != nil {
+		author.Identity = store.Identity{Issuer: c.person.Issuer, Subject: c.person.Subject}
+	}
+	return author
+}
+
 type callerKey struct{}
 
 // callerOf returns who sends the request. It is empty until the request's

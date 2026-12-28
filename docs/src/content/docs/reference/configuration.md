@@ -37,6 +37,12 @@ seconds or bytes is a whole number.
 | --- | --- | --- |
 | `spaces.editable` | `true` | Whether administrators, or anyone where callers do not sign in, create and delete [spaces](../operate/spaces.md) by hand. `false`: only Space resources do, and nobody changes by hand what an undeclared space holds. |
 
+## Audit log
+
+| Value | Default | |
+| --- | --- | --- |
+| `audit.retentionDays` | `365` | Days for which the database keeps an entry of the [audit log](../operate/observability.md#the-audit-log). `0` keeps them for good. |
+
 ## Encryption
 
 | Value | Default | |

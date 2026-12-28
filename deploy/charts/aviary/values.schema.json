@@ -54,6 +54,13 @@
         "editable": {"type": "boolean"}
       }
     },
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "retentionDays": {"type": "integer", "minimum": 0}
+      }
+    },
     "encryption": {
       "type": "object",
       "additionalProperties": false,

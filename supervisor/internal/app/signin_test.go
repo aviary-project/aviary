@@ -51,7 +51,7 @@ func (i *installation) make(name string) {
 // allow gives the role in the space to the callers in one of the groups.
 func (i *installation) allow(space, role string, groups ...string) {
 	i.t.Helper()
-	if err := i.store.LockSpace(i.t.Context(), space, func(ctx context.Context, locked store.LockedSpace) error {
+	if err := i.store.LockSpace(storetest.ByAdmin(), space, func(ctx context.Context, locked store.LockedSpace) error {
 		found, err := locked.Space(ctx)
 		if err == nil {
 			_, err = locked.PutAccessRule(ctx, store.AccessRule{Space: found.ID, Name: role + "s", Role: role, Claim: "groups", Values: groups})
@@ -546,6 +546,11 @@ func TestRolesInSpaces(t *testing.T) {
 	if status, _ := s.requestAs(admin.token, "DELETE", "/v1/sessions/"+mine.ContextID+"/record", "", nil); status != http.StatusNoContent {
 		t.Errorf("administrator deletes another owner's ended session: status %d, want 204", status)
 	}
+	// Only what someone did to the session of another is worth telling.
+	whose := " sessions/" + mine.ContextID + " of mia with an-agent"
+	if told, want := s.audit(lead.token, "/v1/spaces/team-a/audit?kind=sessions"), []string{"ada end" + whose, "ada delete" + whose}; !slices.Equal(told, want) {
+		t.Errorf("the audit log tells of sessions %q, want %q", told, want)
+	}
 }
 
 // Only the owner answers. The record also identifies who cancelled a turn.
@@ -709,6 +714,10 @@ func TestSessionAnswersAndCancellation(t *testing.T) {
 		if by, _ := record["cancelled_by"].(map[string]any); by["id"] != canceller.ID {
 			t.Errorf("%s: the task's record names %v as who cancelled it, want %+v", test.what, record["cancelled_by"], canceller)
 		}
+	}
+	told, want := s.audit(admin, "/v1/spaces/default/audit?kind=sessions"), []string{"ada stop sessions/" + first.ContextID + " of mia with an-agent"}
+	if !slices.Equal(told, want) {
+		t.Errorf("the audit log tells of sessions %q, want %q", told, want)
 	}
 }
 

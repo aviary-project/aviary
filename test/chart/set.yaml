@@ -23,6 +23,8 @@ encryption:
   key: k2
 spaces:
   editable: false
+audit:
+  retentionDays: 0
 stateMetrics:
   enabled: false
 harnesses:

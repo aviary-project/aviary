@@ -286,6 +286,7 @@ func (a *api) admit(next http.Handler) http.Handler {
 		}
 		defer p.close()
 		ctx = store.ByPrincipal(context.WithValue(ctx, placeKey{}, p), who, p.since)
+		ctx = store.WithAuthor(ctx, callerOf(ctx).author())
 		next.ServeHTTP(w, r.WithContext(ctx))
 		return nil
 	})

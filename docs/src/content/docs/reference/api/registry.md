@@ -1,6 +1,6 @@
 ---
 title: Registry
-description: The requests that create and delete spaces, decide who uses them, register secret stores, model providers, MCP servers and agents, and list the harnesses.
+description: The requests that create and delete spaces, decide who uses them, register secret stores, model providers, MCP servers and agents, list the harnesses, and read the audit log.
 ---
 
 Secret stores, model providers, MCP servers and agents are registered in a
@@ -310,3 +310,50 @@ server that the space does not have.
 
 Changes apply to each session from its next turn. The agent's address over
 A2A is `/a2a/spaces/{space}/agents/{agent}`: see [A2A](./a2a.md).
+
+## Audit log
+
+The [audit log](../../operate/observability.md#the-audit-log) tells who
+created, changed and deleted spaces and what they hold, and who stopped, ended
+or deleted the session of someone else.
+
+| Request | Does |
+| --- | --- |
+| `GET /v1/spaces/{space}/audit` | Lists what was done in the space, newest first. |
+| `GET /v1/audit` | Lists what was done in every space, also in deleted ones. |
+
+| Parameter | |
+| --- | --- |
+| `kind` | Only entries of this kind. Repeatable. |
+| `name` | Only entries of what has this name. |
+| `q` | Only entries with this text in `name` or `agent`, or in the name of `by` or `owner`, whatever its case. |
+| `limit` | The most entries on a page: 20 by default, and at most 100. |
+| `before` | Only entries older than the one with this `id`, for the next page. |
+
+```json
+{"more": true, "entries": [{
+  "id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714",
+  "at": "2026-12-01T09:05:00Z",
+  "space": "team-a",
+  "by": {"id": "0193a8a1-1b2c-7e4d-9a55-0c4f7d2e6b31", "kind": "person", "name": "ada"},
+  "action": "update",
+  "kind": "agents",
+  "name": "reviewer",
+  "before": {"model": "gpt-4o"},
+  "after": {"model": "gpt-5.2", "mcp_servers": ["search"]}
+}]}
+```
+
+| Field | |
+| --- | --- |
+| `more` | `true` if there are older entries. A page can have fewer than `limit` and still have more after it. |
+| `by` | Who did it. |
+| `resource` | In place of `by`, the resource that declares what changed, by its kind and name in the space's namespace, such as `Agent/reviewer`. The audit log of the Kubernetes cluster tells who changed the resource. |
+| `action` | `create`, `update` or `delete`. For a session, `stop` for a turn or background work, `end`, or `delete` for its record. |
+| `kind`, `name` | What it was done to: one of the `spaces`, `access_rules`, `secret_stores`, `model_providers`, `mcp_servers` or `agents`, by its name, or of the `sessions`, by its ID. |
+| `before`, `after` | The fields that changed, as they were and as they are, in the form in which `GET` of the resource shows them. |
+| `owner`, `agent` | For a session: its owner, and the name of its agent. |
+
+Values that can be secret are left out: a field that is the same in `before` and
+`after` has a secret that was replaced, and `…` stands for the value of a key, a
+header or an environment variable in plain text.

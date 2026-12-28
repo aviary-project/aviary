@@ -174,7 +174,7 @@ func TestATurnStartsAfterItsAgentChangesInBetween(t *testing.T) {
 		var command struct{ Prepare json.RawMessage }
 		if json.Unmarshal(body, &command) == nil && command.Prepare != nil && prepares.Add(1) == 1 {
 			target.ServeHTTP(httptest.NewRecorder(), req)
-			if err := i.store.LockSpace(ctx, "", func(ctx context.Context, locked store.LockedSpace) error {
+			if err := i.store.LockSpace(storetest.ByAdmin(), "", func(ctx context.Context, locked store.LockedSpace) error {
 				agent.Instructions = "Answer in one word."
 				_, err := locked.PutAgent(ctx, agent)
 				return err

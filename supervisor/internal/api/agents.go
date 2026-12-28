@@ -35,13 +35,9 @@ var agents = held[store.Agent, v1.Agent]{
 		ids := each(all, func(agent store.Agent) uuid.UUID { return agent.ID })
 		open, err := a.store.OpenSessions(ctx, ids)
 		return each(all, func(agent store.Agent) v1.Agent {
-			return v1.Agent{
-				Space: space.Name, Name: agent.Name, DisplayName: agent.DisplayName, Description: agent.Description,
-				Harness: agent.Harness, Instructions: agent.Instructions, Provider: agent.Provider, Model: agent.Model,
-				McpServers: agent.McpServers, A2UI: agent.A2UI, Examples: agent.Examples, Look: agent.Look,
-				OpenSessions: open[agent.ID], Declared: agent.Declared && space.Declared,
-				CreatedAt: agent.CreatedAt, UpdatedAt: agent.UpdatedAt,
-			}
+			shown := agent.Shown(space)
+			shown.OpenSessions = open[agent.ID]
+			return shown
 		}), err
 	},
 	listed: func(all []v1.Agent) any { return v1.Agents{Agents: all} },

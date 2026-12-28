@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store/internal/db"
 	"aviary/supervisor/internal/turnrecord"
 )
@@ -837,7 +838,14 @@ func (s *Store) Waited(ctx context.Context, turnID uuid.UUID) (time.Duration, er
 // whether this call requested cancellation first.
 // It returns ErrNotFound if there is no such turn.
 func (s *Store) CancelTurn(ctx context.Context, id, by uuid.UUID) (Turn, bool, error) {
-	row, err := s.queries.CancelTurn(ctx, db.CancelTurnParams{ID: id, CancelledBy: optionalID(by)})
+	var row db.Turn
+	err := s.audited(ctx, func(_ pgx.Tx, trail *trail) (err error) {
+		row, err = trail.queries.CancelTurn(ctx, db.CancelTurnParams{ID: id, CancelledBy: optionalID(by)})
+		if err != nil || by == uuid.Nil {
+			return err
+		}
+		return trail.did(ctx, v1.AuditStop, row.SessionID)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		turn, err := s.Turn(ctx, id)
 		return turn, false, err

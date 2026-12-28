@@ -57,8 +57,8 @@ in Keycloak's tokens. To name one person, use the claim `sub`.
 
 | Role | Given by | Can |
 | --- | --- | --- |
-| Administrator | `auth.admins` | Create and delete spaces, decide who their editors are, edit every space, cancel tasks and end or delete sessions. |
-| Editor of a space | The space's [access rules](./spaces.md#who-uses-a-space) | Decide who the space's members are, register, change and delete the space's agents, model providers, MCP servers and secret stores, talk to its agents, and read all their sessions. |
+| Administrator | `auth.admins` | Create and delete spaces, decide who their editors are, edit every space, cancel tasks, end or delete sessions, and read the whole [audit log](./observability.md#the-audit-log). |
+| Editor of a space | The space's [access rules](./spaces.md#who-uses-a-space) | Decide who the space's members are, register, change and delete the space's agents, model providers, MCP servers and secret stores, read its [audit log](./observability.md#the-audit-log), talk to its agents, and read all their sessions. |
 | Member of a space | The space's access rules | See the space's agents, model providers, MCP servers and secret stores, talk to the agents, and read all their sessions. |
 
 A caller without a role in a space does not see it or anything in it. The

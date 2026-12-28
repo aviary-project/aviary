@@ -389,6 +389,54 @@ type Agents struct {
 	Agents []Agent `json:"agents"`
 }
 
+// AuditEntry tells of a change to a space or to what it holds, or of what someone
+// did to the session of another.
+type AuditEntry struct {
+	ID string    `json:"id"`
+	At time.Time `json:"at"`
+	// Space is the name of the space.
+	Space string `json:"space"`
+	// By is who did it. If it is nil, a resource did, which Resource names by its
+	// kind and its name in the namespace of the space, such as Agent/reviewer.
+	By       *Principal `json:"by,omitempty"`
+	Resource string     `json:"resource,omitempty"`
+	// Action is what was done, one of the audit actions.
+	Action string `json:"action"`
+	// Kind is of what it was done to: "spaces", "sessions", or a kind as
+	// Space.Editable has it. Name is its name, or the ID of a session.
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	// Before and After have the fields that changed, as they were and as they are:
+	// a field that was not set, or no longer is, only in one of them. Values that
+	// can be secret are left out: a field that is the same in both has a secret that
+	// was replaced, and "…" stands for the value of a key, a header or an
+	// environment variable in plain text.
+	Before map[string]json.RawMessage `json:"before,omitempty"`
+	After  map[string]json.RawMessage `json:"after,omitempty"`
+	// Owner is whose session it is, and Agent the name of the session's agent.
+	Owner *Principal `json:"owner,omitempty"`
+	Agent string     `json:"agent,omitempty"`
+}
+
+// Audit is the response that lists a page of the audit log, newest first.
+type Audit struct {
+	Entries []AuditEntry `json:"entries"`
+	// More is set if there are entries before the last one.
+	More bool `json:"more,omitempty"`
+}
+
+// The audit actions.
+const (
+	AuditCreate = "create"
+	AuditUpdate = "update"
+	// AuditDelete deletes what a space holds, a space, or the record of a session.
+	AuditDelete = "delete"
+	// AuditStop stops a turn or background work of a session, and AuditEnd ends the
+	// session.
+	AuditStop = "stop"
+	AuditEnd  = "end"
+)
+
 // Session is a conversation with an agent, which runs in a sandbox of its
 // own. It is the context of the A2A protocol with the same ID, and begins
 // with the first message that is sent to the agent without a context.

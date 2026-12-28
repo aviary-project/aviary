@@ -129,6 +129,8 @@ spec:
               value: {{ .Values.auth.cli | toJson | quote }}
             - name: AVIARY_SPACES_EDITABLE
               value: {{ .Values.spaces.editable | quote }}
+            - name: AVIARY_AUDIT_RETENTION_SECONDS
+              value: {{ mul .Values.audit.retentionDays 86400 | quote }}
             {{- with .Values.encryption }}
             {{- if .secret }}
             - name: AVIARY_ENCRYPTION_KEYS

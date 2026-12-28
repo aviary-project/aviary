@@ -71,29 +71,6 @@ func (a *api) credentialOf(given v1.Credential, at, place string, had store.Cred
 	return store.Credential{Sealed: sealed}, err
 }
 
-// credentialShown returns a value as a response shows it: a secret as
-// stored, and one that is named elsewhere or in plain text as it is.
-func credentialShown(value store.Credential) v1.Credential {
-	switch {
-	case value.Store != nil:
-		return v1.Credential{StoreRef: (*v1.KeyRef)(value.Store)}
-	case value.Secret != nil:
-		return v1.Credential{SecretRef: (*v1.KeyRef)(value.Secret)}
-	case len(value.Sealed) > 0:
-		return v1.Credential{Secret: &v1.Secret{Stored: true}}
-	}
-	return v1.Credential{Value: value.Plain}
-}
-
-// headersShown returns the headers as a response shows them.
-func headersShown(headers []store.Header) []v1.Header {
-	var shown []v1.Header
-	for _, header := range headers {
-		shown = append(shown, v1.Header{Name: header.Name, Credential: credentialShown(header.Credential)})
-	}
-	return shown
-}
-
 // authOf returns the auth of an endpoint that a request gives as it is stored.
 func authOf(given string) (string, error) {
 	switch given {
@@ -103,13 +80,4 @@ func authOf(given string) (string, error) {
 		return store.AuthUserToken, nil
 	}
 	return "", invalid("auth must be user_token, or left out")
-}
-
-// authShown returns the auth of an endpoint as a response shows it: empty
-// for its key and headers.
-func authShown(auth string) string {
-	if auth == store.AuthUserToken {
-		return v1.AuthUserToken
-	}
-	return ""
 }

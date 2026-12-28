@@ -126,7 +126,7 @@ What is registered has a name in a space. The commands work in the space that
 	flags.StringVar(&o.space, "space", "", "the space to work in (default $AVIARY_SPACE, or default)")
 	command.AddCommand(
 		harnessesCommand(o), spacesCommand(o), accessRulesCommand(o), secretStoresCommand(o), providersCommand(o), mcpCommand(o), agentsCommand(o),
-		sessionsCommand(o), chatCommand(o), shellCommand(o), cpCommand(o), tuiCommand(o), loginCommand(o), logoutCommand(o), whoamiCommand(o),
+		auditCommand(o), sessionsCommand(o), chatCommand(o), shellCommand(o), cpCommand(o), tuiCommand(o), loginCommand(o), logoutCommand(o), whoamiCommand(o),
 	)
 	return command
 }

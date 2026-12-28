@@ -85,6 +85,7 @@ const (
 	sandboxLocalhost   = "AVIARY_SANDBOX_LOCALHOST"
 	sandboxIdle        = "AVIARY_SANDBOX_IDLE_SECONDS"
 	sandboxRetention   = "AVIARY_SANDBOX_RETENTION_SECONDS"
+	auditRetention     = "AVIARY_AUDIT_RETENTION_SECONDS"
 	sandboxAPI         = "AVIARY_SANDBOX_API_URL"
 	substrateAPI       = "AVIARY_SUBSTRATE_API"
 	substrateAuthority = "AVIARY_SUBSTRATE_AUTHORITY"
@@ -738,6 +739,7 @@ func driverConfig() (driver.Config, error) {
 	}{
 		{sandboxIdle, &config.Idle, 0, "a number of seconds, or 0 to keep idle sandboxes awake until another sandbox needs their room"},
 		{sandboxRetention, &config.Retention, 0, "a number of seconds, or 0 to keep sandboxes until their session ends"},
+		{auditRetention, &config.AuditRetention, 0, "a number of seconds, or 0 to keep the audit log for good"},
 		{maxQueueWait, &config.MaxQueueWait, 0, "a number of seconds, or 0 for no limit"},
 		{maxStartup, &config.MaxStartup, 0, "a number of seconds, or 0 for no limit"},
 		{maxTurn, &config.MaxTurn, 0, "a number of seconds, or 0 for no limit"},

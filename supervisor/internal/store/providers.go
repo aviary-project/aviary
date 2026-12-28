@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store/internal/db"
 )
 
@@ -44,16 +45,62 @@ func (l LockedSpace) PutProvider(ctx context.Context, provider Provider) (Provid
 	if err != nil {
 		return Provider{}, err
 	}
-	return providerFrom(l.queries.PutProvider(ctx, db.PutProviderParams{
-		SpaceID: provider.Space, Name: provider.Name, Url: provider.URL, Headers: headers, ApiKey: key, Auth: authOr(provider.Auth),
-		Declared: provider.Declared,
-	}))
+	return put(ctx, l, provider, l.Provider, func() (Provider, error) {
+		return providerFrom(l.queries.PutProvider(ctx, db.PutProviderParams{
+			SpaceID: provider.Space, Name: provider.Name, Url: provider.URL, Headers: headers, ApiKey: key, Auth: authOr(provider.Auth),
+			Declared: provider.Declared,
+		}))
+	})
 }
 
 // DeleteProvider deletes the model provider of the name in the space. The agents
 // that name it have none then.
 func (l LockedSpace) DeleteProvider(ctx context.Context, space uuid.UUID, name string) error {
-	return l.queries.DeleteProvider(ctx, db.DeleteProviderParams{SpaceID: space, Name: name})
+	had, err := providerFrom(l.queries.DeleteProvider(ctx, db.DeleteProviderParams{SpaceID: space, Name: name}))
+	return deleted(ctx, l, had, err)
+}
+
+// Shown returns the space's provider as responses show it.
+func (p Provider) Shown(space Space) v1.Provider {
+	shown := v1.Provider{
+		Space: space.Name, Name: p.Name, URL: p.URL, Headers: headersShown(p.Headers), Auth: authShown(p.Auth),
+		Declared: p.Declared && space.Declared, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+	}
+	if !p.APIKey.IsZero() {
+		shown.APIKey = new(p.APIKey.Shown())
+	}
+	return shown
+}
+
+// Shown returns the value as responses show it: a secret as stored, and one that
+// is named elsewhere or in plain text as it is.
+func (c Credential) Shown() v1.Credential {
+	switch {
+	case c.Store != nil:
+		return v1.Credential{StoreRef: (*v1.KeyRef)(c.Store)}
+	case c.Secret != nil:
+		return v1.Credential{SecretRef: (*v1.KeyRef)(c.Secret)}
+	case len(c.Sealed) > 0:
+		return v1.Credential{Secret: &v1.Secret{Stored: true}}
+	}
+	return v1.Credential{Value: c.Plain}
+}
+
+func headersShown(headers []Header) []v1.Header {
+	var shown []v1.Header
+	for _, header := range headers {
+		shown = append(shown, v1.Header{Name: header.Name, Credential: header.Credential.Shown()})
+	}
+	return shown
+}
+
+// authShown returns the auth of an endpoint as responses show it: empty for its
+// key and headers.
+func authShown(auth string) string {
+	if auth == AuthUserToken {
+		return v1.AuthUserToken
+	}
+	return ""
 }
 
 // each returns the rows of a query as from makes them of each.

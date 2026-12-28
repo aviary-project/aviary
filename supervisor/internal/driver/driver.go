@@ -87,6 +87,9 @@ type Config struct {
 	// Retention is how long a session is kept after it opens or receives
 	// a message. Zero disables expiration.
 	Retention time.Duration
+	// AuditRetention is how long the entries of the audit log are kept. Zero
+	// keeps them for good.
+	AuditRetention time.Duration
 	// MaxStartup limits the time from dispatch until the harness is ready for
 	// the message, which includes waking the sandbox on its worker. Zero means
 	// no limit.
@@ -455,6 +458,11 @@ func (d *Driver) maintain(ctx context.Context) {
 	}
 	d.look(ctx)
 	d.prune(ctx)
+	if d.config.AuditRetention > 0 {
+		if err := d.store.ForgetAudit(ctx, d.config.AuditRetention); err != nil {
+			slog.ErrorContext(ctx, "delete old entries of the audit log", "error", err)
+		}
+	}
 }
 
 // sweep takes over dispatched turns that nobody follows and repeats

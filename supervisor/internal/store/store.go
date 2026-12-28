@@ -1,7 +1,8 @@
 // Package store keeps the Supervisor's records in PostgreSQL: the model
 // providers, MCP servers and agents that callers register, the sessions of
-// the agents, and the turns and their records. `make sqlc` generates internal/db
-// from queries.sql. items.sql and sandboxes.sql stream rows directly through pgx.
+// the agents, the turns and their records, and the audit log. `make sqlc`
+// generates internal/db from queries.sql. items.sql and sandboxes.sql stream rows
+// directly through pgx.
 package store
 
 import (

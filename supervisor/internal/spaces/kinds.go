@@ -94,11 +94,10 @@ type difference struct {
 	others []string
 }
 
-// change is a change of what a space holds of the name, with what it does for the
-// log.
+// change is a change of what a space holds of the name.
 type change struct {
-	of, does string
-	do       func(ctx context.Context, locked store.LockedSpace) error
+	of string
+	do func(ctx context.Context, locked store.LockedSpace) error
 }
 
 // holder tells what spaces hold. It is implemented by *store.Store and by
@@ -161,8 +160,10 @@ func (k kindOf[T]) compare(ctx context.Context, rules Rules, holds holder, space
 		had[name] = each
 	}
 	differs, kept := difference{refused: map[string]error{}}, map[string]bool{}
-	changes := func(does, name string, do func(ctx context.Context, locked store.LockedSpace) error) {
-		differs.changes = append(differs.changes, change{of: name, does: does, do: do})
+	changes := func(name string, do func(ctx context.Context, locked store.LockedSpace) error) {
+		differs.changes = append(differs.changes, change{name, func(ctx context.Context, locked store.LockedSpace) error {
+			return do(store.WithAuthor(ctx, store.Author{Resource: k.kind.Resource + "/" + name}), locked)
+		}})
 	}
 	for _, resource := range resources {
 		name := resource.GetName()
@@ -171,7 +172,7 @@ func (k kindOf[T]) compare(ctx context.Context, rules Rules, holds holder, space
 		if going(resource) {
 			if k.deletes != nil && marked(resource) && declared {
 				kept[name] = true
-				changes("deleted", name, func(ctx context.Context, locked store.LockedSpace) error {
+				changes(name, func(ctx context.Context, locked store.LockedSpace) error {
 					return k.deletes(locked, ctx, space.ID, name)
 				})
 			}
@@ -195,15 +196,11 @@ func (k kindOf[T]) compare(ctx context.Context, rules Rules, holds holder, space
 			continue
 		}
 		if !found || !same.DeepEqual(before, given) {
-			changes("put", name, func(ctx context.Context, locked store.LockedSpace) error {
+			changes(name, func(ctx context.Context, locked store.LockedSpace) error {
 				_, err := k.put(locked, ctx, given)
 				return err
 			})
 		}
-	}
-	dropped := "deleted"
-	if k.deletes != nil {
-		dropped = "released"
 	}
 	for _, each := range held {
 		name, declared := k.facts(each)
@@ -211,7 +208,7 @@ func (k kindOf[T]) compare(ctx context.Context, rules Rules, holds holder, space
 			continue
 		}
 		if declared {
-			changes(dropped, name, func(ctx context.Context, locked store.LockedSpace) error { return k.drop(locked, ctx, space.ID, name) })
+			changes(name, func(ctx context.Context, locked store.LockedSpace) error { return k.drop(locked, ctx, space.ID, name) })
 		}
 		if !declared || k.deletes != nil {
 			differs.others = append(differs.others, name)

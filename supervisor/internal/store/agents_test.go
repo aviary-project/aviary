@@ -216,7 +216,7 @@ func TestConcurrentDeleteAgent(t *testing.T) {
 			var err error
 			switch i {
 			case 0:
-				if err = supervisors[i].LockSpace(ctx, "default", func(ctx context.Context, locked store.LockedSpace) error {
+				if err = supervisors[i].LockSpace(storetest.ByAdmin(), "default", func(ctx context.Context, locked store.LockedSpace) error {
 					return locked.DeleteAgent(ctx, st.space, agent.Name)
 				}); err == nil {
 					_, err = supervisors[i].EmptyAgent(ctx, agent.ID)

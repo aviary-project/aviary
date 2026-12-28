@@ -36,13 +36,14 @@ func TestLockSpace(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	supervisors := st.supervisors(3)
+	ctx := storetest.ByAdmin()
 	var created atomic.Int32
 	atOnce(3, func(i int) {
 		if err := supervisors[i].LockSpace(ctx, "team", func(ctx context.Context, locked store.LockedSpace) error {
 			_, err := locked.Space(ctx)
 			if errors.Is(err, store.ErrNotFound) {
 				created.Add(1)
-				_, err = locked.Create(ctx, fmt.Sprintf("team-%d", i), false)
+				_, err = locked.Create(ctx, fmt.Sprintf("team-%d", i), false, nil)
 			}
 			return err
 		}); err != nil {
@@ -54,7 +55,7 @@ func TestLockSpace(t *testing.T) {
 		t.Fatalf("the space = %+v, %v, created %d times, want once", team, err, created.Load())
 	}
 	if err := st.LockSpace(ctx, "team", func(ctx context.Context, locked store.LockedSpace) error {
-		return locked.Declare(ctx, team.ID, true, []string{})
+		return locked.Declare(ctx, team, true, []string{})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +92,7 @@ func TestDeleteSpace(t *testing.T) {
 		storetest.Put(t, st.Store, store.LockedSpace.PutMcpServer, store.McpServer{Space: space, Name: "tools", Transport: store.TransportStdio, Command: "uvx"})
 		agents[space] = storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{Space: space, Name: "agent", Harness: "codex", Provider: "models", Model: "m"})
 	}
-	if err := st.LockSpace(ctx, "team", func(ctx context.Context, locked store.LockedSpace) error {
+	if err := st.LockSpace(storetest.ByAdmin(), "team", func(ctx context.Context, locked store.LockedSpace) error {
 		return locked.Delete(ctx, team.ID)
 	}); err != nil {
 		t.Fatal(err)

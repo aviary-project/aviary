@@ -167,7 +167,34 @@ create unique index agents_name on agents (space_id, name) where deleted_at is n
 create index agents_named on agents (space_id, name, deleted_at);
 create index agents_deleted on agents (deleted_at, id) where deleted_at is not null and emptied_at is null;
 
+-- What was done to spaces and to what they hold, and by someone to the session of
+-- another. The transaction that does it adds the entry.
+create table audit (
+    -- Later entries have greater IDs.
+    id uuid primary key,
+    at timestamptz not null default clock_timestamp(),
+    space_id uuid not null references spaces (id),
+    -- Who did it: a principal, or the resource that declares what changed, such as
+    -- Agent/reviewer.
+    principal_id uuid references principals (id),
+    resource text,
+    action text not null,
+    -- What it was done to. The name of a session is its ID.
+    kind text not null,
+    name text not null,
+    -- The fields that changed, as they were and as they are, without secrets.
+    before jsonb,
+    after jsonb,
+    -- Whose session it was, and with which agent.
+    owner_id uuid references principals (id),
+    agent text,
+    constraint audit_author check ((principal_id is null) <> (resource is null))
+);
+
+create index audit_space on audit (space_id, id);
+
 -- +goose Down
+drop table audit;
 drop table agents;
 drop table mcp_servers;
 drop table providers;

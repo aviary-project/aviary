@@ -64,6 +64,38 @@ func (q *Queries) AcceptTurnAnswer(ctx context.Context, arg AcceptTurnAnswerPara
 	return i, err
 }
 
+const addAudit = `-- name: AddAudit :exec
+insert into audit (id, space_id, principal_id, resource, action, kind, name, before, after)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+`
+
+type AddAuditParams struct {
+	ID          uuid.UUID
+	SpaceID     uuid.UUID
+	PrincipalID *uuid.UUID
+	Resource    *string
+	Action      string
+	Kind        string
+	Name        string
+	Before      []byte
+	After       []byte
+}
+
+func (q *Queries) AddAudit(ctx context.Context, arg AddAuditParams) error {
+	_, err := q.db.Exec(ctx, addAudit,
+		arg.ID,
+		arg.SpaceID,
+		arg.PrincipalID,
+		arg.Resource,
+		arg.Action,
+		arg.Kind,
+		arg.Name,
+		arg.Before,
+		arg.After,
+	)
+	return err
+}
+
 const addPerson = `-- name: AddPerson :execrows
 with known as (
     insert into identities (issuer, subject, principal_id) values ($2, $3, $4)
@@ -157,6 +189,41 @@ func (q *Queries) AllocateTurnStorage(ctx context.Context, arg AllocateTurnStora
 	var refusal string
 	err := row.Scan(&refusal)
 	return refusal, err
+}
+
+const auditSession = `-- name: AuditSession :one
+insert into audit (id, space_id, principal_id, action, kind, name, owner_id, agent)
+select $1, agents.space_id, $2, $3, 'sessions', sessions.id::text, sessions.owner_id, agents.name
+from sessions join agents on agents.id = sessions.agent_id
+where sessions.id = $4 and sessions.owner_id <> $2
+returning owner_id, agent, (select spaces.name from spaces where spaces.id = audit.space_id) as space
+`
+
+type AuditSessionParams struct {
+	ID          uuid.UUID
+	PrincipalID *uuid.UUID
+	Action      string
+	SessionID   uuid.UUID
+}
+
+type AuditSessionRow struct {
+	OwnerID *uuid.UUID
+	Agent   *string
+	Space   string
+}
+
+// Adds what the principal does to the session, and returns no row if the session
+// is the principal's own.
+func (q *Queries) AuditSession(ctx context.Context, arg AuditSessionParams) (AuditSessionRow, error) {
+	row := q.db.QueryRow(ctx, auditSession,
+		arg.ID,
+		arg.PrincipalID,
+		arg.Action,
+		arg.SessionID,
+	)
+	var i AuditSessionRow
+	err := row.Scan(&i.OwnerID, &i.Agent, &i.Space)
+	return i, err
 }
 
 const beginSandboxSleep = `-- name: BeginSandboxSleep :one
@@ -755,7 +822,8 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 }
 
 const createSpace = `-- name: CreateSpace :one
-insert into spaces (id, name, atespace, declared) values ($1, $2, $3, $4) returning id, name, atespace, declared, editable, created_at, deleted_at, emptied_at
+insert into spaces (id, name, atespace, declared, editable)
+values ($1, $2, $3, $4, $5) returning id, name, atespace, declared, editable, created_at, deleted_at, emptied_at
 `
 
 type CreateSpaceParams struct {
@@ -763,6 +831,7 @@ type CreateSpaceParams struct {
 	Name     string
 	Atespace string
 	Declared bool
+	Editable []string
 }
 
 func (q *Queries) CreateSpace(ctx context.Context, arg CreateSpaceParams) (Space, error) {
@@ -771,6 +840,7 @@ func (q *Queries) CreateSpace(ctx context.Context, arg CreateSpaceParams) (Space
 		arg.Name,
 		arg.Atespace,
 		arg.Declared,
+		arg.Editable,
 	)
 	var i Space
 	err := row.Scan(
@@ -962,8 +1032,8 @@ func (q *Queries) CreateTurnRequest(ctx context.Context, arg CreateTurnRequestPa
 	return result.RowsAffected(), nil
 }
 
-const declareSpace = `-- name: DeclareSpace :exec
-update spaces set declared = $1, editable = $2 where id = $3
+const declareSpace = `-- name: DeclareSpace :one
+update spaces set declared = $1, editable = $2 where id = $3 returning id, name, atespace, declared, editable, created_at, deleted_at, emptied_at
 `
 
 type DeclareSpaceParams struct {
@@ -972,9 +1042,20 @@ type DeclareSpaceParams struct {
 	ID       uuid.UUID
 }
 
-func (q *Queries) DeclareSpace(ctx context.Context, arg DeclareSpaceParams) error {
-	_, err := q.db.Exec(ctx, declareSpace, arg.Declared, arg.Editable, arg.ID)
-	return err
+func (q *Queries) DeclareSpace(ctx context.Context, arg DeclareSpaceParams) (Space, error) {
+	row := q.db.QueryRow(ctx, declareSpace, arg.Declared, arg.Editable, arg.ID)
+	var i Space
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Atespace,
+		&i.Declared,
+		&i.Editable,
+		&i.CreatedAt,
+		&i.DeletedAt,
+		&i.EmptiedAt,
+	)
+	return i, err
 }
 
 const delegationDepth = `-- name: DelegationDepth :one
@@ -1019,8 +1100,8 @@ func (q *Queries) DelegationDepth(ctx context.Context, arg DelegationDepthParams
 	return depth, err
 }
 
-const deleteAccessRule = `-- name: DeleteAccessRule :exec
-delete from access_rules where space_id = $1 and name = $2
+const deleteAccessRule = `-- name: DeleteAccessRule :one
+delete from access_rules where space_id = $1 and name = $2 returning space_id, name, role, claim, claim_values, declared, created_at, updated_at
 `
 
 type DeleteAccessRuleParams struct {
@@ -1028,13 +1109,58 @@ type DeleteAccessRuleParams struct {
 	Name    string
 }
 
-func (q *Queries) DeleteAccessRule(ctx context.Context, arg DeleteAccessRuleParams) error {
-	_, err := q.db.Exec(ctx, deleteAccessRule, arg.SpaceID, arg.Name)
-	return err
+func (q *Queries) DeleteAccessRule(ctx context.Context, arg DeleteAccessRuleParams) (AccessRule, error) {
+	row := q.db.QueryRow(ctx, deleteAccessRule, arg.SpaceID, arg.Name)
+	var i AccessRule
+	err := row.Scan(
+		&i.SpaceID,
+		&i.Name,
+		&i.Role,
+		&i.Claim,
+		&i.ClaimValues,
+		&i.Declared,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
-const deleteAgent = `-- name: DeleteAgent :exec
+const deleteAccessRules = `-- name: DeleteAccessRules :many
+delete from access_rules where space_id = $1 returning space_id, name, role, claim, claim_values, declared, created_at, updated_at
+`
+
+func (q *Queries) DeleteAccessRules(ctx context.Context, spaceID uuid.UUID) ([]AccessRule, error) {
+	rows, err := q.db.Query(ctx, deleteAccessRules, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccessRule
+	for rows.Next() {
+		var i AccessRule
+		if err := rows.Scan(
+			&i.SpaceID,
+			&i.Name,
+			&i.Role,
+			&i.Claim,
+			&i.ClaimValues,
+			&i.Declared,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deleteAgent = `-- name: DeleteAgent :one
 update agents set deleted_at = now() where space_id = $1 and name = $2 and deleted_at is null
+returning id, space_id, name, display_name, searched, description, look, examples, harness, provider, model, mcp_servers, instructions, a2ui, declared, created_at, updated_at, deleted_at, emptied_at
 `
 
 type DeleteAgentParams struct {
@@ -1044,35 +1170,79 @@ type DeleteAgentParams struct {
 
 // Does not wait for sessions that are being opened: those that still get in
 // are ended with the others.
-func (q *Queries) DeleteAgent(ctx context.Context, arg DeleteAgentParams) error {
-	_, err := q.db.Exec(ctx, deleteAgent, arg.SpaceID, arg.Name)
-	return err
+func (q *Queries) DeleteAgent(ctx context.Context, arg DeleteAgentParams) (Agent, error) {
+	row := q.db.QueryRow(ctx, deleteAgent, arg.SpaceID, arg.Name)
+	var i Agent
+	err := row.Scan(
+		&i.ID,
+		&i.SpaceID,
+		&i.Name,
+		&i.DisplayName,
+		&i.Searched,
+		&i.Description,
+		&i.Look,
+		&i.Examples,
+		&i.Harness,
+		&i.Provider,
+		&i.Model,
+		&i.McpServers,
+		&i.Instructions,
+		&i.A2UI,
+		&i.Declared,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.EmptiedAt,
+	)
+	return i, err
 }
 
-const deleteAgentsOfSpace = `-- name: DeleteAgentsOfSpace :exec
-update agents set deleted_at = now() where space_id = $1 and deleted_at is null
+const deleteAgents = `-- name: DeleteAgents :many
+update agents set deleted_at = now() where space_id = $1 and deleted_at is null returning id, space_id, name, display_name, searched, description, look, examples, harness, provider, model, mcp_servers, instructions, a2ui, declared, created_at, updated_at, deleted_at, emptied_at
 `
 
-func (q *Queries) DeleteAgentsOfSpace(ctx context.Context, spaceID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteAgentsOfSpace, spaceID)
-	return err
+func (q *Queries) DeleteAgents(ctx context.Context, spaceID uuid.UUID) ([]Agent, error) {
+	rows, err := q.db.Query(ctx, deleteAgents, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Agent
+	for rows.Next() {
+		var i Agent
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.Name,
+			&i.DisplayName,
+			&i.Searched,
+			&i.Description,
+			&i.Look,
+			&i.Examples,
+			&i.Harness,
+			&i.Provider,
+			&i.Model,
+			&i.McpServers,
+			&i.Instructions,
+			&i.A2UI,
+			&i.Declared,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+			&i.EmptiedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-const deleteHeldBySpace = `-- name: DeleteHeldBySpace :exec
-with rules as (delete from access_rules where access_rules.space_id = $1),
-     stores as (delete from secret_stores where secret_stores.space_id = $1),
-     servers as (delete from mcp_servers where mcp_servers.space_id = $1)
-delete from providers where providers.space_id = $1
-`
-
-// Deletes what the space holds besides its agents.
-func (q *Queries) DeleteHeldBySpace(ctx context.Context, spaceID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteHeldBySpace, spaceID)
-	return err
-}
-
-const deleteMcpServer = `-- name: DeleteMcpServer :exec
-delete from mcp_servers where space_id = $1 and name = $2
+const deleteMcpServer = `-- name: DeleteMcpServer :one
+delete from mcp_servers where space_id = $1 and name = $2 returning space_id, name, transport, url, auth, headers, command, args, env, declared, created_at, updated_at
 `
 
 type DeleteMcpServerParams struct {
@@ -1080,13 +1250,65 @@ type DeleteMcpServerParams struct {
 	Name    string
 }
 
-func (q *Queries) DeleteMcpServer(ctx context.Context, arg DeleteMcpServerParams) error {
-	_, err := q.db.Exec(ctx, deleteMcpServer, arg.SpaceID, arg.Name)
-	return err
+func (q *Queries) DeleteMcpServer(ctx context.Context, arg DeleteMcpServerParams) (McpServer, error) {
+	row := q.db.QueryRow(ctx, deleteMcpServer, arg.SpaceID, arg.Name)
+	var i McpServer
+	err := row.Scan(
+		&i.SpaceID,
+		&i.Name,
+		&i.Transport,
+		&i.Url,
+		&i.Auth,
+		&i.Headers,
+		&i.Command,
+		&i.Args,
+		&i.Env,
+		&i.Declared,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
-const deleteProvider = `-- name: DeleteProvider :exec
-delete from providers where space_id = $1 and name = $2
+const deleteMcpServers = `-- name: DeleteMcpServers :many
+delete from mcp_servers where space_id = $1 returning space_id, name, transport, url, auth, headers, command, args, env, declared, created_at, updated_at
+`
+
+func (q *Queries) DeleteMcpServers(ctx context.Context, spaceID uuid.UUID) ([]McpServer, error) {
+	rows, err := q.db.Query(ctx, deleteMcpServers, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []McpServer
+	for rows.Next() {
+		var i McpServer
+		if err := rows.Scan(
+			&i.SpaceID,
+			&i.Name,
+			&i.Transport,
+			&i.Url,
+			&i.Auth,
+			&i.Headers,
+			&i.Command,
+			&i.Args,
+			&i.Env,
+			&i.Declared,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deleteProvider = `-- name: DeleteProvider :one
+delete from providers where space_id = $1 and name = $2 returning space_id, name, url, auth, api_key, headers, declared, created_at, updated_at
 `
 
 type DeleteProviderParams struct {
@@ -1094,13 +1316,59 @@ type DeleteProviderParams struct {
 	Name    string
 }
 
-func (q *Queries) DeleteProvider(ctx context.Context, arg DeleteProviderParams) error {
-	_, err := q.db.Exec(ctx, deleteProvider, arg.SpaceID, arg.Name)
-	return err
+func (q *Queries) DeleteProvider(ctx context.Context, arg DeleteProviderParams) (Provider, error) {
+	row := q.db.QueryRow(ctx, deleteProvider, arg.SpaceID, arg.Name)
+	var i Provider
+	err := row.Scan(
+		&i.SpaceID,
+		&i.Name,
+		&i.Url,
+		&i.Auth,
+		&i.ApiKey,
+		&i.Headers,
+		&i.Declared,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
-const deleteSecretStore = `-- name: DeleteSecretStore :exec
-delete from secret_stores where space_id = $1 and name = $2
+const deleteProviders = `-- name: DeleteProviders :many
+delete from providers where space_id = $1 returning space_id, name, url, auth, api_key, headers, declared, created_at, updated_at
+`
+
+func (q *Queries) DeleteProviders(ctx context.Context, spaceID uuid.UUID) ([]Provider, error) {
+	rows, err := q.db.Query(ctx, deleteProviders, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Provider
+	for rows.Next() {
+		var i Provider
+		if err := rows.Scan(
+			&i.SpaceID,
+			&i.Name,
+			&i.Url,
+			&i.Auth,
+			&i.ApiKey,
+			&i.Headers,
+			&i.Declared,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deleteSecretStore = `-- name: DeleteSecretStore :one
+delete from secret_stores where space_id = $1 and name = $2 returning space_id, name, address, mount, path, token, declared, created_at, updated_at
 `
 
 type DeleteSecretStoreParams struct {
@@ -1108,9 +1376,55 @@ type DeleteSecretStoreParams struct {
 	Name    string
 }
 
-func (q *Queries) DeleteSecretStore(ctx context.Context, arg DeleteSecretStoreParams) error {
-	_, err := q.db.Exec(ctx, deleteSecretStore, arg.SpaceID, arg.Name)
-	return err
+func (q *Queries) DeleteSecretStore(ctx context.Context, arg DeleteSecretStoreParams) (SecretStore, error) {
+	row := q.db.QueryRow(ctx, deleteSecretStore, arg.SpaceID, arg.Name)
+	var i SecretStore
+	err := row.Scan(
+		&i.SpaceID,
+		&i.Name,
+		&i.Address,
+		&i.Mount,
+		&i.Path,
+		&i.Token,
+		&i.Declared,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const deleteSecretStores = `-- name: DeleteSecretStores :many
+delete from secret_stores where space_id = $1 returning space_id, name, address, mount, path, token, declared, created_at, updated_at
+`
+
+func (q *Queries) DeleteSecretStores(ctx context.Context, spaceID uuid.UUID) ([]SecretStore, error) {
+	rows, err := q.db.Query(ctx, deleteSecretStores, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SecretStore
+	for rows.Next() {
+		var i SecretStore
+		if err := rows.Scan(
+			&i.SpaceID,
+			&i.Name,
+			&i.Address,
+			&i.Mount,
+			&i.Path,
+			&i.Token,
+			&i.Declared,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deleteSession = `-- name: DeleteSession :exec
@@ -1170,13 +1484,24 @@ func (q *Queries) DeleteSessionTurns(ctx context.Context, sessionID uuid.UUID) e
 	return err
 }
 
-const deleteSpace = `-- name: DeleteSpace :exec
-update spaces set deleted_at = now() where id = $1 and deleted_at is null
+const deleteSpace = `-- name: DeleteSpace :one
+update spaces set deleted_at = now() where id = $1 and deleted_at is null returning id, name, atespace, declared, editable, created_at, deleted_at, emptied_at
 `
 
-func (q *Queries) DeleteSpace(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteSpace, id)
-	return err
+func (q *Queries) DeleteSpace(ctx context.Context, id uuid.UUID) (Space, error) {
+	row := q.db.QueryRow(ctx, deleteSpace, id)
+	var i Space
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Atespace,
+		&i.Declared,
+		&i.Editable,
+		&i.CreatedAt,
+		&i.DeletedAt,
+		&i.EmptiedAt,
+	)
+	return i, err
 }
 
 const deleteUnnamedFile = `-- name: DeleteUnnamedFile :execrows
@@ -2041,6 +2366,20 @@ func (q *Queries) FollowedTurn(ctx context.Context, id uuid.UUID) (FollowedTurnR
 	return i, err
 }
 
+const forgetAudit = `-- name: ForgetAudit :execrows
+delete from audit where id in (select id from audit order by id limit 1000)
+    and at < now() - make_interval(secs => $1)
+`
+
+// Deletes the oldest entries that are too old, some at a time.
+func (q *Queries) ForgetAudit(ctx context.Context, seconds float64) (int64, error) {
+	result, err := q.db.Exec(ctx, forgetAudit, seconds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const forgetTurnAfter = `-- name: ForgetTurnAfter :exec
 update turns set forgotten_at = now(), forgotten_after = $1
 where id = $2 and forgotten_at is null
@@ -2080,6 +2419,31 @@ type ForgetTurnsParams struct {
 func (q *Queries) ForgetTurns(ctx context.Context, arg ForgetTurnsParams) error {
 	_, err := q.db.Exec(ctx, forgetTurns, arg.SessionID, arg.After, arg.Before)
 	return err
+}
+
+const getAccessRule = `-- name: GetAccessRule :one
+select space_id, name, role, claim, claim_values, declared, created_at, updated_at from access_rules where space_id = $1 and name = $2
+`
+
+type GetAccessRuleParams struct {
+	SpaceID uuid.UUID
+	Name    string
+}
+
+func (q *Queries) GetAccessRule(ctx context.Context, arg GetAccessRuleParams) (AccessRule, error) {
+	row := q.db.QueryRow(ctx, getAccessRule, arg.SpaceID, arg.Name)
+	var i AccessRule
+	err := row.Scan(
+		&i.SpaceID,
+		&i.Name,
+		&i.Role,
+		&i.Claim,
+		&i.ClaimValues,
+		&i.Declared,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const getAgent = `-- name: GetAgent :one
@@ -5464,8 +5828,9 @@ func (q *Queries) RecentSessions(ctx context.Context, arg RecentSessionsParams) 
 	return items, nil
 }
 
-const releaseAgent = `-- name: ReleaseAgent :exec
+const releaseAgent = `-- name: ReleaseAgent :one
 update agents set declared = false, updated_at = now() where space_id = $1 and name = $2 and deleted_at is null
+returning id, space_id, name, display_name, searched, description, look, examples, harness, provider, model, mcp_servers, instructions, a2ui, declared, created_at, updated_at, deleted_at, emptied_at
 `
 
 type ReleaseAgentParams struct {
@@ -5473,9 +5838,31 @@ type ReleaseAgentParams struct {
 	Name    string
 }
 
-func (q *Queries) ReleaseAgent(ctx context.Context, arg ReleaseAgentParams) error {
-	_, err := q.db.Exec(ctx, releaseAgent, arg.SpaceID, arg.Name)
-	return err
+func (q *Queries) ReleaseAgent(ctx context.Context, arg ReleaseAgentParams) (Agent, error) {
+	row := q.db.QueryRow(ctx, releaseAgent, arg.SpaceID, arg.Name)
+	var i Agent
+	err := row.Scan(
+		&i.ID,
+		&i.SpaceID,
+		&i.Name,
+		&i.DisplayName,
+		&i.Searched,
+		&i.Description,
+		&i.Look,
+		&i.Examples,
+		&i.Harness,
+		&i.Provider,
+		&i.Model,
+		&i.McpServers,
+		&i.Instructions,
+		&i.A2UI,
+		&i.Declared,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.EmptiedAt,
+	)
+	return i, err
 }
 
 const releaseFile = `-- name: ReleaseFile :exec

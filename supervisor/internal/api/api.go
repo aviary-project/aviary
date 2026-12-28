@@ -170,6 +170,8 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.Handle("POST /v1/spaces/{space}/agents/{agent}/files", handler(a.uploadFile))
 	mux.Handle("GET /v1/files/{file}", handler(a.downloadFile))
 	mux.Handle("GET /v1/spaces/{space}/events", handler(a.spaceEvents))
+	mux.Handle("GET /v1/spaces/{space}/audit", handler(a.spaceAudit))
+	mux.Handle("GET /v1/audit", handler(a.wholeAudit))
 	mux.Handle("GET /v1/spaces/{space}/sessions", handler(a.listSpaceSessions))
 	mux.Handle("GET /v1/spaces/{space}/sessions/recent", handler(a.recentSessions))
 	mux.Handle("GET /v1/spaces/{space}/sessions/stats", handler(a.sessionStats))

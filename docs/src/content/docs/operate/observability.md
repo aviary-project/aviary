@@ -72,6 +72,25 @@ sandbox, and the Supervisors log the requests of people's commands: see
 from a Loki data source whose lines carry the pod's `app` label and the
 `container` name, as Alloy labels them in the local cluster.
 
+## The audit log
+
+The database keeps who changed a space or what it holds, such as its members
+and agents, from what to what, and which administrator stopped, ended or
+deleted someone else's session. The space's editors read it, and
+administrators that of every space, over the
+[API](../reference/api/registry.md#audit-log) or with the command:
+
+```bash
+aviary --space team-a audit --search reviewer
+```
+
+An entry is deleted after 365 days: set
+[`audit.retentionDays`](../reference/configuration.md#audit-log) to change
+that. To keep the entries elsewhere, collect the Supervisors' log lines whose
+`msg` is `audit`. Each has an entry, with a person's `user` and `issuer` as in
+the lines of [requests](./sign-in.md#logs), and `…` in place of a field of more
+than 4 KiB.
+
 ## Logs
 
 The Supervisors log JSON lines on their standard output: failed turns and
