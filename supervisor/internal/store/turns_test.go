@@ -1145,16 +1145,6 @@ func TestUsage(t *testing.T) {
 	if used := usageOf(other); !reflect.DeepEqual(used, want) {
 		t.Errorf("the other session's usage = %+v, want %+v", used, want)
 	}
-	want = store.Usage{
-		TotalTokens: 135, InputTokens: 74, OutputTokens: 61,
-		ThoughtTokens: new(int64(3)), CachedReadTokens: new(int64(8)), CachedWriteTokens: new(int64(9)),
-	}
-	if used, err := st.AgentUsage(ctx, agent.ID); err != nil || !reflect.DeepEqual(used, want) {
-		t.Errorf("the agent's usage = %+v, %v, want the sum of its sessions'", used, err)
-	}
-	if none, err := st.AgentUsage(ctx, st.agentOf("opencode").ID); err != nil || !reflect.DeepEqual(none, store.Usage{}) {
-		t.Errorf("the usage of an agent without sessions = %+v, %v, want none", none, err)
-	}
 }
 
 func TestListedTurns(t *testing.T) {
@@ -1178,7 +1168,7 @@ func TestListedTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	ended := st.turn(first.ID).EndedAt.Truncate(time.Millisecond)
-	query := store.HistoryQuery{Limit: 10, Tasks: &store.TaskList{AgentID: opened.AgentID, Since: &ended}}
+	query := store.HistoryQuery{Limit: 10, Tasks: &store.TaskList{Viewer: everyone, AgentID: opened.AgentID, Since: &ended}}
 	if both, err := st.History(ctx, session, query); err != nil || both.Total != 2 || len(both.Turns) != 2 {
 		t.Errorf("History since the first ended = %+v, %v, want both", both, err)
 	}
@@ -1222,7 +1212,7 @@ func TestHistoryFilteredTotals(t *testing.T) {
 			t.Fatalf("query %+v: got %v of %d, more %t, want %v of %d, more %t", q, got, page.Total, page.More, want, total, more)
 		}
 	}
-	filter := &store.TaskList{AgentID: agent.ID, States: []string{store.TurnCompleted}}
+	filter := &store.TaskList{Viewer: everyone, AgentID: agent.ID, States: []string{store.TurnCompleted}}
 	q := store.HistoryQuery{Limit: 2, Tasks: filter}
 	check(q, 3, true, 5, 2)
 	filter.Before = &store.TaskCursor{At: cutoff, Session: session, Seq: 2}

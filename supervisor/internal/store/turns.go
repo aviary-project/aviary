@@ -292,7 +292,8 @@ func canStart(ctx context.Context, queries *db.Queries, sender, waiter, target u
 		(limits.PlacesPerSender == 0 || stuck.BySender < int64(limits.PlacesPerSender)), err
 }
 
-// AgentTurn checks task membership without publishing a status change.
+// AgentTurn returns the turn of the agent, and its session. It does not publish a
+// status change.
 func (s *Store) AgentTurn(ctx context.Context, agent, id uuid.UUID) (Turn, Session, error) {
 	row, err := s.queries.GetAgentTurn(ctx, db.GetAgentTurnParams{AgentID: agent, ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -403,10 +404,19 @@ type Call struct {
 	Session Session
 }
 
-// Calls returns a page of the turns that the session's agent began with
-// agents of the spaces, newest first: those before the turn with the ID.
-func (s *Store) Calls(ctx context.Context, session uuid.UUID, spaces []uuid.UUID, before uuid.UUID, limit int) ([]Call, error) {
-	rows, err := s.queries.ListCalls(ctx, db.ListCallsParams{SessionID: session, SpaceIds: spaces, Before: before, Count: int32(limit)})
+// Calls returns a page of the turns that the session's agent began in other sessions,
+// newest first: those before the turn with the ID, in sessions that the viewer of their
+// space sees.
+func (s *Store) Calls(ctx context.Context, viewers map[uuid.UUID]Viewer, session, before uuid.UUID, limit int) ([]Call, error) {
+	calls := db.ListCallsParams{SessionID: session, Before: before, Count: int32(limit)}
+	for space, viewer := range viewers {
+		if owner := viewer.whose(false); owner == nil {
+			calls.OpenIds = append(calls.OpenIds, space)
+		} else {
+			calls.SpaceIds, calls.OwnerID = append(calls.SpaceIds, space), *owner
+		}
+	}
+	rows, err := s.queries.ListCalls(ctx, calls)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -422,14 +432,14 @@ func (s *Store) Calls(ctx context.Context, session uuid.UUID, spaces []uuid.UUID
 	for _, row := range summaries {
 		turns[row.ID] = turnFromAt(cardTurn(row), row.ObservedAt)
 	}
-	calls := make([]Call, 0, len(rows))
+	listed := make([]Call, 0, len(rows))
 	for _, row := range rows {
 		// The session can be deleted between the reads.
 		if turn, ok := turns[row.TurnID]; ok {
-			calls = append(calls, Call{Turn: turn, Session: sessionFrom(row.Session)})
+			listed = append(listed, Call{Turn: turn, Session: sessionFrom(row.Session)})
 		}
 	}
-	return calls, nil
+	return listed, nil
 }
 
 // QueuedTurn is a queued turn with its session's sandbox.

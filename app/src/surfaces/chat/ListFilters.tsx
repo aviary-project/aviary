@@ -24,10 +24,10 @@ const calleds = [
   { value: "shown", name: "Show" },
 ] as const;
 
-// Which sessions the list has, behind one button: whose, whether those that have
-// ended, of which agents, and whether those too that agents opened. What narrows
-// the list to less than the person would look for is said under the head of the
-// list, where it is undone at once.
+// Which sessions the list has, behind one button: whose, for those who read
+// everyone's, whether those that have ended, of which agents, and whether those
+// too that agents opened. What narrows the list to less than the person would
+// look for is said under the head of the list, where it is undone at once.
 export function ListFilters({
   agents,
   chosen,
@@ -42,7 +42,7 @@ export function ListFilters({
   agents: Agent[];
   chosen: readonly string[];
   onChoose: (agents: string[]) => void;
-  whose: "mine" | "all";
+  whose?: "mine" | "all";
   onWhose: (whose: "mine" | "all") => void;
   ended: boolean;
   onEnded: (ended: boolean) => void;
@@ -74,15 +74,17 @@ export function ListFilters({
               className={`${menu.popup} ${styles.filters}`}
               aria-label="Filter sessions"
             >
-              <div>
-                <span>Whose</span>
-                <Segmented
-                  label="Whose sessions"
-                  value={whose}
-                  choices={whoses}
-                  onChange={onWhose}
-                />
-              </div>
+              {whose && (
+                <div>
+                  <span>Whose</span>
+                  <Segmented
+                    label="Whose sessions"
+                    value={whose}
+                    choices={whoses}
+                    onChange={onWhose}
+                  />
+                </div>
+              )}
               <div>
                 <span>Which</span>
                 <Segmented

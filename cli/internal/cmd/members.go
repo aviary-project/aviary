@@ -19,8 +19,9 @@ func membersCommand(o *options) *cobra.Command {
 service by their user name, such as users/ada.kim, or a group, such as
 groups/team-a.
 
-A user talks to the space's agents, an editor also changes what the space holds,
-and an owner also decides who its members are.`,
+A user talks to the space's agents and reads their own sessions, an editor also
+changes what the space holds and reads everyone's sessions, and an owner also
+decides who its members are.`,
 		in:    (*client.Client).Members,
 		names: checkMember,
 		name:  memberName,

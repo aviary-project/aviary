@@ -89,6 +89,18 @@ func (s *Store) Person(ctx context.Context, by SignIn) (Principal, error) {
 	}
 }
 
+// LastSignIn returns what the latest token of the person told that one of the issuers
+// gave, or ErrNotFound if none of them gave any.
+func (s *Store) LastSignIn(ctx context.Context, person uuid.UUID, issuers []string) (SignIn, error) {
+	row, err := s.queries.LastSignIn(ctx, db.LastSignInParams{PrincipalID: person, Issuers: issuers})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SignIn{}, ErrNotFound
+	}
+	return SignIn{
+		Identity: Identity{Issuer: row.Issuer, Subject: row.Subject}, Username: row.Username, Name: row.Name, Groups: row.Groups, Issued: row.IssuedAt,
+	}, err
+}
+
 // Username is a user name at an identity provider.
 type Username struct{ Issuer, Name string }
 

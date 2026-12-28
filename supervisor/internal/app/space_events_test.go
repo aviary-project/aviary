@@ -157,8 +157,8 @@ func TestSpaceEvents(t *testing.T) {
 	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone == v1.Deleted{Kind: "model_provider", Name: "models"} })
 }
 
-// A space's events tell its editors and its members alike what it holds,
-// and the sessions of its agents.
+// A space's events tell each caller of what the space holds and of the sessions of its
+// agents as far as they see that: TestSpaceEventsByReading has the sessions.
 func TestSpaceEventsByRole(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
@@ -167,31 +167,30 @@ func TestSpaceEventsByRole(t *testing.T) {
 	s := i.supervisor()
 	lead := issuer.TokenWith(t, map[string]any{"sub": "lee", "groups": []string{"team-a-leads"}})
 	member := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
-	other := issuer.TokenWith(t, map[string]any{"sub": "max", "groups": []string{"team-a"}})
 	stranger := issuer.TokenWith(t, map[string]any{"sub": "sam"})
 	if status, _ := s.requestAs(stranger, "GET", "/v1/spaces/default/events", "", nil); status != http.StatusNotFound {
 		t.Errorf("a stranger follows the space: status %d, want 404", status)
 	}
-	leads, members, others := s.followSpace(lead, "default"), s.followSpace(member, "default"), s.followSpace(other, "default")
+	leads, members := s.followSpace(lead, "default"), s.followSpace(member, "default")
 
 	s.createAs(lead, "model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
 	agent := s.createAs(lead, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
 	// Changes of a moment are told in any order.
-	for _, told := range []<-chan spaceEvent{leads, members, others} {
-		spaceToldAll(t, told, func(event spaceEvent) bool {
-			return event.name == "model_provider" && strings.Contains(string(event.data), `"models"`)
-		}, func(event spaceEvent) bool {
-			return event.name == "agent" && strings.Contains(string(event.data), `"an-agent"`)
-		})
+	anAgent := func(event spaceEvent) bool {
+		return event.name == "agent" && strings.Contains(string(event.data), `"an-agent"`)
 	}
+	spaceToldAll(t, leads, anAgent, func(event spaceEvent) bool {
+		return event.name == "model_provider" && strings.Contains(string(event.data), `"models"`)
+	})
+	spaceToldAll(t, members, anAgent)
 	sent := tell(t, s.remoteAs(agent, member), saying("", "hello"))
 	spaceTold(t, members, "session", func(session v1.Session) bool { return session.ID == sent.ContextID })
 	mia := s.whoIs(member)
-	spaceTold(t, others, "session", func(session v1.Session) bool { return session.ID == sent.ContextID && session.Owner == mia })
+	spaceTold(t, leads, "session", func(session v1.Session) bool { return session.ID == sent.ContextID && session.Owner == mia })
 }
 
-// A space's events tell a caller its role as the space's members change, and end once
-// it has none.
+// A space's events tell a caller its role as the space's members change, and end then:
+// whoever still has one reads anew.
 func TestSpaceEventsFollowTheRoles(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
@@ -204,20 +203,33 @@ func TestSpaceEventsFollowTheRoles(t *testing.T) {
 			t.Fatalf("make the people %s: status %d", role, status)
 		}
 	}
+	ends := func(when string, told <-chan spaceEvent) {
+		t.Helper()
+		for deadline, open := time.After(patience), true; open; {
+			select {
+			case _, open = <-told:
+			case <-deadline:
+				t.Fatalf("the events of the space go on %s", when)
+			}
+		}
+	}
 	give("user")
+	for _, role := range []string{"editor", "user"} {
+		told := s.followSpace(of("people"), "default")
+		give(role)
+		spaceTold(t, told, "space", func(space v1.Space) bool { return space.Name == "default" && space.Role == role })
+		ends("after the role has changed", told)
+	}
+	// What someone else gets changes nothing.
 	told := s.followSpace(of("people"), "default")
-	give("editor")
-	spaceTold(t, told, "space", func(space v1.Space) bool { return space.Name == "default" && space.Role == "editor" })
+	if status, _ := s.requestAs(admin, "PUT", "/v1/spaces/default/members/groups/others", asRole("editor"), nil); status != http.StatusCreated {
+		t.Fatalf("add others: status %d", status)
+	}
+	spaceTold(t, told, "space", func(space v1.Space) bool { return space.Role == "user" })
 	if status, _ := s.requestAs(admin, "DELETE", people, "", nil); status != http.StatusNoContent {
 		t.Fatalf("remove the people: status %d", status)
 	}
-	for deadline, open := time.After(patience), true; open; {
-		select {
-		case _, open = <-told:
-		case <-deadline:
-			t.Fatal("the events of the space go on for a caller without a role")
-		}
-	}
+	ends("for a caller without a role", told)
 }
 
 // A space's events tell the space as its declaration changes, and that it

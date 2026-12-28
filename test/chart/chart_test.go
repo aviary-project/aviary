@@ -177,6 +177,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_API_URL":                        "",
 			"AVIARY_AUTH_ISSUERS":                   "[]",
 			"AVIARY_AUTH_ADMINS":                    `{"groups":[],"users":[]}`,
+			"AVIARY_AUTH_SIGN_IN_SECONDS":           "2592000",
 			"AVIARY_SPACES_EDITABLE":                "true",
 			"AVIARY_AUDIT_RETENTION_SECONDS":        "31536000",
 			"AVIARY_AUTH_USER_TOKEN_HOSTS":          "[]",
@@ -213,6 +214,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_AUTH_ISSUERS": `[{"audiences":["aviary"],"url":"https://idp.example.com/realms/company"},` +
 				`{"claims":{"username":"email"},"name":"Partner","prefix":"partner:","replaces":"https://old.example.com","url":"https://partner.example.com"}]`,
 			"AVIARY_AUTH_ADMINS":             `{"groups":["aviary-admins"],"users":[]}`,
+			"AVIARY_AUTH_SIGN_IN_SECONDS":    "604800",
 			"AVIARY_SPACES_EDITABLE":         "false",
 			"AVIARY_AUDIT_RETENTION_SECONDS": "0",
 			"AVIARY_ENCRYPTION_KEYS":         "/var/run/aviary/encryption",

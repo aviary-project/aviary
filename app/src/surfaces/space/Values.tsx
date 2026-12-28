@@ -140,7 +140,7 @@ export function KeyField({
       note={
         value.kind === "stored" && moved
           ? "Enter it again for the new URL"
-          : value.kind === "plain" && "Visible to everyone in the space"
+          : value.kind === "plain" && "Visible to editors"
       }
     >
       <div className={written ? styles.key : undefined}>

@@ -377,9 +377,9 @@ The name has lowercase letters, digits and hyphens, and does not change.`,
 	}, &cobra.Command{
 		Use:   "list",
 		Short: "List the spaces",
-		Long: `List the spaces that you see: those in which you have a role, whose ROLE
-is editor or member, or every space for an administrator. DECLARED spaces
-come from Space resources, and are changed and deleted there.`,
+		Long: `List the spaces that you see: those in which you have a role, or every space
+for an administrator. DECLARED spaces come from Space resources, and are changed
+and deleted there.`,
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {

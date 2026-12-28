@@ -16,7 +16,7 @@ export const roleName = (role: Role): string => names[role];
 // What each role lets a member do that those before it do not.
 export const means: Record<Role, string> = {
   user: "Chats with agents",
-  editor: "Builds agents and connections",
+  editor: "Builds agents and reads all sessions",
   owner: "Manages members and settings",
 };
 
@@ -35,15 +35,25 @@ export function actsIn(me: Me, session: Session): boolean {
   return isMe(me, session.owner);
 }
 
-export function manages(me: Me, session: Session): boolean {
-  return me.admin || actsIn(me, session);
+// Whether the caller stops and ends the session of the space.
+export function manages(
+  me: Me,
+  space: Space | undefined,
+  session: Session,
+): boolean {
+  return actsIn(me, session) || me.admin || space?.role === "owner";
 }
 
-// Whether the caller registers and changes what the space has, and checks
-// it: its editors and owners, and administrators. Its other members read it.
+// Whether the caller sees what the agents of the space connect to, and registers and
+// changes what the space has: its editors and owners, and administrators.
 export function editsIn(me: Me, space: Space): boolean {
   return me.admin || space.role === "editor" || space.role === "owner";
 }
+
+// Whether the caller reads the sessions of everyone in the space, as those do who build
+// its agents, and not only their own.
+export const readsIn = (me: Me, space?: Space): boolean =>
+  !!space && editsIn(me, space);
 
 // Whether the caller decides who the members of the space are.
 export function ownsIn(me: Me, space: Space): boolean {

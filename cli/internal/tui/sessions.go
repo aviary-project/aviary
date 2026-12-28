@@ -116,6 +116,9 @@ func (s *spaceSessions) update(msg tea.Msg) tea.Cmd {
 				}
 			}
 		case "m":
+			if !edits(s.env.me, s.space) {
+				return nil
+			}
 			s.mine, s.loaded = !s.mine, false
 			return s.load()
 		case "r":
@@ -134,6 +137,8 @@ func (s *spaceSessions) follow(change spaceChange) tea.Cmd {
 		return nil
 	case event == nil:
 		return s.load()
+	case event.Space != nil:
+		s.space = *event.Space
 	case event.Session != nil && (!s.mine || ownsSession(s.env.me, *event.Session)):
 		s.sessions = put(s.sessions, *event.Session, func(each v1.Session) string { return each.ID })
 		slices.SortStableFunc(s.sessions, func(a, b v1.Session) int { return b.ActiveAt.Compare(a.ActiveAt) })
@@ -167,11 +172,7 @@ func (s *spaceSessions) view(width, height int) string {
 	case !s.loaded:
 		return " " + mutedStyle.Render("Loading…")
 	}
-	who := "everyone's, "
-	if s.mine {
-		who = "yours, "
-	}
-	lines := []string{" " + headingStyle.Render("Sessions") + mutedStyle.Render("  "+who+"the last active first")}
+	lines := []string{" " + headingStyle.Render("Sessions") + mutedStyle.Render("  "+sessionsOf(s.env.me, s.space, s.mine)+"the last active first")}
 	if len(s.sessions) == 0 {
 		return strings.Join(append(lines, " "+mutedStyle.Render("None.")), "\n")
 	}
@@ -186,12 +187,15 @@ func (s *spaceSessions) hints() []hint {
 	if s.list.filtering {
 		return filterHints()
 	}
+	if !edits(s.env.me, s.space) {
+		return []hint{{"enter", "open"}, {"/", "filter"}, {"r", "reload"}}
+	}
 	return []hint{{"enter", "open"}, {"/", "filter"}, {"m", "mine or all"}, {"r", "reload"}}
 }
 
 func (s *spaceSessions) help() []helpSection {
 	return helpOf("Sessions", []hint{
-		{"enter", "open the session under the cursor: others' sessions are read-only"}, {"/", "filter by title: enter opens the row, esc clears"}, {"m", "list only your sessions, or everyone's"}, {"r", "reload"},
+		{"enter", "open the session under the cursor: others' sessions are read-only"}, {"/", "filter by title: enter opens the row, esc clears"}, {"m", "list only your sessions, or everyone's, for the space's editors"}, {"r", "reload"},
 	}, true)
 }
 

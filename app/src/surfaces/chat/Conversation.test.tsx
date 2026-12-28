@@ -10,7 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeAll, expect, onTestFinished, test, vi } from "vitest";
 import type { Principal } from "../../client/api.ts";
 import { decide, pacing, say } from "../../example/a2a.ts";
-import { agents, me } from "../../example/installation.ts";
+import { agents, me, spaces } from "../../example/installation.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
@@ -603,6 +603,8 @@ test("writes a line with Shift and Enter, and sends nothing empty", async () => 
 
 test("lets only its owner write to a session", async () => {
   const user = userEvent.setup();
+  // The person reads it, and does not own the space.
+  spaces.find(({ name }) => name === "payments")!.role = "editor";
   open("/s/payments/chat/" + "0193a8b0-0004-7000-8000-000200000001");
   const session = await screen.findByRole("region", {
     name: "Reconcile the ledger for November",
@@ -619,6 +621,22 @@ test("lets only its owner write to a session", async () => {
   );
   await screen.findByRole("menuitem", { name: "Pin" });
   expect(screen.getAllByRole("menuitem")).toHaveLength(1);
+});
+
+test("an owner of the space ends the session of another without writing to it", async () => {
+  const user = userEvent.setup();
+  open("/s/payments/chat/" + "0193a8b0-0004-7000-8000-000200000001");
+  const session = within(
+    await screen.findByRole("region", {
+      name: "Reconcile the ledger for November",
+    }),
+  );
+  expect(session.queryByRole("textbox")).toBeNull();
+  await user.click(session.getByRole("button", { name: "Session menu" }));
+  expect(
+    await screen.findByRole("menuitem", { name: "End session" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
 });
 
 test("an administrator can stop work in another session without writing to it", async () => {

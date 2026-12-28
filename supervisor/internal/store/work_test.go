@@ -346,7 +346,7 @@ func TestApprovalStatus(t *testing.T) {
 		}
 	}
 	status("waiting")
-	recent, err := s.RecentSessions(ctx, []uuid.UUID{turn.AgentID}, store.StatsScope{Caller: alice}, 1)
+	recent, err := s.RecentSessions(ctx, store.Viewer{Owner: alice}, []uuid.UUID{turn.AgentID}, store.StatsScope{}, 1)
 	if err != nil || len(recent) != 1 || !recent[0].NeedsResponse {
 		t.Fatal(recent, err)
 	}

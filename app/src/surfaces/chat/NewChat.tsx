@@ -10,18 +10,25 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import { Popover } from "@base-ui/react/popover";
-import { ArrowRight, ChevronDown, History } from "lucide-react";
+import { ArrowRight, ChevronDown, Eye, History } from "lucide-react";
 import { type CSSProperties, useLayoutEffect, useRef, useState } from "react";
 import type { Sent } from "../../client/a2a.ts";
 import { type Agent, agentPath, displayName } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { useNarrow } from "../../shell/narrow.ts";
 import { SpaceSwitcher } from "../../shell/SpaceSwitcher.tsx";
-import { actsIn, changedBy, changes, editsIn } from "../../shell/roles.ts";
+import {
+  actsIn,
+  changedBy,
+  changes,
+  editsIn,
+  readsIn,
+} from "../../shell/roles.ts";
 import {
   useApi,
   useDraft,
   useMe,
+  useSignIn,
   useTalk,
   useSpace,
 } from "../../shell/queries.ts";
@@ -67,7 +74,7 @@ export function NewChat() {
   const me = useMe();
   const found = useSpace();
   const [settings] = useSettings();
-  const mine = settings.sessions === "mine";
+  const mine = !readsIn(me, found) || settings.sessions === "mine";
   const agents = useSuspenseQuery(agentsQuery(api, space)).data.toSorted(
     byName,
   );
@@ -263,6 +270,7 @@ function Start({
           lead={<Environment agent={agent} space={space} />}
           offers={agent.examples}
         />
+        <Readers />
         <Recent space={space} agent={agent} mine={mine} />
         <Confirm
           open={!!pending}
@@ -278,6 +286,18 @@ function Start({
         </Confirm>
       </div>
     </section>
+  );
+}
+
+// Who else reads what is written in the space, where people sign in.
+function Readers() {
+  const { provider } = useSignIn();
+  if (!provider) return null;
+  return (
+    <p className={styles.readers}>
+      <Icon glyph={Eye} size={14} />
+      Editors, owners and administrators can read this chat
+    </p>
   );
 }
 

@@ -319,8 +319,8 @@ export function refreshFilters(
     });
 }
 
-// Forgets a session whose record is deleted: in the lists that were read,
-// and what was read of it.
+// Forgets a session whose record is deleted, or that the person does not see any more:
+// in the lists that were read, and what was read of it.
 export function dropSession(queryClient: QueryClient, id: string) {
   const without = (sessions: Session[]) =>
     sessions.filter((session) => session.id !== id);

@@ -421,7 +421,7 @@ func TestTheMcpServersOfTheSessionForAMember(t *testing.T) {
 	sessions(responses)
 	member := team
 	member.Role = "user"
-	responses["GET /v1/spaces"] = v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "user"}, member}}
+	responses["GET /v1/spaces"] = v1.Spaces{Spaces: []v1.Space{member}}
 	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{Owner: ada, ID: "s1", Agent: "reviewer", Sandbox: "awake",
 		McpServers: []string{"docs", "web"}})
 	_, a := atReviewer(t, responses, newFakeAgent(nil))
@@ -622,7 +622,7 @@ func TestSessionOwnerAcrossSignInChanges(t *testing.T) {
 	if !ownsSession(unsigned, before) || !ownsSession(signed, since) {
 		t.Fatal("cannot use own session")
 	}
-	if ownsSession(unsigned, since) || ownsSession(signed, before) || !manages(unsigned, since) || !manages(signed, before) {
+	if ownsSession(unsigned, since) || ownsSession(signed, before) || !manages(unsigned, v1.Space{}, since) || !manages(signed, v1.Space{}, before) {
 		t.Fatal("changing sign-in should leave only administrator controls")
 	}
 }

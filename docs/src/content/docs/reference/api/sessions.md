@@ -43,9 +43,8 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `DELETE /v1/sessions/{session}/record` | Deletes the record of an ended session. At `204 No Content` the session, its turns and files are inaccessible through the API. [Storage cleanup](../../operate/storage.md#when-sessions-end) can finish later. A session that has not ended returns `409 session_not_ended`. |
 
 A session is its owner's, who sent its first message, and each turn runs as its
-sender. The editors and members of the
-agent's space read every session: see
-[Sessions](../../operate/sign-in.md#sessions).
+sender. Lists and statistics have only the sessions that the caller
+[may read](../../operate/sign-in.md#sessions).
 
 The lists take the query parameters `limit`, from 1 to 100, 20 by default,
 and `before`, the ID of a session: the page lists the sessions older than
@@ -519,8 +518,8 @@ session's calls are those turns, newest first:
 | `session` | The session of that turn. |
 
 `limit` is from 1 to 100, 20 by default. To read the next page, pass the ID
-of the last `turn` as `before`. Calls to deleted agents, and to agents of
-spaces that the caller cannot read, are left out. An agent that calls the same
+of the last `turn` as `before`. Calls to deleted agents, and those whose
+session the caller may not read, are left out. An agent that calls the same
 session again adds another call.
 
 ## Background work
@@ -804,8 +803,8 @@ and read the session's [turns](#turns) again.
 
 The stream sends comments during quiet periods. Reconnect when it closes.
 It closes after about five minutes to recheck the caller's token, or
-sooner if the client falls behind, the Supervisor misses changes or it
-shuts down.
+sooner if the caller may read the session no more, the client falls behind,
+the Supervisor misses changes or it shuts down.
 
 ## Workspace
 

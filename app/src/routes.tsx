@@ -9,7 +9,13 @@ import {
   retainSearchParams,
   type RouterHistory,
 } from "@tanstack/react-router";
-import { type Api, ApiError, type Kind } from "./client/api.ts";
+import {
+  type Api,
+  ApiError,
+  type Kind,
+  type Me,
+  type Space,
+} from "./client/api.ts";
 import type { SignIn } from "./client/signin.ts";
 import type { Talk } from "./client/talk.ts";
 import { Notice } from "./shell/Notice.tsx";
@@ -25,7 +31,7 @@ import {
   Waiting,
 } from "./shell/notices.tsx";
 import { meQuery, spacesQuery } from "./shell/queries.ts";
-import { changes, hasAccount, ownsIn } from "./shell/roles.ts";
+import { changes, editsIn, hasAccount, ownsIn } from "./shell/roles.ts";
 import { SignInPage } from "./shell/SignInPage.tsx";
 import { Window } from "./shell/Window.tsx";
 import {
@@ -229,12 +235,12 @@ const sessions = createRoute({
 // agent's is, its MCP servers, and the harnesses. Who does not register agents, or
 // change the one, is led to the agents.
 async function forAgent(
-  queryClient: QueryClient,
-  api: Api,
+  context: Context,
   space: string,
   agent?: { declared?: boolean },
 ): Promise<void> {
-  await editing(queryClient, api, space, "agents", agent);
+  const { api, queryClient } = context;
+  await editing(context, space, "agents", agent);
   await Promise.all([
     queryClient.ensureQueryData(providersQuery(api, space)),
     queryClient.ensureQueryData(serversQuery(api, space)),
@@ -247,8 +253,7 @@ async function forAgent(
 const newAgent = createRoute({
   getParentRoute: () => agents,
   path: "-/new",
-  loader: ({ context: { api, queryClient }, params }) =>
-    forAgent(queryClient, api, params.space),
+  loader: ({ context, params }) => forAgent(context, params.space),
   component: lazyRouteComponent(
     () => import("./surfaces/agents/AgentForm.tsx"),
     "NewAgent",
@@ -273,7 +278,8 @@ const agent = createRoute({
 const editAgent = createRoute({
   getParentRoute: () => agents,
   path: "$agent/edit",
-  loader: async ({ context: { api, queryClient }, params }) => {
+  loader: async ({ context, params }) => {
+    const { api, queryClient } = context;
     // As it is now, whatever its page read when that opened.
     const { value } = await found(
       queryClient.fetchQuery({
@@ -281,7 +287,7 @@ const editAgent = createRoute({
         staleTime: 0,
       }),
     );
-    await forAgent(queryClient, api, params.space, value);
+    await forAgent(context, params.space, value);
   },
   component: lazyRouteComponent(
     () => import("./surfaces/agents/AgentForm.tsx"),
@@ -306,19 +312,47 @@ const overview = createRoute({
   errorComponent: failed("Could not load the space"),
 });
 
+// Whether the caller may do that in the space of the name.
+async function mayIn(
+  { api, queryClient }: Context,
+  space: string,
+  may: (me: Me, space: Space) => boolean,
+) {
+  const [me, { spaces }] = await Promise.all([
+    queryClient.ensureQueryData(meQuery(api)),
+    queryClient.ensureQueryData(spacesQuery(api)),
+  ]);
+  const found = spaces.find(({ name }) => name === space);
+  return !!found && may(me, found);
+}
+
+// What the agents of a space connect to is for its editors. Others are led to what the
+// space is.
+async function connecting({
+  context,
+  params,
+}: {
+  context: Context;
+  params: { space: string };
+}) {
+  if (!(await mayIn(context, params.space, editsIn))) {
+    throw redirect({ to: "/s/$space/manage", params, replace: true });
+  }
+}
+
 // Who uses the space where people sign in, which its owners read.
 const members = createRoute({
   getParentRoute: () => manage,
   path: "members",
-  loader: async ({ context: { api, queryClient, signIn }, params }) => {
-    const [me, { spaces }] = await Promise.all([
-      queryClient.ensureQueryData(meQuery(api)),
-      queryClient.ensureQueryData(spacesQuery(api)),
-    ]);
-    const of = spaces.find(({ name }) => name === params.space);
-    if (!signIn.provider || !of || !ownsIn(me, of)) {
+  beforeLoad: async ({ context, params }) => {
+    if (
+      !context.signIn.provider ||
+      !(await mayIn(context, params.space, ownsIn))
+    ) {
       throw redirect({ to: "/s/$space/manage", params, replace: true });
     }
+  },
+  loader: async ({ context: { api, queryClient }, params }) => {
     await queryClient.ensureQueryData(membersQuery(api, params.space));
   },
   // What the page is narrowed to, and in which order it is, is of one space.
@@ -354,6 +388,7 @@ const member = createRoute({
 const secretStores = createRoute({
   getParentRoute: () => manage,
   path: "secret-stores",
+  beforeLoad: connecting,
   loader: ({ context: { api, queryClient }, params }) =>
     Promise.all([
       queryClient.ensureQueryData(storesQuery(api, params.space)),
@@ -371,8 +406,8 @@ const secretStores = createRoute({
 const newSecretStore = createRoute({
   getParentRoute: () => secretStores,
   path: "-/new",
-  loader: ({ context: { api, queryClient }, params }) =>
-    editing(queryClient, api, params.space, "secret_stores"),
+  loader: ({ context, params }) =>
+    editing(context, params.space, "secret_stores"),
   component: lazyRouteComponent(
     () => import("./surfaces/space/SecretStores.tsx"),
     "NewSecretStore",
@@ -399,6 +434,7 @@ const secretStore = createRoute({
 const providers = createRoute({
   getParentRoute: () => manage,
   path: "providers",
+  beforeLoad: connecting,
   loader: ({ context: { api, queryClient }, params }) =>
     Promise.all([
       queryClient.ensureQueryData(storesQuery(api, params.space)),
@@ -416,8 +452,8 @@ const providers = createRoute({
 const newProvider = createRoute({
   getParentRoute: () => providers,
   path: "-/new",
-  loader: ({ context: { api, queryClient }, params }) =>
-    editing(queryClient, api, params.space, "model_providers"),
+  loader: ({ context, params }) =>
+    editing(context, params.space, "model_providers"),
   component: lazyRouteComponent(
     () => import("./surfaces/space/Providers.tsx"),
     "NewProvider",
@@ -445,6 +481,7 @@ const provider = createRoute({
 const mcpServers = createRoute({
   getParentRoute: () => manage,
   path: "mcp-servers",
+  beforeLoad: connecting,
   loader: ({ context: { api, queryClient }, params }) =>
     Promise.all([
       queryClient.ensureQueryData(storesQuery(api, params.space)),
@@ -462,8 +499,8 @@ const mcpServers = createRoute({
 const newMcpServer = createRoute({
   getParentRoute: () => mcpServers,
   path: "-/new",
-  loader: ({ context: { api, queryClient }, params }) =>
-    editing(queryClient, api, params.space, "mcp_servers"),
+  loader: ({ context, params }) =>
+    editing(context, params.space, "mcp_servers"),
   component: lazyRouteComponent(
     () => import("./surfaces/space/McpServers.tsx"),
     "NewMcpServer",
@@ -500,18 +537,12 @@ const listed = {
 // resources do, and change the one, unless a resource declares it: the others are
 // led to the list of the kind.
 async function editing(
-  queryClient: QueryClient,
-  api: Api,
+  context: Context,
   space: string,
   kind: Kind,
   one?: { declared?: boolean },
 ) {
-  const [me, { spaces }] = await Promise.all([
-    queryClient.ensureQueryData(meQuery(api)),
-    queryClient.ensureQueryData(spacesQuery(api)),
-  ]);
-  const found = spaces.find((other) => other.name === space);
-  if (!found || !changes(me, found, kind, one)) {
+  if (!(await mayIn(context, space, (me, of) => changes(me, of, kind, one)))) {
     throw redirect({ to: listed[kind], params: { space }, replace: true });
   }
 }

@@ -648,39 +648,6 @@ func (q *Queries) CountDelegatedTurns(ctx context.Context, rootID uuid.UUID) (in
 	return count, err
 }
 
-const countOpenSessions = `-- name: CountOpenSessions :many
-select agent_id, count(*)::integer as sessions from sessions
-where agent_id = any($1::uuid[]) and ended_at is null
-group by agent_id
-`
-
-type CountOpenSessionsRow struct {
-	AgentID  uuid.UUID
-	Sessions int32
-}
-
-// Counts the sessions of each of the agents that have not ended. An agent
-// without such sessions has no row.
-func (q *Queries) CountOpenSessions(ctx context.Context, agentIds []uuid.UUID) ([]CountOpenSessionsRow, error) {
-	rows, err := q.db.Query(ctx, countOpenSessions, agentIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []CountOpenSessionsRow
-	for rows.Next() {
-		var i CountOpenSessionsRow
-		if err := rows.Scan(&i.AgentID, &i.Sessions); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const countQueuedTurns = `-- name: CountQueuedTurns :one
 select count(*) as total,
        count(*) filter (where sender_id = $1) as by_sender
@@ -2649,34 +2616,6 @@ func (q *Queries) GetAgentTurn(ctx context.Context, arg GetAgentTurnParams) (Get
 	return i, err
 }
 
-const getAgentUsage = `-- name: GetAgentUsage :one
-select total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
-from agent_usage where agent_id = $1
-`
-
-type GetAgentUsageRow struct {
-	TotalTokens       int64
-	InputTokens       int64
-	OutputTokens      int64
-	ThoughtTokens     *int64
-	CachedReadTokens  *int64
-	CachedWriteTokens *int64
-}
-
-func (q *Queries) GetAgentUsage(ctx context.Context, agentID uuid.UUID) (GetAgentUsageRow, error) {
-	row := q.db.QueryRow(ctx, getAgentUsage, agentID)
-	var i GetAgentUsageRow
-	err := row.Scan(
-		&i.TotalTokens,
-		&i.InputTokens,
-		&i.OutputTokens,
-		&i.ThoughtTokens,
-		&i.CachedReadTokens,
-		&i.CachedWriteTokens,
-	)
-	return i, err
-}
-
 const getFiles = `-- name: GetFiles :many
 select files.id, files.agent_id, files.turn_id, files.uploader_id, files.name, files.media_type, files.size, files.created_at, files.upload_until, agents.space_id, turns.session_id
 from files
@@ -3140,28 +3079,6 @@ func (q *Queries) GetTurnInput(ctx context.Context, id uuid.UUID) (GetTurnInputR
 	return i, err
 }
 
-const getTurnPosition = `-- name: GetTurnPosition :one
-select t.session_id, t.seq from turns t join sessions s on s.id = t.session_id
-where t.id = $1 and s.agent_id = $2
-`
-
-type GetTurnPositionParams struct {
-	ID      uuid.UUID
-	AgentID uuid.UUID
-}
-
-type GetTurnPositionRow struct {
-	SessionID uuid.UUID
-	Seq       int32
-}
-
-func (q *Queries) GetTurnPosition(ctx context.Context, arg GetTurnPositionParams) (GetTurnPositionRow, error) {
-	row := q.db.QueryRow(ctx, getTurnPosition, arg.ID, arg.AgentID)
-	var i GetTurnPositionRow
-	err := row.Scan(&i.SessionID, &i.Seq)
-	return i, err
-}
-
 const grantTurn = `-- name: GrantTurn :one
 with actor as (
     select s.id from sessions s
@@ -3392,6 +3309,43 @@ func (q *Queries) IsWorking(ctx context.Context, principalID uuid.UUID) (bool, e
 	return column_1, err
 }
 
+const lastSignIn = `-- name: LastSignIn :one
+select identities.issuer, identities.subject, identities.principal_id, identities.username, identities.groups, identities.issued_at, principals.name from identities join principals on principals.id = identities.principal_id
+where identities.principal_id = $1 and identities.issuer = any($2::text[])
+order by identities.issued_at desc limit 1
+`
+
+type LastSignInParams struct {
+	PrincipalID uuid.UUID
+	Issuers     []string
+}
+
+type LastSignInRow struct {
+	Issuer      string
+	Subject     string
+	PrincipalID uuid.UUID
+	Username    string
+	Groups      []string
+	IssuedAt    time.Time
+	Name        string
+}
+
+// Returns what the person's latest token of one of the issuers told.
+func (q *Queries) LastSignIn(ctx context.Context, arg LastSignInParams) (LastSignInRow, error) {
+	row := q.db.QueryRow(ctx, lastSignIn, arg.PrincipalID, arg.Issuers)
+	var i LastSignInRow
+	err := row.Scan(
+		&i.Issuer,
+		&i.Subject,
+		&i.PrincipalID,
+		&i.Username,
+		&i.Groups,
+		&i.IssuedAt,
+		&i.Name,
+	)
+	return i, err
+}
+
 const limitTurn = `-- name: LimitTurn :one
 update turns set cancel_requested_at = now(), limit_reason = $1::text, limit_message = $2::text,
        status_changed_at = greatest(status_changed_at, date_trunc('milliseconds', statement_timestamp())),
@@ -3551,14 +3505,17 @@ join turns calls on calls.root_turn_id = coalesce(callers.root_turn_id, callers.
 join sessions on sessions.id = calls.session_id
 join agents on agents.id = sessions.agent_id
 where callers.session_id = $1 and calls.id < $2::uuid
-    and agents.deleted_at is null and agents.space_id = any($3::uuid[])
-order by calls.id desc limit $4
+    and agents.deleted_at is null
+    and (agents.space_id = any($3::uuid[]) or agents.space_id = any($4::uuid[]) and sessions.owner_id = $5::uuid)
+order by calls.id desc limit $6
 `
 
 type ListCallsParams struct {
 	SessionID uuid.UUID
 	Before    uuid.UUID
+	OpenIds   []uuid.UUID
 	SpaceIds  []uuid.UUID
+	OwnerID   uuid.UUID
 	Count     int32
 }
 
@@ -3567,14 +3524,17 @@ type ListCallsRow struct {
 	Session Session
 }
 
-// Lists the turns that the agent of the session began with agents of the
-// spaces, with IDs below @before, newest first. A call has the root of its
-// caller, by which calls are indexed.
+// Lists the turns that the agent of the session began, with IDs below @before,
+// newest first: in the owner's sessions with agents of the spaces, and in all with
+// agents of the spaces that are open to read. A call has the root of its caller, by
+// which calls are indexed.
 func (q *Queries) ListCalls(ctx context.Context, arg ListCallsParams) ([]ListCallsRow, error) {
 	rows, err := q.db.Query(ctx, listCalls,
 		arg.SessionID,
 		arg.Before,
+		arg.OpenIds,
 		arg.SpaceIds,
+		arg.OwnerID,
 		arg.Count,
 	)
 	if err != nil {
@@ -7457,9 +7417,19 @@ func (q *Queries) SubmittedTurn(ctx context.Context, key []byte) (uuid.UUID, err
 
 const taskWindow = `-- name: TaskWindow :one
 with scope as (
-    select s.id from sessions s where s.agent_id = $7::uuid and $1::boolean
+    select s.id from sessions s where $1::boolean and $7::uuid is null and s.agent_id = $8::uuid
     union all
-    select s.id from sessions s where s.agent_id = $7::uuid and not $1::boolean and s.id = $6::uuid
+    select s.id from sessions s where $1::boolean and $9::uuid is null
+        and s.agent_id = $8::uuid and s.owner_id = $7::uuid
+    union all
+    select s.id from sessions s where $1::boolean
+        and (s.id = $10::uuid or s.root_id = $10::uuid or s.parent_id = $9::uuid)
+        and s.agent_id = $8::uuid and s.owner_id = $7::uuid
+    union all
+    select s.id from sessions s where not $1::boolean and s.id = $6::uuid and s.agent_id = $8::uuid
+        and ($7::uuid is null or s.owner_id = $7::uuid)
+        and ($9::uuid is null or s.id = $10::uuid or s.root_id = $10::uuid
+             or s.parent_id = $9::uuid)
 ), tasks as not materialized (
     select t.id, t.session_id, t.seq, t.state, t.ended_at, t.status_changed_at,
            case when $4::text[] is null then true
@@ -7468,8 +7438,8 @@ with scope as (
                 then 'waiting' = any($4::text[])
                 else t.state = any($4::text[]) end as matches,
            (t.status_changed_at, t.session_id, t.seq) <
-               (coalesce($8::timestamptz, 'infinity'::timestamptz),
-                $9::uuid, $10::int) as remaining
+               (coalesce($11::timestamptz, 'infinity'::timestamptz),
+                $12::uuid, $13::int) as remaining
     from turns t
     where t.status_changed_at >= coalesce($5::timestamptz, '-infinity'::timestamptz)
 ), candidates as (
@@ -7518,7 +7488,10 @@ type TaskWindowParams struct {
 	States            []string
 	Since             *time.Time
 	SessionID         uuid.UUID
+	OwnerID           *uuid.UUID
 	AgentID           uuid.UUID
+	CallerID          *uuid.UUID
+	RootID            *uuid.UUID
 	BeforeAt          *time.Time
 	BeforeSession     uuid.UUID
 	BeforeSeq         int32
@@ -7532,6 +7505,8 @@ type TaskWindowRow struct {
 
 // A deadline can move a task onto the page even if its stored time
 // misses the filter. Check pending stops across the whole scope.
+// The scope has the sessions of the agent that Viewer.Sees tells of. Each way to
+// find them has an index of its own.
 // Session sequences are contiguous. Use the partial indexes to count
 // exceptions and to find less common states without scanning successes.
 func (q *Queries) TaskWindow(ctx context.Context, arg TaskWindowParams) (TaskWindowRow, error) {
@@ -7542,7 +7517,10 @@ func (q *Queries) TaskWindow(ctx context.Context, arg TaskWindowParams) (TaskWin
 		arg.States,
 		arg.Since,
 		arg.SessionID,
+		arg.OwnerID,
 		arg.AgentID,
+		arg.CallerID,
+		arg.RootID,
 		arg.BeforeAt,
 		arg.BeforeSession,
 		arg.BeforeSeq,

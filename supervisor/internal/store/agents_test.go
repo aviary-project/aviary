@@ -97,29 +97,6 @@ func TestPutAgent(t *testing.T) {
 	}
 }
 
-func TestOpenSessions(t *testing.T) {
-	t.Parallel()
-	st := open(t)
-	agent, idle := st.agentOf("codex"), st.agentOf("codex")
-	var sessions []uuid.UUID
-	for range 3 {
-		session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Admin.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := st.CancelTurn(ctx, turn.ID, uuid.Nil); err != nil {
-			t.Fatal(err)
-		}
-		sessions = append(sessions, session.ID)
-	}
-	if _, err := st.EndSession(ctx, sessions[0], ""); err != nil {
-		t.Fatal(err)
-	}
-	if open, err := st.OpenSessions(ctx, []uuid.UUID{agent.ID, idle.ID}); err != nil || !maps.Equal(open, map[uuid.UUID]int{agent.ID: 2}) {
-		t.Errorf("OpenSessions = %v, %v, want 2 of the agent, and none of the other", open, err)
-	}
-}
-
 // A deleted agent takes no session and no message from then on.
 func TestDeleteAgent(t *testing.T) {
 	t.Parallel()

@@ -157,6 +157,9 @@ A user added this way is one person. If the identity provider later gives the
 user name to someone else, they do not get the role. Only an administrator
 removes the last owner of a space.
 
+Changes apply to the next request, and end streams and terminals that are
+open within a minute.
+
 `Member` resources declare the members of a declared space, in its namespace:
 
 ```yaml
@@ -171,9 +174,8 @@ spec:
 ```
 
 A user whom a resource names is whoever has the user name at the time.
-
-Changes apply to the next request. Whoever can create a Member in the namespace
-of a declared space can make themselves its owner.
+Whoever can create a Member in the namespace of a declared space can make
+themselves its owner.
 
 ## Secret stores
 

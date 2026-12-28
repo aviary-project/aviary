@@ -171,12 +171,12 @@ func ends(t *testing.T, told <-chan sessionEvent) {
 	}
 }
 
-// A member following the session sees new turns with the owner's identity
-// and can resume after the last event they received.
+// Whoever reads the sessions of everyone follows one of another, sees new turns with
+// the owner's identity, and can resume after the last event they received.
 func TestSessionEvents(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	i.allow("default", store.RoleUser, "team-a")
+	i.allow("default", store.RoleEditor, "team-a")
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "preferred_username": "Ada", "groups": []string{"aviary-admins"}})
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "preferred_username": "Mia", "groups": []string{"team-a"}, "iat": time.Now().Add(-time.Minute).Unix()})
@@ -223,15 +223,14 @@ func TestSessionEvents(t *testing.T) {
 		t.Errorf("by the older token, mia is %+v, want Mia L.", still)
 	}
 
-	// Every member of the space follows the session, and sees whose it is.
-	// Others do not see it.
+	// They see whose it is. Others do not see it.
 	sessionTold(t, s.followSession(member, first.ContextID, ""), func(session v1.Session) bool {
 		return session.Owner == v1.Principal{ID: mia.ID, Kind: v1.KindPerson, Name: "Mia L."}
 	})
 	if status, _ := s.requestAs(stranger, "GET", "/v1/sessions/"+first.ContextID+"/events", "", nil); status != http.StatusNotFound {
 		t.Errorf("a stranger follows the session: status %d, want 404", status)
 	}
-	// So the members list the sessions of the space's agents, and their own.
+	// So they list the sessions of the space's agents, and their own.
 	for query, want := range map[string]int{"": 1, "?mine=true": 0} {
 		var listed v1.Sessions
 		if status, _ := s.requestAs(member, "GET", "/v1/spaces/default/sessions"+query, "", &listed); status != http.StatusOK || len(listed.Sessions) != want {

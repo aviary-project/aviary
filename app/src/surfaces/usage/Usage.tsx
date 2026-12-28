@@ -1,5 +1,7 @@
 import { type KeyboardEvent, type PointerEvent, useState } from "react";
 import { type Asked, fresh } from "../../client/api.ts";
+import { useMe, useSpace } from "../../shell/queries.ts";
+import { readsIn } from "../../shell/roles.ts";
 import { amount } from "../../ui/when.ts";
 import { barName, endNames, periodName, startOf } from "./period.ts";
 import { PeriodPicker } from "./PeriodPicker.tsx";
@@ -42,6 +44,7 @@ const measures: {
 // to the models, and can be unknown even where every request has completed.
 export function Usage({ usage }: { usage: UsageRead }) {
   const { query, stats, now, within } = usage;
+  const everyones = readsIn(useMe(), useSpace());
   const [period] = usePeriod();
   // The bar that the person is at, of which measure.
   const [at, setAt] = useState<{ measure: string; bar: number }>();
@@ -58,7 +61,7 @@ export function Usage({ usage }: { usage: UsageRead }) {
   return (
     <section aria-label="Usage" className={styles.usage}>
       <header>
-        <h2>Usage</h2>
+        <h2>{everyones ? "Usage" : "Your usage"}</h2>
         <PeriodPicker quiet />
       </header>
       <UsageError usage={usage} />

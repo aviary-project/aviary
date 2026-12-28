@@ -19,8 +19,8 @@ import {
   type Session,
   type SessionFilters,
 } from "../../client/api.ts";
-import { useApi, useMe } from "../../shell/queries.ts";
-import { actsIn } from "../../shell/roles.ts";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import { actsIn, readsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
@@ -183,7 +183,9 @@ function Results({
   const api = useApi();
   const me = useMe();
   const [settings] = useSettings();
+  const reads = readsIn(me, useSpace());
   const [whose, setWhose] = useState(settings.sessions);
+  const mine = !reads || whose === "mine";
   const [text, search] = useState("");
   const [chosen, setChosen] = useState(initial?.agents ?? []);
   const [filter, setFilter] = useState<Filter>(initial?.filter ?? "all");
@@ -209,7 +211,7 @@ function Results({
     ...sessionsQuery(
       api,
       space,
-      whose === "mine",
+      mine,
       chosen,
       filter === "all" ? "both" : filter === "ended" ? "ended" : "open",
       { q, ...criteria(filter) },
@@ -222,7 +224,7 @@ function Results({
   const total = useResponseCount(
     api,
     space,
-    whose === "mine",
+    mine,
     chosen,
     matches.length,
     countRequests,
@@ -320,16 +322,18 @@ function Results({
             </Menu.Portal>
           </Menu.Root>
         </div>
-        <Segmented
-          small
-          label="Search scope"
-          value={whose}
-          onChange={setWhose}
-          choices={[
-            { value: "mine", name: "Mine" },
-            { value: "all", name: "All" },
-          ]}
-        />
+        {reads && (
+          <Segmented
+            small
+            label="Search scope"
+            value={whose}
+            onChange={setWhose}
+            choices={[
+              { value: "mine", name: "Mine" },
+              { value: "all", name: "All" },
+            ]}
+          />
+        )}
       </div>
       <div className={styles.scope}>
         {chosen.length > 0 && (
@@ -423,7 +427,7 @@ function Results({
       {!loading && !sessions.isError && !matches.length && (
         <div className={styles.empty}>
           <strong>{q ? "No matching sessions" : "No sessions"}</strong>
-          {filter !== "all" || chosen.length > 0 || whose === "mine" ? (
+          {filter !== "all" || chosen.length > 0 || (reads && mine) ? (
             <button
               type="button"
               onClick={() => {

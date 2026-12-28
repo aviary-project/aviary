@@ -118,17 +118,6 @@ update agents set emptied_at = now()
 where agents.id = @id
   and not exists (select from sessions where sessions.agent_id = agents.id and sessions.ended_at is null);
 
--- name: CountOpenSessions :many
--- Counts the sessions of each of the agents that have not ended. An agent
--- without such sessions has no row.
-select agent_id, count(*)::integer as sessions from sessions
-where agent_id = any(@agent_ids::uuid[]) and ended_at is null
-group by agent_id;
-
--- name: GetAgentUsage :one
-select total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
-from agent_usage where agent_id = @agent_id;
-
 -- name: CreateSession :one
 -- Returns no row if the agent does not exist or is deleted. It takes the key
 -- share lock that the insert takes anyway, but before reading the agent, so
@@ -767,6 +756,12 @@ join (select unnest(@issuers::text[]) as issuer, unnest(@usernames::text[]) as u
 join principals on principals.id = identities.principal_id
 order by identities.issued_at desc limit 1;
 
+-- name: LastSignIn :one
+-- Returns what the person's latest token of one of the issuers told.
+select identities.*, principals.name from identities join principals on principals.id = identities.principal_id
+where identities.principal_id = @principal_id and identities.issuer = any(@issuers::text[])
+order by identities.issued_at desc limit 1;
+
 -- name: GetPrincipals :many
 select * from principals where id = any(@ids::uuid[]);
 
@@ -1002,10 +997,6 @@ where turns.id = @turn_id and (
 )
 returning (case when first_seq is null then extract(epoch from statement_timestamp() - since) else 0 end)::float8 as duration;
 
--- name: GetTurnPosition :one
-select t.session_id, t.seq from turns t join sessions s on s.id = t.session_id
-where t.id = @id and s.agent_id = @agent_id;
-
 -- name: PublishQuarantines :exec
 -- A concurrent finish may already have chosen a time before the deadline.
 -- Leave locked turns at their last committed status until the next read.
@@ -1021,10 +1012,22 @@ from due where t.id = due.id;
 -- name: TaskWindow :one
 -- A deadline can move a task onto the page even if its stored time
 -- misses the filter. Check pending stops across the whole scope.
+-- The scope has the sessions of the agent that Viewer.Sees tells of. Each way to
+-- find them has an index of its own.
 with scope as (
-    select s.id from sessions s where s.agent_id = @agent_id::uuid and @all_contexts::boolean
+    select s.id from sessions s where @all_contexts::boolean and sqlc.narg(owner_id)::uuid is null and s.agent_id = @agent_id::uuid
     union all
-    select s.id from sessions s where s.agent_id = @agent_id::uuid and not @all_contexts::boolean and s.id = @session_id::uuid
+    select s.id from sessions s where @all_contexts::boolean and sqlc.narg(caller_id)::uuid is null
+        and s.agent_id = @agent_id::uuid and s.owner_id = sqlc.narg(owner_id)::uuid
+    union all
+    select s.id from sessions s where @all_contexts::boolean
+        and (s.id = sqlc.narg(root_id)::uuid or s.root_id = sqlc.narg(root_id)::uuid or s.parent_id = sqlc.narg(caller_id)::uuid)
+        and s.agent_id = @agent_id::uuid and s.owner_id = sqlc.narg(owner_id)::uuid
+    union all
+    select s.id from sessions s where not @all_contexts::boolean and s.id = @session_id::uuid and s.agent_id = @agent_id::uuid
+        and (sqlc.narg(owner_id)::uuid is null or s.owner_id = sqlc.narg(owner_id)::uuid)
+        and (sqlc.narg(caller_id)::uuid is null or s.id = sqlc.narg(root_id)::uuid or s.root_id = sqlc.narg(root_id)::uuid
+             or s.parent_id = sqlc.narg(caller_id)::uuid)
 ), tasks as not materialized (
     select t.id, t.session_id, t.seq, t.state, t.ended_at, t.status_changed_at,
            case when sqlc.narg(states)::text[] is null then true
@@ -1148,9 +1151,10 @@ left join principals canceller on @history and t.state = 'cancelled' and cancell
 order by array_position(@task_ids::uuid[], t.id), t.seq desc;
 
 -- name: ListCalls :many
--- Lists the turns that the agent of the session began with agents of the
--- spaces, with IDs below @before, newest first. A call has the root of its
--- caller, by which calls are indexed.
+-- Lists the turns that the agent of the session began, with IDs below @before,
+-- newest first: in the owner's sessions with agents of the spaces, and in all with
+-- agents of the spaces that are open to read. A call has the root of its caller, by
+-- which calls are indexed.
 select calls.id as turn_id, sqlc.embed(sessions)
 from turns callers
 join turns calls on calls.root_turn_id = coalesce(callers.root_turn_id, callers.id)
@@ -1158,7 +1162,8 @@ join turns calls on calls.root_turn_id = coalesce(callers.root_turn_id, callers.
 join sessions on sessions.id = calls.session_id
 join agents on agents.id = sessions.agent_id
 where callers.session_id = @session_id and calls.id < @before::uuid
-    and agents.deleted_at is null and agents.space_id = any(@space_ids::uuid[])
+    and agents.deleted_at is null
+    and (agents.space_id = any(@open_ids::uuid[]) or agents.space_id = any(@space_ids::uuid[]) and sessions.owner_id = @owner_id::uuid)
 order by calls.id desc limit @count;
 
 -- name: CardRequests :many

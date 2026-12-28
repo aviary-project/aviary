@@ -698,11 +698,9 @@ func TestFollowUpUsage(t *testing.T) {
 	r := s.claimActivity(session)
 	used := func(want string) {
 		t.Helper()
-		for _, table := range []string{"sessions", "agent_usage"} {
-			got := rows(t, s.database, "select concat_ws('/', total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens) from "+table)
-			if strings.Join(got, " ") != want {
-				t.Fatalf("%s = %v, want %s", table, got, want)
-			}
+		got := rows(t, s.database, "select concat_ws('/', total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens) from sessions")
+		if strings.Join(got, " ") != want {
+			t.Fatalf("the usage of the session = %v, want %s", got, want)
 		}
 	}
 	if _, err := s.FinishTurnRecord(ctx, s.writer, turn.Checkpoint, &store.TurnProgress{Through: 2, LastOutput: 1, GeneratedBytes: 200, SessionStream: &pos},
@@ -722,7 +720,7 @@ func TestFollowUpUsage(t *testing.T) {
 
 	// So do the statistics of the time, where a follow-up is no request.
 	hourAgo := time.Now().Add(-time.Hour)
-	stats, err := s.SessionStats(ctx, []uuid.UUID{turn.AgentID}, store.StatsScope{Since: &hourAgo})
+	stats, err := s.SessionStats(ctx, everyone, []uuid.UUID{turn.AgentID}, store.StatsScope{Since: &hourAgo})
 	if err != nil || len(stats.Agents) != 1 {
 		t.Fatal(stats, err)
 	}

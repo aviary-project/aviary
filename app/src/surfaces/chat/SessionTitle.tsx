@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { CircleStop, Pencil, Trash2 } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import type { Session } from "../../client/api.ts";
-import { useApi, useMe } from "../../shell/queries.ts";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { manages } from "../../shell/roles.ts";
 import { MoreMenu } from "../../ui/MoreMenu.tsx";
 import { Ending } from "./Ending.tsx";
@@ -23,6 +23,7 @@ export function SessionTitle({
 }) {
   const api = useApi();
   const me = useMe();
+  const of = useSpace();
   const queryClient = useQueryClient();
   const [renaming, setRenaming] = useState(false);
   const [ending, setEnding] = useState(false);
@@ -78,7 +79,7 @@ export function SessionTitle({
                 ]
               : []),
           ],
-          !manages(me, session)
+          !manages(me, of, session)
             ? []
             : session.ended_at
               ? [

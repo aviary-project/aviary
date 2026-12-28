@@ -1,10 +1,13 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +84,19 @@ type place struct {
 	// it did not say how long its body is.
 	turnBy  time.Time
 	unsized bool
+	// decided are the decisions that let the request go on. While it is a
+	// connection, still makes them again, and cut ends it once one is another.
+	decided   decisions
+	lookAgain time.Duration
+	still     func(context.Context) error
+	cut       context.CancelCauseFunc
+}
+
+// decisions have a lock of their own, since a place is locked while its request
+// waits in line.
+type decisions struct {
+	mu   sync.Mutex
+	made []decision
 }
 
 func placeOf(ctx context.Context) *place {
@@ -98,6 +114,46 @@ func (p *place) since() time.Time {
 		return time.Now()
 	}
 	return p.began
+}
+
+// remember adds a decision that let the request go on.
+func (p *place) remember(asked decision) {
+	if p != nil {
+		p.decided.mu.Lock()
+		defer p.decided.mu.Unlock()
+		p.decided.made = append(p.decided.made, asked)
+	}
+}
+
+func (p *place) remembered() []decision {
+	if p == nil {
+		return nil
+	}
+	p.decided.mu.Lock()
+	defer p.decided.mu.Unlock()
+	return slices.Clone(p.decided.made)
+}
+
+// watch cuts the connection once its request would be refused, as when the caller has
+// lost their role. It goes on while that cannot be told.
+func (p *place) watch(ctx context.Context) {
+	again := time.NewTicker(p.lookAgain)
+	defer again.Stop()
+	for {
+		select {
+		case <-again.C:
+		case <-ctx.Done():
+			return
+		}
+		var refused *apiError
+		switch err := p.still(ctx); {
+		case errors.As(err, &refused):
+			p.cut(refused)
+			return
+		case err != nil && ctx.Err() == nil:
+			slog.WarnContext(ctx, "decide again whether a connection may go on", "error", err)
+		}
+	}
 }
 
 func (p *place) leave() {
@@ -162,6 +218,7 @@ func (a *admission) connect(ctx context.Context) error {
 		}
 		closed := a.metrics.Opened()
 		p.disconnect = func() { closed(); free() }
+		go p.watch(ctx)
 	}
 	if p.reserved {
 		p.leave()
@@ -242,10 +299,14 @@ func (a *api) admit(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return nil
 		}
-		ctx := r.Context()
+		ctx, cut := context.WithCancelCause(r.Context())
+		defer cut(nil)
 		who := shareOf(ctx)
 		agent := strings.HasPrefix(r.URL.Path, "/a2a/")
-		p := &place{turnBy: time.Now().Add(turnWait), unsized: r.ContentLength < 0}
+		p := &place{
+			turnBy: time.Now().Add(turnWait), unsized: r.ContentLength < 0,
+			lookAgain: cmp.Or(a.callers.LookAgain, time.Minute), still: a.still, cut: cut,
+		}
 		// A POST can be a cancellation or an answer on either binding, which
 		// must not stand in line.
 		early := agent && r.Method == http.MethodPost && r.ContentLength <= readFirst

@@ -28,13 +28,14 @@ type ActiveHistory struct {
 	Requests []turnrecord.Request
 }
 
-// TurnPosition locates a task without fetching its failure or other bodies.
-func (s *Store) TurnPosition(ctx context.Context, agent, id uuid.UUID) (uuid.UUID, int, error) {
-	row, err := s.queries.GetTurnPosition(ctx, db.GetTurnPositionParams{AgentID: agent, ID: id})
+// TurnSeq returns the number of the session's turn without fetching its failure or other
+// bodies. It returns ErrNotFound if the turn is of no such session.
+func (s *Store) TurnSeq(ctx context.Context, session, id uuid.UUID) (int, error) {
+	seq, err := s.queries.TurnSeq(ctx, db.TurnSeqParams{SessionID: session, ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
-	return row.SessionID, int(row.Seq), err
+	return int(seq), err
 }
 
 // HistoryQuery selects a page of task previews, newest first.
@@ -48,8 +49,9 @@ type HistoryQuery struct {
 }
 
 // TaskList selects by status time. Pass uuid.Nil to History to include
-// all sessions of the agent.
+// all sessions of the agent that the viewer sees.
 type TaskList struct {
+	Viewer  Viewer
 	AgentID uuid.UUID
 	States  []string
 	Since   *time.Time
@@ -97,9 +99,12 @@ func (s *Store) history(ctx context.Context, session uuid.UUID, query HistoryQue
 	count := query.Limit
 	if tasks := query.Tasks; tasks != nil {
 		window := db.TaskWindowParams{
-			AgentID: tasks.AgentID, SessionID: session, AllContexts: session == uuid.Nil,
+			OwnerID: tasks.Viewer.whose(false), AgentID: tasks.AgentID, SessionID: session, AllContexts: session == uuid.Nil,
 			Count: int32(query.Limit), States: tasks.States, Since: tasks.Since,
 			IncludesCompleted: tasks.States == nil || slices.Contains(tasks.States, TurnCompleted),
+		}
+		if caller := tasks.Viewer.Agent; caller != nil {
+			window.CallerID, window.RootID = &caller.ID, new(caller.RootID())
 		}
 		if c := tasks.Before; c != nil {
 			window.BeforeAt, window.BeforeSession, window.BeforeSeq = &c.At, c.Session, int32(c.Seq)

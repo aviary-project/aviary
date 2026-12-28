@@ -23,8 +23,9 @@ or shutdown.
 - **Credentials.** A request carries a token of one of the installation's
   identity providers, or a master key, in `Authorization: Bearer`: see
   [Sign-in](../../operate/sign-in.md). The caller's
-  [roles](../../operate/sign-in.md#roles) decide what it may do. What is in
-  a space in which the caller has no role is not found for it. An agent in a
+  [roles](../../operate/sign-in.md#roles) decide what it may do. A space in
+  which the caller has no role, and a session that it may not read, are not
+  found for it. An agent in a
   sandbox may call only agents, over A2A: see
   [Agents that call agents](../../operate/egress.md#agents-that-call-agents).
   A page in a browser cannot set the header of a WebSocket. A request that
@@ -104,23 +105,24 @@ master key is an administrator.
 | `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Every caller. `GET /v1/spaces` lists the spaces in which the caller has a role. |
 | Creating and deleting spaces, and removing a space's last owner or giving it another role | Administrators. |
 | A space's members: reading, adding, changing and removing them, and finding whom to add among everyone who has signed in | The space's owners. |
-| Agents, model providers, MCP servers and secret stores: reading and listing | The space's members. |
-| Agents, model providers, MCP servers and secret stores: registering, changing and deleting | The space's editors and owners. |
-| Checking a model provider, an MCP server or a secret store | The space's editors and owners. |
-| `GET /v1/spaces/{space}/events` | The space's members. |
+| Agents: reading and listing | The space's members. |
+| Agents: registering, changing and deleting | The space's editors and owners. |
+| Model providers, MCP servers and secret stores: all requests | The space's editors and owners. |
+| `GET /v1/spaces/{space}/events` | The space's members, who are told what they may read. |
 | `GET /v1/spaces/{space}/audit` | The space's owners. Its editors, for what they can change. |
 | `GET /v1/audit` | Administrators. |
 | An agent's card, a message that begins a session, and uploading a file for a message | The space's members. |
 | `GET /v1/files/{file}` | Who may read the session that named the file, and before a message names it, who uploaded it. |
-| Sessions: listing and reading them, their turns, tasks and background work, and following them and reading their workspace files | The space's members. |
+| Sessions: listing and reading them, their turns, tasks and background work, and following them and reading their workspace files | The session's owner, and the space's editors and owners. |
 | Sending messages, answering approval or Surface requests, changing the title, running commands and changing workspace files | The session's owner. |
 | Turning MCP servers on or off for a session | The session's owner, if they are an editor or an owner of the space. |
-| Cancelling tasks, stopping background work, ending a session and deleting its record | The session's owner or an administrator. |
+| Cancelling tasks, stopping background work, ending a session and deleting its record | The session's owner and the space's owners. |
 
-Administrators may do what an owner may in every space. An agent acting for an
-administrator cannot cancel another owner's tasks. Callers without access
-to the space receive `404 not_found`. Callers who can read a resource but
-lack permission to change it receive `403 forbidden`.
+Administrators may do what an owner may in every space. An agent in a sandbox
+reads and cancels only the tasks of its own conversation, whoever it acts for,
+and cannot answer them. Callers without access to the space receive
+`404 not_found`. Callers who can read a resource but lack permission to change
+it receive `403 forbidden`.
 
 ## Concurrent requests
 
@@ -152,7 +154,7 @@ for programs and a `message` for people:
 | 400 | `invalid_request` | The request is not as the API takes it. The message says why. |
 | 400 | `host_not_allowed` | A model provider's or an MCP server's URL is at a host that `egress.allowedHosts` does not allow, so sandboxes would not reach it. |
 | 401 | `unauthenticated` | The request has no credential that the API takes. The response's `WWW-Authenticate` asks for a bearer token. A request from a sandbox has no valid token from the egress gateway. |
-| 403 | `forbidden` | The caller may not do this: only an administrator, an editor of the space or the session's owner may, or the request is from a sandbox and is not for an agent, the agent is not working in its session, or the token of the person for whom the agent works has expired. |
+| 403 | `forbidden` | The caller may not do this: only an administrator, an owner or an editor of the space, or the session's owner may, or the request is from a sandbox and is not for an agent, the agent is not working in its session, or the person for whom it works last signed in too [long ago](../configuration.md#sign-in). |
 | 404 | `not_found` | No such resource, or none that the caller sees. |
 | 409 | `session_busy` | A turn of the session has not ended. |
 | 409 | `session_ended` | The session has ended. |

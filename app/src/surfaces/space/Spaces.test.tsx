@@ -98,7 +98,7 @@ test("tells what ends with a space only as far as it is known", async () => {
   };
   const first = open("/s/payments/manage", {
     send: (input, init) =>
-      String(input).endsWith("/agents")
+      String(input).endsWith("/sessions/stats")
         ? Promise.resolve(new Response(null, { status: 500 }))
         : exampleFetch(input, init),
   });

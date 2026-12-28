@@ -1,7 +1,7 @@
 // The agents of the example installation over the A2A protocol, as the API
 // serves them over HTTP+JSON. An agent thinks for a moment, runs a command
 // and says what it was told: enough to see a turn run.
-import { actsIn, manages } from "../shell/roles.ts";
+import { actsIn } from "../shell/roles.ts";
 import { CATALOG } from "../a2ui/shown.ts";
 import {
   type Approval,
@@ -19,6 +19,7 @@ import { asks, giveWork, takeWork } from "./background.ts";
 import { changed, happened, inUse } from "./events.ts";
 import { ada, agentOf, id, me, sequence } from "./installation.ts";
 import { serversOf, sessions, turns } from "./sessions.ts";
+import { sees, stops } from "./sight.ts";
 import { work } from "./work.ts";
 
 const ACTIVITY =
@@ -158,10 +159,11 @@ export function converse(url: URL, init?: RequestInit): Response | null {
   }
   const of = /^\/tasks\/([^/:]+)(:subscribe|:cancel)?$/.exec(path);
   const turn = of && found(of[1]!);
-  if (!of || !turn) return refused(404, "no such task");
+  if (!of || !turn || !sees(sessionOf(turn.id)))
+    return refused(404, "no such task");
   if (of[2] === ":cancel" && method === "POST") {
-    if (!manages(me, sessionOf(turn.id)))
-      return refused(403, "Only the owner or an administrator can cancel.");
+    if (!stops(sessionOf(turn.id)))
+      return refused(403, "Only the owners can cancel.");
     stopped.add(turn.id);
     return Response.json({
       ...task(turn),

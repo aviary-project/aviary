@@ -35,7 +35,12 @@ import { AgentCard } from "./AgentCard.tsx";
 import styles from "./AgentForm.module.css";
 import { BirdPicker } from "./BirdPicker.tsx";
 import { Examples } from "./Examples.tsx";
-import { agentQuery, agentsQuery, harnessesQuery } from "./queries.ts";
+import {
+  agentQuery,
+  agentsQuery,
+  countsQuery,
+  harnessesQuery,
+} from "./queries.ts";
 
 // An agent that is not registered yet, for an editor to fill in.
 export function NewAgent() {
@@ -117,6 +122,10 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
   });
   const models = check.data?.models ?? [];
   const offered = useId();
+  const open = useQuery({
+    ...countsQuery(api, space.name),
+    enabled: !!was,
+  }).data?.agents.find(({ agent }) => agent === was?.name)?.open;
 
   const toList = () =>
     navigate({ to: "/s/$space/agents", params: { space: space.name } });
@@ -178,7 +187,6 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
     provider: chosen ? undefined : "No such provider",
     model: model.trim() ? undefined : "Give a model",
   };
-  const open = was?.open_sessions ?? 0;
   // Those that the agent has come first, where they stay as they are
   // turned on and off, and so do those that the space does not have.
   const had = (name: string) => (was?.mcp_servers?.includes(name) ? 0 : 1);
@@ -268,7 +276,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
       // From the form of an agent that is kept, back to the agent.
       close={was && (() => toOne(was.name))}
       removing={
-        open === 0
+        !open
           ? undefined
           : open === 1
             ? "Its open session ends too."

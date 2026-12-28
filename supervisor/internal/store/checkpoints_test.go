@@ -772,7 +772,7 @@ func TestHistoryFailureCards(t *testing.T) {
 					}
 					return nil
 				},
-				Tasks: &store.TaskList{AgentID: agent.ID, States: []string{store.TurnFailed}}}
+				Tasks: &store.TaskList{Viewer: everyone, AgentID: agent.ID, States: []string{store.TurnFailed}}}
 			page, err := st.History(ctx, session, query)
 			if err != nil || len(page.Turns) != count || page.Total != 3 || page.More != (count < 3) {
 				t.Fatalf("query %+v: %+v, %v", query, page, err)
@@ -804,7 +804,7 @@ func TestHistoryRejectsPartialRead(t *testing.T) {
 
 	// The queued turn is whole, and the next card is not.
 	queued := st.queue(session)
-	query := store.HistoryQuery{Limit: 1, Items: true, Tasks: &store.TaskList{AgentID: agent.ID}}
+	query := store.HistoryQuery{Limit: 1, Items: true, Tasks: &store.TaskList{Viewer: everyone, AgentID: agent.ID}}
 	page, err := st.History(ctx, session, query)
 	if err != nil || len(page.Turns) != 1 || page.Turns[0].ID != queued.ID || !page.More || page.Total != 3 {
 		t.Fatalf("page before the gap = %+v, %v", page, err)

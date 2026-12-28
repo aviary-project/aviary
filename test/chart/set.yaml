@@ -17,6 +17,7 @@ auth:
       replaces: https://old.example.com
   admins:
     groups: [aviary-admins]
+  signInDays: 7
   userTokenHosts:
     - https://ai-gateway.example.com
   cli:

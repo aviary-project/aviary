@@ -69,7 +69,7 @@ on which it waits.
   a turn of the session has not ended, the new task waits for it as
   `TASK_STATE_SUBMITTED`. Only the session's
   [owner](../../operate/sign-in.md#sessions) can send messages and answer
-  requests.
+  requests, and an [agent](../../operate/sign-in.md#clients) cannot answer.
 - **The content.** The message's parts reach the agent's harness in order,
   as ACP content: a text as text; a file's bytes, `raw`, as an image or a
   sound by its media type, and else as a resource; a file that a client
@@ -104,7 +104,8 @@ that has ended has no stream (`turn_ended`).
 
 ### List tasks
 
-Lists the agent's [tasks](#tasks) across contexts, most recent status
+Lists the agent's [tasks](#tasks) that the caller may
+[read](../../operate/sign-in.md#sessions) across contexts, most recent status
 timestamp first. Set `contextId` to list one context. A context belonging
 to another agent returns an empty page.
 
@@ -325,7 +326,7 @@ reason.
 | `task_response_busy` | Server error | The Supervisor could not return the task data. Retry reads later. |
 | `turn_ended` | `UnsupportedOperationError`, `TaskNotCancelableError` | The task has ended. |
 | `chain_too_deep` | `UnsupportedOperationError` | The agent that sends the message is in a session as deep in a chain of agents as `limits.maxAgentDepth` allows. |
-| `forbidden` | Permission denied | Only the session owner can send messages or answer requests. [Administrators](./overview.md#who-may-call-what) can also cancel tasks. |
+| `forbidden` | Permission denied | The caller [may not](./overview.md#who-may-call-what) do this in the session. |
 
 If a message, answer or cancellation returns `task_response_busy`, it
 may already have taken effect. Call `GetTask` with the `taskId` in the

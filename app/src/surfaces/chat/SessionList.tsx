@@ -4,8 +4,8 @@ import { Link, useParams } from "@tanstack/react-router";
 import { SquarePen } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ApiError, displayName, type Session } from "../../client/api.ts";
-import { useApi, useMe } from "../../shell/queries.ts";
-import { actsIn } from "../../shell/roles.ts";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import { actsIn, readsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { SpaceSwitcher } from "../../shell/SpaceSwitcher.tsx";
 import { Who } from "../../shell/Who.tsx";
@@ -55,7 +55,8 @@ export function SessionList({
   });
   const me = useMe();
   const [settings, change] = useSettings();
-  const mine = settings.sessions === "mine";
+  const reads = readsIn(me, useSpace());
+  const mine = !reads || settings.sessions === "mine";
   const agents = useQuery(agentsQuery(api, space));
   const names = new Map(
     agents.data?.map((agent) => [agent.name, displayName(agent)]),
@@ -142,7 +143,7 @@ export function SessionList({
             onChoose={(chosen) =>
               change({ agents: { ...settings.agents, [space]: chosen } })
             }
-            whose={settings.sessions}
+            whose={reads ? settings.sessions : undefined}
             onWhose={(sessions) => change({ sessions })}
             ended={ended}
             onEnded={setEnded}

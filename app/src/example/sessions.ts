@@ -17,7 +17,7 @@ import {
   type Turn,
   waits,
 } from "../client/api.ts";
-import { actsIn, editsIn, isMe, manages } from "../shell/roles.ts";
+import { actsIn, editsIn, isMe } from "../shell/roles.ts";
 import { ended } from "../client/turn.ts";
 import { startOf } from "../surfaces/usage/period.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
@@ -40,6 +40,7 @@ import {
   spaces,
 } from "./installation.ts";
 import { personOf } from "./members.ts";
+import { sees, stops } from "./sight.ts";
 import { discount, draft, latency, rollout, signups } from "./surfaces.ts";
 
 const now = Date.now();
@@ -691,7 +692,7 @@ export const attend: Handler = (url, init) => {
     );
     const names = new Set(selected.map(({ name }) => name));
     const scoped = sessions.filter(
-      (s) => s.space === space && names.has(s.agent),
+      (s) => s.space === space && names.has(s.agent) && sees(s),
     );
     const named = searchParams.getAll("id");
     if (named.length) {
@@ -742,7 +743,7 @@ export const attend: Handler = (url, init) => {
   );
   if (method === "GET" && of) {
     return paged(
-      sessions.filter(({ space, agent }) => space === of[1] && agent === of[2]),
+      sessions.filter((s) => s.space === of[1] && s.agent === of[2] && sees(s)),
       searchParams,
     );
   }
@@ -752,7 +753,7 @@ export const attend: Handler = (url, init) => {
     );
   if (!asked) {
     const of = pathname.startsWith("/v1/sessions/") && pathname.split("/")[3];
-    const session = sessions.find((other) => other.id === of);
+    const session = sessions.find((other) => other.id === of && sees(other));
     const told = session && (turns.get(session.id) ?? []);
     if (told && method === "GET" && pathname.endsWith("/queue")) {
       const turn = told.find((other) => other.id === pathname.split("/")[5]);
@@ -763,7 +764,7 @@ export const attend: Handler = (url, init) => {
     return told ? attendBeside(session, told, url, init) : null;
   }
   const [, named, part, server] = asked;
-  const session = sessions.find((other) => other.id === named);
+  const session = sessions.find((other) => other.id === named && sees(other));
   if (!session) return notFound("no such session");
   if (method === "GET" && !part) return Response.json(session);
   if (method === "GET" && part === "calls") {
@@ -773,7 +774,8 @@ export const attend: Handler = (url, init) => {
         (turns.get(other.id) ?? []).map((turn) => ({ turn, session: other })),
       )
       .filter(
-        ({ turn }) => turn.parent_session === session.id && turn.id < before,
+        ({ turn, session: other }) =>
+          turn.parent_session === session.id && turn.id < before && sees(other),
       )
       .sort((a, b) => (a.turn.id < b.turn.id ? 1 : -1))
       .slice(0, Number(searchParams.get("limit") ?? 20));
@@ -808,7 +810,7 @@ export const attend: Handler = (url, init) => {
     return Response.json(session);
   }
   if (method === "DELETE" && !part) {
-    if (!manages(me, session)) return forbidden();
+    if (!stops(session)) return forbidden();
     if (
       (turns.get(session.id) ?? []).some(
         (turn) => !ended(turn) && turn.execution !== "quarantined",
@@ -824,7 +826,7 @@ export const attend: Handler = (url, init) => {
     return Response.json(session);
   }
   if (method === "DELETE" && part === "record") {
-    if (!manages(me, session)) return forbidden();
+    if (!stops(session)) return forbidden();
     if (!session.ended_at) {
       return refused(409, "session_not_ended", "the session has not ended");
     }

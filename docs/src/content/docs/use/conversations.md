@@ -113,8 +113,8 @@ aviary sessions list reviewer
 aviary sessions delete 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4
 ```
 
-Where callers [sign in](../operate/sign-in.md#sessions), the list has the
-sessions of everyone in the agent's space, and `--mine` only yours.
+The list has the sessions that you [may read](../operate/sign-in.md#sessions),
+and with `--mine` only yours.
 
 Save any workspace files you need before ending a session. Ending it
 deletes the sandbox and its files, and stops background work. An installation can also end idle

@@ -394,7 +394,7 @@ func TestTurnReadStop(t *testing.T) {
 		if err != nil || (last.WaitingTurnID != nil) != waiting || (last.SessionWaitsSince != nil) != waiting {
 			t.Fatal(latest, err)
 		}
-		list, err := st.Sessions(ctx, []uuid.UUID{agentOf(ctx).ID}, store.Listing{Statuses: []string{"waiting"}, Limit: 1})
+		list, err := st.Sessions(ctx, store.Viewer{Everyone: true}, []uuid.UUID{agentOf(ctx).ID}, store.Listing{Statuses: []string{"waiting"}, Limit: 1})
 		if err != nil || (len(list) > 0) != waiting {
 			t.Fatal(list, err)
 		}

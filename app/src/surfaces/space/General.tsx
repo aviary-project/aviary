@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import { type Agent, memberName, type Space } from "../../client/api.ts";
+import { memberName, type Space } from "../../client/api.ts";
 import { Group, Page, Row } from "../../shell/Page.tsx";
 import {
   useApi,
@@ -15,7 +15,7 @@ import { roleName } from "../../shell/roles.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Confirm } from "../../ui/Confirm.tsx";
 import { Field, TextInput } from "../../ui/Field.tsx";
-import { agentsQuery } from "../agents/queries.ts";
+import { countsQuery } from "../agents/queries.ts";
 import { Face } from "./Face.tsx";
 import styles from "./General.module.css";
 import { called } from "./members.ts";
@@ -35,7 +35,6 @@ export function General() {
   const me = useMe();
   const makes = useMakesSpaces();
   const { provider } = useSignIn();
-  const agents = useQuery(agentsQuery(useApi(), space.name)).data;
   const [deleting, setDeleting] = useState(false);
   const { role, owners = [] } = space;
   return (
@@ -76,7 +75,6 @@ export function General() {
       )}
       <Deleting
         space={space}
-        agents={agents}
         open={deleting}
         onClose={() => setDeleting(false)}
       />
@@ -84,32 +82,27 @@ export function General() {
   );
 }
 
-// What goes with a space, as far as its agents are known.
-function going(agents: Agent[] = []): string {
-  if (agents.length === 0) return "Everything in it";
+// What goes with a space of so many agents, with the open sessions that they have.
+function going(agents = 0, sessions = 0): string {
+  if (agents === 0) return "Everything in it";
   const count = (many: number, one: string) =>
     `${many} ${one}${many === 1 ? "" : "s"}`;
-  const sessions = agents.reduce(
-    (sum, one) => sum + (one.open_sessions ?? 0),
-    0,
-  );
-  const all = count(agents.length, "agent");
+  const all = count(agents, "agent");
   return sessions ? `${all} with ${count(sessions, "open session")}` : all;
 }
 
 // Asks for the name of the space before all that is in it is deleted.
 function Deleting({
   space: { name },
-  agents,
   open,
   onClose,
 }: {
   space: Space;
-  agents?: Agent[];
   open: boolean;
   onClose: () => void;
 }) {
   const api = useApi();
+  const counts = useQuery({ ...countsQuery(api, name), enabled: open }).data;
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const other = useSpaces().find((one) => one.name !== name);
@@ -141,7 +134,8 @@ function Deleting({
         if (!other) await navigate({ to: "/" });
       }}
     >
-      {going(agents)} will be deleted too. This can’t be undone.
+      {going(counts?.agents.length, counts?.total.open)} will be deleted too.
+      This can’t be undone.
     </Confirm>
   );
 }

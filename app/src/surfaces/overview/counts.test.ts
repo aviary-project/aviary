@@ -22,13 +22,12 @@ const now = new Date("2026-12-09T12:00:00");
 const at = (hours: number) =>
   new Date(now.getTime() - hours * 3_600_000).toISOString();
 
-const agent = (name: string, open = 0): Agent => ({
+const agent = (name: string): Agent => ({
   space: "default",
   name,
   harness: "codex",
   provider: "p",
   model: "m",
-  ...(open > 0 && { open_sessions: open }),
   created_at: at(100),
   updated_at: at(100),
 });

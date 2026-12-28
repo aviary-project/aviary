@@ -103,6 +103,9 @@ type installation struct {
 	people     *auth.People
 	admins     []string
 	masterKeys string
+	// signedInFor is how long after someone signed in last agents act for them, and
+	// lookAgain how often it is decided again whether a connection may stay.
+	signedInFor, lookAgain time.Duration
 	// keys seal the secrets that the API takes, unless a test takes them
 	// away.
 	keys *secret.Keys
@@ -144,7 +147,7 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 	i := &installation{
 		t: t, database: database, store: few, log: memorylog.New(), retention: time.Hour,
 		service: sandboxtest.New(t), objects: kept, config: config, keys: secrettest.Keys(t), making: spaceSettings{editable: true},
-		masterKeys: t.TempDir(),
+		masterKeys: t.TempDir(), signedInFor: 30 * 24 * time.Hour,
 	}
 	if err := os.WriteFile(filepath.Join(i.masterKeys, "key"), []byte(masterKey), 0o600); err != nil {
 		t.Fatal(err)
@@ -206,7 +209,7 @@ func (i *installation) start(on ports, service sandboxes) (*supervisor, context.
 	ev := events.New(i.log, i.retention)
 	go func() {
 		callers := api.Callers{
-			Master: master, Sandboxes: i.tokens, People: i.people, Admins: i.admins, CLI: i.cli,
+			Master: master, Sandboxes: i.tokens, People: i.people, Admins: i.admins, SignedInFor: i.signedInFor, LookAgain: i.lookAgain, CLI: i.cli,
 		}
 		// The tests' model providers are on the loopback address, which the
 		// installation's client refuses.

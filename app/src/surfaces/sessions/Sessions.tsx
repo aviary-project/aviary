@@ -5,7 +5,8 @@ import { displayName } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
 import { useNarrow } from "../../shell/narrow.ts";
 import page from "../../shell/Page.module.css";
-import { useApi } from "../../shell/queries.ts";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import { readsIn } from "../../shell/roles.ts";
 import { Wire } from "../../ui/Wire.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Find } from "../../ui/Find.tsx";
@@ -24,7 +25,7 @@ import { Queue } from "./Queue.tsx";
 import { SessionTable } from "./SessionTable.tsx";
 import styles from "./Picked.module.css";
 
-// All the sessions of the space, whoever opened them and with whatever
+// All the sessions of the space that the person reads, opened with whatever
 // client, in a table that the address narrows: so a view of them can be
 // linked to, and is there again on the way back from a session.
 export function Sessions() {
@@ -37,7 +38,9 @@ export function Sessions() {
   const names = new Map(
     agents.data?.map((agent) => [agent.name, displayName(agent)]),
   );
-  const { view = "open", agent: chosen = [], mine = false, order } = search;
+  const reads = readsIn(useMe(), useSpace());
+  const { view = "open", agent: chosen = [], order } = search;
+  const mine = reads && !!search.mine;
   const narrow = (changed: Partial<SessionsSearch>) =>
     navigate({
       to: "/s/$space/sessions",
@@ -93,15 +96,17 @@ export function Sessions() {
         chosen={chosen}
         onChange={(agent) => narrow({ agent })}
       />
-      <Segmented
-        label="Whose sessions"
-        value={mine ? "mine" : "all"}
-        choices={[
-          { value: "all", name: "Everyone" },
-          { value: "mine", name: "Mine" },
-        ]}
-        onChange={(whose) => narrow({ mine: whose === "mine" || undefined })}
-      />
+      {reads && (
+        <Segmented
+          label="Whose sessions"
+          value={mine ? "mine" : "all"}
+          choices={[
+            { value: "all", name: "Everyone" },
+            { value: "mine", name: "Mine" },
+          ]}
+          onChange={(whose) => narrow({ mine: whose === "mine" || undefined })}
+        />
+      )}
     </>
   );
   return (

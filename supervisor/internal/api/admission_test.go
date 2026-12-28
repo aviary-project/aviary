@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/metrics"
@@ -360,5 +363,60 @@ func TestDownloadAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 		free()
+	})
+}
+
+// A connection is cut once its request would be refused, with why. While that cannot be
+// told, it goes on.
+func TestConnectionsAreDecidedAgain(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "keys")
+	key := func(name, value string) {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, name), []byte(value), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mine, other := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	key("mine", mine)
+	key("other", other)
+	master, err := auth.LoadMasterKeys(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		a := admissionAPI(1 << 20)
+		a.callers.Master = master
+		start := time.Now()
+		open := func(secret string, meanwhile func()) (int, time.Duration) {
+			who := &caller{principal: store.Admin, admin: true, key: "a key", secret: secret}
+			w := httptest.NewRecorder()
+			a.admit(handler(func(w http.ResponseWriter, r *http.Request) error {
+				if err := a.stayOpen(r.Context()); err != nil {
+					return err
+				}
+				meanwhile()
+				select {
+				case <-r.Context().Done():
+					return r.Context().Err()
+				case <-time.After(time.Hour):
+					return nil
+				}
+			})).ServeHTTP(w, httptest.NewRequestWithContext(context.WithValue(t.Context(), callerKey{}, who), "GET", "/v1/spaces", nil))
+			return w.Code, time.Since(start)
+		}
+		if status, after := open(other, func() {
+			time.AfterFunc(30*time.Second, func() {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Error(err)
+				}
+			})
+			time.AfterFunc(150*time.Second, func() { key("mine", mine) })
+		}); status != http.StatusUnauthorized || after != 3*time.Minute {
+			t.Errorf("the connection of a key that is gone ended after %v with %d", after, status)
+		}
+		if status, after := open(mine, func() {}); status != http.StatusOK || after != 63*time.Minute {
+			t.Errorf("the connection of a key that stays ended after %v with %d", after, status)
+		}
 	})
 }

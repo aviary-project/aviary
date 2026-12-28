@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { busy, type Session } from "../../client/api.ts";
-import { useApi, useMe } from "../../shell/queries.ts";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { manages } from "../../shell/roles.ts";
 import { keepSession } from "../chat/queries.ts";
 
@@ -20,6 +20,7 @@ export type Picking = ReturnType<typeof usePicking>;
 export function usePicking(space: string, listed: Session[]) {
   const api = useApi();
   const me = useMe();
+  const of = useSpace();
   const queryClient = useQueryClient();
   const [on, turn] = useState(false);
   const [picked, pick] = useState<ReadonlySet<string>>(new Set());
@@ -27,7 +28,7 @@ export function usePicking(space: string, listed: Session[]) {
   // What is ended is what the person sees: none that has left the list.
   const able = listed.filter(
     (session) =>
-      manages(me, session) &&
+      manages(me, of, session) &&
       !busy(session) &&
       came.get(session.id) !== "ended",
   );

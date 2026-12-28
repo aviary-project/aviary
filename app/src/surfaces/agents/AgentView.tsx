@@ -6,7 +6,7 @@ import {
 import { Link, notFound, useParams } from "@tanstack/react-router";
 import { Pencil, SquarePen } from "lucide-react";
 import { type CSSProperties, useState } from "react";
-import { agentPath, displayName, fresh } from "../../client/api.ts";
+import { agentPath, displayName } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSignIn, useSpace } from "../../shell/queries.ts";
@@ -20,7 +20,7 @@ import { looks } from "../../ui/looks.ts";
 import { groundOf, usePlumage } from "../../ui/plumage.ts";
 import { Segmented } from "../../ui/Segmented.tsx";
 import table from "../../ui/Table.module.css";
-import { amount, dayAndTime } from "../../ui/when.ts";
+import { dayAndTime } from "../../ui/when.ts";
 import { listedSessions, sessionsQuery, type Which } from "../chat/queries.ts";
 import { useEnding } from "../chat/useEnding.tsx";
 import { Now } from "../overview/Figures.tsx";
@@ -46,24 +46,27 @@ export function AgentView() {
   const me = useMe();
   const found = useSpace();
   const read = useSuspenseQuery(agentQuery(api, space, name));
-  const now = latest(useSuspenseQuery(agentsQuery(api, space)), read);
+  const agent = latest(useSuspenseQuery(agentsQuery(api, space)), read);
   // It was deleted while it was open.
-  if (!now) throw notFound();
-  // The list follows its changes, and does not have what its sessions used.
-  const agent = { ...now, usage: read.data.value.usage };
+  if (!agent) throw notFound();
+  const edits = !!found && editsIn(me, found);
   // What changes it in place of an editor.
-  const by =
-    found && editsIn(me, found) ? changedBy(found, "agents", agent) : undefined;
+  const by = edits ? changedBy(found, "agents", agent) : undefined;
   const title = displayName(agent);
   // Once the space's are read, those that it lacks are known.
-  const providers = useQuery(providersQuery(api, space)).data;
-  const servers = useQuery(serversQuery(api, space)).data;
+  const providers = useQuery({
+    ...providersQuery(api, space),
+    enabled: edits,
+  }).data;
+  const servers = useQuery({
+    ...serversQuery(api, space),
+    enabled: edits,
+  }).data;
   const lacks = (held: { name: string }[] | undefined, name: string) =>
     !!held && !held.some((one) => one.name === name);
   const stats = byAgent(useQuery(countsQuery(api, space))).get(name);
   const usage = useUsage(space, { agent: name });
   const ground = groundOf(usePlumage(name));
-  const tokens = fresh(agent.usage);
   return (
     <section className={page.page} aria-label={title}>
       <div key={name} className={`${page.scroll} ${styles.whole}`}>
@@ -136,7 +139,9 @@ export function AgentView() {
                 <dd>
                   {agent.model}
                   {" · "}
-                  {lacks(providers, agent.provider) ? (
+                  {!edits ? (
+                    agent.provider
+                  ) : lacks(providers, agent.provider) ? (
                     <Missing name={agent.provider} />
                   ) : (
                     <Link
@@ -153,7 +158,9 @@ export function AgentView() {
                     ? agent.mcp_servers.map((server, nth) => (
                         <span key={server}>
                           {nth > 0 && ", "}
-                          {lacks(servers, server) ? (
+                          {!edits ? (
+                            server
+                          ) : lacks(servers, server) ? (
                             <Missing name={server} />
                           ) : (
                             <Link
@@ -169,12 +176,6 @@ export function AgentView() {
                 </dd>
                 <dt>A2UI</dt>
                 <dd>{agent.a2ui ? "On" : "Off"}</dd>
-                {tokens !== undefined && (
-                  <>
-                    <dt>All-time tokens</dt>
-                    <dd>{amount(tokens)}</dd>
-                  </>
-                )}
                 {stats?.last_active_at && (
                   <>
                     <dt>Last active</dt>
@@ -274,7 +275,7 @@ const scopes = [
   { value: "ended", name: "Ended" },
 ] as const;
 
-// The sessions of the agent, whoever opened them and with whatever client.
+// The sessions of the agent that the person reads, opened with whatever client.
 function AgentSessions({ agent, space }: { agent: string; space: string }) {
   const [scope, setScope] = useState<Which>("both");
   const [order, setOrder] = useState<TableOrder>();

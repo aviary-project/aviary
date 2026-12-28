@@ -35,6 +35,7 @@ import type { Sent } from "../../client/a2a.ts";
 import { ended } from "../../client/turn.ts";
 import {
   agentPath,
+  ApiError,
   displayName,
   pageSize,
   type SurfaceRequest,
@@ -48,6 +49,7 @@ import {
   useApi,
   useDraft,
   useMe,
+  useSpace,
   useTalk,
   useTerminals,
 } from "../../shell/queries.ts";
@@ -112,6 +114,7 @@ export function Conversation() {
   });
   const api = useApi();
   const me = useMe();
+  const of = useSpace();
   const session = useSuspenseQuery(sessionQuery(api, id)).data;
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   const agent = agents.find((other) => other.name === session.agent);
@@ -326,7 +329,7 @@ export function Conversation() {
   });
 
   const mine = actsIn(me, session);
-  const canStop = manages(me, session);
+  const canStop = manages(me, of, session);
   // On entry, land on the request instead of the queue behind it. Later
   // events leave the reader's scroll position alone.
   const opened = useRef<string | undefined>(undefined);
@@ -1003,5 +1006,8 @@ export function NoSuchSession() {
 }
 
 export function ConversationFailed({ error }: ErrorComponentProps) {
+  // It went, or the person reads it no more, while it was open.
+  if (error instanceof ApiError && error.status === 404)
+    return <NoSuchSession />;
   return <Failure title="Could not load the session" error={error} />;
 }

@@ -1,6 +1,13 @@
 import { expect, test } from "vitest";
 import type { Me, Role, Session, Space } from "../client/api.ts";
-import { actsIn, changedBy, changes, manages } from "./roles.ts";
+import {
+  actsIn,
+  changedBy,
+  changes,
+  editsIn,
+  manages,
+  readsIn,
+} from "./roles.ts";
 
 // Who calls with a master key.
 const keyed: Me = {
@@ -9,6 +16,13 @@ const keyed: Me = {
   name: "Administrator",
   admin: true,
 };
+
+const in_ = (role?: Role): Space => ({
+  name: "s",
+  created_at: "",
+  role,
+  editable: ["agents", "members"],
+});
 
 test("an administrator manages the session of another, and writes only in their own", () => {
   const signed: Me = {
@@ -31,8 +45,20 @@ test("an administrator manages the session of another, and writes only in their 
   expect(actsIn(keyed, byKey)).toBe(true);
   expect(actsIn(keyed, byAda)).toBe(false);
   expect(actsIn(signed, byKey)).toBe(false);
-  expect(manages(keyed, byAda)).toBe(true);
-  expect(manages(signed, byKey)).toBe(true);
+  expect(manages(keyed, in_(), byAda)).toBe(true);
+  expect(manages(signed, in_(), byKey)).toBe(true);
+  // So do the owners of its space, but not the editors, who only read it.
+  const person: Me = { ...signed, id: "mia", admin: false };
+  expect(manages(person, in_("owner"), byAda)).toBe(true);
+  expect(manages(person, in_("editor"), byAda)).toBe(false);
+  expect(manages(person, undefined, { ...byAda, owner: person })).toBe(true);
+  for (const reads of [readsIn, editsIn]) {
+    expect(reads(person, in_("owner"))).toBe(true);
+    expect(reads(person, in_("editor"))).toBe(true);
+    expect(reads(person, in_("user"))).toBe(false);
+    expect(reads(keyed, in_())).toBe(true);
+  }
+  expect(readsIn(keyed, undefined)).toBe(false);
 });
 
 test("what only resources change is told by its kind, and changed by nobody", () => {
@@ -54,11 +80,7 @@ test("each role changes what those before it do, and more", () => {
   const person: Me = { ...keyed, kind: "person", admin: false };
   const may = (role?: Role) =>
     (["agents", "members"] as const).filter((kind) =>
-      changes(
-        person,
-        { name: "s", created_at: "", role, editable: ["agents", "members"] },
-        kind,
-      ),
+      changes(person, in_(role), kind),
     );
   expect(may()).toEqual([]);
   expect(may("user")).toEqual([]);

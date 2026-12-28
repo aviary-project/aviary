@@ -15,11 +15,12 @@ import {
   type WorkEvents,
 } from "../client/api.ts";
 import { unanswered } from "../client/turn.ts";
-import { actsIn, manages } from "../shell/roles.ts";
+import { actsIn } from "../shell/roles.ts";
 import { forbidden, notFound, refused } from "./answer.ts";
 import { changed, happened } from "./events.ts";
 import { ada, id, me } from "./installation.ts";
 import { drawings } from "./posters.ts";
+import { stops } from "./sight.ts";
 
 // A work with its events, in order.
 interface Kept {
@@ -805,7 +806,7 @@ export function attendBeside(
     return bodyOf(kept.events, body, url.searchParams);
   }
   if (what === "cancel" && method === "POST") {
-    if (!manages(me, session)) return forbidden();
+    if (!stops(session)) return forbidden();
     const { work } = kept;
     if (work.ended_at) return Response.json(work);
     if (!work.cancellable) {

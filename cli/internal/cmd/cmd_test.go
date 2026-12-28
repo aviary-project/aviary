@@ -609,6 +609,7 @@ func TestTheMasterKey(t *testing.T) {
 		}
 	}
 
+	t.Setenv("HOME", t.TempDir())
 	told = v1.Auth{}
 	denied := func(context.Context) (string, error) { return "", errors.New("secrets is forbidden") }
 	if _, err := (&options{}).credential(t.Context(), client.New(server.URL, http.DefaultClient), denied); err == nil ||

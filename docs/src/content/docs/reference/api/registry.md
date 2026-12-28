@@ -144,9 +144,9 @@ data: {"kind": "mcp_server", "name": "search"}
 | Event | |
 | --- | --- |
 | `space` | The space as `GET /v1/spaces` lists it to the caller, as it, one of its members or one of its secret stores changes. |
-| `agent` | An [agent](#agents), without `open_sessions` and `usage`, as it is registered or changes. |
-| `model_provider`, `mcp_server` | A [model provider](#model-providers) or an [MCP server](#mcp-servers), likewise. |
-| `session` | A session of the space's agents, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
+| `agent` | An [agent](#agents), as it is registered or changes. |
+| `model_provider`, `mcp_server` | A [model provider](#model-providers) or an [MCP server](#mcp-servers), likewise, for editors and owners. |
+| `session` | A session that the caller reads, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
 | `deleted` | What is gone: its `kind`, `space`, `agent`, `model_provider` or `mcp_server`, with its `name`, or `session` with its `id`. A session is gone once its [record](./sessions.md) is deleted. The stream ends after the space is gone. |
 
 The stream tells only what changes after it opens: a client reads what it
@@ -154,7 +154,7 @@ shows after the stream opens, and again whenever it opens another, and takes
 the newest of each. Changes that come at once can come in any order. The
 stream sends a comment when it has been silent for a while, and ends after
 about five minutes, so that the next one checks the caller's token and roles
-again, when the caller loses its role in the space, when the client falls
+again, when the caller's role in the space changes, when the client falls
 behind, when the Supervisor may have missed changes and when it stops:
 connect again.
 
@@ -210,7 +210,7 @@ A key or a header's value is in plain text, or a secret:
 
 | Form | Stored | Shown |
 | --- | --- | --- |
-| `{"value": "…"}` | As it is. | As it is, to everyone who can read the resource: the space's editors and members. |
+| `{"value": "…"}` | As it is. | As it is, to the space's editors and owners. |
 | `{"secret": {"value": "…"}}` | Encrypted with the installation's [key](../../operate/installation.md#encryption-keys). The API refuses it if the installation has none. | As `{"secret": {"stored": true}}`. |
 | `{"secret": {"stored": true}}` | The secret that is stored, unchanged. Only while the URL stays the same: when the URL changes, the secret's value must be given again, so that it goes to no other endpoint. | |
 | `{"store_ref": {"name": "…", "key": "…"}}` | The name of a [secret store](#secret-stores) of the resource's space and of a key in it, which must have a value. The value is read when a request needs it. | As it is. |
@@ -308,8 +308,6 @@ sandbox: `400 invalid_request`.
   "a2ui": true,
   "examples": ["Review the open pull request", "What changed in the API this week?"],
   "look": "kingfisher",
-  "open_sessions": 3,
-  "usage": {"total_tokens": 51200, "input_tokens": 48100, "output_tokens": 3100},
   "created_at": "2026-12-01T09:00:00Z",
   "updated_at": "2026-12-01T09:00:00Z"
 }
@@ -328,8 +326,6 @@ sandbox: `400 invalid_request`.
 | `examples` | Up to 6 messages with which a person may begin, each of at most 500 characters. Clients offer them, and the agent's card has them. |
 | `look` | How clients draw the agent, in at most 64 bytes. The API keeps it as given. |
 | `declared` | `true` if an Agent resource declares the agent, which is then changed only there. |
-| `open_sessions` | How many of the agent's sessions have not ended. Only the list and `GET` of the agent have it. |
-| `usage` | The `usage` of the agent's [sessions](./sessions.md), summed. Only `GET` of the agent has it. |
 
 The provider and the MCP servers are those that the agent's space has under
 the names when a turn begins. They can be registered after the agent. A turn

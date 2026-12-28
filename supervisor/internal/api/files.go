@@ -65,7 +65,7 @@ func fileShown(ctx context.Context, file store.File) v1.File {
 // header its media type.
 func (a *api) uploadFile(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	agent, err := a.agent(r, talk)
+	agent, _, err := a.agent(r)
 	if err != nil {
 		return err
 	}
@@ -110,7 +110,12 @@ func (a *api) downloadFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := a.mayIn(ctx, file.SpaceID, readSessions); err != nil {
+	role, err := a.roleIn(ctx, file.SpaceID)
+	if err == nil {
+		// Only the owner of a session names files in it, and only their own.
+		err = a.allow(ctx, role, decision{space: file.SpaceID, do: talk, session: &store.Session{Owner: file.Uploader}})
+	}
+	if err != nil {
 		return err
 	}
 	if file.SessionID == nil && file.Uploader != principalOf(ctx).ID {

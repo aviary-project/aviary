@@ -241,6 +241,8 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var large *http.MaxBytesError
 	switch {
 	case errors.As(err, &failure):
+	case errors.As(context.Cause(r.Context()), &failure):
+		// The request was cut: see place.
 	case errors.Is(err, capacity.ErrBusy):
 		callerOf(r.Context()).busy.Store(true)
 		failure = errRequestBusy

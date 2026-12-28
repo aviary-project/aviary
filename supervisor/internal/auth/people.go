@@ -236,6 +236,15 @@ func (p *People) Caller(ctx context.Context, token string) (Caller, error) {
 	return caller, caller.read(claims)
 }
 
+// At returns the caller, who signed in earlier with one of the issuers, with the names
+// that the issuer's users and groups have here by now.
+func (p *People) At(caller Caller) Caller {
+	if is, found := p.issuers[caller.Issuer]; found {
+		caller.provider = is.Issuer
+	}
+	return caller
+}
+
 // Known is a user name as an issuer has it.
 type Known struct{ Issuer, Name string }
 

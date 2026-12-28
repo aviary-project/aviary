@@ -15,7 +15,7 @@ import (
 )
 
 var secretStores = held[store.SecretStore, v1.SecretStore]{
-	at: "secret-stores", resource: "SecretStore", reads: talk, changes: build, names: spaces.CheckHeldName,
+	at: "secret-stores", resource: "SecretStore", reads: build, changes: build, names: spaces.CheckHeldName,
 	one: func(from holdings, ctx context.Context, space store.Space, name string) (store.SecretStore, error) {
 		return from.SecretStore(ctx, space.ID, name)
 	},

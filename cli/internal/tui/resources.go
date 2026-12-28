@@ -64,10 +64,13 @@ func (k kind) declaredBy(fields []field, declared bool) []field {
 // listing is a screen that lists what a space holds of a kind, with the
 // details of the one under the cursor.
 type listing struct {
-	env    *env
-	space  v1.Space
-	kind   kind
-	held   held
+	env   *env
+	space v1.Space
+	kind  kind
+	held  held
+	// open counts the sessions of each agent, by its name, that have not ended, of
+	// those that the caller sees.
+	open   map[string]int64
 	list   list
 	loaded bool
 	err    error
@@ -90,6 +93,7 @@ type listing struct {
 
 type listingLoaded struct {
 	held      held
+	open      map[string]int64
 	harnesses []string
 	// a2a is the address below which the agents are called over A2A, if
 	// the listing learned it.
@@ -131,8 +135,8 @@ func (l *listing) resume() tea.Cmd {
 	return l.load()
 }
 
-// open opens the form of a resource.
-func (l *listing) open(form *formScreen) tea.Cmd {
+// fills opens the form of a resource.
+func (l *listing) fills(form *formScreen) tea.Cmd {
 	l.pending = form
 	return push(form)
 }
@@ -166,9 +170,13 @@ func (l *listing) focusOn(name string) {
 func (l *listing) load() tea.Cmd {
 	e, space, agents, known := l.env, l.space, l.kind == agentsKind, l.env.a2aKnown
 	return func() tea.Msg {
-		h, err := holdings(e, space)
+		h, err := holdings(e, e.me, space)
 		var harnesses []string
+		var open map[string]int64
 		var a2a *string
+		if err == nil && agents {
+			open, err = e.api.OpenSessions(e.ctx, space.Name)
+		}
 		if err == nil && agents {
 			var listed []v1.Harness
 			listed, err = e.api.Harnesses(e.ctx)
@@ -179,7 +187,7 @@ func (l *listing) load() tea.Cmd {
 				a2a = a2aOf(e, h.agents[0])
 			}
 		}
-		return toMsg{l, listingLoaded{held: h, harnesses: harnesses, a2a: a2a, err: err}}
+		return toMsg{l, listingLoaded{held: h, open: open, harnesses: harnesses, a2a: a2a, err: err}}
 	}
 }
 
@@ -286,7 +294,7 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			return lost(msg.err)
 		}
-		l.held, l.harnesses = msg.held, msg.harnesses
+		l.held, l.open, l.harnesses = msg.held, msg.open, msg.harnesses
 		if msg.a2a != nil {
 			l.env.a2a, l.env.a2aKnown = *msg.a2a, true
 		}
@@ -384,7 +392,7 @@ func (l *listing) ends() string {
 	at := l.list.index()
 	switch l.kind {
 	case agentsKind:
-		switch open := l.held.agents[at].OpenSessions; open {
+		switch open := l.open[l.held.agents[at].Name]; open {
 		case 0:
 			return ""
 		case 1:
@@ -456,22 +464,22 @@ func (l *listing) change(existing bool) tea.Cmd {
 	switch l.kind {
 	case providersKind:
 		if existing {
-			return l.open(providerForm(l.env, l.space, l.held.stores, &l.held.providers[at]))
+			return l.fills(providerForm(l.env, l.space, l.held.stores, &l.held.providers[at]))
 		}
-		return l.open(providerForm(l.env, l.space, l.held.stores, nil))
+		return l.fills(providerForm(l.env, l.space, l.held.stores, nil))
 	case serversKind:
 		if existing {
-			return l.open(serverForm(l.env, l.space, l.held.stores, &l.held.servers[at]))
+			return l.fills(serverForm(l.env, l.space, l.held.stores, &l.held.servers[at]))
 		}
-		return l.open(serverForm(l.env, l.space, l.held.stores, nil))
+		return l.fills(serverForm(l.env, l.space, l.held.stores, nil))
 	}
 	if existing {
-		return l.open(agentForm(l.env, l.space, l.held, l.harnesses, &l.held.agents[at], nil))
+		return l.fills(agentForm(l.env, l.space, l.held, l.harnesses, &l.held.agents[at], nil))
 	}
 	if len(l.held.providers) == 0 {
 		return told(noProviders)
 	}
-	return l.open(agentForm(l.env, l.space, l.held, l.harnesses, nil, nil))
+	return l.fills(agentForm(l.env, l.space, l.held, l.harnesses, nil, nil))
 }
 
 // fromFile picks a file of an agent, in YAML or JSON as aviary agents create
@@ -488,7 +496,7 @@ func (l *listing) fromFile() tea.Cmd {
 		if agent.Provider == "" && len(l.held.providers) == 0 {
 			return tea.Sequence(back, told(noProviders))
 		}
-		return tea.Sequence(back, l.open(agentForm(l.env, l.space, l.held, l.harnesses, nil, &agent)))
+		return tea.Sequence(back, l.fills(agentForm(l.env, l.space, l.held, l.harnesses, nil, &agent)))
 	}))
 }
 
@@ -517,8 +525,8 @@ func (l *listing) fill() {
 	case agentsKind:
 		for _, a := range l.held.agents {
 			open := ""
-			if a.OpenSessions > 0 {
-				open = strconv.Itoa(a.OpenSessions)
+			if count := l.open[a.Name]; count > 0 {
+				open = strconv.FormatInt(count, 10)
 			}
 			// The filter takes both what people call the agent and its name.
 			agent := called(a)
@@ -636,10 +644,16 @@ func (l *listing) capturing() bool { return l.confirming != nil || l.list.filter
 // providerOf returns the name of the agent's model provider, and serversOf those
 // of its MCP servers, in amber where the space has none of the name.
 func (h held) providerOf(a v1.Agent) string {
+	if h.agentsAlone {
+		return a.Provider
+	}
 	return named(a.Provider, namesOf(h.providers, providerName))
 }
 
 func (h held) serversOf(a v1.Agent) []string {
+	if h.agentsAlone {
+		return a.McpServers
+	}
 	names := make([]string, len(a.McpServers))
 	for i, name := range a.McpServers {
 		names[i] = named(name, namesOf(h.servers, serverName))
@@ -884,7 +898,7 @@ func (s *secretStores) title() string { return "Secret stores" }
 func (s *secretStores) init() tea.Cmd {
 	e, space := s.env, s.space
 	return func() tea.Msg {
-		h, err := holdings(e, space)
+		h, err := holdings(e, e.me, space)
 		return toMsg{s, listingLoaded{held: h, err: err}}
 	}
 }

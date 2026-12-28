@@ -128,7 +128,7 @@ func TestQueueIsolation(t *testing.T) {
 			if f, err := st.File(ctx, file); err != nil || f.TurnID != nil {
 				t.Fatalf("file after refusal: %+v, %v", f, err)
 			}
-			sessions, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, store.Listing{Limit: 2, Statuses: []string{"idle"}})
+			sessions, err := st.Sessions(ctx, everyone, []uuid.UUID{agent.ID}, store.Listing{Limit: 2, Statuses: []string{"idle"}})
 			if err != nil || len(sessions) != 1 || sessions[0].ID != session || !sessions[0].ActiveAt.Equal(before.ActiveAt) {
 				t.Fatalf("session after refusal: %+v, %v", sessions, err)
 			}
@@ -421,7 +421,7 @@ func TestConcurrentSenderLimit(t *testing.T) {
 	}
 	const limit = 2
 	first := one(sender, store.Limits{Queued: limit, QueuedPerSender: 100})
-	sessions, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, store.Listing{Limit: 10})
+	sessions, err := st.Sessions(ctx, everyone, []uuid.UUID{agent.ID}, store.Listing{Limit: 10})
 	if err != nil || len(sessions) != 1 || sessions[0].ID != first.SessionID {
 		t.Fatalf("sessions after refusals: %+v, %v", sessions, err)
 	}

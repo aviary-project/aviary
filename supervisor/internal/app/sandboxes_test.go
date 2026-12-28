@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
@@ -179,9 +178,8 @@ func TestSandboxesCallOnlyAgents(t *testing.T) {
 }
 
 // Where callers sign in, an agent calls agents as the sender of its turn,
-// with the sender's roles, while the sender's latest token lasts: also agents
-// of other spaces in which the sender has a role. A session that it opens is
-// the sender's.
+// with the sender's roles: also agents of other spaces in which the sender has
+// a role. A session that it opens is the sender's.
 func TestAgentsCallAsTheirSenders(t *testing.T) {
 	t.Parallel()
 	actors := authtest.New(t)
@@ -190,8 +188,8 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
 	s := i.supervisor()
 	i.make("team-b")
-	i.allow("default", store.RoleUser, "team-a")
-	i.allow("team-b", store.RoleUser, "team-b")
+	i.allow("default", store.RoleEditor, "team-a")
+	i.allow("team-b", store.RoleEditor, "team-b")
 	as := func(name string, claims map[string]any) string {
 		claims["sub"] = name
 		return people.TokenWith(t, claims)
@@ -232,16 +230,16 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 		t.Errorf("an agent's request under /v1 where callers sign in: %s, want forbidden", code)
 	}
 
-	// The administrator's agent cannot take over ali's session.
+	// The administrator's agent does not see ali's session.
 	given.Tell("finished", finished)
 	remote := s.remoteAs(caller, both)
 	eventually(t, "ali's task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
 	adminTurn, _, actor := begin(admin, "")
 	delegate := s.sandboxRemote(callee, actor)
-	if _, err := delegate.CancelTask(t.Context(), &a2a.CancelTaskRequest{ID: opened.ID}); !errors.Is(err, a2a.ErrUnauthorized) {
+	if _, err := delegate.CancelTask(t.Context(), &a2a.CancelTaskRequest{ID: opened.ID}); !errors.Is(err, a2a.ErrTaskNotFound) {
 		t.Fatalf("agent cancels ali's task as an administrator: %v", err)
 	}
-	if _, err := delegate.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: saying(opened.ContextID, "join"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}}); !errors.Is(err, a2a.ErrUnauthorized) {
+	if _, err := delegate.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: saying(opened.ContextID, "join"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}}); !errors.Is(err, a2a.ErrInvalidParams) {
 		t.Fatalf("agent writes in ali's session as an administrator: %v", err)
 	}
 	opened = tell(t, s.sandboxRemote(callee, actor), saying("", "hello from the administrator's turn"))
@@ -259,14 +257,6 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 	_, _, actor = begin(one, "")
 	if code := s.sandboxRequest(http.StatusNotFound, actor, "GET", "/a2a"+callee+"/.well-known/agent-card.json"); code != "not_found" {
 		t.Errorf("the agent of cal gets the card of an agent of team-b: %s, want not_found", code)
-	}
-
-	// Once the sender's token expires, the agent calls no one.
-	brief := as("bri", map[string]any{"groups": []string{"team-a", "team-b"}, "exp": time.Now().Add(2 * time.Second).Unix()})
-	_, _, actor = begin(brief, "")
-	time.Sleep(3 * time.Second)
-	if code := s.sandboxRequest(http.StatusForbidden, actor, "GET", "/a2a"+callee+"/.well-known/agent-card.json"); code != "forbidden" {
-		t.Errorf("the agent of a sender whose token expired: %s, want forbidden", code)
 	}
 }
 

@@ -112,10 +112,10 @@ it.
 
 | Role | Given by | Can |
 | --- | --- | --- |
-| Administrator | `auth.admins` | Create and delete spaces, do what an owner can in every space, cancel tasks, end or delete sessions, and read the whole [audit log](./observability.md#the-audit-log). |
-| Owner of a space | The space's [members](./spaces.md#who-uses-a-space) | Do what an editor can, decide who the space's members are, and read its [audit log](./observability.md#the-audit-log). |
-| Editor of a space | The space's members | Do what a user can, register, change and delete the space's agents, model providers, MCP servers and secret stores, and read who changed them. |
-| User of a space | The space's members | See the space's agents, model providers, MCP servers and secret stores, talk to the agents, and read all their sessions. |
+| Administrator | `auth.admins` | Create and delete spaces, do what an owner can in every space, and read the whole [audit log](./observability.md#the-audit-log). |
+| Owner of a space | The space's [members](./spaces.md#who-uses-a-space) | Do what an editor can, decide who the space's members are, stop and end everyone's sessions, and read the space's [audit log](./observability.md#the-audit-log). |
+| Editor of a space | The space's members | Do what a user can, see and change the space's agents, model providers, MCP servers and secret stores, and read who changed them and everyone's [sessions](#sessions). |
+| User of a space | The space's members | See the space's agents, talk to them, and read their own sessions. |
 
 A caller without a role in a space does not see it or anything in it. The
 API reference lists which requests each role may make: see
@@ -128,12 +128,13 @@ caller's token, and its roles.
 ## Sessions
 
 Only the session owner can send messages, answer requests, run commands
-and change workspace files. Administrators can also cancel tasks, stop
-background work, end sessions and delete their records.
+and change workspace files. The owners of its space can also cancel tasks,
+stop background work, end sessions and delete their records.
 
-A space's members can read and follow all sessions in the space.
-This includes files and output that an agent fetched with the owner's
-token. A turn's record identifies who answered or cancelled it.
+A space's editors and owners can read and follow all sessions in the space, and
+its users only their own. This includes files and output that an agent fetched
+with the session owner's token. A turn's record identifies who answered or
+cancelled it.
 
 Changing sign-in settings leaves session ownership intact. A session that was
 opened with a master key continues only with one. If you remove the identity
@@ -159,8 +160,7 @@ until it expires, sealed with the installation's
 [encryption key](./installation.md#encryption-keys). Of the tokens that a
 caller's requests bring, it is the one that was issued last. If people use
 several clients, the hosts must take the tokens of each. Without an
-encryption key, providers and servers cannot use users' tokens, and agents
-cannot call other agents.
+encryption key, providers and servers cannot use users' tokens.
 
 A turn can outlast its sender's token as long as one of their clients sends
 requests with newer ones. The app does so while it is open, even in a hidden
@@ -182,8 +182,10 @@ own instead.
 `securitySchemes`. Reading the card takes a credential too.
 
 **Agents** in sandboxes call other agents as the sender of their turn, with
-the sender's space roles. An administrator's agent cannot cancel another
-owner's tasks. Those calls need the sender's [token](#users-tokens) too.
+the sender's space roles, for up to 30 days after the sender last signed in:
+[`auth.signInDays`](../reference/configuration.md#sign-in) changes that. They
+see only the tasks of their own conversation, and cannot answer what a task
+asks.
 
 `GET /healthz`, `GET /readyz`, `GET /v1/auth` and the metrics port need no
 credential.
@@ -239,6 +241,7 @@ write the file instead: the command reads it for each request.
 
 The Supervisors log each request with its caller's `user` (subject) and
 `issuer`, or the name of the master key as its `credential`. A refused
-credential is logged with the reason, and of a key only how it begins. The
+credential is logged with the reason, and of a key only how it begins. For a
+request about someone else's session, `owner` is the ID of whose it is. The
 egress gateway's [log](./egress.md#the-log) names the sender of
 each turn in the same way.

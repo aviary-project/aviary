@@ -121,7 +121,7 @@ A key, a token or a header's value has one of these:
 
 | Field | The value is |
 | --- | --- |
-| `value` | This text, which whoever can read the resource sees. The space's members see it too, unless it is a token. |
+| `value` | This text, which whoever can read the resource sees. The space's editors see it too, unless it is a token. |
 | `secretRef: {name, key}` | Under the key of a Secret in the namespace, which [the Supervisors must be allowed to read](../operate/spaces.md#secrets). |
 | `storeRef: {name, key}` | Under the key of one of the space's secret stores. |
 

@@ -305,6 +305,18 @@ func (c *Client) ListSessions(ctx context.Context, q SessionQuery) ([]v1.Session
 	return listed.Sessions, c.do(ctx, http.MethodGet, path, nil, &listed)
 }
 
+// OpenSessions counts the sessions of each agent of the space, by its name, that have
+// not ended, of those that the caller sees.
+func (c *Client) OpenSessions(ctx context.Context, space string) (map[string]int64, error) {
+	var stats v1.SessionStats
+	err := c.do(ctx, http.MethodGet, "/v1/spaces/"+url.PathEscape(space)+"/sessions/stats", nil, &stats)
+	open := make(map[string]int64, len(stats.Agents))
+	for _, agent := range stats.Agents {
+		open[agent.Agent] = agent.Open
+	}
+	return open, err
+}
+
 func (c *Client) Session(ctx context.Context, id string) (v1.Session, error) {
 	var session v1.Session
 	return session, c.do(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id), nil, &session)

@@ -264,7 +264,8 @@ func installation() map[string]any {
 		"GET /v1/spaces":                      v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "user"}, team}},
 		"GET /v1/spaces/team-a/secret-stores": v1.SecretStores{SecretStores: []v1.SecretStore{vault}},
 		"POST /v1/spaces/team-a/secret-stores/vault/check":                     v1.SecretStoreCheck{Reached: true, Keys: []v1.SecretKey{{Key: "openai", Present: true}}},
-		"GET /v1/spaces/default/secret-stores":                                 v1.SecretStores{},
+		"GET /v1/spaces/team-a/sessions/stats":                                 v1.SessionStats{Agents: []v1.AgentSessionCounts{{Agent: "reviewer", SessionCounts: v1.SessionCounts{Open: 3}}}},
+		"GET /v1/spaces/default/sessions/stats":                                v1.SessionStats{},
 		"GET /v1/spaces/team-a/agents":                                         v1.Agents{Agents: []v1.Agent{reviewer}},
 		"GET /v1/spaces/team-a/model-providers":                                v1.Providers{Providers: []v1.Provider{models}},
 		"POST /v1/spaces/team-a/model-providers/models/check":                  v1.Check{Reached: true, Status: 200, Models: []string{"big", "small"}},
@@ -273,8 +274,6 @@ func installation() map[string]any {
 		"POST /v1/spaces/team-a/mcp-servers/check":                             v1.Check{Reached: true, Status: 200, Tools: []string{"search"}},
 		"GET /v1/spaces/team-a/mcp-servers":                                    v1.McpServers{McpServers: []v1.McpServer{docs}},
 		"GET /v1/spaces/default/agents":                                        v1.Agents{},
-		"GET /v1/spaces/default/model-providers":                               v1.Providers{},
-		"GET /v1/spaces/default/mcp-servers":                                   v1.McpServers{},
 		"GET /v1/harnesses":                                                    v1.Harnesses{Harnesses: []v1.Harness{{Name: "codex"}, {Name: "opencode"}}},
 		"GET /v1/spaces/team-a/agents/reviewer/sessions?limit=50&order=active": v1.Sessions{},
 		"GET /a2a/spaces/team-a/agents/reviewer/.well-known/agent-card.json": map[string]any{
@@ -338,27 +337,52 @@ func TestOpeningASpaceByName(t *testing.T) {
 	shows(t, a, `you see no space named "team-b"`)
 }
 
-// A member of a space sees what it holds, without the checks that only its
-// editors make.
-func TestAMemberSeesWhatASpaceHolds(t *testing.T) {
+// A user of a space sees its agents and their own sessions, and of what the agents
+// connect to only the names.
+func TestWhatAUserSeesOfASpace(t *testing.T) {
 	responses := installation()
-	helper, provider, server := reviewer, models, docs
-	helper.Space, provider.Space, server.Space = "default", "default", "default"
+	helper, now := reviewer, time.Now()
+	helper.Space = "default"
 	responses["GET /v1/spaces/default/agents"] = v1.Agents{Agents: []v1.Agent{helper}}
-	responses["GET /v1/spaces/default/model-providers"] = v1.Providers{Providers: []v1.Provider{provider}}
-	responses["GET /v1/spaces/default/mcp-servers"] = v1.McpServers{McpServers: []v1.McpServer{server}}
+	responses["GET /v1/spaces/default/agents/reviewer"] = helper
+	mine := v1.Sessions{Sessions: []v1.Session{{Owner: ada, ID: "s1", Space: "default", Agent: "reviewer", Title: "Mine", CreatedAt: now, ActiveAt: now}}}
+	responses["GET /v1/spaces/default/agents/reviewer/sessions?limit=50&order=active"] = mine
+	responses["GET /v1/spaces/default/sessions?limit=5&order=active"] = mine
+	responses["GET /v1/spaces/default/sessions?limit=50&order=active"] = mine
 	fake, api := serve(t, responses)
 	a := open(t, api, "default")
-	shows(t, a, "your role: user", "Agents            1    reviewer", "Model providers   1    models", "MCP servers       1    docs")
+	shows(t, a, "your role: user", "Agents            1    reviewer", "Sessions          yours, the last active first", "agents, sessions")
+	for _, without := range []string{"Model providers", "MCP servers", "Secret stores"} {
+		if strings.Contains(screenOf(a), without) {
+			t.Errorf("a user's menu has %s:\n%s", without, screenOf(a))
+		}
+	}
+	press(t, a, "p")
+	shows(t, a, "your role: user")
 	press(t, a, "a")
 	shows(t, a, "opencode", "big", "provider models", "docs")
-	press(t, a, "esc", "p")
-	shows(t, a, "https://models.example.com/v1", "key openai of the secret store", "x-team: a")
-	press(t, a, "esc", "m")
-	shows(t, a, "https://docs.example.com/mcp")
-	if strings.Contains(screenOf(a), "Status") || fake.called("POST /v1/spaces/default/model-providers/models/check") || fake.called("POST /v1/spaces/default/mcp-servers/docs/check") {
-		t.Errorf("a member checks what only the space's editors check:\n%s", screenOf(a))
+	press(t, a, "enter")
+	shows(t, a, "big of models · MCP: docs", "1 session goes on, 0 awake", "yours, those that go on")
+	press(t, a, "m")
+	shows(t, a, "yours, those that go on")
+	if text := screenOf(a); strings.Contains(text, "missing") || strings.Contains(text, "mine or all") {
+		t.Errorf("a user is told of what they do not see:\n%s", text)
 	}
+	press(t, a, "esc", "esc", "l")
+	shows(t, a, "Sessions", "yours, the last active first", "Mine")
+	for _, asked := range []string{"model-providers", "mcp-servers", "secret-stores"} {
+		if fake.called("GET /v1/spaces/default/" + asked) {
+			t.Errorf("asked for the %s, which only editors read", asked)
+		}
+	}
+}
+
+// Deleting an agent ends its sessions.
+func TestWhatEndsWithAnAgent(t *testing.T) {
+	_, api := serve(t, installation())
+	a := open(t, api, "team-a")
+	press(t, a, "a", "d")
+	shows(t, a, "Its 3 open sessions end at once")
 }
 
 // A caller without a token is told how to sign in.
@@ -1244,7 +1268,15 @@ func TestMineOrAllSessions(t *testing.T) {
 	}
 	press(t, a, "m")
 	press(t, a, "down", "x")
-	shows(t, a, "Refused: only the session's owner and administrators end it.")
+	shows(t, a, "Refused: only the session's owner and the owners of its space end it.")
+
+	owned := team
+	owned.Role = "owner"
+	responses["GET /v1/spaces"] = v1.Spaces{Spaces: []v1.Space{owned}}
+	_, api = serve(t, responses)
+	a = open(t, api, "team-a")
+	press(t, a, "a", "enter", "down", "x")
+	shows(t, a, `End the session "Hers" and delete its sandbox?`)
 }
 
 // A form that edits what was replaced since it was read keeps its answers.

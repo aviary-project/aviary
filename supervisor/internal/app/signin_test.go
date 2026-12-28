@@ -315,9 +315,8 @@ func (s *supervisor) sendAs(token, agent string, message *a2a.Message) (*a2a.Tas
 	return task, nil
 }
 
-// Where callers sign in, whoever has a role in a space talks to its agents and reads
-// the sessions of everyone there, and nobody else sees the space. Only the owner of a
-// session acts in it.
+// Where callers sign in, whoever has a role in a space talks to its agents, and nobody
+// else sees the space. Only the owner of a session acts in it, whoever else reads it.
 func TestRolesInSpaces(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
@@ -330,7 +329,7 @@ func TestRolesInSpaces(t *testing.T) {
 	as := func(name string, groups ...string) caller {
 		return caller{name, issuer.TokenWith(t, map[string]any{"sub": name, "groups": groups})}
 	}
-	admin, lead, member, other, stranger := as("ada", "aviary-admins"), as("lee", "team-a-leads"), as("mia", "team-a"), as("max", "team-a"), as("sam")
+	admin, lead, member, other, stranger := as("ada", "aviary-admins"), as("lee", "team-a-leads"), as("mia", "team-a"), as("max", "team-a-leads"), as("sam")
 
 	for _, test := range []struct {
 		caller
@@ -362,7 +361,7 @@ func TestRolesInSpaces(t *testing.T) {
 		t.Errorf("%s puts a provider into another space: %d %s, want 404 not_found", lead.name, status, code)
 	}
 
-	// Each member's session is its own.
+	// Each caller's session is its own.
 	answered := func(sent *a2a.Task) {
 		t.Helper()
 		given := s.service.TurnWith(t, string(sent.ID))
@@ -379,10 +378,10 @@ func TestRolesInSpaces(t *testing.T) {
 	answered(theirs)
 	// Listing without a context has the same read scope as GetTask.
 	for _, binding := range bindings {
-		client := s.remoteVia(agent, binding, bearing{member.token, httpClient.Transport})
+		client := s.remoteVia(agent, binding, bearing{other.token, httpClient.Transport})
 		page, err := client.ListTasks(t.Context(), &a2a.ListTasksRequest{PageSize: 1})
 		if err != nil || page.TotalSize != 2 || len(page.Tasks) != 1 || page.NextPageToken == "" {
-			t.Fatalf("%s: list both members' tasks: %+v, %v", binding, page, err)
+			t.Fatalf("%s: list the tasks of both: %+v, %v", binding, page, err)
 		}
 		token := page.NextPageToken
 		next, err := client.ListTasks(t.Context(), &a2a.ListTasksRequest{PageToken: token})
@@ -391,7 +390,7 @@ func TestRolesInSpaces(t *testing.T) {
 		}
 		unauthorized := s.remoteVia(agent, binding, bearing{stranger.token, httpClient.Transport})
 		if got, err := unauthorized.ListTasks(t.Context(), &a2a.ListTasksRequest{PageToken: token}); err == nil || got != nil {
-			t.Fatalf("%s: unauthorized listing with a member's page token: %+v, %v", binding, got, err)
+			t.Fatalf("%s: unauthorized listing with an editor's page token: %+v, %v", binding, got, err)
 		}
 	}
 	both := []string{theirs.ContextID, mine.ContextID}
@@ -400,7 +399,7 @@ func TestRolesInSpaces(t *testing.T) {
 		query string
 		want  []string
 	}{
-		{member, "", both}, {lead, "", both}, {admin, "", both},
+		{member, "", []string{mine.ContextID}}, {other, "", both}, {lead, "", both}, {admin, "", both},
 		{member, "?mine=true", []string{mine.ContextID}}, {other, "?mine=true", []string{theirs.ContextID}}, {lead, "?mine=true", nil},
 	} {
 		var listed v1.Sessions
@@ -484,8 +483,8 @@ func TestRolesInSpaces(t *testing.T) {
 		t.Errorf("%s turns a server on in the session of its own: status %d", lead.name, status)
 	}
 	var withTools v1.Session
-	if s.requestAs(member.token, "GET", "/v1/sessions/"+leads.ContextID, "", &withTools); !slices.Equal(withTools.McpServers, []string{"tools"}) {
-		t.Errorf("the servers that %s sees in the editor's session = %+v", member.name, withTools.McpServers)
+	if s.requestAs(other.token, "GET", "/v1/sessions/"+leads.ContextID, "", &withTools); !slices.Equal(withTools.McpServers, []string{"tools"}) {
+		t.Errorf("the servers that %s sees in the session of %s = %+v", other.name, lead.name, withTools.McpServers)
 	}
 
 	// Who reads a session reads the workspace of its sandbox, and who may
@@ -524,11 +523,11 @@ func TestRolesInSpaces(t *testing.T) {
 		return err == nil && last[before.ID].EndedAt != nil
 	})
 	var read v1.Session
-	if status, _ := s.requestAs(member.token, "GET", "/v1/sessions/"+before.ID.String(), "", &read); status != http.StatusOK || read.Owner != *store.Admin.Shown() {
-		t.Errorf("%s reads a session from before: status %d, owner %+v, want store.Admin", member.name, status, read.Owner)
+	if status, _ := s.requestAs(other.token, "GET", "/v1/sessions/"+before.ID.String(), "", &read); status != http.StatusOK || read.Owner != *store.Admin.Shown() {
+		t.Errorf("%s reads a session from before: status %d, owner %+v, want store.Admin", other.name, status, read.Owner)
 	}
-	if _, err := s.sendAs(member.token, agent, saying(before.ID.String(), "anyone there?")); !errors.Is(err, a2a.ErrUnauthorized) {
-		t.Errorf("%s sends to a session from before: %v, want permission denied", member.name, err)
+	if _, err := s.sendAs(other.token, agent, saying(before.ID.String(), "anyone there?")); !errors.Is(err, a2a.ErrUnauthorized) {
+		t.Errorf("%s sends to a session from before: %v, want permission denied", other.name, err)
 	}
 	if _, err := s.sendAs(admin.token, agent, saying(before.ID.String(), "anyone there?")); !errors.Is(err, a2a.ErrUnauthorized) {
 		t.Errorf("the administrator sends to a session from before: %v", err)
@@ -564,7 +563,7 @@ func TestRolesInSpaces(t *testing.T) {
 func TestSessionAnswersAndCancellation(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	i.allow("default", store.RoleUser, "team-a")
+	i.allow("default", store.RoleEditor, "team-a")
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
@@ -797,10 +796,9 @@ func TestUserTokens(t *testing.T) {
 	}
 }
 
-// Work goes on as its sender for as long as a client of theirs stays: of the
-// tokens that their requests bring, the one that was issued last counts, for
-// the calls of agents and the endpoints that take it alike. Nothing acts for a
-// person once it has expired, until they are back.
+// Of the tokens that a person's requests bring, the one that was issued last counts:
+// the endpoints that take the users' tokens get it until it expires, and the person's
+// agents have the names that it tells, also after that.
 func TestNewerTokensForWork(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
@@ -872,11 +870,14 @@ func TestNewerTokensForWork(t *testing.T) {
 	tell(t, s.remoteAs(parent, message), saying(sent.ContextID, "and this"))
 	acts("a window with an older token", alices, "alice's window", true)
 	// Alice administers nothing any more, as her newest token has it.
-	brief := token("alice", "brief token", -10, 6, "groups")
+	without := token("alice", "token without groups", -20, 900, "groups")
+	asks(without, true)
+	acts("a newer token without groups", alices, "alice's token without groups", false)
+	brief := token("alice", "brief token", -10, 6)
 	asks(brief, true)
-	acts("a newer token that ends sooner", alices, "alice's brief token", false)
+	acts("a newer token that ends sooner", alices, "alice's brief token", true)
 	time.Sleep(time.Until(at(6)))
-	acts("past the time of the newest", alices, "", false)
+	acts("past the time of the newest", alices, "", true)
 	// Any request will do.
 	s.requestAs(window, "GET", "/v1/spaces/default/agents", "", nil)
 	acts("a window that is still there", alices, "alice's window", true)
@@ -896,16 +897,17 @@ func TestNewerTokensForWork(t *testing.T) {
 func TestKeptTokenThatIsNoLongerTaken(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	actors := authtest.New(t)
-	i.config.SandboxAPI, i.config.MaxAgentDepth = sandboxURL, 2
-	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
+	host := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}
+	i.making.tokenHosts = []sandbox.Host{host}
 	s := i.supervisor()
 	issued := func(minutes int, audience string) string {
 		return issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}, "aud": []string{audience},
 			"iat": time.Now().Add(time.Duration(-minutes) * time.Minute).Unix()})
 	}
-	parent, child := s.delegationAgents(issued(0, "another"))
-	sent := tell(t, s.remoteAs(parent, issued(0, "another")), saying("", "work for hours"))
+	other := issued(0, "another")
+	s.createAs(other, "model-providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token"}`)
+	agent := s.createAs(other, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+	sent := tell(t, s.remoteAs(agent, other), saying("", "work for hours"))
 	given := i.service.TurnWith(t, string(sent.ID))
 	given.Tell("started", started)
 
@@ -917,19 +919,15 @@ func TestKeptTokenThatIsNoLongerTaken(t *testing.T) {
 	}
 	changed.people, changed.store = people, storetest.Open(t, i.database)
 	next := changed.supervisor()
-	call := func() error {
-		_, err := next.sandboxRemote(child, actors.Token(t, "actor/"+given.Sandbox, sandboxURL)).SendMessage(t.Context(),
-			&a2a.SendMessageRequest{Message: saying("", "help"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
-		return err
-	}
-	if err := call(); err == nil || !strings.Contains(err.Error(), "once they open Aviary or send a message") {
-		t.Fatalf("an agent calls with a token that is refused: %v", err)
-	}
-	if status, _ := next.requestAs(issued(1, "aviary"), "GET", "/v1/spaces/default/agents", "", nil); status != http.StatusOK {
+	before := issued(1, "aviary")
+	if status, _ := next.requestAs(before, "GET", "/v1/spaces/default/agents", "", nil); status != http.StatusOK {
 		t.Fatalf("GET the agents: status %d", status)
 	}
-	if err := call(); err != nil {
-		t.Errorf("an agent calls after its sender has come with a token that is taken: %v", err)
+	answer, err := next.gateway.FetchSecret(t.Context(), &credprovider.FetchSecretRequest{
+		Uri: gateway.ModelKey(host), ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + given.Sandbox,
+	})
+	if value := string(answer.GetOpaqueBytes()); err != nil || value != before {
+		t.Errorf("the model gets the token that is taken: %t, %v", value == before, err)
 	}
 }
 
@@ -948,8 +946,7 @@ func (l *tokenlessLog) Keep(ctx context.Context, name, value string, until time.
 }
 
 // An event log that cannot keep a token fails no request, and is not asked
-// again for each. A message is refused, whose turn could not act for its
-// sender.
+// again for each.
 func TestTokensThatCannotBeKept(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
@@ -969,10 +966,6 @@ func TestTokensThatCannotBeKept(t *testing.T) {
 	if asked := log.asked.Load(); asked != 1 {
 		t.Errorf("the event log was asked %d times to keep one token, want once", asked)
 	}
-	if _, err := s.sendAs(alice, agent, saying("", "hello")); err == nil {
-		t.Error("took a message whose turn has no token")
-	}
-	log.down.Store(false)
 	tell(t, s.remoteAs(agent, alice), saying("", "hello"))
 }
 

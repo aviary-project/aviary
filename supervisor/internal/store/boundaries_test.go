@@ -100,10 +100,6 @@ func TestFinishTurnRecord(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(session.Usage, want) {
 			t.Fatalf("session usage: %+v %v", session.Usage, err)
 		}
-		agent, err := st.AgentUsage(ctx, turn.AgentID)
-		if err != nil || !reflect.DeepEqual(agent, want) {
-			t.Fatalf("agent usage: %+v %v", agent, err)
-		}
 	}
 	other := st.another()
 	behind := st.queue(turn.SessionID)

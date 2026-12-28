@@ -28,12 +28,12 @@ create trigger providers_changed after insert or update or delete on providers
 create trigger mcp_servers_changed after insert or update or delete on mcp_servers
     for each row execute function aviary_notify_change('mcp_server', '', 'space_id', 'name');
 
--- Include the space in the deletion notice while the agent is still known.
+-- Tell whose session is gone, and from which space, while both are still known.
 -- +goose StatementBegin
 create function aviary_notify_session_deleted() returns trigger language plpgsql as $$
 begin
     perform pg_notify('aviary_changes', jsonb_build_object(
-        'kind', 'session', 'id', old.id,
+        'kind', 'session', 'id', old.id, 'owner', old.owner_id,
         'space', (select space_id from agents where agents.id = old.agent_id))::text);
     return null;
 end

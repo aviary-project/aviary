@@ -90,7 +90,7 @@ func (a *api) spacesShown(ctx context.Context, roles map[uuid.UUID]store.Role, s
 func (a *api) mayMakeSpaces(ctx context.Context) error {
 	switch {
 	case !callerOf(ctx).admin:
-		return errForbidden
+		return errOnlyAdmins
 	case !a.spaces.Editable:
 		return errOnlyDeclared
 	}
@@ -148,15 +148,18 @@ func (a *api) deleteSpace(w http.ResponseWriter, r *http.Request) error {
 }
 
 // spaceEvents streams what changes in the space, as server-sent events, each
-// as it is now: the space as the caller sees it, its agents, providers and
-// MCP servers, the sessions of its agents, and what of them is deleted. The
-// stream tells only what changes after it opens, so a client reads what it
-// shows after the stream opens, and again whenever it opens another. The
-// stream ends when the space is deleted or the caller loses its role in it,
-// when its life is over, when the client falls behind or changes may have
-// been missed, and when the Supervisor stops.
+// as it is now: the space as the caller sees it, its agents, its providers and
+// MCP servers to those who may read them, the sessions of its agents that the
+// caller sees, and what of them is deleted. The stream tells only what changes
+// after it opens, so a client reads what it shows after the stream opens, and
+// again whenever it opens another. The stream ends when the space is deleted or
+// gives the caller another role, when its life is over, when the client falls
+// behind or changes may have been missed, and when the Supervisor stops.
 func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.spaceAs(r, talk)
+	space, role, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), talk)
+	if err == nil {
+		err = a.allow(r.Context(), role, decision{space: space.ID, do: talk, had: &role})
+	}
 	if err != nil {
 		return err
 	}
@@ -164,7 +167,7 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 	defer stop()
 	// The watch begins before the response, once the store listens for
 	// changes, so that it has every change after what the client reads next.
-	watch := a.watching.addSpace(space.ID)
+	watch := a.watching.addSpace(space.ID, viewerWith(ctx, role), a.may(ctx, role, build) == nil)
 	defer a.watching.remove(watch)
 	if err := a.watching.untilListening(ctx); err != nil {
 		return err
@@ -191,15 +194,17 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 				return nil
 			}
 			if event.space != nil {
-				role, err := a.store.RoleIn(ctx, space.ID, callerOf(ctx).asMember())
-				if err != nil || a.may(ctx, role, talk) != nil {
+				now, err := a.store.RoleIn(ctx, space.ID, callerOf(ctx).asMember())
+				if err != nil || a.may(ctx, now, talk) != nil {
 					return nil
 				}
 				shown := *event.space
-				shown.Role = role.String()
+				shown.Role = now.String()
 				if event.data, err = json.Marshal(shown); err != nil {
 					return nil
 				}
+				// What the client has read so far can be too much, or too little.
+				event.last = now != role
 			}
 			if writeEvent(w, "", event) != nil || event.last {
 				return nil

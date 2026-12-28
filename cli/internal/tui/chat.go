@@ -468,7 +468,7 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 	case "esc":
 		return back
 	case "ctrl+x":
-		if !manages(s.env.me, s.session) {
+		if !manages(s.env.me, s.space, s.session) {
 			return nil
 		}
 		return s.cancel()
@@ -757,7 +757,7 @@ func (s *chatScreen) cancelTurn(b *turnBlock) tea.Cmd {
 
 // Prefer the running turn, then the newest queued message.
 func (s *chatScreen) cancelable() (*turnBlock, bool) {
-	if !manages(s.env.me, s.session) {
+	if !manages(s.env.me, s.space, s.session) {
 		return nil, false
 	}
 	var queued *turnBlock

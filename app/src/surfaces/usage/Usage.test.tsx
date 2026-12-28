@@ -7,10 +7,10 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
-import type { Asked, UsageStats } from "../../client/api.ts";
+import type { Asked, Role, UsageStats } from "../../client/api.ts";
 import { changed } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
-import { agents } from "../../example/installation.ts";
+import { agents, spaces } from "../../example/installation.ts";
 import { sessions } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
 import { readSettings } from "../../shell/settings.ts";
@@ -136,6 +136,29 @@ test("shows what was asked over a period, and what that was at each part of it",
   const read = within(page.getByRole("table")).getAllByRole("row");
   expect(read).toHaveLength(8);
   expect(read[3]!.textContent).toBe(`${name.format(day)}123312000`);
+});
+
+test("tells whoever builds the agents how much everyone uses them, and a user how much they do", async () => {
+  const read = async (role: Role) => {
+    spaces.find(({ name }) => name === "platform")!.role = role;
+    const { close } = open("/s/platform/overview");
+    const page = await usage();
+    await waitFor(() => expect(numbers(page)).not.toContain("—"));
+    const now = screen.getByRole("region", { name: "Sessions now" });
+    const found = {
+      title: page.getByRole("heading").textContent,
+      requests: Number(numbers(page)[0]),
+      open: Number(/\d+$/.exec(now.textContent)![0]),
+    };
+    close();
+    return found;
+  };
+  const builds = await read("editor");
+  const user = await read("user");
+  expect(builds.title).toBe("Usage");
+  expect(user.title).toBe("Your usage");
+  expect(user.requests).toBeLessThan(builds.requests);
+  expect(user.open).toBeLessThan(builds.open);
 });
 
 test("takes a period until now, or days of the calendar, which go along to an agent", async () => {

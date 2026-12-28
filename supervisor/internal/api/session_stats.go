@@ -9,22 +9,12 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// statsScope applies the same ownership and response rules to counts and
-// individual session summaries.
-func (a *api) statsScope(r *http.Request) (store.StatsScope, error) {
-	mine, err := queryBool(r, "mine")
-	if err != nil {
-		return store.StatsScope{}, err
-	}
-	return store.StatsScope{Caller: principalOf(r.Context()).ID, Mine: mine}, nil
-}
-
 func (a *api) recentSessions(w http.ResponseWriter, r *http.Request) error {
-	ids, err := a.sessionAgents(r)
+	viewer, ids, err := a.sessionAgents(r)
 	if err != nil {
 		return err
 	}
-	scope, err := a.statsScope(r)
+	mine, err := queryBool(r, "mine")
 	if err != nil {
 		return err
 	}
@@ -32,7 +22,7 @@ func (a *api) recentSessions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	rows, err := a.store.RecentSessions(r.Context(), ids, scope, limit)
+	rows, err := a.store.RecentSessions(r.Context(), viewer, ids, store.StatsScope{Mine: mine}, limit)
 	if err != nil {
 		return err
 	}
@@ -53,12 +43,12 @@ func (a *api) recentSessions(w http.ResponseWriter, r *http.Request) error {
 
 // sessionStats counts open sessions and, when asked, work in a time interval.
 func (a *api) sessionStats(w http.ResponseWriter, r *http.Request) error {
-	ids, err := a.sessionAgents(r)
+	viewer, ids, err := a.sessionAgents(r)
 	if err != nil {
 		return err
 	}
-	scope, err := a.statsScope(r)
-	if err != nil {
+	var scope store.StatsScope
+	if scope.Mine, err = queryBool(r, "mine"); err != nil {
 		return err
 	}
 	if scope.Since, err = statsTime(r, "since"); err != nil {
@@ -73,7 +63,7 @@ func (a *api) sessionStats(w http.ResponseWriter, r *http.Request) error {
 	if scope.Starts, err = statsStarts(r, scope.Since, scope.Until); err != nil {
 		return err
 	}
-	counted, err := a.store.SessionStats(r.Context(), ids, scope)
+	counted, err := a.store.SessionStats(r.Context(), viewer, ids, scope)
 	if err != nil {
 		return err
 	}

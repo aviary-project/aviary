@@ -23,7 +23,7 @@ import {
 } from "react";
 import { type Work, type WorkApproval, workOf } from "../../../client/api.ts";
 import { Panel } from "../../../shell/Panel.tsx";
-import { useApi, useMe } from "../../../shell/queries.ts";
+import { useApi, useMe, useSpace } from "../../../shell/queries.ts";
 import { actsIn, isMe, manages } from "../../../shell/roles.ts";
 import { useArrangement } from "../../../shell/workspace/arrangement.ts";
 import { CopyButton } from "../../../ui/CopyButton.tsx";
@@ -74,7 +74,7 @@ function SessionBackground({ id }: { id: string }) {
   const read = useInfiniteQuery(endedQuery(api, id));
   const pages = read.data?.pages ?? [];
   const all = once([...told, ...pages.flatMap((page) => page.work)]);
-  const stops = useStops(id, manages(me, session));
+  const stops = useStops(id, manages(me, useSpace(), session));
   const mine = actsIn(me, session);
   const { answer } = useWorkActions(id);
   const purposeOf = usePurposes(id);

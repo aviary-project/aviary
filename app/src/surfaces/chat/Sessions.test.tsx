@@ -1,20 +1,23 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { Principal } from "../../client/api.ts";
+import { again } from "../../client/events.ts";
 import { pacing, say } from "../../example/a2a.ts";
 import { changed, happened } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
-import { agents, me } from "../../example/installation.ts";
+import { agents, me, spaces } from "../../example/installation.ts";
 import { accessToken } from "../../example/provider.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
 import {
   device,
   filters,
+  hold,
   listWhich,
   listWhose,
   open,
+  openToAnyone,
   sidebar,
 } from "../../testing.tsx";
 
@@ -27,6 +30,8 @@ const jiwoo: Principal = {
 const fizz = sessions.find((other) => other.title === "Fizz buzz in Go")!;
 
 const paper = "Summarize the retrieval paper";
+
+const platform = () => spaces.find(({ name }) => name === "platform")!;
 
 // The example installation, the titles that the app gave sessions there, and
 // the sessions whose events it follows.
@@ -185,6 +190,79 @@ test("lists the person's own sessions, or everyone's, a page at a time", async (
   close();
   open("/s/platform/chat/new", { on });
   expect(await screen.findByText(/rate limiter/)).toBeTruthy();
+});
+
+test("has only their own sessions for whoever does not read those of everyone", async () => {
+  const user = userEvent.setup();
+  platform().role = "user";
+  // The person looked at those of everyone before.
+  const on = device();
+  on.settings.write("aviary.settings", '{"sessions":"all"}');
+  const { history } = open("/s/platform/chat/new", { on });
+  await screen.findByRole("region", { name: "Needs you" });
+  expect(screen.queryByText(/rate limiter/)).toBeNull();
+  const open_ = await filters(user);
+  expect(open_.queryByRole("radio", { name: "All" })).toBeNull();
+  expect(open_.getByRole("radio", { name: "Open" })).toBeTruthy();
+  await user.keyboard("{Escape}");
+
+  history.push("/s/platform/sessions");
+  const page = await screen.findByRole("region", { name: "Sessions" });
+  await within(page).findByText("Summarize last week's incident reports");
+  expect(within(page).queryByText(/rate limiter/)).toBeNull();
+  expect(within(page).queryByRole("radio", { name: "Everyone" })).toBeNull();
+  // That of another is none to them.
+  const other = sessions.find(({ title }) => /rate limiter/.test(title ?? ""))!;
+  history.push(`/s/platform/chat/${other.id}`);
+  expect(await screen.findByText("No such session")).toBeTruthy();
+});
+
+test("leaves the session of another once the person reads it no more", async () => {
+  const other = sessions.find(({ title }) => /rate limiter/.test(title ?? ""))!;
+  const { ms } = again;
+  again.ms = 1;
+  const ends = hold();
+  let opened = 0;
+  // The server ends the stream without a word, and refuses the next.
+  const send: Fetch = async (input, init) =>
+    String(input).endsWith(`/sessions/${other.id}/events`) && opened++ === 0
+      ? new Response(
+          new ReadableStream({
+            start: (stream) => void ends.pending.then(() => stream.close()),
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      : exampleFetch(input, init);
+  try {
+    open(`/s/platform/chat/${other.id}`, { send });
+    await screen.findByRole("region", { name: other.title! });
+    const failure = vi.fn();
+    const watcher = new MutationObserver(() => {
+      if (screen.queryByText("Could not load the session")) failure();
+    });
+    watcher.observe(document.body, { childList: true, subtree: true });
+    platform().role = "user";
+    ends.release();
+    expect(await screen.findByText("No such session")).toBeTruthy();
+    watcher.disconnect();
+    expect(failure).not.toHaveBeenCalled();
+  } finally {
+    again.ms = ms;
+  }
+});
+
+test("tells who else reads a chat, where people sign in", async () => {
+  const told = async (send?: Fetch) => {
+    const { close } = open("/s/payments/chat/new", { send });
+    await screen.findByRole("region", { name: "New chat" });
+    const line = screen.queryByText(/can read this chat$/)?.textContent;
+    close();
+    return line;
+  };
+  expect(await told()).toBe(
+    "Editors, owners and administrators can read this chat",
+  );
+  expect(await told(openToAnyone)).toBeUndefined();
 });
 
 test("keeps the sessions that the person pins at the top, whatever else the list has", async () => {

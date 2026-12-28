@@ -64,8 +64,7 @@ func (l LockedSpace) ReleaseAgent(ctx context.Context, space uuid.UUID, name str
 	return err
 }
 
-// Shown returns the space's agent as responses show it, but for what they tell of
-// its sessions.
+// Shown returns the space's agent as responses show it.
 func (a Agent) Shown(space Space) v1.Agent {
 	return v1.Agent{
 		Space: space.Name, Name: a.Name, DisplayName: a.DisplayName, Description: a.Description,
@@ -104,33 +103,6 @@ func (s *Store) AgentNames(ctx context.Context, ids ...uuid.UUID) (map[uuid.UUID
 		s.names.Store(row.ID, names[row.ID])
 	}
 	return names, nil
-}
-
-// OpenSessions returns the number of the sessions of each of the agents that
-// have not ended, keyed by agent ID. An agent without such sessions is not
-// in the map.
-func (s *Store) OpenSessions(ctx context.Context, agentIDs []uuid.UUID) (map[uuid.UUID]int, error) {
-	rows, err := s.queries.CountOpenSessions(ctx, agentIDs)
-	if err != nil {
-		return nil, err
-	}
-	open := make(map[uuid.UUID]int, len(rows))
-	for _, row := range rows {
-		open[row.AgentID] = int(row.Sessions)
-	}
-	return open, nil
-}
-
-// AgentUsage returns the sum of the token usage of the agent's sessions.
-func (s *Store) AgentUsage(ctx context.Context, agentID uuid.UUID) (Usage, error) {
-	row, err := s.queries.GetAgentUsage(ctx, agentID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Usage{}, nil
-	}
-	return Usage{
-		TotalTokens: row.TotalTokens, InputTokens: row.InputTokens, OutputTokens: row.OutputTokens,
-		ThoughtTokens: row.ThoughtTokens, CachedReadTokens: row.CachedReadTokens, CachedWriteTokens: row.CachedWriteTokens,
-	}, err
 }
 
 // DeleteAgent deletes the agent of the name in the space: from now on it is not

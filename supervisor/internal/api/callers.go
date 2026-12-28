@@ -2,8 +2,10 @@ package api
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/base64"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -33,6 +35,11 @@ type Callers struct {
 	// administrators among them, as members of spaces are named.
 	People *auth.People
 	Admins []string
+	// SignedInFor is how long after someone signed in last agents act for them.
+	SignedInFor time.Duration
+	// LookAgain is how often it is decided again whether a request that stays open may
+	// go on: every minute, unless it is set.
+	LookAgain time.Duration
 	// CLI is the client of one of the issuers with which command-line tools
 	// sign people in, or nil if the installation names none.
 	CLI *v1.AuthClient
@@ -44,14 +51,17 @@ type caller struct {
 	session    *store.Session
 	delegation store.Delegation
 	principal  store.Principal
-	// person is whom the token of the request names, if it has one, or else
-	// the one that is kept of the person for whom an agent acts.
+	// person is whom the token of the request names, if it has one, or else the
+	// person for whom an agent acts, as they signed in last.
 	person *auth.Caller
 	admin  bool
-	// key is the name of the master key that the request has, if it has one.
-	key string
+	// key is the name of the master key that the request has, if it has one, and
+	// secret the key.
+	key, secret string
 	// busy is set if the request found no place.
 	busy atomic.Bool
+	// reads is whose session the request is about, unless it is the caller's own.
+	reads atomic.Pointer[uuid.UUID]
 }
 
 // kind names the caller's kind in the log.
@@ -106,10 +116,10 @@ func callingSession(ctx context.Context) (store.Session, bool) {
 var (
 	errNoCredential = refusal(http.StatusUnauthorized, "unauthenticated",
 		"the request needs a bearer token that the API takes: one of the installation's identity providers, or a master key")
-	errForbidden       = refusal(http.StatusForbidden, "forbidden", "the caller may not do this")
-	errNoOneToActFor   = refusal(http.StatusForbidden, "forbidden", "the session owner does not match the installation's sign-in settings")
-	errSenderTokenGone = refusal(http.StatusForbidden, "forbidden",
-		"the token of the person for whom the agent works has expired: a new one comes once they open Aviary or send a message")
+	errOnlyAdmins    = refusal(http.StatusForbidden, "forbidden", "only the installation's administrators may do this")
+	errNoOneToActFor = refusal(http.StatusForbidden, "forbidden", "the session owner does not match the installation's sign-in settings")
+	errAwayTooLong   = refusal(http.StatusForbidden, "forbidden",
+		"the person for whom the agent works has not signed in for too long: they have to open Aviary or send a message")
 )
 
 func probe(r *http.Request) bool {
@@ -140,6 +150,9 @@ func (a *api) logged(next http.Handler) http.Handler {
 		}
 		if who.session != nil {
 			attributes = append(attributes, "session", who.session.ID, "root", who.session.RootID())
+		}
+		if owner := who.reads.Load(); owner != nil {
+			attributes = append(attributes, "owner", *owner)
 		}
 		if who.busy.Load() {
 			a.metrics.Busy()
@@ -267,7 +280,7 @@ func (a *api) authenticate(w http.ResponseWriter, r *http.Request, who *caller) 
 		// The app was there before people signed in. Whoever opens it now does.
 		return refuse(metrics.AppKey, "credential", name)
 	}
-	who.principal, who.admin, who.key = store.Admin, true, name
+	who.principal, who.admin, who.key, who.secret = store.Admin, true, name, token
 	return nil
 }
 
@@ -277,35 +290,63 @@ func (a *api) signIn(ctx context.Context, who *caller, person auth.Caller) error
 	if err != nil {
 		return err
 	}
-	who.principal, who.person = principal, &person
-	who.admin = slices.ContainsFunc(person.Names(), func(name string) bool { return slices.Contains(a.callers.Admins, name) })
+	who.principal, who.person, who.admin = principal, &person, a.administers(person)
 	return nil
 }
 
-// actFor has the request of an agent be the owner's, with the rights that the
-// owner has by now.
+// administers reports whether the person is one of the installation's administrators.
+func (a *api) administers(person auth.Caller) bool {
+	return slices.ContainsFunc(person.Names(), func(name string) bool { return slices.Contains(a.callers.Admins, name) })
+}
+
+// actFor has the request of an agent be the owner's of its session, who has the names
+// with which they signed in last, for a while after that. Their roles are those that
+// the names have by now.
 func (a *api) actFor(ctx context.Context, who *caller, owner uuid.UUID) error {
-	switch {
-	case owner == store.Admin.ID:
+	if owner == store.Admin.ID {
 		who.principal, who.admin = store.Admin, true
 		return nil
-	case !a.signingIn():
-		// Sign-in was turned off since the session was opened.
+	}
+	last, err := a.store.LastSignIn(ctx, owner, each(a.issuers(), func(issuer store.Issuer) string { return issuer.URL }))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		// Their provider is no longer one of the installation's.
 		return errNoOneToActFor
-	case a.secrets.Keys == nil:
-		return errSenderTokenGone
-	}
-	person, err := a.keptToken(ctx, owner)
-	if err != nil {
+	case err != nil:
 		return err
+	case time.Since(last.Issued) > a.callers.SignedInFor:
+		return errAwayTooLong
 	}
-	if err := a.signIn(ctx, who, person); err != nil {
-		return err
-	}
-	if who.principal.ID != owner {
-		return errSenderTokenGone
-	}
+	person := a.callers.People.At(auth.Caller{
+		Issuer: last.Issuer, Subject: last.Subject, Username: last.Username, Name: last.Name, Groups: last.Groups, Issued: last.Issued,
+	})
+	who.principal, who.person, who.admin = store.Principal{ID: owner, Kind: v1.KindPerson, Name: last.Name}, &person, a.administers(person)
 	return nil
+}
+
+// again returns the caller of a request that has gone on for a while as they are by now,
+// or why their credential no longer counts. The token of an identity provider counts
+// for as long as the request goes on: whoever sent it has another by the time that it
+// expires.
+func (a *api) again(ctx context.Context) (*caller, error) {
+	who := callerOf(ctx)
+	switch {
+	case who.session != nil:
+		_, err := a.store.SandboxCaller(ctx, who.session.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			err = errNoActiveWork
+		}
+		now := &caller{session: who.session}
+		if err == nil {
+			err = a.actFor(ctx, now, who.session.Owner)
+		}
+		return now, err
+	case who.key != "":
+		if name, err := a.callers.Master.Name(who.secret); err != nil || name == "" {
+			return nil, cmp.Or(err, error(errNoCredential))
+		}
+	}
+	return who, nil
 }
 
 // bearerProtocol begins the subprotocol in which a request that opens a

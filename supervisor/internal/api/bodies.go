@@ -59,12 +59,8 @@ func (a *api) readTurnBody(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	owner, _, err := a.store.TurnPosition(r.Context(), session.AgentID, turn)
-	if err != nil {
+	if _, err := a.store.TurnSeq(r.Context(), session.ID, turn); err != nil {
 		return err
-	}
-	if owner != session.ID {
-		return errNotFound
 	}
 	id := r.PathValue("body")
 	return a.sendBody(w, r, func(ctx context.Context, size, start, end int64) ([]byte, error) {

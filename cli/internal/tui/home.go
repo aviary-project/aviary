@@ -228,12 +228,22 @@ func ownsSession(me v1.Me, session v1.Session) bool {
 	return session.Owner.ID == me.ID
 }
 
-func manages(me v1.Me, session v1.Session) bool {
-	return me.Admin || ownsSession(me, session)
+// manages reports whether the caller may stop and end the session in the space.
+func manages(me v1.Me, space v1.Space, session v1.Session) bool {
+	return me.Admin || space.Role == "owner" || ownsSession(me, session)
 }
 
-// edits reports whether the caller may register what the space holds, but for what
-// only resources change: see refusal.
+// sessionsOf says which sessions of the space a list has, only the caller's own if mine.
+func sessionsOf(me v1.Me, space v1.Space, mine bool) string {
+	if edits(me, space) && !mine {
+		return "everyone's, "
+	}
+	return "yours, "
+}
+
+// edits reports whether the caller sees the sessions of everyone in the space and what its
+// agents connect to, and may register what the space holds, but for what only resources
+// change: see refusal.
 func edits(me v1.Me, space v1.Space) bool {
 	return me.Admin || space.Role == "editor" || space.Role == "owner"
 }

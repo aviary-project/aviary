@@ -91,17 +91,14 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	_, err = st.SessionsWithSandbox(ctx)
 	must("SessionsWithSandbox", err)
 	// The agent of the session has many sessions that have ended.
-	_, err = st.OpenSessions(ctx, []uuid.UUID{opened.AgentID})
-	must("OpenSessions", err)
-	_, err = st.AgentUsage(ctx, opened.AgentID)
-	must("AgentUsage", err)
 	yes, no := true, false
+	viewer := store.Viewer{Owner: ada, Everyone: true}
 	for _, ended := range []*bool{nil, &no, &yes} {
 		for _, listing := range []store.Listing{
-			{Limit: 2}, {Owner: ada, Limit: 2}, {Order: store.LatestActiveFirst, Limit: 2}, {Owner: ada, Order: store.LatestActiveFirst, Limit: 2},
+			{Limit: 2}, {Mine: true, Limit: 2}, {Order: store.LatestActiveFirst, Limit: 2}, {Mine: true, Order: store.LatestActiveFirst, Limit: 2},
 		} {
 			listing.Ended = ended
-			_, err = st.Sessions(ctx, []uuid.UUID{opened.AgentID}, listing)
+			_, err = st.Sessions(ctx, viewer, []uuid.UUID{opened.AgentID}, listing)
 			must("Sessions", err)
 		}
 	}
@@ -111,12 +108,12 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 		{Order: store.LongestWaitingFirst, Limit: 2},
 		{Search: "a title", Ended: &no, Limit: 2},
 	} {
-		_, err = st.Sessions(ctx, []uuid.UUID{opened.AgentID}, listing)
+		_, err = st.Sessions(ctx, viewer, []uuid.UUID{opened.AgentID}, listing)
 		must("Sessions", err)
 	}
-	_, err = st.SessionStats(ctx, []uuid.UUID{opened.AgentID}, store.StatsScope{})
+	_, err = st.SessionStats(ctx, viewer, []uuid.UUID{opened.AgentID}, store.StatsScope{})
 	must("SessionStats", err)
-	_, err = st.RecentSessions(ctx, []uuid.UUID{opened.AgentID}, store.StatsScope{}, 20)
+	_, err = st.RecentSessions(ctx, viewer, []uuid.UUID{opened.AgentID}, store.StatsScope{}, 20)
 	must("RecentSessions", err)
 	_, err = st.SandboxCounts(ctx)
 	must("SandboxCounts", err)
@@ -260,7 +257,7 @@ func checkTaskPage(t *testing.T, st supervisor, session store.Session, states []
 	t.Helper()
 	const limit = 2
 	page, err := st.History(ctx, session.ID, store.HistoryQuery{
-		Limit: limit, Tasks: &store.TaskList{AgentID: session.AgentID, States: states}, Messages: true,
+		Limit: limit, Tasks: &store.TaskList{Viewer: everyone, AgentID: session.AgentID, States: states}, Messages: true,
 	})
 	if err != nil {
 		t.Fatal(err)

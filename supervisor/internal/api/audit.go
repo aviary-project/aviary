@@ -40,7 +40,7 @@ func auditedKinds() []string {
 // to administrators.
 func (a *api) wholeAudit(w http.ResponseWriter, r *http.Request) error {
 	if !callerOf(r.Context()).admin {
-		return errForbidden
+		return errOnlyAdmins
 	}
 	return a.respondAudit(w, r, uuid.Nil, auditedKinds())
 }

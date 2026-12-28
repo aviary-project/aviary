@@ -227,10 +227,11 @@ func TestCommandsWhereCallersSignIn(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
 	i.allow("default", store.RoleUser, "team-a")
+	i.allow("default", store.RoleEditor, "team-a-leads")
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
-	reader := issuer.TokenWith(t, map[string]any{"sub": "max", "groups": []string{"team-a"}})
+	reader := issuer.TokenWith(t, map[string]any{"sub": "max", "groups": []string{"team-a-leads"}})
 	s.createAs(admin, "model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
 	agent := s.createAs(admin, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
 	owning := s.remoteAs(agent, owner)
@@ -278,7 +279,7 @@ func TestCommandsWhereCallersSignIn(t *testing.T) {
 		t.Errorf("an administrator's command: status %d", status)
 	}
 	if status := echoes(nil, offering(reader)); status != http.StatusForbidden {
-		t.Errorf("the command of another member of the space: status %d, want 403", status)
+		t.Errorf("the command of someone who reads the session: status %d, want 403", status)
 	}
 	if status := echoes(nil); status != http.StatusUnauthorized {
 		t.Errorf("a command without a token: status %d, want 401", status)

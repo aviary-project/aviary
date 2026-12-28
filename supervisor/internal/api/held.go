@@ -68,12 +68,10 @@ type held[T, S any] struct {
 	opens func(values *credentials.Opener, ctx context.Context, space store.Space, given T) error
 	put   func(locked store.LockedSpace, ctx context.Context, given T) (T, error)
 	drop  func(locked store.LockedSpace, ctx context.Context, space uuid.UUID, name string) error
-	// shown returns the ones of the space as a list shows them, listed the
-	// response with them, and alone what a response that shows only one has
-	// besides, if that is not nil.
+	// shown returns the ones of the space as responses show them, and listed the
+	// response that lists them.
 	shown  func(a *api, ctx context.Context, space store.Space, all []T) ([]S, error)
 	listed func([]S) any
-	alone  func(a *api, ctx context.Context, one T, shown *S) error
 	// lists lists them in place of the above, unless it is nil.
 	lists func(a *api, ctx context.Context, space store.Space, all []T) (any, error)
 	// dropped is called after one is deleted, unless it is nil.
@@ -150,11 +148,6 @@ func (k held[T, S]) get(a *api, w http.ResponseWriter, r *http.Request) error {
 	shown, err := k.shown(a, r.Context(), space, []T{one})
 	if err != nil {
 		return err
-	}
-	if k.alone != nil {
-		if err := k.alone(a, r.Context(), one, &shown[0]); err != nil {
-			return err
-		}
 	}
 	updated, _ := k.facts(one)
 	w.Header().Set("ETag", v1.ETag(updated))
@@ -337,7 +330,7 @@ func (a *api) spaceAs(r *http.Request, do act) (store.Space, error) {
 func (a *api) spaceFor(ctx context.Context, from holdings, name string, do act) (store.Space, store.Role, error) {
 	space, role, err := from.SpaceFor(ctx, name, callerOf(ctx).asMember())
 	if err == nil {
-		err = a.may(ctx, role, do)
+		err = a.allow(ctx, role, decision{space: space.ID, do: do})
 	}
 	if errors.Is(err, store.ErrNotFound) || err == errNotFound {
 		err = noSpace(name)

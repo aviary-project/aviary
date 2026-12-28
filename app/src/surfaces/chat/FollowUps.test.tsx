@@ -12,6 +12,7 @@ import {
 } from "../../example/background.ts";
 import { happened } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
+import { spaces } from "../../example/installation.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import { hold, open } from "../../testing.tsx";
 
@@ -607,6 +608,7 @@ test("sends an answer again only if the harness did not take it in time", async 
 
 test("shows what background work asks to those who may not answer", async () => {
   tickets().owner = { id: "jiwoo", kind: "person", name: "Jiwoo Han" };
+  spaces.find(({ name }) => name === "support")!.role = "editor";
   open(`/s/support/chat/${tickets().id}`);
   const asked = await screen.findByRole("group", {
     name: "Waits for an answer",

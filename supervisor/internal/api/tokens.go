@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"net/http"
@@ -49,12 +50,13 @@ func (k *keptTokens) replaces(person uuid.UUID, token auth.Caller) bool {
 }
 
 // keepTokens keeps the token of each person who sends a request, if it is
-// newer than the one kept. So their work goes on as them, with the rights that
-// they have by then, for as long as a client of theirs stays, and no longer
-// than its last token. No request fails because its token could not be kept.
+// newer than the one kept, for the endpoints that take the users' tokens. An
+// agent has none: it calls with that of its sandbox. No request fails because
+// its token could not be kept.
 func (a *api) keepTokens(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if who := callerOf(r.Context()); a.bringsToken(r.Context()) && a.kept.replaces(who.principal.ID, *who.person) {
+		who := callerOf(r.Context())
+		if brings := who.person != nil && who.session == nil && a.secrets.Keys != nil; brings && a.kept.replaces(who.principal.ID, *who.person) {
 			ctx, cancel := context.WithTimeout(r.Context(), keepWait)
 			if err := a.keepToken(ctx); err != nil {
 				slog.WarnContext(ctx, "keep the token of a request", "error", err)
@@ -65,19 +67,11 @@ func (a *api) keepTokens(next http.Handler) http.Handler {
 	})
 }
 
-// bringsToken reports whether the request has a token of its sender's that can
-// be kept. An agent has none: it calls with the one that is kept.
-func (a *api) bringsToken(ctx context.Context) bool {
-	who := callerOf(ctx)
-	return who.person != nil && who.session == nil && a.secrets.Keys != nil
-}
-
 // keepToken keeps the token of the request, sealed. While it lasts, the egress
 // gateway puts it into the requests of the person's turns to the endpoints
-// that take it, and agents call agents as the person. Each window of a person
-// has a token of its own, so one that was issued before the one kept is passed
-// over, unless that one is no longer good: the provider's keys or the
-// installation's settings may have changed.
+// that take it. Each window of a person has a token of its own, so one that was
+// issued before the one kept is passed over, unless that one is no longer good:
+// the provider's keys or the installation's settings may have changed.
 func (a *api) keepToken(ctx context.Context) error {
 	person, token := principalOf(ctx).ID, callerOf(ctx).person
 	if kept, err := a.keptToken(ctx, person); err == nil && token.IssuedBefore(kept) {
@@ -90,15 +84,12 @@ func (a *api) keepToken(ctx context.Context) error {
 	return a.events.KeepToken(ctx, person, sealed, token.Expiry)
 }
 
-// keptToken returns the caller whom the kept token of the person names, or
-// errSenderTokenGone if none is kept that the API would take.
+// keptToken returns whom the kept token of the person names, or an error if none is
+// kept that the API would take.
 func (a *api) keptToken(ctx context.Context, person uuid.UUID) (auth.Caller, error) {
 	sealed, found, err := a.events.Token(ctx, person)
-	switch {
-	case err != nil:
-		return auth.Caller{}, err
-	case !found:
-		return auth.Caller{}, errSenderTokenGone
+	if err != nil || !found {
+		return auth.Caller{}, cmp.Or(err, store.ErrNotFound)
 	}
 	token, err := a.secrets.Keys.Open(sealed, store.TokenPlace(person))
 	if err != nil {
@@ -107,7 +98,6 @@ func (a *api) keptToken(ctx context.Context, person uuid.UUID) (auth.Caller, err
 	caller, err := a.callers.People.Caller(ctx, token)
 	if err != nil {
 		slog.InfoContext(ctx, "kept token refused", "person", person, "error", err)
-		return auth.Caller{}, errSenderTokenGone
 	}
-	return caller, nil
+	return caller, err
 }

@@ -47,6 +47,10 @@ type change struct {
 	name string
 }
 
+// within is where a change was: the space, if the store told it, or the session of
+// background work. owner is that of a session that is gone.
+type within struct{ id, owner uuid.UUID }
+
 // told is an event as a stream writes it: its name and its data. A stream
 // ends after an event that is last. A space's stream tells the space of an event that
 // has one, with the role of the stream's caller.
@@ -85,10 +89,8 @@ type watching struct {
 	mu      sync.Mutex
 	watches map[*watch]struct{}
 	turns   map[uuid.UUID]map[chan struct{}]struct{}
-	// changed are the changes that are not told yet, with the sessions of
-	// those in a session, and the spaces of the others whose spaces the
-	// store told.
-	changed map[change]uuid.UUID
+	// changed are the changes that are not told yet.
+	changed map[change]within
 	// lost is set when changes may have been missed.
 	lost bool
 }
@@ -98,13 +100,20 @@ type watching struct {
 // client falls behind.
 type watch struct {
 	space, agent, session uuid.UUID
-	events                chan told
+	// Of a space, viewer is as whom the stream's caller looks at the sessions, and
+	// builds is set if the caller sees what the agents connect to.
+	viewer store.Viewer
+	builds bool
+	events chan told
 }
+
+// ofSpace reports whether the watch is of the space.
+func (w *watch) ofSpace(space uuid.UUID) bool { return w.session == uuid.Nil && w.space == space }
 
 func newWatching() *watching {
 	return &watching{
 		wake: make(chan struct{}, 1), listened: make(chan struct{}),
-		turns: make(map[uuid.UUID]map[chan struct{}]struct{}), watches: map[*watch]struct{}{}, changed: map[change]uuid.UUID{},
+		turns: make(map[uuid.UUID]map[chan struct{}]struct{}), watches: map[*watch]struct{}{}, changed: map[change]within{},
 	}
 }
 
@@ -130,9 +139,10 @@ func (w *watching) untilListening(ctx context.Context) error {
 	}
 }
 
-// addSpace begins a watch of the space.
-func (w *watching) addSpace(space uuid.UUID) *watch {
-	return w.add(&watch{space: space})
+// addSpace begins a watch of the space, for a caller who looks at its sessions as the
+// viewer, and sees what its agents connect to if builds.
+func (w *watching) addSpace(space uuid.UUID, viewer store.Viewer, builds bool) *watch {
+	return w.add(&watch{space: space, viewer: viewer, builds: builds})
 }
 
 // addSession begins a watch of the session of the agent.
@@ -214,11 +224,11 @@ func (w *watching) note(c store.Change) {
 	}
 	watched := len(w.watches) > 0
 	if watched {
-		noted, in := change{c.Kind, c.ID, c.Name}, c.Space
+		noted, in := change{c.Kind, c.ID, c.Name}, within{c.Space, c.Owner}
 		if c.Session != uuid.Nil {
-			in = c.Session
+			in.id = c.Session
 		}
-		if known := w.changed[noted]; known == uuid.Nil || in != uuid.Nil {
+		if known := w.changed[noted]; known.id == uuid.Nil || in.id != uuid.Nil {
 			w.changed[noted] = in
 		}
 	}
@@ -248,9 +258,9 @@ func (w *watching) signal() {
 	}
 }
 
-// take returns the changes noted since the last take, with their sessions or
-// spaces, and whether changes may have been missed meanwhile.
-func (w *watching) take() (map[change]uuid.UUID, bool) {
+// take returns the changes noted since the last take, and whether changes may
+// have been missed meanwhile.
+func (w *watching) take() (map[change]within, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	taken, lost := maps.Clone(w.changed), w.lost
@@ -320,14 +330,13 @@ func (a *api) tellChanges(ctx context.Context) {
 
 // tellChange reads what changed, once, and tells it to the streams that
 // watch it: the streams of its space, and those of a session that changed.
-// space is the space of what changed, if the store told it, or the session of
-// what changed in one.
-func (a *api) tellChange(ctx context.Context, c change, space uuid.UUID) error {
+func (a *api) tellChange(ctx context.Context, c change, in within) error {
+	space := in.id
 	switch c.kind {
 	case store.KindWork, store.KindApproval, outputKind:
-		return a.tellWork(ctx, c, space)
+		return a.tellWork(ctx, c, in.id)
 	case store.KindSession:
-		return a.tellSession(ctx, c.id, space)
+		return a.tellSession(ctx, c.id, in)
 	case store.KindSpace:
 		return a.tellSpace(ctx, c.id)
 	}
@@ -349,7 +358,7 @@ func (a *api) tellChange(ctx context.Context, c change, space uuid.UUID) error {
 		return err
 	}
 	for _, watch := range a.watching.matching(follow) {
-		if err := a.tellSession(ctx, watch.session, uuid.Nil); err != nil {
+		if err := a.tellSession(ctx, watch.session, within{}); err != nil {
 			return err
 		}
 	}
@@ -357,9 +366,9 @@ func (a *api) tellChange(ctx context.Context, c change, space uuid.UUID) error {
 }
 
 // tellHeld tells the streams of the space what has the name of the change there
-// now, or that nothing does.
+// now, or that nothing does, if their callers may read it.
 func tellHeld[T, S any](ctx context.Context, a *api, kind held[T, S], c change, spaceID uuid.UUID) error {
-	watches := a.watching.matching(func(watch *watch) bool { return watch.session == uuid.Nil && watch.space == spaceID })
+	watches := a.watching.matching(func(watch *watch) bool { return watch.ofSpace(spaceID) && (watch.builds || kind.reads == talk) })
 	if len(watches) == 0 {
 		return nil
 	}
@@ -388,24 +397,28 @@ func tellHeld[T, S any](ctx context.Context, a *api, kind held[T, S], c change, 
 	return nil
 }
 
-// tellSession reads the session and tells it to the streams of the session
-// and of its space. A session that is gone ends its streams, and the
-// streams of the space that it was in, if the store told it, are told so.
-func (a *api) tellSession(ctx context.Context, id, space uuid.UUID) error {
+// tellSession reads the session and tells it to the streams of the session,
+// and to those of its space whose callers see it. A session that is gone ends
+// its streams, and those of the space that it was in, if the store told that, are
+// told so.
+func (a *api) tellSession(ctx context.Context, id uuid.UUID, in within) error {
 	watches := a.watching.matching(func(watch *watch) bool { return watch.session == id })
+	ofSpace := func(space uuid.UUID, session store.Session) []*watch {
+		return a.watching.matching(func(watch *watch) bool { return watch.ofSpace(space) && watch.viewer.Sees(session) })
+	}
 	session, err := a.store.Session(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		for _, watch := range watches {
 			a.watching.end(watch)
 		}
-		if space == uuid.Nil {
+		if in.id == uuid.Nil {
 			return nil
 		}
 		gone, err := toldAs("deleted", v1.Deleted{Kind: store.KindSession, ID: id.String()})
 		if err != nil {
 			return err
 		}
-		for _, watch := range a.watching.matching(func(watch *watch) bool { return watch.session == uuid.Nil && watch.space == space }) {
+		for _, watch := range ofSpace(in.id, store.Session{ID: id, Owner: in.owner}) {
 			a.watching.send(watch, gone)
 		}
 		return nil
@@ -417,9 +430,7 @@ func (a *api) tellSession(ctx context.Context, id, space uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	watches = append(watches, a.watching.matching(func(watch *watch) bool {
-		return watch.session == uuid.Nil && watch.space == agent.Space
-	})...)
+	watches = append(watches, ofSpace(agent.Space, session)...)
 	if len(watches) == 0 {
 		return nil
 	}
@@ -443,7 +454,7 @@ func (a *api) tellSession(ctx context.Context, id, space uuid.UUID) error {
 // tellSpace tells the streams of the space that the space changed, or that
 // it is gone, after which they end.
 func (a *api) tellSpace(ctx context.Context, id uuid.UUID) error {
-	watches := a.watching.matching(func(watch *watch) bool { return watch.session == uuid.Nil && watch.space == id })
+	watches := a.watching.matching(func(watch *watch) bool { return watch.ofSpace(id) })
 	if len(watches) == 0 {
 		return nil
 	}

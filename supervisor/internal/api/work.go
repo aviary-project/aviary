@@ -512,10 +512,8 @@ func (a *api) listFollowUps(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	if owner, _, err := a.store.TurnPosition(ctx, session.AgentID, turn); err != nil {
+	if _, err := a.store.TurnSeq(ctx, session.ID, turn); err != nil {
 		return err
-	} else if owner != session.ID {
-		return errNotFound
 	}
 	var reservation pageReservation
 	defer reservation.freePage()

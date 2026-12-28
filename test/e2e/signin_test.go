@@ -181,6 +181,18 @@ func TestSignIn(t *testing.T) {
 	if status := requestAs(t, bob, "DELETE", "/v1/sessions/"+c.session, "", nil); status != http.StatusForbidden {
 		t.Errorf("bob ends the session of carol: status %d, want 403", status)
 	}
+	// To carol, there are no sessions but her own.
+	b := talkAs(t, bob, agent)
+	b.run("say hello")
+	if listed := sessionsOf(carol, agent, ""); !slices.Equal(listed, []string{c.session}) {
+		t.Errorf("carol lists the sessions %v, want hers alone", listed)
+	}
+	if status := requestAs(t, carol, "GET", "/v1/sessions/"+b.session, "", nil); status != http.StatusNotFound {
+		t.Errorf("carol gets the session of bob: status %d, want 404", status)
+	}
+	if tasks, err := remoteAs(t, carol, agent).ListTasks(ctx, &a2a.ListTasksRequest{ContextID: b.session}); err != nil || tasks.TotalSize != 0 {
+		t.Errorf("carol lists the tasks of bob's session: %+v, %v, want none", tasks, err)
+	}
 	administering := remoteAs(t, alice, agent)
 	listed, err := administering.ListTasks(ctx, &a2a.ListTasksRequest{ContextID: c.session, IncludeArtifacts: true})
 	if err != nil || len(listed.Tasks) != 1 {
@@ -292,15 +304,15 @@ func TestSignIn(t *testing.T) {
 				t.Errorf("carol lists sessions from before sign-in as hers: %v", mine)
 			}
 			var read v1.Session
-			if status := requestAs(t, carol, "GET", "/v1/sessions/"+sessions[0], "", &read); status != http.StatusOK || read.Owner.Kind != v1.KindAdmin {
-				t.Errorf("carol gets a session from before sign-in: status %d, owner %+v, want the administrator", status, read.Owner)
+			if status := requestAs(t, bob, "GET", "/v1/sessions/"+sessions[0], "", &read); status != http.StatusOK || read.Owner.Kind != v1.KindAdmin {
+				t.Errorf("bob gets a session from before sign-in: status %d, owner %+v, want the administrator", status, read.Owner)
 			}
 			if status := requestAs(t, "", "PUT", "/v1/sessions/"+sessions[0], `{"title": "from before"}`, nil); status != http.StatusOK {
 				t.Errorf("title a session from before sign-in with the master key: status %d, want 200", status)
 			}
-			for _, token := range []string{carol, alice} {
-				if status := requestAs(t, token, "PUT", "/v1/sessions/"+sessions[0], `{"title": "mine"}`, nil); status != http.StatusForbidden {
-					t.Errorf("title a session from before sign-in: status %d, want 403", status)
+			for token, want := range map[string]int{carol: http.StatusNotFound, bob: http.StatusForbidden, alice: http.StatusForbidden} {
+				if status := requestAs(t, token, "PUT", "/v1/sessions/"+sessions[0], `{"title": "mine"}`, nil); status != want {
+					t.Errorf("title a session from before sign-in: status %d, want %d", status, want)
 				}
 			}
 			break

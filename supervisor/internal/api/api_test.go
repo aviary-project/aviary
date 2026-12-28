@@ -15,7 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/metrics"
+	"aviary/supervisor/internal/store"
 )
 
 // patience is how long a test waits for what should happen. It leaves room for
@@ -73,5 +77,27 @@ func TestClientLeaves(t *testing.T) {
 	respond(httptest.NewRecorder(), http.StatusOK, func() {})
 	if !strings.Contains(logged.String(), "unsupported type") {
 		t.Errorf("a response that is no JSON is logged as %q", &logged)
+	}
+}
+
+// The log tells whose session a request is about that reads one of another.
+func TestLogOfWhomARequestReads(t *testing.T) {
+	var logged bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	a := &api{metrics: metrics.New(nil)}
+	for _, owner := range []store.Principal{alice, bob} {
+		logged.Reset()
+		a.logged(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			callerOf(r.Context()).principal = alice
+			asked := decision{do: talk, session: &store.Session{ID: uuid.New(), Owner: owner.ID}}
+			if err := a.allow(r.Context(), store.RoleEditor, asked); err != nil {
+				t.Fatal(err)
+			}
+		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/sessions/one", nil))
+		if tells := strings.Contains(logged.String(), "owner="+owner.ID.String()); tells != (owner == bob) {
+			t.Errorf("the log of alice's request about a session of %s: %s", owner.Name, &logged)
+		}
 	}
 }

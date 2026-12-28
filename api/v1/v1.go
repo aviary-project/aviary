@@ -428,12 +428,6 @@ type Agent struct {
 	// Look is how clients draw the agent, such as the name of a picture.
 	// The API keeps it as given.
 	Look string `json:"look,omitempty"`
-	// OpenSessions is how many of the agent's sessions have not ended. Only the
-	// list of agents and the request that reads one tell it.
-	OpenSessions int `json:"open_sessions,omitempty"`
-	// Usage is the sum of the usage of the agent's sessions. Only the request
-	// that reads one agent tells it.
-	Usage Usage `json:"usage,omitzero"`
 	// Declared is set if an Agent resource declares the agent, which is then
 	// changed only through that.
 	Declared  bool      `json:"declared,omitempty"`
@@ -527,8 +521,8 @@ type Session struct {
 	ParentSession string `json:"parent_session,omitempty"`
 	RootSession   string `json:"root_session,omitempty"`
 	// Owner opened the session, and is the only caller who can send messages
-	// or answer requests. Administrators can also cancel turns and end or
-	// delete the session.
+	// or answer requests. The owners of its space can also cancel turns and end
+	// or delete the session.
 	Owner Principal `json:"owner"`
 	// LastTurn is the session's newest turn.
 	LastTurn *Turn `json:"last_turn,omitempty"`

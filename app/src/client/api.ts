@@ -230,10 +230,6 @@ export interface Agent extends Registered {
   examples?: string[];
   // What it is drawn as, if one was picked.
   look?: string;
-  // How many of the agent's sessions have not ended, if any.
-  open_sessions?: number;
-  // What its sessions used, summed, where the agent is read alone.
-  usage?: Usage;
 }
 
 // What people call the agent.

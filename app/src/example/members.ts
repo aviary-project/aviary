@@ -199,7 +199,10 @@ function changed(space: Space) {
   )?.role;
   if (role || me.admin) {
     space.role = role;
-    return tell(space.name, "space", space);
+    return tell(space.name, "space", {
+      ...space,
+      owners: ownersOf(space.name),
+    });
   }
   spaces.splice(spaces.indexOf(space), 1);
   tell(space.name, "deleted", { kind: "space", name: space.name });

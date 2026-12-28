@@ -13,24 +13,27 @@ import (
 type act int
 
 const (
-	// talk is to see the space and what it holds, to talk to its agents, and
-	// everything in one's own sessions.
+	// talk is to see the space and its agents, to talk to them, and everything in one's
+	// own sessions.
 	talk act = iota
-	// readSessions is to read the sessions of everyone.
-	readSessions
-	// build is to change its agents, model providers, MCP servers and secret stores,
-	// and to read who changed them.
+	// build is to change its agents, model providers, MCP servers and secret stores, to
+	// see the last three, to read who changed them, and to read the sessions of everyone.
 	build
-	// run is to change its members, and to read all of its audit log.
+	// run is to change its members, to read all of its audit log, and to stop, end and
+	// delete the sessions of others.
 	run
 )
 
 // needs are the least roles that may do each. Administrators may do everything.
-var needs = [...]store.Role{talk: store.RoleUser, readSessions: store.RoleUser, build: store.RoleEditor, run: store.RoleOwner}
+var needs = [...]store.Role{talk: store.RoleUser, build: store.RoleEditor, run: store.RoleOwner}
 
 var (
 	errOnlyEditors = refusal(http.StatusForbidden, "forbidden", "only the editors and owners of the space may do this")
 	errOnlyOwners  = refusal(http.StatusForbidden, "forbidden", "only the owners of the space may do this")
+	// errNotOwner refuses to act in a session to a caller who may only read it, and
+	// errNotManaged to stop it.
+	errNotOwner   = refusal(http.StatusForbidden, "forbidden", "only the session's owner may do this")
+	errNotManaged = refusal(http.StatusForbidden, "forbidden", "only the session's owner and the owners of its space may do this")
 )
 
 // signingIn reports whether people sign in with an identity provider.
@@ -52,16 +55,86 @@ func (a *api) may(ctx context.Context, has store.Role, do act) error {
 	return errOnlyEditors
 }
 
-// mayIn refuses what the caller may not do in the space.
-func (a *api) mayIn(ctx context.Context, space uuid.UUID, do act) error {
-	if callerOf(ctx).admin {
-		return nil
+// viewerWith returns as whom the caller looks at the sessions of a space where it has the
+// role: whoever builds the agents reads those of everyone, and others their own. Whatever
+// the API tells of sessions, it tells as this decides.
+//
+// An agent sees no more than its own conversation of what its owner does, so that nobody
+// who gets a word into the conversation has it read the others.
+func viewerWith(ctx context.Context, has store.Role) store.Viewer {
+	who := callerOf(ctx)
+	if who.session != nil {
+		return store.Viewer{Owner: who.principal.ID, Agent: who.session}
 	}
-	role, err := a.store.RoleIn(ctx, space, callerOf(ctx).asMember())
+	return store.Viewer{Owner: who.principal.ID, Everyone: who.admin || has >= needs[build]}
+}
+
+// decision is what lets a request go on: that the caller may do something in a space,
+// and sees the session there, if the request is about one.
+type decision struct {
+	space   uuid.UUID
+	do      act
+	session *store.Session
+	// had is set for what goes on telling of the whole space: the caller's role there,
+	// which must stay the same.
+	had *store.Role
+}
+
+// allows refuses what the caller, who has the role in the space, may not do. Of a session
+// that the caller does not see, it does not tell that there is one.
+func (a *api) allows(ctx context.Context, has store.Role, asked decision) error {
+	if asked.session != nil && (a.may(ctx, has, talk) != nil || !viewerWith(ctx, has).Sees(*asked.session)) {
+		return errNotFound
+	}
+	err := a.may(ctx, has, asked.do)
+	switch {
+	case err != nil:
+		return err
+	case asked.had != nil && *asked.had != has && !callerOf(ctx).admin:
+		return errChanged
+	}
+	return nil
+}
+
+// allow has the request go on if allows does not refuse it, and remembers why.
+func (a *api) allow(ctx context.Context, has store.Role, asked decision) error {
+	if err := a.allows(ctx, has, asked); err != nil {
+		return err
+	}
+	if of := asked.session; of != nil && !a.owns(ctx, *of) {
+		callerOf(ctx).reads.Store(&of.Owner)
+	}
+	placeOf(ctx).remember(asked)
+	return nil
+}
+
+// still refuses a request that has gone on for a while if it would be refused by now:
+// it decides again all that allow did, for whoever the caller is by then.
+func (a *api) still(ctx context.Context) error {
+	who, err := a.again(ctx)
 	if err != nil {
 		return err
 	}
-	return a.may(ctx, role, do)
+	ctx = context.WithValue(ctx, callerKey{}, who)
+	for _, asked := range placeOf(ctx).remembered() {
+		role, err := a.roleIn(ctx, asked.space)
+		if err == nil {
+			err = a.allows(ctx, role, asked)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// roleIn returns the caller's role in the space, which is not looked up for an
+// administrator, who needs none.
+func (a *api) roleIn(ctx context.Context, space uuid.UUID) (store.Role, error) {
+	if callerOf(ctx).admin {
+		return store.NoRole, nil
+	}
+	return a.store.RoleIn(ctx, space, callerOf(ctx).asMember())
 }
 
 // spacesTo returns the spaces, in the order of their names, in which the caller may
@@ -88,8 +161,8 @@ func (a *api) owns(ctx context.Context, session store.Session) bool {
 	return session.Owner == principalOf(ctx).ID
 }
 
-// An agent calling on behalf of an administrator cannot stop other owners' work.
-func (a *api) mayManage(ctx context.Context, session store.Session) bool {
-	who := callerOf(ctx)
-	return a.owns(ctx, session) || (who.admin && who.session == nil)
+// mayManage reports whether the caller, who has the role in the session's space, may stop,
+// end and delete the session. An agent only does so with those of its owner.
+func (a *api) mayManage(ctx context.Context, has store.Role, session store.Session) bool {
+	return a.owns(ctx, session) || callerOf(ctx).session == nil && a.may(ctx, has, run) == nil
 }

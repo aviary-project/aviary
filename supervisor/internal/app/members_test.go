@@ -72,7 +72,7 @@ func (s *supervisor) statusOf(token, method, path, body, header, value string) i
 }
 
 // What each role may do in a space. Whoever has none there is not told that there is
-// such a space.
+// such a space. TestWhoSeesASession has what each may do with sessions.
 func TestWhatEachRoleMayDo(t *testing.T) {
 	t.Parallel()
 	const user, editor, owner, administrator = store.RoleUser, store.RoleEditor, store.RoleOwner, store.RoleOwner + 1
@@ -85,7 +85,6 @@ func TestWhatEachRoleMayDo(t *testing.T) {
 	agent := s.agentAs(admin)
 	s.createAs(admin, "mcp-servers", `{"name": "tools", "transport": "stdio", "command": "uvx"}`)
 	s.createAs(admin, "secret-stores", `{"name": "vault", "vault": {"address": "https://vault.example.com", "path": "team", "token": {"value": "a-token"}}}`)
-	session := "/v1/sessions/" + tell(t, s.remoteAs(agent, admin), saying("", "hello")).ContextID
 
 	const in = "/v1/spaces/default"
 	const ok, invalid, changed = http.StatusOK, http.StatusBadRequest, http.StatusPreconditionFailed
@@ -99,21 +98,17 @@ func TestWhatEachRoleMayDo(t *testing.T) {
 		{user, "GET", in + "/agents", ok},
 		{user, "GET", "/v1" + agent, ok},
 		{user, "GET", "/a2a" + agent + "/.well-known/agent-card.json", ok},
-		{user, "GET", in + "/model-providers", ok},
-		{user, "GET", in + "/model-providers/models", ok},
-		{user, "GET", in + "/mcp-servers", ok},
-		{user, "GET", in + "/mcp-servers/tools", ok},
-		{user, "GET", in + "/secret-stores", ok},
-		{user, "GET", in + "/secret-stores/vault", ok},
 		{user, "GET", in + "/events", ok},
 		{user, "GET", "/v1" + agent + "/sessions", ok},
 		{user, "GET", in + "/sessions?needs_response=true&q=review", ok},
 		{user, "GET", in + "/sessions/recent", ok},
 		{user, "GET", in + "/sessions/stats", ok},
-		{user, "GET", session, ok},
-		{user, "GET", session + "/turns", ok},
-		{user, "GET", session + "/calls", ok},
-		{user, "GET", session + "/events", ok},
+		{editor, "GET", in + "/model-providers", ok},
+		{editor, "GET", in + "/model-providers/models", ok},
+		{editor, "GET", in + "/mcp-servers", ok},
+		{editor, "GET", in + "/mcp-servers/tools", ok},
+		{editor, "GET", in + "/secret-stores", ok},
+		{editor, "GET", in + "/secret-stores/vault", ok},
 		{editor, "PUT", "/v1" + agent, changed},
 		{editor, "DELETE", "/v1" + agent, changed},
 		{editor, "PUT", in + "/agents/another", changed},

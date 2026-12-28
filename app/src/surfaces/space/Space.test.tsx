@@ -1,18 +1,28 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { tell } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
-import { providers } from "../../example/installation.ts";
+import { providers, spaces } from "../../example/installation.ts";
 import { accessToken } from "../../example/provider.ts";
 import type { Fetch } from "../../platform/platform.ts";
-import { cells, open, rows, sidebar } from "../../testing.tsx";
+import { open, rows, sidebar } from "../../testing.tsx";
 
 // The link to one of the pages of what the agents of a space connect to.
 const tab = (name: string) =>
   within(screen.getByRole("navigation", { name: "Connections" })).queryByRole(
     "link",
     { name },
+  );
+
+// Has the person build the agents of the space, whose connections only resources change.
+const onlyResources = (space: string) =>
+  Object.assign(
+    spaces.find(({ name }) => name === space)!,
+    {
+      role: "editor",
+      editable: ["agents"],
+    },
   );
 
 test("opens the settings of a space beside its name: what the person may do in it, and who owns it", async () => {
@@ -48,52 +58,49 @@ test("opens the settings of a space beside its name: what the person may do in i
   ).toBe("page");
 });
 
-test("shows a user what a space is, without what only its editors check", async () => {
-  const user = userEvent.setup();
-  const requests: string[] = [];
+test("shows a user what a space is, and not what its agents connect to", async () => {
+  const asked: string[] = [];
   const send: Fetch = (input, init) => {
-    requests.push(new URL(String(input)).pathname);
+    asked.push(new URL(String(input)).pathname);
     return exampleFetch(input, init);
   };
-  const first = open("/s/default/manage", { send });
+  const { history } = open("/s/default/manage", { send });
   const page = await screen.findByRole("region", { name: "Space settings" });
   expect(within(page).getByText("Name").parentElement!.textContent).toBe(
     "Namedefault",
   );
   expect(within(page).getByText("User")).toBeTruthy();
-  await user.click(sidebar().getByRole("link", { name: "Connections" }));
-  await screen.findByRole("region", { name: "Model providers" });
-  expect(tab("MCP servers")).toBeTruthy();
-  expect(tab("Secret stores")).toBeNull();
+  expect(sidebar().queryByRole("link", { name: "Connections" })).toBeNull();
+  // Nor does an address lead there.
+  for (const place of ["providers/openai", "mcp-servers", "secret-stores"]) {
+    history.push(`/s/default/manage/${place}`);
+    await waitFor(() =>
+      expect(history.location.pathname).toBe("/s/default/manage"),
+    );
+  }
 
-  // Where the space has a store, a member sees where it is and what names its
-  // keys, and does not check it.
-  first.close();
-  open("/s/support/manage/secret-stores", { send });
-  const stores = await screen.findByRole("region", { name: "Secret stores" });
-  expect(rows(stores).map(cells)).toEqual([
-    [
-      "vaulthttps://vault.example.com",
-      "secret/support/aviary",
-      expect.stringMatching(/^\d+ keys$/),
-      "—",
-    ],
-  ]);
+  // An agent names what it has, which leads nowhere.
+  history.push("/s/default/agents/assistant");
+  const agent = await screen.findByRole("region", { name: "assistant" });
   expect(
-    within(stores).queryByRole("link", { name: "New secret store" }),
-  ).toBeNull();
-  await user.click(within(stores).getByRole("link", { name: "vault" }));
-  const store = await screen.findByRole("region", { name: "vault" });
-  expect(within(store).getByText("support/aviary")).toBeTruthy();
-  expect(within(store).queryByRole("textbox")).toBeNull();
-  await user.click(within(store).getByText(/keys in use$/));
-  expect(
-    within(store)
-      .getAllByRole("listitem")
-      .map((key) => key.textContent),
-  ).toContain("openaiopenai");
+    within(agent).getByText("Model").nextElementSibling!.textContent,
+  ).toMatch(/ · anthropic$/);
+  expect(within(agent).queryByRole("link", { name: "anthropic" })).toBeNull();
   // The app asks for nothing that the server would refuse.
-  expect(requests.filter((path) => path.includes("check"))).toEqual([]);
+  expect(asked.filter((path) => /providers|servers|stores/.test(path))).toEqual(
+    [],
+  );
+});
+
+test("leaves what the agents connect to once the person does not build them any more", async () => {
+  const { history } = open("/s/platform/manage/providers");
+  await screen.findByRole("region", { name: "Model providers" });
+  const space = spaces.find(({ name }) => name === "platform")!;
+  space.role = "user";
+  act(() => tell("platform", "space", space));
+  await screen.findByRole("region", { name: "Space settings" });
+  expect(history.location.pathname).toBe("/s/platform/manage");
+  expect(sidebar().queryByRole("link", { name: "Connections" })).toBeNull();
 });
 
 test("lists the model providers of a space to its editors, with whether each answers", async () => {
@@ -168,22 +175,20 @@ test("lists the MCP servers of a space, with how many tools each lists or that i
   ).toEqual(["docs-search", "search"]);
 });
 
-test("shows the model providers of a space to its members, to read and not to change or check", async () => {
+test("shows the model providers that only resources change, to read and not to change", async () => {
   const user = userEvent.setup();
-  const requests: string[] = [];
-  const send: Fetch = (input, init) => {
-    requests.push(new URL(String(input)).pathname);
-    return exampleFetch(input, init);
-  };
-  const { history } = open("/s/default/manage", { send });
+  onlyResources("default");
+  const { history } = open("/s/default/manage");
   await screen.findByRole("region", { name: "Space settings" });
   await user.click(sidebar().getByRole("link", { name: "Connections" }));
   const list = await screen.findByRole("region", { name: "Model providers" });
-  expect(rows(list).map((row) => row.textContent)).toEqual([
-    "anthropichttps://api.anthropic.com/v1Stored secret1 agent—",
-    "localhttp://localhost:8000/v1No key1 agent—",
-    "openaihttps://api.openai.com/v1Stored secret1 agent—",
-  ]);
+  await waitFor(() =>
+    expect(rows(list).map((row) => row.textContent)).toEqual([
+      "anthropichttps://api.anthropic.com/v1Stored secret1 agent3 models",
+      "localhttp://localhost:8000/v1No key1 agent2 models",
+      "openaihttps://api.openai.com/v1Stored secret1 agent3 models",
+    ]),
+  );
   expect(within(list).queryByRole("link", { name: "New provider" })).toBeNull();
 
   // One opens to be read: a value in plain text as it is, and of the
@@ -207,7 +212,7 @@ test("shows the model providers of a space to its members, to read and not to ch
     expect(history.location.pathname).toBe("/s/default/manage/providers"),
   );
 
-  // Only the space's editors register one.
+  // Nobody registers one here.
   history.push("/s/default/manage/providers/-/new");
   await waitFor(() =>
     expect(history.location.pathname).toBe("/s/default/manage/providers"),
@@ -215,24 +220,25 @@ test("shows the model providers of a space to its members, to read and not to ch
   expect(
     screen.queryByRole("region", { name: "New model provider" }),
   ).toBeNull();
-  expect(requests.filter((path) => path.includes("check"))).toEqual([]);
 });
 
-test("shows the MCP servers of a space to its members: where each is with what its requests carry, or the command that runs it", async () => {
+test("shows the MCP servers that only resources change: where each is with what its requests carry, or the command that runs it", async () => {
   const user = userEvent.setup();
-  const requests: string[] = [];
-  const send: Fetch = (input, init) => {
-    requests.push(new URL(String(input)).pathname);
-    return exampleFetch(input, init);
-  };
-  const { history } = open("/s/support/manage/mcp-servers", { send });
+  onlyResources("support");
+  const { history } = open("/s/support/manage/mcp-servers");
   const list = await screen.findByRole("region", { name: "MCP servers" });
-  expect(rows(list).map((row) => row.textContent)).toEqual([
-    "browsernpx @example/browser—1 agentIn the sandbox",
-    "githubhttps://mcp.example.com/github1 header1 agent—",
-    "searchhttps://mcp.example.com/search1 header2 agents—",
-    "zendeskhttps://mcp.example.com/zendesk1 header2 agents—",
-  ]);
+  await waitFor(() =>
+    expect(rows(list).map((row) => row.textContent)).toEqual([
+      "browsernpx @example/browser—1 agentIn the sandbox",
+      "githubhttps://mcp.example.com/github1 header1 agent6 tools",
+      expect.stringMatching(
+        /^searchhttps:\/\/mcp.example.com\/search1 header2 agents\d tools?$/,
+      ),
+      expect.stringMatching(
+        /^zendeskhttps:\/\/mcp.example.com\/zendesk1 header2 agents\d tools?$/,
+      ),
+    ]),
+  );
   expect(within(list).queryByRole("link", { name: "New server" })).toBeNull();
 
   await user.click(within(list).getByRole("link", { name: /github/ }));
@@ -256,7 +262,6 @@ test("shows the MCP servers of a space to its members: where each is with what i
   await waitFor(() =>
     expect(history.location.pathname).toBe("/s/support/manage/mcp-servers"),
   );
-  expect(requests.filter((path) => path.includes("check"))).toEqual([]);
 });
 
 test("registers a model provider after a check, changes it unless someone else did first, and deletes it", async () => {
@@ -528,7 +533,8 @@ test("registers an MCP server at a URL or as a command, and deletes one, which i
   await user.click(within(asked).getByRole("button", { name: "Cancel" }));
 });
 
-test("follows a model provider that a member reads as the space's editors change it, and says once it is gone", async () => {
+test("follows a model provider that the person only reads as it changes, and says once it is gone", async () => {
+  onlyResources("default");
   const kept = providers.find(
     (provider) => provider.space === "default" && provider.name === "local",
   )!;
@@ -541,8 +547,8 @@ test("follows a model provider that a member reads as the space's editors change
     expect(has("URL")).toBe("http://localhost:8000/v1");
     expect(has("Key")).toBe("None");
 
-    // An editor of the space gives it another address, and a key in plain
-    // text, which the space's members read as it is.
+    // Its resource gives it another address, and a key in plain text, which is
+    // read as it is.
     const changed = {
       ...kept,
       url: "http://localhost:9000/v1",
