@@ -22,7 +22,7 @@ export const storesQuery = (api: Api, space: string) =>
     queryFn: ({ signal }) => api.secretStores(space).list(signal),
   });
 
-// The members of a space, whom its owners read.
+// The members of a space, whom its owners read, with the people with each role.
 export const membersQuery = (api: Api, space: string) =>
   queryOptions({
     queryKey: ["members", space],
@@ -58,7 +58,7 @@ export const serverQuery = (api: Api, space: string, name: string) =>
     gcTime: 0,
   });
 
-// A secret store and a member as they are when a form of them opens, likewise.
+// A secret store as it is when a form of it opens, likewise.
 export const storeQuery = (api: Api, space: string, name: string) =>
   queryOptions({
     queryKey: ["secret-store", space, name],
@@ -67,11 +67,19 @@ export const storeQuery = (api: Api, space: string, name: string) =>
     gcTime: 0,
   });
 
+// One member, with more of the people of a group than the list has. What reads the
+// list anew reads this one anew too.
 export const memberQuery = (api: Api, space: string, name: string) =>
   queryOptions({
-    queryKey: ["member", space, name],
+    queryKey: ["members", space, name],
     queryFn: ({ signal }) => api.members(space).read(name, signal),
-    staleTime: Infinity,
+  });
+
+// Whom a space can have for members, by a part of their names.
+export const candidatesQuery = (api: Api, space: string, sought: string) =>
+  queryOptions({
+    queryKey: ["candidates", space, sought],
+    queryFn: ({ signal }) => api.members(space).find(sought, signal),
     gcTime: 0,
   });
 

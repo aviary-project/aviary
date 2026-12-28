@@ -39,18 +39,13 @@ import {
   me,
   spaces,
 } from "./installation.ts";
+import { personOf } from "./members.ts";
 import { discount, draft, latency, rollout, signups } from "./surfaces.ts";
 
 const now = Date.now();
 const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
 
-const others: Principal[] = ["Jiwoo Han", "Minseo Park", "ci-bot"].map(
-  (name, index) => ({
-    id: `0e7a4c12-5b9d-4f60-8a31-${String(index).padStart(12, "0")}`,
-    kind: "person",
-    name,
-  }),
-);
+const others = ["jiwoo.han", "minseo.park", "ci-bot"].map(personOf);
 
 // A command that an agent ran, with what it printed.
 const run = (command: string, printed?: string): ToolCall => ({

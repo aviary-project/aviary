@@ -103,7 +103,7 @@ master key is an administrator.
 | `GET /v1/auth` | Anyone, without a credential. |
 | `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Every caller. `GET /v1/spaces` lists the spaces in which the caller has a role. |
 | Creating and deleting spaces, and removing a space's last owner or giving it another role | Administrators. |
-| A space's members: reading, adding, changing and removing them | The space's owners. |
+| A space's members: reading, adding, changing and removing them, and finding whom to add among everyone who has signed in | The space's owners. |
 | Agents, model providers, MCP servers and secret stores: reading and listing | The space's members. |
 | Agents, model providers, MCP servers and secret stores: registering, changing and deleting | The space's editors and owners. |
 | Checking a model provider, an MCP server or a secret store | The space's editors and owners. |

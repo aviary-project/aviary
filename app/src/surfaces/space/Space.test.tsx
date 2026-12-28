@@ -15,7 +15,7 @@ const tab = (name: string) =>
     { name },
   );
 
-test("opens the settings of a space beside its name: what it is, and what it has", async () => {
+test("opens the settings of a space beside its name: what the person may do in it, and who owns it", async () => {
   const user = userEvent.setup();
   const { history } = open("/s/platform/agents");
   await user.click(await screen.findByRole("combobox", { name: /platform/ }));
@@ -24,17 +24,22 @@ test("opens the settings of a space beside its name: what it is, and what it has
   expect(history.location.pathname).toBe("/s/platform/manage");
   const row = (name: string) =>
     within(page).getByText(name).parentElement!.textContent;
-  expect(row("Your role")).toMatch(/^Your roleYou can .*Editor$/);
+  expect(row("Your role")).toBe(
+    "Your roleBuilds the agents and connectionsEditor",
+  );
   expect(row("Created")).toBe("CreatedDec 1, 2026");
-  expect(row("Agents")).toBe("Agents28");
-  await waitFor(() => expect(row("Model providers")).toBe("Model providers4"));
-  await waitFor(() => expect(row("MCP servers")).toBe("MCP servers24"));
+  // Everyone knows whom to ask for more, and only they see who else uses it.
+  expect(
+    within(page)
+      .getAllByRole("listitem")
+      .map((owner) => owner.textContent),
+  ).toEqual(["platform-admins"]);
+  expect(within(page).queryByRole("link", { name: "Members" })).toBeNull();
 
-  // Who uses it is for its owners to know.
-  expect(within(page).queryByText("Members")).toBeNull();
-
-  // Its secret stores have a page of their own.
-  await user.click(within(page).getByRole("link", { name: "2" }));
+  // What it has is beside it.
+  await user.click(sidebar().getByRole("link", { name: "Connections" }));
+  await screen.findByRole("region", { name: "Model providers" });
+  await user.click(tab("Secret stores")!);
   await screen.findByRole("region", { name: "Secret stores" });
   expect(history.location.pathname).toBe("/s/platform/manage/secret-stores");
   expect(tab("Secret stores")!.getAttribute("aria-current")).toBe("page");
@@ -58,7 +63,6 @@ test("shows a user what a space is, without what only its editors check", async 
     "Namedefault",
   );
   expect(within(page).getByText("User")).toBeTruthy();
-  expect(await within(page).findByText("None")).toBeTruthy();
   await user.click(sidebar().getByRole("link", { name: "Connections" }));
   await screen.findByRole("region", { name: "Model providers" });
   expect(tab("MCP servers")).toBeTruthy();

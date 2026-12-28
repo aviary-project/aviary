@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -29,9 +30,16 @@ var members = held[store.Member, v1.Member]{
 	facts: func(member store.Member) (time.Time, bool) { return member.UpdatedAt, member.Resource != "" },
 	given: memberOf, check: spaces.Rules.CheckMember, settle: (*api).settleMember,
 	put: store.LockedSpace.PutMember, drop: store.LockedSpace.DeleteMember,
-	shown:  (*api).membersShown,
-	listed: func(all []v1.Member) any { return v1.Members{Members: all} },
+	shown: (*api).memberShown, lists: (*api).listMembers,
 }
+
+const (
+	// faces is how many people a list has at most of each group and each role, and
+	// alone of a group by itself.
+	faces, alone = 5, 100
+	// maxCandidates is how many users and how many groups a search finds at most.
+	maxCandidates = 8
+)
 
 // memberIn returns the name of the member that the path names.
 func memberIn(r *http.Request) (string, error) {
@@ -99,18 +107,104 @@ func (a *api) keepsAnOwner(ctx context.Context, from holdings, last store.Member
 	return errLastOwner
 }
 
-func (a *api) membersShown(ctx context.Context, space store.Space, all []store.Member) ([]v1.Member, error) {
+// issuers returns the identity providers of those who sign in, if they do.
+func (a *api) issuers() []store.Issuer {
+	if !a.signingIn() {
+		return nil
+	}
+	return each(a.callers.People.Issuers(), func(issuer auth.Issuer) store.Issuer { return store.Issuer{URL: issuer.URL, Prefix: issuer.Prefix} })
+}
+
+// listMembers lists all the members of the space, and the people with each role.
+func (a *api) listMembers(ctx context.Context, space store.Space, all []store.Member) (any, error) {
+	people, err := a.store.PeopleOf(ctx, space.ID, "", faces, a.issuers())
+	if err != nil {
+		return nil, err
+	}
+	shown, err := a.membersWith(ctx, space, all, people)
+	if err != nil {
+		return nil, err
+	}
+	roles := map[string]v1.People{}
+	for role := store.RoleUser; role <= store.RoleOwner; role++ {
+		roles[role.String()] = peopleShown(people[role.String()])
+	}
+	for _, member := range shown {
+		if member.User != "" && member.Person == nil {
+			role := roles[member.Role]
+			role.Count++
+			roles[member.Role] = role
+		}
+	}
+	return v1.Members{Members: shown, Roles: roles}, nil
+}
+
+// memberShown returns the one member of the space as responses show it.
+func (a *api) memberShown(ctx context.Context, space store.Space, one []store.Member) ([]v1.Member, error) {
+	people, err := a.store.PeopleOf(ctx, space.ID, one[0].Name, alone, a.issuers())
+	if err != nil {
+		return nil, err
+	}
+	return a.membersWith(ctx, space, one, people)
+}
+
+// membersWith returns the members of the space as responses show them, with the people
+// whom they are, by their names.
+func (a *api) membersWith(ctx context.Context, space store.Space, all []store.Member, people map[string]store.People) ([]v1.Member, error) {
 	added, err := a.principalsShown(ctx, each(all, func(member store.Member) uuid.UUID { return member.AddedBy })...)
 	return each(all, func(member store.Member) v1.Member {
 		shown := v1.Member{
-			Role: member.Role.String(), Person: member.Person.Shown(), Declared: member.Resource != "" && space.Declared, AddedBy: added[member.AddedBy],
+			Who: whoIs(member.Name, member.Person), Role: member.Role.String(), Declared: member.Resource != "" && space.Declared, AddedBy: added[member.AddedBy],
 			CreatedAt: member.CreatedAt, UpdatedAt: member.UpdatedAt,
 		}
-		if user, is := strings.CutPrefix(member.Name, v1.Users); is {
-			shown.User = user
-		} else {
-			shown.Group = strings.TrimPrefix(member.Name, v1.Groups)
+		of, some := people[member.Name]
+		if some {
+			shown.ActiveAt = &of.ActiveAt
+		}
+		switch {
+		case shown.Group != "":
+			theirs := peopleShown(of)
+			shown.People = &theirs
+		case some && shown.Person == nil:
+			// Whoever has the user name now.
+			shown.Person = of.Latest[0].Shown()
 		}
 		return shown
 	}), err
+}
+
+// whoIs returns the user or the group with the name of a member. person is zero unless
+// it is known who the user is.
+func whoIs(name string, person store.Principal) v1.Who {
+	if user, is := strings.CutPrefix(name, v1.Users); is {
+		return v1.Who{User: user, Person: person.Shown()}
+	}
+	return v1.Who{Group: strings.TrimPrefix(name, v1.Groups)}
+}
+
+func peopleShown(people store.People) v1.People {
+	return v1.People{Count: people.Count, Latest: each(people.Latest, func(person store.Principal) v1.Principal { return *person.Shown() })}
+}
+
+// candidates finds whom the space can have for members, by a part of their names, among
+// those who have signed in to the installation and their groups.
+func (a *api) candidates(w http.ResponseWriter, r *http.Request) error {
+	space, err := a.spaceAs(r, run)
+	if err != nil {
+		return err
+	}
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	if !utf8.ValidString(search) || strings.ContainsRune(search, 0) {
+		return invalid("q must be UTF-8 text without a null character")
+	}
+	var found []store.Candidate
+	if a.signingIn() {
+		if found, err = a.store.Candidates(r.Context(), space.ID, search, maxCandidates, a.issuers()); err != nil {
+			return err
+		}
+	}
+	respond(w, http.StatusOK, v1.Candidates{Candidates: each(found, func(one store.Candidate) v1.Candidate {
+		return v1.Candidate{Who: whoIs(one.Name, one.Person), People: one.People, Role: one.Role.String(), By: one.By}
+	})})
+	return nil
 }

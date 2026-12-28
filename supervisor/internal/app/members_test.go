@@ -134,6 +134,7 @@ func TestWhatEachRoleMayDo(t *testing.T) {
 		{owner, "GET", in + "/audit?kind=agents&kind=spaces", ok},
 		{owner, "GET", in + "/members", ok},
 		{owner, "GET", in + "/members/groups/users", ok},
+		{owner, "GET", in + "/candidates?q=a", ok},
 		{owner, "PUT", in + "/members/groups/users", changed},
 		{owner, "PUT", in + "/members/users/someone", changed},
 		{owner, "DELETE", in + "/members/groups/users", changed},
@@ -280,6 +281,72 @@ func each[T, S any](items []T, of func(T) S) iter.Seq[S] {
 				return
 			}
 		}
+	}
+}
+
+// The members of a space are told with who of them has signed in, everyone in it is told
+// who owns it, and its owners find whom to add.
+func TestWhoTheMembersAre(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	i.make("team-a")
+	s := i.supervisor()
+	admin, _ := groupTokens(t, issuer)
+	ada, ben := tokenOf(t, issuer, "1", "ada", "leads", "everyone"), tokenOf(t, issuer, "2", "ben", "everyone")
+	const at = "/v1/spaces/team-a"
+	for name, role := range map[string]string{"users/ada": "owner", "groups/everyone": "user", "groups/leads": "editor", "users/new": "editor"} {
+		if status, _ := s.requestAs(admin, "PUT", at+"/members/"+name, asRole(role), nil); status != http.StatusCreated {
+			t.Fatalf("add %s: status %d", name, status)
+		}
+	}
+	first, second := s.whoIs(ada), s.whoIs(ben)
+
+	var listed v1.Members
+	if status, _ := s.requestAs(ada, "GET", at+"/members", "", &listed); status != http.StatusOK || len(listed.Members) != 4 {
+		t.Fatalf("the members: status %d, %+v", status, listed)
+	}
+	members := map[string]v1.Member{}
+	for _, member := range listed.Members {
+		members[member.User+member.Group] = member
+	}
+	if one := members["ada"]; one.Person == nil || *one.Person != first || one.ActiveAt == nil || time.Since(*one.ActiveAt) > time.Minute || one.People != nil {
+		t.Errorf("ada = %+v", one)
+	}
+	if one := members["new"]; one.Person != nil || one.ActiveAt != nil {
+		t.Errorf("a user who has not signed in = %+v", one)
+	}
+	if one := members["everyone"]; one.People == nil || one.People.Count != 2 || len(one.People.Latest) != 2 || one.ActiveAt == nil {
+		t.Errorf("a group of two = %+v", one)
+	}
+	if one := members["leads"]; one.People == nil || one.People.Count != 1 || one.People.Latest[0] != first {
+		t.Errorf("a group of one = %+v", one)
+	}
+	// Ada owns the space, whatever her groups are there, and the one who has not signed
+	// in counts for one.
+	if roles := listed.Roles; roles["owner"].Count != 1 || roles["editor"].Count != 1 || len(roles["editor"].Latest) != 0 || roles["user"].Count != 1 || roles["user"].Latest[0] != second {
+		t.Errorf("the people with each role = %+v", listed.Roles)
+	}
+
+	var spaces v1.Spaces
+	s.requestAs(ben, "GET", "/v1/spaces", "", &spaces)
+	if len(spaces.Spaces) != 1 || len(spaces.Spaces[0].Owners) != 1 || spaces.Spaces[0].Owners[0].User != "ada" || *spaces.Spaces[0].Owners[0].Person != first {
+		t.Errorf("the space as a user sees it = %+v, want it owned by ada", spaces.Spaces)
+	}
+	told := s.followSpace(ben, "team-a")
+	if status, _ := s.requestAs(ada, "PUT", at+"/members/groups/leads", asRole("owner"), nil); status != http.StatusOK {
+		t.Fatalf("make the leads owners: status %d", status)
+	}
+	spaceTold(t, told, "space", func(space v1.Space) bool {
+		return space.Role == "user" && len(space.Owners) == 2 && space.Owners[0].Group == "leads"
+	})
+
+	var found v1.Candidates
+	if status, _ := s.requestAs(ada, "GET", at+"/candidates?q=be", "", &found); status != http.StatusOK || len(found.Candidates) != 1 ||
+		found.Candidates[0].User != "ben" || *found.Candidates[0].Person != second || found.Candidates[0].Role != "user" || found.Candidates[0].By != "groups/everyone" {
+		t.Errorf("whom be finds: status %d, %+v", status, found)
+	}
+	if status, code := s.refusedAs(ada, "GET", at+"/candidates?q=%00", ""); status != http.StatusBadRequest || code != "invalid_request" {
+		t.Errorf("a NUL character: %d %s, want 400 invalid_request", status, code)
 	}
 }
 
@@ -466,6 +533,15 @@ func TestDeclaredMembers(t *testing.T) {
 	apply(t, client, spaces.Members, "team-a", "leads", group("User", "people"))
 	says("leads", "True", "")
 	is("people", "user")
+	// A user is told as whoever has the user name now.
+	first := issuer.TokenWith(t, map[string]any{"sub": "k-1", "preferred_username": "kai", "iat": time.Now().Add(-time.Hour).Unix()})
+	s.whoIs(first)
+	apply(t, client, spaces.Members, "team-a", "kai", map[string]any{"role": "User", "user": "Kai"})
+	eventually(t, "kai is a member", func() bool { return s.roleIn(first, "team-a") == "user" })
+	next := s.whoIs(tokenOf(t, issuer, "k-2", "kai"))
+	if s.requestAs(admin, "GET", "/v1/spaces/team-a/members/users/kai", "", &read); read.User != "kai" || read.Person == nil || *read.Person != next || !read.Declared {
+		t.Errorf("the declared user = %+v, want the next kai", read)
+	}
 	remove(t, client, spaces.Members, "team-a", "everyone")
 	eventually(t, "the leads lose their role", func() bool { return s.roleIn(of("leads"), "team-a") == "" })
 	is("people", "user")

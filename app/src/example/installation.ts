@@ -5,15 +5,13 @@ import {
   kinds,
   type McpServer,
   type Me,
-  type Member,
-  memberName,
   type Principal,
   type Provider,
+  type Role,
   type SecretStore,
   type Space,
   type Value,
 } from "../client/api.ts";
-import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { issuer } from "./provider.ts";
 
 export const ada: Principal = {
@@ -29,14 +27,6 @@ export const me: Me = {
   user: "ada.kim",
   groups: ["engineering", "platform-leads"],
   admin: false,
-  roles: {
-    default: "user",
-    growth: "user",
-    payments: "owner",
-    platform: "editor",
-    research: "user",
-    support: "user",
-  },
 };
 
 // Every kind of what a space holds can be changed by hand.
@@ -47,20 +37,21 @@ const at = {
   updated_at: "2026-12-01T09:00:00Z",
 };
 
-export const spaces: Space[] = Object.entries(me.roles ?? {}).map(
-  ([name, role]) => ({ name, created_at: at.created_at, role, editable }),
-);
-
-// The members of each space: the groups of its name and, in payments, two people by
-// their user names, of whom one has not signed in yet.
-export const members: (Member & { space: string; name: string })[] = [
-  { space: "payments", user: "ada.kim", role: "owner", person: ada } as const,
-  { space: "payments", user: "mina.park", role: "user" } as const,
-  ...spaces.flatMap(({ name: space }) => [
-    { space, group: `${space}-leads`, role: "editor" } as const,
-    { space, group: space, role: "user" } as const,
-  ]),
-].map((member) => ({ ...member, name: memberName(member), ...at }));
+// The spaces, each with the role that the person has there.
+const given: Record<string, Role> = {
+  default: "user",
+  growth: "user",
+  payments: "owner",
+  platform: "editor",
+  research: "user",
+  support: "user",
+};
+export const spaces: Space[] = Object.entries(given).map(([name, role]) => ({
+  name,
+  created_at: at.created_at,
+  role,
+  editable,
+}));
 
 // The secret stores of the spaces that have one, of which the person edits two.
 // One has another besides.
@@ -349,31 +340,3 @@ export const providers: Provider[] = Object.entries(registered).flatMap(
 // The keys that the secret stores lack, of those that the spaces' values
 // name.
 export const missingKeys = ["pagerduty"];
-
-// Answers who the caller is and the spaces that they see, and creates and
-// deletes spaces for an administrator.
-export const introduce: Handler = (url, init) => {
-  const method = init?.method ?? "GET";
-  if (method === "GET") {
-    if (url.pathname === "/v1/me") return Response.json(me);
-    if (url.pathname === "/v1/spaces")
-      return Response.json({ spaces, editable: me.admin });
-    return null;
-  }
-  const asked = /^\/v1\/spaces\/([^/]+)$/.exec(url.pathname);
-  if (!asked) return null;
-  if (!me.admin) return forbidden();
-  const name = decodeURIComponent(asked[1]!);
-  const had = spaces.findIndex((space) => space.name === name);
-  if (method === "DELETE") {
-    if (had < 0) return notFound(`no space named "${name}"`);
-    if (spaces[had]!.declared)
-      return refused(409, "declared", "a Space resource declares the space");
-    spaces.splice(had, 1);
-    return new Response(null, { status: 204 });
-  }
-  if (had >= 0) return refused(412, "exists", "there is one of the name");
-  const space = { name, created_at: new Date().toISOString(), editable };
-  spaces.push(space);
-  return Response.json(space, { status: 201 });
-};

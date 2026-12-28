@@ -1,0 +1,39 @@
+.group,
+.absent {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+
+  &[data-large] {
+    width: 34px;
+    height: 34px;
+  }
+}
+
+.group {
+  border-radius: 7px;
+  background: var(--desk);
+  color: var(--ink-2);
+
+  &[data-large] {
+    border-radius: 10px;
+  }
+}
+
+.absent {
+  border: 1.5px dashed var(--ink-4);
+  border-radius: 50%;
+  color: var(--ink-3);
+  font: 600 10px/1 var(--sans);
+
+  &[data-large] {
+    font-size: 12px;
+  }
+}
+
+.faces {
+  display: flex;
+  gap: 3px;
+}

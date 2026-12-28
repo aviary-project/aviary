@@ -48,13 +48,13 @@ type change struct {
 }
 
 // told is an event as a stream writes it: its name and its data. A stream
-// ends after an event that is last. A space's stream tells an event that
-// tells the space as its caller sees it, from space.
+// ends after an event that is last. A space's stream tells the space of an event that
+// has one, with the role of the stream's caller.
 type told struct {
 	name  string
 	data  []byte
 	last  bool
-	space *store.Space
+	space *v1.Space
 }
 
 // toldAs returns the event of the name with the data.
@@ -451,7 +451,11 @@ func (a *api) tellSpace(ctx context.Context, id uuid.UUID) error {
 	var event told
 	switch {
 	case err == nil && space.DeletedAt == nil:
-		event = told{name: "space", space: &space}
+		shown, err := a.spacesShown(ctx, nil, space)
+		if err != nil {
+			return err
+		}
+		event = told{name: "space", space: &shown[0]}
 	case err == nil:
 		if event, err = toldAs("deleted", v1.Deleted{Kind: store.KindSpace, Name: space.Name}); err != nil {
 			return err

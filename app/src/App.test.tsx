@@ -2,7 +2,8 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, expect, test } from "vitest";
 import { exampleFetch } from "./example/fetch.ts";
-import { me, members, spaces } from "./example/installation.ts";
+import { me, spaces } from "./example/installation.ts";
+import { members } from "./example/members.ts";
 import { approve } from "./example/provider.ts";
 import type { Fetch } from "./platform/platform.ts";
 import {

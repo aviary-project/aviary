@@ -134,6 +134,17 @@ func (h holdings) Member(ctx context.Context, space uuid.UUID, name string) (Mem
 	return memberFrom(row.Member, row.Person, err)
 }
 
+// Owners returns the members who own the spaces, by the space.
+func (s *Store) Owners(ctx context.Context, spaces ...uuid.UUID) (map[uuid.UUID][]Member, error) {
+	rows, err := s.queries.ListOwners(ctx, spaces)
+	all, err := each(rows, err, func(row db.ListOwnersRow, err error) (Member, error) { return memberFrom(row.Member, row.Person, err) })
+	owners := map[uuid.UUID][]Member{}
+	for _, owner := range all {
+		owners[owner.Space] = append(owners[owner.Space], owner)
+	}
+	return owners, err
+}
+
 // PutMember adds the member to its space, or replaces the one of its name.
 func (l LockedSpace) PutMember(ctx context.Context, member Member) (Member, error) {
 	return put(ctx, l, member, l.Member, func() (Member, error) {

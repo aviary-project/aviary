@@ -70,6 +70,8 @@ create table identities (
 );
 
 create index identities_username on identities (issuer, username, issued_at);
+-- Who has signed in of a group.
+create index identities_groups on identities using gin (groups);
 
 -- What a member may do in its space. A later role may do all that an earlier one does.
 create type space_role as enum ('user', 'editor', 'owner');

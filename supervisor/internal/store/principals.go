@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
@@ -105,22 +106,108 @@ func (h holdings) PersonKnownAs(ctx context.Context, any []Username) (Principal,
 	return Principal(row), err
 }
 
+// Issuer is an identity provider, with the prefix with which the names of its users
+// and groups begin in the installation.
+type Issuer struct{ URL, Prefix string }
+
+// apart returns the URLs and the prefixes of the issuers.
+func apart(issuers []Issuer) (urls, prefixes []string) {
+	for _, one := range issuers {
+		urls, prefixes = append(urls, one.URL), append(prefixes, one.Prefix)
+	}
+	return urls, prefixes
+}
+
+// People are those who have signed in of some whom a space names: how many they are,
+// when one of them was active last, and who was.
+type People struct {
+	Count    int
+	ActiveAt time.Time
+	Latest   []Principal
+}
+
+// PeopleOf returns who has signed in of those whom the members of the space are, or of
+// only the member of the name if it is not empty: by the name of the member, and by the
+// name of the role that they have, in which everyone counts once, by the greatest. Of
+// each it returns the most who were active last.
+func (s *Store) PeopleOf(ctx context.Context, space uuid.UUID, name string, most int, issuers []Issuer) (map[string]People, error) {
+	urls, prefixes := apart(issuers)
+	rows, err := s.queries.PeopleOf(ctx, db.PeopleOfParams{SpaceID: space, Name: name, Most: int32(most), Issuers: urls, Prefixes: prefixes})
+	if err != nil {
+		return nil, err
+	}
+	var ids []uuid.UUID
+	for _, row := range rows {
+		ids = append(ids, row.Latest...)
+	}
+	principals, err := s.Principals(ctx, ids...)
+	people := make(map[string]People, len(rows))
+	for _, row := range rows {
+		of := People{Count: int(row.People), ActiveAt: row.ActiveAt}
+		for _, id := range row.Latest {
+			of.Latest = append(of.Latest, principals[id])
+		}
+		people[row.Whose] = of
+	}
+	return people, err
+}
+
+// Candidate is a user or a group, by the name of a member, whom a space can have for
+// one: the person, or how many people of the group have signed in, and the greatest role
+// that the space gives them already, by the member of the name By.
+type Candidate struct {
+	Name   string
+	Person Principal
+	People int
+	Role   Role
+	By     string
+}
+
+// Candidates finds whom the space can have for members, by a part of their names, among
+// those who have signed in and their groups: first the most of the users, and then the
+// most of the groups.
+func (s *Store) Candidates(ctx context.Context, space uuid.UUID, search string, most int, issuers []Issuer) ([]Candidate, error) {
+	urls, prefixes := apart(issuers)
+	people, err := s.queries.FindPeople(ctx, db.FindPeopleParams{SpaceID: space, Search: search, Most: int32(most), Issuers: urls, Prefixes: prefixes})
+	if err != nil {
+		return nil, err
+	}
+	groups, err := s.queries.FindGroups(ctx, db.FindGroupsParams{SpaceID: space, Search: search, Most: int32(most), Issuers: urls, Prefixes: prefixes})
+	if err != nil {
+		return nil, err
+	}
+	var found []Candidate
+	for _, row := range people {
+		found = append(found, Candidate{
+			Name: v1.Users + row.Username, Person: Principal{ID: row.PrincipalID, Kind: v1.KindPerson, Name: row.Name}, Role: RoleNamed(row.Role), By: row.By,
+		})
+	}
+	for _, row := range groups {
+		group := Candidate{Name: v1.Groups + row.Name, People: int(row.People), Role: RoleNamed(row.Role)}
+		if group.Role != NoRole {
+			group.By = group.Name
+		}
+		found = append(found, group)
+	}
+	return found, nil
+}
+
 // Principals returns the principals with the IDs, by ID. uuid.Nil has none.
 func (s *Store) Principals(ctx context.Context, ids ...uuid.UUID) (map[uuid.UUID]Principal, error) {
-	found := map[uuid.UUID]Principal{}
-	var unread []uuid.UUID
+	found, unread := map[uuid.UUID]Principal{}, map[uuid.UUID]bool{}
 	for _, id := range ids {
-		switch {
-		case id == Admin.ID:
+		switch id {
+		case uuid.Nil:
+		case Admin.ID:
 			found[id] = Admin
-		case id != uuid.Nil && !slices.Contains(unread, id):
-			unread = append(unread, id)
+		default:
+			unread[id] = true
 		}
 	}
 	if len(unread) == 0 {
 		return found, nil
 	}
-	rows, err := s.queries.GetPrincipals(ctx, unread)
+	rows, err := s.queries.GetPrincipals(ctx, slices.Collect(maps.Keys(unread)))
 	if err != nil {
 		return nil, err
 	}

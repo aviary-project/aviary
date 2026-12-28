@@ -2,7 +2,11 @@ package store_test
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -124,5 +128,128 @@ func TestMembersArePeople(t *testing.T) {
 		if person, err := st.PersonKnownAs(ctx, test.any); err != nil || person.ID != test.want {
 			t.Errorf("the person known as %+v = %+v, %v, want %s", test.any, person, err, test.want)
 		}
+	}
+}
+
+// issuers are the identity providers of the tests, of which one has a prefix.
+var issuers = []store.Issuer{{URL: "one"}, {URL: "two", Prefix: "Partner:"}}
+
+// named returns the names of the people, in their order.
+func named(people []store.Principal) string {
+	var names []string
+	for _, person := range people {
+		names = append(names, person.Name)
+	}
+	return strings.Join(names, ", ")
+}
+
+// Of the members of a space, people are told of each by its name, and of each role, in
+// which everyone counts once, by the greatest that they have.
+func TestPeopleOfMembers(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	team, other := storetest.Space(t, st.Store, "team"), storetest.Space(t, st.Store, "other")
+	at := func(minutes int) time.Time {
+		return time.Unix(1_700_000_000, 0).Add(time.Duration(minutes) * time.Minute)
+	}
+	signsIn := func(issuer, username string, minutes int, groups ...string) store.Principal {
+		t.Helper()
+		by := signingIn(issuer, username, username, 0, groups...)
+		by.Name, by.Issued = username, at(minutes)
+		return st.met(by)
+	}
+	ada := signsIn("one", "ada", 10, "leads", "everyone")
+	signsIn("one", "ben", 30, "everyone")
+	signsIn("one", "cho", 20, "leads", "everyone")
+	signsIn("two", "dee", 40, "leads", "Everyone")
+	signsIn("one", "eve", 50)
+
+	storetest.Put(t, st.Store, store.LockedSpace.PutMember, store.Member{Space: team.ID, Name: "users/ada", Role: store.RoleOwner, Person: ada})
+	st.member(team, "users/nobody", store.RoleEditor, "")
+	st.member(team, "users/partner:dee", store.RoleUser, "dee")
+	st.member(team, "groups/leads", store.RoleEditor, "")
+	st.member(team, "groups/everyone", store.RoleUser, "")
+	st.member(team, "groups/Partner:Everyone", store.RoleUser, "")
+	st.member(team, "groups/none", store.RoleUser, "")
+	st.member(other, "users/eve", store.RoleOwner, "")
+
+	told := func(name string, most int) []string {
+		t.Helper()
+		people, err := st.PeopleOf(ctx, team.ID, name, most, issuers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for whose, of := range people {
+			minutes := int(of.ActiveAt.Sub(at(0)).Minutes())
+			lines = append(lines, fmt.Sprintf("%s: %d, %d, %s", whose, of.Count, minutes, named(of.Latest)))
+		}
+		slices.Sort(lines)
+		return lines
+	}
+	same(t, "the people of the members", told("", 2), []string{
+		"editor: 1, 20, cho",
+		"groups/Partner:Everyone: 1, 40, dee",
+		"groups/everyone: 3, 30, ben, cho",
+		"groups/leads: 2, 20, cho, ada",
+		"owner: 1, 10, ada",
+		"user: 2, 40, dee, ben",
+		"users/ada: 1, 10, ada",
+		"users/partner:dee: 1, 40, dee",
+	})
+	same(t, "the people of one member", told("groups/everyone", 5), []string{"groups/everyone: 3, 30, ben, cho, ada", "user: 3, 30, ben, cho, ada"})
+
+	owners, err := st.Owners(ctx, team.ID, other.ID)
+	if err != nil || len(owners) != 2 || len(owners[team.ID]) != 1 || owners[team.ID][0].Person != ada || owners[other.ID][0].Name != "users/eve" {
+		t.Errorf("the owners = %+v, %v", owners, err)
+	}
+}
+
+// Whom a space can have for members is found by a part of their names among those who
+// have signed in, with the role that they have there already.
+func TestCandidates(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	team := storetest.Space(t, st.Store, "team")
+	signsIn := func(issuer, username, name string, after int, groups ...string) store.Principal {
+		t.Helper()
+		by := signingIn(issuer, username, username, after, groups...)
+		by.Name = name
+		return st.met(by)
+	}
+	signsIn("one", "hana.yoon", "Hana Yoon", 0, "oncall", "change-advisory")
+	signsIn("one", "jiwoo.han", "Jiwoo", 20, "oncall")
+	signsIn("two", "han", "Han 100%", 10, "Change")
+	ada := signsIn("one", "ada", "Ada Kim", 30, "change-advisory", "oncall")
+	storetest.Put(t, st.Store, store.LockedSpace.PutMember, store.Member{Space: team.ID, Name: "users/ada", Role: store.RoleUser, Person: ada})
+	st.member(team, "groups/oncall", store.RoleEditor, "")
+	st.member(team, "users/jiwoo.han", store.RoleEditor, "jiwoo")
+
+	for search, want := range map[string][]string{
+		"HAN": {
+			"users/partner:han, Han 100%, 0, , ", "users/hana.yoon, Hana Yoon, 0, editor, groups/oncall", "users/jiwoo.han, Jiwoo, 0, editor, users/jiwoo.han",
+			"groups/change-advisory, , 2, , ", "groups/Partner:Change, , 1, , ",
+		},
+		"ada k":    {"users/ada, Ada Kim, 0, editor, groups/oncall"},
+		"oncall":   {"groups/oncall, , 3, editor, groups/oncall"},
+		"partner:": {"users/partner:han, Han 100%, 0, , ", "groups/Partner:Change, , 1, , "},
+		"%":        {"users/partner:han, Han 100%, 0, , "},
+		"nobody":   nil,
+	} {
+		found, err := st.Candidates(ctx, team.ID, search, 5, issuers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var told []string
+		for _, one := range found {
+			told = append(told, fmt.Sprintf("%s, %s, %d, %s, %s", one.Name, one.Person.Name, one.People, one.Role, one.By))
+		}
+		same(t, "who is found by "+search, told, want)
+	}
+	if found, err := st.Candidates(ctx, team.ID, "", 1, issuers); err != nil || len(found) != 2 || found[0].Name != "users/ada" || found[1].Name != "groups/oncall" {
+		t.Errorf("who is found by nothing = %+v, %v, want who was active last and the greatest group", found, err)
+	}
+	if found, err := st.Candidates(ctx, team.ID, "han", 5, issuers[:1]); err != nil || len(found) != 3 {
+		t.Errorf("who is found of one issuer = %+v, %v", found, err)
 	}
 }

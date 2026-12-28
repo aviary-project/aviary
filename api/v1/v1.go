@@ -123,6 +123,9 @@ type Space struct {
 	// Role is the caller's role in the space, "user", "editor" or "owner", or empty
 	// for an administrator without one.
 	Role string `json:"role,omitempty"`
+	// Owners are the members who own the space, whom to ask for what the caller may
+	// not do.
+	Owners []Who `json:"owners,omitempty"`
 }
 
 // SecretStore is a secret store of a space, whose keys the values of the space's
@@ -189,16 +192,27 @@ type Spaces struct {
 	Editable bool `json:"editable,omitempty"`
 }
 
-// Member is a person or a service with a role in a space, by the user name, or a
-// group whose people have the role.
-type Member struct {
+// Who is a user or a group, as spaces name them for members.
+type Who struct {
+	// User is the user name of a person or a service, in lowercase.
 	User  string `json:"user,omitempty"`
 	Group string `json:"group,omitempty"`
+	// Person is who the user is, once they signed in.
+	Person *Principal `json:"person,omitempty"`
+}
+
+// Member is a user with a role in a space, or a group whose people have the role.
+// Whoever gets the user name of its person after them is not the member, unless a
+// resource declares it.
+type Member struct {
+	Who
 	// Role is "user", "editor" or "owner".
 	Role string `json:"role"`
-	// Person is who the user is, once they signed in. Whoever gets the user name
-	// after them is not the member, unless a resource declares it.
-	Person *Principal `json:"person,omitempty"`
+	// People are those of a group who have signed in.
+	People *People `json:"people,omitempty"`
+	// ActiveAt is when the user, or someone of the group, got a token last, which
+	// their clients do anew while they are in use.
+	ActiveAt *time.Time `json:"active_at,omitempty"`
 	// Declared is set if a Member resource declares the member, which is then changed
 	// and removed only there.
 	Declared bool `json:"declared,omitempty"`
@@ -206,6 +220,12 @@ type Member struct {
 	AddedBy   *Principal `json:"added_by,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"updated_at"`
+}
+
+// People are some people: how many they are, and those who were active last.
+type People struct {
+	Count  int         `json:"count"`
+	Latest []Principal `json:"latest"`
 }
 
 // Users and Groups begin the names of members, in the paths of the API and in the
@@ -219,6 +239,26 @@ const (
 // names, the groups first.
 type Members struct {
 	Members []Member `json:"members"`
+	// Roles are the people with each role, by the role. Everyone counts once, by the
+	// greatest role that they have, and so does a user who has not signed in yet.
+	Roles map[string]People `json:"roles"`
+}
+
+// Candidate is a user or a group whom a space can have for a member.
+type Candidate struct {
+	Who
+	// People is how many of the group have signed in.
+	People int `json:"people,omitempty"`
+	// Role is the greatest role that the space gives them already, and By the name of
+	// the member by which it does, such as groups/leads.
+	Role string `json:"role,omitempty"`
+	By   string `json:"by,omitempty"`
+}
+
+// Candidates is the response that finds whom a space can have for members, the users
+// first.
+type Candidates struct {
+	Candidates []Candidate `json:"candidates"`
 }
 
 // Header is a header of the requests to a model provider or an MCP server.

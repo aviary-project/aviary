@@ -1,333 +1,309 @@
-import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import {
-  Link,
-  linkOptions,
-  Navigate,
-  notFound,
-  useNavigate,
-  useParams,
-} from "@tanstack/react-router";
+import { useSuspenseQuery } from "@tanstack/react-query";
+import { Link, Navigate, Outlet, useParams } from "@tanstack/react-router";
+import { Plus, UserMinus } from "lucide-react";
 import { useState } from "react";
-import {
-  type Member,
-  type MemberDraft,
-  memberName,
-  type Role,
-  roles,
-  type Versioned,
-} from "../../client/api.ts";
+import { type Member, memberName, type Role, roles } from "../../client/api.ts";
+import { Heading } from "../../shell/Heading.tsx";
+import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
-import { changedBy, changes, ownsIn, roleName } from "../../shell/roles.ts";
-import { Field, TextInput } from "../../ui/Field.tsx";
+import {
+  addedBy,
+  changedBy,
+  changes,
+  means,
+  ownsIn,
+  roleName,
+} from "../../shell/roles.ts";
+import { Button } from "../../ui/Button.tsx";
 import { Find } from "../../ui/Find.tsx";
+import { Icon } from "../../ui/Icon.tsx";
 import { byName, finds } from "../../ui/lists.ts";
-import { Segmented } from "../../ui/Segmented.tsx";
-import { Select } from "../../ui/Select.tsx";
+import { MoreMenu } from "../../ui/MoreMenu.tsx";
+import { useSeen } from "../../ui/seen.ts";
 import { Table } from "../../ui/Table.tsx";
 import table from "../../ui/Table.module.css";
+import { dayAndTime } from "../../ui/when.ts";
+import { Wire } from "../../ui/Wire.tsx";
+import { ago } from "../overview/counts.ts";
+import { AddMembers } from "./AddMembers.tsx";
 import { Declared } from "./Declared.tsx";
-import { Directory } from "./Directory.tsx";
-import { Form } from "./Form.tsx";
+import directory from "./Directory.module.css";
+import { Face, Faces } from "./Face.tsx";
+import { addedWhen, called, signedIn } from "./members.ts";
 import styles from "./Members.module.css";
-import { latest, memberQuery, membersQuery } from "./queries.ts";
-import registry from "./Registry.module.css";
-import { Facts, View } from "./View.tsx";
+import { membersQuery } from "./queries.ts";
+import { RoleChoice } from "./RoleChoice.tsx";
+import { SettingsTabs } from "./SettingsTabs.tsx";
+import { useChanging } from "./useChanging.tsx";
 
-type MemberKind = "groups" | "users";
+// Those who may do the most come first.
+const order = roles.toReversed();
 
-const kinds = [
-  { value: "groups", name: "Group" },
-  { value: "users", name: "User" },
-] as const;
+// How many rows are drawn at first, and with each look further.
+const some = 100;
 
-// What a member is called where it is clear what kind it is, and its address.
-const called = ({ user, group }: MemberDraft) => group ?? user ?? "";
-const addressOf = (member: MemberDraft) => ({
-  kind: member.group ? "groups" : "users",
-  member: called(member),
-});
-
-// Whom a member stands for, under its name.
-function whoIs({ group, person, declared }: Member): string {
-  if (group) return "Group";
-  if (person) return person.name;
-  // Whoever has the name is the member that a resource declares.
-  return declared ? "User" : "Has not signed in yet";
-}
-
-// What each role lets a member do.
-const lets: Record<Role, string> = {
-  user: "Talks to the space's agents, and reads all of its sessions.",
-  editor:
-    "Does what a user does, and changes the agents and what they connect to.",
-  owner: "Does what an editor does, and decides who the space's members are.",
-};
-
-// Who uses the space where people sign in: people and services by their user names,
-// and groups, each with a role. Its owners read and decide that.
+// Who uses the space where people sign in: people and services by their user names, and
+// groups, each with a role that its owners choose here.
 export function Members() {
   const { space } = useParams({ from: "/window/s/$space/manage/members" });
   const { kind, member: chosen } = useParams({ strict: false });
   const me = useMe();
   // The route found the space.
   const of = useSpace()!;
-  const members = useSuspenseQuery(membersQuery(useApi(), space)).data;
+  const { members, roles: people } = useSuspenseQuery(
+    membersQuery(useApi(), space),
+  ).data;
+  const [adding, setAdding] = useState(false);
+  const [only, setOnly] = useState<Role>();
   const [sought, setSought] = useState("");
-  // Those who may do the most come first.
+  const [most, setMost] = useState(some);
+  const further = useSeen(() => setMost(most + some));
+  const { refused, give, ask, question } = useChanging(space);
+  // A row stays where it is as its role changes, for as long as the page is open.
+  const [first] = useState(
+    () => new Map(members.map((one) => [memberName(one), one.role])),
+  );
+  const rank = (one: Member) =>
+    order.indexOf(first.get(memberName(one)) ?? one.role);
   const shown = members
-    .filter((member) =>
-      finds(sought, [called(member), whoIs(member), roleName(member.role)]),
+    .filter(
+      (one) =>
+        (!only || one.role === only) && finds(sought, [called(one), one.user]),
     )
     .toSorted(
       (a, b) =>
-        roles.indexOf(b.role) - roles.indexOf(a.role) ||
-        byName({ name: called(a) }, { name: called(b) }),
+        rank(a) - rank(b) || byName({ name: called(a) }, { name: called(b) }),
     );
   // An owner can give up the role.
   if (!ownsIn(me, of))
     return <Navigate to="/s/$space/manage" params={{ space }} replace />;
+
+  const by = changedBy(of, "members");
+  const may = changes(me, of, "members");
+  const add = may ? (
+    <Button tone="primary" onClick={() => setAdding(true)}>
+      <Icon glyph={Plus} />
+      Add members
+    </Button>
+  ) : undefined;
   return (
-    <Directory
-      title="Members"
-      under={[
-        <Link key="settings" to="/s/$space/manage" params={{ space }}>
-          Space settings
-        </Link>,
-      ]}
-      kind="member"
-      none="No members yet"
-      about="Give a group or a person a role in the space. Until then, only administrators use it."
-      count={members.length}
-      shown={shown.length}
-      by={changedBy(of, "members")}
-      adds={
-        changes(me, of, "members")
-          ? linkOptions({
-              to: "/s/$space/manage/members/-/new",
-              params: { space },
-            })
-          : undefined
-      }
-      reset={() => setSought("")}
-      filters={
-        <Find
-          label="Find a member"
-          placeholder="Name or role"
-          value={sought}
-          onChange={setSought}
+    <div className={directory.both}>
+      <section className={page.page} aria-label="Members">
+        <Heading
+          title="Space settings"
+          tools={
+            members.length > 0 &&
+            (add ?? <span className={directory.by}>{by} change them</span>)
+          }
+          tabs={<SettingsTabs />}
         />
-      }
-    >
-      <div className={registry.room}>
-        <Table
-          label="Members"
-          columns={[{ name: "Name" }, { name: "Role" }]}
-          className={styles.table}
-        >
-          {shown.map((member) => {
-            const address = addressOf(member);
-            const current = address.kind === kind && address.member === chosen;
-            return (
-              <div role="row" key={memberName(member)} className={table.row}>
-                <span role="cell" className={table.lines}>
-                  <span className={registry.named}>
-                    <Link
-                      to="/s/$space/manage/members/$kind/$member"
-                      params={{ space, ...address }}
-                      className={table.link}
-                      aria-current={current ? "true" : undefined}
-                    >
-                      {called(member)}
-                    </Link>
-                    {member.declared && <Declared kind="members" />}
-                  </span>
-                  <span className={styles.who}>{whoIs(member)}</span>
-                </span>
-                <span role="cell" className={table.cell}>
-                  {roleName(member.role)}
-                </span>
-              </div>
-            );
-          })}
-        </Table>
-      </div>
-    </Directory>
-  );
-}
-
-// A member who is not added yet, for the person to fill in.
-export function NewMember() {
-  return <MemberForm key="new" />;
-}
-
-// The member of the address, as those who may change it change it, and the others
-// read it.
-export function OneMember() {
-  const { space, kind, member } = useParams({
-    from: "/window/s/$space/manage/members/$kind/$member",
-  });
-  const api = useApi();
-  const me = useMe();
-  // The route found the space.
-  const of = useSpace()!;
-  const read = useSuspenseQuery(memberQuery(api, space, `${kind}/${member}`));
-  const listed = useSuspenseQuery(membersQuery(api, space));
-  const now = latest(listed, read, memberName);
-  const known = now ?? read.data.value;
-  if (changes(me, of, "members", known)) {
-    return (
-      <MemberForm
-        key={`${memberName(known)}:${read.data.version}`}
-        read={read.data}
-      />
-    );
-  }
-  // The member was removed while it was read.
-  if (!now) throw notFound();
-  return <MemberView member={now} by={changedBy(of, "members", now)} />;
-}
-
-function MemberView({ member, by }: { member: Member; by?: string }) {
-  const navigate = useNavigate();
-  const space = useSpace()!;
-  return (
-    <View
-      title={called(member)}
-      close={() =>
-        void navigate({
-          to: "/s/$space/manage/members",
-          params: { space: space.name },
-        })
-      }
-      at={member.updated_at}
-      by={by}
-    >
-      <dt>Who</dt>
-      <dd>{whoIs(member)}</dd>
-      <dt>Role</dt>
-      <dd>{roleName(member.role)}</dd>
-    </View>
-  );
-}
-
-// The form of a member: who a new one is, and the role.
-function MemberForm({ read }: { read?: Versioned<Member> }) {
-  // The route found the space.
-  const space = useSpace()!;
-  const api = useApi();
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
-  const was = read?.value;
-  const members = useSuspenseQuery(membersQuery(api, space.name)).data;
-
-  const [kind, setKind] = useState<MemberKind>("groups");
-  const [name, setName] = useState("");
-  // What a space needs first is someone who decides on the others.
-  const [role, setRole] = useState<Role>(
-    was?.role ?? (members.length === 0 ? "owner" : "user"),
-  );
-  const given = name.trim();
-  const draft: MemberDraft = {
-    ...(was
-      ? { user: was.user, group: was.group }
-      : kind === "groups"
-        ? { group: given }
-        : { user: given.toLowerCase() }),
-    role,
-  };
-  const wrong = was
-    ? undefined
-    : !given
-      ? "Give a name"
-      : members.some((other) => memberName(other) === memberName(draft))
-        ? "The space has this member already"
-        : undefined;
-  const kept = api.members(space.name);
-  const listed = () =>
-    queryClient.invalidateQueries({ queryKey: ["members", space.name] });
-  const toList = () =>
-    navigate({ to: "/s/$space/manage/members", params: { space: space.name } });
-  return (
-    <Form
-      kind="member"
-      title={was ? called(was) : "New member"}
-      was={was && { name: called(was) }}
-      draft={draft}
-      valid={!wrong}
-      save={async () => {
-        const saved = await (was
-          ? kept.replace(draft, read.version)
-          : kept.register(draft));
-        await listed();
-        return { name: called(saved) };
-      }}
-      remove={
-        was &&
-        (async () => {
-          await kept.delete(memberName(was), read.version);
-          await listed();
-        })
-      }
-      reread={
-        was &&
-        (() =>
-          queryClient.fetchQuery({
-            ...memberQuery(api, space.name, memberName(was)),
-            staleTime: 0,
-          }))
-      }
-      toList={toList}
-      toOne={(member) =>
-        navigate({
-          to: "/s/$space/manage/members/$kind/$member",
-          params: { space: space.name, kind, member },
-        })
-      }
-      removing="Whoever has a role only by it loses it at once."
-    >
-      {(tried) => (
-        <>
-          {!was && (
+        <div className={page.scroll}>
+          {members.length === 0 ? (
+            <div className={page.none}>
+              <Wire />
+              <h2>No members yet</h2>
+              <p>
+                {add
+                  ? "Give a group or a person a role in the space. Until then, only administrators use it."
+                  : addedBy(by)}
+              </p>
+              {add}
+            </div>
+          ) : (
             <>
-              <Field name="Kind" group>
-                <Segmented
-                  label="Kind"
-                  value={kind}
-                  choices={kinds}
-                  onChange={setKind}
+              <div className={styles.roles} role="group" aria-label="Roles">
+                {order.map((role) => (
+                  <button
+                    key={role}
+                    type="button"
+                    className={styles.role}
+                    aria-pressed={only === role}
+                    onClick={() => setOnly(only === role ? undefined : role)}
+                  >
+                    <span>
+                      {roleName(role)}
+                      <i>{people[role].count.toLocaleString("en-US")}</i>
+                    </span>
+                    <small>{means[role]}</small>
+                    <Faces people={people[role].latest} />
+                  </button>
+                ))}
+              </div>
+              <p className={styles.meaning}>
+                {only
+                  ? means[only]
+                  : "Press a role to see who has it, and what it may do"}
+              </p>
+              <div className={page.toolbar}>
+                <Find
+                  label="Find a member"
+                  placeholder="Name, user name or group"
+                  value={sought}
+                  onChange={setSought}
                 />
-              </Field>
-              <Field
-                name="Name"
-                wrong={tried ? wrong : undefined}
-                note={
-                  kind === "groups"
-                    ? "As the identity provider has it, with its upper and lower case"
-                    : "The user name of a person or a service at the identity provider"
-                }
-              >
-                <TextInput
-                  aria-invalid={(tried && !!wrong) || undefined}
-                  placeholder={
-                    kind === "groups" ? `${space.name}-leads` : "ada.kim"
-                  }
-                  value={name}
-                  onChange={({ currentTarget }) => setName(currentTarget.value)}
-                />
-              </Field>
+              </div>
+              {refused && (
+                <p className={styles.refused} role="alert">
+                  {refused}
+                </p>
+              )}
+              {shown.length === 0 ? (
+                <div className={page.none}>
+                  <h2>None found</h2>
+                  <Button
+                    onClick={() => {
+                      setSought("");
+                      setOnly(undefined);
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                </div>
+              ) : (
+                <Table
+                  label="Members"
+                  className={styles.members}
+                  columns={[
+                    { name: "Name" },
+                    { name: "Role" },
+                    { name: "Added" },
+                    { name: "Last active", number: true },
+                    { name: "" },
+                  ]}
+                >
+                  {shown.slice(0, most).map((member) => (
+                    <Line
+                      key={memberName(member)}
+                      space={space}
+                      member={member}
+                      open={memberName(member) === `${kind}/${chosen}`}
+                      give={may && !member.declared ? give : undefined}
+                      ask={ask}
+                    />
+                  ))}
+                  {shown.length > most && (
+                    <p className={table.note}>
+                      <Button
+                        key={most}
+                        ref={further}
+                        tone="quiet"
+                        small
+                        onClick={() => setMost(most + some)}
+                      >
+                        Show more
+                      </Button>
+                    </p>
+                  )}
+                </Table>
+              )}
             </>
           )}
-          <Field name="Role" group note={lets[role]}>
-            <Select
-              label="Role"
-              value={role}
-              choices={roles.map((value) => ({ value, name: roleName(value) }))}
-              onChange={setRole}
-            />
-          </Field>
-          {was && <Facts at={was.updated_at} />}
-        </>
-      )}
-    </Form>
+        </div>
+      </section>
+      <Outlet />
+      <AddMembers
+        space={space}
+        members={members}
+        open={adding}
+        onClose={() => setAdding(false)}
+      />
+      {question}
+    </div>
+  );
+}
+
+// A member in the table. Whoever may give them another role does so in the row.
+function Line({
+  space,
+  member,
+  open,
+  give,
+  ask,
+}: {
+  space: string;
+  member: Member;
+  open: boolean;
+  give?: (member: Member, role: Role) => Promise<void>;
+  ask: (member: Member) => void;
+}) {
+  const me = useMe();
+  const { user, group, person, active_at: active, people } = member;
+  const name = called(member);
+  const about = people
+    ? `Group · ${signedIn(people.count)}`
+    : !person
+      ? "Has not signed in yet"
+      : name !== user && user;
+  return (
+    <div role="row" className={table.row}>
+      <span role="cell" className={table.name}>
+        <Face large who={member} />
+        <span className={table.lines}>
+          <span className={styles.named}>
+            <Link
+              to="/s/$space/manage/members/$kind/$member"
+              params={{
+                space,
+                kind: group ? "groups" : "users",
+                member: group ?? user!,
+              }}
+              className={table.link}
+              aria-current={open ? "true" : undefined}
+            >
+              {name}
+            </Link>
+            {person?.id === me.id && <span className={styles.you}>You</span>}
+            {member.declared && <Declared kind="members" />}
+          </span>
+          {about && <small title={about}>{about}</small>}
+        </span>
+        {people && (
+          <span
+            className={styles.people}
+            title={people.latest.map((one) => one.name).join(", ")}
+          >
+            <Faces people={people.latest} />
+          </span>
+        )}
+      </span>
+      <span role="cell" className={`${table.over} ${styles.given}`}>
+        <RoleChoice member={member} give={give} />
+      </span>
+      <span
+        role="cell"
+        className={table.cell}
+        title={dayAndTime(member.created_at)}
+      >
+        {addedWhen(member)}
+      </span>
+      <span
+        role="cell"
+        className={table.number}
+        data-none={!active || undefined}
+        title={active && dayAndTime(active)}
+      >
+        {active ? ago(active) : "—"}
+      </span>
+      <span role="cell" className={table.over}>
+        {give && (
+          <MoreMenu
+            label={`Menu of ${name}`}
+            className={styles.menu}
+            align="end"
+            groups={[
+              [
+                {
+                  name: person?.id === me.id ? "Leave" : "Remove",
+                  glyph: UserMinus,
+                  key: "⌫",
+                  danger: true,
+                  run: () => ask(member),
+                },
+              ],
+            ]}
+          />
+        )}
+      </span>
+    </div>
   );
 }

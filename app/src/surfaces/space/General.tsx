@@ -1,13 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Link,
-  linkOptions,
-  type LinkOptions,
-  useNavigate,
-} from "@tanstack/react-router";
-import { ChevronRight } from "lucide-react";
-import { type ReactNode, useState } from "react";
-import type { Agent, Kind, Space } from "../../client/api.ts";
+import { useNavigate } from "@tanstack/react-router";
+import { useState } from "react";
+import { type Agent, memberName, type Space } from "../../client/api.ts";
 import { Group, Page, Row } from "../../shell/Page.tsx";
 import {
   useApi,
@@ -17,25 +11,15 @@ import {
   useSpace,
   useSpaces,
 } from "../../shell/queries.ts";
-import {
-  changedBy,
-  changes,
-  editsIn,
-  ownsIn,
-  roleName,
-} from "../../shell/roles.ts";
+import { means, roleName } from "../../shell/roles.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Confirm } from "../../ui/Confirm.tsx";
 import { Field, TextInput } from "../../ui/Field.tsx";
-import { Icon } from "../../ui/Icon.tsx";
 import { agentsQuery } from "../agents/queries.ts";
-import styles from "./Overview.module.css";
-import {
-  membersQuery,
-  providersQuery,
-  serversQuery,
-  storesQuery,
-} from "./queries.ts";
+import { Face } from "./Face.tsx";
+import styles from "./General.module.css";
+import { called } from "./members.ts";
+import { SettingsTabs } from "./SettingsTabs.tsx";
 
 const day = new Intl.DateTimeFormat("en-US", {
   year: "numeric",
@@ -43,55 +27,47 @@ const day = new Intl.DateTimeFormat("en-US", {
   day: "numeric",
 });
 
-// What a space is: the caller's role in it with what it lets them do, what
-// changes it in place of them, and what the space has, each of which has pages
-// of its own. Administrators delete it here.
-export function Overview() {
+// What a space is: the caller's role in it with what it lets them do, and whom they ask
+// for more. Administrators delete it here.
+export function General() {
   // The route found the space.
   const space = useSpace()!;
   const me = useMe();
   const makes = useMakesSpaces();
-  const api = useApi();
-  const edits = editsIn(me, space);
-  // Only those who sign in with an identity provider have a role.
-  const owns = !!useSignIn().provider && ownsIn(me, space);
-  const agents = useQuery(agentsQuery(api, space.name)).data;
-  const providers = useQuery(providersQuery(api, space.name)).data;
-  const servers = useQuery(serversQuery(api, space.name)).data;
-  const stores = useQuery(storesQuery(api, space.name)).data;
-  const members = useQuery({
-    ...membersQuery(api, space.name),
-    enabled: owns,
-  }).data;
-  const role = me.admin
-    ? "Administrator"
-    : space.role
-      ? roleName(space.role)
-      : undefined;
-  const params = { space: space.name };
+  const { provider } = useSignIn();
+  const agents = useQuery(agentsQuery(useApi(), space.name)).data;
   const [deleting, setDeleting] = useState(false);
-  // What only resources change is noted for those who would change it.
-  const by = (kind: Kind) => (edits ? changedBy(space, kind) : undefined);
-  const note = (kind: Kind) => {
-    const only = by(kind);
-    return only && `${only} change them.`;
-  };
+  const { role, owners = [] } = space;
   return (
-    <Page title="Space settings">
+    <Page title="Space settings" tabs={<SettingsTabs />}>
       <Group title="General">
         <Row name="Name">{space.name}</Row>
-        {role && (
+        {(me.admin || role) && (
           <Row
             name="Your role"
-            note={
-              !edits
-                ? "You can talk to its agents. An editor changes what it has."
-                : space.editable.length > 0
-                  ? "You can talk to its agents, and register and change what it has."
-                  : "You can talk to its agents. Only resources change what it has."
-            }
+            note={me.admin ? "Does what its owners do" : means[role!]}
           >
-            {role}
+            {me.admin ? "Administrator" : roleName(role!)}
+          </Row>
+        )}
+        {/* Only those who sign in with an identity provider have a role. */}
+        {provider && (
+          <Row
+            name="Owners"
+            note="Decide who uses the space, and in which role"
+          >
+            {owners.length === 0 ? (
+              "None yet"
+            ) : (
+              <ul className={styles.owners}>
+                {owners.map((owner) => (
+                  <li key={memberName(owner)}>
+                    <Face who={owner} />
+                    {called(owner)}
+                  </li>
+                ))}
+              </ul>
+            )}
           </Row>
         )}
         <Row name="Created">{day.format(new Date(space.created_at))}</Row>
@@ -103,41 +79,6 @@ export function Overview() {
             By a Space resource
           </Row>
         )}
-      </Group>
-      <Group title="In this space">
-        {owns && (
-          <Row name="Members" note={note("members")}>
-            <To to={linkOptions({ to: "/s/$space/manage/members", params })}>
-              {members?.length}
-            </To>
-          </Row>
-        )}
-        <Row name="Agents" note={note("agents")}>
-          <To to={linkOptions({ to: "/s/$space/agents", params })}>
-            {agents?.length}
-          </To>
-        </Row>
-        <Row name="Model providers" note={note("model_providers")}>
-          <To to={linkOptions({ to: "/s/$space/manage/providers", params })}>
-            {providers?.length}
-          </To>
-        </Row>
-        <Row name="MCP servers" note={note("mcp_servers")}>
-          <To to={linkOptions({ to: "/s/$space/manage/mcp-servers", params })}>
-            {servers?.length}
-          </To>
-        </Row>
-        <Row name="Secret stores" note={note("secret_stores")}>
-          {stores?.length === 0 && !changes(me, space, "secret_stores") ? (
-            "None"
-          ) : (
-            <To
-              to={linkOptions({ to: "/s/$space/manage/secret-stores", params })}
-            >
-              {stores?.length}
-            </To>
-          )}
-        </Row>
       </Group>
       {makes && !space.declared && (
         <Group title="Delete">
@@ -223,14 +164,5 @@ function Deleting({
       {ending(agents)} All in the space is deleted with it, also the sandboxes
       and files of its sessions. This cannot be undone.
     </Confirm>
-  );
-}
-
-function To({ to, children }: { to: LinkOptions; children: ReactNode }) {
-  return (
-    <Link {...to} className={styles.to}>
-      {children ?? "—"}
-      <Icon glyph={ChevronRight} size={14} />
-    </Link>
   );
 }

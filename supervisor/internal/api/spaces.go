@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
+
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
@@ -56,18 +58,30 @@ func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusOK, v1.Spaces{
-		Spaces:   each(spaces, func(space store.Space) v1.Space { return a.spaceShown(space, roles[space.ID]) }),
-		Editable: a.mayMakeSpaces(r.Context()) == nil,
-	})
+	shown, err := a.spacesShown(r.Context(), roles, spaces...)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, v1.Spaces{Spaces: shown, Editable: a.mayMakeSpaces(r.Context()) == nil})
 	return nil
 }
 
-// spaceShown returns the space as responses show it to a caller with the role in it.
-func (a *api) spaceShown(space store.Space, role store.Role) v1.Space {
-	return v1.Space{
-		Name: space.Name, CreatedAt: space.CreatedAt, Declared: space.Declared, Editable: a.spaces.editable(space), Role: role.String(),
+// spacesShown returns the spaces as responses show them to a caller with the roles in
+// them.
+func (a *api) spacesShown(ctx context.Context, roles map[uuid.UUID]store.Role, spaces ...store.Space) ([]v1.Space, error) {
+	var owners map[uuid.UUID][]store.Member
+	if a.signingIn() {
+		var err error
+		if owners, err = a.store.Owners(ctx, each(spaces, func(space store.Space) uuid.UUID { return space.ID })...); err != nil {
+			return nil, err
+		}
 	}
+	return each(spaces, func(space store.Space) v1.Space {
+		return v1.Space{
+			Name: space.Name, CreatedAt: space.CreatedAt, Declared: space.Declared, Editable: a.spaces.editable(space), Role: roles[space.ID].String(),
+			Owners: each(owners[space.ID], func(owner store.Member) v1.Who { return whoIs(owner.Name, owner.Person) }),
+		}
+	}), nil
 }
 
 // mayMakeSpaces refuses to create or delete a space by hand for a caller that
@@ -102,11 +116,15 @@ func (a *api) createSpace(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	shown, err := a.spacesShown(r.Context(), map[uuid.UUID]store.Role{space.ID: role}, space)
+	if err != nil {
+		return err
+	}
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
 	}
-	respond(w, status, a.spaceShown(space, role))
+	respond(w, status, shown[0])
 	return nil
 }
 
@@ -173,11 +191,13 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 				return nil
 			}
 			if event.space != nil {
-				role, err := a.store.RoleIn(ctx, event.space.ID, callerOf(ctx).asMember())
+				role, err := a.store.RoleIn(ctx, space.ID, callerOf(ctx).asMember())
 				if err != nil || a.may(ctx, role, talk) != nil {
 					return nil
 				}
-				if event.data, err = json.Marshal(a.spaceShown(*event.space, role)); err != nil {
+				shown := *event.space
+				shown.Role = role.String()
+				if event.data, err = json.Marshal(shown); err != nil {
 					return nil
 				}
 			}

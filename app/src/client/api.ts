@@ -65,6 +65,8 @@ export interface Space {
   editable: Kind[];
   // The caller's role in the space. An administrator may have none.
   role?: Role;
+  // Who owns the space, to ask for what the caller may not do.
+  owners?: Who[];
 }
 
 // What a space holds of any kind, with a name of its own there.
@@ -76,14 +78,21 @@ interface Registered {
   updated_at: string;
 }
 
-// A person or a service with a role in a space, by the user name, or a group whose
-// people have the role.
-export interface Member {
+// A user or a group, as spaces name them for members.
+export interface Who {
   user?: string;
   group?: string;
-  role: Role;
   // Who the user is, once they signed in.
   person?: Principal;
+}
+
+// A person or a service with a role in a space, or a group whose people have the role.
+export interface Member extends Who {
+  role: Role;
+  // Those of a group who have signed in.
+  people?: People;
+  // When the user, or someone of the group, was active last.
+  active_at?: string;
   // Whether a resource declares the member, who is then changed only there.
   declared?: boolean;
   // Who added the member by hand.
@@ -94,9 +103,32 @@ export interface Member {
 
 export type MemberDraft = Pick<Member, "user" | "group" | "role">;
 
+// Some people: how many they are, and a few of those who were active last.
+export interface People {
+  count: number;
+  latest: Principal[];
+}
+
+// The members of a space, and the people with each role. Everyone counts once there,
+// by the greatest role that they have.
+export interface Members {
+  members: Member[];
+  roles: Record<Role, People>;
+}
+
+// A user or a group whom a space can have for a member.
+export interface Candidate extends Who {
+  // How many of a group have signed in.
+  people?: number;
+  // The role that the space gives them already, and the name of the member by which
+  // it does.
+  role?: Role;
+  by?: string;
+}
+
 // The name of a member, whose first part tells what it is: groups/leads is the group
 // leads.
-export const memberName = ({ user, group }: MemberDraft): string =>
+export const memberName = ({ user, group }: Who): string =>
   group ? `groups/${group}` : `users/${user}`;
 
 // A secret store of a space, whose keys the values of the space's providers
@@ -1006,14 +1038,33 @@ export class Api {
   }
 
   // What a space holds. Deleting an agent stops its turns and ends its sessions.
-  members(space: string): Held<Member, MemberDraft> {
+  members(space: string) {
+    const of = `/v1/spaces/${encodeURIComponent(space)}`;
     // Only the first slash of a name parts it.
     const at = (name: string) =>
       name
         .split(/\/(.*)/s, 2)
         .map(encodeURIComponent)
         .join("/");
-    return this.#held(space, "members", memberName, at);
+    return {
+      ...this.#held<Member, MemberDraft, never>(
+        space,
+        "members",
+        memberName,
+        at,
+      ),
+      list: (signal?: AbortSignal): Promise<Members> =>
+        this.#get(`${of}/members`, signal),
+      // Whom the space can have, among those who have signed in and their groups, by
+      // a part of their names.
+      find: async (sought: string, signal?: AbortSignal) => {
+        const { candidates } = await this.#get<{ candidates: Candidate[] }>(
+          `${of}/candidates?q=${encodeURIComponent(sought)}`,
+          signal,
+        );
+        return candidates;
+      },
+    };
   }
   secretStores(
     space: string,

@@ -74,6 +74,8 @@ type held[T, S any] struct {
 	shown  func(a *api, ctx context.Context, space store.Space, all []T) ([]S, error)
 	listed func([]S) any
 	alone  func(a *api, ctx context.Context, one T, shown *S) error
+	// lists lists them in place of the above, unless it is nil.
+	lists func(a *api, ctx context.Context, space store.Space, all []T) (any, error)
 	// dropped is called after one is deleted, unless it is nil.
 	dropped func(a *api, ctx context.Context, had T)
 }
@@ -115,6 +117,14 @@ func (k held[T, S]) list(a *api, w http.ResponseWriter, r *http.Request) error {
 	all, err := k.all(a.store, r.Context(), space)
 	if err != nil {
 		return err
+	}
+	if k.lists != nil {
+		listed, err := k.lists(a, r.Context(), space, all)
+		if err != nil {
+			return err
+		}
+		respond(w, http.StatusOK, listed)
+		return nil
 	}
 	shown, err := k.shown(a, r.Context(), space, all)
 	if err != nil {

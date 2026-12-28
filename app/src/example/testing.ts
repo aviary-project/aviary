@@ -5,12 +5,12 @@ import {
   agents,
   mcpServers,
   me,
-  members,
   providers,
   secretStores,
   sequence,
   spaces,
 } from "./installation.ts";
+import { members } from "./members.ts";
 import { sessions, turns } from "./sessions.ts";
 import { uploaded } from "./uploads.ts";
 import { workspaces } from "./workspace.ts";

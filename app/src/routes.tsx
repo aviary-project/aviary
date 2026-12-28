@@ -303,8 +303,8 @@ const overview = createRoute({
   getParentRoute: () => manage,
   path: "/",
   component: lazyRouteComponent(
-    () => import("./surfaces/space/Overview.tsx"),
-    "Overview",
+    () => import("./surfaces/space/General.tsx"),
+    "General",
   ),
   pendingComponent: () => <Waiting title="Loading the space" />,
   errorComponent: failed("Could not load the space"),
@@ -325,23 +325,14 @@ const members = createRoute({
     }
     await queryClient.ensureQueryData(membersQuery(api, params.space));
   },
+  // What the page is narrowed to, and in which order it is, is of one space.
+  remountDeps: ({ params }) => params.space,
   component: lazyRouteComponent(
     () => import("./surfaces/space/Members.tsx"),
     "Members",
   ),
   pendingComponent: () => <Waiting title="Loading the members" />,
   errorComponent: failed("Could not load the members"),
-});
-
-const newMember = createRoute({
-  getParentRoute: () => members,
-  path: "-/new",
-  loader: ({ context: { api, queryClient }, params }) =>
-    editing(queryClient, api, params.space, "members"),
-  component: lazyRouteComponent(
-    () => import("./surfaces/space/Members.tsx"),
-    "NewMember",
-  ),
 });
 
 const member = createRoute({
@@ -353,8 +344,9 @@ const member = createRoute({
         memberQuery(api, params.space, `${params.kind}/${params.member}`),
       ),
     ),
+  remountDeps: ({ params }) => params,
   component: lazyRouteComponent(
-    () => import("./surfaces/space/Members.tsx"),
+    () => import("./surfaces/space/OneMember.tsx"),
     "OneMember",
   ),
   notFoundComponent: none("No such member"),
@@ -650,7 +642,7 @@ const routeTree = root.addChildren([
       sessions,
       manage.addChildren([
         overview,
-        members.addChildren([newMember, member]),
+        members.addChildren([member]),
         secretStores.addChildren([newSecretStore, secretStore]),
         providers.addChildren([newProvider, provider]),
         mcpServers.addChildren([newMcpServer, mcpServer]),

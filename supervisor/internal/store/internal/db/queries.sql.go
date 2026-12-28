@@ -2062,6 +2062,135 @@ func (q *Queries) ExpireTurns(ctx context.Context, seconds float64) ([]Turn, err
 	return items, nil
 }
 
+const findGroups = `-- name: FindGroups :many
+with given as (
+    select unnest($3::text[]) as issuer, unnest($4::text[]) as prefix
+), found as (
+    select given.prefix || theirs.name as name, count(*) as people
+    from identities join given on given.issuer = identities.issuer cross join lateral unnest(identities.groups) as theirs(name)
+    where strpos(lower(given.prefix || theirs.name), lower($2::text)) > 0
+    group by 1 order by starts_with(lower(given.prefix || theirs.name), lower($2)) desc, people desc, 1 limit $5
+)
+select found.name::text as name, found.people, coalesce(members.role::text, '')::text as role
+from found left join members on members.space_id = $1 and members.name = 'groups/' || found.name
+order by starts_with(lower(found.name), lower($2)) desc, found.people desc, found.name
+`
+
+type FindGroupsParams struct {
+	SpaceID  uuid.UUID
+	Search   string
+	Issuers  []string
+	Prefixes []string
+	Most     int32
+}
+
+type FindGroupsRow struct {
+	Name   string
+	People int64
+	Role   string
+}
+
+// Finds groups by a part of their names among those of who has signed in, first those
+// whose name begins with it, and then the greatest, each with the role that it has in the
+// space already.
+func (q *Queries) FindGroups(ctx context.Context, arg FindGroupsParams) ([]FindGroupsRow, error) {
+	rows, err := q.db.Query(ctx, findGroups,
+		arg.SpaceID,
+		arg.Search,
+		arg.Issuers,
+		arg.Prefixes,
+		arg.Most,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FindGroupsRow
+	for rows.Next() {
+		var i FindGroupsRow
+		if err := rows.Scan(&i.Name, &i.People, &i.Role); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const findPeople = `-- name: FindPeople :many
+with given as (
+    select unnest($2::text[]) as issuer, unnest($3::text[]) as prefix
+), found as (
+    select identities.principal_id, principals.name, given.prefix, lower(given.prefix) || identities.username as username, identities.groups,
+        starts_with(lower(principals.name), lower($4::text)) or starts_with(lower(given.prefix) || identities.username, lower($4)) as begins,
+        identities.issued_at
+    from identities join given on given.issuer = identities.issuer join principals on principals.id = identities.principal_id
+    where strpos(lower(principals.name), lower($4)) > 0 or strpos(lower(given.prefix) || identities.username, lower($4)) > 0
+    order by begins desc, identities.issued_at desc limit $5
+)
+select found.principal_id, found.name, found.username::text as username, coalesce(has.name, '')::text as by, coalesce(has.role::text, '')::text as role
+from found left join lateral (
+    select members.name, members.role from members
+    where members.space_id = $1 and (members.principal_id = found.principal_id or members.principal_id is null and members.name = any(
+        array(select 'groups/' || found.prefix || theirs from unnest(found.groups) theirs) || ('users/' || found.username)))
+    order by members.role desc, members.name desc limit 1
+) has on true
+order by found.begins desc, found.issued_at desc
+`
+
+type FindPeopleParams struct {
+	SpaceID  uuid.UUID
+	Issuers  []string
+	Prefixes []string
+	Search   string
+	Most     int32
+}
+
+type FindPeopleRow struct {
+	PrincipalID uuid.UUID
+	Name        string
+	Username    string
+	By          string
+	Role        string
+}
+
+// Finds who has signed in by a part of their name or user name, first those whose begins
+// with it, and then who was active last, each with the greatest role that the space gives
+// them already and the member by which it does, by their user name before a group.
+func (q *Queries) FindPeople(ctx context.Context, arg FindPeopleParams) ([]FindPeopleRow, error) {
+	rows, err := q.db.Query(ctx, findPeople,
+		arg.SpaceID,
+		arg.Issuers,
+		arg.Prefixes,
+		arg.Search,
+		arg.Most,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FindPeopleRow
+	for rows.Next() {
+		var i FindPeopleRow
+		if err := rows.Scan(
+			&i.PrincipalID,
+			&i.Name,
+			&i.Username,
+			&i.By,
+			&i.Role,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const findSessions = `-- name: FindSessions :many
 with scoped as not materialized (
     select s.id, s.title, s.agent_id, s.owner_id, s.active_at
@@ -4260,6 +4389,47 @@ func (q *Queries) ListOwnedSessions(ctx context.Context, arg ListOwnedSessionsPa
 	return items, nil
 }
 
+const listOwners = `-- name: ListOwners :many
+select members.space_id, members.name, members.role, members.principal_id, members.resource, members.added_by, members.created_at, members.updated_at, coalesce(principals.name, '')::text as person from members
+left join principals on principals.id = members.principal_id
+where members.space_id = any($1::uuid[]) and members.role = 'owner' order by members.name
+`
+
+type ListOwnersRow struct {
+	Member Member
+	Person string
+}
+
+func (q *Queries) ListOwners(ctx context.Context, spaces []uuid.UUID) ([]ListOwnersRow, error) {
+	rows, err := q.db.Query(ctx, listOwners, spaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOwnersRow
+	for rows.Next() {
+		var i ListOwnersRow
+		if err := rows.Scan(
+			&i.Member.SpaceID,
+			&i.Member.Name,
+			&i.Member.Role,
+			&i.Member.PrincipalID,
+			&i.Member.Resource,
+			&i.Member.AddedBy,
+			&i.Member.CreatedAt,
+			&i.Member.UpdatedAt,
+			&i.Person,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProviders = `-- name: ListProviders :many
 select space_id, name, url, auth, api_key, headers, declared, created_at, updated_at from providers where space_id = $1 order by name
 `
@@ -5438,6 +5608,93 @@ func (q *Queries) NextTurns(ctx context.Context, arg NextTurnsParams) ([]NextTur
 			&i.SandboxState,
 			&i.Atespace,
 			&i.QueuedSince,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const peopleOf = `-- name: PeopleOf :many
+with given as (
+    select unnest($2::text[]) as issuer, unnest($3::text[]) as prefix
+), held as (
+    select space_id, name, role, principal_id, resource, added_by, created_at, updated_at from members where members.space_id = $4 and ($5::text = '' or members.name = $5)
+), found as (
+    select held.name, held.role, identities.principal_id, identities.issued_at
+    from held join identities on identities.principal_id = held.principal_id
+    union all
+    -- Whoever has the user name now.
+    select held.name, held.role, latest.principal_id, latest.issued_at
+    from held cross join lateral (
+        select identities.principal_id, identities.issued_at from given
+        join identities on identities.issuer = given.issuer and identities.username = substr(held.name, length('users/' || given.prefix) + 1)
+        where starts_with(held.name, 'users/' || lower(given.prefix))
+        order by identities.issued_at desc limit 1
+    ) latest where held.principal_id is null
+    union all
+    -- offset 0 has each group looked up by the index of the groups.
+    select held.name, held.role, theirs.principal_id, theirs.issued_at
+    from held join given on starts_with(held.name, 'groups/' || given.prefix) cross join lateral (
+        select identities.principal_id, identities.issued_at from identities
+        where identities.issuer = given.issuer and identities.groups @> array[substr(held.name, length('groups/' || given.prefix) + 1)] offset 0
+    ) theirs
+), people as (
+    select found.name, found.role, found.principal_id, max(found.issued_at) as active_at
+    from found group by found.name, found.role, found.principal_id
+), told as (
+    select people.name as whose, people.principal_id, people.active_at from people
+    union all
+    select max(people.role)::text, people.principal_id, max(people.active_at) from people group by people.principal_id
+)
+select told.whose, count(*) as people, max(told.active_at)::timestamptz as active_at,
+    (array_agg(told.principal_id order by told.active_at desc))[1:$1::int]::uuid[] as latest
+from told group by told.whose
+`
+
+type PeopleOfParams struct {
+	Most     int32
+	Issuers  []string
+	Prefixes []string
+	SpaceID  uuid.UUID
+	Name     string
+}
+
+type PeopleOfRow struct {
+	Whose    string
+	People   int64
+	ActiveAt time.Time
+	Latest   []uuid.UUID
+}
+
+// Tells who has signed in of those whom the members of the space are, or only the one of
+// the name if one is given: of each member, by its name, and of each role, in which
+// everyone counts once, by the greatest that they have. Latest are the most of them who
+// were active last. The names of a provider's users and groups begin with its prefix.
+func (q *Queries) PeopleOf(ctx context.Context, arg PeopleOfParams) ([]PeopleOfRow, error) {
+	rows, err := q.db.Query(ctx, peopleOf,
+		arg.Most,
+		arg.Issuers,
+		arg.Prefixes,
+		arg.SpaceID,
+		arg.Name,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PeopleOfRow
+	for rows.Next() {
+		var i PeopleOfRow
+		if err := rows.Scan(
+			&i.Whose,
+			&i.People,
+			&i.ActiveAt,
+			&i.Latest,
 		); err != nil {
 			return nil, err
 		}

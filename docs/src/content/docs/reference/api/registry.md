@@ -28,7 +28,7 @@ installation's values name them:
 ```json
 {"editable": true, "spaces": [
   {"name": "default", "created_at": "2026-12-01T09:00:00Z", "editable": ["members", "secret_stores", "model_providers", "mcp_servers", "agents"], "role": "user"},
-  {"name": "team-a", "created_at": "2026-12-01T09:00:00Z", "declared": true, "editable": ["agents"], "role": "owner"}
+  {"name": "team-a", "created_at": "2026-12-01T09:00:00Z", "declared": true, "editable": ["agents"], "role": "owner", "owners": [{"group": "team-a-leads"}]}
 ]}
 ```
 
@@ -39,6 +39,7 @@ installation's values name them:
 | `editable` | Of a space: the kinds of what it holds that people [change by hand](../../operate/spaces.md#changes-by-hand). A request that changes another kind, or checks what its body gives of one, is refused with `409 declared`. |
 | `declared` | `true` if a [Space resource](../../operate/spaces.md#declaring-a-space) declares the space, which is then deleted only there. |
 | `role` | The caller's role, `user`, `editor` or `owner`, if it has one. |
+| `owners` | The [members](#members) who own the space, each with its `user` or `group`, and the `person`. |
 
 ### Members
 
@@ -48,13 +49,14 @@ among those who sign in. The path of a member has its `kind`, `users` or
 
 | Request | Does |
 | --- | --- |
-| `GET /v1/spaces/{space}/members` | Lists the members, in the order of their names: `{"members": […]}`. |
+| `GET /v1/spaces/{space}/members` | Lists the members, in the order of their names, and the people with each role: `{"members": […], "roles": {"owner": …, "editor": …, "user": …}}`. |
 | `GET /v1/spaces/{space}/members/{kind}/{name}` | Returns the member. |
 | `PUT /v1/spaces/{space}/members/{kind}/{name}` | Adds the member, or gives the one of the name another role. `201 Created` or `200 OK` with the member. With `If-None-Match: *` it only adds, and with `If-Match` it [only replaces](#changes-by-others) the version that the caller read. |
 | `DELETE /v1/spaces/{space}/members/{kind}/{name}` | Removes the member. `204 No Content`. |
+| `GET /v1/spaces/{space}/candidates` | Finds [whom to add](#find-whom-to-add). |
 
 ```json
-{"user": "ada.kim", "role": "editor", "person": {"id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714", "kind": "person", "name": "Ada Kim"}, "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-01T09:00:00Z"}
+{"user": "ada.kim", "role": "editor", "person": {"id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714", "kind": "person", "name": "Ada Kim"}, "active_at": "2026-12-05T14:17:00Z", "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-01T09:00:00Z"}
 ```
 
 | Field | |
@@ -62,8 +64,33 @@ among those who sign in. The path of a member has its `kind`, `users` or
 | `user`, `group` | The user name, in lowercase, or the group, with the `prefix` of its [identity provider](../../operate/sign-in.md#user-names-and-groups). At most 255 characters. |
 | `role` | Required. `user`, `editor` or `owner`. |
 | `person` | Who the user is, once they signed in. Whoever gets the user name later is not the member: a `PUT` that would mean them is refused with `409 another_person` until the member is removed. |
+| `people` | Of a group: how many of it have signed in, as `count`, and the `latest` of them to be active, at most 5 in the list and 100 of a single member. |
+| `active_at` | When the user, or someone of the group, last got a token from the identity provider. |
 | `declared` | `true` if a Member resource declares the member, which is then changed only there. Its user is whoever has the user name at the time. |
 | `added_by` | Who added the member by hand. |
+
+The people with a role are told as the `people` of a group. Everyone counts
+once, by the greatest role that they have, and so does a user who has not signed
+in yet.
+
+#### Find whom to add
+
+`GET /v1/spaces/{space}/candidates` finds at most 8 users and 8 groups among
+everyone who has signed in to the installation, by the text `q` in a name, a user
+name or a group, whatever its case:
+
+```json
+{"candidates": [
+  {"user": "ada.kim", "person": {"id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714", "kind": "person", "name": "Ada Kim"}, "role": "user", "by": "groups/team-a"},
+  {"group": "team-a-kim", "people": 12}
+]}
+```
+
+| Field | |
+| --- | --- |
+| `user`, `group`, `person` | As of a member. |
+| `people` | How many of the group have signed in. |
+| `role`, `by` | The greatest role that the space gives them already, and the member by which it does. |
 
 ### Secret stores
 

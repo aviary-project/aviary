@@ -1748,6 +1748,90 @@ left join principals on principals.id = members.principal_id where members.space
 select sqlc.embed(members), coalesce(principals.name, '')::text as person from members
 left join principals on principals.id = members.principal_id where members.space_id = @space_id and members.name = @name;
 
+-- name: ListOwners :many
+select sqlc.embed(members), coalesce(principals.name, '')::text as person from members
+left join principals on principals.id = members.principal_id
+where members.space_id = any(@spaces::uuid[]) and members.role = 'owner' order by members.name;
+
+-- name: PeopleOf :many
+-- Tells who has signed in of those whom the members of the space are, or only the one of
+-- the name if one is given: of each member, by its name, and of each role, in which
+-- everyone counts once, by the greatest that they have. Latest are the most of them who
+-- were active last. The names of a provider's users and groups begin with its prefix.
+with given as (
+    select unnest(@issuers::text[]) as issuer, unnest(@prefixes::text[]) as prefix
+), held as (
+    select * from members where members.space_id = @space_id and (@name::text = '' or members.name = @name)
+), found as (
+    select held.name, held.role, identities.principal_id, identities.issued_at
+    from held join identities on identities.principal_id = held.principal_id
+    union all
+    -- Whoever has the user name now.
+    select held.name, held.role, latest.principal_id, latest.issued_at
+    from held cross join lateral (
+        select identities.principal_id, identities.issued_at from given
+        join identities on identities.issuer = given.issuer and identities.username = substr(held.name, length('users/' || given.prefix) + 1)
+        where starts_with(held.name, 'users/' || lower(given.prefix))
+        order by identities.issued_at desc limit 1
+    ) latest where held.principal_id is null
+    union all
+    -- offset 0 has each group looked up by the index of the groups.
+    select held.name, held.role, theirs.principal_id, theirs.issued_at
+    from held join given on starts_with(held.name, 'groups/' || given.prefix) cross join lateral (
+        select identities.principal_id, identities.issued_at from identities
+        where identities.issuer = given.issuer and identities.groups @> array[substr(held.name, length('groups/' || given.prefix) + 1)] offset 0
+    ) theirs
+), people as (
+    select found.name, found.role, found.principal_id, max(found.issued_at) as active_at
+    from found group by found.name, found.role, found.principal_id
+), told as (
+    select people.name as whose, people.principal_id, people.active_at from people
+    union all
+    select max(people.role)::text, people.principal_id, max(people.active_at) from people group by people.principal_id
+)
+select told.whose, count(*) as people, max(told.active_at)::timestamptz as active_at,
+    (array_agg(told.principal_id order by told.active_at desc))[1:@most::int]::uuid[] as latest
+from told group by told.whose;
+
+-- name: FindPeople :many
+-- Finds who has signed in by a part of their name or user name, first those whose begins
+-- with it, and then who was active last, each with the greatest role that the space gives
+-- them already and the member by which it does, by their user name before a group.
+with given as (
+    select unnest(@issuers::text[]) as issuer, unnest(@prefixes::text[]) as prefix
+), found as (
+    select identities.principal_id, principals.name, given.prefix, lower(given.prefix) || identities.username as username, identities.groups,
+        starts_with(lower(principals.name), lower(@search::text)) or starts_with(lower(given.prefix) || identities.username, lower(@search)) as begins,
+        identities.issued_at
+    from identities join given on given.issuer = identities.issuer join principals on principals.id = identities.principal_id
+    where strpos(lower(principals.name), lower(@search)) > 0 or strpos(lower(given.prefix) || identities.username, lower(@search)) > 0
+    order by begins desc, identities.issued_at desc limit @most
+)
+select found.principal_id, found.name, found.username::text as username, coalesce(has.name, '')::text as by, coalesce(has.role::text, '')::text as role
+from found left join lateral (
+    select members.name, members.role from members
+    where members.space_id = @space_id and (members.principal_id = found.principal_id or members.principal_id is null and members.name = any(
+        array(select 'groups/' || found.prefix || theirs from unnest(found.groups) theirs) || ('users/' || found.username)))
+    order by members.role desc, members.name desc limit 1
+) has on true
+order by found.begins desc, found.issued_at desc;
+
+-- name: FindGroups :many
+-- Finds groups by a part of their names among those of who has signed in, first those
+-- whose name begins with it, and then the greatest, each with the role that it has in the
+-- space already.
+with given as (
+    select unnest(@issuers::text[]) as issuer, unnest(@prefixes::text[]) as prefix
+), found as (
+    select given.prefix || theirs.name as name, count(*) as people
+    from identities join given on given.issuer = identities.issuer cross join lateral unnest(identities.groups) as theirs(name)
+    where strpos(lower(given.prefix || theirs.name), lower(@search::text)) > 0
+    group by 1 order by starts_with(lower(given.prefix || theirs.name), lower(@search)) desc, people desc, 1 limit @most
+)
+select found.name::text as name, found.people, coalesce(members.role::text, '')::text as role
+from found left join members on members.space_id = @space_id and members.name = 'groups/' || found.name
+order by starts_with(lower(found.name), lower(@search)) desc, found.people desc, found.name;
+
 -- name: PutMember :one
 -- Who added a member by hand stays when others change it, until a resource declares it.
 insert into members (space_id, name, role, principal_id, resource, added_by)

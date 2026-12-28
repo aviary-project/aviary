@@ -59,6 +59,14 @@ export function daysAgo(time: string, now = new Date()): number {
   return Math.round((day(now) - day(new Date(time))) / 86_400_000);
 }
 
+// The day: Today, Yesterday, or Dec 5.
+export function onDay(time: string, now = new Date()): string {
+  const ago = daysAgo(time, now);
+  if (ago < 2) return ago === 1 ? "Yesterday" : "Today";
+  const at = new Date(time);
+  return dates(at, at, now);
+}
+
 // The time of day, for today and yesterday, and the date before.
 export function when(time: string, now = new Date()): string {
   return daysAgo(time, now) > 1

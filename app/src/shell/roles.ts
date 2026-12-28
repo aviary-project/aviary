@@ -13,6 +13,13 @@ const names = { user: "User", editor: "Editor", owner: "Owner" };
 
 export const roleName = (role: Role): string => names[role];
 
+// What each role lets a member do that those before it do not.
+export const means: Record<Role, string> = {
+  user: "Talks to the agents",
+  editor: "Builds the agents and connections",
+  owner: "Runs the space: its members and settings",
+};
+
 export function isMe(me: Me, principal: Principal): boolean {
   return principal.id === me.id;
 }

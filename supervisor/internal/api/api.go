@@ -158,6 +158,7 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.Handle("PUT /v1/spaces/{space}", handler(a.createSpace))
 	mux.Handle("DELETE /v1/spaces/{space}", handler(a.deleteSpace))
 	serveHeld(mux, a, members)
+	mux.Handle("GET /v1/spaces/{space}/candidates", handler(a.candidates))
 	serveHeld(mux, a, secretStores)
 	serveHeld(mux, a, providers)
 	serveHeld(mux, a, mcpServers)
