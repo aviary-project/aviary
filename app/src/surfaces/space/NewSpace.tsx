@@ -39,15 +39,14 @@ export function NewSpace({
       title="New space"
       action="Create"
       tone="primary"
-      failed="Could not create it"
+      failed="Not created"
       ready={!wrong}
       field={
         <NameField
           value={name}
           onChange={setName}
           wrong={name ? wrong : undefined}
-          placeholder="e.g. team-a"
-          note="In the space's addresses"
+          placeholder="team-a"
         />
       }
       onConfirm={async () => {
@@ -61,9 +60,6 @@ export function NewSpace({
           params: { space },
         });
       }}
-    >
-      It holds agents, what they connect to and their sessions, for the people
-      that you give a role in it.
-    </Confirm>
+    />
   );
 }

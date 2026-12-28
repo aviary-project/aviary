@@ -76,16 +76,6 @@ export function SessionInfo() {
                   running={last !== undefined && !last.ended_at}
                 />
               )}
-            {!readying && session.sandbox === "asleep" && (
-              <p className={styles.note}>The next request wakes the sandbox.</p>
-            )}
-            {!readying &&
-              !session.ended_at &&
-              (!session.sandbox || session.sandbox === "lost") && (
-                <p className={styles.note}>
-                  The next request starts a new sandbox.
-                </p>
-              )}
           </Section>
           {(usage || context) && (
             <Section

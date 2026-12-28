@@ -495,7 +495,7 @@ test("says that the space has no sessions, or no such session", async () => {
   // A space without sessions opens at a new chat, and this one has no
   // agent to begin one with.
   const { history } = open("/s/growth");
-  expect(await screen.findByText("No agents")).toBeTruthy();
+  expect(await screen.findByText("No agents yet")).toBeTruthy();
   expect(await screen.findByText("No sessions")).toBeTruthy();
   expect(history.location.pathname).toBe("/s/growth/chat/new");
   cleanup();
@@ -808,7 +808,7 @@ test("ends a session whose turn could not be confirmed to stop", async () => {
   turns.set(session.id, [{ ...saved[0]!, execution: "quarantined" }]);
   open(`/s/payments/chat/${session.id}`);
   const shown = await screen.findByRole("region", { name: title });
-  await within(shown).findByText(/You can end the session instead/);
+  await within(shown).findByText(/^New messages wait/);
   await user.click(within(shown).getByRole("button", { name: "Session menu" }));
   await user.click(
     await screen.findByRole("menuitem", { name: "End session" }),
@@ -816,8 +816,8 @@ test("ends a session whose turn could not be confirmed to stop", async () => {
   await user.click(await screen.findByRole("button", { name: "End session" }));
   await within(shown).findByText(/^Ended/);
   // The turn ends with the sandbox, which can take longer.
-  expect(within(shown).getByText(/Session quarantined/)).toBeTruthy();
-  expect(within(shown).queryByText(/You can end the session/)).toBeNull();
+  expect(within(shown).getByText("It may still be running")).toBeTruthy();
+  expect(within(shown).queryByText(/^New messages wait/)).toBeNull();
 });
 
 // The example installation, as one that takes a while to answer requests
@@ -935,9 +935,7 @@ test("ends a session from its line in the list, unless a turn of it goes on", as
   const asked = await screen.findByRole("alertdialog", {
     name: `End “${title}”?`,
   });
-  expect(
-    within(asked).getByText(/deletes its sandbox and workspace files/),
-  ).toBeTruthy();
+  expect(within(asked).getByText(/^Its files are deleted/)).toBeTruthy();
   await user.click(within(asked).getByRole("button", { name: "End session" }));
   // It leaves the list for the sessions that have ended.
   await waitFor(() => expect(sidebar().queryByText(title)).toBeNull());
@@ -1034,7 +1032,7 @@ test("opens the full Needs you search and counts only requests outside the sideb
     ).toBeTruthy();
     expect(picker.getAllByRole("option")).toHaveLength(50);
     expect(picker.getByText("51 sessions")).toBeTruthy();
-    await user.click(picker.getByRole("button", { name: "Show more results" }));
+    await user.click(picker.getByRole("button", { name: "Show more" }));
     expect(await picker.findByText(second.title!)).toBeTruthy();
     expect(picker.getByText("51 sessions")).toBeTruthy();
     await user.keyboard("{Escape}");
@@ -1056,9 +1054,7 @@ test("does not offer an empty second page when the count matches a full page", a
       await screen.findByRole("dialog", { name: "Find a session" }),
     );
     expect(await picker.findByText("50 sessions")).toBeTruthy();
-    expect(
-      picker.queryByRole("button", { name: "Show more results" }),
-    ).toBeNull();
+    expect(picker.queryByRole("button", { name: "Show more" })).toBeNull();
   } finally {
     page.close();
   }
@@ -1082,7 +1078,7 @@ test("keeps search and pagination without guessing a total when statistics fail"
       await screen.findByRole("dialog", { name: "Find a session" }),
     );
     expect(picker.queryByText(/50\+? sessions/)).toBeNull();
-    await user.click(picker.getByRole("button", { name: "Show more results" }));
+    await user.click(picker.getByRole("button", { name: "Show more" }));
     expect(await picker.findByText("51 sessions")).toBeTruthy();
     await user.keyboard("{Escape}");
     expect(await group.findByRole("button", { name: "View all" })).toBeTruthy();
@@ -1205,7 +1201,7 @@ test("searches all history by owner, then scopes the search to ended or open ses
     await screen.findByRole("dialog", { name: "Find a session" }),
   );
   await user.click(picker.getByRole("radio", { name: "All" }));
-  await picker.findByRole("button", { name: "Show more results" });
+  await picker.findByRole("button", { name: "Show more" });
   const field = picker.getByRole("combobox");
   await user.type(field, "ci-bot");
   expect(
@@ -1216,9 +1212,7 @@ test("searches all history by owner, then scopes the search to ended or open ses
   );
   await user.click(await screen.findByRole("menuitem", { name: "Open" }));
   await waitFor(() => expect(picker.getAllByRole("option")).toHaveLength(40));
-  expect(
-    picker.queryByRole("button", { name: "Show more results" }),
-  ).toBeNull();
+  expect(picker.queryByRole("button", { name: "Show more" })).toBeNull();
   await user.click(picker.getByRole("button", { name: "Ended" }));
   expect(
     await picker.findByRole("option", { name: /Nightly regression/ }),
@@ -1293,7 +1287,7 @@ test("keeps the chosen agent with the draft and asks before dropping its uploads
   await user.click(await screen.findByRole("button", { name: "Cancel" }));
   expect(chat.getByRole("button", { name: "Remove notes.txt" })).toBeTruthy();
   await choose();
-  await user.click(await screen.findByRole("button", { name: "Switch agent" }));
+  await user.click(await screen.findByRole("button", { name: "Switch" }));
   await chat.findByRole("textbox", { name: "Message reviewer" });
   expect(chat.queryByRole("button", { name: "Remove notes.txt" })).toBeNull();
   page.close();

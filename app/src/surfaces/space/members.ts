@@ -5,16 +5,16 @@ import { onDay } from "../../ui/when.ts";
 export const called = ({ user, group, person }: Who): string =>
   group ?? person?.name ?? user ?? "";
 
-// How many people of a group have signed in, in words.
-export const signedIn = (count: number): string =>
+// The people of a group who have signed in.
+export const peopleOf = (count: number): string =>
   count === 0
-    ? "Nobody has signed in yet"
+    ? "No one yet"
     : count === 1
-      ? "1 has signed in"
-      : `${count.toLocaleString("en-US")} have signed in`;
+      ? "1 person"
+      : `${count.toLocaleString("en-US")} people`;
+
+export const absent = "Not signed in yet";
 
 // When a member was added, and by whom.
-export function addedWhen({ created_at, declared, added_by }: Member): string {
-  const who = declared ? "a resource" : added_by?.name;
-  return onDay(created_at) + (who ? ` by ${who}` : "");
-}
+export const addedWhen = ({ created_at, added_by }: Member): string =>
+  onDay(created_at) + (added_by ? ` by ${added_by.name}` : "");

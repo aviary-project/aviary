@@ -6,12 +6,10 @@ import styles from "./Find.module.css";
 // finds, for those who do not see the field's icon.
 export function Find({
   label,
-  placeholder,
   value,
   onChange,
 }: {
   label: string;
-  placeholder: string;
   value: string;
   onChange: (value: string) => void;
 }) {
@@ -20,7 +18,7 @@ export function Find({
       <Icon glyph={Search} />
       <input
         aria-label={label}
-        placeholder={placeholder}
+        placeholder="Search"
         onKeyDown={(e) => {
           if (e.key === "Escape") onChange("");
         }}

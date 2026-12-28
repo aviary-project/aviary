@@ -114,7 +114,6 @@ export function SecretStores() {
       shown={shown.length}
       kind="secret store"
       none="No secret stores yet"
-      about="Keep the keys of the space's connections in Vault or OpenBao, and have its providers and servers name them."
       by={edits ? by : undefined}
       adds={
         changes(me, of, "secret_stores")
@@ -127,12 +126,7 @@ export function SecretStores() {
       reset={() => setSought("")}
       filters={
         <>
-          <Find
-            label="Find a store"
-            placeholder="Name, path or key"
-            value={sought}
-            onChange={setSought}
-          />
+          <Find label="Find a store" value={sought} onChange={setSought} />
           {edits && (
             <span className={page.end}>
               <IconButton
@@ -312,8 +306,8 @@ function StoreForm({ read }: { read?: Versioned<SecretStore> }) {
   };
   const wrong = {
     name: was ? undefined : misnamed(name, stores),
-    address: vault.address ? undefined : "Give the address of the server",
-    path: vault.path ? undefined : "Give the path of the secret",
+    address: vault.address ? undefined : "Give an address",
+    path: vault.path ? undefined : "Give a path",
   };
   const kept = api.secretStores(space.name);
   const used = was ? keysOf(space.name, was.name, providers, servers) : [];
@@ -326,7 +320,6 @@ function StoreForm({ read }: { read?: Versioned<SecretStore> }) {
     ]);
   return (
     <Form
-      kind="secret store"
       title={was ? was.name : "New secret store"}
       was={was}
       draft={draft}
@@ -367,8 +360,10 @@ function StoreForm({ read }: { read?: Versioned<SecretStore> }) {
       }
       removing={
         used.length === 0
-          ? "Nothing in the space names a key of it."
-          : `Requests that need ${used.length === 1 ? "the key" : `one of the ${used.length} keys`} in use fail without it.`
+          ? undefined
+          : used.length === 1
+            ? "1 key is in use."
+            : `${used.length} keys are in use.`
       }
     >
       {(tried) => (
@@ -379,15 +374,10 @@ function StoreForm({ read }: { read?: Versioned<SecretStore> }) {
               value={name}
               onChange={setName}
               wrong={tried ? wrong.name : undefined}
-              placeholder="e.g. vault"
-              note="What providers and servers name it by"
+              placeholder="vault"
             />
           )}
-          <Field
-            name="Address"
-            wrong={tried ? wrong.address : undefined}
-            note="Of a Vault or OpenBao server"
-          >
+          <Field name="Vault address" wrong={tried ? wrong.address : undefined}>
             <TextInput
               aria-invalid={(tried && !!wrong.address) || undefined}
               placeholder="https://vault.example.com"
@@ -395,18 +385,14 @@ function StoreForm({ read }: { read?: Versioned<SecretStore> }) {
               onChange={({ currentTarget }) => setAddress(currentTarget.value)}
             />
           </Field>
-          <Field name="Mount" note="Of its KV version 2 secrets engine">
+          <Field name="Mount">
             <TextInput
               placeholder="secret"
               value={mount}
               onChange={({ currentTarget }) => setMount(currentTarget.value)}
             />
           </Field>
-          <Field
-            name="Path"
-            wrong={tried ? wrong.path : undefined}
-            note="Of the secret whose keys have the values"
-          >
+          <Field name="Path" wrong={tried ? wrong.path : undefined}>
             <TextInput
               aria-invalid={(tried && !!wrong.path) || undefined}
               placeholder="team-a/aviary"
@@ -463,9 +449,7 @@ function Keys({ store }: { store: string }) {
     return (
       <div className={registry.inventory}>
         {state}
-        <p className={styles.none}>
-          No provider or server of the space names a key of it yet.
-        </p>
+        <p className={styles.none}>No keys in use</p>
       </div>
     );
   return (

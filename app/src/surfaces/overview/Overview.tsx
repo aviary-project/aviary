@@ -10,13 +10,7 @@ import { displayName, type Session } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
-import {
-  actsIn,
-  addedBy,
-  changedBy,
-  changes,
-  editsIn,
-} from "../../shell/roles.ts";
+import { actsIn, changedBy, changes, editsIn } from "../../shell/roles.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
@@ -73,6 +67,7 @@ export function Overview() {
   // The route found the space.
   const of = useSpace()!;
   const adds = changes(me, of, "agents");
+  const by = editsIn(me, of) ? changedBy(of, "agents") : undefined;
   const acts = (session: Session) => actsIn(me, session);
   const rows = counted(
     agents.data,
@@ -130,13 +125,7 @@ export function Overview() {
           />
           {empty ? (
             <div className={styles.empty}>
-              <p>
-                {adds
-                  ? "Give one a model, the tools it may use and what it is for. It will land on this wire."
-                  : addedBy(
-                      editsIn(me, of) ? changedBy(of, "agents") : undefined,
-                    )}
-              </p>
+              {!adds && by && <p>Managed by {by}</p>}
               {adds && (
                 <Link
                   to="/s/$space/agents/-/new"

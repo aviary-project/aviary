@@ -178,9 +178,7 @@ test("keeps the oldest request visible past 499 newer sessions and reads the wai
     ).toContain("2");
     const user = userEvent.setup();
     const activity = within(overview.getByRole("region", { name: "Activity" }));
-    await user.click(
-      activity.getByRole("button", { name: "Show more activity" }),
-    );
+    await user.click(activity.getByRole("button", { name: "Show more" }));
     await waitFor(() => expect(paths).toContain("next-page"));
     await only(
       user,
@@ -320,13 +318,13 @@ test("keeps requests and the server total available when activity fails", async 
   });
   const shown = await screen.findByRole("region", { name: "Overview" });
   const page = within(shown);
-  expect(await page.findByText("Activity unavailable.")).toBeTruthy();
+  expect(await page.findByText("Could not load the activity")).toBeTruthy();
   expect(counted(shown, "Open")).toBe("66");
   expect(counted(shown, "Needs you")).toBe("2");
   offline = false;
   await user.click(page.getByRole("button", { name: "Refresh" }));
   await waitFor(() =>
-    expect(page.queryByText("Activity unavailable.")).toBeNull(),
+    expect(page.queryByText("Could not load the activity")).toBeNull(),
   );
 });
 

@@ -55,7 +55,7 @@ export function Uploading({ uploads }: { uploads: Uploads }) {
         title={
           replacing?.names.length === 1
             ? `Replace “${replacing.names[0]}”?`
-            : `Replace ${replacing?.names.length} that are there?`
+            : `Replace ${replacing?.names.length} files?`
         }
         action="Replace"
         failed="Not uploaded"
@@ -64,9 +64,9 @@ export function Uploading({ uploads }: { uploads: Uploads }) {
             void uploads.send(replacing.directory, replacing.files);
         }}
       >
-        {replacing?.names.length === 1
-          ? "The upload has what the directory has already."
-          : `The directory has ${replacing?.names.slice(0, 3).join(", ")}${(replacing?.names.length ?? 0) > 3 ? " and more" : ""} already.`}
+        {(replacing?.names.length ?? 0) > 1 &&
+          replacing!.names.slice(0, 3).join(", ") +
+            (replacing!.names.length > 3 ? " and more" : "")}
       </Confirm>
     </>
   );

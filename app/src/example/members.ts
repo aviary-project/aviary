@@ -253,7 +253,7 @@ export const enroll: Handler = (url, init) => {
     return refused(
       403,
       "forbidden",
-      "only an administrator removes the last owner of a space, or gives them another role",
+      "only an administrator can remove the last owner",
     );
   if (!role) {
     if (!had) return notFound("no such resource");

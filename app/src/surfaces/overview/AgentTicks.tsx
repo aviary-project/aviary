@@ -34,7 +34,7 @@ type Order = "requests" | "failed" | "tokens" | "recent" | "open";
 // note says when that was which was asked.
 const columns = (note: string): Column<Order>[] => [
   { name: "Agent" },
-  { name: "Latest sessions", note: "Up to 20, the newest on the right" },
+  { name: "Latest sessions", note: "Newest on the right" },
   { name: "Open", number: true, order: "open" },
   { name: "Requests", number: true, order: "requests", note },
   { name: "Failed", number: true, order: "failed", note },

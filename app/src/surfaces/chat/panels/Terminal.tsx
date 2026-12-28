@@ -44,9 +44,9 @@ function SessionTerminal({ id }: { id: string }) {
   const none = session.ended_at
     ? "The session has ended"
     : !actsIn(me, session)
-      ? "Only the session's owner can open a terminal"
+      ? "Only the owner can open a terminal"
       : !session.sandbox || session.sandbox === "lost"
-        ? "The session has no sandbox: its next message starts one"
+        ? "No sandbox yet"
         : undefined;
   // The screen shows once a shell has run: what one that has ended
   // printed stays to be read.
@@ -151,13 +151,8 @@ function SessionTerminal({ id }: { id: string }) {
       ) : (
         <div className={styles.none}>
           <Icon glyph={SquareTerminal} size={24} />
-          {(none ?? terminal?.ended) ? (
+          {(none ?? terminal?.ended) && (
             <p>{none ?? endedAs(terminal?.ended)}</p>
-          ) : (
-            <p>
-              Opening a shell keeps the sandbox awake. Closing this panel leaves
-              the shell running.
-            </p>
           )}
           {!none && (
             <Button tone="primary" onClick={() => terminals.open(id)}>

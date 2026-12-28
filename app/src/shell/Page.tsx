@@ -31,43 +31,29 @@ export function Page({
   );
 }
 
-// Settings that belong together, under what they are, with a note on them.
+// Settings that belong together, under what they are.
 export function Group({
   title,
   label,
-  note,
   children,
 }: {
   title?: ReactNode;
   label?: string;
-  note?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <section className={styles.group} aria-label={label}>
       {title && <h2>{title}</h2>}
-      {note && <p>{note}</p>}
       {children}
     </section>
   );
 }
 
-// A setting: its name, with a note on it, and what sets it.
-export function Row({
-  name,
-  note,
-  children,
-}: {
-  name: string;
-  note?: string;
-  children: ReactNode;
-}) {
+// A setting: its name, and what sets it.
+export function Row({ name, children }: { name: string; children: ReactNode }) {
   return (
     <div className={styles.row}>
-      <span>
-        {name}
-        {note && <small>{note}</small>}
-      </span>
+      <span>{name}</span>
       {typeof children === "string" ? <span>{children}</span> : children}
     </div>
   );

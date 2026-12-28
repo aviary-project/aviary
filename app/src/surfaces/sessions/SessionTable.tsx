@@ -137,7 +137,7 @@ function Line({
             className={`${table.link} ${styles.pick}`}
             title={
               !manages(me, session)
-                ? "Only its owner or an administrator can end it"
+                ? "Only its owner can end it"
                 : busy(session)
                   ? "A turn is in progress"
                   : undefined

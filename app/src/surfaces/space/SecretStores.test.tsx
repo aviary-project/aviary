@@ -95,13 +95,13 @@ test("registers a secret store, keeps its token where it goes, and deletes it", 
   await press("Register");
   for (const wrong of [
     "Give a name",
-    "Give the address of the server",
-    "Give the path of the secret",
+    "Give an address",
+    "Give a path",
     "Give a value",
   ])
     expect(within(form).getByText(wrong)).toBeTruthy();
   await write("Name", "bao");
-  await write("Address", "https://bao.example.com");
+  await write("Vault address", "https://bao.example.com");
   await write("Path", "payments/keys");
   await user.type(form.querySelector('input[type="password"]')!, "s.token");
   await press("Register");
@@ -125,19 +125,13 @@ test("registers a secret store, keeps its token where it goes, and deletes it", 
   const token = within(saved).getByRole("combobox", {
     name: "How the token is kept",
   });
-  expect(token.textContent).toBe("Keep the stored token");
-  expect(
-    within(saved).getByText(/No provider or server of the space names a key/),
-  ).toBeTruthy();
+  expect(token.textContent).toBe("Stored token");
+  expect(within(saved).getByText("No keys in use")).toBeTruthy();
 
   // It goes nowhere else than where it was given for.
   const path = within(saved).getByRole("textbox", { name: "Path" });
   await user.type(path, "-eu");
-  expect(
-    within(saved).getByText(
-      "A token stays with its secret. Give it again for the new one.",
-    ),
-  ).toBeTruthy();
+  expect(within(saved).getByText("Enter it again")).toBeTruthy();
   await user.click(within(saved).getByRole("button", { name: "Save" }));
   expect(await within(saved).findByText(/must be given again/)).toBeTruthy();
   await user.click(token);
@@ -153,10 +147,7 @@ test("registers a secret store, keeps its token where it goes, and deletes it", 
   const opened = await screen.findByRole("region", { name: "bao" });
   await user.click(within(opened).getByRole("button", { name: "Delete" }));
   const sure = await screen.findByRole("alertdialog");
-  expect(within(sure).getByText("Delete the secret store “bao”?")).toBeTruthy();
-  expect(
-    within(sure).getByText("Nothing in the space names a key of it."),
-  ).toBeTruthy();
+  expect(within(sure).getByText("Delete bao?")).toBeTruthy();
   await user.click(within(sure).getByRole("button", { name: "Delete" }));
   await waitFor(() => expect(within(list).queryByText("bao")).toBeNull());
   expect(history.location.pathname).toBe("/s/payments/manage/secret-stores");

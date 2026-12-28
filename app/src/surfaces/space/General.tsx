@@ -11,7 +11,7 @@ import {
   useSpace,
   useSpaces,
 } from "../../shell/queries.ts";
-import { means, roleName } from "../../shell/roles.ts";
+import { roleName } from "../../shell/roles.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Confirm } from "../../ui/Confirm.tsx";
 import { Field, TextInput } from "../../ui/Field.tsx";
@@ -27,8 +27,8 @@ const day = new Intl.DateTimeFormat("en-US", {
   day: "numeric",
 });
 
-// What a space is: the caller's role in it with what it lets them do, and whom they ask
-// for more. Administrators delete it here.
+// What a space is: the caller's role in it, and whom they ask for more. Administrators
+// delete it here.
 export function General() {
   // The route found the space.
   const space = useSpace()!;
@@ -40,24 +40,18 @@ export function General() {
   const { role, owners = [] } = space;
   return (
     <Page title="Space settings" tabs={<SettingsTabs />}>
-      <Group title="General">
+      <Group>
         <Row name="Name">{space.name}</Row>
         {(me.admin || role) && (
-          <Row
-            name="Your role"
-            note={me.admin ? "Does what its owners do" : means[role!]}
-          >
+          <Row name="Your role">
             {me.admin ? "Administrator" : roleName(role!)}
           </Row>
         )}
         {/* Only those who sign in with an identity provider have a role. */}
         {provider && (
-          <Row
-            name="Owners"
-            note="Decide who uses the space, and in which role"
-          >
+          <Row name="Owners">
             {owners.length === 0 ? (
-              "None yet"
+              "None"
             ) : (
               <ul className={styles.owners}>
                 {owners.map((owner) => (
@@ -71,21 +65,11 @@ export function General() {
           </Row>
         )}
         <Row name="Created">{day.format(new Date(space.created_at))}</Row>
-        {space.declared && (
-          <Row
-            name="Declared"
-            note="Whoever declared it changes and deletes it there."
-          >
-            By a Space resource
-          </Row>
-        )}
+        {space.declared && <Row name="Managed by">Space resource</Row>}
       </Group>
       {makes && !space.declared && (
-        <Group title="Delete">
-          <Row
-            name="Delete the space"
-            note="With its agents, their sessions and all else in it."
-          >
+        <Group>
+          <Row name="Delete space">
             <Button onClick={() => setDeleting(true)}>Delete</Button>
           </Row>
         </Group>
@@ -100,21 +84,17 @@ export function General() {
   );
 }
 
-// What ends with a space, as far as its agents are known.
-function ending(agents?: Agent[]): string {
-  if (!agents) return "The open sessions of its agents end at once.";
-  if (agents.length === 0) return "It has no agents.";
+// What goes with a space, as far as its agents are known.
+function going(agents: Agent[] = []): string {
+  if (agents.length === 0) return "Everything in it";
   const count = (many: number, one: string) =>
     `${many} ${one}${many === 1 ? "" : "s"}`;
   const sessions = agents.reduce(
     (sum, one) => sum + (one.open_sessions ?? 0),
     0,
   );
-  return `It has ${count(agents.length, "agent")} with ${
-    sessions === 0
-      ? "no open sessions."
-      : `${count(sessions, "open session")}, which end${sessions === 1 ? "s" : ""} at once.`
-  }`;
+  const all = count(agents.length, "agent");
+  return sessions ? `${all} with ${count(sessions, "open session")}` : all;
 }
 
 // Asks for the name of the space before all that is in it is deleted.
@@ -141,12 +121,12 @@ function Deleting({
         setWritten("");
         onClose();
       }}
-      title={`Delete the space “${name}”?`}
+      title={`Delete ${name}?`}
       action="Delete"
-      failed="Could not delete it"
+      failed="Not deleted"
       ready={written === name}
       field={
-        <Field name={`Write ${name} to delete it`}>
+        <Field name={`Type ${name} to confirm`}>
           <TextInput
             value={written}
             onChange={({ currentTarget }) => setWritten(currentTarget.value)}
@@ -161,8 +141,7 @@ function Deleting({
         if (!other) await navigate({ to: "/" });
       }}
     >
-      {ending(agents)} All in the space is deleted with it, also the sandboxes
-      and files of its sessions. This cannot be undone.
+      {going(agents)} will be deleted too. This can’t be undone.
     </Confirm>
   );
 }

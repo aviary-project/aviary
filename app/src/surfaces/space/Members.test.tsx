@@ -90,8 +90,8 @@ test("shows the owners of a space who uses it, in which role, and who has signed
   const about = async (name: string) => (await row(name)).textContent;
   expect(await about("Ada Kim")).toContain("You");
   expect(await about("Jiwoo Han")).toContain("jiwoo.han");
-  expect(await about("contractors")).toContain("Group · 2 have signed in");
-  expect(await about("nari.oh")).toContain("Has not signed in yet");
+  expect(await about("contractors")).toContain("2 people");
+  expect(await about("nari.oh")).toContain("Not signed in yet");
   expect(cells(await row("contractors"))[2]).toMatch(/ by Minseo Park$/);
   // Everyone counts once, by the greatest role that they have.
   expect(await counts()).toEqual(["2", "6", "9"]);
@@ -137,7 +137,7 @@ test("changes no member whom someone else has changed since", async () => {
   });
   await give(user, "Jiwoo Han", "Owner");
   expect((await screen.findByRole("alert")).textContent).toBe(
-    "Could not change the role of Jiwoo Han: someone else has changed it meanwhile",
+    "Could not change Jiwoo Han: someone else did first",
   );
   expect(kept("users/jiwoo.han")!.role).toBe("user");
   // What the other chose is there to see.
@@ -194,9 +194,9 @@ test("adds several people and groups at once, in one role", async () => {
   await listed();
   await user.click(screen.getByRole("button", { name: "Add members" }));
   const dialog = within(
-    await screen.findByRole("dialog", { name: "Add members to payments" }),
+    await screen.findByRole("dialog", { name: "Add members" }),
   );
-  const add = () => dialog.getByRole("button", { name: /^Add (\d+ )?as / });
+  const add = () => dialog.getByRole("button", { name: "Add" });
   expect(add()).toHaveProperty("disabled", true);
   const field = dialog.getByRole("combobox", {
     name: "Find people and groups",
@@ -210,7 +210,7 @@ test("adds several people and groups at once, in one role", async () => {
   await user.type(field, "han");
   const found = await offered(/Hana Yoon/);
   expect(found[0]!.textContent).toContain("Editor by payments-oncall");
-  expect(found[1]!.textContent).toContain("Editor already");
+  expect(found[1]!.textContent).toMatch(/jiwoo\.hanEditor$/);
   expect(found[1]!.getAttribute("aria-disabled")).toBe("true");
   await user.clear(field);
   await user.type(field, "yuna");
@@ -219,18 +219,15 @@ test("adds several people and groups at once, in one role", async () => {
   await user.click((await offered(/growth-leads/))[0]!);
   // Nobody has signed in by the name, which the provider writes in lower case.
   await user.type(field, "Sam.Ode");
-  await user.click((await offered(/User “sam.ode”/))[0]!);
+  await user.click((await offered(/user “sam.ode”/))[0]!);
   await user.type(field, "Finance team");
   expect(
-    (await offered(/Group “Finance team”/)).map((one) => one.textContent),
+    (await offered(/group “Finance team”/)).map((one) => one.textContent),
   ).toHaveLength(1);
   await user.keyboard("{Enter}");
-  await user.click(
-    dialog.getByRole("button", { name: "Do not add growth-leads" }),
-  );
+  await user.click(dialog.getByRole("button", { name: "Remove growth-leads" }));
 
   await user.click(dialog.getByRole("radio", { name: /^Editor/ }));
-  expect(add().textContent).toBe("Add 3 as Editors");
   await user.click(add());
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(await listed()).toEqual({
@@ -256,8 +253,8 @@ test("finds a Korean name while its last letter is still composed", async () => 
     expect(screen.getAllByRole("option").map((one) => one.textContent)).toEqual(
       [
         expect.stringContaining("이서연"),
-        expect.stringContaining("User “이서”"),
-        expect.stringContaining("Group “이서”"),
+        expect.stringContaining("user “이서”"),
+        expect.stringContaining("group “이서”"),
       ],
     ),
   );
@@ -285,9 +282,9 @@ test("adds the others when one cannot be added, and keeps that one with why", as
     created_at: now,
     updated_at: now,
   });
-  await user.click(dialog.getByRole("button", { name: "Add 2 as Users" }));
+  await user.click(dialog.getByRole("button", { name: "Add" }));
   expect((await dialog.findByRole("alert")).textContent).toBe(
-    "Could not add Yuna Shin: the space has this member already",
+    "Yuna Shin is already a member",
   );
   expect(dialog.getByText("Yuna Shin")).toBeTruthy();
   expect(dialog.queryByText("Lucas Meyer")).toBeNull();
@@ -306,13 +303,13 @@ test("opens a group beside the list, with who of it has signed in, and removes i
   expect(history.location.pathname).toBe(
     "/s/payments/manage/members/groups/payments",
   );
-  const people = within(one.getByRole("region", { name: "Who has signed in" }));
-  expect(people.getByRole("heading").textContent).toBe("9 have signed in");
+  const people = within(one.getByRole("region", { name: "People" }));
+  expect(people.getByRole("heading").textContent).toBe("9 people");
   expect(people.getAllByRole("listitem")).toHaveLength(9);
 
   await user.click(one.getByRole("button", { name: "Remove" }));
   const asked = within(await screen.findByRole("alertdialog"));
-  expect(asked.getByText("Remove payments from payments?")).toBeTruthy();
+  expect(asked.getByText("Remove payments?")).toBeTruthy();
   await user.click(asked.getByRole("button", { name: "Remove" }));
   await waitFor(() =>
     expect(history.location.pathname).toBe("/s/payments/manage/members"),
@@ -326,8 +323,8 @@ test("leaves a member whom a resource declares to the resource", async () => {
   const one = within(
     await screen.findByRole("region", { name: "payments-oncall" }),
   );
-  expect(one.getByText("Changed by").nextElementSibling!.textContent).toBe(
-    "Its Member resource",
+  expect(one.getByText("Managed by").nextElementSibling!.textContent).toBe(
+    "Member resource",
   );
   const line = within(await row("payments-oncall"));
   for (const part of [one, line]) {
@@ -342,7 +339,7 @@ test("asks an owner before they give up the role, and leaves them the settings t
   await listed();
   await give(user, "Ada Kim", "Editor");
   const asked = () => screen.findByRole("alertdialog");
-  expect(within(await asked()).getByText("Stop owning payments?")).toBeTruthy();
+  expect(within(await asked()).getByText("Give up ownership?")).toBeTruthy();
   await user.click(
     within(await asked()).getByRole("button", { name: "Cancel" }),
   );
@@ -351,7 +348,7 @@ test("asks an owner before they give up the role, and leaves them the settings t
 
   await give(user, "Ada Kim", "Editor");
   await user.click(
-    within(await asked()).getByRole("button", { name: "Become an Editor" }),
+    within(await asked()).getByRole("button", { name: "Become Editor" }),
   );
   const settings = await screen.findByRole("region", {
     name: "Space settings",
@@ -381,7 +378,9 @@ test("keeps the last owner of a space, but for administrators", async () => {
   await listed();
   const refused = await remove(user, "Ada Kim", "Leave");
   expect(
-    await within(refused).findByText(/only an administrator removes the last/),
+    await within(refused).findByText(
+      /only an administrator can remove the last owner/,
+    ),
   ).toBeTruthy();
   close();
 
@@ -418,7 +417,7 @@ test("has an administrator give a new space its owner first", async () => {
     "growth",
   );
   await user.click(await screen.findByRole("option", { name: /growth-leads/ }));
-  await user.click(dialog.getByRole("button", { name: "Add as Owner" }));
+  await user.click(dialog.getByRole("button", { name: "Add" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(await listed()).toEqual({ "growth-leads": "Owner" });
 });

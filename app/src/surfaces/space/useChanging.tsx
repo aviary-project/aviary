@@ -35,9 +35,9 @@ export function useChanging(space: string) {
       if (value.updated_at === member.updated_at) return version;
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 404)) throw error;
-      throw new Error("someone else has removed them");
+      throw new Error("someone else removed them");
     }
-    throw new Error("someone else has changed it meanwhile");
+    throw new Error("someone else did first");
   };
   const isMe = (member?: Member) => member?.person?.id === me.id;
   // Gives the member the role, or removes them if there is none. The list is read anew
@@ -78,9 +78,7 @@ export function useChanging(space: string) {
         return ask(member, role);
       setRefused(undefined);
       await change(member, role).catch((error: unknown) =>
-        setRefused(
-          `Could not change the role of ${called(member)}: ${said(error)}`,
-        ),
+        setRefused(`Could not change ${called(member)}: ${said(error)}`),
       );
     },
     ask: (member: Member) => ask(member),
@@ -90,30 +88,18 @@ export function useChanging(space: string) {
         onClose={() => setAsking(false)}
         title={
           role
-            ? `Stop owning ${space}?`
+            ? "Give up ownership?"
             : isMe(member)
               ? `Leave ${space}?`
-              : `Remove ${whom} from ${space}?`
+              : `Remove ${whom}?`
         }
         action={
-          role
-            ? `Become ${role === "editor" ? "an" : "a"} ${roleName(role)}`
-            : isMe(member)
-              ? "Leave"
-              : "Remove"
+          role ? `Become ${roleName(role)}` : isMe(member) ? "Leave" : "Remove"
         }
-        failed={role ? "Could not change it" : "Could not remove them"}
+        failed={role ? "Not changed" : "Not removed"}
         onConfirm={() => change(member!, role)}
       >
-        {role
-          ? "You no longer decide who its members are, unless one of your groups owns it too. Only another owner or an administrator can make you one again."
-          : member?.group
-            ? "Its people lose the space at once, but for those who are members in another way."
-            : isMe(member)
-              ? "You lose the space at once, unless one of your groups is a member too."
-              : member?.person
-                ? "They lose the space at once, unless one of their groups is a member too."
-                : "They will have no role in it when they first sign in."}
+        {role && "You can’t undo this yourself."}
       </Confirm>
     ),
   };

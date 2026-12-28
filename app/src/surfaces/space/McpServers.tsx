@@ -33,19 +33,19 @@ import {
   kindsOf,
   longestServer,
   misnamed,
-  without,
+  usedBy,
   wrongName,
   wrongWith,
 } from "./values.ts";
 
 const transports = [
-  { value: "http", name: "At a URL" },
-  { value: "stdio", name: "A command in the sandbox" },
+  { value: "http", name: "URL" },
+  { value: "stdio", name: "Command" },
 ] as const;
 
 const auths = [
-  { value: "headers", name: "The headers below, if any" },
-  { value: "sender", name: "The sender's own token" },
+  { value: "headers", name: "Headers" },
+  { value: "sender", name: "Sender’s token" },
 ] as const;
 
 // The MCP servers of a space: each with where it is or what runs it, how
@@ -66,7 +66,6 @@ export function McpServers() {
       title="MCP servers"
       listed="tools"
       none="No MCP servers yet"
-      about="Agents get their tools from MCP servers, at a URL or as a command that runs in the sandbox."
       finding="Find a server"
       items={servers}
       known={(server) => [server.name, server.url ?? server.command]}
@@ -113,7 +112,7 @@ function usersOf(server: McpServer, agents: Agent[]): Agent[] {
 
 // What the requests to a server at a URL carry, in a few words.
 function carried({ auth, headers = [] }: McpServer): string {
-  if (auth === "user_token") return "Sender's token";
+  if (auth === "user_token") return "Sender’s token";
   return headers.length === 0
     ? "No headers"
     : headers.length === 1
@@ -177,10 +176,6 @@ function ServerView({ server }: { server: McpServer }) {
         )
       }
     >
-      <dt>Transport</dt>
-      <dd>
-        {transports.find(({ value }) => value === server.transport)?.name}
-      </dd>
       {command ? (
         <>
           <dt>Command</dt>
@@ -221,7 +216,7 @@ function ServerView({ server }: { server: McpServer }) {
           {server.auth === "user_token" && (
             <>
               <dt>Authorization</dt>
-              <dd>The sender's own token</dd>
+              <dd>Sender’s token</dd>
             </>
           )}
           <dt>Headers</dt>
@@ -313,7 +308,7 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
     auth:
       auth === "sender" &&
       headers.some((header) => header.name.trim() === "authorization")
-        ? "The sender's token takes the place of the authorization header"
+        ? "Remove the authorization header"
         : undefined,
   };
   const kept = api.mcpServers(space.name);
@@ -322,7 +317,6 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
   const at = transport === "http";
   return (
     <Form
-      kind="MCP server"
       title={was ? was.name : "New MCP server"}
       was={was}
       draft={draft}
@@ -378,7 +372,7 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
           params: { space: space.name, server },
         })
       }
-      removing={without(users, "go on")}
+      removing={usedBy(users)}
     >
       {(tried) => (
         <>
@@ -387,8 +381,7 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
               value={name}
               onChange={setName}
               wrong={tried ? wrong.name : undefined}
-              placeholder="e.g. github"
-              note="What agents name it by, and what its tools begin with"
+              placeholder="github"
             />
           )}
           <Field name="Transport" group>
@@ -403,11 +396,7 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
           </Field>
           {at ? (
             <>
-              <Field
-                name="URL"
-                wrong={tried ? wrong.url : undefined}
-                note="Over Streamable HTTP. SSE is not supported."
-              >
+              <Field name="URL" wrong={tried ? wrong.url : undefined}>
                 <TextInput
                   aria-invalid={(tried && !!wrong.url) || undefined}
                   placeholder="https://mcp.example.com/mcp"
@@ -437,11 +426,7 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
             </>
           ) : (
             <>
-              <Field
-                name="Command"
-                wrong={tried ? wrong.command : undefined}
-                note="Runs beside the agent in its sandbox, which has npx and uvx."
-              >
+              <Field name="Command" wrong={tried ? wrong.command : undefined}>
                 <TextInput
                   aria-invalid={(tried && !!wrong.command) || undefined}
                   placeholder="uvx"
@@ -451,18 +436,20 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
                   }
                 />
               </Field>
-              <Field name="Arguments" note="One per line">
+              <Field name="Arguments">
                 <TextArea
+                  placeholder="One per line"
                   value={args}
                   onChange={({ currentTarget }) => setArgs(currentTarget.value)}
                 />
               </Field>
               <Field
                 name="Environment"
-                note="One NAME=value per line. The sandbox gets them as they are, so keep secrets out."
+                note="Not for secrets"
                 wrong={tried ? wrong.env : undefined}
               >
                 <TextArea
+                  placeholder="NAME=value"
                   aria-invalid={(tried && !!wrong.env) || undefined}
                   value={env}
                   onChange={({ currentTarget }) => setEnv(currentTarget.value)}

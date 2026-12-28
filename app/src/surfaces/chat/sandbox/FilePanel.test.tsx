@@ -107,9 +107,7 @@ test("shows an open file as it is now, and asks before the person writes over wh
   await put("go.mod", "theirs\n");
   await user.click(save());
   const changed = await within(file()).findByRole("alert");
-  expect(changed.textContent).toContain(
-    "The file changed while you were editing",
-  );
+  expect(changed.textContent).toContain("Changed while you were editing");
   expect(await textOf("go.mod")).toBe("theirs\n");
   await user.click(within(changed).getByRole("button", { name: "Reload" }));
   expect((await written("go.mod")).value).toBe("theirs\n");
@@ -150,11 +148,9 @@ test("keeps what is written in the files that are open, and asks before it is lo
     within(file()).getByRole("button", { name: "Close go.mod" }),
   );
   const asked = await screen.findByRole("alertdialog", {
-    name: "Discard your changes?",
+    name: "Discard changes?",
   });
-  expect(asked.textContent).toContain(
-    "What you wrote in “go.mod” is not saved.",
-  );
+  expect(asked.textContent).toContain("“go.mod” is not saved.");
   await user.click(within(asked).getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   expect((await written("go.mod")).value).toBe(`${was} and more`);
@@ -162,7 +158,7 @@ test("keeps what is written in the files that are open, and asks before it is lo
   await user.click(screen.getByRole("link", { name: /Rotate the staging DB/ }));
   await user.click(
     within(
-      await screen.findByRole("alertdialog", { name: "Discard your changes?" }),
+      await screen.findByRole("alertdialog", { name: "Discard changes?" }),
     ).getByRole("button", { name: "Cancel" }),
   );
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
@@ -174,7 +170,7 @@ test("keeps what is written in the files that are open, and asks before it is lo
   );
   await user.click(
     within(
-      await screen.findByRole("alertdialog", { name: "Discard your changes?" }),
+      await screen.findByRole("alertdialog", { name: "Discard changes?" }),
     ).getByRole("button", { name: "Discard" }),
   );
   expect((await written("Makefile")).value).toBe("test:\n\tgo test ./...\n");
@@ -234,9 +230,7 @@ test("tells open files of the same name apart, and closes them from the menu of 
   await user.click(
     await within(files).findByRole("button", { name: "events.parquet" }),
   );
-  expect(
-    await within(file()).findByText("Not shown: the file is not text"),
-  ).toBeTruthy();
+  expect(await within(file()).findByText("Not a text file")).toBeTruthy();
   expect(within(file()).queryByRole("button", { name: "Save" })).toBeNull();
 
   // Open files of the same name are told apart by their directories.

@@ -801,7 +801,10 @@ test.each(["HTTP", "stream", "running", "queue", "lost", "empty", "read"])(
       expect(asked).toEqual(["message:stream"]);
     } else {
       if (failure === "read")
-        await expect(stream.next()).rejects.toThrow(task.id);
+        await expect(stream.next()).rejects.toMatchObject({
+          message: expect.stringMatching(/check/i),
+          cause: { taskId: task.id },
+        });
       else
         expect(await stream.next()).toMatchObject({
           value: {

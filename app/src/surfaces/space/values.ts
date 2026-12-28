@@ -87,10 +87,11 @@ export function misnamed(
 ): string | undefined {
   const given = name.trim();
   if (!given) return "Give a name";
-  if (given.length > most || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(given))
-    return `Give at most ${most} lowercase letters, digits and dashes, with a letter or digit at both ends`;
+  if (given.length > most) return `At most ${most} characters`;
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(given))
+    return "Lowercase letters, digits and dashes only";
   return held.some((other) => other.name === given)
-    ? "There is one of this name already"
+    ? "Already taken"
     : undefined;
 }
 
@@ -112,12 +113,12 @@ export function wrongName(name: string): string | undefined {
   if (!name.trim()) return "Give a name";
   return /^[a-z0-9._~-]+$/i.test(name.trim())
     ? undefined
-    : "A header's name has letters, digits, -, ., _ and ~";
+    : "Letters, digits and - . _ ~ only";
 }
 
 // How a value is kept, in a few words, for a list.
 export function brief(value?: Value, auth?: string): string {
-  if (auth === "user_token") return "Sender's token";
+  if (auth === "user_token") return "Sender’s token";
   if (!value) return "No key";
   if ("store_ref" in value) return `Secret store · ${keyIn(value.store_ref)}`;
   if ("secret_ref" in value) return `Secret · ${keyIn(value.secret_ref)}`;
@@ -129,11 +130,10 @@ export function keyIn({ name, key }: { name: string; key: string }): string {
   return `${name}/${key}`;
 }
 
-// What the turns of the agents that use something do once it is deleted: they
-// fail, or go on.
-export function without(agents: Agent[], turns: string): string {
-  if (agents.length === 0) return "No agent uses it.";
+// The agents that lack something once it is deleted, if any use it.
+export function usedBy(agents: Agent[]): string | undefined {
+  if (agents.length === 0) return undefined;
   return agents.length === 1
-    ? `The turns of ${displayName(agents[0]!)} ${turns} without it.`
-    : `The turns of the ${agents.length} agents that use it ${turns} without it.`;
+    ? `${displayName(agents[0]!)} uses it.`
+    : `${agents.length} agents use it.`;
 }

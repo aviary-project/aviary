@@ -176,7 +176,6 @@ function SessionBackground({ id }: { id: string }) {
                   <div className={styles.find}>
                     <Find
                       label="Find background work"
-                      placeholder="Command, subagent or #turn"
                       value={words}
                       onChange={(words) => {
                         seek(words);
@@ -299,15 +298,9 @@ function Nothing({
           </button>
         </>
       ) : tracked === false ? (
-        <>
-          <strong>Not reported</strong>
-          <p>The agent’s harness does not report its background work.</p>
-        </>
+        <strong>Not reported by this agent</strong>
       ) : (
-        <>
-          <strong>No background work</strong>
-          <p>Commands and subagents that outlast a reply appear here.</p>
-        </>
+        <strong>No background work</strong>
       )}
     </div>
   );
@@ -568,9 +561,7 @@ function Detail({
         )}
         <Requested work={work} />
         {stops.may && !work.ended_at && !work.cancellable && (
-          <p className={styles.more}>
-            The agent’s harness cannot stop this separately.
-          </p>
+          <p className={styles.more}>Can’t be stopped on its own</p>
         )}
         <Refused work={work} stops={stops} />
       </header>

@@ -3,12 +3,12 @@ import { notFound, useNavigate, useParams } from "@tanstack/react-router";
 import { X } from "lucide-react";
 import { memberName } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
-import { changedBy, changes, means } from "../../shell/roles.ts";
+import { changedBy, changes } from "../../shell/roles.ts";
 import { Avatar } from "../../ui/Avatar.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { dayAndTime } from "../../ui/when.ts";
-import { addedWhen, called, signedIn } from "./members.ts";
+import { absent, addedWhen, called, peopleOf } from "./members.ts";
 import styles from "./OneMember.module.css";
 import { latest, memberQuery, membersQuery } from "./queries.ts";
 import registry from "./Registry.module.css";
@@ -66,7 +66,6 @@ export function OneMember() {
             <dt>Role</dt>
             <dd className={styles.role}>
               <RoleChoice member={one} give={may ? give : undefined} />
-              <small>{means[one.role]}</small>
               {refused && <small role="alert">{refused}</small>}
             </dd>
             <dt>Added</dt>
@@ -76,19 +75,19 @@ export function OneMember() {
               {one.active_at
                 ? dayAndTime(one.active_at)
                 : one.user
-                  ? "Has not signed in yet"
-                  : signedIn(0)}
+                  ? absent
+                  : peopleOf(0)}
             </dd>
             {by && (
               <>
-                <dt>Changed by</dt>
+                <dt>Managed by</dt>
                 <dd>{by}</dd>
               </>
             )}
           </dl>
           {people.length > 0 && (
-            <section className={styles.people} aria-label="Who has signed in">
-              <h3>{signedIn(count)}</h3>
+            <section className={styles.people} aria-label="People">
+              <h3>{peopleOf(count)}</h3>
               <ul>
                 {people.map(({ id, name }) => (
                   <li key={id}>
@@ -98,7 +97,7 @@ export function OneMember() {
                 ))}
               </ul>
               {count > people.length && (
-                <p>{`And ${(count - people.length).toLocaleString("en-US")} more`}</p>
+                <p>{`${(count - people.length).toLocaleString("en-US")} more`}</p>
               )}
             </section>
           )}

@@ -478,7 +478,7 @@ test("opens no terminal for those who do not act in a session", async () => {
   const { sockets } = open(ledger, { on });
   const terminal = await screen.findByRole("region", { name: "Terminal" });
   expect(
-    within(terminal).getByText("Only the session's owner can open a terminal"),
+    within(terminal).getByText("Only the owner can open a terminal"),
   ).toBeTruthy();
   expect(within(terminal).queryByRole("button", { name: /Open/ })).toBeNull();
   expect(sockets).toHaveLength(0);

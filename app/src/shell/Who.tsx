@@ -36,7 +36,7 @@ export function Who({ below = false }: { below?: boolean }) {
   const { name } = me;
   const role =
     me.kind === "admin"
-      ? "Signed in with a master key"
+      ? "Master key"
       : me.admin
         ? "Administrator"
         : space?.role && roleName(space.role);

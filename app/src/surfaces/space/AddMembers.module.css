@@ -227,14 +227,6 @@
   }
 }
 
-.reads {
-  margin: 10px 0 0;
-  color: var(--ink-3);
-  font: var(--text-small);
-  font-size: 12.5px;
-  line-height: 17px;
-}
-
 .refused {
   margin: 0;
   color: var(--red-ink);

@@ -54,11 +54,10 @@ export function Picked({
         failed="Not ended"
         onConfirm={async () => void end()}
       >
-        This deletes {many ? "their sandboxes" : "its sandbox"} and workspace
-        files
+        {many ? "Their" : "Its"} files are deleted
         {tasks > 0 &&
-          `, and stops ${tasks === 1 ? "the task" : `the ${tasks} tasks`} in the background`}
-        . You can still read the {many ? "conversations" : "conversation"}.
+          ` and ${tasks === 1 ? "a background task stops" : `${tasks} background tasks stop`}`}
+        . {many ? "The conversations stay" : "The conversation stays"}.
       </Confirm>
     </div>
   );

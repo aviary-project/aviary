@@ -256,7 +256,7 @@ function Results({
           aria-label="Search session history"
           onCompositionStart={() => setComposing(true)}
           onCompositionEnd={() => setComposing(false)}
-          placeholder="Title, agent, owner or session ID"
+          placeholder="Search sessions"
         />
         {text && (
           <button
@@ -422,9 +422,7 @@ function Results({
       )}
       {!loading && !sessions.isError && !matches.length && (
         <div className={styles.empty}>
-          <strong>
-            {q ? "No matching sessions" : "No sessions in this view"}
-          </strong>
+          <strong>{q ? "No matching sessions" : "No sessions"}</strong>
           {filter !== "all" || chosen.length > 0 || whose === "mine" ? (
             <button
               type="button"
@@ -435,10 +433,8 @@ function Results({
                 field.current?.focus();
               }}
             >
-              Search all sessions in {space}
+              Clear filters
             </button>
-          ) : q ? (
-            <span>Try another title, agent, owner or session ID.</span>
           ) : null}
         </div>
       )}
@@ -467,7 +463,7 @@ function Results({
               disabled={sessions.isFetching}
               onClick={() => sessions.fetchNextPage()}
             >
-              {sessions.isFetchingNextPage ? "Loading…" : "Show more results"}
+              {sessions.isFetchingNextPage ? "Loading…" : "Show more"}
             </button>
           )}
         <span>

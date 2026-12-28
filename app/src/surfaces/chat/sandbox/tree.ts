@@ -56,8 +56,8 @@ export const dragged = "application/x-aviary-entry";
 export function notRead(error: Error): string {
   const code = error instanceof ApiError && error.code;
   return code === "no_room"
-    ? "No worker has room for the sandbox"
+    ? "No room for the sandbox right now"
     : code === "sender_worker_full"
-      ? "Your other sessions at work use all your places"
+      ? "Your other sessions take all your places"
       : `Not read: ${error.message}`;
 }

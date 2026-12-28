@@ -301,9 +301,7 @@ test("finds loaded replies without searching thoughts or calling the server", as
   await user.click(screen.getByRole("button", { name: "Jump to turn" }));
   const search = screen.getByRole("searchbox");
   await user.type(search, "not a reply");
-  expect(
-    screen.getByText("No matches in loaded messages and previews"),
-  ).toBeTruthy();
+  expect(screen.getByText("No matches so far")).toBeTruthy();
   await user.clear(search);
   await user.type(search, "error 503");
   expect(screen.getByText("Error 503", { selector: "mark" })).toBeTruthy();
@@ -339,14 +337,12 @@ test("show the scope of step counts and request searches", async () => {
   );
   await user.click(screen.getByRole("button", { name: "Jump to turn" }));
   expect(await screen.findByText("32 steps shown")).toBeTruthy();
-  expect(screen.getByText("Loaded messages and previews only")).toBeTruthy();
+  expect(screen.getByText("Loaded so far")).toBeTruthy();
   await user.type(
     screen.getByLabelText("Find a request, reply or turn number"),
     "beyond",
   );
-  expect(
-    screen.getByText("No matches in loaded messages and previews"),
-  ).toBeTruthy();
+  expect(screen.getByText("No matches so far")).toBeTruthy();
 });
 
 test.each([false, true])(

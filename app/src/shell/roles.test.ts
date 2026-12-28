@@ -44,13 +44,9 @@ test("what only resources change is told by its kind, and changed by nobody", ()
   expect(changedBy(space, "agents")).toBeUndefined();
   expect(changes(keyed, space, "agents")).toBe(true);
   // One that a resource declares, among those that people change.
-  expect(changedBy(space, "agents", { declared: true })).toBe(
-    "Its Agent resource",
-  );
+  expect(changedBy(space, "agents", { declared: true })).toBe("Agent resource");
   expect(changes(keyed, space, "agents", { declared: true })).toBe(false);
-  expect(changedBy(space, "model_providers")).toBe(
-    "Only ModelProvider resources",
-  );
+  expect(changedBy(space, "model_providers")).toBe("ModelProvider resources");
   expect(changes(keyed, space, "model_providers")).toBe(false);
 });
 

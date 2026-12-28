@@ -27,21 +27,14 @@ export function Account() {
           <Avatar large name={name} />
           <div>
             <b>{name}</b>
-            <span>
-              {me.issuer ? host(me.issuer) : "Signed in with a master key"}
-            </span>
+            <span>{me.issuer ? host(me.issuer) : "Master key"}</span>
           </div>
           {signIn.signedIn && <Button onClick={signOut}>Sign out</Button>}
         </div>
       </Group>
       {me.user && (
         <Group>
-          <Row
-            name="User name"
-            note="The owners of a space give you a role by it, or by one of your groups."
-          >
-            {me.user}
-          </Row>
+          <Row name="User name">{me.user}</Row>
           <Row name="Groups">{me.groups?.join(", ") || "None"}</Row>
         </Group>
       )}

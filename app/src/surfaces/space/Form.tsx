@@ -25,7 +25,6 @@ const isChange = (error: unknown) =>
 // the form opened is told, with a way to see it. The person is asked
 // before what they wrote is lost.
 export function Form({
-  kind,
   title,
   was,
   draft,
@@ -43,8 +42,6 @@ export function Form({
   removing,
   children,
 }: {
-  // What it is the form of, in words, as "model provider".
-  kind: string;
   title: string;
   // What the form changes, if it is kept already.
   was?: { name: string };
@@ -71,8 +68,8 @@ export function Form({
   // page is called there and what stands beside the fields. Else the form
   // is beside the list.
   under?: { links: ReactNode[]; title: string; aside?: ReactNode };
-  // What deleting it does.
-  removing: string;
+  // What goes with it once it is deleted, or lacks it.
+  removing?: string;
   // The fields, which say what is wrong with them once the person has
   // tried to keep them.
   children: (tried: boolean) => ReactNode;
@@ -197,9 +194,7 @@ export function Form({
           )}
           {refused && (
             <p className={styles.refused} role="alert">
-              {refused.changed
-                ? "Someone changed it since you opened it."
-                : refused.why}
+              {refused.changed ? "Someone else changed it" : refused.why}
               {refused.changed && reread && (
                 <Button tone="quiet" onClick={() => void reread().catch(says)}>
                   See theirs
@@ -249,9 +244,9 @@ export function Form({
         <Confirm
           open={deleting}
           onClose={() => setDeleting(false)}
-          title={`Delete the ${kind} “${title}”${was.name === title ? "" : ` (${was.name})`}?`}
+          title={`Delete ${title}?`}
           action="Delete"
-          failed="Could not delete it"
+          failed="Not deleted"
           onConfirm={async () => {
             try {
               await remove();
@@ -271,13 +266,11 @@ export function Form({
       <Confirm
         open={blocker.status === "blocked"}
         onClose={() => blocker.reset?.()}
-        title="Discard your changes?"
+        title="Discard changes?"
         action="Discard"
-        failed="Could not leave"
+        failed="Not discarded"
         onConfirm={async () => blocker.proceed?.()}
-      >
-        What you wrote here is not saved.
-      </Confirm>
+      />
     </section>
   );
 }

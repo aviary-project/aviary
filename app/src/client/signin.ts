@@ -143,7 +143,7 @@ export class SignIn {
   // Signs in with the key, if the server takes it: for as long as the window, or
   // with stay for those too that the browser opens later.
   async withKey(key: string, stay: boolean): Promise<void> {
-    const refused = new SignInError("The server does not take this key.");
+    const refused = new SignInError("This key is not valid");
     // What no header can carry is no key.
     if (!/^[\x21-\x7e]+$/.test(key)) throw refused;
     try {
@@ -252,7 +252,7 @@ export class SignIn {
       if (response.status === 401 && this.#key() === key) {
         secrets.write(KEY, null);
         if (settings.read(KEY) === key) settings.write(KEY, null);
-        secrets.write(REFUSED, "The server does not take your key any more.");
+        secrets.write(REFUSED, "Your key is no longer valid");
         this.#lost();
       }
       return response;
@@ -269,10 +269,7 @@ export class SignIn {
       // another sign-in: ready says so until the person signs in again.
       secrets.write(TOKENS, null);
       if (!tokens.taken) {
-        secrets.write(
-          REFUSED,
-          "The server did not take the token of the identity provider.",
-        );
+        secrets.write(REFUSED, "The server refused the sign-in");
       }
       this.#lost();
     } else if (!tokens.taken) {

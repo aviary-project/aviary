@@ -184,7 +184,7 @@ export function OpenFilesOf({ children }: { children: ReactNode }) {
           setAsks(false);
           blocker.reset?.();
         }}
-        title="Discard your changes?"
+        title="Discard changes?"
         action="Discard"
         failed="Not discarded"
         onConfirm={async () => {
@@ -197,8 +197,8 @@ export function OpenFilesOf({ children }: { children: ReactNode }) {
         }}
       >
         {lost?.length === 1
-          ? `What you wrote in “${lost[0]}” is not saved.`
-          : `What you wrote in ${lost?.length} files is not saved.`}
+          ? `“${lost[0]}” is not saved.`
+          : `${lost?.length} files are not saved.`}
       </Confirm>
     </OpenFileContext>
   );

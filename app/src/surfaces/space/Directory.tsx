@@ -3,7 +3,6 @@ import { Plus } from "lucide-react";
 import type { ReactNode } from "react";
 import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
-import { addedBy } from "../../shell/roles.ts";
 import { Wire } from "../../ui/Wire.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -15,8 +14,8 @@ import styles from "./Directory.module.css";
 // own. The list stays mounted then, and keeps its filters and its scroll.
 // under has the links back from it, if it is under another page. heading is its
 // title where that is of more than one list, among which tabs choose. Of an
-// empty one, none says so and about what it is for. An editor adds to it,
-// unless by says that only resources do.
+// empty one, none says so. An editor adds to it, unless by says that only
+// resources do.
 export function Directory({
   title,
   under,
@@ -24,7 +23,6 @@ export function Directory({
   tabs,
   kind,
   none,
-  about,
   count,
   shown,
   adds,
@@ -41,7 +39,6 @@ export function Directory({
   tabs?: ReactNode;
   kind: string;
   none: string;
-  about?: string;
   count: number;
   shown: number;
   adds?: LinkOptions;
@@ -70,7 +67,7 @@ export function Directory({
               <>
                 {tools}
                 {add ??
-                  (by && <span className={styles.by}>{by} change them</span>)}
+                  (by && <span className={styles.by}>Managed by {by}</span>)}
               </>
             )
           }
@@ -82,8 +79,7 @@ export function Directory({
             <div className={page.none}>
               <Wire />
               <h2>{none}</h2>
-              <p>{add ? about : addedBy(by)}</p>
-              {add}
+              {add ?? (by && <p>Managed by {by}</p>)}
             </div>
           ) : !shown ? (
             <div className={page.none}>

@@ -7,7 +7,6 @@ import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import {
-  addedBy,
   changedBy,
   changes,
   means,
@@ -29,7 +28,7 @@ import { AddMembers } from "./AddMembers.tsx";
 import { Declared } from "./Declared.tsx";
 import directory from "./Directory.module.css";
 import { Face, Faces } from "./Face.tsx";
-import { addedWhen, called, signedIn } from "./members.ts";
+import { absent, addedWhen, called, peopleOf } from "./members.ts";
 import styles from "./Members.module.css";
 import { membersQuery } from "./queries.ts";
 import { RoleChoice } from "./RoleChoice.tsx";
@@ -93,7 +92,7 @@ export function Members() {
           title="Space settings"
           tools={
             members.length > 0 &&
-            (add ?? <span className={directory.by}>{by} change them</span>)
+            (add ?? <span className={directory.by}>Managed by {by}</span>)
           }
           tabs={<SettingsTabs />}
         />
@@ -102,12 +101,7 @@ export function Members() {
             <div className={page.none}>
               <Wire />
               <h2>No members yet</h2>
-              <p>
-                {add
-                  ? "Give a group or a person a role in the space. Until then, only administrators use it."
-                  : addedBy(by)}
-              </p>
-              {add}
+              {add ?? <p>Managed by {by}</p>}
             </div>
           ) : (
             <>
@@ -129,15 +123,10 @@ export function Members() {
                   </button>
                 ))}
               </div>
-              <p className={styles.meaning}>
-                {only
-                  ? means[only]
-                  : "Press a role to see who has it, and what it may do"}
-              </p>
+              {only && <p className={styles.meaning}>{means[only]}</p>}
               <div className={page.toolbar}>
                 <Find
                   label="Find a member"
-                  placeholder="Name, user name or group"
                   value={sought}
                   onChange={setSought}
                 />
@@ -230,9 +219,9 @@ function Line({
   const { user, group, person, active_at: active, people } = member;
   const name = called(member);
   const about = people
-    ? `Group · ${signedIn(people.count)}`
+    ? peopleOf(people.count)
     : !person
-      ? "Has not signed in yet"
+      ? absent
       : name !== user && user;
   return (
     <div role="row" className={table.row}>

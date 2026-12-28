@@ -178,7 +178,7 @@ test("signs in with a key that the server takes, for the window or for the brows
   await signIn.ready("/");
   for (const key of ["avm_wrong", "avm_열쇠", "avm right"]) {
     await expect(signIn.withKey(key, true)).rejects.toThrow(
-      "The server does not take this key.",
+      "This key is not valid",
     );
   }
   expect(signIn.signedIn).toBe(false);
@@ -241,7 +241,7 @@ test("forgets a key that the server takes no longer, and says so", async () => {
   expect(signIn.signedIn).toBe(false);
   expect(another(w.platform).signedIn).toBe(false);
   await expect(signIn.ready("/")).rejects.toThrow(
-    "The server does not take your key any more.",
+    "Your key is no longer valid",
   );
 });
 

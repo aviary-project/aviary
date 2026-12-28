@@ -25,7 +25,7 @@ import table from "../../ui/Table.module.css";
 import { useWritten } from "../../ui/written.ts";
 import styles from "./AddMembers.module.css";
 import { Face } from "./Face.tsx";
-import { called, signedIn } from "./members.ts";
+import { called, peopleOf } from "./members.ts";
 import { candidatesQuery } from "./queries.ts";
 
 // Adds people and groups to the space, several at once with one role. members has it
@@ -51,9 +51,7 @@ export function AddMembers({
       <Dialog.Portal>
         <Dialog.Backdrop className={styles.backdrop} />
         <Dialog.Popup className={styles.dialog} initialFocus={field}>
-          <Dialog.Title className={styles.title}>
-            Add members to {space}
-          </Dialog.Title>
+          <Dialog.Title className={styles.title}>Add members</Dialog.Title>
           <Adding
             space={space}
             members={members}
@@ -113,11 +111,10 @@ function Adding({
         await kept.register({ user: one.user, group: one.group, role });
       } catch (error) {
         left.push(one);
-        why ||= `Could not add ${called(one)}: ${
+        why ||=
           error instanceof ApiError && error.code === "exists"
-            ? "the space has this member already"
-            : said(error)
-        }`;
+            ? `${called(one)} is already a member`
+            : `Could not add ${called(one)}: ${said(error)}`;
       }
     }
     await queryClient.invalidateQueries({ queryKey: ["members", space] });
@@ -156,7 +153,7 @@ function Adding({
               >
                 <Face who={one} />
                 <span>{called(one)}</span>
-                <Combobox.ChipRemove aria-label={`Do not add ${called(one)}`}>
+                <Combobox.ChipRemove aria-label={`Remove ${called(one)}`}>
                   <Icon glyph={X} size={13} />
                 </Combobox.ChipRemove>
               </Combobox.Chip>
@@ -165,9 +162,7 @@ function Adding({
               {...input}
               ref={field}
               aria-label="Find people and groups"
-              placeholder={
-                picked.length === 0 ? "Name, user name or group" : undefined
-              }
+              placeholder={picked.length === 0 ? "People or groups" : undefined}
             />
           </Combobox.Chips>
         </Combobox.InputGroup>
@@ -186,7 +181,7 @@ function Adding({
                   ? "Searching"
                   : found.isError
                     ? `Could not search: ${said(found.error)}`
-                    : offered.length === 0 && "No one else found"}
+                    : offered.length === 0 && "No results"}
               </Combobox.Status>
               <Combobox.List className={styles.list}>
                 {(one: Candidate) => {
@@ -202,11 +197,11 @@ function Adding({
                     >
                       <Face large who={one} />
                       <span className={table.lines}>
-                        <span>{offeredAs(one)}</span>
-                        <small>{aboutOf(one, had)}</small>
+                        <span>{known(one) ? called(one) : byName(one)}</span>
+                        {known(one) && <small>{aboutOf(one, had)}</small>}
                       </span>
                       {had ? (
-                        <em>{roleName(had.role)} already</em>
+                        <em>{roleName(had.role)}</em>
                       ) : (
                         one.role && (
                           <em>
@@ -237,9 +232,6 @@ function Adding({
             </Radio.Root>
           ))}
         </RadioGroup>
-        <p className={styles.reads}>
-          With any role they read the sessions of everyone in the space.
-        </p>
       </div>
       {refused && (
         <p className={styles.refused} role="alert">
@@ -254,7 +246,7 @@ function Adding({
           }
         >
           <Icon glyph={copied ? Check : Link2} size={15} />
-          {copied ? "Copied" : `Copy link to ${space}`}
+          {copied ? "Copied" : "Copy link"}
         </button>
         <Dialog.Close render={<Button />}>Cancel</Dialog.Close>
         <Button
@@ -262,9 +254,7 @@ function Adding({
           disabled={adding || picked.length === 0}
           onClick={() => void add()}
         >
-          {picked.length > 1
-            ? `Add ${picked.length} as ${roleName(role)}s`
-            : `Add as ${roleName(role)}`}
+          Add
         </Button>
       </div>
     </>
@@ -287,18 +277,15 @@ function byItsName(name: string, found: Candidate[] = []): Candidate[] {
 const known = ({ person, people }: Candidate) =>
   person !== undefined || people !== undefined;
 
-const offeredAs = (one: Candidate) =>
-  known(one) ? called(one) : `${one.group ? "Group" : "User"} “${called(one)}”`;
+const byName = (one: Candidate) =>
+  `Add ${one.group ? "group" : "user"} “${called(one)}”`;
 
 function aboutOf(one: Candidate, had?: Member): string {
-  if (one.group)
-    return known(one)
-      ? `Group · ${signedIn(one.people!)}`
-      : "For when one of its people signs in";
+  if (one.group) return peopleOf(one.people!);
   // The provider has given the user name to someone else since.
-  if (had?.person && one.person && had.person.id !== one.person.id)
-    return `Here ${one.user} is still ${had.person.name}: remove them first`;
-  return known(one) ? one.user! : "For when they first sign in";
+  return had?.person && had.person.id !== one.person!.id
+    ? `${one.user} · here ${had.person.name}`
+    : one.user!;
 }
 
 // The group of the name of a member.

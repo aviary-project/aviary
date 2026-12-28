@@ -126,7 +126,6 @@ export function Agents() {
       title="Agents"
       kind="agent"
       none="No agents yet"
-      about="Give one a model, the tools it may use and what it is for."
       count={agents.length}
       shown={shown.length}
       pages
@@ -154,12 +153,7 @@ export function Agents() {
       }}
       filters={
         <>
-          <Find
-            label="Find an agent"
-            placeholder="Name, model or MCP server"
-            value={sought}
-            onChange={setSought}
-          />
+          <Find label="Find an agent" value={sought} onChange={setSought} />
           {harnesses.length > 1 && (
             <Select
               label="Filter by harness"
@@ -397,9 +391,5 @@ export function AgentsFailed({ error }: ErrorComponentProps) {
 
 // The address names an agent that the space does not have.
 export function NoSuchAgent() {
-  return (
-    <Notice title="No such agent">
-      <p>It may have been deleted.</p>
-    </Notice>
-  );
+  return <Notice title="No such agent" />;
 }

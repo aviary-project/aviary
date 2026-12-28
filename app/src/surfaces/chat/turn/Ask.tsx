@@ -127,9 +127,7 @@ export function Ask({
         </div>
       )}
       {unconfirmed && onAnswer && !answering && (
-        <p className={styles.note}>
-          The answer was not confirmed. You can send it again.
-        </p>
+        <p className={styles.note}>Not confirmed. You can answer again.</p>
       )}
       {refused && <p className={styles.refused}>Not answered: {refused}</p>}
     </div>

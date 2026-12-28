@@ -90,7 +90,7 @@ func (a *api) settleMember(ctx context.Context, from holdings, had, given *store
 	return nil
 }
 
-var errLastOwner = refusal(http.StatusForbidden, "forbidden", "only an administrator removes the last owner of a space, or gives them another role")
+var errLastOwner = refusal(http.StatusForbidden, "forbidden", "only an administrator can remove the last owner")
 
 // keepsAnOwner refuses to take the space its last owner, but for administrators.
 func (a *api) keepsAnOwner(ctx context.Context, from holdings, last store.Member) error {

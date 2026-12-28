@@ -67,10 +67,10 @@ export function Activity({
           {filtered.isPending
             ? "Loading…"
             : filtered.isError
-              ? "Activity unavailable."
+              ? "Could not load the activity"
               : filter === "all"
-                ? "Nothing has happened yet."
-                : "Nothing like that lately."}
+                ? "Nothing yet"
+                : "Nothing lately"}
           {filtered.isError && (
             <button
               type="button"
@@ -123,7 +123,7 @@ export function Activity({
                   ? "Try again"
                   : filtered.isFetchingNextPage
                     ? "Loading…"
-                    : "Show more activity"}
+                    : "Show more"}
               </button>
             </li>
           )}

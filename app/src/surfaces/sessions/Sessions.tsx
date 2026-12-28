@@ -121,12 +121,7 @@ export function Sessions() {
       />
       {compact && <div className={styles.scope}>{scope}</div>}
       <div className={`${page.toolbar} ${styles.filters}`}>
-        <Find
-          label="Find a session"
-          placeholder={compact ? "Find a session" : "Title, agent, owner or ID"}
-          value={text}
-          onChange={setText}
-        />
+        <Find label="Find a session" value={text} onChange={setText} />
         {compact ? (
           <Select
             label="Session status"
@@ -167,7 +162,7 @@ export function Sessions() {
         ) : (
           <div className={page.none} role="status">
             {sessions.isPending ? (
-              <p>Loading the sessions</p>
+              <p>Loading…</p>
             ) : sessions.isError ? (
               <>
                 <h2>Could not load the sessions</h2>
@@ -194,7 +189,6 @@ export function Sessions() {
               <>
                 <Wire />
                 <h2>No open sessions</h2>
-                <p>A chat or an A2A client opens one with its first message.</p>
               </>
             )}
           </div>

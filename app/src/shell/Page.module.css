@@ -115,12 +115,6 @@
     font: var(--subheading);
     letter-spacing: -0.012em;
   }
-
-  & > h2 + p {
-    margin: 0 0 14px;
-    color: var(--ink-3);
-    font: var(--text-row);
-  }
 }
 
 .row {
@@ -132,19 +126,18 @@
   padding: 9px 0;
   border-top: 1px solid var(--line);
 
+  /* The first of the page is under the line of its head. */
+  .group:first-child > &:first-child {
+    border-top: 0;
+  }
+
   .group > &:last-child,
   .group > ul:last-child > li:last-child > & {
     border-bottom: 1px solid var(--line);
   }
 
   & > span:first-child {
-    display: grid;
     min-width: 0;
-
-    & > small {
-      color: var(--ink-3);
-      font: var(--text-row);
-    }
   }
 
   & > :not(:first-child) {

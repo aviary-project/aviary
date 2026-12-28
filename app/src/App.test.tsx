@@ -146,7 +146,7 @@ test("a narrow window can leave a chat with no agents", async () => {
   happyDOM.setViewport({ width: 390 });
   try {
     open("/s/growth/chat/new");
-    await screen.findByText("No agents");
+    await screen.findByText("No agents yet");
     expect(screen.getByRole("combobox", { name: "Space growth" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Sessions" }));
     expect(
@@ -176,7 +176,7 @@ test("says that the caller has no space", async () => {
       : exampleFetch(input, init);
   open("/", { send });
   expect(await screen.findByText("No spaces")).toBeTruthy();
-  expect(screen.getByText(/You have no role in a space/)).toBeTruthy();
+  expect(screen.getByText("Ask an administrator for access.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Aviary/ })).toBeNull();
 });
 
@@ -190,7 +190,7 @@ test("tells an administrator where only Space resources make spaces", async () =
       : answer;
   };
   open("/", { send });
-  expect(await screen.findByText(/Declare the first one/)).toBeTruthy();
+  expect(await screen.findByText("Managed by Space resources")).toBeTruthy();
 });
 
 test("has whoever may create spaces create the first one", async () => {
@@ -237,13 +237,13 @@ test("opens at once to anyone where the app's server has a key, and names no one
 
 // Signs in with the key on the page that asks for one.
 async function withKey(user: UserEvent, key: string, { stay = false } = {}) {
-  const field = await screen.findByLabelText("Key");
+  const field = await screen.findByLabelText("Master key");
   await user.clear(field);
   await user.type(field, key);
   if (stay) {
-    await user.click(screen.getByText("Stay signed in on this browser"));
+    await user.click(screen.getByText("Stay signed in"));
   }
-  await user.click(screen.getByRole("button", { name: /^Sign in with/ }));
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
 }
 
 test("asks for a key where there is no identity provider, and goes on to where the person was going", async () => {
@@ -255,7 +255,7 @@ test("asks for a key where there is no identity provider, and goes on to where t
   await withKey(user, "avm_another");
   expect(await screen.findByRole("alert")).toHaveProperty(
     "textContent",
-    "The server does not take this key.",
+    "This key is not valid",
   );
   await withKey(user, ` ${masterKey}\n`, { stay: true });
   expect(await screen.findByText("ledger-auditor")).toBeTruthy();
@@ -268,11 +268,9 @@ test("asks for a key where there is no identity provider, and goes on to where t
   await user.click(
     await screen.findByRole("button", { name: "Administrator" }),
   );
-  expect((await screen.findByRole("menu")).textContent).toContain(
-    "Signed in with a master key",
-  );
+  expect((await screen.findByRole("menu")).textContent).toContain("Master key");
   await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
-  expect(await screen.findByLabelText("Key")).toBeTruthy();
+  expect(await screen.findByLabelText("Master key")).toBeTruthy();
   expect(on.settings.read("aviary.key")).toBeNull();
   // Who signs in next begins at the app's address.
   await withKey(user, masterKey);
@@ -291,7 +289,7 @@ test("asks for a key anew once the server takes it no longer", async () => {
   await user.click(screen.getByRole("combobox", { name: /default/ }));
   await user.click(await screen.findByRole("option", { name: /support/ }));
   expect((await screen.findByRole("alert")).textContent).toBe(
-    "The server does not take your key any more.",
+    "Your key is no longer valid",
   );
   taken = true;
   await withKey(user, masterKey);
@@ -302,7 +300,7 @@ test("says that the server takes the key no longer as a window opens with it", a
   const on = device();
   on.settings.write("aviary.key", "avm_a-key-that-was-taken-away");
   const first = open("/s/default/agents", { send: keyed(), on });
-  const why = "The server does not take your key any more.";
+  const why = "Your key is no longer valid";
   expect((await screen.findByRole("alert")).textContent).toBe(why);
   first.close();
   // Also when it is loaded again, but not in another window.
@@ -313,7 +311,7 @@ test("says that the server takes the key no longer as a window opens with it", a
     send: keyed(),
     on: { ...on, secrets: device().secrets },
   });
-  expect(await screen.findByLabelText("Key")).toBeTruthy();
+  expect(await screen.findByLabelText("Master key")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -332,7 +330,7 @@ test("signs in with a key at an address of its own where there is an identity pr
   );
   await user.click(await screen.findByRole("menuitem", { name: "Settings" }));
   await user.click(await screen.findByRole("link", { name: "Account" }));
-  expect(await screen.findByText("Signed in with a master key")).toBeTruthy();
+  expect(await screen.findByText("Master key")).toBeTruthy();
   expect(history.location.pathname).toBe("/settings/account");
   // Who uses a space is for its administrator to see, by whatever they signed in.
   history.push("/s/payments/manage/members");

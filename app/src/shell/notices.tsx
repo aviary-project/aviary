@@ -30,12 +30,12 @@ import frame from "./Window.module.css";
 
 // What a sheet says while the window waits for what it is about to show:
 // the name of what it waits for.
-export function Waiting({ title = "Loading" }: { title?: string }) {
+export function Waiting() {
   return (
     <Notice>
       <p className={notice.waiting} role="status">
         <Mark busy size={18} />
-        {title}
+        Loading
       </p>
     </Notice>
   );
@@ -54,7 +54,7 @@ function Opening({ title }: { title: string }) {
 
 // The window waits for the server, before it knows whom it opens for.
 export function Connecting() {
-  return <Opening title="Connecting to the server" />;
+  return <Opening title="Connecting" />;
 }
 
 // The window waits for the server to take the sign-in of the person whom
@@ -111,16 +111,15 @@ export function NoSpaces() {
     <Notice title="No spaces" empty>
       {makes ? (
         <>
-          <p>Agents live in spaces. Create the first one.</p>
           <Button tone="primary" onClick={() => setMaking(true)}>
             New space
           </Button>
           <NewSpace open={making} onClose={setMaking} />
         </>
       ) : admin ? (
-        <p>Declare the first one with a Space resource.</p>
+        <p>Managed by Space resources</p>
       ) : (
-        <p>You have no role in a space on this server.</p>
+        <p>Ask an administrator for access.</p>
       )}
     </Notice>
   );
@@ -142,7 +141,6 @@ export function InSpace() {
 export function NoSuchSpace() {
   return (
     <Notice title="No such space" empty>
-      <p>It does not exist, or you have no role in it.</p>
       <Link to="/" {...looks()}>
         Go to your space
       </Link>
@@ -153,7 +151,6 @@ export function NoSuchSpace() {
 export function NoSuchPage() {
   return (
     <Notice title="Page not found" empty>
-      <p>Nothing is at this address.</p>
       <Link to="/" {...looks()}>
         Go to your space
       </Link>

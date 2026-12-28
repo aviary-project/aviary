@@ -15,9 +15,9 @@ export const roleName = (role: Role): string => names[role];
 
 // What each role lets a member do that those before it do not.
 export const means: Record<Role, string> = {
-  user: "Talks to the agents",
-  editor: "Builds the agents and connections",
-  owner: "Runs the space: its members and settings",
+  user: "Chats with agents",
+  editor: "Builds agents and connections",
+  owner: "Manages members and settings",
 };
 
 export function isMe(me: Me, principal: Principal): boolean {
@@ -50,25 +50,16 @@ export function ownsIn(me: Me, space: Space): boolean {
   return me.admin || space.role === "owner";
 }
 
-// What of a kind only resources change in the space: all of it, or one that a
-// resource declares. It is told in a few words, or undefined.
+// What manages a kind in the space in place of its people: resources all of it, or a
+// resource the one that it declares. It is undefined if nothing does.
 export function changedBy(
   space: Space,
   kind: Kind,
   one?: { declared?: boolean },
 ): string | undefined {
-  if (one?.declared) return `Its ${kinds[kind]} resource`;
-  return space.editable.includes(kind)
-    ? undefined
-    : `Only ${kinds[kind]} resources`;
+  if (one?.declared) return `${kinds[kind]} resource`;
+  return space.editable.includes(kind) ? undefined : `${kinds[kind]} resources`;
 }
-
-// Who adds what a space has none of, for those who cannot: by tells what changes
-// the kind in place of the space's editors, if anything does.
-export const addedBy = (by?: string) =>
-  by
-    ? `${by} in the space's namespace add them.`
-    : "An editor of the space adds them.";
 
 // Whether the caller registers what the space has of the kind, or changes the
 // one.

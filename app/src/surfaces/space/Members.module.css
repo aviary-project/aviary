@@ -149,7 +149,7 @@
 @container page (width < 620px) {
   .roles {
     gap: 6px;
-    padding-block: 16px 0;
+    padding-block: 16px 14px;
   }
 
   .role {
@@ -169,8 +169,8 @@
 
   .meaning {
     display: block;
-    margin: 0;
-    padding: 10px var(--gutter) 16px;
+    margin: -4px 0 0;
+    padding: 0 var(--gutter) 14px;
     color: var(--ink-3);
     font: var(--text-row);
   }

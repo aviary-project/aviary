@@ -754,7 +754,7 @@ export function Conversation() {
                 {after(turn)}
                 {forgotten(shown, index) > 0 && (
                   <p className={styles.forgotten}>
-                    The agent no longer remembers{" "}
+                    The agent forgot{" "}
                     {forgotten(shown, index) === 1
                       ? "this turn"
                       : `these ${forgotten(shown, index)} turns`}
@@ -818,8 +818,7 @@ export function Conversation() {
       )}
       {quarantined && canStop && !session.ended_at && (
         <p className={styles.closed}>
-          New messages wait until Aviary confirms that the turn stopped. You can
-          end the session instead, which deletes its files.
+          New messages wait until the turn has stopped
         </p>
       )}
       {!session.ended_at && (
@@ -840,7 +839,7 @@ export function Conversation() {
         </p>
       ) : !mine ? (
         <p className={styles.closed}>
-          Only {session.owner.name} can write in this session
+          Only {session.owner.name} can write here
         </p>
       ) : (
         <Composer
@@ -996,7 +995,6 @@ export function NoSuchSession() {
   const { space } = useParams({ from: "/window/s/$space/chat/$session" });
   return (
     <Notice title="No such session" empty>
-      <p>It does not exist, or it is in another space.</p>
       <Link to="/s/$space/chat/new" params={{ space }} {...looks()}>
         New chat
       </Link>

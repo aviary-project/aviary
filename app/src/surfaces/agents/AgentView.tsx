@@ -126,7 +126,7 @@ export function AgentView() {
                 )}
                 {by && (
                   <>
-                    <dt>Changed by</dt>
+                    <dt>Managed by</dt>
                     <dd>{by}</dd>
                   </>
                 )}
@@ -186,8 +186,8 @@ export function AgentView() {
               </dl>
             </section>
             {!!agent.examples?.length && (
-              <section aria-label="Examples">
-                <h2>Examples</h2>
+              <section aria-label="Example prompts">
+                <h2>Example prompts</h2>
                 <ul className={styles.asks}>
                   {agent.examples.map((example) => (
                     <li key={example}>{example}</li>
@@ -216,11 +216,7 @@ export function AgentView() {
 
 // What the agent names and its space does not have.
 function Missing({ name }: { name: string }) {
-  return (
-    <span className={styles.missing} title="The space has none of this name">
-      {name} (missing)
-    </span>
-  );
+  return <span className={styles.missing}>{name} (missing)</span>;
 }
 
 const examples = [
@@ -239,7 +235,6 @@ function Connect({ address }: { address: string }) {
   return (
     <section aria-label="Connect over A2A">
       <h2>Connect over A2A</h2>
-      <p>Any A2A client can talk to this agent at its address.</p>
       <div className={styles.address}>
         <code title={address}>{address}</code>
         <CopyButton text={address} what="address" />
@@ -257,14 +252,11 @@ function Connect({ address }: { address: string }) {
       <pre className={styles.code}>{code}</pre>
       <ul className={styles.notes}>
         <li>
-          <code>TOKEN</code> is{" "}
-          {provider ? "your sign-in token" : "a master key of the installation"}
-          .
+          <code>TOKEN</code>: {provider ? "your sign-in token" : "a master key"}
         </li>
         {example === "curl" ? (
           <li>
-            A new message needs a new <code>messageId</code>. The same one sends
-            the same message again.
+            A new <code>messageId</code> for each message
           </li>
         ) : (
           <li>
@@ -320,7 +312,7 @@ function AgentSessions({ agent, space }: { agent: string; space: string }) {
                 disabled={read.isFetching}
                 onClick={() => void read.fetchNextPage()}
               >
-                {read.isFetchingNextPage ? "Loading…" : "Load more sessions"}
+                {read.isFetchingNextPage ? "Loading…" : "Load more"}
               </Button>
             </p>
           )}
@@ -328,12 +320,12 @@ function AgentSessions({ agent, space }: { agent: string; space: string }) {
       )}
       {read.isPending && (
         <p role="status" className={styles.none}>
-          Loading sessions…
+          Loading…
         </p>
       )}
       {read.isSuccess && !sessions.length && (
         <p className={styles.none}>
-          {scope === "both" ? "No sessions yet." : `No ${scope} sessions.`}
+          {scope === "both" ? "No sessions yet" : `No ${scope} sessions`}
         </p>
       )}
       {read.isError && (

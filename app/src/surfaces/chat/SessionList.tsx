@@ -154,7 +154,7 @@ export function SessionList({
       <div className={styles.scroll}>
         {sessions.isPending && (
           <p className={`${styles.note} ${styles.waiting}`} role="status">
-            Loading the sessions
+            Loading…
           </p>
         )}
         {sessions.isError && (

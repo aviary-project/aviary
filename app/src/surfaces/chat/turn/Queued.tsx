@@ -64,12 +64,12 @@ export function Queued({
 }
 
 function until(why?: Why): string {
-  if (why?.waits_for === "worker") return "Queued until a worker has room";
+  if (why?.waits_for === "worker") return "Queued for a worker";
   if (why?.waits_for !== "sender") return "Queued";
-  if (!why.sessions) return "Queued behind other sessions of its sender";
+  if (!why.sessions) return "Queued behind the sender’s other sessions";
   return why.sessions.length === 1
-    ? "Queued until your other session is done"
-    : `Queued until one of your ${why.sessions.length} sessions at work is done`;
+    ? "Queued behind your other session"
+    : `Queued behind your ${why.sessions.length} other sessions`;
 }
 
 const does = {

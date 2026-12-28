@@ -219,7 +219,7 @@ test("finds a request in earlier pages and moves focus to its turn", async () =>
   );
   const search = list.getByRole("searchbox");
   await user.type(search, "INCIDENT 3 OF");
-  expect(list.getByText("No matches in loaded turns")).toBeTruthy();
+  expect(list.getByText("No matches so far")).toBeTruthy();
   await user.click(list.getByRole("button", { name: "Load earlier turns" }));
   expect(
     await list.findByRole("button", {
@@ -261,7 +261,7 @@ test("says how a turn that did not complete is", async () => {
   ).toBeTruthy();
   // The MCP server that the agent's harness cannot use.
   expect(
-    screen.getByText("The harness cannot use the MCP server issue-tracker"),
+    screen.getByText("The agent can’t use the MCP server issue-tracker"),
   ).toBeTruthy();
   await user.click(screen.getByRole("link", { name: /flaky on CI/ }));
   expect(
@@ -304,7 +304,7 @@ test("turns the MCP servers of a session's next turns on and off, and gives it i
   const on = await within(list).findByRole("region", { name: "On" });
   expect(within(on).getAllByRole("switch")).toHaveLength(3);
   expect(on.textContent).toContain("githubAgent");
-  const reset = { name: "Reset to the agent's" };
+  const reset = { name: "Reset" };
   expect(within(list).queryByRole("button", reset)).toBeNull();
   expect(
     within(within(list).getByRole("region", { name: "Off" })).getAllByRole(
@@ -314,7 +314,7 @@ test("turns the MCP servers of a session's next turns on and off, and gives it i
   expect(within(list).getByText("From the next message")).toBeTruthy();
   // Each says how many tools it lists, and is found by a tool too.
   await waitFor(() => expect(on.textContent).toContain("githubAgent6 tools"));
-  const find = within(list).getByPlaceholderText("Find a server or a tool");
+  const find = within(list).getByPlaceholderText("Search");
   await user.type(find, "sentry_2");
   await waitFor(() =>
     expect(within(list).getAllByRole("switch")).toHaveLength(1),
@@ -323,19 +323,14 @@ test("turns the MCP servers of a session's next turns on and off, and gives it i
   await user.clear(find);
   // One is found by its name, and turned on. It stays where it was in the
   // list while the list is open.
-  await user.type(
-    within(list).getByPlaceholderText("Find a server or a tool"),
-    "sla",
-  );
+  await user.type(within(list).getByPlaceholderText("Search"), "sla");
   expect(within(list).getAllByRole("switch")).toHaveLength(1);
   await user.click(within(list).getByRole("switch", { name: "slack" }));
   await waitFor(() => expect(servers.textContent).toBe("4 servers"));
   expect(within(list).getByRole("region", { name: "Off" })).toBeTruthy();
   expect(named()).toContain("slack");
   // One of the agent's is turned off.
-  await user.clear(
-    within(list).getByPlaceholderText("Find a server or a tool"),
-  );
+  await user.clear(within(list).getByPlaceholderText("Search"));
   await user.click(within(list).getByRole("switch", { name: "github" }));
   await waitFor(() => expect(named()).toEqual(["postgres", "sentry", "slack"]));
   // The agent's again, at once.
@@ -357,7 +352,7 @@ test("shows which MCP servers are on to those who may not change them", async ()
     within(session).getByRole("button", { name: "MCP servers" }),
   );
   const list = await screen.findByRole("dialog", { name: "MCP servers" });
-  expect(list.textContent).toBe("searchThe editors of the space change these");
+  expect(list.textContent).toBe("search");
   expect(within(list).queryByRole("switch")).toBeNull();
 });
 
@@ -369,9 +364,7 @@ test("says which turns the agent remembers no longer", async () => {
     name: "로그 수집 파이프라인 지연 원인 분석",
   });
   // Once, under the last of the turns that it forgot.
-  const forgot = within(session).getByText(
-    "The agent no longer remembers these 2 turns",
-  );
+  const forgot = within(session).getByText("The agent forgot these 2 turns");
   const turns = within(session).getAllByRole("article");
   expect(turns).toHaveLength(3);
   expect(turns[1]!.nextElementSibling).toBe(forgot);
@@ -467,7 +460,7 @@ test("tells what a message waits for, with the way to the sessions at work", asy
   const held = within(listed).getAllByRole("link");
   expect(
     within(session).getByText(
-      `Queued until one of your ${held.length} sessions at work is done`,
+      `Queued behind your ${held.length} other sessions`,
     ),
   ).toBeTruthy();
   const states = held.map((link) => link.textContent);
@@ -483,13 +476,11 @@ test("tells what a message waits for, with the way to the sessions at work", asy
     act(() => void window.dispatchEvent(new Event("visibilitychange")));
   answer = { waits_for: "worker" };
   back();
-  await within(session).findByText("Queued until a worker has room");
+  await within(session).findByText("Queued for a worker");
   expect(within(session).queryByRole("list", { name: /at work/ })).toBeNull();
   answer = { waits_for: "sender", limit: 10 };
   back();
-  await within(session).findByText(
-    "Queued behind other sessions of its sender",
-  );
+  await within(session).findByText("Queued behind the sender’s other sessions");
   answer = undefined;
   back();
   // One of another space opens there.
@@ -710,29 +701,29 @@ test("follows a turn that runs already when its session opens", async () => {
 test("says what it waits for while the server takes a while", async () => {
   const user = userEvent.setup();
   open("/s/default/agents", { send: slow(/\/v1\/me$/) });
-  expect(await screen.findByText("Connecting to the server")).toBeTruthy();
+  expect(await screen.findByText("Connecting")).toBeTruthy();
   expect(await screen.findByText("researcher")).toBeTruthy();
-  expect(screen.queryByText("Connecting to the server")).toBeNull();
+  expect(screen.queryByText("Connecting")).toBeNull();
   cleanup();
 
   open("/s/default/chat/new", { send: slow(/\/turns$/) });
   await user.click(
     await screen.findByRole("link", { name: /Fizz buzz in Go/ }),
   );
-  expect(await screen.findByText("Loading the conversation")).toBeTruthy();
+  expect(await screen.findByText("Loading")).toBeTruthy();
   expect(
     await screen.findByRole("region", { name: "Fizz buzz in Go" }),
   ).toBeTruthy();
-  expect(screen.queryByText("Loading the conversation")).toBeNull();
+  expect(screen.queryByText("Loading")).toBeNull();
   cleanup();
 
   // The list of sessions says so too.
   open("/s/default/chat/new", { send: slow(/\/sessions$/) });
-  expect(await screen.findByText("Loading the sessions")).toBeTruthy();
+  expect(await screen.findByText("Loading…")).toBeTruthy();
   expect(
     await screen.findByRole("link", { name: /Fizz buzz in Go/ }),
   ).toBeTruthy();
-  expect(screen.queryByText("Loading the sessions")).toBeNull();
+  expect(screen.queryByText("Loading…")).toBeNull();
 });
 
 test("keeps what was written with its session until it is sent", async () => {
@@ -778,7 +769,7 @@ test("quarantine suppresses even a stale approval prompt", async () => {
     { ...saved[0]!, execution: "quarantined", waiting: true },
   ]);
   open("/s/platform/chat/" + session.id);
-  expect(await screen.findByText(/Session quarantined/)).toBeTruthy();
+  expect(await screen.findByText("It may still be running")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
 });
 
@@ -787,10 +778,8 @@ test("an unknown outcome warns about external effects without offering to resend
   const saved = turns.get(sdk.id)!;
   turns.set(sdk.id, [{ ...saved[0]!, execution: "unknown", incomplete: true }]);
   open("/s/platform/chat/" + sdk.id);
-  expect(
-    await screen.findByText(/Outcome unknown. Check whether external actions/),
-  ).toBeTruthy();
-  expect(screen.getByText("The saved history is incomplete.")).toBeTruthy();
+  expect(await screen.findByText(/^Outcome unknown/)).toBeTruthy();
+  expect(screen.getByText("The history is incomplete")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
 });
 
@@ -1272,9 +1261,7 @@ test("says who writes in a session of someone else's", async () => {
   const list = await screen.findByRole("region", { name: "Sessions" });
   await user.click(await within(list).findByRole("link", { name: /ledger/i }));
   const main = within(screen.getByRole("main"));
-  expect(
-    await main.findByText(/^Only .+ can write in this session$/),
-  ).toBeTruthy();
+  expect(await main.findByText(/^Only .+ can write here$/)).toBeTruthy();
   expect(main.queryByRole("textbox")).toBeNull();
 });
 

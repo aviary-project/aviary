@@ -93,11 +93,7 @@ const failed =
   ({ error }: { error: unknown }) => <Failure title={title} error={error} />;
 
 // What a route shows when the address names something that is not there.
-const none = (title: string) => () => (
-  <Notice title={title}>
-    <p>It may have been deleted.</p>
-  </Notice>
-);
+const none = (title: string) => () => <Notice title={title} />;
 
 // Where an identity provider sends a person back to. It completes their
 // sign-in, and goes on to where they were going.
@@ -195,7 +191,7 @@ const agents = createRoute({
   loader: ({ context: { api, queryClient }, params }) =>
     queryClient.ensureQueryData(agentsQuery(api, params.space)),
   component: Agents,
-  pendingComponent: () => <Waiting title="Loading the agents" />,
+  pendingComponent: Waiting,
   errorComponent: AgentsFailed,
 });
 
@@ -210,7 +206,7 @@ const overviewOf = createRoute({
     () => import("./surfaces/overview/Overview.tsx"),
     "Overview",
   ),
-  pendingComponent: () => <Waiting title="Loading the overview" />,
+  pendingComponent: Waiting,
   errorComponent: failed("Could not load the overview"),
 });
 
@@ -225,7 +221,7 @@ const sessions = createRoute({
     () => import("./surfaces/sessions/Sessions.tsx"),
     "Sessions",
   ),
-  pendingComponent: () => <Waiting title="Loading the sessions" />,
+  pendingComponent: Waiting,
   errorComponent: failed("Could not load the sessions"),
 });
 
@@ -306,7 +302,7 @@ const overview = createRoute({
     () => import("./surfaces/space/General.tsx"),
     "General",
   ),
-  pendingComponent: () => <Waiting title="Loading the space" />,
+  pendingComponent: Waiting,
   errorComponent: failed("Could not load the space"),
 });
 
@@ -331,7 +327,7 @@ const members = createRoute({
     () => import("./surfaces/space/Members.tsx"),
     "Members",
   ),
-  pendingComponent: () => <Waiting title="Loading the members" />,
+  pendingComponent: Waiting,
   errorComponent: failed("Could not load the members"),
 });
 
@@ -368,7 +364,7 @@ const secretStores = createRoute({
     () => import("./surfaces/space/SecretStores.tsx"),
     "SecretStores",
   ),
-  pendingComponent: () => <Waiting title="Loading the secret stores" />,
+  pendingComponent: Waiting,
   errorComponent: failed("Could not load the secret stores"),
 });
 
@@ -413,7 +409,7 @@ const providers = createRoute({
     () => import("./surfaces/space/Providers.tsx"),
     "Providers",
   ),
-  pendingComponent: () => <Waiting title="Loading the model providers" />,
+  pendingComponent: Waiting,
   errorComponent: failed("Could not load the model providers"),
 });
 
@@ -459,7 +455,7 @@ const mcpServers = createRoute({
     () => import("./surfaces/space/McpServers.tsx"),
     "McpServers",
   ),
-  pendingComponent: () => <Waiting title="Loading the MCP servers" />,
+  pendingComponent: Waiting,
   errorComponent: failed("Could not load the MCP servers"),
 });
 
@@ -579,7 +575,7 @@ const conversation = createRoute({
   loader: ({ context, params }) =>
     readSession(context, params.space, params.session),
   component: SessionPanels,
-  pendingComponent: () => <Waiting title="Loading the conversation" />,
+  pendingComponent: Waiting,
   notFoundComponent: NoSuchSession,
   errorComponent: ConversationFailed,
 });

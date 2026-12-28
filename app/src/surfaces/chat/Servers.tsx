@@ -146,14 +146,12 @@ export function Servers({
                   <input
                     ref={field}
                     value={find}
-                    placeholder="Find a server or a tool"
+                    placeholder="Search"
                     onChange={(event) => setFind(event.target.value)}
                   />
                 </label>
                 <div className={styles.list}>
-                  {servers.isPending && (
-                    <p className={styles.note}>Loading the servers</p>
-                  )}
+                  {servers.isPending && <p className={styles.note}>Loading…</p>}
                   {servers.isError && (
                     <p className={styles.note}>{servers.error.message}</p>
                   )}
@@ -202,25 +200,20 @@ export function Servers({
                       type="button"
                       onClick={() => kept(api.serveAgents(session.id))}
                     >
-                      Reset to the agent's
+                      Reset
                     </button>
                   )}
                 </p>
               </>
             ) : (
-              <>
-                <div className={styles.list}>
-                  {on.length === 0 && <p className={styles.note}>None</p>}
-                  {on.map((name) => (
-                    <div key={name} className={styles.row}>
-                      <span className={styles.name}>{name}</span>
-                    </div>
-                  ))}
-                </div>
-                <p className={styles.foot}>
-                  The editors of the space change these
-                </p>
-              </>
+              <div className={styles.list}>
+                {on.length === 0 && <p className={styles.note}>None</p>}
+                {on.map((name) => (
+                  <div key={name} className={styles.row}>
+                    <span className={styles.name}>{name}</span>
+                  </div>
+                ))}
+              </div>
             )}
           </Popover.Popup>
         </Popover.Positioner>

@@ -71,14 +71,10 @@ export function SignInPage({
             >
               Continue with {signIn.provider}
             </Button>
-            <span className={styles.or}>or with a key</span>
+            <span className={styles.or}>or</span>
           </>
         )}
-        <Field
-          name="Key"
-          wrong={wrong}
-          note="A master key, from an administrator of the installation"
-        >
+        <Field name="Master key" wrong={wrong}>
           <TextInput
             type="password"
             autoComplete="current-password"
@@ -89,19 +85,15 @@ export function SignInPage({
           />
         </Field>
         <label className={styles.stay}>
-          <Switch
-            label="Stay signed in on this browser"
-            on={stay}
-            onChange={setStay}
-          />
-          Stay signed in on this browser
+          <Switch label="Stay signed in" on={stay} onChange={setStay} />
+          Stay signed in
         </label>
         <Button
           type="submit"
           tone={signIn.provider ? undefined : "primary"}
           disabled={busy || !key.trim()}
         >
-          Sign in with the key
+          Sign in
         </Button>
       </form>
     </main>
