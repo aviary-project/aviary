@@ -541,10 +541,19 @@ func Open(ctx context.Context, address string) (*Store, error) {
 	return &Store{pool: pool, holdings: holdings{db.New(pool)}, names: &sync.Map{}}, nil
 }
 
+// connectTimeout is how long an attempt to connect to the database may take,
+// unless its address sets connect_timeout. A database that starts again can
+// have another address, and what is sent to the one before gets no answer: TCP
+// gives up only after two minutes. It is a variable for tests.
+var connectTimeout = 10 * time.Second
+
 func connect(ctx context.Context, address string) (*pgxpool.Pool, error) {
 	config, err := pgxpool.ParseConfig(address)
 	if err != nil {
 		return nil, err
+	}
+	if config.ConnConfig.ConnectTimeout == 0 {
+		config.ConnConfig.ConnectTimeout = connectTimeout
 	}
 	// PostgreSQL compiles a statement that it expects to be expensive each
 	// time it runs. That can take a second, and none of ours runs so long.
