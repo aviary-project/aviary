@@ -1388,8 +1388,8 @@ async fn harness_fetches_nothing_on_its_own() {
 
 /// Returns an MCP server of mock-llm at the path, with its key and a header
 /// that names the server.
-fn http_server(id: &str, name: &str, path: &str) -> Value {
-    json!({"id": id, "name": name, "transport": "http", "url": format!("http://model:8080{path}"), "headers": [
+fn http_server(name: &str, path: &str) -> Value {
+    json!({"name": name, "transport": "http", "url": format!("http://model:8080{path}"), "headers": [
         {"name": "authorization", "value": format!("Bearer {KEY}")}, {"name": "x-server", "value": name},
     ]})
 }
@@ -1413,9 +1413,9 @@ fn called(events: &[Event]) -> Vec<&Value> {
 async fn harness_calls_the_tools_of_mcp_servers_over_http() {
     each(|bench| async move {
         let session = bench.session().await;
-        let mut feed = http_server("12", "feed", "/sse");
+        let mut feed = http_server("feed", "/sse");
         feed["transport"] = json!("sse");
-        let servers = [http_server("11", "web", "/mcp"), feed];
+        let servers = [http_server("web", "/mcp"), feed];
         let used = session
             .run(Message {
                 text: r#"use web headers {"names": ["x-server"]}"#,
@@ -1426,7 +1426,7 @@ async fn harness_calls_the_tools_of_mcp_servers_over_http() {
         used.completed().says("x-server: web");
         assert_eq!(
             called(&used.events),
-            [&json!({"server": "11", "slug": "web", "tool": "headers"})],
+            [&json!({"server": "web", "tool": "headers"})],
             "{}: {:?}",
             used.image,
             used.events
@@ -1445,7 +1445,7 @@ async fn harness_calls_the_tools_of_mcp_servers_over_http() {
             let unsupported = find(&turn.events, "mcp.unsupported").map(|event| &event.data);
             assert_eq!(
                 unsupported,
-                Some(&json!({"servers": [{"id": "12", "name": "feed", "transport": "sse"}]})),
+                Some(&json!({"servers": [{"name": "feed", "transport": "sse"}]})),
                 "{}",
                 turn.image
             );
@@ -1499,8 +1499,8 @@ for line in sys.stdin:
 "#;
 
 /// Returns an MCP server over stdio that runs the probe with the variables.
-fn stdio_server(id: &str, name: &str, env: Value) -> Value {
-    json!({"id": id, "name": name, "transport": "stdio", "command": "python3", "args": [PROBE], "env": env})
+fn stdio_server(name: &str, env: Value) -> Value {
+    json!({"name": name, "transport": "stdio", "command": "python3", "args": [PROBE], "env": env})
 }
 
 /// The harness starts a turn's MCP servers over stdio in the sandbox, each
@@ -1514,14 +1514,11 @@ async fn harness_calls_the_tools_of_mcp_servers_over_stdio() {
         let session = bench.session().await;
         session.write(PROBE, PROBE_PROGRAM.as_bytes()).await;
         let (one, other) = (word("one"), word("other"));
-        let mut packaged = stdio_server("22", "packaged", json!({"PROBE_WORD": other}));
+        let mut packaged = stdio_server("packaged", json!({"PROBE_WORD": other}));
         packaged["command"] = json!("uvx");
         packaged["args"] = json!(["--no-index", "--with", PACKAGE, "python", PROBE]);
-        let servers = [
-            stdio_server("21", "local", json!({"PROBE_WORD": one})),
-            packaged,
-        ];
-        for (server, id, word) in [("local", "21", &one), ("packaged", "22", &other)] {
+        let servers = [stdio_server("local", json!({"PROBE_WORD": one})), packaged];
+        for (server, word) in [("local", &one), ("packaged", &other)] {
             let text = format!(r#"use {server} variables {{"names": ["PROBE_WORD", "HOME"]}}"#);
             let used = session
                 .run(Message {
@@ -1534,7 +1531,7 @@ async fn harness_calls_the_tools_of_mcp_servers_over_stdio() {
                 .says(&format!("PROBE_WORD: {word}\nHOME: /home"));
             assert_eq!(
                 called(&used.events),
-                [&json!({"server": id, "slug": server, "tool": "variables"})],
+                [&json!({"server": server, "tool": "variables"})],
                 "{}: {:?}",
                 used.image,
                 used.events
@@ -1553,7 +1550,6 @@ async fn stdio_server_that_starts_slowly_is_there_for_the_first_turn() {
         let session = bench.session().await;
         session.write(PROBE, PROBE_PROGRAM.as_bytes()).await;
         let servers = [stdio_server(
-            "21",
             "slow",
             json!({"PROBE_WORD": "late", "PROBE_DELAY": "4"}),
         )];
@@ -1579,9 +1575,9 @@ async fn harness_goes_on_without_a_server_that_it_cannot_reach() {
     each(|bench| async move {
         let session = bench.session().await;
         let servers = [
-            http_server("11", "web", "/mcp"),
-            http_server("13", "locked", "/locked/mcp"),
-            json!({"id": "14", "name": "missing", "transport": "stdio", "command": "no-such-program"}),
+            http_server("web", "/mcp"),
+            http_server("locked", "/locked/mcp"),
+            json!({"name": "missing", "transport": "stdio", "command": "no-such-program"}),
         ];
         let used = session
             .run(Message {
@@ -1601,7 +1597,8 @@ async fn harness_goes_on_without_a_server_that_it_cannot_reach() {
             let content = call.data["content"].as_array();
             assert!(
                 said(&call.data["output"])
-                    || content.is_some_and(|entries| entries.iter().any(|entry| said(&entry["text"]))),
+                    || content
+                        .is_some_and(|entries| entries.iter().any(|entry| said(&entry["text"]))),
                 "{}: a failed call without a reason: {}",
                 used.image,
                 call.data

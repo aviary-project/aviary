@@ -39,9 +39,6 @@ func (a *api) sandboxSession(r *http.Request) (store.Session, store.Delegation, 
 		slog.WarnContext(r.Context(), "request from a sandbox refused", "path", r.URL.Path, "sandbox", atespace+"/"+name)
 		return store.Session{}, store.Delegation{}, errNoSandboxToken
 	}
-	if atespace == a.callers.Atespace {
-		atespace = ""
-	}
 	ctx := store.BySandbox(r.Context(), id)
 	session, err := a.store.Session(ctx, id)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && session.Sandbox != sandbox.ID(atespace, id)) {

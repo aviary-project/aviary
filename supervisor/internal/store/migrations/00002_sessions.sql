@@ -49,15 +49,14 @@ create index sessions_parent on sessions (parent_id) where parent_id is not null
 create index sessions_root on sessions (root_id) where root_id is not null;
 create index sessions_with_sandbox on sessions (id) where sandbox is not null;
 
--- Only overrides of the agent's server selection have a row here.
+-- Only overrides of the agent's server selection have a row here, by the names of
+-- the servers.
 create table session_mcp_servers (
     session_id uuid not null references sessions (id) on delete cascade,
-    mcp_server_id uuid not null references mcp_servers (id) on delete cascade,
+    mcp_server text not null,
     enabled boolean not null,
-    primary key (session_id, mcp_server_id)
+    primary key (session_id, mcp_server)
 );
-
-create index session_mcp_servers_server on session_mcp_servers (mcp_server_id);
 
 -- Cleanup outlives the session and its files, so it has no foreign keys.
 create table session_cleanup (

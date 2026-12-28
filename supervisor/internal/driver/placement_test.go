@@ -37,10 +37,7 @@ func TestWorkerRoomForDifferentHarnesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	large, err := i.store.CreateAgent(ctx, store.Agent{Name: "large", Harness: "large", Provider: small.Provider, Model: small.Model})
-	if err != nil {
-		t.Fatal(err)
-	}
+	large := storetest.Put(t, i.store, store.LockedSpace.PutAgent, store.Agent{Space: i.space, Name: "large", Harness: "large", Provider: small.Provider, Model: small.Model})
 	d := i.driverWithLog(i.log)
 	pool := &mixedPool{Sandboxes: i.service}
 	d.sandboxes = pool
@@ -173,10 +170,7 @@ func TestSleepingTurnReclaimsSenderPlace(t *testing.T) {
 }
 
 func reclaimSenderPlace(t *testing.T, handoff bool) {
-	i := install(t, func(c *Config) {
-		c.Recovery = time.Second
-		c.Idle = 10 * time.Second
-	})
+	i := install(t)
 	i.service.Room(2)
 	i.service.KeepProcesses()
 	d, stop := i.supervisor()
@@ -215,12 +209,14 @@ func reclaimSenderPlace(t *testing.T, handoff bool) {
 		t.Fatalf("answer %s = %s, second sandbox %s", id, option, i.service.State(b.Sandbox))
 	}
 	a.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
-	i.eventually("answer confirmed", func() bool { return i.turn(first.ID).RecordedSeq == 4 })
-	s, err := storetest.ReadRecord(ctx, i.store, first.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.Turn.ExecutionID != execution || i.service.Activations() != 2 || s.Clock.Deadline != nil ||
+	var s storetest.Record
+	i.eventually("the answer is confirmed, and nothing is left to recover", func() bool {
+		if s, err = storetest.ReadRecord(ctx, i.store, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		return s.Checkpoint.RecordedSeq == 4 && s.Clock.Deadline == nil
+	})
+	if s.Turn.ExecutionID != execution || i.service.Activations() != 2 ||
 		s.Clock.Waiting == nil || len(s.Requests) != 2 || !s.Requests[0].Resolved || !s.Requests[1].Waiting() {
 		t.Fatalf("lost the execution or its remaining question: %+v", s)
 	}
@@ -371,7 +367,7 @@ func TestClosedWorkspacesLeaveRoomAcrossSupervisors(t *testing.T) {
 	var sessions [4]uuid.UUID
 	for j := range sessions {
 		id := i.idle().ID
-		if _, _, err := a.create(ctx, id, "", "opencode", sandbox.Egress{}); err != nil {
+		if _, _, err := a.create(ctx, id, atespace, "opencode", sandbox.Egress{}); err != nil {
 			t.Fatal(err)
 		}
 		sessions[j] = id

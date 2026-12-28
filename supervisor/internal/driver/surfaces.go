@@ -9,10 +9,6 @@ import (
 // AgentCatalog is the A2UI catalog that agents draw with.
 const AgentCatalog = "urn:aviary:a2ui:v1"
 
-// ownServer is the name of the MCP server that the runner gives the harness
-// of an agent that draws surfaces.
-const ownServer = "aviary"
-
 // Shows reports whether the sender of the message shows the surfaces that
 // agents draw: whether the A2UI renderer capabilities that it sends, for A2UI
 // 1.0, name the agents' catalog. As the A2A extension of A2UI has it, they

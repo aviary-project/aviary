@@ -43,10 +43,10 @@ func (i *installation) sessionWithFiles(d *Driver) (store.Session, []uuid.UUID) 
 	if _, err := d.Cancel(ctx, turn.ID, store.Person{}, ""); err != nil {
 		i.t.Fatal(err)
 	}
-	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 		i.t.Fatal(err)
 	}
-	if ok, err := i.store.SetSandbox(ctx, session.ID, sandbox.Name(session.ID), i.service.UID(sandbox.Name(session.ID))); err != nil || !ok {
+	if ok, err := i.store.SetSandbox(ctx, session.ID, sandboxOf(session.ID), i.service.UID(sandboxOf(session.ID))); err != nil || !ok {
 		i.t.Fatalf("set sandbox = %t, %v", ok, err)
 	}
 	ended, err := d.EndSession(ctx, session.ID)
@@ -88,15 +88,35 @@ func TestSessionDeletionCommitFailure(t *testing.T) {
 	}
 }
 
-func TestDeleteAgentWaitsForBusySandbox(t *testing.T) {
+// deleteAgentOf deletes the agent of the session.
+func (i *installation) deleteAgentOf(session store.Session) {
+	i.t.Helper()
+	agent, err := i.store.Agent(ctx, session.AgentID)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	storetest.Drop(i.t, i.store, store.LockedSpace.DeleteAgent, i.space, agent.Name)
+}
+
+func TestEmptyAgentWaitsForBusySandbox(t *testing.T) {
 	t.Parallel()
 	i, d, session := runningSandbox(t)
 	i.service.Operate(session.Sandbox, 1)
-	if _, err := d.DeleteAgent(ctx, session.AgentID); err != nil {
-		t.Fatal(err)
-	}
+	i.deleteAgentOf(session)
+	d.EmptyAgent(ctx, session.AgentID)
 	if ended := i.sessionOf(session.ID); ended.Sandbox != "" || i.service.UID(session.Sandbox) != "" {
 		t.Fatal("agent deletion left the sandbox for a later sweep")
+	}
+}
+
+// Any Supervisor goes on with an agent when the one that deleted it is gone.
+func TestEmptyAgents(t *testing.T) {
+	t.Parallel()
+	i, d, session := runningSandbox(t)
+	i.deleteAgentOf(session)
+	d.EmptyAgents(ctx)
+	if ended := i.sessionOf(session.ID); ended.EndReason != store.EndAgentDeleted || ended.Sandbox != "" || i.service.UID(session.Sandbox) != "" {
+		t.Fatalf("the session of the deleted agent = %+v, want it ended and its sandbox deleted", ended)
 	}
 }
 
@@ -104,8 +124,8 @@ func TestSessionDeletionLeavesAReplacementAlone(t *testing.T) {
 	t.Parallel()
 	i := install(t)
 	session := i.idle()
-	req := sandbox.Request{Session: session.ID}
-	name := sandbox.Name(session.ID)
+	req := sandbox.Request{Session: session.ID, Atespace: atespace}
+	name := sandboxOf(session.ID)
 	if _, err := i.service.Create(ctx, req); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +220,7 @@ func TestSandboxCreatedAfterSessionDeletion(t *testing.T) {
 	}
 	close(block.resume)
 	<-done
-	name := sandbox.Name(turn.SessionID)
+	name := sandboxOf(turn.SessionID)
 	if i.service.UID(name) == "" {
 		t.Fatal("expected a late creation")
 	}

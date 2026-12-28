@@ -45,7 +45,7 @@ export function Servers({
   // The servers that were on when the list opened: where each is in the
   // list stays as it was then.
   const [first, setFirst] = useState<readonly string[]>([]);
-  const on = (session.mcp_servers ?? []).map((server) => server.id);
+  const on = session.mcp_servers ?? [];
   const agents = agent?.mcp_servers ?? [];
   // The space's servers, which those who may change the session's read.
   const servers = useQuery({ ...serversQuery(api, space), enabled: changes });
@@ -71,7 +71,7 @@ export function Servers({
   });
   const tools = new Map(
     (servers.data ?? []).map((server, at) => [
-      server.id,
+      server.name,
       checks[at]?.data?.tools,
     ]),
   );
@@ -82,17 +82,22 @@ export function Servers({
         server.name.toLowerCase().includes(sought) ||
         (sought !== "" &&
           tools
-            .get(server.id)
+            .get(server.name)
             ?.some((tool) => tool.toLowerCase().includes(sought))),
     )
     .toSorted(byName);
   const groups: [string, McpServer[]][] = [
-    ["On", named.filter((server) => first.includes(server.id))],
-    ["Off", named.filter((server) => !first.includes(server.id))],
+    ["On", named.filter((server) => first.includes(server.name))],
+    ["Off", named.filter((server) => !first.includes(server.name))],
   ];
-  // Whether the session has other servers than its agent.
+  // Whether the session has other servers than its agent, of those that the
+  // space has.
+  const its = agents.filter((name) =>
+    servers.data?.some((server) => server.name === name),
+  );
   const own =
-    on.length !== agents.length || on.some((id) => !agents.includes(id));
+    !!servers.data &&
+    (on.length !== its.length || on.some((name) => !its.includes(name)));
 
   // Nothing to show where none is on and the space has none to turn on.
   if (manage && !changes) return null;
@@ -165,24 +170,24 @@ export function Servers({
                             {name} <span>{group.length}</span>
                           </h3>
                           {group.map((server) => (
-                            <div key={server.id} className={styles.row}>
+                            <div key={server.name} className={styles.row}>
                               <span className={styles.name}>{server.name}</span>
-                              {agents.includes(server.id) && (
+                              {agents.includes(server.name) && (
                                 <span className={styles.of}>Agent</span>
                               )}
-                              {tools.get(server.id) && (
+                              {tools.get(server.name) && (
                                 <span className={styles.tools}>
-                                  {tools.get(server.id)!.length === 1
+                                  {tools.get(server.name)!.length === 1
                                     ? "1 tool"
-                                    : `${tools.get(server.id)!.length} tools`}
+                                    : `${tools.get(server.name)!.length} tools`}
                                 </span>
                               )}
                               <Switch
                                 label={server.name}
-                                on={on.includes(server.id)}
+                                on={on.includes(server.name)}
                                 onChange={(enabled) =>
                                   kept(
-                                    api.serve(session.id, server.id, enabled),
+                                    api.serve(session.id, server.name, enabled),
                                   )
                                 }
                               />
@@ -208,9 +213,9 @@ export function Servers({
               <>
                 <div className={styles.list}>
                   {on.length === 0 && <p className={styles.note}>None</p>}
-                  {(session.mcp_servers ?? []).map((server) => (
-                    <div key={server.id} className={styles.row}>
-                      <span className={styles.name}>{server.name}</span>
+                  {on.map((name) => (
+                    <div key={name} className={styles.row}>
+                      <span className={styles.name}>{name}</span>
                     </div>
                   ))}
                 </div>

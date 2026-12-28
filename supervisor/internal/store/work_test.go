@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"cmp"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"slices"
@@ -189,13 +190,13 @@ func TestWorkNotices(t *testing.T) {
 	told := func(what string, want ...store.Change) {
 		t.Helper()
 		// A change of another kind closes the batch.
-		fence := s.provider()
+		fence := s.provider("fence-" + strings.ToLower(rand.Text()))
 		var got []store.Change
 		for {
 			select {
 			case c := <-changes:
 				if c.Kind == store.KindProvider {
-					if c.ID != fence.ID {
+					if c.Name != fence.Name {
 						continue
 					}
 					for _, c := range want {
@@ -409,7 +410,7 @@ func TestWorkReads(t *testing.T) {
 		select $1, $2, n, ('00000000-0000-7000-8000-' || lpad(n::text, 12, '0'))::uuid, 2, 'selected' from generate_series(10, 3000) n`, session, r.ID)
 	storetest.Exec(t, s.database, "vacuum analyze session_work, session_events, session_questions")
 	command := store.ActivityID{Session: session, Stream: r.ID, Seq: 1}
-	reads := indexReads(t, s.database, []string{"session_work", "session_events", "session_questions"}, func(reader supervisor) {
+	reads := indexReads(t, s, []string{"session_work", "session_events", "session_questions"}, func(reader supervisor) {
 		if open, err := reader.OpenWork(ctx, session); err != nil || len(open) != 2 {
 			t.Fatal(len(open), err)
 		}

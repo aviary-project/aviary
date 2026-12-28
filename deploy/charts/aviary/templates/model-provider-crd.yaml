@@ -1,0 +1,68 @@
+# ModelProvider declares a model provider of the space of its namespace: a model
+# endpoint, and what every request to it carries. The CRD outlives the release, as
+# that of Space does.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: modelproviders.aviary.io
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+spec:
+  group: aviary.io
+  scope: Namespaced
+  names:
+    kind: ModelProvider
+    listKind: ModelProviderList
+    plural: modelproviders
+    singular: modelprovider
+    categories: [aviary]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: URL
+          type: string
+          jsonPath: .spec.url
+        - name: Ready
+          type: string
+          jsonPath: .status.conditions[?(@.type=="Ready")].status
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            {{- include "aviary.heldName" . | nindent 12 }}
+          properties:
+            spec:
+              type: object
+              required: [url]
+              x-kubernetes-validations:
+                - rule: '!(has(self.apiKey) && has(self.auth))'
+                  message: a provider has an apiKey, or gets the users' tokens
+              properties:
+                url:
+                  description: The base URL of the model endpoint, such as https://api.openai.com/v1.
+                  type: string
+                  pattern: '^https?://'
+                apiKey:
+                  description: The endpoint's key, which every request carries as a bearer token.
+                  type: object
+                  x-kubernetes-validations:
+                    {{- include "aviary.oneValue" . | nindent 20 }}
+                  properties:
+                    {{- include "aviary.value" . | nindent 20 }}
+                headers:
+                  description: The headers that every request carries besides the key.
+                  {{- include "aviary.headers" 15 | nindent 18 }}
+                auth:
+                  {{- include "aviary.auth" . | nindent 18 }}
+            status:
+              {{- include "aviary.status" . | nindent 14 }}

@@ -91,7 +91,7 @@ export function SessionTable({
             key={session.id}
             space={space}
             session={session}
-            agent={names?.get(session.agent_id) ?? "Unknown agent"}
+            agent={names?.get(session.agent) ?? session.agent}
             onAsk={(to) => onAsk(session, to)}
             picking={picking}
           />
@@ -176,7 +176,7 @@ function Line({
         )}
       </span>
       <span role="cell" className={table.name}>
-        <Mark name={agent} />
+        <Mark name={session.agent} />
         <span className={table.cell}>{agent}</span>
       </span>
       <span role="cell" className={table.name} title={who}>

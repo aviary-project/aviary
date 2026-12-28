@@ -63,10 +63,14 @@ behind this, and follows a message from a client to the sandbox and back.
 - **A person in the loop.** When a harness asks a person for permission,
   the turn waits for the answer while its sandbox sleeps.
 - **Spaces and sign-in.** Agents, providers and MCP servers live in
-  [spaces](docs/src/content/docs/operate/spaces.md), declared as Kubernetes
-  resources. Callers [sign in](docs/src/content/docs/operate/sign-in.md)
-  with your identity provider's tokens, whose claims give them roles in
-  spaces, and each turn runs as the person who sent it.
+  [spaces](docs/src/content/docs/operate/spaces.md). Callers
+  [sign in](docs/src/content/docs/operate/sign-in.md) with your identity
+  provider's tokens, whose claims give them roles in spaces, and each turn
+  runs as the person who sent it.
+- **Declared or by hand.** Register agents over the API, or
+  [declare](docs/src/content/docs/operate/spaces.md#declaring-a-space) a
+  space with all that it holds as Kubernetes resources, which take effect
+  without a restart.
 - **A platform to build on.** Install it, and connect your own applications
   to its API: they call the agents over A2A, and give your users what they
   need around them. See
@@ -76,8 +80,8 @@ behind this, and follows a message from a client to the sandbox and back.
 
 ```sh
 make cluster-up images deploy cli
-.out/aviary providers create --name models --url https://api.openai.com/v1 --api-key-file ~/openai.key
-.out/aviary agents create --name helper --harness opencode --provider models --model gpt-5.2
+.out/aviary providers create models --url https://api.openai.com/v1 --api-key-file ~/openai.key
+.out/aviary agents create helper --harness opencode --provider models --model gpt-5.2
 .out/aviary chat helper
 ```
 

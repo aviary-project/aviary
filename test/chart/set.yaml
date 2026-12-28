@@ -22,16 +22,7 @@ encryption:
   secret: keys
   key: k2
 spaces:
-  default:
-    members:
-      - claim: realm_access.roles
-        values: [engineer, lead]
-    secretProvider:
-      vault:
-        address: https://vault.example.com
-        path: platform/aviary
-        token:
-          secretRef: {name: vault-token, key: token}
+  editable: false
 stateMetrics:
   enabled: false
 harnesses:

@@ -314,11 +314,38 @@ func (d *Driver) EndSession(ctx context.Context, id uuid.UUID) (store.Session, e
 	return d.store.Session(ctx, id)
 }
 
-// DeleteAgent ends the agent's sessions and removes their sandboxes.
-func (d *Driver) DeleteAgent(ctx context.Context, id uuid.UUID) (store.Agent, error) {
-	agent, ended, err := d.store.DeleteAgent(ctx, id)
+// EmptyAgents stops the turns of the deleted agents, and ends their sessions.
+func (d *Driver) EmptyAgents(ctx context.Context) {
+	agents, err := d.store.DeletedAgents(ctx)
 	if err != nil {
-		return store.Agent{}, err
+		slog.ErrorContext(ctx, "list deleted agents", "error", err)
+		return
+	}
+	for _, id := range agents {
+		if ctx.Err() != nil {
+			return
+		}
+		d.EmptyAgent(ctx, id)
+	}
+}
+
+// EmptyAgent stops the turns of the deleted agent, and ends its sessions. Those
+// whose turns are still stopping end once EmptyAgents looks again.
+func (d *Driver) EmptyAgent(ctx context.Context, id uuid.UUID) {
+	turns, err := d.store.UnfinishedTurnsOfAgent(ctx, id)
+	if err != nil {
+		slog.ErrorContext(ctx, "list the turns of a deleted agent", "agent", id, "error", err)
+		return
+	}
+	for _, turn := range turns {
+		if _, err := d.Cancel(ctx, turn, store.Person{}, ""); err != nil && !errors.Is(err, store.ErrNotFound) {
+			slog.ErrorContext(ctx, "stop a turn of a deleted agent", "agent", id, "turn", turn, "error", err)
+		}
+	}
+	ended, err := d.store.EmptyAgent(ctx, id)
+	if err != nil {
+		slog.ErrorContext(ctx, "end the sessions of a deleted agent", "agent", id, "error", err)
+		return
 	}
 	for _, session := range ended {
 		if session.Sandbox != "" {
@@ -327,7 +354,6 @@ func (d *Driver) DeleteAgent(ctx context.Context, id uuid.UUID) (store.Agent, er
 			}
 		}
 	}
-	return agent, nil
 }
 
 // discard deletes the sandbox of a session that has ended. It gives up after a
@@ -383,6 +409,7 @@ func (d *Driver) Run(ctx context.Context) {
 	// delay renewal of the turns this Supervisor already follows.
 	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, d.maintain) })
 	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, func(ctx context.Context) { d.cleanSessions(ctx, nil) }) })
+	loops.Go(func() { every(ctx, d.config.Sweep, d.EmptyAgents) })
 	loops.Go(func() {
 		d.sweep(ctx)
 		every(ctx, d.config.Sweep, d.sweep)

@@ -192,7 +192,6 @@ type Turn struct {
 
 // McpServer is an MCP server of a turn.
 type McpServer struct {
-	ID        string            `json:"id"`
 	Name      string            `json:"name"`
 	Transport string            `json:"transport"`
 	URL       string            `json:"url"`

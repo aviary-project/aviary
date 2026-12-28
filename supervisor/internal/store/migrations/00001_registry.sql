@@ -11,8 +11,13 @@ insert into schema_floor (version) values (1);
 create table spaces (
     id uuid primary key,
     name text not null,
-    -- The default space uses the installation's atespace.
-    atespace text unique,
+    -- Holds the sandboxes of the space's sessions.
+    atespace text not null unique,
+    -- Whether a Space declares the space. The others are managed by hand.
+    declared boolean not null,
+    -- The kinds of what a declared space holds that can be changed by hand, too:
+    -- all if it is null.
+    editable text[],
     created_at timestamptz not null default now(),
     deleted_at timestamptz,
     -- Set once the space's resources and atespace have been removed.
@@ -20,7 +25,46 @@ create table spaces (
 );
 
 create unique index spaces_name on spaces (name) where deleted_at is null;
-insert into spaces (id, name) values ('00000000-0000-0000-0000-000000000001', 'default');
+
+-- Callers whose token has one of the values in the claim have the role in the
+-- space.
+create table access_rules (
+    space_id uuid not null references spaces (id),
+    name text not null,
+    role text not null,
+    claim text not null,
+    claim_values text[] not null,
+    -- Whether an AccessRule declares the rule, in a space that is declared.
+    declared boolean not null,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    primary key (space_id, name),
+    constraint access_rules_role check (role in ('editor', 'member'))
+);
+
+-- Every request that asks for a role in a space reads the space with its rules.
+create view space_access as
+    select spaces.*, coalesce((
+        select jsonb_agg(to_jsonb(access_rules) order by access_rules.name)
+        from access_rules where access_rules.space_id = spaces.id), '[]')::jsonb as access
+    from spaces;
+
+-- A secret of a Vault or OpenBao server, whose keys hold values that the space's
+-- providers and MCP servers name. The token is as the value of a header, but in
+-- no secret store.
+create table secret_stores (
+    space_id uuid not null references spaces (id),
+    name text not null,
+    address text not null,
+    mount text not null,
+    path text not null,
+    token jsonb not null,
+    -- Whether a SecretStore declares the store, in a space that is declared.
+    declared boolean not null,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    primary key (space_id, name)
+);
 
 -- The display name comes from the person's latest token.
 create table people (
@@ -30,29 +74,29 @@ create table people (
     primary key (issuer, subject)
 );
 
--- With user_token authentication the sender's token supplies the credential.
--- Headers carry a name and one of value, sealed or ref.
+-- With user_token authentication the sender's token supplies the credential. A
+-- key has one of value, sealed, secret and store, and so has each of the headers,
+-- with its name.
 create table providers (
-    id uuid primary key,
     space_id uuid not null references spaces (id),
     name text not null,
     url text not null,
     auth text not null default 'fixed',
-    api_key text,
-    api_key_sealed bytea,
-    api_key_ref text,
+    api_key jsonb,
     headers jsonb,
+    -- Whether a ModelProvider declares the provider, in a space that is declared.
+    declared boolean not null,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
 
+    primary key (space_id, name),
     constraint providers_auth check (auth in ('fixed', 'user_token')),
-    constraint providers_one_key check (num_nonnulls(api_key, api_key_sealed, api_key_ref) <= 1),
-    constraint providers_user_token check (auth = 'fixed' or num_nonnulls(api_key, api_key_sealed, api_key_ref) = 0)
+    constraint providers_user_token check (auth = 'fixed' or api_key is null)
 );
 
 create table mcp_servers (
-    id uuid primary key,
     space_id uuid not null references spaces (id),
+    -- Also the first part of the names of its tools.
     name text not null,
     transport text not null,
     -- Over HTTP.
@@ -63,9 +107,12 @@ create table mcp_servers (
     command text,
     args jsonb,
     env jsonb,
+    -- Whether an MCPServer declares the server, in a space that is declared.
+    declared boolean not null,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
 
+    primary key (space_id, name),
     constraint mcp_servers_transport check (
         (transport = 'http' and url is not null and command is null)
         or (transport = 'stdio' and command is not null and url is null)
@@ -74,42 +121,48 @@ create table mcp_servers (
     constraint mcp_servers_user_token check (auth = 'fixed' or transport = 'http')
 );
 
+-- An agent names its provider and its MCP servers, which are looked up as a turn
+-- begins: the space may have none of a name. Its sessions refer to it by its ID,
+-- since a deleted agent leaves its name to another.
 create table agents (
     id uuid primary key,
     space_id uuid not null references spaces (id),
     name text not null,
+    display_name text not null default '',
+    -- What a search looks in.
+    searched text not null generated always as (lower(name || E'\n' || display_name)) stored,
     description text not null default '',
     -- How clients draw the agent, and messages with which a person may begin.
     look text not null default '',
     examples text[] not null default '{}',
     harness text not null,
-    provider_id uuid references providers (id),
+    provider text not null,
     model text not null,
+    mcp_servers text[] not null default '{}',
     instructions text not null default '',
     a2ui boolean not null default false,
+    -- Whether an Agent declares the agent, in a space that is declared.
+    declared boolean not null,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
     deleted_at timestamptz,
+    -- Set once the sessions of the deleted agent have ended.
+    emptied_at timestamptz,
 
-    constraint agents_provided check (provider_id is not null or deleted_at is not null)
+    constraint agents_emptied check (emptied_at is null or deleted_at is not null)
 );
 
-create index agents_listed on agents (created_at, id) where deleted_at is null;
-create index agents_provider on agents (provider_id) where provider_id is not null;
-
-create table agent_mcp_servers (
-    agent_id uuid not null references agents (id),
-    mcp_server_id uuid not null references mcp_servers (id) on delete cascade,
-    primary key (agent_id, mcp_server_id)
-);
-
-create index agent_mcp_servers_server on agent_mcp_servers (mcp_server_id);
+create unique index agents_name on agents (space_id, name) where deleted_at is null;
+create index agents_named on agents (space_id, name, deleted_at);
+create index agents_deleted on agents (deleted_at, id) where deleted_at is not null and emptied_at is null;
 
 -- +goose Down
-drop table agent_mcp_servers;
 drop table agents;
 drop table mcp_servers;
 drop table providers;
 drop table people;
+drop table secret_stores;
+drop view space_access;
+drop table access_rules;
 drop table spaces;
 drop table schema_floor;

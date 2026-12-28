@@ -10,21 +10,37 @@ import (
 	"github.com/google/uuid"
 )
 
+type AccessRule struct {
+	SpaceID     uuid.UUID
+	Name        string
+	Role        string
+	Claim       string
+	ClaimValues []string
+	Declared    bool
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
 type Agent struct {
 	ID           uuid.UUID
 	SpaceID      uuid.UUID
 	Name         string
+	DisplayName  string
+	Searched     string
 	Description  string
 	Look         string
 	Examples     []string
 	Harness      string
-	ProviderID   *uuid.UUID
+	Provider     string
 	Model        string
+	McpServers   []string
 	Instructions string
 	A2UI         bool
+	Declared     bool
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	DeletedAt    *time.Time
+	EmptiedAt    *time.Time
 }
 
 type File struct {
@@ -41,7 +57,6 @@ type File struct {
 }
 
 type McpServer struct {
-	ID        uuid.UUID
 	SpaceID   uuid.UUID
 	Name      string
 	Transport string
@@ -51,22 +66,33 @@ type McpServer struct {
 	Command   *string
 	Args      []byte
 	Env       []byte
+	Declared  bool
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
 
 type Provider struct {
-	ID           uuid.UUID
-	SpaceID      uuid.UUID
-	Name         string
-	Url          string
-	Auth         string
-	ApiKey       *string
-	ApiKeySealed []byte
-	ApiKeyRef    *string
-	Headers      []byte
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	SpaceID   uuid.UUID
+	Name      string
+	Url       string
+	Auth      string
+	ApiKey    []byte
+	Headers   []byte
+	Declared  bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+type SecretStore struct {
+	SpaceID   uuid.UUID
+	Name      string
+	Address   string
+	Mount     string
+	Path      string
+	Token     []byte
+	Declared  bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 type Session struct {
@@ -109,10 +135,24 @@ type SessionCleanup struct {
 type Space struct {
 	ID        uuid.UUID
 	Name      string
-	Atespace  *string
+	Atespace  string
+	Declared  bool
+	Editable  []string
 	CreatedAt time.Time
 	DeletedAt *time.Time
 	EmptiedAt *time.Time
+}
+
+type SpaceAccess struct {
+	ID        uuid.UUID
+	Name      string
+	Atespace  string
+	Declared  bool
+	Editable  []string
+	CreatedAt time.Time
+	DeletedAt *time.Time
+	EmptiedAt *time.Time
+	Access    []byte
 }
 
 type Turn struct {

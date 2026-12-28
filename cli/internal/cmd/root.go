@@ -78,14 +78,11 @@ func (o *options) transport() http.RoundTripper {
 	return o.sender
 }
 
-// spaceName returns the space that the command works in, or empty for the
-// default space when it creates, and for every space when it lists.
-func (o *options) spaceName() string {
-	if o.space != "" {
-		return o.space
-	}
-	return os.Getenv("AVIARY_SPACE")
-}
+// spaceName returns the space that the command works in.
+func (o *options) spaceName() string { return cmp.Or(o.namedSpace(), "default") }
+
+// namedSpace returns the space that --space or $AVIARY_SPACE names, if one does.
+func (o *options) namedSpace() string { return cmp.Or(o.space, os.Getenv("AVIARY_SPACE")) }
 
 func root() *cobra.Command {
 	o := &options{}
@@ -107,13 +104,8 @@ and writes the file, and the command then renews the token before it
 expires. It reads the file for each request, so that a token renewed in the
 file is sent from then on.
 
-Commands that take an agent, a provider or an MCP server take its ID, the
-beginning of its ID, or its name, as long as these name one.
-
-What is registered is in a space. With --space or $AVIARY_SPACE, commands
-create in that space, list only what is in it, and find names in it.
-Without either, they create in the default space and list from every
-space.`,
+What is registered has a name in a space. The commands work in the space that
+--space or $AVIARY_SPACE names, or else in the space default.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(*cobra.Command, []string) error {
@@ -131,10 +123,10 @@ space.`,
 	flags.StringVar(&o.cluster.Context, "context", "", "kubeconfig context of the cluster")
 	flags.StringVarP(&o.cluster.Namespace, "namespace", "n", "aviary-system", "namespace of the Aviary installation in the cluster")
 	flags.StringVarP(&o.output, "output", "o", "table", "output format: table, json or yaml")
-	flags.StringVar(&o.space, "space", "", "the space to create in and to list (default $AVIARY_SPACE)")
+	flags.StringVar(&o.space, "space", "", "the space to work in (default $AVIARY_SPACE, or default)")
 	command.AddCommand(
-		harnessesCommand(o), spacesCommand(o), providersCommand(o), mcpCommand(o), agentsCommand(o), sessionsCommand(o),
-		chatCommand(o), shellCommand(o), cpCommand(o), tuiCommand(o), loginCommand(o), logoutCommand(o), whoamiCommand(o),
+		harnessesCommand(o), spacesCommand(o), accessRulesCommand(o), secretStoresCommand(o), providersCommand(o), mcpCommand(o), agentsCommand(o),
+		sessionsCommand(o), chatCommand(o), shellCommand(o), cpCommand(o), tuiCommand(o), loginCommand(o), logoutCommand(o), whoamiCommand(o),
 	)
 	return command
 }

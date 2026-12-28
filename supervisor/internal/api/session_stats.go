@@ -40,10 +40,14 @@ func (a *api) recentSessions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	names, err := a.store.AgentNames(r.Context(), ids...)
+	if err != nil {
+		return err
+	}
 	recent := v1.RecentSessions{Sessions: make([]v1.SessionSummary, len(rows))}
 	for i, row := range rows {
 		recent.Sessions[i] = v1.SessionSummary{
-			ID: row.ID.String(), AgentID: row.AgentID.String(), Title: row.Title,
+			ID: row.ID.String(), Agent: names[row.AgentID].Name, Title: row.Title,
 			ActiveAt: row.ActiveAt, Status: row.Status, NeedsResponse: row.NeedsResponse,
 		}
 	}
@@ -77,6 +81,10 @@ func (a *api) sessionStats(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	names, err := a.store.AgentNames(r.Context(), ids...)
+	if err != nil {
+		return err
+	}
 	stats := v1.SessionStats{
 		ObservedAt: time.Now().UTC(), Since: scope.Since, Until: scope.Until,
 		Agents:  make([]v1.AgentSessionCounts, len(counted.Agents)),
@@ -102,7 +110,7 @@ func (a *api) sessionStats(w http.ResponseWriter, r *http.Request) error {
 	}
 	for i, row := range counted.Agents {
 		agent := &stats.Agents[i]
-		agent.AgentID = row.AgentID.String()
+		agent.Agent = names[row.AgentID].Name
 		if stats.Since != nil {
 			agent.Period = &v1.SessionPeriod{}
 		}

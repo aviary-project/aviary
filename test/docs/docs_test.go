@@ -73,9 +73,36 @@ func TestRequests(t *testing.T) {
 		slices.Sort(requests)
 		return slices.Compact(requests)
 	}
-	registered := found(t, filepath.Join(supervisor, "api"), "/api.go", regexp.MustCompile(`\.Handle\("`+request+`"`))
+	api := filepath.Join(supervisor, "api")
+	registered := found(t, api, "/api.go", regexp.MustCompile(`\.Handle\("`+request+`"`))
+	// Each kind of what spaces hold has the same requests, and some are checked too.
+	checked := found(t, api, "/api.go", regexp.MustCompile(`serveChecks\(mux, a, (\w+),`))
+	for _, kind := range found(t, api, ".go", regexp.MustCompile(`var (\w+ = held\[.+\]\{\n\tat: "[a-z-]+)"`)) {
+		at := " /v1/spaces/{space}/" + kind[strings.LastIndex(kind, `"`)+1:]
+		registered = append(registered, "GET"+at, "GET"+at+"/{name}", "PUT"+at+"/{name}", "DELETE"+at+"/{name}")
+		if name, _, _ := strings.Cut(kind, " "); slices.Contains(checked, name) {
+			registered = append(registered, "POST"+at+"/check", "POST"+at+"/{name}/check")
+		}
+	}
 	documented := found(t, filepath.Join(reference, "api"), ".md", regexp.MustCompile(request))
 	same(t, "request", unnamed(registered), unnamed(documented))
+}
+
+// The reference has every field of the resources that declare what spaces hold.
+func TestResources(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join(reference, "resources.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := found(t, filepath.Join(supervisor, "spaces"), "kinds.go", regexp.MustCompile("`json:\"([A-Za-z0-9]+)\"`"))
+	if len(fields) == 0 {
+		t.Fatal("found no fields of the resources in the code")
+	}
+	for _, field := range fields {
+		if !strings.Contains(string(page), field+":") {
+			t.Errorf("the reference does not have the field %s", field)
+		}
+	}
 }
 
 func TestMetrics(t *testing.T) {

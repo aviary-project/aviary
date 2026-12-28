@@ -1,4 +1,5 @@
 import { Plus, X } from "lucide-react";
+import type { SecretStore } from "../../client/api.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Field, TextInput } from "../../ui/Field.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -14,33 +15,70 @@ import {
 import styles from "./Values.module.css";
 
 // The ways to fill in a key, each with its name. The stored one is a
-// choice only for a key that is stored, and a key of the secret store
-// only where the space declares a store.
+// choice only for a key that is stored, and each of the space's secret
+// stores is one.
 const keyKinds: { value: Kind; name: string }[] = [
   { value: "none", name: "No key" },
   { value: "plain", name: "Plain text" },
   { value: "secret", name: "Secret" },
   { value: "stored", name: "Keep the stored secret" },
-  { value: "key", name: "From the secret store" },
+  { value: "key", name: "Secret store" },
   { value: "sender", name: "The sender's own token" },
+];
+
+// Those of the token of a secret store, which is in none.
+const tokenKinds: { value: Kind; name: string }[] = [
+  { value: "secret", name: "Secret" },
+  { value: "plain", name: "Plain text" },
+  { value: "stored", name: "Keep the stored token" },
 ];
 
 const headerKinds: { value: Kind; name: string }[] = [
   { value: "plain", name: "Plain text" },
   { value: "secret", name: "Secret" },
   { value: "stored", name: "Stored secret" },
-  { value: "key", name: "Secret store" },
+  { value: "key", name: "Store" },
 ];
 
-// The kinds among which a value is chosen: was is the kind that it had.
-function offered(
-  kinds: { value: Kind; name: string }[],
-  was: Kind | undefined,
-  store: boolean,
-) {
-  return kinds.filter(
-    ({ value }) =>
-      (value !== "stored" || was === "stored") && (value !== "key" || store),
+// How a value is kept, as one of kinds or in one of the space's secret stores.
+// was is the kind that the value had.
+function How({
+  label,
+  kinds,
+  value,
+  was,
+  stores,
+  onChange,
+}: {
+  label: string;
+  kinds: { value: Kind; name: string }[];
+  value: Filled;
+  was: Kind | undefined;
+  stores: SecretStore[];
+  onChange: (value: Filled) => void;
+}) {
+  const named = new Set(stores.map(({ name }) => name));
+  // One that is deleted since is still the one that the value names.
+  if (value.store) named.add(value.store);
+  return (
+    <Select
+      label={label}
+      value={value.kind === "key" ? `key ${value.store}` : value.kind}
+      choices={kinds.flatMap((kind) =>
+        kind.value === "key"
+          ? [...named].map((store) => ({
+              value: `key ${store}`,
+              name: `${kind.name} ${store}`,
+            }))
+          : kind.value === "stored" && was !== "stored"
+            ? []
+            : [kind],
+      )}
+      onChange={(chosen) => {
+        const [kind, store] = chosen.split(" ") as [Kind, string?];
+        onChange({ kind, text: "", ...(store && { store }) });
+      }}
+    />
   );
 }
 
@@ -82,22 +120,22 @@ const notes: Partial<Record<Kind, string>> = {
 };
 
 // The key of an endpoint: how it is kept, and its value or the name of
-// its key in the space's secret store. was is how the key was kept, moved
-// whether the endpoint is at another URL since, store whether the space
-// declares a secret store, and tried whether to say what is wrong with it.
+// its key in a secret store. was is how the key was kept, moved whether the
+// endpoint is at another URL since, stores the space's secret stores, and
+// tried whether to say what is wrong with it.
 export function KeyField({
   value,
   onChange,
   was,
   moved,
-  store,
+  stores,
   tried,
 }: {
   value: Filled;
   onChange: (value: Filled) => void;
   was?: Kind;
   moved: boolean;
-  store: boolean;
+  stores: SecretStore[];
   tried: boolean;
 }) {
   const wrong = tried ? wrongWith(value) : undefined;
@@ -114,11 +152,13 @@ export function KeyField({
       }
     >
       <div className={written ? styles.key : undefined}>
-        <Select
+        <How
           label="How the key is kept"
-          value={value.kind}
-          choices={offered(keyKinds, was, store)}
-          onChange={(kind) => onChange({ kind, text: "" })}
+          kinds={keyKinds}
+          value={value}
+          was={was}
+          stores={stores}
+          onChange={onChange}
         />
         {written && (
           <Text
@@ -133,6 +173,55 @@ export function KeyField({
   );
 }
 
+// The token that reads a secret store, likewise: moved is whether the store is
+// elsewhere since.
+export function TokenField({
+  value,
+  onChange,
+  was,
+  moved,
+  tried,
+}: {
+  value: Filled;
+  onChange: (value: Filled) => void;
+  was?: Kind;
+  moved: boolean;
+  tried: boolean;
+}) {
+  const wrong = tried ? wrongWith(value) : undefined;
+  return (
+    <Field
+      name="Token"
+      group
+      wrong={wrong}
+      note={
+        value.kind === "stored" && moved
+          ? "A token stays with its secret. Give it again for the new one."
+          : value.kind === "plain"
+            ? "Kept as it is, and never shown again."
+            : "It reads the secret, and no more if it can. It is never shown again."
+      }
+    >
+      <div className={styles.key}>
+        <How
+          label="How the token is kept"
+          kinds={tokenKinds}
+          value={value}
+          was={was}
+          stores={[]}
+          onChange={onChange}
+        />
+        <Text
+          label="Token"
+          value={value}
+          invalid={wrong !== undefined}
+          onChange={(text) => onChange({ ...value, text })}
+        />
+      </div>
+    </Field>
+  );
+}
+
 // The headers that every request to an endpoint carries: each with its
 // name, how its value is kept, and the value. were are the kinds that the
 // headers had, by their names.
@@ -140,21 +229,17 @@ export function Headers({
   headers,
   onChange,
   were,
-  store,
+  stores,
   tried,
 }: {
   headers: FilledHeader[];
   onChange: (headers: FilledHeader[]) => void;
   were: Record<string, Kind>;
-  store: boolean;
+  stores: SecretStore[];
   tried: boolean;
 }) {
-  const change = (at: number, changed: Partial<FilledHeader>) =>
-    onChange(
-      headers.map((header, index) =>
-        index === at ? { ...header, ...changed } : header,
-      ),
-    );
+  const change = (at: number, changed: FilledHeader) =>
+    onChange(headers.map((header, index) => (index === at ? changed : header)));
   return (
     <Field
       name="Headers"
@@ -182,20 +267,27 @@ export function Headers({
                   placeholder="Name"
                   value={header.name}
                   onChange={({ currentTarget }) =>
-                    change(at, { name: currentTarget.value.toLowerCase() })
+                    change(at, {
+                      ...header,
+                      name: currentTarget.value.toLowerCase(),
+                    })
                   }
                 />
-                <Select
+                <How
                   label="How the value is kept"
-                  value={header.kind}
-                  choices={offered(headerKinds, were[header.name], store)}
-                  onChange={(kind) => change(at, { kind, text: "" })}
+                  kinds={headerKinds}
+                  value={header}
+                  was={were[header.name]}
+                  stores={stores}
+                  onChange={(value) =>
+                    change(at, { name: header.name, ...value })
+                  }
                 />
                 <Text
                   label="Header value"
                   value={header}
                   invalid={tried && wrongWith(header) !== undefined}
-                  onChange={(text) => change(at, { text })}
+                  onChange={(text) => change(at, { ...header, text })}
                 />
                 <IconButton
                   label="Remove the header"

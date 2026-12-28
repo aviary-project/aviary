@@ -39,7 +39,7 @@ func TestStorageAcrossSupervisors(t *testing.T) {
 	b := second.supervisor()
 	clients := []*a2aclient.Client{first, b.remoteVia(agent, a2a.TransportProtocolJSONRPC, bearing{alice, httpClient.Transport})}
 
-	upload := "/v1/agents/" + agent + "/files?name=notes"
+	upload := "/v1" + agent + "/files?name=notes"
 	body := strings.Repeat("x", 1<<20)
 	var file v1.File
 	if status, _ := b.requestAs(bob, "POST", upload, body, &file); status != http.StatusCreated {
@@ -122,7 +122,7 @@ func TestStorageRateAcrossBindings(t *testing.T) {
 	s := i.supervisor()
 	token := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
 	agent := s.agentAs(token)
-	path := "/v1/agents/" + agent + "/files?name=notes"
+	path := "/v1" + agent + "/files?name=notes"
 	if status, _ := s.requestAs(token, "POST", path, "one", nil); status != http.StatusCreated {
 		t.Fatal(status)
 	}

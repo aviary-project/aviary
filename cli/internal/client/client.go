@@ -63,25 +63,13 @@ func NotFound(err error) bool {
 // replaced after the client read it.
 func Changed(err error) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusPreconditionFailed
+	return errors.As(err, &refusal) && refusal.Code == "changed"
 }
 
 // do sends a request with body as JSON, if it is not nil, and decodes the
 // response's body into into, if it is not nil.
 func (c *Client) do(ctx context.Context, method, path string, body, into any) error {
 	return c.send(ctx, method, path, nil, body, into)
-}
-
-// replace sends a PUT request that replaces the resource at path with body,
-// as do does. If updated, the UpdatedAt of the resource as the client read
-// it, is not zero, the API replaces the resource only if it was not replaced
-// since.
-func (c *Client) replace(ctx context.Context, path string, updated time.Time, body, into any) error {
-	header := http.Header{}
-	if !updated.IsZero() {
-		header.Set("If-Match", v1.ETag(updated))
-	}
-	return c.send(ctx, http.MethodPut, path, header, body, into)
 }
 
 // send sends a request with the header, as do does.
@@ -146,8 +134,8 @@ func (c *Client) exchange(request *http.Request, into any) error {
 
 // UploadFile uploads the file, of size bytes, under the name and the media
 // type, for a message to the agent to name, and returns it.
-func (c *Client) UploadFile(ctx context.Context, agent, name, mediaType string, file io.Reader, size int64) (v1.File, error) {
-	path := "/v1/agents/" + url.PathEscape(agent) + "/files?" + url.Values{"name": {name}}.Encode()
+func (c *Client) UploadFile(ctx context.Context, space, agent, name, mediaType string, file io.Reader, size int64) (v1.File, error) {
+	path := "/v1" + AgentPath(space, agent) + "/files?" + url.Values{"name": {name}}.Encode()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.address+path, file)
 	if err != nil {
 		return v1.File{}, err
@@ -158,15 +146,21 @@ func (c *Client) UploadFile(ctx context.Context, agent, name, mediaType string, 
 	return uploaded, c.exchange(request, &uploaded)
 }
 
+// AgentPath returns the path of the agent in the space, below /v1 for the API,
+// and below /a2a for the A2A protocol.
+func AgentPath(space, agent string) string {
+	return "/spaces/" + url.PathEscape(space) + "/agents/" + url.PathEscape(agent)
+}
+
 // AgentAddress returns the address at which the agent's card says that
 // clients call it over A2A.
-func (c *Client) AgentAddress(ctx context.Context, agent string) (string, error) {
+func (c *Client) AgentAddress(ctx context.Context, space, agent string) (string, error) {
 	var card struct {
 		Interfaces []struct {
 			URL string `json:"url"`
 		} `json:"supportedInterfaces"`
 	}
-	err := c.do(ctx, http.MethodGet, "/a2a/agents/"+url.PathEscape(agent)+"/.well-known/agent-card.json", nil, &card)
+	err := c.do(ctx, http.MethodGet, "/a2a"+AgentPath(space, agent)+"/.well-known/agent-card.json", nil, &card)
 	if err != nil {
 		return "", err
 	}
@@ -188,26 +182,29 @@ func (c *Client) Me(ctx context.Context) (v1.Me, error) {
 	return me, c.do(ctx, http.MethodGet, "/v1/me", nil, &me)
 }
 
-func (c *Client) Spaces(ctx context.Context) ([]v1.Space, error) {
+func (c *Client) Spaces(ctx context.Context) (v1.Spaces, error) {
 	var listed v1.Spaces
-	return listed.Spaces, c.do(ctx, http.MethodGet, "/v1/spaces", nil, &listed)
+	return listed, c.do(ctx, http.MethodGet, "/v1/spaces", nil, &listed)
 }
 
-// CheckSecretStore reads the secret store of the space by its name: whether
-// it can be read, and which of the keys that the space's values name it has,
-// without the values.
-func (c *Client) CheckSecretStore(ctx context.Context, space string) (v1.SecretStoreCheck, error) {
-	var checked v1.SecretStoreCheck
-	return checked, c.do(ctx, http.MethodPost, "/v1/spaces/"+url.PathEscape(space)+"/secret-store/check", nil, &checked)
+// CreateSpace creates the space, which must not exist yet.
+func (c *Client) CreateSpace(ctx context.Context, name string) (v1.Space, error) {
+	var created v1.Space
+	return created, c.send(ctx, http.MethodPut, "/v1/spaces/"+url.PathEscape(name), http.Header{"If-None-Match": {"*"}}, nil, &created)
 }
 
-// ofSpace returns the path of a list, which asks for the space if it is not
-// empty.
-func ofSpace(path, space string) string {
-	if space == "" {
-		return path
+// DeleteSpace deletes the space with all that is in it.
+func (c *Client) DeleteSpace(ctx context.Context, name string) error {
+	return c.do(ctx, http.MethodDelete, "/v1/spaces/"+url.PathEscape(name), nil, nil)
+}
+
+// KeyRef reads what names a key of a secret store, as STORE/KEY.
+func KeyRef(text string) (*v1.KeyRef, error) {
+	name, key, found := strings.Cut(strings.TrimSpace(text), "/")
+	if !found || name == "" || key == "" {
+		return nil, fmt.Errorf("%q is not STORE/KEY, the name of a secret store of the space and a key in it", text)
 	}
-	return path + "?space=" + url.QueryEscape(space)
+	return &v1.KeyRef{Name: name, Key: key}, nil
 }
 
 func (c *Client) Harnesses(ctx context.Context) ([]v1.Harness, error) {
@@ -215,114 +212,11 @@ func (c *Client) Harnesses(ctx context.Context) ([]v1.Harness, error) {
 	return listed.Harnesses, c.do(ctx, http.MethodGet, "/v1/harnesses", nil, &listed)
 }
 
-// Providers lists those of the space, or of every space if space is empty.
-func (c *Client) Providers(ctx context.Context, space string) ([]v1.Provider, error) {
-	var listed v1.Providers
-	return listed.Providers, c.do(ctx, http.MethodGet, ofSpace("/v1/providers", space), nil, &listed)
-}
-
-func (c *Client) Provider(ctx context.Context, id string) (v1.Provider, error) {
-	var provider v1.Provider
-	return provider, c.do(ctx, http.MethodGet, "/v1/providers/"+url.PathEscape(id), nil, &provider)
-}
-
-func (c *Client) CreateProvider(ctx context.Context, provider v1.Provider) (v1.Provider, error) {
-	var created v1.Provider
-	return created, c.do(ctx, http.MethodPost, "/v1/providers", provider, &created)
-}
-
-// ReplaceProvider replaces the provider, only if it was not replaced since
-// provider.UpdatedAt unless that is zero.
-func (c *Client) ReplaceProvider(ctx context.Context, id string, provider v1.Provider) (v1.Provider, error) {
-	var replaced v1.Provider
-	return replaced, c.replace(ctx, "/v1/providers/"+url.PathEscape(id), provider.UpdatedAt, provider, &replaced)
-}
-
-func (c *Client) DeleteProvider(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodDelete, "/v1/providers/"+url.PathEscape(id), nil, nil)
-}
-
-// McpServers lists those of the space, or of every space if space is empty.
-func (c *Client) McpServers(ctx context.Context, space string) ([]v1.McpServer, error) {
-	var listed v1.McpServers
-	return listed.McpServers, c.do(ctx, http.MethodGet, ofSpace("/v1/mcp-servers", space), nil, &listed)
-}
-
-func (c *Client) McpServer(ctx context.Context, id string) (v1.McpServer, error) {
-	var server v1.McpServer
-	return server, c.do(ctx, http.MethodGet, "/v1/mcp-servers/"+url.PathEscape(id), nil, &server)
-}
-
-func (c *Client) CreateMcpServer(ctx context.Context, server v1.McpServer) (v1.McpServer, error) {
-	var created v1.McpServer
-	return created, c.do(ctx, http.MethodPost, "/v1/mcp-servers", server, &created)
-}
-
-// ReplaceMcpServer replaces the server, only if it was not replaced since
-// server.UpdatedAt unless that is zero.
-func (c *Client) ReplaceMcpServer(ctx context.Context, id string, server v1.McpServer) (v1.McpServer, error) {
-	var replaced v1.McpServer
-	return replaced, c.replace(ctx, "/v1/mcp-servers/"+url.PathEscape(id), server.UpdatedAt, server, &replaced)
-}
-
-func (c *Client) DeleteMcpServer(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodDelete, "/v1/mcp-servers/"+url.PathEscape(id), nil, nil)
-}
-
-// Agents lists those of the space, or of every space if space is empty.
-func (c *Client) Agents(ctx context.Context, space string) ([]v1.Agent, error) {
-	var listed v1.Agents
-	return listed.Agents, c.do(ctx, http.MethodGet, ofSpace("/v1/agents", space), nil, &listed)
-}
-
-func (c *Client) Agent(ctx context.Context, id string) (v1.Agent, error) {
-	var agent v1.Agent
-	return agent, c.do(ctx, http.MethodGet, "/v1/agents/"+url.PathEscape(id), nil, &agent)
-}
-
-func (c *Client) CreateAgent(ctx context.Context, agent v1.Agent) (v1.Agent, error) {
-	var created v1.Agent
-	return created, c.do(ctx, http.MethodPost, "/v1/agents", agent, &created)
-}
-
-// ReplaceAgent replaces the agent, only if it was not replaced since
-// agent.UpdatedAt unless that is zero.
-func (c *Client) ReplaceAgent(ctx context.Context, id string, agent v1.Agent) (v1.Agent, error) {
-	var replaced v1.Agent
-	return replaced, c.replace(ctx, "/v1/agents/"+url.PathEscape(id), agent.UpdatedAt, agent, &replaced)
-}
-
-// CheckProvider checks the provider, which the API does not keep: whether
-// its endpoint answers, and the models that it lists. A provider with an ID
-// is checked with the values that the API keeps for it.
-func (c *Client) CheckProvider(ctx context.Context, provider v1.Provider) (v1.Check, error) {
-	var checked v1.Check
-	return checked, c.do(ctx, http.MethodPost, "/v1/providers/check", provider, &checked)
-}
-
-// CheckMcpServer checks the MCP server at a URL, which the API does not
-// keep: whether it answers, and the tools that it lists. A server with an ID
-// is checked with the values that the API keeps for it.
-func (c *Client) CheckMcpServer(ctx context.Context, server v1.McpServer) (v1.Check, error) {
-	var checked v1.Check
-	return checked, c.do(ctx, http.MethodPost, "/v1/mcp-servers/check", server, &checked)
-}
-
-func (c *Client) DeleteAgent(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodDelete, "/v1/agents/"+url.PathEscape(id), nil, nil)
-}
-
-// Sessions returns up to limit sessions of the agent, newest first, with IDs
-// below before if it is not empty.
-func (c *Client) Sessions(ctx context.Context, agentID, before string, limit int) ([]v1.Session, error) {
-	return c.ListSessions(ctx, SessionQuery{Agent: agentID, Before: before, Limit: limit})
-}
-
 // SessionQuery asks for a page of sessions, the newest first.
 type SessionQuery struct {
-	// Agent is the ID of the agent whose sessions to list. Without one,
-	// Space names the space whose agents' sessions to list.
-	Agent, Space string
+	// Space is the space whose agents' sessions to list, or only those of Agent
+	// if it is not empty.
+	Space, Agent string
 	// Mine lists only the caller's own sessions, where callers sign in.
 	Mine bool
 	// Active lists the sessions that were active last first, rather than
@@ -359,10 +253,11 @@ func (c *Client) ListSessions(ctx context.Context, q SessionQuery) ([]v1.Session
 	if q.Active {
 		query.Set("order", "active")
 	}
-	path := "/v1/agents/" + url.PathEscape(q.Agent) + "/sessions"
-	if q.Agent == "" {
-		path = "/v1/spaces/" + url.PathEscape(q.Space) + "/sessions"
+	path := "/v1/spaces/" + url.PathEscape(q.Space)
+	if q.Agent != "" {
+		path = "/v1" + AgentPath(q.Space, q.Agent)
 	}
+	path += "/sessions"
 	if len(query) > 0 {
 		path += "?" + query.Encode()
 	}
@@ -456,29 +351,4 @@ func (c *Client) ResetSessionMcpServers(ctx context.Context, session string) (v1
 func (c *Client) EndSession(ctx context.Context, id string) (v1.Session, error) {
 	var session v1.Session
 	return session, c.do(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(id), nil, &session)
-}
-
-// Find returns the ID of the one item that ref names: by its ID, by the
-// beginning of its ID, or by its name. kind names the items in errors.
-func Find[T any](items []T, ref, kind string, id, name func(T) string) (string, error) {
-	var prefixed, named []string
-	for _, item := range items {
-		switch {
-		case id(item) == ref:
-			return ref, nil
-		case strings.HasPrefix(id(item), ref):
-			prefixed = append(prefixed, id(item))
-		case name(item) == ref:
-			named = append(named, id(item))
-		}
-	}
-	switch {
-	case len(prefixed) == 1 && len(named) == 0:
-		return prefixed[0], nil
-	case len(named) == 1 && len(prefixed) == 0:
-		return named[0], nil
-	case len(prefixed)+len(named) == 0:
-		return "", fmt.Errorf("no %s is %q", kind, ref)
-	}
-	return "", fmt.Errorf("%q names more than one %s: %s; give more of the ID", ref, kind, strings.Join(append(prefixed, named...), ", "))
 }

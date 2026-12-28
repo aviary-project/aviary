@@ -11,126 +11,60 @@ import (
 	"aviary/supervisor/internal/store/internal/db"
 )
 
-// CreateMcpServer creates the server, with its ID if it has one, as
-// CreateProvider does.
-func (s *Store) CreateMcpServer(ctx context.Context, server McpServer) (McpServer, error) {
-	id, err := idOf(server.ID)
-	if err != nil {
-		return McpServer{}, err
-	}
-	columns, err := columnsOf(server)
-	if err != nil {
-		return McpServer{}, err
-	}
-	row, err := s.queries.CreateMcpServer(ctx, db.CreateMcpServerParams{
-		ID: id, SpaceID: spaceOr(server.Space), Name: server.Name, Transport: server.Transport, Url: columns.url,
-		Headers: columns.headers, Command: columns.command, Args: columns.args, Env: columns.env, Auth: authOr(server.Auth),
-	})
-	if err != nil {
-		return McpServer{}, err
-	}
-	return mcpServerFrom(row)
+// McpServer returns the MCP server of the name in the space. It returns
+// ErrNotFound if there is none.
+func (h holdings) McpServer(ctx context.Context, space uuid.UUID, name string) (McpServer, error) {
+	return mcpServerFrom(h.queries.GetMcpServer(ctx, db.GetMcpServerParams{SpaceID: space, Name: name}))
 }
 
-func (s *Store) McpServer(ctx context.Context, id uuid.UUID) (McpServer, error) {
-	row, err := s.queries.GetMcpServer(ctx, id)
+// McpServers returns the MCP servers of the space, in the order of their names.
+func (h holdings) McpServers(ctx context.Context, space uuid.UUID) ([]McpServer, error) {
+	rows, err := h.queries.ListMcpServers(ctx, space)
+	return each(rows, err, mcpServerFrom)
+}
+
+// PutMcpServer creates the MCP server in its space, or replaces the one of its
+// name.
+func (l LockedSpace) PutMcpServer(ctx context.Context, server McpServer) (McpServer, error) {
+	put := db.PutMcpServerParams{
+		SpaceID: server.Space, Name: server.Name, Transport: server.Transport, Auth: authOr(server.Auth), Declared: server.Declared,
+	}
+	var err error
+	if server.Transport == TransportStdio {
+		put.Command = &server.Command
+		if len(server.Args) > 0 {
+			if put.Args, err = json.Marshal(server.Args); err != nil {
+				return McpServer{}, err
+			}
+		}
+		if len(server.Env) > 0 {
+			put.Env, err = json.Marshal(server.Env)
+		}
+	} else {
+		put.Url = &server.URL
+		put.Headers, err = headersIn(server.Headers)
+	}
+	if err != nil {
+		return McpServer{}, err
+	}
+	return mcpServerFrom(l.queries.PutMcpServer(ctx, put))
+}
+
+// DeleteMcpServer deletes the MCP server of the name in the space. The agents and
+// the sessions that name it do without it then.
+func (l LockedSpace) DeleteMcpServer(ctx context.Context, space uuid.UUID, name string) error {
+	return l.queries.DeleteMcpServer(ctx, db.DeleteMcpServerParams{SpaceID: space, Name: name})
+}
+
+func mcpServerFrom(row db.McpServer, err error) (McpServer, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return McpServer{}, ErrNotFound
 	}
 	if err != nil {
 		return McpServer{}, err
 	}
-	return mcpServerFrom(row)
-}
-
-// McpServers returns the MCP servers in creation order.
-// McpServers returns the MCP servers of the space, or of every space if space
-// is uuid.Nil, in creation order.
-func (s *Store) McpServers(ctx context.Context, space uuid.UUID) ([]McpServer, error) {
-	rows, err := s.queries.ListMcpServers(ctx, optionalID(space))
-	if err != nil {
-		return nil, err
-	}
-	servers := make([]McpServer, len(rows))
-	for i, row := range rows {
-		if servers[i], err = mcpServerFrom(row); err != nil {
-			return nil, err
-		}
-	}
-	return servers, nil
-}
-
-// ReplaceMcpServer replaces everything but the ID of the MCP server with the
-// same ID. If server.UpdatedAt is not zero, it replaces the server only if it
-// was last updated then. It returns ErrNotFound if there is no such server,
-// and ErrChanged if it was updated at another time.
-func (s *Store) ReplaceMcpServer(ctx context.Context, server McpServer) (McpServer, error) {
-	columns, err := columnsOf(server)
-	if err != nil {
-		return McpServer{}, err
-	}
-	row, err := s.queries.ReplaceMcpServer(ctx, db.ReplaceMcpServerParams{
-		ID: server.ID, Name: server.Name, Transport: server.Transport, Url: columns.url, Headers: columns.headers,
-		Command: columns.command, Args: columns.args, Env: columns.env, Auth: authOr(server.Auth),
-		IfUpdatedAt: optionalTime(server.UpdatedAt),
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		if _, err := s.McpServer(ctx, server.ID); err != nil {
-			return McpServer{}, err
-		}
-		return McpServer{}, ErrChanged
-	}
-	if err != nil {
-		return McpServer{}, err
-	}
-	return mcpServerFrom(row)
-}
-
-// DeleteMcpServer deletes the MCP server, and takes it from the agents that
-// use it. It returns ErrNotFound if there is no such server.
-func (s *Store) DeleteMcpServer(ctx context.Context, id uuid.UUID) error {
-	deleted, err := s.queries.DeleteMcpServer(ctx, id)
-	if err != nil {
-		return err
-	}
-	if deleted == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-// mcpServerColumns are the column values of an MCP server that depend on its
-// transport.
-type mcpServerColumns struct {
-	url, command       *string
-	headers, args, env []byte
-}
-
-// columnsOf returns the columns of the server's transport, and null for
-// those of the other.
-func columnsOf(server McpServer) (mcpServerColumns, error) {
-	var columns mcpServerColumns
-	var err error
-	if server.Transport == TransportStdio {
-		columns.command = &server.Command
-		if len(server.Args) > 0 {
-			if columns.args, err = json.Marshal(server.Args); err != nil {
-				return columns, err
-			}
-		}
-		if len(server.Env) > 0 {
-			columns.env, err = json.Marshal(server.Env)
-		}
-		return columns, err
-	}
-	columns.url = &server.URL
-	columns.headers, err = headersIn(server.Headers)
-	return columns, err
-}
-
-func mcpServerFrom(row db.McpServer) (McpServer, error) {
 	server := McpServer{
-		ID: row.ID, Space: row.SpaceID, Name: row.Name, Transport: row.Transport, Auth: row.Auth,
+		Space: row.SpaceID, Name: row.Name, Transport: row.Transport, Auth: row.Auth, Declared: row.Declared,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 	if row.Url != nil {
@@ -139,7 +73,6 @@ func mcpServerFrom(row db.McpServer) (McpServer, error) {
 	if row.Command != nil {
 		server.Command = *row.Command
 	}
-	var err error
 	if server.Headers, err = headersFrom(row.Headers); err != nil {
 		return McpServer{}, err
 	}

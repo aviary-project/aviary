@@ -101,7 +101,7 @@ raise the limit in [Limits](../reference/configuration.md#limits).
 
 The harness could not start, or the model provider refused its requests.
 The failure's message has the provider's error. Check the provider's URL,
-key and model name: [`POST /v1/providers/check`](../reference/api/registry.md#check-a-provider)
+key and model name: [a check of the provider](../reference/api/registry.md#check-a-provider)
 tells whether the endpoint answers and which models it lists.
 
 ## An agent cannot reach a host
@@ -115,7 +115,7 @@ as `models.llm.svc.cluster.local`, and a host by name, not by IP address.
 
 - A server at a URL needs a harness that supports MCP over HTTP: each turn
   says when a server was left out for this.
-  [`POST /v1/mcp-servers/check`](../reference/api/registry.md#check-an-mcp-server)
+  [A check of the server](../reference/api/registry.md#check-an-mcp-server)
   tells whether the server answers and which tools it lists.
 - A command started with `npx` or `uvx` downloads its package: allow the
   package registry's host. A server that takes too long to start is left out

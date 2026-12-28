@@ -1,17 +1,17 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
-import type {
-  Agent,
-  Api,
-  SessionCounts,
-  SessionStats,
+import {
+  type Api,
+  displayName,
+  type SessionCounts,
+  type SessionStats,
 } from "../../client/api.ts";
 import { useApi } from "../../shell/queries.ts";
 
 export const agentsQuery = (api: Api, space: string) =>
   queryOptions({
     queryKey: ["agents", space],
-    queryFn: ({ signal }) => api.agents(space, signal),
+    queryFn: ({ signal }) => api.agents(space).list(signal),
   });
 
 // How the sessions of the space and of each of its agents are now.
@@ -28,30 +28,34 @@ export const byAgent = (counts: {
   isError: boolean;
 }): ReadonlyMap<string, SessionCounts> =>
   new Map(
-    counts.isError ? [] : counts.data?.agents.map((row) => [row.agent_id, row]),
+    counts.isError ? [] : counts.data?.agents.map((row) => [row.agent, row]),
   );
 
 // An agent as it is when it is opened, with what its sessions used and its
 // version. It is read anew each time it opens.
-export const agentQuery = (api: Api, id: string) =>
+export const agentQuery = (api: Api, space: string, name: string) =>
   queryOptions({
-    queryKey: ["agent", id],
-    queryFn: ({ signal }) => api.agent(id, signal),
+    queryKey: ["agent", space, name],
+    queryFn: ({ signal }) => api.agents(space).read(name, signal),
     staleTime: Infinity,
     gcTime: 0,
   });
 
-// The agent with the ID, which can be in another space than the window's.
-export function useAgent(id: string): Agent | undefined {
+// What people call the agent of a session, which can be in another space than
+// the window's: by its name until it is read, or if there is none any more.
+export function useAgentsName(of: { space: string; agent: string }): string {
   const { space } = useParams({ from: "/window/s/$space" });
   const api = useApi();
-  const agents = useQuery(agentsQuery(api, space)).data;
-  const here = agents?.find((agent) => agent.id === id);
+  const here = of.space === space;
+  const agents = useQuery({ ...agentsQuery(api, space), enabled: here }).data;
   const elsewhere = useQuery({
-    ...agentQuery(api, id),
-    enabled: !!agents && !here,
+    ...agentQuery(api, of.space, of.agent),
+    enabled: !here,
   }).data?.value;
-  return here ?? elsewhere;
+  const agent = here
+    ? agents?.find(({ name }) => name === of.agent)
+    : elsewhere;
+  return agent ? displayName(agent) : of.agent;
 }
 
 // The harnesses that the installation's agents can use.

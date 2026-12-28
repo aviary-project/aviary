@@ -87,9 +87,7 @@ func TestATurnGoesOnAfterItsSandboxWasLeftInBetween(t *testing.T) {
 			t.Fatal(err)
 		}
 		agent.Instructions = "Answer in one word."
-		if _, err := i.store.ReplaceAgent(ctx, agent); err != nil {
-			t.Fatal(err)
-		}
+		storetest.Put(t, i.store, store.LockedSpace.PutAgent, agent)
 		i.service.Slow(true)
 		turn := i.send(driver, session, "two")
 		i.eventually("it leaves the queue", func() bool { return i.turn(turn.ID).State == store.TurnDispatching })
@@ -186,7 +184,7 @@ func TestASandboxLeftInBetweenGivesItsPlaceBack(t *testing.T) {
 		i.leftWaking(driver, session, name)
 		i.service.Room(1)
 		other := i.session(store.Agent{})
-		i.goesOn(i.send(driver, other, "one"), sandbox.Name(other.ID))
+		i.goesOn(i.send(driver, other, "one"), sandboxOf(other.ID))
 		asleep(i, session, name)
 	})
 }
@@ -217,7 +215,7 @@ func TestFinishingAWakeUpHoldsNothingUp(t *testing.T) {
 	i := install(t)
 	driver, leave := i.supervisor()
 	left, name := i.used(driver)
-	_, other := i.used(driver)
+	inUse, other := i.used(driver)
 	i.leftWaking(driver, left, name)
 	leave()
 	i.config.Idle = 50 * time.Millisecond
@@ -225,8 +223,7 @@ func TestFinishingAWakeUpHoldsNothingUp(t *testing.T) {
 	s := neverAwake{driver.sandboxes, name, make(chan struct{}, 1)}
 	driver.sandboxes = s
 	// In use, so that only an evacuation puts it to sleep.
-	id, _ := sandbox.SessionOf(other)
-	workspace, err := driver.Workspace(ctx, id, store.Person{})
+	workspace, err := driver.Workspace(ctx, inUse.ID, store.Person{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -343,7 +343,7 @@ test("asks again whether there is work once the person does something", async ()
   await pass(250);
   expect(w.sent).toEqual(["Bearer access-1"]);
   works = true;
-  await signIn.fetch(`${server}/a2a/agents/a/message:stream`, {
+  await signIn.fetch(`${server}/a2a/spaces/s/agents/a/message:stream`, {
     method: "POST",
   });
   await pass(2);
@@ -368,7 +368,7 @@ test("asks as soon as the computer is awake again, but only once without work", 
   // What the person begins now goes on beyond their token.
   await signIn.fetch(`${server}/v1/spaces`);
   works = true;
-  await signIn.fetch(`${server}/a2a/agents/a/message:stream`, {
+  await signIn.fetch(`${server}/a2a/spaces/s/agents/a/message:stream`, {
     method: "POST",
   });
   w.sent.length = 0;

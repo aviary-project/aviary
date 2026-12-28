@@ -510,7 +510,7 @@ async fn unknown_fields_of_a_turn_are_ignored() {
     let start = json!({
         "prompt": prompt("say hello ; mcp"),
         "mcp_servers": [{
-            "id": "1", "name": "notes", "transport": "stdio", "command": "notes-mcp",
+            "name": "notes", "transport": "stdio", "command": "notes-mcp",
             "startup_timeout": 30,
         }],
         "deadline": {"seconds": 30},
@@ -970,9 +970,9 @@ async fn harness_starts_with_the_mcp_servers_of_the_turn() {
     let mut command = runner(&home);
     command.env("FAKE_HARNESS_MCP", "http");
     let runner = start(command).await;
-    let tracker = json!({"id": "1", "name": "tracker", "transport": "http", "url": "https://tracker.example.com/mcp",
+    let tracker = json!({"name": "tracker", "transport": "http", "url": "https://tracker.example.com/mcp",
         "headers": [{"name": "authorization", "value": "aviary"}, {"name": "x-team", "value": "a-team"}]});
-    let notes = json!({"id": "2", "name": "notes", "transport": "stdio", "command": "uvx",
+    let notes = json!({"name": "notes", "transport": "stdio", "command": "uvx",
         "args": ["notes-mcp", "--read-only"], "env": {"NOTES_DIR": "/home/notes", "LEVEL": "debug"}});
     let run = async |id: u64, text: &str, servers: Value| {
         let start = json!({"prompt": prompt(text), "mcp_servers": servers});
@@ -1029,17 +1029,17 @@ async fn harness_starts_with_the_mcp_servers_of_the_turn() {
 #[tokio::test(flavor = "multi_thread")]
 async fn mcp_servers_that_the_harness_does_not_support_are_left_out() {
     let servers = json!([
-        {"id": "1", "name": "tracker", "transport": "http", "url": "https://tracker.example.com/mcp"},
-        {"id": "2", "name": "docs", "transport": "sse", "url": "http://docs.example.com/sse"},
-        {"id": "3", "name": "notes", "transport": "stdio", "command": "notes-mcp"},
-        {"id": "4", "name": "later", "transport": "something-new", "address": "later:1"},
+        {"name": "tracker", "transport": "http", "url": "https://tracker.example.com/mcp"},
+        {"name": "docs", "transport": "sse", "url": "http://docs.example.com/sse"},
+        {"name": "notes", "transport": "stdio", "command": "notes-mcp"},
+        {"name": "later", "transport": "something-new", "address": "later:1"},
     ]);
     // Returns what a turn says of the servers that it goes without.
     let unsupported = |left_out: &[usize]| {
         let left_out: Vec<Value> = left_out
             .iter()
             .map(|at| &servers[*at])
-            .map(|server| json!({"id": server["id"], "name": server["name"], "transport": server["transport"]}))
+            .map(|server| json!({"name": server["name"], "transport": server["transport"]}))
             .collect();
         json!({"servers": left_out})
     };
@@ -1077,8 +1077,7 @@ async fn calls_of_mcp_tools_name_their_server() {
     let mut command = runner(&home);
     command.env("AVIARY_MCP_TOOL_TITLE", "{server}: {tool}");
     let runner = start(command).await;
-    let server =
-        json!({"id": "1", "name": "tracker", "transport": "stdio", "command": "tracker-mcp"});
+    let server = json!({"name": "tracker", "transport": "stdio", "command": "tracker-mcp"});
     let turn = json!({
         "prompt": prompt("tool tracker: search ; tool ls ; ask-for tracker: delete ; ask-for rm"),
         "mcp_servers": [server],
@@ -1091,7 +1090,7 @@ async fn calls_of_mcp_tools_name_their_server() {
     }
     assert_eq!(
         calls[0]["mcp"],
-        json!({"server": "1", "slug": "tracker", "tool": "search"})
+        json!({"server": "tracker", "tool": "search"})
     );
     assert_eq!(calls[1].get("mcp"), None, "{}", calls[1]);
 
@@ -1100,7 +1099,7 @@ async fn calls_of_mcp_tools_name_their_server() {
         asked["tool_call"],
         json!({
             "id": "call-asked", "title": "tracker: delete", "kind": "other",
-            "mcp": {"server": "1", "slug": "tracker", "tool": "delete"},
+            "mcp": {"server": "tracker", "tool": "delete"},
         })
     );
     runner.answer(&execution, "1", "once").await;

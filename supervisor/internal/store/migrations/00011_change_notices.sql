@@ -1,13 +1,15 @@
 -- +goose Up
--- PostgreSQL delivers the notice at commit. Trigger arguments name the
--- kind of object, its ID column and, when available, its space column.
+-- PostgreSQL delivers the notice at commit, and only one of those with the same
+-- text. Trigger arguments name the kind of object, its ID column and, when
+-- available, its space and name columns.
 -- +goose StatementBegin
 create function aviary_notify_change() returns trigger language plpgsql as $$
 declare
     changed jsonb := to_jsonb(case when tg_op = 'DELETE' then old else new end);
 begin
-    perform pg_notify('aviary_changes', json_build_object(
-        'kind', tg_argv[0], 'id', changed ->> tg_argv[1], 'space', changed ->> tg_argv[2])::text);
+    perform pg_notify('aviary_changes', jsonb_strip_nulls(jsonb_build_object(
+        'kind', tg_argv[0], 'id', changed ->> tg_argv[1], 'space', changed ->> tg_argv[2],
+        'name', changed ->> tg_argv[3]))::text);
     return null;
 end
 $$;
@@ -15,20 +17,22 @@ $$;
 
 create trigger spaces_changed after insert or update or delete on spaces
     for each row execute function aviary_notify_change('space', 'id', 'id');
+create trigger access_rules_changed after insert or update or delete on access_rules
+    for each row execute function aviary_notify_change('space', 'space_id', 'space_id');
+create trigger secret_stores_changed after insert or update or delete on secret_stores
+    for each row execute function aviary_notify_change('space', 'space_id', 'space_id');
 create trigger agents_changed after insert or update or delete on agents
-    for each row execute function aviary_notify_change('agent', 'id', 'space_id');
+    for each row execute function aviary_notify_change('agent', 'id', 'space_id', 'name');
 create trigger providers_changed after insert or update or delete on providers
-    for each row execute function aviary_notify_change('provider', 'id', 'space_id');
+    for each row execute function aviary_notify_change('model_provider', '', 'space_id', 'name');
 create trigger mcp_servers_changed after insert or update or delete on mcp_servers
-    for each row execute function aviary_notify_change('mcp_server', 'id', 'space_id');
-create trigger agent_mcp_servers_changed after insert or update or delete on agent_mcp_servers
-    for each row execute function aviary_notify_change('agent', 'agent_id');
+    for each row execute function aviary_notify_change('mcp_server', '', 'space_id', 'name');
 
 -- Include the space in the deletion notice while the agent is still known.
 -- +goose StatementBegin
 create function aviary_notify_session_deleted() returns trigger language plpgsql as $$
 begin
-    perform pg_notify('aviary_changes', json_build_object(
+    perform pg_notify('aviary_changes', jsonb_build_object(
         'kind', 'session', 'id', old.id,
         'space', (select space_id from agents where agents.id = old.agent_id))::text);
     return null;
@@ -51,12 +55,11 @@ create trigger turns_changed after insert or delete or update of
 
 -- The first question starts a wait and turns_changed announces it. Further
 -- requests and answers can change what a client should show without moving
--- the wait clock. PostgreSQL folds identical notices in the same transaction.
+-- the wait clock.
 -- +goose StatementBegin
 create function aviary_notify_request() returns trigger language plpgsql as $$
 begin
-    perform pg_notify('aviary_changes', json_build_object(
-        'kind', 'session', 'id', session_id, 'space', null)::text)
+    perform pg_notify('aviary_changes', jsonb_build_object('kind', 'session', 'id', session_id)::text)
     from turns where id = new.turn_id and waiting_since is not null;
     return null;
 end
@@ -73,11 +76,11 @@ begin
     if tg_op = 'UPDATE' and new is not distinct from old then
         return null;
     end if;
-    perform pg_notify('aviary_changes', json_build_object(
+    perform pg_notify('aviary_changes', jsonb_build_object(
         'kind', 'work', 'id', new.id, 'session', new.session_id)::text);
     -- The session tells how much of it runs.
     if tg_op = 'INSERT' or new.ended_at is distinct from old.ended_at then
-        perform pg_notify('aviary_changes', json_build_object('kind', 'session', 'id', new.session_id)::text);
+        perform pg_notify('aviary_changes', jsonb_build_object('kind', 'session', 'id', new.session_id)::text);
     end if;
     return null;
 end
@@ -109,8 +112,9 @@ drop trigger spaces_changed on spaces;
 drop trigger sessions_deleted on sessions;
 drop function aviary_notify_session_deleted();
 drop trigger sessions_changed on sessions;
-drop trigger agent_mcp_servers_changed on agent_mcp_servers;
 drop trigger mcp_servers_changed on mcp_servers;
 drop trigger providers_changed on providers;
 drop trigger agents_changed on agents;
+drop trigger secret_stores_changed on secret_stores;
+drop trigger access_rules_changed on access_rules;
 drop function aviary_notify_change();

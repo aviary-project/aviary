@@ -2,7 +2,9 @@ package store_test
 
 import (
 	"context"
+	"crypto/rand"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,19 +24,26 @@ type supervisor struct {
 	t        *testing.T
 	database string
 	writer   uuid.UUID
+	// space is the space of what the tests put, unless they say otherwise. It
+	// has the model provider "models".
+	space uuid.UUID
 }
 
 // open returns a Supervisor on a database of the test's own.
 func open(t *testing.T) supervisor {
 	t.Helper()
 	database := storetest.New(t)
-	return supervisor{Store: storetest.Open(t, database), t: t, database: database, writer: uuid.New()}
+	st := storetest.Open(t, database)
+	s := supervisor{Store: st, t: t, database: database, writer: uuid.New(), space: storetest.Space(t, st, "default").ID}
+	s.provider("models")
+	return s
 }
 
 // another returns one more Supervisor on the same database.
 func (s supervisor) another() supervisor {
 	s.t.Helper()
-	return supervisor{Store: storetest.Open(s.t, s.database), t: s.t, database: s.database, writer: uuid.New()}
+	s.Store, s.writer = storetest.Open(s.t, s.database), uuid.New()
+	return s
 }
 
 // supervisors returns count Supervisors on the same database.
@@ -47,25 +56,18 @@ func (s supervisor) supervisors(count int) []supervisor {
 	return all
 }
 
-func (s supervisor) provider() store.Provider {
+// provider puts a model provider of the name.
+func (s supervisor) provider(name string) store.Provider {
 	s.t.Helper()
-	provider, err := s.CreateProvider(ctx, store.Provider{Name: "a provider", URL: "https://api.example.com/v1"})
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	return provider
+	return storetest.Put(s.t, s.Store, store.LockedSpace.PutProvider, store.Provider{Space: s.space, Name: name, URL: "https://" + name + ".example.com/v1"})
 }
 
 // agentOf returns a new agent of the harness.
 func (s supervisor) agentOf(harness string) store.Agent {
 	s.t.Helper()
-	agent, err := s.CreateAgent(ctx, store.Agent{
-		Name: "an agent", Harness: harness, Provider: s.provider().ID, Model: "a-model",
+	return storetest.Put(s.t, s.Store, store.LockedSpace.PutAgent, store.Agent{
+		Space: s.space, Name: "agent-" + strings.ToLower(rand.Text()), Harness: harness, Provider: "models", Model: "a-model",
 	})
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	return agent
 }
 
 // begin returns a new session of a new agent of the harness, with its first
@@ -143,11 +145,32 @@ func (s supervisor) grant(id uuid.UUID) store.Grant {
 	return store.Grant{SessionID: turn.SessionID, Sandbox: turn.Sandbox, SandboxUID: turn.SandboxUID, ExecutionID: uuid.New()}
 }
 
+// setUp prepares the session of the dispatched turn for a harness that has the
+// setup, with the agent's model provider in it.
+func (s supervisor) setUp(id uuid.UUID, sandboxUID, setup string) (ready, fresh bool) {
+	s.t.Helper()
+	turn, err := s.FollowTurn(ctx, id)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	agent, err := s.Agent(ctx, turn.AgentID)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if ready, fresh, err = s.PrepareSession(ctx, id, s.writer, sandboxUID, agent.Provider, []byte(setup)); err != nil {
+		s.t.Fatal(err)
+	}
+	return ready, fresh
+}
+
 // authorize claims the dispatched turn and commits the decision to start it.
 func (s supervisor) authorize(id uuid.UUID) {
 	s.t.Helper()
-	from := s.claim(id, s.writer)
-	if _, err := s.GrantTurn(ctx, s.writer, from, s.grant(id), time.Minute); err != nil {
+	from, grant := s.claim(id, s.writer), s.grant(id)
+	if ready, _ := s.setUp(id, grant.SandboxUID, "same"); !ready {
+		s.t.Fatal("the session is not ready for the turn")
+	}
+	if _, err := s.GrantTurn(ctx, s.writer, from, grant, time.Minute); err != nil {
 		s.t.Fatal(err)
 	}
 }

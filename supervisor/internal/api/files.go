@@ -64,16 +64,9 @@ func fileShown(ctx context.Context, file store.File) v1.File {
 // name. The query parameter name is the file's name, and the Content-Type
 // header its media type.
 func (a *api) uploadFile(w http.ResponseWriter, r *http.Request) error {
-	id, err := pathID(r, "agent")
-	if err != nil {
-		return err
-	}
 	ctx := r.Context()
-	agent, err := a.store.Agent(ctx, id)
+	agent, err := a.agent(r, memberRole)
 	if err != nil {
-		return err
-	}
-	if err := a.mayIn(ctx, agent.Space, memberRole); err != nil {
 		return err
 	}
 	if agent.DeletedAt != nil {

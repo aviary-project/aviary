@@ -60,7 +60,7 @@ func full(t *testing.T, limit *capacity.Limit[store.Person], who store.Person, n
 // admission, and returns what refused it, if it did not get to do.
 func sending(t *testing.T, a *api, who store.Person, method string, size int64, do func(ctx context.Context)) (code string) {
 	t.Helper()
-	r := httptest.NewRequestWithContext(fromPerson(t.Context(), who), method, "/a2a/agents/test", nil)
+	r := httptest.NewRequestWithContext(fromPerson(t.Context(), who), method, "/a2a/spaces/default/agents/test", nil)
 	r.ContentLength = size
 	w := httptest.NewRecorder()
 	a.admit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { do(r.Context()) })).ServeHTTP(w, r)

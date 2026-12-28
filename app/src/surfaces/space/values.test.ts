@@ -22,9 +22,16 @@ test("fills a form in with a value as it is kept, and gives a request what the f
     kind: "stored",
     text: "",
   });
-  expect(filledOf({ secret: { key: "openai" } })).toEqual({
+  const store_ref = { name: "vault", key: "openai" };
+  expect(filledOf({ store_ref })).toEqual({
     kind: "key",
     text: "openai",
+    store: "vault",
+  });
+  // A key of a Kubernetes Secret is only for resources to name.
+  expect(filledOf({ secret_ref: { name: "openai", key: "key" } })).toEqual({
+    kind: "secret",
+    text: "",
   });
   // An endpoint that takes the senders' tokens has no key.
   expect(filledOf(undefined, "user_token").kind).toBe("sender");
@@ -38,8 +45,8 @@ test("fills a form in with a value as it is kept, and gives a request what the f
   expect(valueOf({ kind: "stored", text: "" })).toEqual({
     secret: { stored: true },
   });
-  expect(valueOf({ kind: "key", text: " openai " })).toEqual({
-    secret: { key: "openai" },
+  expect(valueOf({ kind: "key", text: " openai ", store: "vault" })).toEqual({
+    store_ref,
   });
 });
 
@@ -53,11 +60,14 @@ test("gives a request the headers of a form, their names in lowercase", () => {
     { name: "authorization", kind: "stored", text: "" },
   ]);
   expect(
-    headersFrom([...filled, { name: " X-Key ", kind: "key", text: "gateway" }]),
+    headersFrom([
+      ...filled,
+      { name: " X-Key ", kind: "key", text: "gateway", store: "vault" },
+    ]),
   ).toEqual([
     { name: "x-team", value: "a" },
     { name: "authorization", secret: { stored: true } },
-    { name: "x-key", secret: { key: "gateway" } },
+    { name: "x-key", store_ref: { name: "vault", key: "gateway" } },
   ]);
 });
 
@@ -76,7 +86,12 @@ test("says what a value or the name of a header lacks", () => {
 test("says in a few words how a key is kept", () => {
   expect(brief(undefined)).toBe("No key");
   expect(brief(undefined, "user_token")).toBe("Sender's token");
-  expect(brief({ secret: { key: "openai" } })).toBe("Secret store · openai");
+  expect(brief({ store_ref: { name: "vault", key: "openai" } })).toBe(
+    "Secret store · vault/openai",
+  );
+  expect(brief({ secret_ref: { name: "openai", key: "key" } })).toBe(
+    "Secret · openai/key",
+  );
   expect(brief({ secret: { stored: true } })).toBe("Stored secret");
   expect(brief({ value: "sk-plain" })).toBe("Plain text");
 });

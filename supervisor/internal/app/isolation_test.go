@@ -41,15 +41,6 @@ func (i *installation) smallPool(name string) *store.Store {
 	return storetest.Open(i.t, database.String())
 }
 
-func (s *supervisor) agentAs(token string) string {
-	s.t.Helper()
-	var p v1.Provider
-	var agent v1.Agent
-	s.requestAs(token, "POST", "/v1/providers", `{"name":"models","url":"https://models.example.com/v1"}`, &p)
-	s.requestAs(token, "POST", "/v1/agents", `{"name":"chat","harness":"opencode","model":"chat","provider":"`+p.ID+`"}`, &agent)
-	return agent.ID
-}
-
 // Stall only the provider list. Neither acting on existing tasks nor reading
 // a different table needs that lock, even on a small connection pool.
 func TestControlDuringBlockedReads(t *testing.T) {
@@ -82,7 +73,7 @@ func TestControlDuringBlockedReads(t *testing.T) {
 		for _, s := range []*supervisor{a, b} {
 			for range count {
 				reads.Go(func() {
-					if status, _ := s.requestAs(who, "GET", "/v1/providers", "", nil); status != http.StatusOK {
+					if status, _ := s.requestAs(who, "GET", "/v1/spaces/default/model-providers", "", nil); status != http.StatusOK {
 						t.Errorf("a read that was late: %d", status)
 					}
 				})
@@ -204,7 +195,7 @@ func (s *supervisor) fillWork(token, agent string) (free func()) {
 		}
 		t.Cleanup(func() { conn.Close() })
 		held = append(held, conn)
-		fmt.Fprintf(conn, "POST /a2a/agents/%s HTTP/1.1\r\nHost: aviary\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n", agent, token)
+		fmt.Fprintf(conn, "POST /a2a%s HTTP/1.1\r\nHost: aviary\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n", agent, token)
 		if line, err := bufio.NewReader(conn).ReadString('\n'); err != nil || !strings.Contains(line, "100 Continue") {
 			t.Fatalf("the server did not begin to read: %q, %v", line, err)
 		}
@@ -233,7 +224,7 @@ func TestReadDuringSubscriptions(t *testing.T) {
 	// More of each kind than there are places.
 	s.subscribe(alice, "/v1/spaces/default/events", 35)
 	s.subscribe(alice, "/v1/sessions/"+watched.ContextID+"/events", 35)
-	s.subscribe(alice, "/a2a/agents/"+agent+"/tasks/"+string(watched.ID)+":subscribe", 35)
+	s.subscribe(alice, "/a2a"+agent+"/tasks/"+string(watched.ID)+":subscribe", 35)
 	var waiting []func() *a2a.Task
 	var runners []*runnertest.Turn
 	for range 40 {
@@ -245,7 +236,7 @@ func TestReadDuringSubscriptions(t *testing.T) {
 		runner.Tell("started", started)
 		runners = append(runners, runner)
 	}
-	if status, _ := s.requestAs(alice, "GET", "/v1/agents", "", nil); status != http.StatusOK {
+	if status, _ := s.requestAs(alice, "GET", "/v1/spaces/default/agents", "", nil); status != http.StatusOK {
 		t.Errorf("a page of the same person: %d", status)
 	}
 	if !s.exposes("aviary_open_connections 145", "aviary_requests_refused_total 0") {
@@ -373,7 +364,7 @@ func TestFullConnections(t *testing.T) {
 			t.Errorf("one more task: %v", err)
 		}
 	}
-	if status, _ := s.requestAs(alice, "GET", "/v1/agents", "", nil); status != http.StatusOK {
+	if status, _ := s.requestAs(alice, "GET", "/v1/spaces/default/agents", "", nil); status != http.StatusOK {
 		t.Errorf("a page: %d", status)
 	}
 	_, err := remote.CancelTask(t.Context(), &a2a.CancelTaskRequest{ID: running.ID})
@@ -437,7 +428,7 @@ func TestReadDuringWake(t *testing.T) {
 	action, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	for _, who := range []string{bob, token("alice")} {
-		if status, _ := s.requestAs(who, "GET", "/v1/agents", "", nil); status != http.StatusOK {
+		if status, _ := s.requestAs(who, "GET", "/v1/spaces/default/agents", "", nil); status != http.StatusOK {
 			t.Errorf("a page: %d", status)
 		}
 	}
@@ -497,7 +488,7 @@ func TestReadDuringChecks(t *testing.T) {
 		who := token(fmt.Sprint("editor-", n))
 		checks.Go(func() {
 			var checked v1.Check
-			if status, _ := s.requestAs(who, "POST", "/v1/providers/check", `{"name": "slow", "url": "`+atLocalhost(provider)+`/v1"}`, &checked); status != http.StatusOK || !checked.Reached {
+			if status, _ := s.requestAs(who, "POST", "/v1/spaces/default/model-providers/check", `{"name": "slow", "url": "`+atLocalhost(provider)+`/v1"}`, &checked); status != http.StatusOK || !checked.Reached {
 				t.Errorf("a check: %d, %+v", status, checked)
 			}
 		})
@@ -505,7 +496,7 @@ func TestReadDuringChecks(t *testing.T) {
 	eventually(t, "all the checks wait for the provider", func() bool { return asked.Load() == 5 })
 	read := make(chan int, 1)
 	go func() {
-		status, _ := s.requestAs(token("bob"), "GET", "/v1/agents", "", nil)
+		status, _ := s.requestAs(token("bob"), "GET", "/v1/spaces/default/agents", "", nil)
 		read <- status
 	}()
 	select {
@@ -549,8 +540,8 @@ func TestPagesInOrder(t *testing.T) {
 			over()
 		})
 	}
-	get(token("alice"), "/v1/providers", func() {})
-	get(token("carol"), "/v1/mcp-servers", func() {})
+	get(token("alice"), "/v1/spaces/default/model-providers", func() {})
+	get(token("carol"), "/v1/spaces/default/mcp-servers", func() {})
 	time.Sleep(100 * time.Millisecond)
 	var later atomic.Int64
 	before := make(chan int64, 1)
@@ -597,7 +588,7 @@ func TestReadDuringUpload(t *testing.T) {
 	}
 	alice, bob := token("alice"), token("bob")
 	agent := s.agentAs(alice)
-	req, err := http.NewRequestWithContext(t.Context(), "POST", s.api+"/v1/agents/"+agent+"/files?name=note", strings.NewReader(strings.Repeat("a", 8<<20)))
+	req, err := http.NewRequestWithContext(t.Context(), "POST", s.api+"/v1"+agent+"/files?name=note", strings.NewReader(strings.Repeat("a", 8<<20)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -632,7 +623,7 @@ func TestReadDuringUpload(t *testing.T) {
 		t.Errorf("prune during PUT = %v, %v", gone, err)
 	}
 	for user, token := range map[string]string{"alice": alice, "bob": bob} {
-		if status, _ := s.requestAs(token, "GET", "/v1/providers", "", nil); status != http.StatusOK {
+		if status, _ := s.requestAs(token, "GET", "/v1/spaces/default/model-providers", "", nil); status != http.StatusOK {
 			t.Errorf("providers for %s during PUT: %d", user, status)
 		}
 	}
@@ -673,7 +664,7 @@ func TestAnswerStreamDuringBlockedRead(t *testing.T) {
 			waiting, unlock := storetest.Stall(t, i.database, "providers")
 			read := make(chan int, 1)
 			go func() {
-				status, _ := s.requestAs(token, "GET", "/v1/providers", "", nil)
+				status, _ := s.requestAs(token, "GET", "/v1/spaces/default/model-providers", "", nil)
 				read <- status
 			}()
 			eventually(t, "a read waits for the lock", func() bool { return waiting() == 1 })

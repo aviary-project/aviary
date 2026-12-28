@@ -26,7 +26,7 @@ make cluster-up images deploy cli
 | `make cluster-up` | Creates the kind cluster `aviary`, unless it exists, with a registry for the harness and runner images. |
 | `make build` | Builds the images: the Supervisor, the runner, the harnesses, the mock model server, and the Job that makes Substrate's keys. |
 | `make images` | Builds the images and loads them into the cluster, and pushes the harness and runner images to its registry. It writes their digests to `.out/<cluster>-harnesses.yaml`. |
-| `make deploy` | Installs the chart with `hack/kind/values.yaml` and the digests, and copies the gVisor releases into the chart's store. The API is then at http://localhost:8080. |
+| `make deploy` | Installs the chart with `hack/kind/values.yaml` and the digests, creates the space `default`, and copies the gVisor releases into the chart's store. The API is then at http://localhost:8080. |
 | `make cli` | Builds the `aviary` command for this machine as `.out/aviary`. |
 | `make cluster-stop` | Stops the cluster and keeps its data. |
 | `make cluster-start` | Starts the stopped cluster again. |
@@ -88,8 +88,10 @@ DATA=/home/me/aviary-data
 
 `make cluster-up` then keeps the database and the snapshots in that
 directory, and a new cluster created with it has the agents and sessions of
-the last one. A turn that is running when the cluster stops does not
-continue. A cluster created without `DATA` cannot be given it later.
+the last one. Apply the namespaces of its
+[declared spaces](../operate/spaces.md#declaring-a-space) again, with what was
+in them. A turn that is running when the cluster stops does not continue. A
+cluster created without `DATA` cannot be given it later.
 
 ## The app
 

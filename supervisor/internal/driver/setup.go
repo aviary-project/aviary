@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -20,9 +19,13 @@ import (
 // setup is what the turn's harness is given, and what its sandbox may
 // reach.
 type setup struct {
-	environment map[string]string
-	servers     []sandbox.McpServer
-	egress      sandbox.Egress
+	// provider is the agent's model provider, which the harness uses until it
+	// is set up anew.
+	provider     string
+	instructions string
+	environment  map[string]string
+	servers      []sandbox.McpServer
+	egress       sandbox.Egress
 	// surfaces reports whether the agent draws surfaces in the turn: the
 	// agent may, and the sender of the turn's message shows them.
 	surfaces bool
@@ -31,6 +34,10 @@ type setup struct {
 // errHostNotAllowed fails a turn whose agent's model provider is at a host
 // that the installation does not let sandboxes reach.
 var errHostNotAllowed = errors.New("the installation does not let sandboxes reach the model provider at")
+
+// errNoProvider fails a turn whose agent names a model provider that its space
+// does not have.
+var errNoProvider = errors.New("the agent's space has no model provider named")
 
 // setUp returns what the turn's harness is given: the agent's model at its
 // provider's URL, and the MCP servers on in the turn's session, with
@@ -45,7 +52,7 @@ var errHostNotAllowed = errors.New("the installation does not let sandboxes reac
 // The gateway puts the provider's key and headers into every request to its
 // host that has their headers. Servers can share a host, and a path, with
 // each other and with the provider, so a server with headers is given
-// gateway.ServerHeader with its ID, and the gateway asks the Supervisor for
+// gateway.ServerHeader with its name, and the gateway asks the Supervisor for
 // the server's headers for each request that names it. The Supervisor gives
 // them only while the server is on in the session.
 func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, error) {
@@ -53,7 +60,10 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	if err != nil {
 		return setup{}, fmt.Errorf("get the turn's agent: %w", err)
 	}
-	provider, err := d.store.Provider(ctx, agent.Provider)
+	provider, err := d.store.Provider(ctx, agent.Space, agent.Provider)
+	if errors.Is(err, store.ErrNotFound) {
+		return setup{}, fmt.Errorf("%w %s", errNoProvider, agent.Provider)
+	}
 	if err != nil {
 		return setup{}, fmt.Errorf("get the model provider of the turn's agent: %w", err)
 	}
@@ -69,6 +79,7 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 		return setup{}, fmt.Errorf("%w %s: an administrator adds its host to egress.allowedHosts", errHostNotAllowed, address)
 	}
 	set := setup{
+		provider: provider.Name, instructions: agent.Instructions,
 		egress:   sandbox.Egress{Hosts: slices.Clone(d.config.Hosts)},
 		surfaces: agent.A2UI && Shows(turn.Message),
 	}
@@ -77,13 +88,13 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	// into the requests' authorization header.
 	if !provider.APIKey.IsZero() || provider.Auth == store.AuthUserToken {
 		set.egress.Secrets = append(set.egress.Secrets, sandbox.Secret{
-			Host: host, Header: "authorization", Prefix: "Bearer ", URI: gateway.ProviderKey(provider.ID, host),
+			Host: host, Header: "authorization", Prefix: "Bearer ", URI: gateway.ModelKey(host),
 		})
 	}
 	for _, header := range provider.Headers {
 		headers[header.Name] = gateway.Placeholder
 		set.egress.Secrets = append(set.egress.Secrets, sandbox.Secret{
-			Host: host, Header: header.Name, URI: gateway.ProviderHeader(provider.ID, host, header.Name),
+			Host: host, Header: header.Name, URI: gateway.ModelHeader(host, header.Name),
 		})
 	}
 	// A provider without secrets is reached at its host, which the
@@ -106,7 +117,7 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	}
 	set.environment = map[string]string{
 		"AVIARY_LLM_BASE_URL": strings.TrimSuffix(address, "/"),
-		"AVIARY_LLM_MODEL":    turn.Model,
+		"AVIARY_LLM_MODEL":    agent.Model,
 		// The egress gateway puts the provider's key, if it has one, in its
 		// place.
 		"AVIARY_LLM_API_KEY": gateway.Placeholder,
@@ -115,7 +126,7 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	if d.config.SandboxAPI != "" {
 		// The agents at this address take the placeholder as a bearer token,
 		// which the egress gateway replaces with the sandbox's token.
-		set.environment["AVIARY_A2A_URL"] = strings.TrimSuffix(d.config.SandboxAPI, "/") + "/a2a/agents"
+		set.environment["AVIARY_A2A_URL"] = strings.TrimSuffix(d.config.SandboxAPI, "/") + "/a2a"
 		set.environment["AVIARY_A2A_TOKEN"] = gateway.Placeholder
 	}
 	on, err := d.store.SessionMcpServers(ctx, []uuid.UUID{turn.SessionID})
@@ -126,40 +137,30 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	if err != nil {
 		return setup{}, fmt.Errorf("get the MCP servers of the agent's space: %w", err)
 	}
-	byID := make(map[uuid.UUID]store.McpServer, len(spaceServers))
 	for _, server := range spaceServers {
-		byID[server.ID] = server
-		if server.Transport != store.TransportHTTP {
-			continue
-		}
-		// The gateway reads the requests to every server that sandboxes may
-		// reach, whether it is on or not, to put in the headers of those that
-		// are.
-		if _, host, err := d.at(server); err == nil && d.Allows(host) {
-			set.egress.Read = append(set.egress.Read, host)
-		}
-	}
-	var servers []store.McpServer
-	for _, name := range on[turn.SessionID] {
-		if server, found := byID[name.ID]; found {
-			servers = append(servers, server)
-		}
-	}
-	names := serverNames(servers)
-	for i, server := range servers {
-		given := sandbox.McpServer{ID: server.ID, Name: names[i], Transport: server.Transport}
+		isOn := slices.Contains(on[turn.SessionID], server.Name)
+		given := sandbox.McpServer{Name: server.Name, Transport: server.Transport}
 		if server.Transport == store.TransportStdio {
-			given.Command, given.Args, given.Env = server.Command, server.Args, server.Env
-			set.servers = append(set.servers, given)
+			if isOn {
+				given.Command, given.Args, given.Env = server.Command, server.Args, server.Env
+				set.servers = append(set.servers, given)
+			}
 			continue
 		}
 		address, host, err := d.at(server)
-		if err != nil {
-			slog.WarnContext(ctx, "MCP server left out of a turn", "server", server.ID, "error", err)
+		allowed := err == nil && d.Allows(host)
+		if allowed {
+			// The gateway reads the requests to every server that sandboxes may
+			// reach, whether it is on or not, to put in the headers of those that
+			// are.
+			set.egress.Read = append(set.egress.Read, host)
+		}
+		if !isOn {
 			continue
 		}
-		if !d.Allows(host) {
-			slog.WarnContext(ctx, "MCP server left out of a turn: the installation does not let sandboxes reach its host", "server", server.ID)
+		if !allowed {
+			slog.WarnContext(ctx, "MCP server left out of a turn: the installation does not let sandboxes reach its host",
+				"turn", turn.ID, "mcp_server", server.Name, "error", err)
 			continue
 		}
 		given.URL = address
@@ -170,7 +171,7 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 			given.Headers = append(given.Headers, sandbox.McpHeader{Name: "authorization", Value: gateway.Placeholder})
 		}
 		if len(given.Headers) > 0 {
-			given.Headers = append(given.Headers, sandbox.McpHeader{Name: gateway.ServerHeader, Value: server.ID.String()})
+			given.Headers = append(given.Headers, sandbox.McpHeader{Name: gateway.ServerHeader, Value: server.Name})
 		}
 		set.servers = append(set.servers, given)
 	}
@@ -185,41 +186,4 @@ func (d *Driver) at(server store.McpServer) (string, sandbox.Host, error) {
 	}
 	host, err := sandbox.HostOf(address)
 	return address, host, err
-}
-
-// maxServerName is the most characters of the name that a harness is given
-// for an MCP server, before a number that tells it from another.
-const maxServerName = 32
-
-// serverNames returns the name that a harness is given for each of the
-// servers, which also names the server's tools to the agent's model: the
-// server's own name in lowercase letters, digits and hyphens. Servers whose
-// names come out the same, or as the runner's own server's, are numbered in
-// their order, and one whose name has none of these characters is named
-// after its ID.
-func serverNames(servers []store.McpServer) []string {
-	names := make([]string, len(servers))
-	for i, server := range servers {
-		var name strings.Builder
-		for _, char := range strings.ToLower(server.Name) {
-			switch {
-			case char >= 'a' && char <= 'z', char >= '0' && char <= '9':
-				name.WriteRune(char)
-			case name.Len() > 0 && !strings.HasSuffix(name.String(), "-"):
-				name.WriteByte('-')
-			}
-			if name.Len() == maxServerName {
-				break
-			}
-		}
-		base := strings.TrimSuffix(name.String(), "-")
-		if base == "" {
-			base = "mcp-" + server.ID.String()[:8]
-		}
-		names[i] = base
-		for n := 2; slices.Contains(names[:i], names[i]) || names[i] == ownServer; n++ {
-			names[i] = base + "-" + strconv.Itoa(n)
-		}
-	}
-	return names
 }

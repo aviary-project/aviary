@@ -11,22 +11,23 @@ A session is a context of the protocol, and a turn is a task.
 
 ## The address of an agent
 
-An agent's address is `/a2a/agents/{agent}` on the API. The agent is served
-there over two of the protocol's bindings: JSON-RPC at the address itself,
-and HTTP+JSON below it. A request with a body must say that it is JSON, with
-the media type `application/json` or `application/a2a+json`, and has at
-most `limits.maxMessageBytes`.
+An agent's address is `/a2a/spaces/{space}/agents/{agent}` on the API, with
+the names of its space and its own. The agent is served there over two of the
+protocol's bindings: JSON-RPC at the address itself, and HTTP+JSON below it. A
+request with a body must say that it is JSON, with the media type
+`application/json` or `application/a2a+json`, and has at most
+`limits.maxMessageBytes`.
 
 ### The card
 
 ```http
-GET /a2a/agents/{agent}/.well-known/agent-card.json
+GET /a2a/spaces/{space}/agents/{agent}/.well-known/agent-card.json
 ```
 
-Returns the agent's card. It names the agent by its name and description,
-and lists the address with its bindings: at the installation's
-`supervisor.url`, or else at the address of the request. The agent has one
-skill, itself, whose ID is the agent's, with the agent's
+Returns the agent's card. It has the agent's display name, or else its name,
+and its description, and lists the address with its bindings: at the
+installation's `supervisor.url`, or else at the address of the request. The
+agent has one skill, itself, whose ID is the agent's name, with the agent's
 [examples](./registry.md#agents). Its capabilities say that it streams, that
 it asks for approvals with the Structured Input extension, and that it tells
 what it does with the
@@ -38,12 +39,12 @@ deleted agent has no card.
 
 | Operation | JSON-RPC method | HTTP+JSON request |
 | --- | --- | --- |
-| [Send a message](#send-a-message) | `SendMessage` | `POST /a2a/agents/{agent}/message:send` |
-| [Send a message for a stream](#send-a-message-for-a-stream) | `SendStreamingMessage` | `POST /a2a/agents/{agent}/message:stream` |
-| [Read a task](#read-a-task) | `GetTask` | `GET /a2a/agents/{agent}/tasks/{task}` |
-| [Subscribe to a task](#subscribe-to-a-task) | `SubscribeToTask` | `GET /a2a/agents/{agent}/tasks/{task}:subscribe` |
-| [List tasks](#list-tasks) | `ListTasks` | `GET /a2a/agents/{agent}/tasks` |
-| [Cancel a task](#cancel-a-task) | `CancelTask` | `POST /a2a/agents/{agent}/tasks/{task}:cancel` |
+| [Send a message](#send-a-message) | `SendMessage` | `POST /a2a/spaces/{space}/agents/{agent}/message:send` |
+| [Send a message for a stream](#send-a-message-for-a-stream) | `SendStreamingMessage` | `POST /a2a/spaces/{space}/agents/{agent}/message:stream` |
+| [Read a task](#read-a-task) | `GetTask` | `GET /a2a/spaces/{space}/agents/{agent}/tasks/{task}` |
+| [Subscribe to a task](#subscribe-to-a-task) | `SubscribeToTask` | `GET /a2a/spaces/{space}/agents/{agent}/tasks/{task}:subscribe` |
+| [List tasks](#list-tasks) | `ListTasks` | `GET /a2a/spaces/{space}/agents/{agent}/tasks` |
+| [Cancel a task](#cancel-a-task) | `CancelTask` | `POST /a2a/spaces/{space}/agents/{agent}/tasks/{task}:cancel` |
 
 The operations of push notifications and of the extended card are refused.
 

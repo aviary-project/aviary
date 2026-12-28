@@ -4,8 +4,8 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { useParams, useRouteContext, useRouter } from "@tanstack/react-router";
-import { useMemo } from "react";
-import type { Api } from "../client/api.ts";
+import { createContext, useContext, useMemo } from "react";
+import type { Api, Space } from "../client/api.ts";
 import type { Context } from "../routes.tsx";
 
 // What the window's frame reads of the installation. The routes read it
@@ -57,11 +57,21 @@ export function useMe() {
 }
 
 export function useSpaces() {
-  return useSuspenseQuery(spacesQuery(useApi())).data;
+  return useSuspenseQuery(spacesQuery(useApi())).data.spaces;
 }
 
-// The space of the address, among those that the caller sees.
+// Whether the caller may create spaces.
+export function useMakesSpaces() {
+  return useSuspenseQuery(spacesQuery(useApi())).data.editable ?? false;
+}
+
+// The space whose pages are open: see InSpace.
+export const OpenSpace = createContext<Space | undefined>(undefined);
+
+// The space of the address, among those that the caller sees. The pages of a space
+// always have it.
 export function useSpace() {
   const { space } = useParams({ strict: false });
-  return useSpaces().find((other) => other.name === space);
+  const listed = useSpaces().find((other) => other.name === space);
+  return useContext(OpenSpace) ?? listed;
 }

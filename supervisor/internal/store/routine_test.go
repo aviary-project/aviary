@@ -38,6 +38,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	st.dispatch()
 	followed, err := st.FollowTurn(ctx, turn.ID)
 	must("FollowTurn", err)
+	agent, err := st.Agent(ctx, followed.AgentID)
+	must("Agent", err)
 	writer := uuid.New()
 	claimed, err := st.ClaimTurnWriter(ctx, followed.Checkpoint, writer)
 	must("ClaimTurnWriter", err)
@@ -46,6 +48,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("SetSandboxState", st.SetSandboxState(ctx, session, "uid-1", 1, store.SandboxAwake))
 	_, err = st.FirstUnfinished(ctx, session)
 	must("FirstUnfinished", err)
+	_, _, err = st.PrepareSession(ctx, turn.ID, writer, "uid-1", agent.Provider, []byte("setup"))
+	must("PrepareSession", err)
 	granted, err := st.GrantTurn(ctx, writer, claimed, store.Grant{SessionID: session, Sandbox: "sandbox-1", SandboxUID: "uid-1", ExecutionID: uuid.New()}, time.Minute)
 	must("GrantTurn", err)
 	// The runner tells the turn before, which it left.
@@ -63,7 +67,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("SandboxCaller", err)
 	_, _, err = st.RunningProvider(ctx, session)
 	must("RunningProvider", err)
-	if _, _, err = st.RunningMcpServer(ctx, session, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err = st.RunningMcpServer(ctx, session, "docs"); !errors.Is(err, store.ErrNotFound) {
 		must("RunningMcpServer", err)
 	}
 	_, err = st.SessionMcpServers(ctx, []uuid.UUID{session})
@@ -174,9 +178,9 @@ func TestRoutineSkipsEndedRecords(t *testing.T) {
 	if _, err := tx.Exec(ctx, "select pg_current_snapshot()"); err != nil {
 		t.Fatal(err)
 	}
-	reads := indexReads(t, st.database, []string{"sessions", "turns"}, func(reader supervisor) { routine(t, reader, session) })
-	if reads > 500 {
-		t.Errorf("the routine read %d index entries, want at most 500", reads)
+	reads := indexReads(t, st, []string{"sessions", "turns"}, func(reader supervisor) { routine(t, reader, session) })
+	if reads > 520 {
+		t.Errorf("the routine read %d index entries, want at most 520", reads)
 	}
 }
 
@@ -199,7 +203,7 @@ func testTaskPageReads(t *testing.T, held bool) {
 	}
 	pages := func(label string, total, completed, waiting int) int {
 		t.Helper()
-		reads := indexReads(t, st.database, []string{"sessions", "turns"}, func(reader supervisor) {
+		reads := indexReads(t, st, []string{"sessions", "turns"}, func(reader supervisor) {
 			checkTaskPage(t, reader, opened, nil, total)
 			checkTaskPage(t, reader, opened, []string{store.TurnCompleted}, completed)
 			checkTaskPage(t, reader, opened, []string{store.Waiting}, waiting)
@@ -272,12 +276,9 @@ func seedHistory(t *testing.T, database string, history int) uuid.UUID {
 	// average session length can otherwise pass by chance.
 	long := uuid.MustParse("80000000-0000-4000-8000-000000000001")
 	storetest.Exec(t, database, `
-		with provider as (
-			insert into providers (id, space_id, name, url)
-			select gen_random_uuid(), id, 'ended', 'https://api.example.com/v1' from spaces returning id, space_id
-		), agent as (
-			insert into agents (id, space_id, name, harness, provider_id, model)
-			select gen_random_uuid(), space_id, 'ended', 'opencode', id, 'a-model' from provider returning id
+		with agent as (
+			insert into agents (id, space_id, name, harness, provider, model, declared)
+			select gen_random_uuid(), id, 'ended', 'opencode', 'models', 'a-model', false from spaces returning id
 		), session as (
 			insert into sessions (id, agent_id, ended_at)
 			select gen_random_uuid(), agent.id, now() from agent, generate_series(1, 20000) returning id
@@ -293,11 +294,11 @@ func seedHistory(t *testing.T, database string, history int) uuid.UUID {
 	return long
 }
 
-// indexReads returns how many index entries of the tables run reads. It must
-// use an index of each and scan none of them.
-func indexReads(t *testing.T, database string, tables []string, run func(supervisor)) int {
+// indexReads returns how many index entries of the tables run reads, with
+// another Supervisor. It must use an index of each and scan none of them.
+func indexReads(t *testing.T, st supervisor, tables []string, run func(supervisor)) int {
 	t.Helper()
-	stats, err := pgx.Connect(ctx, database)
+	stats, err := pgx.Connect(ctx, st.database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,8 +333,8 @@ func indexReads(t *testing.T, database string, tables []string, run func(supervi
 		}
 	}
 	wait(true)
-	st := storetest.Open(t, database)
-	run(supervisor{Store: st, t: t, database: database})
-	st.Close()
+	reader := st.another()
+	run(reader)
+	reader.Close()
 	return wait(false)
 }

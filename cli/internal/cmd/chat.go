@@ -12,8 +12,8 @@ import (
 	"aviary/cli/internal/client"
 )
 
-func (o *options) remote(ctx context.Context, api *client.Client, agent string) (*chat.Agent, error) {
-	return chat.NewAgent(ctx, api.Address()+"/a2a/agents/"+agent, o.transport())
+func (o *options) remote(ctx context.Context, api *client.Client, space, agent string) (*chat.Agent, error) {
+	return chat.NewAgent(ctx, api.Address()+"/a2a"+client.AgentPath(space, agent), o.transport())
 }
 
 func chatCommand(o *options) *cobra.Command {
@@ -35,11 +35,7 @@ to the standard output.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				agent, err := findAgent(ctx, api, o.spaceName(), args[0])
-				if err != nil {
-					return err
-				}
-				remote, err := o.remote(ctx, api, agent)
+				remote, err := o.remote(ctx, api, o.spaceName(), args[0])
 				if err != nil {
 					return err
 				}

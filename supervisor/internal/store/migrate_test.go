@@ -237,6 +237,7 @@ func TestSchemaOfItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := supervisor{Store: storetest.Open(t, own), t: t, database: database}
+	st.space = storetest.Space(t, st.Store, "default").ID
 	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), nil, store.Person{}, "", 1); err != nil {
 		t.Fatal(err)
 	}

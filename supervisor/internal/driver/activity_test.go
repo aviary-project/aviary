@@ -229,7 +229,7 @@ func TestNobodyTellsAnAsleepRunner(t *testing.T) {
 	i := install(t, func(c *Config) { c.CancelGrace = 5 * time.Second })
 	d := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.idle()
-	if _, _, err := d.create(ctx, session.ID, "", "opencode", sandbox.Egress{}); err != nil {
+	if _, _, err := d.create(ctx, session.ID, atespace, "opencode", sandbox.Egress{}); err != nil {
 		t.Fatal(err)
 	}
 	began := time.Now()
@@ -331,9 +331,7 @@ func TestSetupChangeDuringActivityHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent.Instructions = "new instructions"
-	if _, err := i.store.ReplaceAgent(ctx, agent); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Put(t, i.store, store.LockedSpace.PutAgent, agent)
 	d = i.driverWithLog(i.log)
 	next := i.send(d, session, "continue")
 	storetest.Dispatch(t, i.store)
@@ -617,7 +615,7 @@ func TestSessionPrefixAfterItsTurnIsGivenUp(t *testing.T) {
 
 func givenUpParent(t *testing.T, delayed bool) {
 	t.Parallel()
-	i := install(t, func(c *Config) { c.CancelGrace = 1500 * time.Millisecond })
+	i := install(t, func(c *Config) { c.CancelGrace = 12 * time.Second })
 	i.service.Room(2)
 	output := i.holdSessionEvents()
 	d, stop := i.supervisor()
@@ -627,11 +625,13 @@ func givenUpParent(t *testing.T, delayed bool) {
 	given := i.service.Turn(t)
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
-	i.cancel(turn.ID, true)
+	// It stops in time, but with a session event that has not come. The time to
+	// wait for that ends long after the time to stop, most of which is over.
+	storetest.Exec(t, i.database, "update turns set cancel_requested_at = now() - interval '9 seconds', record_revision = record_revision + 1 where id = $1", turn.ID)
+	if err := i.events.AnnounceCancel(ctx, turn.ID); err != nil {
+		t.Fatal(err)
+	}
 	given.Stopped(t)
-	// It stops in time, but with a session event that has not come. The
-	// time to wait for that ends after the time to stop.
-	time.Sleep(500 * time.Millisecond)
 	pos.Through = 1
 	given.Tell("finished", map[string]any{"stop_reason": "cancelled", "session_stream": pos})
 	var deadline time.Time
@@ -956,16 +956,10 @@ func delayedParent(t *testing.T, child bool) {
 	i := install(t)
 	i.service.KeepProcesses()
 	events := i.holdSessionEvents()
-	provider, err := i.store.CreateProvider(ctx, store.Provider{
-		Name: "models", URL: "https://models.example.com/v1", APIKey: store.Credential{Plain: "sk-1"},
+	storetest.Put(t, i.store, store.LockedSpace.PutProvider, store.Provider{
+		Space: i.space, Name: "models", URL: "https://models.example.com/v1", APIKey: store.Credential{Plain: "sk-1"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agent, err := i.store.CreateAgent(ctx, store.Agent{Name: "agent", Harness: "opencode", Provider: provider.ID, Model: "model"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	agent := storetest.Put(t, i.store, store.LockedSpace.PutAgent, store.Agent{Space: i.space, Name: "agent", Harness: "opencode", Provider: "models", Model: "model"})
 	session := &store.Session{AgentID: agent.ID}
 	d, stop := i.supervisor()
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
@@ -1011,9 +1005,9 @@ func delayedParent(t *testing.T, child bool) {
 			t.Fatalf("accepted a new delegation for A after B exited: %v", err)
 		}
 	}
-	service := gateway.New(i.store, "aviary", "", gateway.Sources{})
-	key := gateway.ProviderKey(provider.ID, sandbox.Host{TLS: true, Name: "models.example.com", Port: 443})
-	answer, err := service.FetchSecret(ctx, &credprovider.FetchSecretRequest{Uri: key, ActorSpiffeId: "spiffe://substrate-actor.local/actor/aviary/" + i.sandbox(session)})
+	service := gateway.New(i.store, "", gateway.Sources{})
+	key := gateway.ModelKey(sandbox.Host{TLS: true, Name: "models.example.com", Port: 443})
+	answer, err := service.FetchSecret(ctx, &credprovider.FetchSecretRequest{Uri: key, ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + i.sandbox(session)})
 	if err != nil || string(answer.GetOpaqueBytes()) != "sk-1" {
 		t.Fatal("model request", err)
 	}
@@ -1130,10 +1124,10 @@ func evacuatedWait(t *testing.T, cutFirst, inTime bool) {
 
 	// Another sandbox takes the last place.
 	other := uuid.New()
-	if _, err := b.service.Create(ctx, sandbox.Request{Session: other}); err != nil {
+	if _, err := b.service.Create(ctx, sandbox.Request{Session: other, Atespace: atespace}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.service.Resume(ctx, sandbox.Name(other)); err != nil {
+	if _, err := b.service.Resume(ctx, sandboxOf(other)); err != nil {
 		t.Fatal(err)
 	}
 	b.service.Room(1)
@@ -1182,10 +1176,10 @@ func TestBackgroundWorkAfterAStoppedTurn(t *testing.T) {
 	given.Tell("approval.requested", asks)
 	b.eventually("the turn waits", func() bool { return b.turn(turn.ID).WaitingSince != nil })
 	other := uuid.New()
-	if _, err := b.service.Create(ctx, sandbox.Request{Session: other}); err != nil {
+	if _, err := b.service.Create(ctx, sandbox.Request{Session: other, Atespace: atespace}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.service.Resume(ctx, sandbox.Name(other)); err != nil {
+	if _, err := b.service.Resume(ctx, sandboxOf(other)); err != nil {
 		t.Fatal(err)
 	}
 	b.service.Room(1)

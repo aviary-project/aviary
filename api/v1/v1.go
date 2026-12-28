@@ -24,10 +24,10 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
-// ETag returns the entity tag of a provider, an MCP server or an agent that
-// was last updated at updated, its UpdatedAt. A GET request of one of them
-// gets it in the ETag header, and a PUT request that sends it in If-Match
-// replaces the resource only if it has not been replaced since.
+// ETag returns the entity tag of something that a space holds, such as an agent,
+// which was last updated at updated, its UpdatedAt. A GET request of it gets the
+// tag in the ETag header, and a PUT or a DELETE request that sends the tag in
+// If-Match changes it only if it has not been replaced since.
 func ETag(updated time.Time) string {
 	return `"` + strconv.FormatInt(updated.UnixMicro(), 10) + `"`
 }
@@ -83,38 +83,60 @@ type AuthClient struct {
 }
 
 // Space holds agents, model providers and MCP servers, and the sessions of
-// its agents. The installation declares its spaces.
+// its agents.
 type Space struct {
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"created_at"`
+	// Declared is set if a Space resource declares the space, which is then
+	// changed and deleted only there.
+	Declared bool `json:"declared,omitempty"`
+	// Editable are the kinds of what the space holds that its editors can change:
+	// "access_rules", "secret_stores", "model_providers", "mcp_servers" and
+	// "agents", but for those that only resources change.
+	Editable []string `json:"editable"`
 	// Role is the caller's role in the space where callers sign in: "editor"
 	// or "member", or empty for an administrator without one.
 	Role string `json:"role,omitempty"`
-	// SecretProvider is the secret store that the space declares, if it
-	// declares one, whose keys the values of its model providers and MCP
-	// servers can name.
-	SecretProvider *SecretProvider `json:"secret_provider,omitempty"`
 }
 
-// SecretProvider is a space's secret store, as the space declares it.
-type SecretProvider struct {
-	// Vault is a secret of a Vault or OpenBao server, whose keys hold the
-	// values.
-	Vault *VaultSecret `json:"vault,omitempty"`
+// SecretStore is a secret store of a space, whose keys the values of the space's
+// model providers and MCP servers can name.
+type SecretStore struct {
+	// Name is the store's name in the space, which does not change: lowercase
+	// letters, digits and hyphens.
+	Name string `json:"name"`
+	// Vault is the secret whose keys hold the values.
+	Vault VaultSecret `json:"vault"`
+	// Declared is set if a SecretStore resource declares the store, which is then
+	// changed and deleted only there.
+	Declared  bool      `json:"declared,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // VaultSecret is a secret of a Vault or OpenBao server's KV version 2
 // secrets engine.
 type VaultSecret struct {
 	Address string `json:"address"`
-	// Mount is the mount path of the secrets engine, and Path the path of
-	// the secret below it.
+	// Mount is the mount path of the secrets engine, "secret" if a request leaves
+	// it out, and Path the path of the secret below it.
 	Mount string `json:"mount"`
 	Path  string `json:"path"`
+	// Token is the token with which the Supervisors read the secret. Responses
+	// do not show it, however it was given: they have it as a stored secret,
+	// which a request that replaces the store gives back to keep the token, while
+	// the rest stays the same.
+	Token *Credential `json:"token,omitempty"`
+}
+
+// SecretStores is the response that lists the secret stores of a space, in the
+// order of their names.
+type SecretStores struct {
+	SecretStores []SecretStore `json:"secret_stores"`
 }
 
 // SecretStoreCheck is the response that tells what the Supervisor found as it
-// read a space's secret store, as the turns' requests would: whether it read
+// read a secret store of a space, as the turns' requests would: whether it read
 // the store, and which of the keys that the values of the space's model
 // providers and MCP servers name the store has. It has no values.
 type SecretStoreCheck struct {
@@ -136,6 +158,34 @@ type SecretKey struct {
 // Spaces is the response that lists the spaces, in the order of their names.
 type Spaces struct {
 	Spaces []Space `json:"spaces"`
+	// Editable is set if the caller may create spaces, and delete those that no
+	// Space resource declares.
+	Editable bool `json:"editable,omitempty"`
+}
+
+// AccessRule gives a role in a space, where callers sign in, to the callers whose
+// token has one of the values in the claim.
+type AccessRule struct {
+	// Name is the rule's name in the space, which does not change: lowercase
+	// letters, digits and hyphens.
+	Name string `json:"name"`
+	// Role is "editor" or "member".
+	Role string `json:"role"`
+	// Claim is named as in the tokens, or by its dotted path if it is nested,
+	// such as realm_access.roles.
+	Claim  string   `json:"claim"`
+	Values []string `json:"values"`
+	// Declared is set if an AccessRule resource declares the rule, which is then
+	// changed and deleted only there.
+	Declared  bool      `json:"declared,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// AccessRules is the response that lists the access rules of a space, in the
+// order of their names.
+type AccessRules struct {
+	AccessRules []AccessRule `json:"access_rules"`
 }
 
 // Header is a header of the requests to a model provider or an MCP server.
@@ -147,31 +197,40 @@ type Header struct {
 
 // Credential is a value that the egress gateway puts into the requests to
 // an endpoint, such as a header's: in plain text in Value, which responses
-// show, or in Secret, which they do not. Sandboxes get neither.
+// show, in Secret, which they do not, or named where it is kept. Sandboxes get
+// none.
 type Credential struct {
 	Value  string  `json:"value,omitempty"`
 	Secret *Secret `json:"secret,omitempty"`
+	// StoreRef names a key of a secret store of the space.
+	StoreRef *KeyRef `json:"store_ref,omitempty"`
+	// SecretRef names a key of a Kubernetes Secret in the namespace of the space,
+	// which only what a resource declares does. No request can give one.
+	SecretRef *KeyRef `json:"secret_ref,omitempty"`
 }
 
 // Secret is a value that responses do not show. A request gives it in Value,
 // and the installation stores it encrypted. A response has Stored in its
 // place, which a request that replaces the resource gives back to keep the
-// value, while the resource's URL stays the same. Or Key names the value by
-// its key in the secret store of the resource's space, which responses show.
+// value, while the resource's URL stays the same.
 type Secret struct {
 	Value  string `json:"value,omitempty"`
 	Stored bool   `json:"stored,omitempty"`
-	Key    string `json:"key,omitempty"`
+}
+
+// KeyRef names a key of what has the name.
+type KeyRef struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
 }
 
 // Provider is a model provider: a model endpoint and what the requests to it
 // carry. Sandboxes never get its key or the values of its headers: the
 // egress gateway puts them into the requests to the provider.
 type Provider struct {
-	ID string `json:"id"`
-	// Space is the name of the space that the provider is in. A request that
-	// creates the provider names it. One that replaces the provider may leave
-	// it out, and cannot change it.
+	// Space and Name are the names of the provider's space and of the provider
+	// in it, which do not change: lowercase letters, digits and hyphens. A
+	// request names both in its path, and may leave them out here.
 	Space string `json:"space"`
 	Name  string `json:"name"`
 	// URL is the base URL of the model endpoint.
@@ -185,14 +244,18 @@ type Provider struct {
 	// Auth is AuthUserToken for a provider whose requests carry the token of
 	// the turn's sender as a bearer token, in place of a key. It is empty for
 	// one that has a key or none.
-	Auth      string    `json:"auth,omitempty"`
+	Auth string `json:"auth,omitempty"`
+	// Declared is set if a ModelProvider resource declares the provider, which is
+	// then changed only through that.
+	Declared  bool      `json:"declared,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// Providers is the response that lists the providers.
+// Providers is the response that lists the model providers of a space, in the
+// order of their names.
 type Providers struct {
-	Providers []Provider `json:"providers"`
+	Providers []Provider `json:"model_providers"`
 }
 
 // AuthUserToken authorizes the requests to an endpoint with the token of the
@@ -227,9 +290,8 @@ type Check struct {
 
 // McpServer is an MCP server, whose tools agents can use.
 type McpServer struct {
-	ID string `json:"id"`
-	// Space is the name of the space that the server is in, as for a
-	// provider.
+	// Space and Name are as for a provider. The name of the server also begins
+	// the names of its tools.
 	Space string `json:"space"`
 	Name  string `json:"name"`
 	// Transport is TransportHTTP or TransportStdio.
@@ -245,40 +307,44 @@ type McpServer struct {
 	// Command, Args and Env are the command of a server over
 	// TransportStdio, its arguments and its environment variables. They
 	// reach the sandbox as they are.
-	Command   string            `json:"command,omitempty"`
-	Args      []string          `json:"args,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	CreatedAt time.Time         `json:"created_at"`
-	UpdatedAt time.Time         `json:"updated_at"`
+	Command string            `json:"command,omitempty"`
+	Args    []string          `json:"args,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	// Declared is set if an MCPServer resource declares the server, which is then
+	// changed only through that.
+	Declared  bool      `json:"declared,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// McpServers is the response that lists the MCP servers.
+// McpServers is the response that lists the MCP servers of a space, in the order
+// of their names.
 type McpServers struct {
 	McpServers []McpServer `json:"mcp_servers"`
 }
 
 // Agent is an agent: a harness with a model, instructions and tools. Clients
-// talk to it over the A2A protocol at /a2a/agents/{id}.
+// talk to it over the A2A protocol at /a2a/spaces/{space}/agents/{name}.
 type Agent struct {
-	ID string `json:"id"`
-	// Space is the name of the space that the agent is in, as for a
-	// provider. The agent's provider and MCP servers are in it too.
-	Space       string `json:"space"`
-	Name        string `json:"name"`
+	// Space and Name are as for a provider.
+	Space string `json:"space"`
+	Name  string `json:"name"`
+	// DisplayName is what clients call the agent, if not its name.
+	DisplayName string `json:"display_name,omitempty"`
 	Description string `json:"description,omitempty"`
 	// Harness is the name of one of the installation's harnesses. It does
 	// not change.
 	Harness string `json:"harness"`
 	// Instructions, if not empty, are given to the agent before every turn.
 	Instructions string `json:"instructions,omitempty"`
-	// Provider is the ID of the provider of the agent's model, and Model
-	// the provider's name for the model.
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
-	// McpServers are the IDs of the MCP servers that the agent uses, and
-	// McpServerNames their names, in the same order.
-	McpServers     []string `json:"mcp_servers,omitempty"`
-	McpServerNames []string `json:"mcp_server_names,omitempty"`
+	// Provider is the name of the model provider of the agent's model, and
+	// Model the provider's name for the model. McpServers are the names of the
+	// MCP servers that the agent uses. They are looked up in the agent's space as
+	// a turn begins, and the space may have none of a name: the turn fails
+	// without its provider, and goes on without a server.
+	Provider   string   `json:"provider"`
+	Model      string   `json:"model"`
+	McpServers []string `json:"mcp_servers,omitempty"`
 	// A2UI, if true, lets the agent draw A2UI surfaces, such as charts,
 	// tables and forms, in the turns whose messages come from a client that
 	// shows them.
@@ -289,17 +355,21 @@ type Agent struct {
 	// Look is how clients draw the agent, such as the name of a picture.
 	// The API keeps it as given.
 	Look string `json:"look,omitempty"`
-	// OpenSessions is how many of the agent's sessions have not ended. Only
-	// the list of agents and GET /v1/agents/{agent} tell it.
+	// OpenSessions is how many of the agent's sessions have not ended. Only the
+	// list of agents and the request that reads one tell it.
 	OpenSessions int `json:"open_sessions,omitempty"`
-	// Usage is the sum of the usage of the agent's sessions. Only GET
-	// /v1/agents/{agent} tells it.
-	Usage     Usage     `json:"usage,omitzero"`
+	// Usage is the sum of the usage of the agent's sessions. Only the request
+	// that reads one agent tells it.
+	Usage Usage `json:"usage,omitzero"`
+	// Declared is set if an Agent resource declares the agent, which is then
+	// changed only through that.
+	Declared  bool      `json:"declared,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// Agents is the response that lists the agents.
+// Agents is the response that lists the agents of a space, in the order of their
+// names.
 type Agents struct {
 	Agents []Agent `json:"agents"`
 }
@@ -308,8 +378,11 @@ type Agents struct {
 // own. It is the context of the A2A protocol with the same ID, and begins
 // with the first message that is sent to the agent without a context.
 type Session struct {
-	ID      string `json:"id"`
-	AgentID string `json:"agent_id"`
+	ID string `json:"id"`
+	// Space and Agent are the names of the session's agent and of its space. A
+	// deleted agent, whose sessions end, has left its name to another.
+	Space string `json:"space"`
+	Agent string `json:"agent"`
 	// Title is the title that a client gave the session, and until one does,
 	// the first line of the text of the message that opened it, or else the
 	// name of its first file, or else its first part as JSON.
@@ -349,10 +422,10 @@ type Session struct {
 	// Background is what goes on in the session beside its turns, if
 	// anything does.
 	Background *Background `json:"background,omitempty"`
-	// McpServers are the MCP servers on for the session's next turns: its
-	// agent's, but those that the session turned off, and those that it
-	// turned on. A session that has ended has none.
-	McpServers []SessionMcpServer `json:"mcp_servers,omitempty"`
+	// McpServers are the names of the MCP servers on for the session's next
+	// turns: its agent's that the space has, but those that the session turned
+	// off, and those that it turned on. A session that has ended has none.
+	McpServers []string `json:"mcp_servers,omitempty"`
 	// Usage is the sum of the token usage that the harness reported for the
 	// session's turns and responses that have ended. ThoughtTokens,
 	// CachedReadTokens and CachedWriteTokens are set once one reported them.
@@ -538,13 +611,6 @@ type WorkEvents struct {
 	More bool `json:"more,omitempty"`
 }
 
-// SessionMcpServer is an MCP server on for a session's next turns: its ID,
-// and its name.
-type SessionMcpServer struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-}
-
 // WorkspaceEntry is an entry of a session's workspace: a file, a directory,
 // or something else that its sandbox has there.
 type WorkspaceEntry struct {
@@ -590,11 +656,12 @@ type WorkspaceMove struct {
 }
 
 // Deleted is the data of a deleted event of GET /v1/spaces/{space}/events:
-// the kind of what is gone, "space", "agent", "provider", "mcp_server" or
-// "session", and its ID.
+// the kind of what is gone, "space", "agent", "model_provider" or "mcp_server"
+// with its name, or "session" with its ID.
 type Deleted struct {
 	Kind string `json:"kind"`
-	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+	ID   string `json:"id,omitempty"`
 }
 
 // McpServerSwitch is the body of PUT
@@ -698,7 +765,7 @@ type RecentSessions struct {
 
 type SessionSummary struct {
 	ID            string    `json:"id"`
-	AgentID       string    `json:"agent_id"`
+	Agent         string    `json:"agent"`
 	Title         string    `json:"title"`
 	ActiveAt      time.Time `json:"active_at"`
 	Status        string    `json:"status"`
@@ -718,7 +785,7 @@ type SessionStats struct {
 }
 
 type AgentSessionCounts struct {
-	AgentID string `json:"agent_id"`
+	Agent string `json:"agent"`
 	SessionCounts
 }
 
@@ -908,10 +975,10 @@ const (
 
 // ActiveSession is a session that is at work.
 type ActiveSession struct {
-	ID      string `json:"id"`
-	AgentID string `json:"agent_id"`
-	// Space is the space of the session's agent.
+	ID string `json:"id"`
+	// Space and Agent are as for a session.
 	Space string `json:"space"`
+	Agent string `json:"agent"`
 	Title string `json:"title"`
 	// At is what keeps it at work.
 	At []string `json:"at"`

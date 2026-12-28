@@ -80,6 +80,10 @@
   }
 }
 
+.missing {
+  color: var(--red-ink);
+}
+
 .none {
   display: flex;
   align-items: center;

@@ -19,13 +19,13 @@ func (s *chatScreen) mcpServers() tea.Cmd {
 	case !s.acts() || !edits(s.env.me, s.space):
 		on := "none"
 		if len(s.session.McpServers) > 0 {
-			on = strings.Join(sessionServerNames(s.session.McpServers), ", ")
+			on = strings.Join(s.session.McpServers, ", ")
 		}
 		return told("MCP servers: " + on + ". To change them, you must own the session and have edit access to the space.")
 	}
 	e, agent, session, space := s.env, s.agent, s.session, s.space.Name
 	return tea.Batch(told("Listing the space's MCP servers…"), func() tea.Msg {
-		listed, err := e.api.McpServers(e.ctx, space)
+		listed, err := e.api.McpServers(space).List(e.ctx)
 		if err != nil {
 			return refused(err)()
 		}
@@ -38,34 +38,31 @@ func (s *chatScreen) mcpServers() tea.Cmd {
 // each with what its check found. ctrl+r picks the agent's in place of those
 // picked.
 func mcpForm(e *env, agent v1.Agent, session v1.Session, listed []v1.McpServer) *formScreen {
-	var on, agents []string
-	for _, server := range session.McpServers {
-		on = append(on, server.ID)
-	}
+	var agents []string
 	for _, server := range listed {
-		if slices.Contains(agent.McpServers, server.ID) {
-			agents = append(agents, server.ID)
+		if slices.Contains(agent.McpServers, server.Name) {
+			agents = append(agents, server.Name)
 		}
 	}
+	on := session.McpServers
 	chosen := slices.Clone(on)
 	// reset is set once ctrl+r picked the agent's servers.
 	reset := false
 	checked := checkAll(e, held{servers: listed})
-	names := serverNamesShown(listed)
-	optionsOf := func(picked []string) []huh.Option[string] {
+	optionsOf := func() []huh.Option[string] {
 		var options []huh.Option[string]
-		for i, server := range listed {
-			label := names[i]
-			if slices.Contains(agent.McpServers, server.ID) {
+		for _, server := range listed {
+			label := server.Name
+			if slices.Contains(agents, server.Name) {
 				label += "  " + mutedStyle.Render("the agent's")
 			}
 			status := mutedStyle.Render("stdio, runs in the sandbox")
 			if server.Transport == v1.TransportHTTP {
-				status = checked.label(server.ID, "tool")
+				status = checked.servers[server.Name].label("tool")
 			}
 			// The field's border, the cursor and the mark come before an
 			// option.
-			options = append(options, huh.NewOption(optionIn(label+"  "+status, e.width, 6), server.ID).Selected(slices.Contains(picked, server.ID)))
+			options = append(options, huh.NewOption(optionIn(label+"  "+status, e.width, 6), server.Name))
 		}
 		return options
 	}
@@ -77,11 +74,12 @@ func mcpForm(e *env, agent v1.Agent, session v1.Session, listed []v1.McpServer) 
 		extra:    []hint{{"ctrl+r", "the agent's servers"}},
 		snapshot: snapshotOf(&chosen, nil),
 		build: func() *huh.Form {
-			// The height holds the title, the description and the options.
+			// The options are there from the start, as in an agent's form. The height
+			// holds the title, the description and the options.
 			field = huh.NewMultiSelect[string]().Title("MCP servers of the session").
 				Description("From its next message. space or x picks a server, ctrl+r the agent's.").
-				OptionsFunc(func() []huh.Option[string] { return optionsOf(on) }, &bound{&session.ID, &checked.ended}).
-				Value(&chosen).Height(min(len(listed), 10) + 3)
+				OptionsFunc(optionsOf, &bound{&session.ID, &checked.ended}).Value(&chosen).
+				Options(optionsOf()...).Height(min(len(listed), 10) + 3)
 			return huh.NewForm(huh.NewGroup(field))
 		},
 		keys: func(msg tea.KeyPressMsg) tea.KeyPressMsg {
@@ -89,7 +87,7 @@ func mcpForm(e *env, agent v1.Agent, session v1.Session, listed []v1.McpServer) 
 				return msg
 			}
 			chosen, reset = slices.Clone(agents), true
-			field.Options(optionsOf(chosen)...)
+			field.Options(optionsOf()...)
 			// The form shows the change, and takes no key.
 			return tea.KeyPressMsg{}
 		},
@@ -99,11 +97,11 @@ func mcpForm(e *env, agent v1.Agent, session v1.Session, listed []v1.McpServer) 
 				return "The session takes its agent's MCP servers from its next message.", err
 			}
 			for _, server := range listed {
-				was, is := slices.Contains(on, server.ID), slices.Contains(chosen, server.ID)
+				was, is := slices.Contains(on, server.Name), slices.Contains(chosen, server.Name)
 				if was == is {
 					continue
 				}
-				if _, err := e.api.SetSessionMcpServer(e.ctx, session.ID, server.ID, is); err != nil {
+				if _, err := e.api.SetSessionMcpServer(e.ctx, session.ID, server.Name, is); err != nil {
 					return "", err
 				}
 			}

@@ -87,8 +87,7 @@ func New(t testing.TB) *Service {
 			http.Error(w, "sandbox is not running", http.StatusServiceUnavailable)
 			return
 		}
-		// The ID of a sandbox in a space's atespace has a slash, which the
-		// path carries escaped.
+		// The ID of a sandbox has a slash, which the path carries escaped.
 		inner := r.Clone(r.Context())
 		inner.URL.Path, inner.URL.RawPath = strings.TrimPrefix(r.URL.Path, "/"+name), ""
 		runner.ServeHTTP(w, inner)
@@ -101,7 +100,7 @@ func New(t testing.TB) *Service {
 func (s *Service) Create(_ context.Context, request sandbox.Request) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if request.Atespace != "" && !s.atespaces[request.Atespace] {
+	if !s.atespaces[request.Atespace] {
 		return "", fmt.Errorf("create sandbox in atespace %s, which does not exist", request.Atespace)
 	}
 	name := sandbox.ID(request.Atespace, request.Session)
@@ -134,7 +133,7 @@ func (s *Service) WalkSandboxes(ctx context.Context, atespaces []string, visit f
 	s.mu.Lock()
 	var listed []sandbox.Sandbox
 	for name, m := range s.sandboxes {
-		if m.request.Atespace == "" || slices.Contains(atespaces, m.request.Atespace) {
+		if slices.Contains(atespaces, m.request.Atespace) {
 			listed = append(listed, s.seen(name, m))
 		}
 	}
@@ -148,7 +147,7 @@ func (s *Service) WalkSandboxes(ctx context.Context, atespaces []string, visit f
 	return nil
 }
 
-// CreateAtespace creates the atespace of a space unless it exists.
+// CreateAtespace creates the atespace unless it exists.
 func (s *Service) CreateAtespace(_ context.Context, atespace string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

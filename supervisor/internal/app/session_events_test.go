@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,8 +13,8 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 
 	v1 "aviary/api/v1"
-	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/driver"
+	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 )
 
@@ -175,17 +176,15 @@ func ends(t *testing.T, told <-chan sessionEvent) {
 func TestSessionEvents(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	i.defaultSpace = auth.Roles{Members: []auth.Rule{{Claim: "groups", Values: []string{"team-a"}}}}
+	i.allow("default", store.RoleMember, "team-a")
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "preferred_username": "Ada", "groups": []string{"aviary-admins"}})
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "preferred_username": "Mia", "groups": []string{"team-a"}})
 	member := issuer.TokenWith(t, map[string]any{"sub": "max", "groups": []string{"team-a"}})
 	stranger := issuer.TokenWith(t, map[string]any{"sub": "sam"})
-	var provider v1.Provider
-	var agent v1.Agent
-	s.requestAs(admin, "POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1"}`, &provider)
-	s.requestAs(admin, "POST", "/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+`"}`, &agent)
-	owning, administering := s.remoteAs(agent.ID, owner), s.remoteAs(agent.ID, admin, activity)
+	s.createAs(admin, "model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
+	agent := s.createAs(admin, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+	owning, administering := s.remoteAs(agent, owner), s.remoteAs(agent, admin, activity)
 	first := tell(t, owning, saying("", "hello"))
 	given := s.service.TurnWith(t, string(first.ID))
 	given.Tell("started", started)
@@ -213,7 +212,7 @@ func TestSessionEvents(t *testing.T) {
 	}
 	// The record names the sender as the sender's latest message names it.
 	renamed := issuer.TokenWith(t, map[string]any{"sub": "mia", "preferred_username": "Mia L.", "groups": []string{"team-a"}})
-	tell(t, s.remoteAs(agent.ID, renamed), saying(first.ContextID, "renamed"))
+	tell(t, s.remoteAs(agent, renamed), saying(first.ContextID, "renamed"))
 	read = task(t, administering, behind.ID)
 	record, _ = read.Metadata[activity].(map[string]any)
 	if sender, _ := record["sender"].(map[string]any); sender["name"] != "Mia L." {
@@ -381,7 +380,7 @@ func TestSessionEventsTellTheSandbox(t *testing.T) {
 func TestSessionEventsTellTheSession(t *testing.T) {
 	t.Parallel()
 	s := install(t, func(config *driver.Config) { config.Idle = 100 * time.Millisecond }).supervisor()
-	web := s.create("/v1/mcp-servers", `{"name": "web", "transport": "stdio", "command": "uvx"}`)
+	s.create("mcp-servers", `{"name": "web", "transport": "stdio", "command": "uvx"}`)
 	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
 	sent := tell(t, remote, saying("", "hello"))
 	told := s.followSession("", sent.ContextID, "")
@@ -396,8 +395,8 @@ func TestSessionEventsTellTheSession(t *testing.T) {
 	sessionTold(t, told, func(session v1.Session) bool { return session.Sandbox == "asleep" })
 	s.request("PUT", "/v1/sessions/"+sent.ContextID, `{"title": "Greetings"}`, nil)
 	sessionTold(t, told, func(session v1.Session) bool { return session.Title == "Greetings" })
-	s.request("PUT", "/v1/sessions/"+sent.ContextID+"/mcp-servers/"+web, `{"enabled": true}`, nil)
-	sessionTold(t, told, func(session v1.Session) bool { return len(session.McpServers) == 1 && session.McpServers[0].ID == web })
+	s.request("PUT", "/v1/sessions/"+sent.ContextID+"/mcp-servers/web", `{"enabled": true}`, nil)
+	sessionTold(t, told, func(session v1.Session) bool { return slices.Equal(session.McpServers, []string{"web"}) })
 
 	storetest.Exec(t, s.database, `select pg_terminate_backend(pid) from pg_stat_activity
 		where datname = current_database() and query = 'listen aviary_changes'`)

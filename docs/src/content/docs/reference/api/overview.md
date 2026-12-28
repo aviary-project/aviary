@@ -9,8 +9,8 @@ The Supervisors serve the API on port 8080, which the chart's Service
 - **`/v1`** registers model providers, MCP servers and agents, and lists,
   follows and ends sessions: see [Registry](./registry.md) and
   [Sessions](./sessions.md).
-- **`/a2a/agents/{agent}`** serves each agent over the A2A protocol: see
-  [A2A](./a2a.md).
+- **`/a2a/spaces/{space}/agents/{agent}`** serves each agent over the A2A
+  protocol: see [A2A](./a2a.md).
 
 `GET /healthz` answers `204 No Content` while the HTTP server is alive.
 Use `GET /readyz` to route traffic. It answers `204` after initial
@@ -39,10 +39,11 @@ or shutdown.
   `415 Unsupported Media Type`. A request to `/v1` has a body of at most
   1 MiB, and one to an agent at most `limits.maxMessageBytes`. An
   [upload of a file](./files.md) is the exception: its body is the file.
-- **IDs.** Every resource is named by an ID that the Supervisor makes: a
-  UUID, whose order follows the time of its making. A path with an ID that
-  is not a UUID names no resource. Names are free text, and need not be
-  unique.
+- **Names and IDs.** Paths name a space and what is registered in it by
+  their names: lowercase letters, digits and hyphens. A name is unique among
+  its kind in the space, and does not change. Sessions, turns and files have
+  IDs that the Supervisor makes: UUIDs, whose order follows the time of their
+  making.
 - **Times** are RFC 3339 strings in UTC.
 - **Unknown fields** in a request's body are refused. A response may gain
   fields.
@@ -97,9 +98,11 @@ a role:
 | --- | --- |
 | `GET /v1/auth` | Anyone, without a token. |
 | `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Anyone who signs in. `GET /v1/spaces` lists the spaces in which the caller has a role. |
-| Agents, model providers and MCP servers: reading and listing | The space's editors and members. |
-| Agents, model providers and MCP servers: registering, changing and deleting | The space's editors. |
-| Checking a model provider, an MCP server or the space's secret store | The space's editors. |
+| Creating and deleting spaces, and the access rules of editors | Administrators. |
+| Reading a space's access rules, and changing those of members | The space's editors. |
+| Agents, model providers, MCP servers and secret stores: reading and listing | The space's editors and members. |
+| Agents, model providers, MCP servers and secret stores: registering, changing and deleting | The space's editors. |
+| Checking a model provider, an MCP server or a secret store | The space's editors. |
 | `GET /v1/spaces/{space}/events` | The space's editors and members. |
 | An agent's card, a message that begins a session, and uploading a file for a message | The space's editors and members. |
 | `GET /v1/files/{file}` | Who may read the session that named the file, and before a message names it, who uploaded it. |
@@ -135,7 +138,7 @@ A request that the API refuses gets an error status and a body with a `code`
 for programs and a `message` for people:
 
 ```json
-{"code": "provider_in_use", "message": "an agent uses the provider"}
+{"code": "session_ended", "message": "the session has ended"}
 ```
 
 | Status | Code | Means |
@@ -143,16 +146,17 @@ for programs and a `message` for people:
 | 400 | `invalid_request` | The request is not as the API takes it. The message says why. |
 | 400 | `host_not_allowed` | A model provider's or an MCP server's URL is at a host that `egress.allowedHosts` does not allow, so sandboxes would not reach it. |
 | 401 | `unauthenticated` | Where callers sign in, the request has no token that the API takes. The response's `WWW-Authenticate` asks for a bearer token. A request from a sandbox has no valid token from the egress gateway. |
-| 403 | `forbidden` | The caller may not do this: only an editor of the space or the session's owner may, or the request is from a sandbox and is not for an agent, the agent is not working in its session, or the token of the person for whom the agent works has expired. |
+| 403 | `forbidden` | The caller may not do this: only an administrator, an editor of the space or the session's owner may, or the request is from a sandbox and is not for an agent, the agent is not working in its session, or the token of the person for whom the agent works has expired. |
 | 404 | `not_found` | No such resource, or none that the caller sees. |
-| 409 | `session_busy` | A turn of the session, or of a session of the agent, has not ended. |
+| 409 | `session_busy` | A turn of the session has not ended. |
 | 409 | `session_ended` | The session has ended. |
 | 409 | `cancel_unsupported` | The harness cannot stop this [background work](./sessions.md#stopping-background-work) by itself. |
 | 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |
-| 409 | `provider_in_use` | An agent uses the provider. |
+| 409 | `declared` | A [resource](../../operate/spaces.md#declaring-a-space) declares what the request changes, or only resources [change its kind](../../operate/spaces.md#changes-by-hand). |
 | 410 | `body_gone` | The [long value](./sessions.md#long-values) has changed. Read the turn again. |
 | 412 | `changed` | The resource changed since the caller read it: see [Changes by others](./registry.md#changes-by-others). |
+| 412 | `exists` | The request has `If-None-Match: *`, and there is one of the name. |
 | 413 | `too_large` | The request's body is too large. |
 | 415 | `unsupported_media_type` | The request's body is not JSON, or does not say so. |
 | 416 | `invalid_range` | Request one byte range within the file or the long value. |

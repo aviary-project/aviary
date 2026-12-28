@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
+	"aviary/cli/internal/client"
 )
 
 // callScreen tells how an application calls an agent over A2A: its address,
@@ -32,7 +33,13 @@ func (c *callScreen) address() string {
 	if below == "" {
 		below = c.env.api.Address()
 	}
-	return strings.TrimRight(below, "/") + "/a2a/agents/" + c.agent.ID
+	return agentAddress(strings.TrimRight(below, "/"), c.agent)
+}
+
+// agentAddress returns the address at which the agent is called over A2A, below
+// that of the API or of a gateway before it.
+func agentAddress(below string, agent v1.Agent) string {
+	return below + "/a2a" + client.AgentPath(agent.Space, agent.Name)
 }
 
 // signedIn reports whether the API takes the callers for people, who send
@@ -83,7 +90,7 @@ func (c *callScreen) update(msg tea.Msg) tea.Cmd {
 }
 
 func (c *callScreen) view(width, height int) string {
-	lines := []string{" " + titleStyle.Render("Call "+c.agent.Name), "",
+	lines := []string{" " + titleStyle.Render("Call "+called(c.agent)), "",
 		" " + mutedStyle.Render("A2A address  ") + c.address()}
 	if c.signedIn() {
 		lines = append(lines, " "+mutedStyle.Render("TOKEN below is your sign-in token."))

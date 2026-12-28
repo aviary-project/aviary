@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -33,11 +34,12 @@ type agentScreen struct {
 	mine bool
 	// created lists the sessions by when they began, rather than by when they
 	// were active last.
-	created    bool
-	list       list
-	loaded     bool
-	err        error
-	confirming bool
+	created bool
+	list    list
+	loaded  bool
+	err     error
+	// confirming ends the session that the screen asks about, while it asks.
+	confirming tea.Cmd
 	// deleted is set once the space tells that the agent is deleted, after
 	// which the screen has nothing to load.
 	deleted bool
@@ -67,7 +69,7 @@ func newAgentScreen(e *env, space v1.Space, agent v1.Agent, h held, harnesses []
 	return &agentScreen{env: e, space: space, agent: agent, held: h, harnesses: harnesses, list: list{by: 1}}
 }
 
-func (s *agentScreen) title() string { return s.agent.Name }
+func (s *agentScreen) title() string { return called(s.agent) }
 
 func (s *agentScreen) init() tea.Cmd { return s.load() }
 
@@ -86,13 +88,13 @@ func (s *agentScreen) fetch(q client.SessionQuery) ([]v1.Session, error) {
 // query returns the query for the first page of the sessions that the screen
 // lists.
 func (s *agentScreen) query() client.SessionQuery {
-	return client.SessionQuery{Agent: s.agent.ID, Mine: s.mine, Active: !s.created, Limit: sessionsShown}
+	return client.SessionQuery{Space: s.space.Name, Agent: s.agent.Name, Mine: s.mine, Active: !s.created, Limit: sessionsShown}
 }
 
 func (s *agentScreen) load() tea.Cmd {
-	e, id, query := s.env, s.agent.ID, s.query()
+	e, query := s.env, s.query()
 	return func() tea.Msg {
-		agent, err := e.api.Agent(e.ctx, id)
+		agent, err := e.api.Agents(query.Space).Get(e.ctx, query.Agent)
 		if err != nil {
 			return toMsg{s, agentLoaded{err: err}}
 		}
@@ -134,10 +136,10 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		if s.deleted {
 			return nil
 		}
-		if s.confirming {
-			s.confirming = false
+		if confirmed := s.confirming; confirmed != nil {
+			s.confirming = nil
 			if shortcut(msg) == "y" {
-				return s.end()
+				return confirmed
 			}
 			return told("Kept the session.")
 		}
@@ -152,7 +154,7 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		case "t":
 			if at := s.list.index(); at >= 0 {
 				if !actsOn(s.env.me, s.shown[at]) {
-					return s.refuse("only the session's owner can rename it.")
+					return refuse("only the session's owner can rename it.")
 				}
 				return push(titleForm(s.env, s.shown[at]))
 			}
@@ -181,16 +183,14 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		case "x":
 			if at := s.list.index(); at >= 0 && s.shown[at].EndedAt == nil {
 				if !manages(s.env.me, s.shown[at]) {
-					return s.refuse("only the session's owner and administrators end it.")
+					return refuse("only the session's owner and administrators end it.")
 				}
-				s.confirming = true
+				s.confirming = s.end()
 				return asked(`End the session "` + s.shown[at].Title + `" and delete its sandbox? y ends it, any other key keeps it.`)
 			}
 		case "e":
-			if !edits(s.env.me, s.space) {
-				return func() tea.Msg {
-					return statusMsg{text: "Refused: only the space's editors change its agents.", failed: true}
-				}
+			if why := agentsKind.refusal(s.env.me, s.space, s.agent.Declared); why != "" {
+				return refuse(why)
 			}
 			return push(agentForm(s.env, s.space, s.held, s.harnesses, &s.agent, nil))
 		case "r":
@@ -198,10 +198,6 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		}
 	}
 	return nil
-}
-
-func (s *agentScreen) refuse(reason string) tea.Cmd {
-	return func() tea.Msg { return statusMsg{text: "Refused: " + reason, failed: true} }
 }
 
 // next loads the sessions after the last that the screen has.
@@ -234,16 +230,16 @@ func (s *agentScreen) follow(change spaceChange) tea.Cmd {
 	}
 	s.held.apply(*event)
 	switch {
-	case event.Agent != nil && event.Agent.ID == s.agent.ID:
+	case event.Agent != nil && event.Agent.Name == s.agent.Name:
 		usage := s.agent.Usage
 		s.agent = *event.Agent
 		if s.agent.Usage.TotalTokens == 0 {
 			// Only a fetch of the agent has its usage.
 			s.agent.Usage = usage
 		}
-	case event.Deleted != nil && event.Deleted.Kind == "agent" && event.Deleted.ID == s.agent.ID:
+	case event.Deleted != nil && event.Deleted.Kind == "agent" && event.Deleted.Name == s.agent.Name:
 		s.deleted = true
-	case event.Session != nil && event.Session.AgentID == s.agent.ID && (!s.mine || ownsSession(s.env.me, *event.Session)):
+	case event.Session != nil && event.Session.Agent == s.agent.Name && (!s.mine || ownsSession(s.env.me, *event.Session)):
 		// A session that the list does not have is the newest.
 		if i := slices.IndexFunc(s.sessions, func(session v1.Session) bool { return session.ID == event.Session.ID }); i >= 0 {
 			s.sessions = slices.Clone(s.sessions)
@@ -322,7 +318,21 @@ func latest(a, b time.Time) time.Time {
 	return a
 }
 
-// end ends the session under the cursor.
+// called returns what people call the agent.
+func called(a v1.Agent) string { return cmp.Or(a.DisplayName, a.Name) }
+
+// calledIn returns what people call the agent of the name, one of agents unless
+// it is deleted.
+func calledIn(agents []v1.Agent, name string) string {
+	for _, agent := range agents {
+		if agent.Name == name {
+			return called(agent)
+		}
+	}
+	return name
+}
+
+// end returns what ends the session under the cursor.
 func (s *agentScreen) end() tea.Cmd {
 	e, session := s.env, s.shown[s.list.index()]
 	return func() tea.Msg {
@@ -375,13 +385,13 @@ func (s *agentScreen) which() string {
 // hero returns the lines that tell what the agent is.
 func (s *agentScreen) hero(width int) []string {
 	a := s.agent
-	lines := []string{" " + titleStyle.Render(a.Name)}
+	lines := []string{" " + titleStyle.Render(called(a))}
 	if a.Description != "" {
 		lines = append(lines, " "+mutedStyle.Render(cut(a.Description, width-2)))
 	}
 	model := a.Harness + mutedStyle.Render(" · ") + s.held.modelOf(a)
 	if len(a.McpServers) > 0 {
-		model += mutedStyle.Render(" · MCP: ") + strings.Join(s.held.serverNames(a), ", ")
+		model += mutedStyle.Render(" · MCP: ") + strings.Join(s.held.serversOf(a), ", ")
 	}
 	lines = append(lines, " "+cut(model, width-2))
 	open, yours, awake := 0, 0, 0
@@ -415,7 +425,7 @@ func (s *agentScreen) hints() []hint {
 	switch {
 	case s.deleted:
 		return nil
-	case s.confirming:
+	case s.confirming != nil:
 		return []hint{{"y", "end it"}, {"any other key", "keep"}}
 	}
 	if s.list.filtering {
@@ -426,7 +436,7 @@ func (s *agentScreen) hints() []hint {
 		hints = append(hints, hint{"m", "mine or all"})
 	}
 	hints = append(hints, hint{"o", "order"}, hint{"t", "title"}, hint{"y", "copy ID"})
-	if edits(s.env.me, s.space) {
+	if agentsKind.refusal(s.env.me, s.space, s.agent.Declared) == "" {
 		hints = append(hints, hint{"e", "edit agent"})
 	}
 	return append(hints, hint{"r", "reload"})
@@ -440,7 +450,9 @@ func (s *agentScreen) help() []helpSection {
 	}, true)
 }
 
-func (s *agentScreen) capturing() bool { return s.confirming || s.list.filtering }
+func (s *agentScreen) capturing() bool {
+	return !s.deleted && (s.confirming != nil || s.list.filtering)
+}
 
 // titleForm is the form that retitles a session.
 func titleForm(e *env, session v1.Session) *formScreen {

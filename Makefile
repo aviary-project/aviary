@@ -424,10 +424,20 @@ INSTALL = image=$$(docker image inspect --format '{{.Id}}' $(SUPERVISOR_IMAGE)) 
 		--set-string 'supervisor.podAnnotations.aviary\.io/image-id='$$image \
 		--set-string 'stateMetrics.podAnnotations.aviary\.io/image-id='$$image
 
-# Installs Aviary with Agent Substrate, after make images, and runs make
-# gvisor. The Service host.aviary-system has the address Docker gives
-# containers for their host, and hack/kind/values.yaml makes it the
-# sandboxes' localhost, so a model provider at localhost reaches a model
+# Creates the space default by hand, unless callers sign in or only Space
+# resources make spaces. The node port takes a moment to answer.
+CREATE_SPACE = status=$$(docker exec $(CLUSTER)-control-plane curl --silent --show-error --connect-timeout 2 --retry 30 --retry-delay 1 --retry-connrefused \
+		--output /dev/null --write-out '%{http_code}' --request PUT http://$(CLUSTER)-control-plane:30080/v1/spaces/default) && \
+	case $$status in \
+		200 | 201) ;; \
+		401 | 409) echo "Declare the space default to use it: status $$status" ;; \
+		*) echo "The space default was not created: status $$status" >&2; exit 1 ;; \
+	esac
+
+# Installs Aviary with Agent Substrate, after make images, creates the space
+# default, and runs make gvisor. The Service host.aviary-system has the address
+# Docker gives containers for their host, and hack/kind/values.yaml makes it
+# the sandboxes' localhost, so a model provider at localhost reaches a model
 # server on this machine. VALUES adds values files, for example
 # make deploy VALUES=my-values.yaml
 deploy: $(CHART_SUBSTRATE)
@@ -439,6 +449,7 @@ deploy: $(CHART_SUBSTRATE)
 		$(KUBECTL) apply -f -
 	$(INSTALL) --values hack/kind/values.yaml $(addprefix --values ,$(wildcard $(HARNESS_VALUES)) $(VALUES))
 	$(KUBECTL) apply --filename hack/kind/api.yaml
+	$(CREATE_SPACE)
 	$(MAKE) gvisor
 	@echo "The API is at http://localhost:8080"
 
@@ -480,13 +491,15 @@ gvisor:
 
 START_KEYCLOAK = $(KUBECTL) apply -f hack/kind/keycloak.yaml
 ENABLE_SIGN_IN = $(KUBECTL) --namespace localhost rollout status deployment/keycloak --timeout 300s && \
+	$(KUBECTL) apply -f hack/kind/keycloak-space.yaml && \
 	$(HELM) upgrade aviary $(CHART) --namespace aviary-system --reuse-values \
 		--values hack/kind/keycloak-values.yaml --wait --timeout 10m
 
 # Installs Keycloak, with the realm of hack/kind/keycloak.yaml, at
 # http://keycloak.localhost:8081, and has the callers of the installed Aviary
-# sign in with its tokens, as hack/kind/keycloak-values.yaml says. make
-# deploy installs Aviary without sign-in again: run make keycloak after it.
+# sign in with its tokens, as hack/kind/keycloak-values.yaml says, with the
+# roles of hack/kind/keycloak-space.yaml in the space default. make deploy
+# installs Aviary without sign-in again: run make keycloak after it.
 keycloak: $(CHART_SUBSTRATE)
 	$(START_KEYCLOAK)
 	$(ENABLE_SIGN_IN)
@@ -576,6 +589,7 @@ e2e-up: $(CHART_SUBSTRATE)
 	$(ENCRYPTION)
 	$(KUBECTL) apply --filename hack/kind/api.yaml
 	$(INSTALL) --values test/e2e/values.yaml --values $(HARNESS_VALUES)
+	$(CREATE_SPACE)
 	$(MAKE) gvisor CLUSTER=$(CLUSTER) DATA=
 	$(KUBECTL) --namespace aviary-e2e rollout status deployment/mock-llm --timeout 120s
 

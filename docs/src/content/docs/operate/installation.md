@@ -31,6 +31,13 @@ before applying any must skip that check for the resources that use them.
 The chart refuses unknown values, so a misspelled key does not go
 unnoticed. [Configuration](../reference/configuration.md) lists them all.
 
+An installation begins without a [space](./spaces.md) for agents. Create one,
+or declare it:
+
+```bash
+aviary spaces create default
+```
+
 ## What it runs
 
 | Part | What it is |

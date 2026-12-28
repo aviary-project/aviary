@@ -14,12 +14,18 @@ import type {
   Versioned,
 } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
-import { editsIn } from "../../shell/roles.ts";
+import { changedBy, changes, editsIn } from "../../shell/roles.ts";
 import { Field, TextInput } from "../../ui/Field.tsx";
 import { agentsQuery } from "../agents/queries.ts";
 import { providerCheckQuery } from "./checks.ts";
-import { Form } from "./Form.tsx";
-import { latest, providerQuery, providersQuery } from "./queries.ts";
+import { Form, Inventory } from "./Form.tsx";
+import { NameField } from "./NameField.tsx";
+import {
+  latest,
+  providerQuery,
+  providersQuery,
+  storesQuery,
+} from "./queries.ts";
 import { Registry } from "./Registry.tsx";
 import { Headers, KeyField } from "./Values.tsx";
 import { Carried, Facts, Kept, View } from "./View.tsx";
@@ -29,7 +35,9 @@ import {
   headersFrom,
   headersOf,
   kindsOf,
+  misnamed,
   valueOf,
+  without,
   wrongName,
   wrongWith,
 } from "./values.ts";
@@ -41,8 +49,10 @@ export function Providers() {
   const { space } = useParams({ from: "/window/s/$space/manage/providers" });
   const { provider: chosen } = useParams({ strict: false });
   const api = useApi();
+  const me = useMe();
   // The route found the space.
-  const edits = editsIn(useMe(), useSpace()!);
+  const of = useSpace()!;
+  const edits = editsIn(me, of);
   const providers = useSuspenseQuery(providersQuery(api, space)).data;
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   return (
@@ -55,10 +65,11 @@ export function Providers() {
       items={providers}
       known={(provider) => [provider.name, provider.url]}
       chosen={chosen}
+      by={edits ? changedBy(of, "model_providers") : undefined}
       adds={
-        edits
+        changes(me, of, "model_providers")
           ? linkOptions({
-              to: "/s/$space/manage/providers/new",
+              to: "/s/$space/manage/providers/-/new",
               params: { space },
             })
           : undefined
@@ -66,7 +77,7 @@ export function Providers() {
       line={(provider) => ({
         to: linkOptions({
           to: "/s/$space/manage/providers/$provider",
-          params: { space, provider: provider.id },
+          params: { space, provider: provider.name },
         }),
         glyph: Cpu,
         where: provider.url,
@@ -79,7 +90,7 @@ export function Providers() {
 }
 
 function usersOf(provider: Provider, agents: Agent[]): Agent[] {
-  return agents.filter((agent) => agent.provider === provider.id);
+  return agents.filter((agent) => agent.provider === provider.name);
 }
 
 // A provider that is not registered yet, for the person to fill in.
@@ -95,16 +106,17 @@ export function OneProvider() {
     from: "/window/s/$space/manage/providers/$provider",
   });
   const api = useApi();
-  const read = useSuspenseQuery(providerQuery(api, provider));
+  const read = useSuspenseQuery(providerQuery(api, space, provider));
   const listed = useSuspenseQuery(providersQuery(api, space));
+  const me = useMe();
   // The route found the space.
-  const edits = editsIn(useMe(), useSpace()!);
-  if (edits) {
+  const of = useSpace()!;
+  const now = latest(listed, read);
+  if (changes(me, of, "model_providers", now ?? read.data.value)) {
     return (
       <ProviderForm key={`${provider}:${read.data.version}`} read={read.data} />
     );
   }
-  const now = latest(listed, read);
   // It was deleted while it was read.
   if (!now) throw notFound();
   return <ProviderView provider={now} />;
@@ -114,7 +126,10 @@ export function OneProvider() {
 // it carry.
 function ProviderView({ provider }: { provider: Provider }) {
   const navigate = useNavigate();
-  const agents = useSuspenseQuery(agentsQuery(useApi(), provider.space)).data;
+  const api = useApi();
+  const agents = useSuspenseQuery(agentsQuery(api, provider.space)).data;
+  const space = useSpace()!;
+  const edits = editsIn(useMe(), space);
   return (
     <View
       title={provider.name}
@@ -125,8 +140,16 @@ function ProviderView({ provider }: { provider: Provider }) {
         })
       }
       users={usersOf(provider, agents)}
-      id={provider.id}
       at={provider.updated_at}
+      by={edits ? changedBy(space, "model_providers", provider) : undefined}
+      over={
+        edits && (
+          <Inventory
+            listed="models"
+            stored={providerCheckQuery(api, provider)}
+          />
+        )
+      }
     >
       <dt>URL</dt>
       <dd>
@@ -144,7 +167,8 @@ function ProviderView({ provider }: { provider: Provider }) {
   );
 }
 
-// The form of a provider: its name, where it is, its key and its headers.
+// The form of a provider: the name of a new one, where it is, its key and its
+// headers.
 function ProviderForm({ read }: { read?: Versioned<Provider> }) {
   // The route found the space.
   const space = useSpace()!;
@@ -154,14 +178,14 @@ function ProviderForm({ read }: { read?: Versioned<Provider> }) {
   const was = read?.value;
   const agents = useSuspenseQuery(agentsQuery(api, space.name)).data;
   const users = was ? usersOf(was, agents) : [];
-  const store = space.secret_provider !== undefined;
+  const stores = useSuspenseQuery(storesQuery(api, space.name)).data;
+  const providers = useSuspenseQuery(providersQuery(api, space.name)).data;
 
   const [name, setName] = useState(was?.name ?? "");
   const [url, setUrl] = useState(was?.url ?? "");
   const [key, setKey] = useState(() => filledOf(was?.api_key, was?.auth));
   const [headers, setHeaders] = useState(() => headersOf(was?.headers));
   const draft: ProviderDraft = {
-    ...(!was && { space: space.name }),
     name: name.trim(),
     url: url.trim(),
     headers: headersFrom(headers),
@@ -169,9 +193,10 @@ function ProviderForm({ read }: { read?: Versioned<Provider> }) {
     ...(key.kind === "sender" && { auth: "user_token" }),
   };
   const wrong = {
-    name: name.trim() ? undefined : "Give a name",
+    name: was ? undefined : misnamed(name, providers),
     url: url.trim() ? undefined : "Give a URL",
   };
+  const kept = api.providers(space.name);
   const listed = () =>
     queryClient.invalidateQueries({ queryKey: ["providers", space.name] });
   return (
@@ -188,19 +213,18 @@ function ProviderForm({ read }: { read?: Versioned<Provider> }) {
       }
       listed="models"
       stored={was && providerCheckQuery(api, was)}
-      // One that is kept is checked with the values that it keeps.
-      check={() => api.checkProvider({ ...draft, ...(was && { id: was.id }) })}
+      check={() => kept.checkDraft(draft)}
       save={async () => {
-        const saved = was
-          ? await api.replaceProvider(was.id, draft, read.version)
-          : await api.registerProvider(draft);
+        const saved = await (was
+          ? kept.replace(draft, read.version)
+          : kept.register(draft));
         await listed();
         return saved;
       }}
       remove={
         was &&
         (async () => {
-          await api.deleteProvider(was.id);
+          await kept.delete(was.name, read.version);
           await listed();
         })
       }
@@ -208,7 +232,7 @@ function ProviderForm({ read }: { read?: Versioned<Provider> }) {
         was &&
         (() =>
           queryClient.fetchQuery({
-            ...providerQuery(api, was.id),
+            ...providerQuery(api, space.name, was.name),
             staleTime: 0,
           }))
       }
@@ -218,27 +242,26 @@ function ProviderForm({ read }: { read?: Versioned<Provider> }) {
           params: { space: space.name },
         })
       }
-      toOne={(id) =>
+      toOne={(provider) =>
         navigate({
           to: "/s/$space/manage/providers/$provider",
-          params: { space: space.name, provider: id },
+          params: { space: space.name, provider },
         })
       }
-      users={users}
       // An agent's model is a provider's.
-      blocked={users.length > 0}
-      removing="Its key and headers go with it."
+      removing={`${without(users, "fail")} Its key and headers go with it.`}
     >
       {(tried) => (
         <>
-          <Field name="Name" wrong={tried ? wrong.name : undefined}>
-            <TextInput
-              aria-invalid={(tried && !!wrong.name) || undefined}
-              placeholder="e.g. openai"
+          {!was && (
+            <NameField
               value={name}
-              onChange={({ currentTarget }) => setName(currentTarget.value)}
+              onChange={setName}
+              wrong={tried ? wrong.name : undefined}
+              placeholder="e.g. openai"
+              note="What agents name it by"
             />
-          </Field>
+          )}
           <Field
             name="URL"
             wrong={tried ? wrong.url : undefined}
@@ -256,17 +279,17 @@ function ProviderForm({ read }: { read?: Versioned<Provider> }) {
             onChange={setKey}
             was={was && filledOf(was.api_key, was.auth).kind}
             moved={!!was && url.trim() !== was.url}
-            store={store}
+            stores={stores}
             tried={tried}
           />
           <Headers
             headers={headers}
             onChange={setHeaders}
             were={kindsOf(was?.headers)}
-            store={store}
+            stores={stores}
             tried={tried}
           />
-          {was && <Facts users={users} id={was.id} at={was.updated_at} />}
+          {was && <Facts users={users} at={was.updated_at} />}
         </>
       )}
     </Form>

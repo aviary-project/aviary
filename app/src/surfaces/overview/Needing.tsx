@@ -41,12 +41,12 @@ export function Needing({
       </header>
       <ul className={styles.needs}>
         {shown.map((session, at) => {
-          const agent = names.get(session.agent_id) ?? "Unknown agent";
+          const agent = names.get(session.agent) ?? session.agent;
           return (
             // One that moves takes no press for a moment, like a new one.
             <li key={`${at} ${session.id}`}>
               <div className={styles.of}>
-                <Mark name={agent} size={18} />
+                <Mark name={session.agent} size={18} />
                 <span>
                   <Link
                     to="/s/$space/chat/$session"

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -25,9 +26,13 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/coder/websocket"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
 
 	v1 "aviary/api/v1"
 )
@@ -75,6 +80,7 @@ func TestAviary(t *testing.T) {
 			"a sandbox reaches only the hosts that it may": egress,
 			"a turn is cancelled":                          cancel,
 			"a failed turn says why":                       failure,
+			"a turn keeps its model provider":              keepsProvider,
 			"a session is ended":                           ended,
 			"a client follows a turn again":                resubscribes,
 			"the CLI talks to an agent":                    commandLine,
@@ -116,9 +122,10 @@ func unique(prefix string) string {
 // than a turn waits for it, so the first turns are retried until one of each
 // harness completes.
 func installation(t *testing.T) {
-	if count := len(pods(t, system, "app.kubernetes.io/name=aviary,app.kubernetes.io/component=supervisor")); count != 2 {
-		t.Fatalf("the installation runs %d Supervisors, want 2; run `make e2e-up` to install Aviary", count)
-	}
+	// One that an update has just replaced may still be going.
+	eventually(t, time.Minute, "the installation does not run 2 Supervisors: run `make e2e-up` to install Aviary", func() bool {
+		return len(pods(t, system, "app.kubernetes.io/name=aviary,app.kubernetes.io/component=supervisor")) == 2
+	})
 	for _, harness := range harnesses {
 		t.Run(harness, func(t *testing.T) {
 			t.Parallel()
@@ -182,7 +189,7 @@ func continues(t *testing.T, harness string) {
 func files(t *testing.T) {
 	agent := agentOf(t, harnesses[0])
 	content := unique("content")
-	upload, err := http.NewRequestWithContext(ctx, "POST", apiURL+"/v1/agents/"+agent+"/files?name=notes.txt", strings.NewReader(content))
+	upload, err := http.NewRequestWithContext(ctx, "POST", apiURL+"/v1"+agent+"/files?name=notes.txt", strings.NewReader(content))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,20 +578,20 @@ func stored(t *testing.T) {
 func mcpServers(t *testing.T, harness string) {
 	probe, word := unique("probe"), unique("word")
 	key := "Bearer " + mockKey
-	web := create(t, "/v1/mcp-servers", v1.McpServer{
-		Name: "web", Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
+	web := create(t, "default", "mcp-servers", "web", v1.McpServer{
+		Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
 		Headers: []v1.Header{{Name: "authorization", Credential: *secret(key)}, {Name: "x-probe", Credential: v1.Credential{Value: probe}}},
 	})
-	local := create(t, "/v1/mcp-servers", v1.McpServer{
-		Name: "local", Transport: v1.TransportStdio, Command: "uvx",
+	local := create(t, "default", "mcp-servers", "local", v1.McpServer{
+		Transport: v1.TransportStdio, Command: "uvx",
 		Args: []string{"--no-index", "--with", probeURL, "python", "-m", "aviary_probe.mcp"},
 		Env:  map[string]string{"PROBE_WORD": word},
 	})
 	c := talk(t, agentOf(t, harness, func(a *v1.Agent) { a.McpServers = []string{web, local} }))
-	if heard := c.run(`use web headers {"names": ["x-probe"]}`); !strings.Contains(heard.said(), "x-probe: "+probe) {
+	if heard := c.run("use " + web + ` headers {"names": ["x-probe"]}`); !strings.Contains(heard.said(), "x-probe: "+probe) {
 		t.Errorf("the server over HTTP did not get the header: said %q", heard.said())
 	}
-	if heard := c.run(`use local variables {"names": ["PROBE_WORD"]}`); !strings.Contains(heard.said(), "PROBE_WORD: "+word) {
+	if heard := c.run("use " + local + ` variables {"names": ["PROBE_WORD"]}`); !strings.Contains(heard.said(), "PROBE_WORD: "+word) {
 		t.Errorf("the server over stdio did not get its environment: said %q", heard.said())
 	}
 	environment := c.run("run env")
@@ -599,12 +606,12 @@ func mcpServers(t *testing.T, harness string) {
 // servers that are on.
 func sessionMcpServers(t *testing.T, harness string) {
 	probe := unique("probe")
-	web := create(t, "/v1/mcp-servers", v1.McpServer{
-		Name: "web", Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
+	web := create(t, "default", "mcp-servers", "web", v1.McpServer{
+		Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
 		Headers: []v1.Header{{Name: "authorization", Credential: *secret("Bearer " + mockKey)}, {Name: "x-probe", Credential: v1.Credential{Value: probe}}},
 	})
 	c := talk(t, agentOf(t, harness))
-	use := `use web headers {"names": ["x-probe"]}`
+	use := "use " + web + ` headers {"names": ["x-probe"]}`
 	if without := c.run(use); strings.Contains(without.said(), probe) {
 		t.Fatalf("the session reached the server before it turned it on: said %q", without.said())
 	}
@@ -616,7 +623,7 @@ func sessionMcpServers(t *testing.T, harness string) {
 		}
 	}
 	turn(true)
-	toldOf(t, told, "session", `"id":"`+web+`"`)
+	toldOf(t, told, "session", `"mcp_servers":["`+web+`"]`)
 	if with := c.run(use); !strings.Contains(with.said(), "x-probe: "+probe) {
 		t.Errorf("the server that the session turned on did not get its header: said %q", with.said())
 	}
@@ -632,7 +639,7 @@ func sessionMcpServers(t *testing.T, harness string) {
 func follows(t *testing.T) {
 	space := follow(t, "/v1/spaces/default/events")
 	agent := agentOf(t, harnesses[0])
-	toldOf(t, space, "agent", `"id":"`+agent+`"`)
+	toldOf(t, space, "agent", `"name":"`+path.Base(agent)+`"`)
 	c := talk(t, agent)
 	c.run("say hello")
 	toldOf(t, space, "session", `"id":"`+c.session+`"`)
@@ -676,24 +683,24 @@ func egress(t *testing.T) {
 		}
 		return false
 	})
-	if logged["session"] != c.session || logged["agent"] != agent || logged["space"] != "default" {
+	if logged["session"] != c.session || logged["agent"] != path.Base(agent) || logged["space"] != "default" {
 		t.Errorf("the log of the request = %v, want the session %s, the agent %s and the space default", logged, c.session, agent)
 	}
 }
 
 // The instructions that have the agent call the API from its sandbox, at the
-// address of the agents that it is given, and print the response: a message
-// to the agent that follows, with the placeholder that the egress gateway
-// replaces with the sandbox's token; the list of agents under /v1, with it;
-// and the card of the agent that follows, without it.
+// address that it is given, and print the response: a message to the agent whose
+// path follows, with the placeholder that the egress gateway replaces with the
+// sandbox's token; the list of agents under /v1, with it; and the card of the
+// agent whose path follows, without it.
 const (
-	call = `run node -e "fetch(process.env.AVIARY_A2A_URL + '/' + process.argv[1], {method: 'POST', ` +
+	call = `run node -e "fetch(process.env.AVIARY_A2A_URL + process.argv[1], {method: 'POST', ` +
 		`headers: {'content-type': 'application/json', 'a2a-version': '1.0', authorization: 'Bearer ' + process.env.AVIARY_A2A_TOKEN}, ` +
 		`body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'SendMessage', params: {message: {messageId: 'call-' + Date.now(), role: 'ROLE_USER', parts: [{text: 'say pong'}]}}})})` +
 		`.then(r => r.text().then(b => console.log('status', r.status, b)), e => console.log('failed', e.message))" `
-	listAgents = `run node -e "fetch(process.env.AVIARY_A2A_URL.replace('/a2a/agents', '/v1/agents'), {headers: {authorization: 'Bearer ' + process.env.AVIARY_A2A_TOKEN}})` +
+	listAgents = `run node -e "fetch(process.env.AVIARY_A2A_URL.replace(/a2a$/, 'v1/spaces/default/agents'), {headers: {authorization: 'Bearer ' + process.env.AVIARY_A2A_TOKEN}})` +
 		`.then(r => console.log('status', r.status), e => console.log('failed', e.message))"`
-	tokenless = `run node -e "fetch(process.env.AVIARY_A2A_URL + '/' + process.argv[1] + '/.well-known/agent-card.json')` +
+	tokenless = `run node -e "fetch(process.env.AVIARY_A2A_URL + process.argv[1] + '/.well-known/agent-card.json')` +
 		`.then(r => console.log('status', r.status), e => console.log('failed', e.message))" `
 )
 
@@ -713,7 +720,7 @@ func agentCalls(t *testing.T, harness string) {
 	if status := request(t, "GET", "/v1/sessions/"+c.session+"/calls", "", &made); status != http.StatusOK || len(made.Calls) != 1 {
 		t.Fatalf("the calls that the session's agent made: status %d, %+v, want one", status, made)
 	}
-	if turn, opened := made.Calls[0].Turn, made.Calls[0].Session; turn.ParentTurn != calling.ID || opened.AgentID != callee ||
+	if turn, opened := made.Calls[0].Turn, made.Calls[0].Session; turn.ParentTurn != calling.ID || agentPath(opened.Space, opened.Agent) != callee ||
 		opened.ParentSession != c.session || opened.RootSession != c.session {
 		t.Errorf("the turn %s called %+v in %+v, want a turn of its own in a session with %s as its parent and its root", calling.ID, turn, opened, c.session)
 	}
@@ -734,7 +741,7 @@ func onlyCalls(t *testing.T) {
 
 	const delegate = `run node -e "(async () => {for (let id = 0; id < 4; id++) {` +
 		`const message = {messageId: 'child-' + id, contextId: process.argv[2], role: 'ROLE_USER', parts: [{text: 'say child'}]};` +
-		`const reply = await fetch(process.env.AVIARY_A2A_URL + '/' + process.argv[1], {method: 'POST', ` +
+		`const reply = await fetch(process.env.AVIARY_A2A_URL + process.argv[1], {method: 'POST', ` +
 		`headers: {'content-type': 'application/json', 'a2a-version': '1.0', authorization: 'Bearer ' + process.env.AVIARY_A2A_TOKEN}, ` +
 		`body: JSON.stringify({jsonrpc: '2.0', id, method: 'SendMessage', params: {message, configuration: {returnImmediately: id > 0}}})});` +
 		`const body = await reply.json(); if (body.error) console.log('refused', id, JSON.stringify(body.error))}})()" `
@@ -773,6 +780,27 @@ func failure(t *testing.T) {
 		t.Errorf("the turn ended as %s %v, want failed with harness_error", failed.State, failed.Failure)
 	}
 	c.run("say again")
+}
+
+// A turn goes on with the model provider with which it began when its agent
+// gets another, which the next turn uses.
+func keepsProvider(t *testing.T) {
+	agent := agentOf(t, harnesses[0])
+	c := talk(t, agent)
+	// The model is asked again once the command has ended.
+	task := c.send("run sleep 5 && echo done")
+	eventually(t, patience, "the turn did not run its command", func() bool {
+		read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task.ID})
+		return err == nil && turnOf(t, read).tools() != ""
+	})
+	// The model server refuses the key of the new provider.
+	change(t, agent, func(a *v1.Agent) { a.Provider = provider(t, a.Space, "a wrong key") })
+	if turn := c.end(task.ID); turn.State != "completed" || !strings.Contains(turn.said(), "done") {
+		t.Errorf("the turn ended as %s %v and said %q, want it to go on with its provider", turn.State, turn.Failure, turn.said())
+	}
+	if next := c.end(c.send("say hello").ID); next.State != "failed" {
+		t.Errorf("the next turn ended as %s and said %q, want the new provider's key refused", next.State, next.said())
+	}
 }
 
 func ended(t *testing.T) {
@@ -826,18 +854,21 @@ func resubscribes(t *testing.T) {
 	}
 }
 
-// The CLI registers an agent, talks to it, runs commands in its session's
-// sandbox and copies a folder out of it.
+// The CLI makes a space, registers an agent in it, talks to the agent, runs
+// commands in its session's sandbox, copies a folder out of it, and deletes the
+// space.
 func commandLine(t *testing.T) {
 	command := filepath.Join(t.TempDir(), "aviary")
 	build := exec.Command("go", "build", "-o", command, "aviary/cli")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the CLI: %v: %s", err, out)
 	}
+	team := unique("team")
+	environment := append(os.Environ(), "AVIARY_SERVER=", "AVIARY_SPACE="+team)
 	aviary := func(args ...string) string {
 		t.Helper()
 		run := exec.CommandContext(context.WithoutCancel(ctx), command, append([]string{"--server", apiURL}, args...)...)
-		run.Env = append(os.Environ(), "AVIARY_SERVER=")
+		run.Env = environment
 		out, err := run.Output()
 		if err != nil {
 			var stderr []byte
@@ -852,9 +883,11 @@ func commandLine(t *testing.T) {
 	if err := os.WriteFile(key, []byte(mockKey+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	aviary("spaces", "create", team)
+	t.Cleanup(func() { request(t, "DELETE", "/v1/spaces/"+team, "", nil) })
 	name := unique("cli")
-	aviary("providers", "create", "--name", name, "--url", mockURL, "--api-key-file", key)
-	agent := strings.TrimSpace(aviary("agents", "create", "--name", name, "--harness", harnesses[0], "--provider", name, "--model", "mock", "-o", "yaml"))
+	aviary("providers", "create", name, "--url", mockURL, "--api-key-file", key)
+	agent := strings.TrimSpace(aviary("agents", "create", name, "--harness", harnesses[0], "--provider", name, "--model", "mock", "-o", "yaml"))
 	if !strings.Contains(agent, "name: "+name) {
 		t.Fatalf("created agent = %s", agent)
 	}
@@ -887,7 +920,7 @@ func commandLine(t *testing.T) {
 		t.Errorf("a confined command printed %q", ran)
 	}
 	shell := exec.CommandContext(context.WithoutCancel(ctx), command, "--server", apiURL, "shell", session, "--", "sh", "-c", "cat; exit 3")
-	shell.Env = append(os.Environ(), "AVIARY_SERVER=")
+	shell.Env = environment
 	shell.Stdin = strings.NewReader("typed")
 	var exited *exec.ExitError
 	if out, err := shell.Output(); string(out) != "typed" || !errors.As(err, &exited) || exited.ExitCode() != 3 {
@@ -904,6 +937,10 @@ func commandLine(t *testing.T) {
 		t.Errorf("cp copied %q and %q, and the link (%v)", a, b, link)
 	}
 	aviary("sessions", "delete", session)
+	aviary("spaces", "delete", team)
+	if left := aviary("spaces", "list"); strings.Contains(left, team) {
+		t.Errorf("the deleted space is still listed:\n%s", left)
+	}
 }
 
 // A command in a terminal wakes up the sandbox of a session that sleeps, and
@@ -1110,35 +1147,132 @@ func workspace(t *testing.T) {
 	}
 }
 
-// space is the resource of the Space resources.
-var space = schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: "spaces"}
-
-// A Space makes a space, whose agents' sessions run, sleep and wake in its
-// atespace. Deleting the Space deletes its agents and ends their sessions.
-func spacesFollowDeclarations(t *testing.T) {
-	ctx := context.Background()
-	name := unique("team")
-	declared := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "aviary.io/v1alpha1", "kind": "Space",
-		"metadata": map[string]any{"name": name}, "spec": map[string]any{},
-	}}
-	spaces := resources.Resource(space).Namespace(system)
-	if _, err := spaces.Create(ctx, declared, metav1.CreateOptions{}); err != nil {
+// declare makes a namespace with a Space, which declares the space of the
+// namespace's name. ready is as that of apply.
+func declare(t *testing.T, name string) (ready func() (status, message string)) {
+	t.Helper()
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	if _, err := cluster.CoreV1().Namespaces().Create(ctx, namespace, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = spaces.Delete(context.Background(), name, metav1.DeleteOptions{}) })
-	eventually(t, time.Minute, "the Space did not become ready", func() bool {
-		read, err := spaces.Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			return false
-		}
-		atespace, _, _ := unstructured.NestedString(read.Object, "status", "atespace")
-		return strings.HasPrefix(atespace, name+"-")
-	})
+	t.Cleanup(func() { _ = cluster.CoreV1().Namespaces().Delete(context.Background(), name, metav1.DeleteOptions{}) })
+	// A namespace declares one space.
+	if _, err := resource(name, "Space", name, nil); !apierrors.IsInvalid(err) {
+		t.Fatalf("a Space that is not named space: %v, want the cluster to refuse it", err)
+	}
+	return apply(t, name, "Space", "space", map[string]any{})
+}
 
-	model := create(t, "/v1/providers", v1.Provider{Space: name, Name: "mock", URL: mockURL, APIKey: secret(mockKey)})
-	agent := agentOf(t, harnesses[0], func(agent *v1.Agent) { agent.Space, agent.Provider = name, model })
+// apply makes the resource of the kind in the namespace. ready returns the status
+// and the message of the resource's condition Ready.
+func apply(t *testing.T, namespace, kind, name string, spec map[string]any) (ready func() (status, message string)) {
+	t.Helper()
+	made, err := resource(namespace, kind, name, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() (string, string) {
+		t.Helper()
+		read, err := made.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conditions, _, _ := unstructured.NestedSlice(read.Object, "status", "conditions")
+		for _, condition := range conditions {
+			if fields, _ := condition.(map[string]any); fields["type"] == "Ready" {
+				return fmt.Sprint(fields["status"]), fmt.Sprint(fields["message"])
+			}
+		}
+		return "", ""
+	}
+}
+
+// resource makes the resource of the kind in the namespace, and returns the
+// resources of its kind there.
+func resource(namespace, kind, name string, spec map[string]any) (dynamic.ResourceInterface, error) {
+	of := resources.Resource(schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: strings.ToLower(kind) + "s"}).Namespace(namespace)
+	_, err := of.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "aviary.io/v1alpha1", "kind": kind, "metadata": map[string]any{"name": name}, "spec": spec,
+	}}, metav1.CreateOptions{})
+	return of, err
+}
+
+// becomesReady waits until the resource of ready is ready.
+func becomesReady(t *testing.T, what string, ready func() (status, message string)) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		status, why := ready()
+		if status == "True" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not become ready: %s", what, why)
+		}
+	}
+}
+
+// secretIn puts the Secret into the namespace, and lets the Supervisors read those
+// that are there.
+func secretIn(t *testing.T, namespace, name string, data map[string]string) {
+	t.Helper()
+	if _, err := cluster.CoreV1().Secrets(namespace).Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name}, StringData: data,
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cluster.RbacV1().RoleBindings(namespace).Create(ctx, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "aviary-secrets"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "aviary-secrets"},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "aviary-supervisor", Namespace: system}},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The resources of a namespace declare a space with all that is in it. Its agent
+// works with the model provider and the MCP server that they declare, whose key and
+// header are in a Secret there, and its sessions run, sleep and wake in the space's
+// atespace. Deleting the namespace deletes the space's agents and ends their
+// sessions, and the namespace goes once a Supervisor has seen to that.
+func spacesFollowDeclarations(t *testing.T) {
+	ctx := context.Background()
+	name, probe := unique("team"), unique("probe")
+	becomesReady(t, "the Space", declare(t, name))
+	inSecret := func(key string) map[string]any { return map[string]any{"name": "endpoints", "key": key} }
+	spec := map[string]any{"harness": harnesses[0], "provider": "mock", "model": "mock", "mcpServers": []any{"web"}}
+	ready := apply(t, name, "Agent", "reviewer", spec)
+	eventually(t, time.Minute, "the Agent did not say that its provider and its server are missing", func() bool {
+		_, message := ready()
+		return message == "the space has no model provider mock, no MCP server web"
+	})
+	secretIn(t, name, "endpoints", map[string]string{"model": mockKey, "authorization": "Bearer " + mockKey, "probe": probe})
+	apply(t, name, "ModelProvider", "mock", map[string]any{"url": mockURL, "apiKey": map[string]any{"secretRef": inSecret("model")}})
+	apply(t, name, "MCPServer", "web", map[string]any{"http": map[string]any{"url": "http://" + mcpHost + "/mcp", "headers": []any{
+		map[string]any{"name": "Authorization", "secretRef": inSecret("authorization")}, map[string]any{"name": "X-Probe", "secretRef": inSecret("probe")},
+	}}})
+	becomesReady(t, "the Agent", ready)
+
+	agent := agentPath(name, "reviewer")
 	c := talk(t, agent)
+	if heard := c.run(`use web headers {"names": ["x-probe"]}`); !strings.Contains(heard.said(), "x-probe: "+probe) {
+		t.Fatalf("the MCP server was not sent the value in the Secret: said %q", heard.said())
+	}
+	if status := request(t, "DELETE", "/v1"+agent, "", nil); status != http.StatusConflict {
+		t.Errorf("DELETE of the declared agent: status %d, want 409", status)
+	}
+	// People change by hand only what the Space leaves to them.
+	spaces := resources.Resource(schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: "spaces"}).Namespace(name)
+	for editable, refused := range map[string]bool{`["agents"]`: true, `["Agent"]`: false} {
+		if _, err := spaces.Patch(ctx, "space", types.MergePatchType, []byte(`{"spec": {"editable": `+editable+`}}`), metav1.PatchOptions{}); apierrors.IsInvalid(err) != refused {
+			t.Fatalf("a Space with editable %s: %v, want it refused: %t", editable, err, refused)
+		}
+	}
+	eventually(t, time.Minute, "the space's providers can still be changed by hand", func() bool {
+		return request(t, "PUT", "/v1/spaces/"+name+"/model-providers/by-hand", `{"url": "`+mockURL+`"}`, nil) == http.StatusConflict
+	})
+	if status := request(t, "PUT", "/v1"+agentPath(name, "by-hand"), `{"harness": "`+harnesses[0]+`", "provider": "mock", "model": "mock"}`, nil); status != http.StatusCreated {
+		t.Errorf("PUT of an agent by hand: status %d, want 201", status)
+	}
 	said := "say " + unique("before")
 	if answered := c.run(said); !strings.Contains(answered.said(), strings.TrimPrefix(said, "say ")) {
 		t.Fatalf("the agent of the space said %q", answered.said())
@@ -1150,15 +1284,20 @@ func spacesFollowDeclarations(t *testing.T) {
 		t.Errorf("the session of the space did not recall its turn before it slept: said %q", recalled.said())
 	}
 
-	if err := spaces.Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+	namespaces := cluster.CoreV1().Namespaces()
+	if err := namespaces.Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, time.Minute, "the agent of the deleted space is not deleted", func() bool {
-		return request(t, "GET", "/v1/agents/"+agent, "", nil) == http.StatusNotFound
+	eventually(t, time.Minute, "the deleted namespace is still there", func() bool {
+		_, err := namespaces.Get(ctx, name, metav1.GetOptions{})
+		return apierrors.IsNotFound(err)
 	})
-	if session := sessionOf(t, c.session); session.EndedAt == nil {
-		t.Errorf("the session of the deleted space = %+v, want it ended", session)
+	if status := request(t, "GET", "/v1"+agent, "", nil); status != http.StatusNotFound {
+		t.Errorf("GET the agent of the deleted space: status %d, want 404", status)
 	}
+	eventually(t, time.Minute, "the session of the deleted space did not end", func() bool {
+		return sessionOf(t, c.session).EndedAt != nil
+	})
 	var listed v1.Spaces
 	request(t, "GET", "/v1/spaces", "", &listed)
 	for _, listed := range listed.Spaces {
@@ -1168,9 +1307,9 @@ func spacesFollowDeclarations(t *testing.T) {
 	}
 }
 
-// A Space's secret store, OpenBao with its token in a Secret, gives the
-// values of its space by their keys: a header of an MCP server that names
-// one carries its value.
+// A SecretStore, OpenBao with its token in a Secret that a RoleBinding lets the
+// Supervisors read, gives the values of its space by their keys: a header of an
+// MCP server that names one carries its value.
 func secretStore(t *testing.T) {
 	name, value := unique("vault"), unique("region")
 	root, err := cluster.CoreV1().Secrets("openbao").Get(ctx, "openbao-root", metav1.GetOptions{})
@@ -1184,49 +1323,28 @@ func secretStore(t *testing.T) {
 	if err := put.Do(ctx).Error(); err != nil {
 		t.Fatalf("put the value into OpenBao: %v", err)
 	}
-	secrets := cluster.CoreV1().Secrets(system)
-	if _, err := secrets.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name}, StringData: map[string]string{"token": token}}, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = secrets.Delete(context.Background(), name, metav1.DeleteOptions{}) })
-	spaces := resources.Resource(space).Namespace(system)
-	declared := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "aviary.io/v1alpha1", "kind": "Space", "metadata": map[string]any{"name": name},
-		"spec": map[string]any{"secretProvider": map[string]any{"vault": map[string]any{
-			"address": "http://openbao.openbao.svc.cluster.local:8200", "path": "e2e/" + name,
-			"token": map[string]any{"secretRef": map[string]any{"name": name, "key": "token"}},
-		}}},
-	}}
-	if _, err := spaces.Create(ctx, declared, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = spaces.Delete(context.Background(), name, metav1.DeleteOptions{}) })
-	eventually(t, time.Minute, "the Space did not read its secret store", func() bool {
-		read, err := spaces.Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		conditions, _, _ := unstructured.NestedSlice(read.Object, "status", "conditions")
-		ready := map[string]bool{}
-		for _, condition := range conditions {
-			if fields, _ := condition.(map[string]any); fields["status"] == "True" {
-				ready[fmt.Sprint(fields["type"])] = true
-			}
-		}
-		return ready["Ready"] && ready["SecretProviderReady"]
+	declare(t, name)
+	ready := apply(t, name, "SecretStore", "openbao", map[string]any{"vault": map[string]any{
+		"address": "http://openbao.openbao.svc.cluster.local:8200", "path": "e2e/" + name,
+		"token": map[string]any{"secretRef": map[string]any{"name": "openbao", "key": "token"}},
+	}})
+	eventually(t, time.Minute, "the SecretStore did not say that the Supervisors may not read its Secret", func() bool {
+		_, message := ready()
+		return strings.Contains(message, "a RoleBinding in the namespace "+name+" must let them")
 	})
+	secretIn(t, name, "openbao", map[string]string{"token": token})
+	becomesReady(t, "the SecretStore", ready)
 
-	web := create(t, "/v1/mcp-servers", v1.McpServer{
-		Space: name, Name: "web", Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
+	web := create(t, name, "mcp-servers", "web", v1.McpServer{
+		Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
 		Headers: []v1.Header{
 			{Name: "authorization", Credential: *secret("Bearer " + mockKey)},
-			{Name: "x-region", Credential: v1.Credential{Secret: &v1.Secret{Key: "region"}}},
+			{Name: "x-region", Credential: v1.Credential{StoreRef: &v1.KeyRef{Name: "openbao", Key: "region"}}},
 		},
 	})
-	model := create(t, "/v1/providers", v1.Provider{Space: name, Name: "mock", URL: mockURL, APIKey: secret(mockKey)})
-	agent := create(t, "/v1/agents", v1.Agent{Space: name, Name: "e2e vault", Harness: harnesses[0], Provider: model, Model: "mock", McpServers: []string{web}})
+	agent := agentOf(t, harnesses[0], func(agent *v1.Agent) { agent.Space, agent.McpServers = name, []string{web} })
 	c := talk(t, agent)
-	if heard := c.run(`use web headers {"names": ["x-region"]}`); !strings.Contains(heard.said(), "x-region: "+value) {
+	if heard := c.run("use " + web + ` headers {"names": ["x-region"]}`); !strings.Contains(heard.said(), "x-region: "+value) {
 		t.Errorf("the MCP server was not sent the value in the secret store: said %q", heard.said())
 	}
 }

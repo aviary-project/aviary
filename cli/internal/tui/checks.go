@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	v1 "aviary/api/v1"
+	"aviary/cli/internal/client"
 )
 
 // checkWait is how long a check of a model provider or an MCP server may
@@ -21,13 +22,13 @@ const checkWait = 15 * time.Second
 // checks are the checks of a space's model providers and MCP servers at
 // URLs, which begin together, each told when it ends.
 type checks struct {
-	// of is the check of each provider and server by ID. It does not change
-	// once the checks begin.
-	of map[string]*checking
-	// ends takes the ID of each check as it ends. pending counts the ends
-	// that the screen has not read, and ended those that it has: a form binds
-	// its options to ended, which changes as a check ends.
-	ends    chan string
+	// providers and servers are the checks by the names of what they check.
+	// They do not change once the checks begin.
+	providers, servers map[string]*checking
+	// ends tells of each check as it ends. pending counts the ends that the
+	// screen has not read, and ended those that it has: a form binds its
+	// options to ended, which changes as a check ends.
+	ends    chan struct{}
 	pending int
 	ended   int
 }
@@ -42,39 +43,42 @@ type checking struct {
 // checkEnded tells a screen that one of its checks ended.
 type checkEnded struct{}
 
-// checkProvider checks the provider within the time that a check may take.
-func checkProvider(e *env, provider v1.Provider) (v1.Check, error) {
+// checkNamed checks the provider or the MCP server of the name, and checkGiven one
+// that a form gives, within the time that a check may take.
+func checkNamed[T any](e *env, of client.Held[T], name string) (v1.Check, error) {
 	ctx, cancel := context.WithTimeout(e.ctx, checkWait)
 	defer cancel()
-	return e.api.CheckProvider(ctx, provider)
+	return of.Check(ctx, name)
 }
 
-// checkServer checks the MCP server within the time that a check may take.
-func checkServer(e *env, server v1.McpServer) (v1.Check, error) {
+func checkGiven[T any](e *env, of client.Held[T], given T) (v1.Check, error) {
 	ctx, cancel := context.WithTimeout(e.ctx, checkWait)
 	defer cancel()
-	return e.api.CheckMcpServer(ctx, server)
+	return of.CheckGiven(ctx, given)
 }
 
 // checkAll begins the checks of what the space holds.
 func checkAll(e *env, h held) *checks {
-	c := &checks{of: map[string]*checking{}, ends: make(chan string, len(h.providers)+len(h.servers))}
-	begin := func(id string, check func() (v1.Check, error)) {
+	c := &checks{
+		providers: map[string]*checking{}, servers: map[string]*checking{},
+		ends: make(chan struct{}, len(h.providers)+len(h.servers)),
+	}
+	begin := func(check func() (v1.Check, error)) *checking {
 		one := &checking{done: make(chan struct{})}
-		c.of[id] = one
 		c.pending++
 		go func() {
 			one.checked, one.err = check()
 			close(one.done)
-			c.ends <- id
+			c.ends <- struct{}{}
 		}()
+		return one
 	}
-	for _, provider := range h.providers {
-		begin(provider.ID, func() (v1.Check, error) { return checkProvider(e, provider) })
+	for _, p := range h.providers {
+		c.providers[p.Name] = begin(func() (v1.Check, error) { return checkNamed(e, e.api.Providers(p.Space), p.Name) })
 	}
-	for _, server := range h.servers {
-		if server.Transport == v1.TransportHTTP {
-			begin(server.ID, func() (v1.Check, error) { return checkServer(e, server) })
+	for _, s := range h.servers {
+		if s.Transport == v1.TransportHTTP {
+			c.servers[s.Name] = begin(func() (v1.Check, error) { return checkNamed(e, e.api.McpServers(s.Space), s.Name) })
 		}
 	}
 	return c
@@ -100,26 +104,25 @@ func (c *checks) took(to screen) tea.Cmd {
 	return c.wait(to)
 }
 
-// result returns the check of the ID if it has ended. It reports whether
-// there is a check of the ID, and whether it has ended.
-func (c *checks) result(id string) (checked v1.Check, err error, found, done bool) {
-	one := c.of[id]
-	if one == nil {
+// result returns what the check found if it has ended. It reports whether there
+// is a check, and whether it has ended.
+func (c *checking) result() (checked v1.Check, err error, found, done bool) {
+	if c == nil {
 		return v1.Check{}, nil, false, false
 	}
 	select {
-	case <-one.done:
-		return one.checked, one.err, true, true
+	case <-c.done:
+		return c.checked, c.err, true, true
 	default:
 		return v1.Check{}, nil, true, false
 	}
 }
 
-// label says in short what the check of the ID found: whether the endpoint
-// answered, and how many of the items it lists, or, in amber, that it lists
-// none, and why where it refused to.
-func (c *checks) label(id, item string) string {
-	checked, err, found, done := c.result(id)
+// label says in short what the check found: whether the endpoint answered, and
+// how many of the items it lists, or, in amber, that it lists none, and why where
+// it refused to.
+func (c *checking) label(item string) string {
+	checked, err, found, done := c.result()
 	switch {
 	case !found:
 		return ""

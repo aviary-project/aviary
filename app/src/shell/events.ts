@@ -27,11 +27,21 @@ export function useSpaceEvents() {
         void queryClient.invalidateQueries({ queryKey, refetchType });
       }
     };
-    // What a change or the deletion of each kind leaves out of date: the
-    // providers' and the servers' values may name other keys of the secret
-    // store, and the agents name the servers that they use.
+    // What a change or the deletion of each kind leaves out of date: a
+    // change of the space can be one of its secret stores or its access rules,
+    // and what resources declare in it. The providers' and the servers' values
+    // may name other keys of the stores.
     const changed: Record<string, string[][]> = {
-      space: [["spaces"], ["me"]],
+      space: [
+        ["spaces"],
+        ["me"],
+        ["access-rules", space],
+        ["secret-stores", space],
+        ["store-check", space],
+        ["agents", space],
+        ["providers", space],
+        ["mcp-servers", space],
+      ],
       agent: [
         ["agents", space],
         ["counts", space],
@@ -39,13 +49,12 @@ export function useSpaceEvents() {
         ["recent-sessions", space],
         ["response-count", space],
       ],
-      provider: [
+      model_provider: [
         ["providers", space],
         ["store-check", space],
       ],
       mcp_server: [
         ["mcp-servers", space],
-        ["agents", space],
         ["store-check", space],
       ],
     };
@@ -93,7 +102,12 @@ export function useSpaceEvents() {
           ["agents", space],
           ["response-count", space],
         );
-        read(["providers", space], ["mcp-servers", space]);
+        read(
+          ["providers", space],
+          ["mcp-servers", space],
+          ["secret-stores", space],
+          ["access-rules", space],
+        );
       },
       told: (event) => {
         if (event.type === "session") {
@@ -104,7 +118,7 @@ export function useSpaceEvents() {
           dropSession(queryClient, event.id);
           refreshTotals();
         } else if (event.type === "deleted" && event.kind === "agent") {
-          // The agent's sessions ended with it.
+          // The agent's sessions end with it.
           read(
             ["agents", space],
             ["sessions"],
@@ -124,6 +138,9 @@ export function useSpaceEvents() {
         }
       },
       signal: aborter.signal,
+    }).then(() => {
+      // The server refuses the stream once the person does not see the space.
+      if (!aborter.signal.aborted) read(["spaces"], ["me"]);
     });
     return () => {
       clearTimeout(totals);

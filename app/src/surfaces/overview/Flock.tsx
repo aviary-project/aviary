@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import type { CSSProperties } from "react";
+import { displayName } from "../../client/api.ts";
 import { Bird } from "../../ui/Bird.tsx";
 import { Dot } from "../../ui/Dot.tsx";
 import { useWidth } from "../../ui/room.ts";
@@ -48,24 +49,24 @@ export function Flock({
         const needs = !!stats?.needs_response;
         return (
           <Link
-            key={agent.id}
+            key={agent.name}
             tabIndex={-1}
             className={styles.perch}
             style={{ "--at": at, "--nth": nth } as CSSProperties}
             to="/s/$space/agents/$agent"
-            params={{ space, agent: agent.id }}
+            params={{ space, agent: agent.name }}
           >
             <Bird name={agent.name} size={size} state={moodOf(stats, now)} />
             {named ? (
               <span className={styles.tag}>
                 <Dot state="waiting" silent />
-                <span>{agent.name}</span>
+                <span>{displayName(agent)}</span>
               </span>
             ) : (
               <>
                 {needs && <Dot state="waiting" silent />}
                 <span className={`${styles.tag} ${styles.passing}`}>
-                  <span>{agent.name}</span>
+                  <span>{displayName(agent)}</span>
                   {stats && <small>{activityLabel(stats)}</small>}
                 </span>
               </>

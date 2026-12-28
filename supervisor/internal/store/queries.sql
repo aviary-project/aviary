@@ -1,87 +1,85 @@
--- name: CreateProvider :one
-insert into providers (id, space_id, name, url, headers, api_key, api_key_sealed, api_key_ref, auth)
-values (@id, @space_id, @name, @url, sqlc.narg(headers), sqlc.narg(api_key), sqlc.narg(api_key_sealed), sqlc.narg(api_key_ref), @auth)
-returning *;
+-- name: ListProviders :many
+select * from providers where space_id = @space_id order by name;
 
 -- name: GetProvider :one
-select * from providers where id = @id;
+select * from providers where space_id = @space_id and name = @name;
 
--- name: ListProviders :many
--- Lists the providers of the space, or of every space if it is null.
-select * from providers
-where sqlc.narg(space_id)::uuid is null or space_id = sqlc.narg(space_id)
-order by created_at, id;
-
--- name: ReplaceProvider :one
--- Returns no row if the provider does not exist, or if @if_updated_at is not
--- null and the provider was last updated at another time.
-update providers set name = @name, url = @url, headers = sqlc.narg(headers), api_key = sqlc.narg(api_key),
-       api_key_sealed = sqlc.narg(api_key_sealed), api_key_ref = sqlc.narg(api_key_ref), auth = @auth, updated_at = now()
-where id = @id and (sqlc.narg(if_updated_at)::timestamptz is null or updated_at = sqlc.narg(if_updated_at))
+-- name: PutProvider :one
+insert into providers (space_id, name, url, headers, api_key, auth, declared)
+values (@space_id, @name, @url, sqlc.narg(headers), sqlc.narg(api_key), @auth, @declared)
+on conflict (space_id, name) do update set url = excluded.url, headers = excluded.headers, api_key = excluded.api_key,
+    auth = excluded.auth, declared = excluded.declared, updated_at = now()
 returning *;
 
--- name: DeleteProvider :execrows
-delete from providers where id = @id;
-
--- name: CreateMcpServer :one
-insert into mcp_servers (id, space_id, name, transport, url, headers, command, args, env, auth)
-values (@id, @space_id, @name, @transport, sqlc.narg(url), sqlc.narg(headers), sqlc.narg(command), sqlc.narg(args),
-        sqlc.narg(env), @auth)
-returning *;
-
--- name: GetMcpServer :one
-select * from mcp_servers where id = @id;
+-- name: DeleteProvider :exec
+delete from providers where space_id = @space_id and name = @name;
 
 -- name: ListMcpServers :many
--- Lists the MCP servers of the space, or of every space if it is null.
-select * from mcp_servers
-where sqlc.narg(space_id)::uuid is null or space_id = sqlc.narg(space_id)
-order by created_at, id;
+select * from mcp_servers where space_id = @space_id order by name;
 
--- name: ReplaceMcpServer :one
--- Returns no row if the server does not exist, or if @if_updated_at is not
--- null and the server was last updated at another time.
-update mcp_servers set name = @name, transport = @transport, url = sqlc.narg(url), headers = sqlc.narg(headers),
-       command = sqlc.narg(command), args = sqlc.narg(args), env = sqlc.narg(env), auth = @auth, updated_at = now()
-where id = @id and (sqlc.narg(if_updated_at)::timestamptz is null or updated_at = sqlc.narg(if_updated_at))
+-- name: GetMcpServer :one
+select * from mcp_servers where space_id = @space_id and name = @name;
+
+-- name: PutMcpServer :one
+insert into mcp_servers (space_id, name, transport, url, headers, command, args, env, auth, declared)
+values (@space_id, @name, @transport, sqlc.narg(url), sqlc.narg(headers), sqlc.narg(command), sqlc.narg(args), sqlc.narg(env),
+        @auth, @declared)
+on conflict (space_id, name) do update set transport = excluded.transport, url = excluded.url, headers = excluded.headers,
+    command = excluded.command, args = excluded.args, env = excluded.env, auth = excluded.auth, declared = excluded.declared,
+    updated_at = now()
 returning *;
 
--- name: DeleteMcpServer :execrows
-delete from mcp_servers where id = @id;
+-- name: DeleteMcpServer :exec
+delete from mcp_servers where space_id = @space_id and name = @name;
 
--- name: CreateAgent :one
-insert into agents (id, space_id, name, description, harness, instructions, provider_id, model, a2ui, look, examples)
-values (@id, @space_id, @name, @description, @harness, @instructions, @provider_id::uuid, @model, @a2ui, @look,
-        coalesce(@examples::text[], '{}'))
-returning *;
+-- name: ListAgents :many
+select * from agents where space_id = @space_id and deleted_at is null order by name;
 
 -- name: GetAgent :one
 select * from agents where id = @id;
 
--- name: ListAgents :many
--- Lists the agents of the space, or of every space if it is null.
-select * from agents
-where deleted_at is null and (sqlc.narg(space_id)::uuid is null or space_id = sqlc.narg(space_id))
-order by created_at, id;
+-- name: GetAgentNamed :one
+-- Returns the agent of the name, or if there is none now, the one that was
+-- deleted last.
+select * from agents where space_id = @space_id and name = @name order by deleted_at desc nulls first limit 1;
+
+-- name: AgentNames :many
+select agents.id, agents.name, spaces.name as space
+from agents join spaces on spaces.id = agents.space_id
+where agents.id = any(@ids::uuid[]);
+
+-- name: PutAgent :one
+-- The harness of an agent does not change.
+insert into agents (id, space_id, name, display_name, description, harness, instructions, provider, model, mcp_servers, a2ui,
+                    look, examples, declared)
+values (@id, @space_id, @name, @display_name, @description, @harness, @instructions, @provider, @model,
+        coalesce(@mcp_servers::text[], '{}'), @a2ui, @look, coalesce(@examples::text[], '{}'), @declared)
+on conflict (space_id, name) where deleted_at is null do update set display_name = excluded.display_name,
+    description = excluded.description, instructions = excluded.instructions, provider = excluded.provider,
+    model = excluded.model, mcp_servers = excluded.mcp_servers, a2ui = excluded.a2ui, look = excluded.look,
+    examples = excluded.examples, declared = excluded.declared, updated_at = now()
+returning *;
+
+-- name: ReleaseAgent :exec
+update agents set declared = false, updated_at = now() where space_id = @space_id and name = @name and deleted_at is null;
 
 -- name: SessionAgentIDs :many
 -- A list and its statistics need only the IDs, without agent settings.
 select id from agents where deleted_at is null and space_id = @space_id
-    and (@selected::uuid[] is null or id = any(@selected::uuid[]));
+    and (@selected::text[] is null or name = any(@selected::text[]));
 
--- name: ReplaceAgent :one
--- Returns no row if the agent does not exist or is deleted, or if
--- @if_updated_at is not null and the agent was last updated at another time.
-update agents set name = @name, description = @description, instructions = @instructions,
-       provider_id = @provider_id::uuid, model = @model, a2ui = @a2ui, look = @look,
-       examples = coalesce(@examples::text[], '{}'), updated_at = now()
-where id = @id and deleted_at is null
-  and (sqlc.narg(if_updated_at)::timestamptz is null or updated_at = sqlc.narg(if_updated_at))
-returning *;
+-- name: DeleteAgent :exec
+-- Does not wait for sessions that are being opened: those that still get in
+-- are ended with the others.
+update agents set deleted_at = now() where space_id = @space_id and name = @name and deleted_at is null;
+
+-- name: DeletedAgents :many
+-- Lists the deleted agents that may have sessions that have not ended.
+select id from agents where deleted_at is not null and emptied_at is null order by deleted_at, id;
 
 -- name: LockAgent :one
--- Locks the agent until the transaction ends, so that it gets no session
--- meanwhile.
+-- Locks the agent until the transaction ends. Sessions that are being opened
+-- are there by then, and no other is opened meanwhile.
 select * from agents where id = @id for update;
 
 -- name: LockAgentSessions :many
@@ -89,28 +87,25 @@ select * from agents where id = @id for update;
 -- so that none of them accepts a message meanwhile.
 select id from sessions where agent_id = @agent_id and ended_at is null for update;
 
--- name: IsAgentBusy :one
--- Reports whether a session of the agent has an unfinished turn, as
--- EndSession counts them.
-select exists (select 1 from turns join sessions on sessions.id = turns.session_id
-               where sessions.agent_id = @agent_id and turns.ended_at is null
-                 and not (turns.failure_reason is not null and turns.control_deadline <= now()));
+-- name: UnfinishedTurnsOfAgent :many
+-- Lists the turns of the agent that nobody has asked to stop.
+select turns.id from turns join sessions on sessions.id = turns.session_id
+where sessions.agent_id = @agent_id and turns.ended_at is null and turns.cancel_requested_at is null;
 
 -- name: EndAgentSessions :many
+-- Ends the agent's sessions but those with an unfinished turn, as EndSession
+-- counts them.
 update sessions set ended_at = now(), end_reason = 'agent_deleted'
 where agent_id = @agent_id and ended_at is null
+  and not exists (select 1 from turns where turns.session_id = sessions.id and turns.ended_at is null
+                  and not (turns.failure_reason is not null and turns.control_deadline <= now()))
 returning *;
 
--- name: DeleteAgent :one
-update agents set deleted_at = now(), provider_id = null where id = @id returning *;
-
--- name: ListAgentMcpServers :many
--- Returns the MCP servers of the agents, with their names, in the order of
--- the servers.
-select agent_mcp_servers.agent_id, agent_mcp_servers.mcp_server_id, mcp_servers.name
-from agent_mcp_servers join mcp_servers on mcp_servers.id = agent_mcp_servers.mcp_server_id
-where agent_mcp_servers.agent_id = any(@agent_ids::uuid[])
-order by mcp_servers.created_at, mcp_servers.id;
+-- name: EmptyAgent :exec
+-- Records that the sessions of the deleted agent have ended, if they have.
+update agents set emptied_at = now()
+where agents.id = @id
+  and not exists (select from sessions where sessions.agent_id = agents.id and sessions.ended_at is null);
 
 -- name: CountOpenSessions :many
 -- Counts the sessions of each of the agents that have not ended. An agent
@@ -122,12 +117,6 @@ group by agent_id;
 -- name: GetAgentUsage :one
 select total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 from agent_usage where agent_id = @agent_id;
-
--- name: ClearAgentMcpServers :exec
-delete from agent_mcp_servers where agent_id = @agent_id;
-
--- name: AddAgentMcpServer :exec
-insert into agent_mcp_servers (agent_id, mcp_server_id) values (@agent_id, @mcp_server_id);
 
 -- name: CreateSession :one
 -- Returns no row if the agent does not exist or is deleted. It takes the key
@@ -183,45 +172,34 @@ where sandbox is not null and ended_at is null
 group by sandbox_state;
 
 -- name: ListSessionMcpServers :many
--- Returns the MCP servers on for the next turns of the sessions that have not
--- ended: the servers of each session's agent that the session did not turn
--- off, and those that it turned on, in the order of the servers.
-select sessions.id as session_id, mcp_servers.id, mcp_servers.name
-from sessions
-join mcp_servers on mcp_servers.id in (
-    select agent_mcp_servers.mcp_server_id from agent_mcp_servers
-    where agent_mcp_servers.agent_id = sessions.agent_id
-    union all
-    select session_mcp_servers.mcp_server_id from session_mcp_servers
-    where session_mcp_servers.session_id = sessions.id and session_mcp_servers.enabled
-)
-where sessions.id = any(@session_ids::uuid[]) and sessions.ended_at is null
-  and not exists (
-    select from session_mcp_servers
-    where session_mcp_servers.session_id = sessions.id and session_mcp_servers.mcp_server_id = mcp_servers.id
-      and not session_mcp_servers.enabled
-  )
-order by sessions.id, mcp_servers.created_at, mcp_servers.id;
-
--- name: SessionMcpServerBound :one
--- Returns whether the session's agent uses the MCP server, if the server is
--- in the agent's space.
-select exists (
-    select from agent_mcp_servers
-    where agent_mcp_servers.agent_id = sessions.agent_id and agent_mcp_servers.mcp_server_id = mcp_servers.id
-) as bound
+-- Returns the names of the MCP servers on for the next turns of the sessions that
+-- have not ended: those of the servers of each session's agent that the space has
+-- and the session did not turn off, and those that it turned on.
+select sessions.id as session_id, mcp_servers.name
 from sessions
 join agents on agents.id = sessions.agent_id
 join mcp_servers on mcp_servers.space_id = agents.space_id
-where sessions.id = @session_id and mcp_servers.id = @mcp_server_id;
+left join session_mcp_servers chosen on chosen.session_id = sessions.id and chosen.mcp_server = mcp_servers.name
+where sessions.id = any(@session_ids::uuid[]) and sessions.ended_at is null
+  and coalesce(chosen.enabled, mcp_servers.name = any(agents.mcp_servers))
+order by sessions.id, mcp_servers.name;
+
+-- name: SessionMcpServerBound :one
+-- Returns whether the session's agent uses the MCP server, if the agent's space
+-- has the server.
+select (mcp_servers.name = any(agents.mcp_servers))::boolean as bound
+from sessions
+join agents on agents.id = sessions.agent_id
+join mcp_servers on mcp_servers.space_id = agents.space_id
+where sessions.id = @session_id and mcp_servers.name = @mcp_server;
 
 -- name: SetSessionMcpServer :exec
-insert into session_mcp_servers (session_id, mcp_server_id, enabled)
-values (@session_id, @mcp_server_id, @enabled)
-on conflict (session_id, mcp_server_id) do update set enabled = excluded.enabled;
+insert into session_mcp_servers (session_id, mcp_server, enabled)
+values (@session_id, @mcp_server, @enabled)
+on conflict (session_id, mcp_server) do update set enabled = excluded.enabled;
 
 -- name: ClearSessionMcpServer :exec
-delete from session_mcp_servers where session_id = @session_id and mcp_server_id = @mcp_server_id;
+delete from session_mcp_servers where session_id = @session_id and mcp_server = @mcp_server;
 
 -- name: ClearSessionMcpServers :exec
 delete from session_mcp_servers where session_id = @session_id;
@@ -371,7 +349,7 @@ select s.* from (
               where s.id = st.session_id and (
                   strpos(lower(s.title), lower(@search)) > 0
                   or right(s.id::text, length(@search)) = lower(@search)
-                  or s.agent_id in (select id from agents where strpos(lower(name), lower(@search)) > 0)
+                  or s.agent_id in (select id from agents where strpos(searched, lower(@search)) > 0)
                   or (s.owner_issuer, s.owner_subject) in
                      (select issuer, subject from people where strpos(lower(name), lower(@search)) > 0))))
           and (case when @active::boolean then (st.active_at, st.session_id) < (@active_before::timestamptz, @before::uuid)
@@ -401,7 +379,7 @@ select sqlc.embed(sessions), page.waiting_since from (
               where s.id = st.session_id and (
                   strpos(lower(s.title), lower(@search)) > 0
                   or right(s.id::text, length(@search)) = lower(@search)
-                  or s.agent_id in (select id from agents where strpos(lower(name), lower(@search)) > 0)
+                  or s.agent_id in (select id from agents where strpos(searched, lower(@search)) > 0)
                   or (s.owner_issuer, s.owner_subject) in
                      (select issuer, subject from people where strpos(lower(name), lower(@search)) > 0))))
           and (st.waiting_since, st.session_id) > (@waiting_after::timestamptz, @after::uuid)
@@ -443,7 +421,7 @@ select s.* from (
       and (@search::text = ''
            or strpos(lower(scoped.title), lower(@search)) > 0
            or right(scoped.id::text, length(@search)) = lower(@search)
-           or scoped.agent_id in (select id from agents where strpos(lower(name), lower(@search)) > 0)
+           or scoped.agent_id in (select id from agents where strpos(searched, lower(@search)) > 0)
            or (scoped.owner_issuer, scoped.owner_subject) in
               (select issuer, subject from people where strpos(lower(name), lower(@search)) > 0))
     order by case when @by_tokens then scoped.tokens end desc, case when @by_tokens then scoped.id end desc,
@@ -479,8 +457,8 @@ with scoped as not materialized (
      order by case when @active::boolean then active_at end desc, id desc limit @count)
     union
     (select s.id, s.active_at from scoped s join agents a on a.id = s.agent_id
-     where aviary_search_keys(lower(a.name)) @> aviary_search_keys(left(lower(@search), 200))
-       and strpos(lower(a.name), lower(@search)) > 0
+     where aviary_search_keys(a.searched) @> aviary_search_keys(left(lower(@search), 200))
+       and strpos(a.searched, lower(@search)) > 0
      order by case when @active::boolean then s.active_at end desc, s.id desc limit @count)
     union
     (select s.id, s.active_at from scoped s join people p on p.issuer = s.owner_issuer and p.subject = s.owner_subject
@@ -643,7 +621,7 @@ where removed.sandbox is not null;
 insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid)
 select @session_id::uuid, spaces.id, @name::text, @uid::text
 from spaces
-where spaces.atespace is not distinct from nullif(@atespace::text, '')
+where spaces.atespace = @atespace
   and not exists (select from sessions where sessions.id = @session_id and (ended_at is null or sessions.sandbox_uid = @uid));
 
 -- name: ClaimSessionCleanup :many
@@ -680,7 +658,8 @@ select (sessions.created_at <= @since::timestamptz and not exists (
 from sessions where sessions.id = @session_id;
 
 -- name: CreateTurn :one
--- Returns no row if the session does not exist or has ended.
+-- Returns no row if the session does not exist or has ended, or its agent is
+-- deleted, with which it is about to end.
 with queued as (
     insert into turns (id, session_id, seq, state, sender_issuer, sender_subject, parent_turn_id, root_turn_id, depth)
     select @id::uuid, sessions.id,
@@ -688,6 +667,7 @@ with queued as (
            'queued', sessions.owner_issuer, sessions.owner_subject,
            sqlc.narg(parent_turn_id)::uuid, sqlc.narg(root_turn_id)::uuid, @depth
     from sessions where sessions.id = @session_id and sessions.ended_at is null
+      and exists (select from agents where agents.id = sessions.agent_id and agents.deleted_at is null)
     returning *
 ), sent as (
     insert into turn_messages (turn_id, message, submission_key)
@@ -1197,13 +1177,13 @@ from uses;
 
 -- name: PlaceHolders :many
 -- Lists the sessions whose work holds the person's places, and by what.
-select sessions.id, sessions.agent_id, spaces.name as space, sessions.title, array_agg(distinct p.held_by)::text[] as held_by
+select sessions.id, agents.name as agent, spaces.name as space, sessions.title, array_agg(distinct p.held_by)::text[] as held_by
 from used_worker_places p
 join sessions on sessions.id = p.session_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 where p.issuer = @issuer::text and p.subject = @subject::text
-group by sessions.id, spaces.name
+group by sessions.id, agents.name, spaces.name
 order by sessions.id;
 
 -- name: StalledFor :one
@@ -1310,7 +1290,7 @@ with used as materialized (
 ), eligible as (
     select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
            coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
-           coalesce(spaces.atespace, '')::text as atespace, next.since::timestamptz as queued_since,
+           spaces.atespace, next.since::timestamptz as queued_since,
            turns.sender_issuer, turns.sender_subject, coalesce(sessions.sandbox_state = 'awake', false) as awake,
            -- Dispatch skips a sender after a refusal. Try its reusable places first.
            row_number() over (
@@ -1457,9 +1437,9 @@ join agents on agents.id = sessions.agent_id
 where turns.ended_at is null;
 
 -- name: FollowedTurn :one
-select sqlc.embed(turns), agents.id as agent_id, agents.harness, agents.instructions, agents.model,
+select sqlc.embed(turns), agents.id as agent_id, agents.harness,
        coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
-       sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
+       sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, spaces.atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
        turn_messages.message
 from turns
@@ -1478,39 +1458,48 @@ where caller.id is not null;
 
 -- name: RunningProvider :one
 -- A session can use its owner's credentials even when several turns could
--- have made the call. Only an unambiguous caller may delegate.
+-- have made the call. Only an unambiguous caller may delegate. The provider is
+-- the one that the harness was set up with: the agent may have another by now.
 with caller as materialized (select aviary_caller(@session_id::uuid)::uuid as id)
-select caller.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+select caller.id as turn_id, agents.name as agent, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
        sessions.owner_issuer, sessions.owner_subject,
        sqlc.embed(providers)
 from sessions cross join caller
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
-join providers on providers.id = agents.provider_id
+join session_receivers harness on harness.session_id = sessions.id
+join providers on providers.space_id = agents.space_id and providers.name = harness.provider
 where sessions.id = @session_id and sessions.ended_at is null and caller.id is not null;
+
+-- name: HarnessAccess :one
+-- One statement, so that what is saved meanwhile cannot make up a state that
+-- the session was never in.
+select (aviary_caller(harness.session_id) is not null)::boolean as calls,
+       exists (select from providers join agents on agents.space_id = providers.space_id
+               join sessions on sessions.agent_id = agents.id
+               where sessions.id = harness.session_id and providers.name = harness.provider) as provided,
+       (harness.listening and harness.busy)::boolean as busy
+from session_receivers harness where harness.session_id = @session_id;
 
 -- name: RunningMcpServer :one
 -- A session override takes precedence over the agent's MCP configuration.
 with caller as materialized (select aviary_caller(@session_id::uuid)::uuid as id)
-select caller.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+select caller.id as turn_id, agents.name as agent, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
        sessions.owner_issuer, sessions.owner_subject,
        sqlc.embed(mcp_servers)
 from sessions cross join caller
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 join mcp_servers on mcp_servers.space_id = agents.space_id
-left join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
-  and agent_mcp_servers.mcp_server_id = mcp_servers.id
-left join session_mcp_servers on session_mcp_servers.session_id = sessions.id
-  and session_mcp_servers.mcp_server_id = mcp_servers.id
+left join session_mcp_servers chosen on chosen.session_id = sessions.id and chosen.mcp_server = mcp_servers.name
 where sessions.id = @session_id and sessions.ended_at is null and caller.id is not null
-  and mcp_servers.id = @server_id
-  and coalesce(session_mcp_servers.enabled, agent_mcp_servers.agent_id is not null);
+  and mcp_servers.name = @server
+  and coalesce(chosen.enabled, mcp_servers.name = any(agents.mcp_servers));
 
 -- name: SandboxOrigin :one
 -- Attribute a sandbox request to the dispatched turn unless background
 -- work makes it necessary to reconcile more than one possible origin.
-select coalesce(sessions.sandbox, '')::text as sandbox, sessions.agent_id, spaces.name as space,
+select coalesce(sessions.sandbox, '')::text as sandbox, agents.name as agent, spaces.name as space,
        exists (select 1 from worker_places p where p.session_id = sessions.id
                and p.workspace_uid = sessions.sandbox_uid and p.expires_at > now()) as held,
        coalesce(case when r.session_id is null then turns.id else aviary_caller(sessions.id) end,
@@ -1521,7 +1510,8 @@ select coalesce(sessions.sandbox, '')::text as sandbox, sessions.agent_id, space
 from sessions
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
-join providers on providers.id = agents.provider_id
+left join session_receivers harness on harness.session_id = sessions.id
+left join providers on providers.space_id = agents.space_id and providers.name = harness.provider
 left join turns on turns.session_id = sessions.id and turns.ended_at is null and turns.state <> 'queued'
 left join session_receivers r on r.session_id = sessions.id and r.listening and (r.busy or greatest(r.tail_until, r.model_until) > now())
 where sessions.id = @session_id;
@@ -1671,19 +1661,67 @@ where id = @id and @deadline::timestamptz <= statement_timestamp()
 returning status_changed_at;
 
 -- name: ListSpaces :many
-select * from spaces where deleted_at is null order by name;
+select * from space_access where deleted_at is null order by name;
 
 -- name: GetSpace :one
-select * from spaces where id = @id;
+select * from space_access where id = @id;
 
 -- name: GetSpaceNamed :one
-select * from spaces where name = @name and deleted_at is null;
+select * from space_access where name = @name and deleted_at is null;
 
 -- name: CreateSpace :one
-insert into spaces (id, name, atespace) values (@id, @name, @atespace) returning *;
+insert into spaces (id, name, atespace, declared) values (@id, @name, @atespace, @declared) returning *;
+
+-- name: DeclareSpace :exec
+update spaces set declared = @declared, editable = sqlc.narg(editable) where id = @id;
+
+-- name: PutAccessRule :one
+insert into access_rules (space_id, name, role, claim, claim_values, declared)
+values (@space_id, @name, @role, @claim, @claim_values, @declared)
+on conflict (space_id, name) do update set role = excluded.role, claim = excluded.claim, claim_values = excluded.claim_values,
+    declared = excluded.declared, updated_at = now()
+returning *;
+
+-- name: DeleteAccessRule :exec
+delete from access_rules where space_id = @space_id and name = @name;
+
+-- name: DeleteHeldBySpace :exec
+-- Deletes what the space holds besides its agents.
+with rules as (delete from access_rules where access_rules.space_id = @space_id),
+     stores as (delete from secret_stores where secret_stores.space_id = @space_id),
+     servers as (delete from mcp_servers where mcp_servers.space_id = @space_id)
+delete from providers where providers.space_id = @space_id;
+
+-- name: ListSecretStores :many
+select * from secret_stores where space_id = @space_id order by name;
+
+-- name: GetSecretStore :one
+select * from secret_stores where space_id = @space_id and name = @name;
+
+-- name: PutSecretStore :one
+insert into secret_stores (space_id, name, address, mount, path, token, declared)
+values (@space_id, @name, @address, @mount, @path, @token, @declared)
+on conflict (space_id, name) do update set address = excluded.address, mount = excluded.mount, path = excluded.path,
+    token = excluded.token, declared = excluded.declared, updated_at = now()
+returning *;
+
+-- name: DeleteSecretStore :exec
+delete from secret_stores where space_id = @space_id and name = @name;
+
+-- name: LockSpace :exec
+-- Holds the space of the name, whether there is one or not, until the
+-- transaction ends. A Supervisor that stops in between must not hold it, and
+-- one that waits for it holds a connection meanwhile.
+with limits as materialized (
+    select set_config('idle_in_transaction_session_timeout', '30s', true), set_config('lock_timeout', '2s', true)
+)
+select pg_advisory_xact_lock(hashtextextended('aviary:space:' || current_schema() || ':' || @name::text, 0)) from limits;
 
 -- name: DeleteSpace :exec
 update spaces set deleted_at = now() where id = @id and deleted_at is null;
+
+-- name: DeleteAgentsOfSpace :exec
+update agents set deleted_at = now() where space_id = @space_id and deleted_at is null;
 
 -- name: DeletedSpaces :many
 -- Lists the deleted spaces in which something may be left.
@@ -1694,20 +1732,15 @@ update spaces set emptied_at = now() where id = @id;
 
 -- name: SpaceAtespaces :many
 -- Lists the atespaces in which a space may have sandboxes.
-select atespace::text from spaces where atespace is not null and emptied_at is null order by atespace;
+select atespace from spaces where emptied_at is null order by atespace;
 
--- name: UnfinishedTurnsOfSpace :many
-select turns.id from turns
-join sessions on sessions.id = turns.session_id
-join agents on agents.id = sessions.agent_id
-where agents.space_id = @space_id and turns.ended_at is null;
-
--- name: CountSandboxesOfSpace :one
--- Keep the atespace until cleanup has removed the last sandbox.
-select (count(*) + (select count(*) from session_cleanup c where c.space_id = @space_id and c.file_id is null))::bigint
-from sessions
-join agents on agents.id = sessions.agent_id
-where agents.space_id = @space_id and sessions.sandbox is not null;
+-- name: IsSpaceInUse :one
+-- Reports whether the deleted space has an agent whose sessions have not all
+-- ended, or a sandbox that cleanup has not removed.
+select (exists (select from agents where agents.space_id = @space_id and agents.emptied_at is null)
+        or exists (select from session_cleanup c where c.space_id = @space_id and c.file_id is null)
+        or exists (select from sessions join agents on agents.id = sessions.agent_id
+                   where agents.space_id = @space_id and sessions.sandbox is not null))::boolean;
 
 -- name: CreateFile :one
 -- Reserve even an empty upload. Either both records commit or neither does.

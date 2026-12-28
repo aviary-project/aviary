@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
@@ -24,6 +25,42 @@ const (
 	serversKind
 )
 
+// noun names one of the kind, listed the kind as the API does, and resource the
+// kind of the resources that declare one.
+func (k kind) noun() string {
+	return [...]string{"agent", "model provider", "MCP server"}[k]
+}
+
+func (k kind) listed() string {
+	return [...]string{"agents", "model_providers", "mcp_servers"}[k]
+}
+
+func (k kind) resource() string {
+	return [...]string{"Agent", "ModelProvider", "MCPServer"}[k]
+}
+
+// refusal says why the caller cannot register one of the kind in the space, or if
+// it is declared, change it. It is empty if the caller can.
+func (k kind) refusal(me v1.Me, space v1.Space, declared bool) string {
+	switch {
+	case !edits(me, space):
+		return "only the space's editors register and change its " + k.noun() + "s."
+	case declared:
+		return "its " + k.resource() + " resource declares it: change that instead."
+	case !slices.Contains(space.Editable, k.listed()):
+		return "only " + k.resource() + " resources change the space's " + k.noun() + "s."
+	}
+	return ""
+}
+
+// declaredBy adds to the fields of one of the kind that a resource declares it.
+func (k kind) declaredBy(fields []field, declared bool) []field {
+	if !declared {
+		return fields
+	}
+	return append(fields, field{"Declared", "by its " + k.resource() + " resource"})
+}
+
 // listing is a screen that lists what a space holds of a kind, with the
 // details of the one under the cursor.
 type listing struct {
@@ -34,19 +71,19 @@ type listing struct {
 	list   list
 	loaded bool
 	err    error
-	// confirming is set while the listing asks whether to delete the
-	// resource under the cursor.
-	confirming bool
+	// confirming deletes the resource that the listing asks about, while it asks:
+	// the one under the cursor may be another by the answer.
+	confirming tea.Cmd
 	// harnesses are the installation's, which a listing of agents loads for
 	// their forms.
 	harnesses []string
 	// pending is the form of a resource that the listing opened, and focus
-	// the ID of the resource that it registered, which the cursor goes to
+	// the name of the resource that it registered, which the cursor goes to
 	// once the listing loads.
 	pending *formScreen
 	focus   string
-	// status is what the check of each provider and MCP server found, by
-	// ID, as the table shows it, and begun the IDs whose check has begun.
+	// status is what the check of each provider and MCP server found, by its
+	// name, as the table shows it, and begun the names whose check has begun.
 	status map[string]string
 	begun  map[string]bool
 }
@@ -61,7 +98,7 @@ type listingLoaded struct {
 }
 
 // itemChecked is what the check of a provider or an MCP server found.
-type itemChecked struct{ id, status string }
+type itemChecked struct{ name, status string }
 
 type deletedMsg struct {
 	notice string
@@ -100,18 +137,28 @@ func (l *listing) open(form *formScreen) tea.Cmd {
 	return push(form)
 }
 
-// focusOn puts the cursor on the resource with the ID.
-func (l *listing) focusOn(id string) {
-	var at int
+// names returns the names of the listed resources.
+func (l *listing) names() []string {
 	switch l.kind {
 	case agentsKind:
-		at = slices.IndexFunc(l.held.agents, func(a v1.Agent) bool { return a.ID == id })
+		return namesOf(l.held.agents, agentName)
 	case providersKind:
-		at = slices.IndexFunc(l.held.providers, func(p v1.Provider) bool { return p.ID == id })
-	default:
-		at = slices.IndexFunc(l.held.servers, func(s v1.McpServer) bool { return s.ID == id })
+		return namesOf(l.held.providers, providerName)
 	}
-	if at >= 0 {
+	return namesOf(l.held.servers, serverName)
+}
+
+func namesOf[T any](items []T, name func(T) string) []string {
+	names := make([]string, len(items))
+	for i, item := range items {
+		names[i] = name(item)
+	}
+	return names
+}
+
+// focusOn puts the cursor on the resource of the name.
+func (l *listing) focusOn(name string) {
+	if at := slices.Index(l.names(), name); at >= 0 {
 		l.list.pick(at)
 	}
 }
@@ -129,20 +176,20 @@ func (l *listing) load() tea.Cmd {
 				harnesses = append(harnesses, harness.Name)
 			}
 			if !known && len(h.agents) > 0 {
-				a2a = a2aOf(e, h.agents[0].ID)
+				a2a = a2aOf(e, h.agents[0])
 			}
 		}
 		return toMsg{l, listingLoaded{held: h, harnesses: harnesses, a2a: a2a, err: err}}
 	}
 }
 
-// a2aOf returns the address below which the agents are called over A2A, as
-// the card of the agent with the ID names it: the same for every agent. An
-// address of a port that the client forwarded is no one else's, and is
-// returned as empty. It returns nil if the card does not say.
-func a2aOf(e *env, agent string) *string {
-	address, err := e.api.AgentAddress(e.ctx, agent)
-	below, found := strings.CutSuffix(address, "/a2a/agents/"+agent)
+// a2aOf returns the address below which the agents are called over A2A, as the
+// card of the agent names it: the same for every agent. An address of a port that
+// the client forwarded is no one else's, and is returned as empty. It returns nil
+// if the card does not say.
+func a2aOf(e *env, agent v1.Agent) *string {
+	address, err := e.api.AgentAddress(e.ctx, agent.Space, agent.Name)
+	below, found := strings.CutSuffix(address, agentAddress("", agent))
 	if err != nil || !found {
 		return nil
 	}
@@ -162,6 +209,7 @@ func (l *listing) follow(change spaceChange) tea.Cmd {
 		return l.load()
 	case event.Space != nil:
 		l.space = *event.Space
+		return loadStores(l, l.env, l.space)
 	case !l.held.apply(*event):
 		return nil
 	}
@@ -169,9 +217,9 @@ func (l *listing) follow(change spaceChange) tea.Cmd {
 	changed := ""
 	switch {
 	case event.Provider != nil:
-		changed = event.Provider.ID
+		changed = event.Provider.Name
 	case event.McpServer != nil:
-		changed = event.McpServer.ID
+		changed = event.McpServer.Name
 	}
 	if changed != "" {
 		delete(l.begun, changed)
@@ -193,22 +241,25 @@ func (l *listing) checkNew() tea.Cmd {
 		l.begun, l.status = map[string]bool{}, map[string]string{}
 	}
 	var cmds []tea.Cmd
-	begin := func(id string, check func() string) {
-		if l.begun[id] {
+	begin := func(name, item string, check func() (v1.Check, error)) {
+		if l.begun[name] {
 			return
 		}
-		l.begun[id] = true
-		cmds = append(cmds, func() tea.Msg { return toMsg{l, itemChecked{id, check()}} })
+		l.begun[name] = true
+		cmds = append(cmds, func() tea.Msg {
+			checked, err := check()
+			return toMsg{l, itemChecked{name, checkStatus(checked, err, item)}}
+		})
 	}
 	switch l.kind {
 	case providersKind:
 		for _, p := range l.held.providers {
-			begin(p.ID, func() string { checked, err := checkProvider(e, p); return checkStatus(checked, err, "model") })
+			begin(p.Name, "model", func() (v1.Check, error) { return checkNamed(e, e.api.Providers(p.Space), p.Name) })
 		}
 	case serversKind:
 		for _, s := range l.held.servers {
 			if s.Transport == v1.TransportHTTP {
-				begin(s.ID, func() string { checked, err := checkServer(e, s); return checkStatus(checked, err, "tool") })
+				begin(s.Name, "tool", func() (v1.Check, error) { return checkNamed(e, e.api.McpServers(s.Space), s.Name) })
 			}
 		}
 	}
@@ -217,20 +268,19 @@ func (l *listing) checkNew() tea.Cmd {
 
 // statusCell returns what the table shows of the check of a provider or MCP
 // server: the status, or that the check goes on.
-func (l *listing) statusCell(id string) string {
-	if status, ok := l.status[id]; ok {
+func (l *listing) statusCell(name string) string {
+	if status, ok := l.status[name]; ok {
 		return status
 	}
 	return mutedStyle.Render("…")
 }
 
-// count returns how many of the kind the space holds.
-func (l *listing) count() int {
-	return [...]int{len(l.held.agents), len(l.held.providers), len(l.held.servers)}[l.kind]
-}
-
 func (l *listing) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
+	case storesLoaded:
+		if msg.err == nil {
+			l.held.stores = msg.stores
+		}
 	case listingLoaded:
 		l.loaded, l.err = true, msg.err
 		if msg.err != nil {
@@ -251,7 +301,7 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 			// The listing was reloaded since the check began.
 			return nil
 		}
-		l.status[msg.id] = msg.status
+		l.status[msg.name] = msg.status
 		l.fill()
 	case deletedMsg:
 		if msg.err != nil {
@@ -259,10 +309,10 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 		}
 		return tea.Batch(told(msg.notice), l.load())
 	case tea.KeyPressMsg:
-		if l.confirming {
-			l.confirming = false
+		if confirmed := l.confirming; confirmed != nil {
+			l.confirming = nil
 			if shortcut(msg) == "y" {
-				return l.delete()
+				return confirmed
 			}
 			return told("Kept it.")
 		}
@@ -283,7 +333,7 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 			}
 		case "y":
 			if l.kind == agentsKind && l.list.index() >= 0 {
-				address := l.env.a2a + "/a2a/agents/" + l.held.agents[l.list.index()].ID
+				address := agentAddress(l.env.a2a, l.held.agents[l.list.index()])
 				return tea.Batch(tea.SetClipboard(address), told("Copied "+address))
 			}
 		case "n":
@@ -298,66 +348,81 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 			if l.list.index() < 0 {
 				return nil
 			}
-			if !edits(l.env.me, l.space) {
-				return l.refuse()
+			if why := l.refusal(true); why != "" {
+				return refuse(why)
 			}
-			if users := l.usedBy(); len(users) > 0 {
-				text := "The agents " + strings.Join(users, ", ") + " use it: change them first."
-				if len(users) == 1 {
-					text = "The agent " + users[0] + " uses it: change it first."
-				}
-				return func() tea.Msg { return statusMsg{text: text, failed: true} }
-			}
-			l.confirming = true
-			return asked("Delete " + l.name() + "?" + l.opens() + " y deletes it, any other key keeps it.")
+			l.confirming = l.delete()
+			return asked("Delete " + l.name() + "?" + l.ends() + " y deletes it, any other key keeps it.")
 		}
 	}
 	return nil
 }
 
-// noun names the kind of resource.
-func (l *listing) noun() string {
-	return [...]string{"agent", "model provider", "MCP server"}[l.kind]
+// refusal says why the caller cannot register one, or change the one under the
+// cursor.
+func (l *listing) refusal(existing bool) string {
+	return l.kind.refusal(l.env.me, l.space, existing && l.declared())
 }
 
-// opens tells, for an agent with sessions that go on, that they end with it.
-func (l *listing) opens() string {
-	if l.kind != agentsKind {
-		return ""
+// declared reports whether a resource declares the one under the cursor.
+func (l *listing) declared() bool {
+	at := l.list.index()
+	switch {
+	case at < 0:
+		return false
+	case l.kind == agentsKind:
+		return l.held.agents[at].Declared
+	case l.kind == providersKind:
+		return l.held.providers[at].Declared
 	}
-	switch open := l.held.agents[l.list.index()].OpenSessions; open {
-	case 0:
-		return ""
-	case 1:
-		return " Its 1 open session ends."
-	default:
-		return fmt.Sprintf(" Its %d open sessions end.", open)
+	return l.held.servers[at].Declared
+}
+
+// ends tells what ends with the resource under the cursor: the sessions of an
+// agent that go on, or what the turns of the agents that use it do without it.
+func (l *listing) ends() string {
+	at := l.list.index()
+	switch l.kind {
+	case agentsKind:
+		switch open := l.held.agents[at].OpenSessions; open {
+		case 0:
+			return ""
+		case 1:
+			return " Its open session ends at once, with whatever runs in it."
+		default:
+			return fmt.Sprintf(" Its %d open sessions end at once, with whatever runs in them.", open)
+		}
+	case providersKind:
+		return turnsOf(l.held.usersOfProvider(l.held.providers[at].Name), "fail without it")
 	}
+	return turnsOf(l.held.usersOfServer(l.held.servers[at].Name), "go on without it")
+}
+
+// turnsOf tells what the turns of the agents do, of which it names the first few.
+func turnsOf(agents []string, do string) string {
+	const few = 3
+	switch more := len(agents) - few; {
+	case len(agents) == 0:
+		return ""
+	case more > 0:
+		agents = append(slices.Clone(agents[:few]), fmt.Sprintf("%d more", more))
+	}
+	return " The turns of " + strings.Join(agents, ", ") + " " + do + "."
 }
 
 // name names the resource under the cursor.
 func (l *listing) name() string {
-	at := l.list.index()
-	switch l.kind {
-	case agentsKind:
-		return `the agent "` + l.held.agents[at].Name + `"`
-	case providersKind:
-		return `the model provider "` + l.held.providers[at].Name + `"`
-	}
-	return `the MCP server "` + l.held.servers[at].Name + `"`
+	return "the " + l.kind.noun() + ` "` + l.names()[l.list.index()] + `"`
 }
 
-// usedBy returns the names of the agents that use the provider or MCP
-// server under the cursor.
-func (l *listing) usedBy() []string {
-	at := l.list.index()
-	switch l.kind {
-	case providersKind:
-		return l.held.agentsOf(func(a v1.Agent) bool { return a.Provider == l.held.providers[at].ID })
-	case serversKind:
-		return l.held.agentsOf(func(a v1.Agent) bool { return slices.Contains(a.McpServers, l.held.servers[at].ID) })
-	}
-	return nil
+// usersOfProvider and usersOfServer return the names of the agents that use the
+// provider or the MCP server of the name.
+func (h held) usersOfProvider(name string) []string {
+	return h.agentsOf(func(a v1.Agent) bool { return a.Provider == name })
+}
+
+func (h held) usersOfServer(name string) []string {
+	return h.agentsOf(func(a v1.Agent) bool { return slices.Contains(a.McpServers, name) })
 }
 
 // agentsOf returns the names of the agents that match.
@@ -371,13 +436,12 @@ func (h held) agentsOf(match func(v1.Agent) bool) []string {
 	return names
 }
 
-// refuse tells a caller who does not edit the space that it may not change
-// what the space holds.
-func (l *listing) refuse() tea.Cmd {
-	return func() tea.Msg {
-		return statusMsg{text: "Refused: only the space's editors register and change its " + l.noun() + "s.", failed: true}
-	}
+// refuse tells why something is refused.
+func refuse(why string) tea.Cmd {
+	return func() tea.Msg { return statusMsg{text: "Refused: " + why, failed: true} }
 }
+
+const noProviders = "Register a model provider in the space first: an agent's model is a provider's."
 
 // change opens the form that registers a resource, or changes the one under
 // the cursor.
@@ -385,27 +449,27 @@ func (l *listing) change(existing bool) tea.Cmd {
 	if existing && l.list.index() < 0 {
 		return nil
 	}
-	if !edits(l.env.me, l.space) {
-		return l.refuse()
+	if why := l.refusal(existing); why != "" {
+		return refuse(why)
 	}
 	at := l.list.index()
 	switch l.kind {
 	case providersKind:
 		if existing {
-			return l.open(providerForm(l.env, l.space, &l.held.providers[at]))
+			return l.open(providerForm(l.env, l.space, l.held.stores, &l.held.providers[at]))
 		}
-		return l.open(providerForm(l.env, l.space, nil))
+		return l.open(providerForm(l.env, l.space, l.held.stores, nil))
 	case serversKind:
 		if existing {
-			return l.open(serverForm(l.env, l.space, &l.held.servers[at]))
+			return l.open(serverForm(l.env, l.space, l.held.stores, &l.held.servers[at]))
 		}
-		return l.open(serverForm(l.env, l.space, nil))
-	}
-	if len(l.held.providers) == 0 {
-		return told("Register a model provider in the space first: an agent's model is a provider's.")
+		return l.open(serverForm(l.env, l.space, l.held.stores, nil))
 	}
 	if existing {
 		return l.open(agentForm(l.env, l.space, l.held, l.harnesses, &l.held.agents[at], nil))
+	}
+	if len(l.held.providers) == 0 {
+		return told(noProviders)
 	}
 	return l.open(agentForm(l.env, l.space, l.held, l.harnesses, nil, nil))
 }
@@ -413,47 +477,42 @@ func (l *listing) change(existing bool) tea.Cmd {
 // fromFile picks a file of an agent, in YAML or JSON as aviary agents create
 // -f takes it, and opens the form of a new agent with what the file gives.
 func (l *listing) fromFile() tea.Cmd {
-	if !edits(l.env.me, l.space) {
-		return l.refuse()
+	if why := l.refusal(false); why != "" {
+		return refuse(why)
 	}
 	return push(newFilePicker("an agent in YAML or JSON", func(path string) tea.Cmd {
 		var agent v1.Agent
 		if err := decodeFile(path, &agent); err != nil {
 			return refused(fmt.Errorf("%s: %w", filepath.Base(path), err))
 		}
-		agent, err := resolved(l.held, agent)
-		if err != nil {
-			return refused(fmt.Errorf("%s: %w", filepath.Base(path), err))
+		if agent.Provider == "" && len(l.held.providers) == 0 {
+			return tea.Sequence(back, told(noProviders))
 		}
 		return tea.Sequence(back, l.open(agentForm(l.env, l.space, l.held, l.harnesses, nil, &agent)))
 	}))
 }
 
-// delete deletes the resource under the cursor.
+// delete returns what deletes the resource under the cursor, as the list shows it.
 func (l *listing) delete() tea.Cmd {
-	e, at, name := l.env, l.list.index(), l.name()
-	var del func() error
+	e, space, at, name, shown := l.env, l.space.Name, l.list.index(), l.names()[l.list.index()], l.name()
+	del, updated := e.api.McpServers(space).Delete, time.Time{}
 	switch l.kind {
 	case agentsKind:
-		id := l.held.agents[at].ID
-		del = func() error { return e.api.DeleteAgent(e.ctx, id) }
+		del, updated = e.api.Agents(space).Delete, l.held.agents[at].UpdatedAt
 	case providersKind:
-		id := l.held.providers[at].ID
-		del = func() error { return e.api.DeleteProvider(e.ctx, id) }
-	case serversKind:
-		id := l.held.servers[at].ID
-		del = func() error { return e.api.DeleteMcpServer(e.ctx, id) }
+		del, updated = e.api.Providers(space).Delete, l.held.providers[at].UpdatedAt
+	default:
+		updated = l.held.servers[at].UpdatedAt
 	}
 	return func() tea.Msg {
-		err := del()
-		return toMsg{l, deletedMsg{"Deleted " + name + ".", err}}
+		return toMsg{l, deletedMsg{"Deleted " + shown + ".", del(e.ctx, name, updated)}}
 	}
 }
 
 // fill lays out the listed resources as the rows of a table.
 func (l *listing) fill() {
 	var cells [][]string
-	var ids []string
+	names := l.names()
 	switch l.kind {
 	case agentsKind:
 		for _, a := range l.held.agents {
@@ -461,41 +520,42 @@ func (l *listing) fill() {
 			if a.OpenSessions > 0 {
 				open = strconv.Itoa(a.OpenSessions)
 			}
-			ids = append(ids, a.ID)
-			cells = append(cells, []string{a.Name, a.Harness, a.Model, mutedStyle.Render(l.held.providerName(a.Provider)), open})
+			// The filter takes both what people call the agent and its name.
+			agent := called(a)
+			if agent != a.Name {
+				agent += "  " + mutedStyle.Render(a.Name)
+			}
+			cells = append(cells, []string{agent, a.Harness, a.Model, mutedStyle.Render(l.held.providerOf(a)), open})
 		}
-		l.list.setTable([]string{"Agent", "Harness", "Model", "Model provider", "Open sessions"}, cells, 3, ids)
+		l.list.setTable([]string{"Agent", "Harness", "Model", "Model provider", "Open sessions"}, cells, 3, names)
 	case providersKind:
 		for _, p := range l.held.providers {
-			ids = append(ids, p.ID)
-			cells = append(cells, []string{p.Name, p.URL, mutedStyle.Render(keyBrief(p)), l.statusCell(p.ID)})
+			cells = append(cells, []string{p.Name, p.URL, mutedStyle.Render(keyBrief(p)), l.statusCell(p.Name)})
 		}
-		l.setChecked([]string{"Model provider", "URL", "Key", "Status"}, cells, 1, ids)
+		l.setChecked([]string{"Model provider", "URL", "Key", "Status"}, cells, 1, names)
 	case serversKind:
-		names := serverNamesShown(l.held.servers)
-		for i, s := range l.held.servers {
-			where, status := s.URL, l.statusCell(s.ID)
+		for _, s := range l.held.servers {
+			where, status := s.URL, l.statusCell(s.Name)
 			if s.Transport == v1.TransportStdio {
 				where, status = strings.Join(append([]string{s.Command}, s.Args...), " "), mutedStyle.Render("stdio")
 			}
-			ids = append(ids, s.ID)
-			cells = append(cells, []string{names[i], s.Transport, mutedStyle.Render(where), status})
+			cells = append(cells, []string{s.Name, s.Transport, mutedStyle.Render(where), status})
 		}
-		l.setChecked([]string{"MCP server", "Transport", "Where", "Status"}, cells, 2, ids)
+		l.setChecked([]string{"MCP server", "Transport", "Where", "Status"}, cells, 2, names)
 	}
 }
 
 // setChecked sets the table of providers or MCP servers, whose last column
 // is the status of each one's check: without it for a caller who does not
 // check them.
-func (l *listing) setChecked(heads []string, cells [][]string, flex int, ids []string) {
+func (l *listing) setChecked(heads []string, cells [][]string, flex int, names []string) {
 	if !edits(l.env.me, l.space) {
 		heads = heads[:len(heads)-1]
 		for i, row := range cells {
 			cells[i] = row[:len(row)-1]
 		}
 	}
-	l.list.setTable(heads, cells, flex, ids)
+	l.list.setTable(heads, cells, flex, names)
 }
 
 // details returns the fields of the resource under the cursor.
@@ -516,7 +576,7 @@ func (l *listing) view(width, height int) string {
 		return errorView(l.err, width)
 	case !l.loaded:
 		return " " + mutedStyle.Render("Loading…")
-	case l.count() == 0:
+	case len(l.names()) == 0:
 		return " " + mutedStyle.Render(l.empty())
 	}
 	if l.list.index() < 0 {
@@ -534,7 +594,7 @@ func (l *listing) empty() string {
 }
 
 func (l *listing) hints() []hint {
-	if l.confirming {
+	if l.confirming != nil {
 		return []hint{{"y", "delete"}, {"any other key", "keep"}}
 	}
 	if l.list.filtering {
@@ -545,11 +605,14 @@ func (l *listing) hints() []hint {
 		hints = append([]hint{{"enter", "open"}}, hints...)
 		hints = append(hints, hint{"c", "call it"}, hint{"y", "copy A2A address"})
 	}
-	if edits(l.env.me, l.space) {
-		hints = append(hints, hint{"n", "new"}, hint{"e", "edit"}, hint{"d", "delete"})
-		if l.kind == agentsKind {
-			hints = append(hints, hint{"@", "from a file"})
-		}
+	if l.refusal(false) == "" {
+		hints = append(hints, hint{"n", "new"})
+	}
+	if l.refusal(true) == "" {
+		hints = append(hints, hint{"e", "edit"}, hint{"d", "delete"})
+	}
+	if l.refusal(false) == "" && l.kind == agentsKind {
+		hints = append(hints, hint{"@", "from a file"})
 	}
 	return append(hints, hint{"r", "reload"})
 }
@@ -559,7 +622,7 @@ func (l *listing) help() []helpSection {
 	if l.kind == agentsKind {
 		keys = append([]hint{{"enter", "open the agent under the cursor"}, {"c", "how to call the agent over A2A"}, {"y", "copy the agent's A2A address"}}, keys...)
 	}
-	if edits(l.env.me, l.space) {
+	if l.refusal(false) == "" {
 		keys = append(keys, hint{"n", "register one"}, hint{"e", "change the one under the cursor"}, hint{"d", "delete the one under the cursor"})
 		if l.kind == agentsKind {
 			keys = append(keys, hint{"@", "register an agent from a YAML or JSON file"})
@@ -568,44 +631,32 @@ func (l *listing) help() []helpSection {
 	return helpOf(l.title(), keys, true)
 }
 
-func (l *listing) capturing() bool { return l.confirming || l.list.filtering }
+func (l *listing) capturing() bool { return l.confirming != nil || l.list.filtering }
 
-// providerName returns the name of the provider with the ID, or empty if
-// it is not read yet.
-func (h held) providerName(id string) string {
-	for _, p := range h.providers {
-		if p.ID == id {
-			return p.Name
-		}
-	}
-	return ""
+// providerOf returns the name of the agent's model provider, and serversOf those
+// of its MCP servers, in amber where the space has none of the name.
+func (h held) providerOf(a v1.Agent) string {
+	return named(a.Provider, namesOf(h.providers, providerName))
 }
 
-// modelOf returns the agent's model, and its provider's name if it is read.
-func (h held) modelOf(a v1.Agent) string {
-	if name := h.providerName(a.Provider); name != "" {
-		return a.Model + mutedStyle.Render(" of ") + name
-	}
-	return a.Model
-}
-
-// serverNames returns the names of the agent's MCP servers, as the space's
-// list shows them.
-func (h held) serverNames(a v1.Agent) []string {
-	var names []string
-	shown := serverNamesShown(h.servers)
-	for _, id := range a.McpServers {
-		for i, s := range h.servers {
-			if s.ID == id {
-				names = append(names, shown[i])
-			}
-		}
-	}
-	if len(names) == 0 {
-		// The servers are not read yet, and the agent tells their names.
-		return a.McpServerNames
+func (h held) serversOf(a v1.Agent) []string {
+	names := make([]string, len(a.McpServers))
+	for i, name := range a.McpServers {
+		names[i] = named(name, namesOf(h.servers, serverName))
 	}
 	return names
+}
+
+func named(name string, held []string) string {
+	if slices.Contains(held, name) {
+		return name
+	}
+	return warnStyle.Render(name + " (missing)")
+}
+
+// modelOf returns the agent's model and its provider.
+func (h held) modelOf(a v1.Agent) string {
+	return a.Model + mutedStyle.Render(" of ") + h.providerOf(a)
 }
 
 // short returns the beginning of an ID.
@@ -673,11 +724,13 @@ func ago(t time.Time) string {
 }
 
 // valueOf describes a value that the egress gateway puts into requests: in
-// plain text, a stored secret, or a key of the space's secret store.
+// plain text, a stored secret, or a key of where it is kept.
 func valueOf(c v1.Credential) string {
 	switch {
-	case c.Secret != nil && c.Secret.Key != "":
-		return "key " + c.Secret.Key + " of the secret store"
+	case c.StoreRef != nil:
+		return "key " + c.StoreRef.Key + " of the secret store " + c.StoreRef.Name
+	case c.SecretRef != nil:
+		return "key " + c.SecretRef.Key + " of the Kubernetes Secret " + c.SecretRef.Name
 	case c.Secret != nil:
 		return "secret, stored"
 	}
@@ -691,7 +744,7 @@ func keyOf(p v1.Provider) string {
 		return "the sender's token"
 	case p.APIKey == nil:
 		return "no key"
-	case p.APIKey.Secret != nil:
+	case p.APIKey.Value == "":
 		return valueOf(*p.APIKey)
 	}
 	return "plain text …" + tail(p.APIKey.Value)
@@ -704,8 +757,10 @@ func keyBrief(p v1.Provider) string {
 		return "sender's token"
 	case p.APIKey == nil:
 		return "no key"
-	case p.APIKey.Secret != nil && p.APIKey.Secret.Key != "":
-		return "store: " + p.APIKey.Secret.Key
+	case p.APIKey.StoreRef != nil:
+		return p.APIKey.StoreRef.Name + "/" + p.APIKey.StoreRef.Key
+	case p.APIKey.SecretRef != nil:
+		return "Secret " + p.APIKey.SecretRef.Name + "/" + p.APIKey.SecretRef.Key
 	case p.APIKey.Secret != nil:
 		return "stored secret"
 	}
@@ -739,15 +794,14 @@ func usedByNames(names []string) string {
 }
 
 func providerFields(h held, p v1.Provider) []field {
-	used := h.agentsOf(func(a v1.Agent) bool { return a.Provider == p.ID })
-	return []field{
-		{"Name", headingStyle.Render(p.Name)}, {"ID", p.ID}, {"URL", p.URL}, {"Key", keyOf(p)},
-		{"Headers", headersOf(p.Headers)}, {"Used by", usedByNames(used)}, {"Created", when(p.CreatedAt)}, {"Updated", when(p.UpdatedAt)},
-	}
+	return providersKind.declaredBy([]field{
+		{"Name", headingStyle.Render(p.Name)}, {"URL", p.URL}, {"Key", keyOf(p)},
+		{"Headers", headersOf(p.Headers)}, {"Used by", usedByNames(h.usersOfProvider(p.Name))}, {"Created", when(p.CreatedAt)}, {"Updated", when(p.UpdatedAt)},
+	}, p.Declared)
 }
 
 func serverFields(h held, s v1.McpServer) []field {
-	fields := []field{{"Name", headingStyle.Render(s.Name)}, {"ID", s.ID}, {"Transport", s.Transport}}
+	fields := []field{{"Name", headingStyle.Render(s.Name)}, {"Transport", s.Transport}}
 	if s.Transport == v1.TransportStdio {
 		var env []string
 		for _, name := range slices.Sorted(maps.Keys(s.Env)) {
@@ -762,8 +816,8 @@ func serverFields(h held, s v1.McpServer) []field {
 		}
 		fields = append(fields, field{"URL", s.URL}, field{"Headers", headersOf(s.Headers)}, field{"Authorization", auth})
 	}
-	used := h.agentsOf(func(a v1.Agent) bool { return slices.Contains(a.McpServers, s.ID) })
-	return append(fields, field{"Used by", usedByNames(used)}, field{"Created", when(s.CreatedAt)}, field{"Updated", when(s.UpdatedAt)})
+	fields = append(fields, field{"Used by", usedByNames(h.usersOfServer(s.Name))}, field{"Created", when(s.CreatedAt)}, field{"Updated", when(s.UpdatedAt)})
+	return serversKind.declaredBy(fields, s.Declared)
 }
 
 // instructionsShown is how many lines of an agent's instructions its details
@@ -781,157 +835,163 @@ func agentFields(h held, a v1.Agent, a2a string) []field {
 		}
 		instructions = strings.Join(lines, "\n")
 	}
-	address := a2a + "/a2a/agents/" + a.ID
+	address := agentAddress(a2a, a)
 	if a2a == "" {
 		address += mutedStyle.Render("  (below the API's address)")
-	}
-	model := a.Model
-	if name := h.providerName(a.Provider); name != "" {
-		model += mutedStyle.Render(" · provider ") + name
 	}
 	surfaces := "off"
 	if a.A2UI {
 		surfaces = "on"
 	}
-	return []field{
-		{"Name", headingStyle.Render(a.Name)}, {"ID", a.ID}, {"A2A address", address},
+	return agentsKind.declaredBy([]field{
+		{"Name", headingStyle.Render(a.Name)}, {"Display name", orDash(a.DisplayName)}, {"A2A address", address},
 		{"Description", orDash(a.Description)},
-		{"Harness", a.Harness}, {"Model", model},
-		{"MCP servers", orDash(strings.Join(h.serverNames(a), ", "))},
+		{"Harness", a.Harness}, {"Model", a.Model + mutedStyle.Render(" · provider ") + h.providerOf(a)},
+		{"MCP servers", orDash(strings.Join(h.serversOf(a), ", "))},
 		{"A2UI surfaces", surfaces},
 		{"Instructions", instructions}, {"Created", when(a.CreatedAt)},
-	}
+	}, a.Declared)
 }
 
-// secretStore is the secret store that a space declares: where it is, and
-// which of its keys the space's providers and MCP servers name.
-type secretStore struct {
+// secretStores are the secret stores of a space: where each is, and which of its
+// keys the space's providers and MCP servers name.
+type secretStores struct {
 	env    *env
 	space  v1.Space
 	held   held
 	loaded bool
 	err    error
-	// check is what the Supervisor found as it read the store, for the
-	// space's editors, and checkErr is why it could not tell.
-	check    *v1.SecretStoreCheck
-	checkErr error
+	// checks are what the Supervisor found as it read each store, by its name,
+	// for the space's editors.
+	checks map[string]storeChecked
+	scroll viewport.Model
 }
 
-// storeChecked is the result of a check of the secret store.
+// storeChecked is the result of a check of a secret store: what the Supervisor
+// found, or why it could not tell.
 type storeChecked struct {
+	name  string
 	check v1.SecretStoreCheck
 	err   error
 }
 
-func newSecretStore(e *env, space v1.Space) *secretStore {
-	return &secretStore{env: e, space: space}
+func newSecretStores(e *env, space v1.Space) *secretStores {
+	return &secretStores{env: e, space: space, checks: map[string]storeChecked{}, scroll: viewport.New()}
 }
 
-func (s *secretStore) title() string { return "Secret store" }
+func (s *secretStores) title() string { return "Secret stores" }
 
-func (s *secretStore) init() tea.Cmd {
+func (s *secretStores) init() tea.Cmd {
 	e, space := s.env, s.space
-	load := func() tea.Msg {
+	return func() tea.Msg {
 		h, err := holdings(e, space)
 		return toMsg{s, listingLoaded{held: h, err: err}}
 	}
-	return tea.Batch(load, s.verify())
 }
 
-// verify reads the store as the turns' requests would, for those who edit the
+// verify reads the stores as the turns' requests would, for those who edit the
 // space.
-func (s *secretStore) verify() tea.Cmd {
-	if vaultOf(s.space) == nil || !edits(s.env.me, s.space) {
+func (s *secretStores) verify() tea.Cmd {
+	if !edits(s.env.me, s.space) {
 		return nil
 	}
-	e, name := s.env, s.space.Name
-	return func() tea.Msg {
-		check, err := e.api.CheckSecretStore(e.ctx, name)
-		return toMsg{s, storeChecked{check, err}}
+	e, space := s.env, s.space.Name
+	var checks []tea.Cmd
+	for _, from := range s.held.stores {
+		checks = append(checks, func() tea.Msg {
+			check, err := e.api.CheckSecretStore(e.ctx, space, from.Name)
+			return toMsg{s, storeChecked{from.Name, check, err}}
+		})
 	}
+	return tea.Batch(checks...)
 }
 
-func (s *secretStore) update(msg tea.Msg) tea.Cmd {
+func (s *secretStores) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case listingLoaded:
 		s.loaded, s.err, s.held = true, msg.err, msg.held
+		return s.verify()
 	case storeChecked:
-		s.check, s.checkErr = &msg.check, msg.err
-		if msg.err != nil {
-			s.check = nil
-		}
+		s.checks[msg.name] = msg
 	case tea.KeyPressMsg:
 		if shortcut(msg) == "r" {
-			s.check, s.checkErr = nil, nil
-			return s.verify()
+			clear(s.checks)
+			return s.init()
 		}
+		var cmd tea.Cmd
+		s.scroll, cmd = s.scroll.Update(msg)
+		return cmd
 	}
 	return nil
 }
 
-func (s *secretStore) view(width, height int) string {
-	vault := vaultOf(s.space)
-	if vault == nil {
-		return " " + mutedStyle.Render("The space declares no secret store. Its providers and MCP servers keep their values in plain text or stored as secrets.")
-	}
-	lines := []string{
-		boxed(fieldsView([]field{
-			{"Kind", "Vault or OpenBao, KV version 2"}, {"Address", vault.Address}, {"Mount", vault.Mount}, {"Path", vault.Path},
-		}, width-6), width-2),
-	}
-	switch {
-	case s.checkErr != nil:
-		lines = append(lines, " "+warnStyle.Render("Could not check the store: "+s.checkErr.Error()))
-	case s.check != nil && s.check.Reached:
-		lines = append(lines, " "+goodStyle.Render("✓ Reached the store"))
-	case s.check != nil:
-		lines = append(lines, " "+errorStyle.Render(cut("✗ Did not reach the store: "+s.check.Reason, width-2)))
-	}
-	lines = append(lines, "", " "+headingStyle.Render("Keys that the space's values name"))
+func (s *secretStores) view(width, height int) string {
 	switch {
 	case s.err != nil:
-		lines = append(lines, errorView(s.err, width))
+		return errorView(s.err, width)
 	case !s.loaded:
-		lines = append(lines, " "+mutedStyle.Render("Loading…"))
-	default:
-		named := s.held.keysNamed()
+		return " " + mutedStyle.Render("Loading…")
+	case len(s.held.stores) == 0:
+		if !slices.Contains(s.space.Editable, "secret_stores") {
+			return " " + mutedStyle.Render("None. Only SecretStore resources change the space's secret stores.")
+		}
+		return " " + mutedStyle.Render("None. An editor of the space registers one with aviary secret-stores create.")
+	}
+	var lines []string
+	for _, from := range s.held.stores {
+		declared := ""
+		if from.Declared {
+			declared = mutedStyle.Render("  declared by its SecretStore resource")
+		}
+		lines = append(lines, " "+headingStyle.Render(from.Name)+declared, boxed(fieldsView([]field{
+			{"Kind", "Vault or OpenBao, KV version 2"}, {"Address", from.Vault.Address}, {"Mount", from.Vault.Mount}, {"Path", from.Vault.Path},
+		}, width-6), width-2))
+		checked, known := s.checks[from.Name]
+		switch {
+		case !known:
+		case checked.err != nil:
+			lines = append(lines, " "+warnStyle.Render("Could not check the store: "+checked.err.Error()))
+		case checked.check.Reached:
+			lines = append(lines, " "+goodStyle.Render("✓ Reached the store"))
+		default:
+			lines = append(lines, " "+errorStyle.Render(cut("✗ Did not reach the store: "+checked.check.Reason, width-2)))
+		}
+		named := s.held.keysNamed(from.Name)
 		if len(named) == 0 {
-			lines = append(lines, " "+mutedStyle.Render("None of the space's values names a key."))
+			lines = append(lines, " "+mutedStyle.Render("None of the space's values names a key of it."))
 		}
 		for _, n := range named {
 			mark := "  "
-			if s.check != nil {
+			if known && checked.err == nil {
 				mark = errorStyle.Render("✗ ")
-				for _, have := range s.check.Keys {
-					if have.Key == n.key && have.Present {
-						mark = goodStyle.Render("✓ ")
-					}
+				if slices.Contains(checked.check.Keys, v1.SecretKey{Key: n.key, Present: true}) {
+					mark = goodStyle.Render("✓ ")
 				}
 			}
 			lines = append(lines, "  "+mark+pad(n.key, 20)+mutedStyle.Render(n.by))
 		}
+		lines = append(lines, "")
 	}
-	lines = append(lines, "", " "+mutedStyle.Render("The space's declaration sets its secret store: change it there."))
-	return strings.Join(lines, "\n")
+	s.scroll.SetWidth(width)
+	s.scroll.SetHeight(height)
+	s.scroll.SetContent(strings.Join(lines, "\n"))
+	return s.scroll.View()
 }
 
-func (s *secretStore) hints() []hint {
-	if vaultOf(s.space) == nil || !edits(s.env.me, s.space) {
-		return nil
-	}
-	return []hint{{"r", "check again"}}
+func (s *secretStores) hints() []hint {
+	return []hint{{"↑ ↓", "scroll"}, {"r", "read again"}}
 }
 
-// keyNamed is a key of the secret store that a value names.
+// keyNamed is a key of a secret store that a value names.
 type keyNamed struct{ key, by string }
 
 // keysNamed returns the keys of the secret store that the providers and MCP
 // servers name, and what names each.
-func (h held) keysNamed() []keyNamed {
+func (h held) keysNamed(store string) []keyNamed {
 	var named []keyNamed
 	add := func(c *v1.Credential, by string) {
-		if c != nil && c.Secret != nil && c.Secret.Key != "" {
-			named = append(named, keyNamed{c.Secret.Key, by})
+		if c != nil && c.StoreRef != nil && c.StoreRef.Name == store {
+			named = append(named, keyNamed{c.StoreRef.Key, by})
 		}
 	}
 	for _, p := range h.providers {

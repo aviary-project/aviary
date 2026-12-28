@@ -18,7 +18,7 @@ import (
 )
 
 func turnAddress(ctx context.Context, session, turn string) string {
-	return addressIn(ctx) + "/a2a/agents/" + agentOf(ctx).ID.String() + "/sessions/" + session + "/turns/" + turn
+	return addressIn(ctx) + agentPath(ctx) + "/sessions/" + session + "/turns/" + turn
 }
 
 // linked returns the part that links the body of a value: the value itself, or

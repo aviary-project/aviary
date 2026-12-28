@@ -122,17 +122,17 @@ test("tells what changes in a space", async () => {
   const api = new Api("http://example.invalid", send);
   const aborter = new AbortController();
   const events = await api.spaceEvents("payments", aborter.signal);
-  const made = await api.registerProvider({
-    space: "payments",
+  const providers = api.providers("payments");
+  await providers.register({
     name: "nearby",
     url: "http://localhost:9000/v1",
   });
-  expect((await events.next()).value).toEqual({ type: "provider" });
-  await api.deleteProvider(made.id);
+  expect((await events.next()).value).toEqual({ type: "model_provider" });
+  await providers.delete("nearby");
   expect((await events.next()).value).toEqual({
     type: "deleted",
-    kind: "provider",
-    id: made.id,
+    kind: "model_provider",
+    name: "nearby",
   });
   // A session as it is now.
   const session = sessions.find((other) => other.title === "Fizz buzz in Go")!;

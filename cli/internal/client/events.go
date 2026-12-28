@@ -193,7 +193,7 @@ func (e *SpaceEvents) Next() (SpaceEvent, error) {
 		case "agent":
 			event.Agent = &v1.Agent{}
 			into = event.Agent
-		case "provider":
+		case "model_provider":
 			event.Provider = &v1.Provider{}
 			into = event.Provider
 		case "mcp_server":

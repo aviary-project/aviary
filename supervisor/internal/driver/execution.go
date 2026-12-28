@@ -106,7 +106,9 @@ func (d *Driver) prepare(ctx context.Context, r *run, runner *sandbox.Runner, ge
 				if err := d.endEarlier(ctx, r.turn.SessionID, r.turn.Sandbox); err != nil {
 					return nil, err
 				}
-			case sandbox.StaleTurn, sandbox.StaleControl:
+			case sandbox.StaleTurn, sandbox.StaleControl, sandbox.InputConflict:
+				// The input differs if the agent changed after a reply was lost.
+				// The runner takes the new one from the turn's next writer.
 				return nil, nil
 			default:
 				r.giveUp(store.Failure{Reason: store.FailureRunner, Message: err.Error()})

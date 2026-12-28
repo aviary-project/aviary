@@ -4,8 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 	"aviary/supervisor/internal/turnrecord"
@@ -30,10 +28,10 @@ func (st supervisor) watchChanges() (<-chan store.Change, func(string)) {
 }
 
 // The database tells each change that a transaction commits, through any
-// Store: what changed, by its kind, its ID and its space. A change to a
-// session's turns or MCP servers is the session's, and one to an agent's MCP
-// servers is the agent's. A watcher tells when it listens: at first, and
-// again after its connection breaks, when it may have missed changes.
+// Store: what changed, by its kind, and its ID or its space and name. A change
+// to a session's turns or MCP servers is the session's. A watcher tells when it
+// listens: at first, and again after its connection breaks, when it may have
+// missed changes.
 func TestWatchChanges(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -52,36 +50,29 @@ func TestWatchChanges(t *testing.T) {
 			}
 		}
 	}
-	provider := st.provider()
-	told(store.Change{Kind: store.KindProvider, ID: provider.ID, Space: provider.Space})
-	server, err := st.CreateMcpServer(ctx, store.McpServer{Name: "tools", Transport: store.TransportStdio, Command: "uvx"})
-	if err != nil {
-		t.Fatal(err)
+	putServer := func() {
+		t.Helper()
+		storetest.Put(t, st.Store, store.LockedSpace.PutMcpServer, store.McpServer{Space: st.space, Name: "tools", Transport: store.TransportStdio, Command: "uvx"})
+		told(store.Change{Kind: store.KindMcpServer, Space: st.space, Name: "tools"})
 	}
-	told(store.Change{Kind: store.KindMcpServer, ID: server.ID, Space: server.Space})
+	putServer()
+	storetest.Put(t, st.Store, store.LockedSpace.PutProvider, store.Provider{Space: st.space, Name: "models", URL: "https://models.example.com/v1"})
+	told(store.Change{Kind: store.KindProvider, Space: st.space, Name: "models"})
 	agent := st.agentOf("codex")
-	told(store.Change{Kind: store.KindAgent, ID: agent.ID, Space: agent.Space})
-	agent.McpServers = []uuid.UUID{server.ID}
-	if _, err := st.ReplaceAgent(ctx, agent); err != nil {
-		t.Fatal(err)
-	}
-	told(store.Change{Kind: store.KindAgent, ID: agent.ID})
+	told(store.Change{Kind: store.KindAgent, ID: agent.ID, Space: st.space, Name: agent.Name})
 	session := st.sessionOf(agent.ID)
 	told(store.Change{Kind: store.KindSession, ID: session})
-	if err := st.SetSessionMcpServer(ctx, session, server.ID, false); err != nil {
+	if err := st.SetSessionMcpServer(ctx, session, "tools", false); err != nil {
 		t.Fatal(err)
 	}
 	told(store.Change{Kind: store.KindSession, ID: session})
-	if err := st.DeleteMcpServer(ctx, server.ID); err != nil {
-		t.Fatal(err)
-	}
-	told(store.Change{Kind: store.KindMcpServer, ID: server.ID, Space: server.Space})
+	storetest.Drop(t, st.Store, store.LockedSpace.DeleteMcpServer, st.space, "tools")
+	told(store.Change{Kind: store.KindMcpServer, Space: st.space, Name: "tools"})
 
 	storetest.Exec(t, st.database, `select pg_terminate_backend(pid) from pg_stat_activity
 		where datname = current_database() and query = 'listen aviary_changes'`)
 	listens("the watcher does not listen again")
-	provider = st.provider()
-	told(store.Change{Kind: store.KindProvider, ID: provider.ID, Space: provider.Space})
+	putServer()
 }
 
 func TestWatchOverlappingRequests(t *testing.T) {

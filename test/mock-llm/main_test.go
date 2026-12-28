@@ -834,13 +834,13 @@ func TestUse(t *testing.T) {
 	shell := map[string]any{"properties": map[string]any{"command": map[string]any{}}}
 	user := func(text string) map[string]any { return map[string]any{"role": "user", "content": text} }
 	for _, test := range []struct {
-		api   string
-		tools []any
+		api, server string
+		tools       []any
 		// The namespace and the name of the tool that is called.
 		namespace, name string
 	}{
 		{
-			api: "/v1/chat/completions", name: "web_headers",
+			api: "/v1/chat/completions", server: "web", name: "web_headers",
 			tools: []any{
 				map[string]any{"type": "function", "function": map[string]any{"name": "bash", "parameters": shell}},
 				map[string]any{"type": "function", "function": map[string]any{"name": "webhooks_headers"}},
@@ -849,28 +849,29 @@ func TestUse(t *testing.T) {
 			},
 		},
 		{
-			api: "/v1/responses", namespace: "mcp__web", name: "headers",
+			api: "/v1/responses", server: "web-docs", namespace: "mcp__web_docs", name: "headers",
 			tools: []any{
 				map[string]any{"type": "function", "name": "shell", "parameters": shell},
 				map[string]any{"type": "namespace", "name": "mcp__webhooks", "tools": []any{
 					map[string]any{"type": "function", "name": "headers"},
 				}},
-				map[string]any{"type": "namespace", "name": "mcp__web", "tools": []any{
+				map[string]any{"type": "namespace", "name": "mcp__web_docs", "tools": []any{
 					map[string]any{"type": "function", "name": "headers"},
 				}},
 			},
 		},
 		{
-			api: "/v1/messages", name: "mcp__web__headers",
+			api: "/v1/messages", server: "web", name: "mcp__web__headers",
 			tools: []any{
 				map[string]any{"name": "Bash", "input_schema": shell},
 				map[string]any{"name": "mcp__web__headers"},
 			},
 		},
 	} {
+		use := "use " + test.server + ` headers {"names": ["x-aviary-mcp"]}`
 		request := map[string]any{"model": "mock", "stream": true, "tools": test.tools,
-			"messages": []any{user(`use web headers {"names": ["x-aviary-mcp"]}`)},
-			"input":    []any{map[string]any{"type": "message", "role": "user", "content": `use web headers {"names": ["x-aviary-mcp"]}`}},
+			"messages": []any{user(use)},
+			"input":    []any{map[string]any{"type": "message", "role": "user", "content": use}},
 		}
 		status, stream, _ := events(t, model.URL+test.api, apiKey, request)
 		var namespace, name, arguments string

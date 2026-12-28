@@ -11,12 +11,9 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	v1 "aviary/api/v1"
-	"aviary/supervisor/internal/auth"
-	"aviary/supervisor/internal/spaces"
+	"aviary/supervisor/internal/store"
 )
 
 // spaceEvent is an event of a space's stream, as a client reads it.
@@ -118,27 +115,24 @@ func TestSpaceEvents(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
 	told := s.followSpace("", "default")
-	provider := s.provider()
-	if got := spaceTold(t, told, "provider", func(p v1.Provider) bool { return p.ID == provider }); got.Space != "default" || got.Name != "models" {
-		t.Errorf("the provider event = %+v", got)
-	}
-	server := s.create("/v1/mcp-servers", `{"name": "web", "transport": "stdio", "command": "uvx"}`)
-	spaceTold(t, told, "mcp_server", func(m v1.McpServer) bool { return m.ID == server && m.Name == "web" })
-	agent := s.create("/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider+`"}`)
-	spaceTold(t, told, "agent", func(a v1.Agent) bool { return a.ID == agent && a.Name == "an agent" })
-	if status := s.request("PUT", "/v1/agents/"+agent, `{"name": "a renamed agent", "harness": "opencode", "model": "a-model", "provider": "`+provider+`", "mcp_servers": ["`+server+`"]}`, nil); status != http.StatusOK {
+	s.create("model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
+	spaceTold(t, told, "model_provider", func(p v1.Provider) bool { return p.Space == "default" && p.Name == "models" })
+	s.create("secret-stores", `{"name": "vault", "vault": {"address": "https://vault.example.com", "path": "team", "token": {"value": "a-token"}}}`)
+	spaceTold(t, told, "space", func(space v1.Space) bool { return space.Name == "default" })
+	s.create("mcp-servers", `{"name": "web", "transport": "stdio", "command": "uvx"}`)
+	spaceTold(t, told, "mcp_server", func(m v1.McpServer) bool { return m.Name == "web" })
+	agent := s.create("agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+	spaceTold(t, told, "agent", func(a v1.Agent) bool { return a.Name == "an-agent" && a.DisplayName == "" })
+	if status := s.request("PUT", "/v1"+agent, `{"display_name": "An agent", "harness": "opencode", "model": "a-model", "provider": "models", "mcp_servers": ["web"]}`, nil); status != http.StatusOK {
 		t.Fatalf("PUT of the agent: status %d", status)
 	}
-	spaceTold(t, told, "agent", func(a v1.Agent) bool { return a.ID == agent && a.Name == "a renamed agent" && len(a.McpServers) == 1 })
-	// The agent names its server as the server is renamed.
-	if status := s.request("PUT", "/v1/mcp-servers/"+server, `{"name": "search", "transport": "stdio", "command": "uvx"}`, nil); status != http.StatusOK {
-		t.Fatalf("PUT of the MCP server: status %d", status)
-	}
-	spaceTold(t, told, "agent", func(a v1.Agent) bool { return a.ID == agent && slices.Equal(a.McpServerNames, []string{"search"}) })
+	spaceTold(t, told, "agent", func(a v1.Agent) bool {
+		return a.Name == "an-agent" && a.DisplayName == "An agent" && len(a.McpServers) == 1
+	})
 
 	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
 	sent := tell(t, remote, saying("", "hello"))
-	spaceTold(t, told, "session", func(session v1.Session) bool { return session.ID == sent.ContextID && session.AgentID == agent })
+	spaceTold(t, told, "session", func(session v1.Session) bool { return session.ID == sent.ContextID && session.Agent == "an-agent" })
 	given := s.service.TurnWith(t, string(sent.ID))
 	given.Tell("started", started)
 	given.Tell("finished", finished)
@@ -146,21 +140,21 @@ func TestSpaceEvents(t *testing.T) {
 		return session.ID == sent.ContextID && session.LastTurn != nil && session.LastTurn.State == "completed"
 	})
 
-	s.request("DELETE", "/v1/mcp-servers/"+server, "", nil)
-	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone == v1.Deleted{Kind: "mcp_server", ID: server} })
-	if status := s.request("DELETE", "/v1/agents/"+agent, "", nil); status != http.StatusNoContent {
+	s.request("DELETE", "/v1/spaces/default/mcp-servers/web", "", nil)
+	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone == v1.Deleted{Kind: "mcp_server", Name: "web"} })
+	if status := s.request("DELETE", "/v1"+agent, "", nil); status != http.StatusNoContent {
 		t.Fatalf("DELETE of the agent: status %d", status)
 	}
 	// The agent and its sessions end together.
 	spaceToldAll(t, told, func(event spaceEvent) bool {
 		var gone v1.Deleted
-		return event.name == "deleted" && json.Unmarshal(event.data, &gone) == nil && gone == v1.Deleted{Kind: "agent", ID: agent}
+		return event.name == "deleted" && json.Unmarshal(event.data, &gone) == nil && gone == v1.Deleted{Kind: "agent", Name: "an-agent"}
 	}, func(event spaceEvent) bool {
 		var session v1.Session
 		return event.name == "session" && json.Unmarshal(event.data, &session) == nil && session.ID == sent.ContextID && session.EndedAt != nil
 	})
-	s.request("DELETE", "/v1/providers/"+provider, "", nil)
-	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone == v1.Deleted{Kind: "provider", ID: provider} })
+	s.request("DELETE", "/v1/spaces/default/model-providers/models", "", nil)
+	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone == v1.Deleted{Kind: "model_provider", Name: "models"} })
 }
 
 // A space's events tell its editors and its members alike what it holds,
@@ -168,10 +162,8 @@ func TestSpaceEvents(t *testing.T) {
 func TestSpaceEventsByRole(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	i.defaultSpace = auth.Roles{
-		Editors: []auth.Rule{{Claim: "groups", Values: []string{"team-a-leads"}}},
-		Members: []auth.Rule{{Claim: "groups", Values: []string{"team-a"}}},
-	}
+	i.allow("default", store.RoleEditor, "team-a-leads")
+	i.allow("default", store.RoleMember, "team-a")
 	s := i.supervisor()
 	lead := issuer.TokenWith(t, map[string]any{"sub": "lee", "groups": []string{"team-a-leads"}})
 	member := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
@@ -182,23 +174,51 @@ func TestSpaceEventsByRole(t *testing.T) {
 	}
 	leads, members, others := s.followSpace(lead, "default"), s.followSpace(member, "default"), s.followSpace(other, "default")
 
-	var provider v1.Provider
-	s.requestAs(lead, "POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1"}`, &provider)
-	var agent v1.Agent
-	s.requestAs(lead, "POST", "/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+`"}`, &agent)
+	s.createAs(lead, "model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
+	agent := s.createAs(lead, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
 	// Changes of a moment are told in any order.
 	for _, told := range []<-chan spaceEvent{leads, members, others} {
 		spaceToldAll(t, told, func(event spaceEvent) bool {
-			return event.name == "provider" && strings.Contains(string(event.data), provider.ID)
+			return event.name == "model_provider" && strings.Contains(string(event.data), `"models"`)
 		}, func(event spaceEvent) bool {
-			return event.name == "agent" && strings.Contains(string(event.data), agent.ID)
+			return event.name == "agent" && strings.Contains(string(event.data), `"an-agent"`)
 		})
 	}
-	sent := tell(t, s.remoteAs(agent.ID, member), saying("", "hello"))
+	sent := tell(t, s.remoteAs(agent, member), saying("", "hello"))
 	spaceTold(t, members, "session", func(session v1.Session) bool { return session.ID == sent.ContextID })
 	spaceTold(t, others, "session", func(session v1.Session) bool {
 		return session.ID == sent.ContextID && session.Owner != nil && session.Owner.Subject == "mia"
 	})
+}
+
+// A space's events tell a caller its role as the access rules change it, and end
+// once it has none.
+func TestSpaceEventsFollowTheRoles(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	s := i.supervisor()
+	admin, of := groupTokens(t, issuer)
+	const people = "/v1/spaces/default/access-rules/people"
+	give := func(role string) {
+		t.Helper()
+		if status, _ := s.requestAs(admin, "PUT", people, rule(role, "members"), nil); status != http.StatusCreated && status != http.StatusOK {
+			t.Fatalf("make the people %s: status %d", role, status)
+		}
+	}
+	give("member")
+	told := s.followSpace(of("members"), "default")
+	give("editor")
+	spaceTold(t, told, "space", func(space v1.Space) bool { return space.Name == "default" && space.Role == "editor" })
+	if status, _ := s.requestAs(admin, "DELETE", people, "", nil); status != http.StatusNoContent {
+		t.Fatalf("delete the rule: status %d", status)
+	}
+	for deadline, open := time.After(patience), true; open; {
+		select {
+		case _, open = <-told:
+		case <-deadline:
+			t.Fatal("the events of the space go on for a caller without a role")
+		}
+	}
 }
 
 // A space's events tell the space as its declaration changes, and that it
@@ -206,28 +226,12 @@ func TestSpaceEventsByRole(t *testing.T) {
 func TestSpaceEventsFollowTheDeclaration(t *testing.T) {
 	t.Parallel()
 	i, client := declaring(t)
+	i.make("team-a")
 	s := i.supervisor()
-	declare(t, client, "team-a")
-	eventually(t, "team-a is ready", func() bool { return atespaceOf(t, client, "team-a") != "" })
 	told := s.followSpace("", "team-a")
-	declared := client.Resource(spaces.Resource).Namespace("aviary-system")
-	read, err := declared.Get(context.Background(), "team-a", metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	vault := map[string]any{"vault": map[string]any{"address": "https://vault.example.com", "path": "team-a/aviary", "token": map[string]any{"value": "a-token"}}}
-	if err := unstructured.SetNestedMap(read.Object, vault, "spec", "secretProvider"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := declared.Update(context.Background(), read, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	spaceTold(t, told, "space", func(space v1.Space) bool {
-		return space.Name == "team-a" && space.SecretProvider != nil && space.SecretProvider.Vault.Path == "team-a/aviary"
-	})
-	if err := declared.Delete(context.Background(), "team-a", metav1.DeleteOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	declare(t, client, "team-a")
+	spaceTold(t, told, "space", func(space v1.Space) bool { return space.Name == "team-a" && space.Declared })
+	undeclare(t, client, "team-a")
 	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone.Kind == "space" })
 	for event := range told {
 		t.Errorf("an event after the space is deleted: %+v", event)

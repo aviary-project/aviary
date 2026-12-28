@@ -1,6 +1,6 @@
 import { Popover } from "@base-ui/react/popover";
 import { ListFilter, X } from "lucide-react";
-import type { Agent } from "../../client/api.ts";
+import { type Agent, displayName } from "../../client/api.ts";
 import { layouts, useSettings } from "../../shell/settings.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
@@ -50,11 +50,11 @@ export function ListFilters({
   called: "hidden" | "shown";
   onCalled: (called: "hidden" | "shown") => void;
 }) {
-  const only = agents.find((agent) => agent.id === chosen[0]);
+  const only = agents.find((agent) => agent.name === chosen[0]);
   const [{ density }, change] = useSettings();
   const narrowed = [
     ended && "Ended",
-    chosen.length === 1 && only ? only.name : null,
+    chosen.length === 1 && only ? displayName(only) : null,
     chosen.length > 1 && `${chosen.length} agents`,
   ].filter(Boolean);
   return (

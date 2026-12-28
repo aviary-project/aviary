@@ -120,6 +120,7 @@ export default defineConfig({
                 "reference/api/files",
               ],
             },
+            "reference/resources",
             "reference/extensions/activity/v1",
             "reference/cli",
             "reference/configuration",

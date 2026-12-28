@@ -36,17 +36,19 @@ var (
 // PrepareSession waits for any missing prefix before reusing the harness, and
 // returns whether the turn can start. An unreconciled process cannot borrow a
 // new prompt's authority: once its stream is lost, the turn needs a fresh
-// harness, and only a loss after this one holds the turn back.
-func (s *Store) PrepareSession(ctx context.Context, turn, writer uuid.UUID, uid string, setup []byte) (ready, fresh bool, err error) {
-	err = s.pool.QueryRow(ctx, `insert into session_receivers as r(session_id, turn_id, setup, listening, sandbox_uid)
-		select t.session_id, t.id, $3, false, $4 from turns t
+// harness, and only a loss after this one holds the turn back. From now on the
+// harness's requests get the values of the model provider, also those of the
+// background work that earlier turns left.
+func (s *Store) PrepareSession(ctx context.Context, turn, writer uuid.UUID, uid, provider string, setup []byte) (ready, fresh bool, err error) {
+	err = s.pool.QueryRow(ctx, `insert into session_receivers as r(session_id, turn_id, setup, provider, listening, sandbox_uid)
+		select t.session_id, t.id, $3, $5, false, $4 from turns t
 		where t.id = $1 and t.writer_id = $2 and t.state = 'dispatching' and t.ended_at is null
-		on conflict (session_id) do update set setup = $3, lost_at = null,
+		on conflict (session_id) do update set setup = $3, provider = $5, lost_at = null,
 		stream_id = case when r.lost_at is null then r.stream_id end,
 		harness_id = case when r.lost_at is null then r.harness_id end
 		where (r.setup = $3 or (not r.busy and greatest(r.tail_until, r.model_until, '-infinity') <= now()))
 		and (not r.listening or r.through >= r.required_through)
-		returning stream_id is null`, turn, writer, setup, uid).Scan(&fresh)
+		returning stream_id is null`, turn, writer, setup, uid, provider).Scan(&fresh)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -98,11 +100,16 @@ func startReceiver(ctx context.Context, tx pgx.Tx, session, turn uuid.UUID, pos 
 	return err
 }
 
-func (s *Store) checkSessionPosition(ctx context.Context, turn uuid.UUID, pos SessionPosition) error {
+// checkSessionPosition returns ErrSessionBehind if the receiver of the turn's
+// session has not come to the position. It compares the turn's revision too,
+// since AwaitSession asks for nothing from one that has changed.
+func (s *Store) checkSessionPosition(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, pos SessionPosition) error {
 	var through int64
 	var lost bool
-	err := s.pool.QueryRow(ctx, `select through, lost_at is not null from session_receivers
-		where turn_id = $1 and stream_id = $2 and harness_id = $3 and session_id = (select session_id from turns where id = $1)`, turn, pos.ID, pos.Harness).Scan(&through, &lost)
+	err := s.pool.QueryRow(ctx, `select r.through, r.lost_at is not null
+		from turns t join session_receivers r on r.session_id = t.session_id and r.turn_id = t.id
+		where t.id = $1 and t.writer_id = $2 and t.record_revision = $3 and r.stream_id = $4 and r.harness_id = $5`,
+		from.turnID, writer, from.revision, pos.ID, pos.Harness).Scan(&through, &lost)
 	if errors.Is(err, pgx.ErrNoRows) || pos.Through < 0 {
 		return ErrChanged
 	}

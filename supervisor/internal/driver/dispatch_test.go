@@ -155,9 +155,9 @@ func TestDispatchAfterStalledPlacement(t *testing.T) {
 			i, d, awake := runningSandbox(t)
 			d.config.Sweep = time.Second
 			first := i.send(d, i.session(store.Agent{}), "needs a worker")
-			name := sandbox.ID("", first.SessionID)
+			name := sandboxOf(first.SessionID)
 			if step == "lookup" {
-				if _, _, err := d.create(t.Context(), first.SessionID, "", "opencode", sandbox.Egress{}); err != nil {
+				if _, _, err := d.create(t.Context(), first.SessionID, atespace, "opencode", sandbox.Egress{}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -440,7 +440,7 @@ func TestSandboxThatDoesNotGoToSleep(t *testing.T) {
 			var others []string
 			for range 2 {
 				session := i.idle()
-				name, uid, err := d.create(ctx, session.ID, "", "opencode", sandbox.Egress{})
+				name, uid, err := d.create(ctx, session.ID, atespace, "opencode", sandbox.Egress{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -481,7 +481,7 @@ func TestDispatchSkipsBusyIdleSandbox(t *testing.T) {
 	t.Parallel()
 	i, d, oldest := runningSandbox(t)
 	other := i.idle()
-	name, uid, err := d.create(ctx, other.ID, "", "opencode", sandbox.Egress{})
+	name, uid, err := d.create(ctx, other.ID, atespace, "opencode", sandbox.Egress{})
 	if err != nil {
 		t.Fatal(err)
 	}

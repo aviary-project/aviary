@@ -18,7 +18,8 @@ export function useArea(): Area {
 }
 
 // The places that a space has, one of which an address is at. What the
-// agents connect to is one place, however many pages it has.
+// agents connect to is one place, however many pages it has. The settings of the
+// space, and who its members are, are at none of them.
 export type Place =
   "chat" | "overview" | "agents" | "sessions" | "connections" | undefined;
 
@@ -28,7 +29,7 @@ export function placeOf(pathname: string): Place {
       pathname,
     ) ?? [];
   if (place !== "manage") return place as Place;
-  return page ? "connections" : undefined;
+  return page && page !== "members" ? "connections" : undefined;
 }
 
 export function usePlace(): Place {
@@ -38,14 +39,14 @@ export function usePlace(): Place {
 }
 
 // The page of a space that an address is at, without what it shows of the
-// space: every space has it. Not every space has a secret store, whose page
-// is beside that of the model providers.
+// space: every space has it. Not every space has secret stores, whose page is
+// beside that of the model providers.
 export function sectionOf(pathname: string): string | undefined {
   const section =
     /^\/s\/[^/]+\/(overview|sessions|agents|manage(?:\/[^/]+)?)(\/|$)/.exec(
       pathname,
     )?.[1];
-  return section === "manage/secret-store" ? "manage/providers" : section;
+  return section === "manage/secret-stores" ? "manage/providers" : section;
 }
 
 // Where the person was last: the space, and in each space the chat, with

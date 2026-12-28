@@ -32,25 +32,78 @@ export interface Me {
 
 export type Role = "editor" | "member";
 
+// The kinds of what a space holds, each with that of the Kubernetes resources
+// that can declare one.
+export const kinds = {
+  access_rules: "AccessRule",
+  secret_stores: "SecretStore",
+  model_providers: "ModelProvider",
+  mcp_servers: "MCPServer",
+  agents: "Agent",
+} as const;
+export type Kind = keyof typeof kinds;
+
 export interface Space {
   name: string;
   created_at: string;
+  // Whether a Space resource declares the space, which is then changed and
+  // deleted only there.
+  declared?: boolean;
+  // The kinds that the space's editors change. Only resources change the others.
+  editable: Kind[];
   // The caller's role in the space. An administrator may have none.
   role?: Role;
-  // The secret store that the space declares, if it declares one: where
-  // the server is, the mount of its secrets engine, and the path of the
-  // secret.
-  secret_provider?: {
-    vault?: { address: string; mount: string; path: string };
-  };
+}
+
+// What a space holds of any kind, with a name of its own there.
+interface Registered {
+  name: string;
+  // Whether a resource declares it, which is then changed only there.
+  declared?: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+// Who has a role in a space where callers sign in: those whose token has one of
+// the values in the claim.
+export interface AccessRule extends Registered {
+  role: Role;
+  claim: string;
+  values: string[];
+}
+
+export type AccessRuleDraft = Pick<
+  AccessRule,
+  "name" | "role" | "claim" | "values"
+>;
+
+// A secret store of a space, whose keys the values of the space's providers
+// and MCP servers can name: where the server is, the mount of its secrets
+// engine, and the path of the secret. Of its token it tells only that there is one,
+// or the Kubernetes Secret that has it.
+export interface SecretStore extends Registered {
+  vault: { address: string; mount: string; path: string; token?: Value };
+}
+
+export type SecretStoreDraft = Pick<SecretStore, "name" | "vault">;
+
+// The spaces that the caller sees, in the order of their names.
+export interface Spaces {
+  spaces: Space[];
+  // Whether the caller may create spaces, and delete those that no Space
+  // resource declares.
+  editable?: boolean;
 }
 
 // The value of a key or of a header: in plain text, a secret that is
-// stored and not shown again, or the name of a key in the secret store of
-// the space. A request gives a secret its value to store it.
+// stored and not shown again, or a key of a secret store of the space. A
+// request gives a secret its value to store it. What a resource declares can
+// name a key of a Kubernetes Secret, which no request gives.
 export type Value =
   | { value: string }
-  | { secret: { stored: true } | { value: string } | { key: string } };
+  | { secret: { stored: true } | { value: string } }
+  | { store_ref: { name: string; key: string } }
+  | { secret_ref: { name: string; key: string } };
 
 // A header that every request to an endpoint carries.
 export type Header = { name: string } & Value;
@@ -58,23 +111,19 @@ export type Header = { name: string } & Value;
 // A model provider that a space registered for its agents: an endpoint
 // with its key, or with auth "user_token" one that takes the token of
 // each turn's sender.
-export interface Provider {
-  id: string;
+export interface Provider extends Registered {
   space: string;
-  name: string;
   url: string;
   headers?: Header[];
   api_key?: Value;
   auth?: string;
-  created_at: string;
-  updated_at: string;
 }
 
-// A provider as a request registers it, or replaces one.
+// A provider as a request registers it, or replaces the one of its name.
 export type ProviderDraft = Pick<
   Provider,
   "name" | "url" | "headers" | "api_key" | "auth"
-> & { space?: string };
+>;
 
 // What a check of an endpoint found: whether it answered, with which HTTP
 // status, why it was not reached or listed nothing, what it said as it
@@ -97,7 +146,7 @@ export interface Versioned<Kind> {
   version?: string;
 }
 
-// What a check of a space's secret store found: whether the store was
+// What a check of a secret store of a space found: whether the store was
 // reached, why not if it was not, and which of the keys that the space's
 // providers and MCP servers name it has.
 export interface StoreCheck {
@@ -107,19 +156,19 @@ export interface StoreCheck {
 }
 
 // An agent: a harness with a model, instructions and MCP servers.
-export interface Agent {
-  id: string;
+export interface Agent extends Registered {
   space: string;
-  name: string;
+  // What people call it, if not by its name.
+  display_name?: string;
   description?: string;
   harness: string;
   instructions?: string;
-  // The ID of the model's provider, and the provider's name for the model.
+  // The model's provider, and the provider's name for the model.
   provider: string;
   model: string;
-  // The IDs of the agent's MCP servers, and their names in the same order.
+  // The names of the agent's MCP servers. The space need not have them, nor the
+  // provider.
   mcp_servers?: string[];
-  mcp_server_names?: string[];
   // Whether the agent draws surfaces, such as charts and forms, for the
   // clients that show them.
   a2ui?: boolean;
@@ -131,15 +180,23 @@ export interface Agent {
   open_sessions?: number;
   // What its sessions used, summed, where the agent is read alone.
   usage?: Usage;
-  created_at: string;
-  updated_at: string;
 }
 
-// An agent as a request registers it, or replaces one. A request that
-// replaces one does not change its harness.
+// What people call the agent.
+export const displayName = ({ display_name, name }: Agent) =>
+  display_name || name;
+
+// The path of an agent of a space, below /v1 for the API and below /a2a for the
+// A2A protocol. A session has both names.
+export const agentPath = ({ space, agent }: { space: string; agent: string }) =>
+  `/spaces/${encodeURIComponent(space)}/agents/${encodeURIComponent(agent)}`;
+
+// An agent as a request registers it, or replaces the one of its name. A
+// request that replaces one does not change its harness.
 export type AgentDraft = Pick<
   Agent,
   | "name"
+  | "display_name"
   | "description"
   | "instructions"
   | "provider"
@@ -148,14 +205,12 @@ export type AgentDraft = Pick<
   | "a2ui"
   | "examples"
   | "look"
-> & { space?: string; harness?: string };
+> & { harness?: string };
 
 // An MCP server that a space registered for its agents: a server at a URL,
 // or with the transport stdio a command that runs in the sandbox.
-export interface McpServer {
-  id: string;
+export interface McpServer extends Registered {
   space: string;
-  name: string;
   transport?: string;
   url?: string;
   headers?: Header[];
@@ -163,15 +218,33 @@ export interface McpServer {
   command?: string;
   args?: string[];
   env?: Record<string, string>;
-  created_at?: string;
-  updated_at?: string;
 }
 
-// An MCP server as a request registers it, or replaces one.
+// An MCP server as a request registers it, or replaces the one of its name.
 export type McpServerDraft = Pick<
   McpServer,
   "name" | "transport" | "url" | "headers" | "auth" | "command" | "args" | "env"
-> & { space?: string };
+>;
+
+// What a space holds of a kind, such as its agents, each with a name of its own.
+interface Held<Kept, Draft> {
+  // All of them, in the order of their names.
+  list(signal?: AbortSignal): Promise<Kept[]>;
+  read(name: string, signal?: AbortSignal): Promise<Versioned<Kept>>;
+  // The API refuses to register one of a name that the space has, and to replace
+  // one that has another version than the one given.
+  register(draft: Draft): Promise<Kept>;
+  replace(draft: Draft, version?: string): Promise<Kept>;
+  // As it refuses to replace one, it refuses to delete another version.
+  delete(name: string, version?: string): Promise<void>;
+}
+
+// Those that are endpoints, which are checked by their names, and as a draft has
+// them, with the secrets that the API keeps for the one of its name.
+interface Endpoints<Kept, Draft, Found = Check> extends Held<Kept, Draft> {
+  check(name: string, signal?: AbortSignal): Promise<Found>;
+  checkDraft(draft: Draft): Promise<Found>;
+}
 
 // The tokens that a harness reported, as it counts them.
 export interface Usage {
@@ -229,7 +302,7 @@ export type SessionStatus =
 // One strip of recent sessions uses only this small part of each session.
 export interface SessionSummary {
   id: string;
-  agent_id: string;
+  agent: string;
   title: string;
   active_at: string;
   status: SessionStatus | "ended" | "unknown";
@@ -268,7 +341,7 @@ export interface SessionCounts {
 export interface SessionStats {
   observed_at: string;
   total: SessionCounts;
-  agents: ({ agent_id: string } & SessionCounts)[];
+  agents: ({ agent: string } & SessionCounts)[];
 }
 
 // How long a part of a period is.
@@ -280,7 +353,7 @@ export interface UsageStats {
   until: string;
   total: { period: SessionPeriod };
   buckets: ({ start: string } & Asked)[];
-  agents: { agent_id: string; period: SessionPeriod }[];
+  agents: { agent: string; period: SessionPeriod }[];
 }
 
 // Which sessions a list has first: those that were active last, or those that
@@ -302,7 +375,9 @@ export interface SessionFilters {
 // A session: a conversation with an agent, in a sandbox of its own.
 export interface Session {
   id: string;
-  agent_id: string;
+  // The names of its agent and of the agent's space.
+  space: string;
+  agent: string;
   // That of its first message, until a client gives it another.
   title: string;
   created_at: string;
@@ -320,9 +395,9 @@ export interface Session {
   // Since when it waits for an answer, while it does, and what it asks first.
   waiting_since?: string;
   waiting_for?: WaitingFor;
-  // The MCP servers that the session's next turns use: its agent's, but
-  // for those that the session turned on or off for itself.
-  mcp_servers?: { id: string; name: string }[];
+  // The names of the MCP servers that the session's next turns use: its agent's,
+  // but for those that the session turned on or off for itself.
+  mcp_servers?: string[];
   usage?: Usage;
   background?: Background;
 }
@@ -418,8 +493,8 @@ export interface Queued {
 // transfer of files that a person has open.
 export interface ActiveSession {
   id: string;
-  agent_id: string;
   space: string;
+  agent: string;
   title: string;
   at: ("turn" | "background" | "workspace")[];
 }
@@ -729,7 +804,7 @@ export interface AnswerItem {
 // transport is not one that it has: the turn runs without them.
 export interface Unsupported {
   type: "mcp_unsupported";
-  servers?: { id?: string; name: string; transport?: string }[];
+  servers?: { name: string; transport?: string }[];
 }
 
 // A request of the agent's harness for a person's leave to call a tool,
@@ -787,7 +862,7 @@ export interface ToolCall {
   content?: ToolContent[];
   // The files that the call is about.
   locations?: { path: string; line?: number }[];
-  // The MCP server, by its ID, and its tool, if the call is of one.
+  // The MCP server, by its name, and its tool, if the call is of one.
   mcp?: { server: string; tool: string };
   // When the harness told of the call first, and that it had ended.
   started_at?: string;
@@ -831,8 +906,13 @@ export interface ToolContent extends Block {
 // is gone.
 export type SpaceEvent =
   | { type: "session"; session: Session }
-  | { type: "space" | "agent" | "provider" | "mcp_server" }
-  | { type: "deleted"; kind: string; id: string };
+  | { type: "space" | "agent" | "model_provider" | "mcp_server" }
+  | { type: "deleted"; kind: "session"; id: string }
+  | {
+      type: "deleted";
+      kind: "space" | "agent" | "model_provider" | "mcp_server";
+      name: string;
+    };
 
 // The title that the server gives a session from the message that opens it:
 // the first line of its text, or else the name of its first file, of at most
@@ -895,20 +975,61 @@ export class Api {
     return this.#get("/v1/me", signal);
   }
 
-  // The spaces that the caller sees, in the order of their names.
-  async spaces(signal?: AbortSignal): Promise<Space[]> {
-    const listed = await this.#get<{ spaces: Space[] }>("/v1/spaces", signal);
-    return listed.spaces;
+  spaces(signal?: AbortSignal): Promise<Spaces> {
+    return this.#get("/v1/spaces", signal);
   }
 
-  // The agents of the space, oldest first.
-  async agents(space: string, signal?: AbortSignal): Promise<Agent[]> {
-    const query = new URLSearchParams({ space });
-    const listed = await this.#get<{ agents: Agent[] }>(
-      `/v1/agents?${query}`,
-      signal,
-    );
-    return listed.agents;
+  // Creates a space, unless there is one of the name.
+  createSpace(name: string): Promise<Space> {
+    const path = `/v1/spaces/${encodeURIComponent(name)}`;
+    return this.#send("PUT", path, { unless: true });
+  }
+
+  // Deletes the space with all that it holds.
+  deleteSpace(name: string): Promise<void> {
+    return this.#send("DELETE", `/v1/spaces/${encodeURIComponent(name)}`);
+  }
+
+  // What a space holds. Deleting an agent stops its turns and ends its sessions.
+  accessRules(space: string): Held<AccessRule, AccessRuleDraft> {
+    return this.#held(space, "access-rules");
+  }
+  secretStores(
+    space: string,
+  ): Omit<Endpoints<SecretStore, SecretStoreDraft, StoreCheck>, "checkDraft"> {
+    return this.#held(space, "secret-stores");
+  }
+  agents(space: string): Held<Agent, AgentDraft> {
+    return this.#held(space, "agents");
+  }
+  providers(space: string): Endpoints<Provider, ProviderDraft> {
+    return this.#held(space, "model-providers");
+  }
+  mcpServers(space: string): Endpoints<McpServer, McpServerDraft> {
+    return this.#held(space, "mcp-servers");
+  }
+
+  #held<Kept, Draft extends { name: string }, Found>(
+    space: string,
+    kind: string,
+  ): Endpoints<Kept, Draft, Found> {
+    const all = `/v1/spaces/${encodeURIComponent(space)}/${kind}`;
+    const one = (name: string) => `${all}/${encodeURIComponent(name)}`;
+    return {
+      list: async (signal) => {
+        const answer = await this.#get<Record<string, Kept[]>>(all, signal);
+        return answer[kind.replaceAll("-", "_")] ?? [];
+      },
+      read: (name, signal) => this.#read(one(name), signal),
+      register: (body) =>
+        this.#send("PUT", one(body.name), { body, unless: true }),
+      replace: (body, version) =>
+        this.#send("PUT", one(body.name), { body, version }),
+      delete: (name, version) => this.#send("DELETE", one(name), { version }),
+      check: (name, signal) =>
+        this.#send("POST", `${one(name)}/check`, { signal }),
+      checkDraft: (body) => this.#send("POST", `${all}/check`, { body }),
+    };
   }
 
   // The names of the harnesses that agents can use.
@@ -920,36 +1041,9 @@ export class Api {
     return listed.harnesses.map((harness) => harness.name);
   }
 
-  // The agent, with what its sessions used and its version.
-  agent(id: string, signal?: AbortSignal): Promise<Versioned<Agent>> {
-    return this.#read(`/v1/agents/${encodeURIComponent(id)}`, signal);
-  }
-
-  registerAgent(draft: AgentDraft): Promise<Agent> {
-    return this.#send("POST", "/v1/agents", { body: draft });
-  }
-
-  // Replaces the agent: only if it still has the version, if one is given,
-  // and else the API refuses with 412.
-  replaceAgent(
-    id: string,
-    draft: AgentDraft,
-    version?: string,
-  ): Promise<Agent> {
-    return this.#send("PUT", `/v1/agents/${encodeURIComponent(id)}`, {
-      body: draft,
-      version,
-    });
-  }
-
-  // Deletes the agent, which ends its sessions.
-  deleteAgent(id: string): Promise<void> {
-    return this.#send("DELETE", `/v1/agents/${encodeURIComponent(id)}`);
-  }
-
-  // The address at which the agent is called over A2A.
-  agentAddress(id: string): string {
-    return `${this.#base}/a2a/agents/${encodeURIComponent(id)}`;
+  // The address at which the agent of the path is called over A2A.
+  agentAddress(agent: string): string {
+    return `${this.#base}/a2a${agent}`;
   }
 
   // How the sessions of the space and of each of its agents are now.
@@ -1010,7 +1104,7 @@ export class Api {
 
   // A page of the sessions of the space's agents: those after the one that
   // the page before ended with, only the caller's own with mine, with agents
-  // only those of the agents with those IDs, and with ended only those that
+  // only those of the agents of those names, and with ended only those that
   // have ended, or only those that have not.
   async sessions(
     space: string,
@@ -1060,8 +1154,8 @@ export class Api {
     return listed.sessions;
   }
 
-  // The few sessions of the agent that got a message last, of those that
-  // have not ended and no agent opened: only the caller's own with mine.
+  // The few sessions of the agent of the path that got a message last, of those
+  // that have not ended and no agent opened: only the caller's own with mine.
   async recent(
     agent: string,
     mine: boolean,
@@ -1075,7 +1169,7 @@ export class Api {
     });
     if (mine) query.set("mine", "true");
     const listed = await this.#get<{ sessions: Session[] }>(
-      `/v1/agents/${encodeURIComponent(agent)}/sessions?${query}`,
+      `/v1${agent}/sessions?${query}`,
       signal,
     );
     return listed.sessions;
@@ -1289,9 +1383,9 @@ export class Api {
     );
   }
 
-  // Keeps the file for a message to the agent to name. The API refuses a
-  // file that is larger than the installation allows. While it has too much
-  // to do, or the person has sent it a lot at once, the file goes again.
+  // Keeps the file for a message to the agent of the path to name. The API
+  // refuses a file that is larger than the installation allows. While it has too
+  // much to do, or the person has sent it a lot at once, the file goes again.
   async upload(
     agent: string,
     file: File,
@@ -1301,18 +1395,15 @@ export class Api {
     for (let pause = 1000; ; pause = Math.min(2 * pause, 15_000)) {
       signal?.throwIfAborted();
       try {
-        const response = await this.#ask(
-          `/v1/agents/${encodeURIComponent(agent)}/files?${query}`,
-          {
-            method: "POST",
-            headers: {
-              accept: "application/json",
-              "content-type": file.type || "application/octet-stream",
-            },
-            body: file,
-            signal,
+        const response = await this.#ask(`/v1${agent}/files?${query}`, {
+          method: "POST",
+          headers: {
+            accept: "application/json",
+            "content-type": file.type || "application/octet-stream",
           },
-        );
+          body: file,
+          signal,
+        });
         return (await response.json()) as Uploaded;
       } catch (error) {
         const later =
@@ -1441,110 +1532,6 @@ export class Api {
     return response.blob();
   }
 
-  // The model providers of the space, oldest first.
-  async providers(space: string, signal?: AbortSignal): Promise<Provider[]> {
-    const query = new URLSearchParams({ space });
-    const listed = await this.#get<{ providers: Provider[] }>(
-      `/v1/providers?${query}`,
-      signal,
-    );
-    return listed.providers;
-  }
-
-  // The provider, with its version.
-  provider(id: string, signal?: AbortSignal): Promise<Versioned<Provider>> {
-    return this.#read(`/v1/providers/${encodeURIComponent(id)}`, signal);
-  }
-
-  registerProvider(draft: ProviderDraft): Promise<Provider> {
-    return this.#send("POST", "/v1/providers", { body: draft });
-  }
-
-  // Replaces the provider: only if it still has the version, if one is
-  // given, and else the API refuses with 412.
-  replaceProvider(
-    id: string,
-    draft: ProviderDraft,
-    version?: string,
-  ): Promise<Provider> {
-    return this.#send("PUT", `/v1/providers/${encodeURIComponent(id)}`, {
-      body: draft,
-      version,
-    });
-  }
-
-  deleteProvider(id: string): Promise<void> {
-    return this.#send("DELETE", `/v1/providers/${encodeURIComponent(id)}`);
-  }
-
-  // Checks a provider without keeping it: one that is not registered, or
-  // with its ID one that is, with the values that it keeps.
-  checkProvider(
-    draft: ProviderDraft & { id?: string },
-    signal?: AbortSignal,
-  ): Promise<Check> {
-    return this.#send("POST", "/v1/providers/check", { body: draft, signal });
-  }
-
-  // Checks the secret store of the space, which declares one: for its
-  // editors and for administrators.
-  checkStore(space: string, signal?: AbortSignal): Promise<StoreCheck> {
-    return this.#send(
-      "POST",
-      `/v1/spaces/${encodeURIComponent(space)}/secret-store/check`,
-      { signal },
-    );
-  }
-
-  // The MCP servers of the space, the oldest first.
-  async mcpServers(space: string, signal?: AbortSignal): Promise<McpServer[]> {
-    const query = new URLSearchParams({ space });
-    const listed = await this.#get<{ mcp_servers: McpServer[] }>(
-      `/v1/mcp-servers?${query}`,
-      signal,
-    );
-    return listed.mcp_servers;
-  }
-
-  // The MCP server, with its version.
-  mcpServer(id: string, signal?: AbortSignal): Promise<Versioned<McpServer>> {
-    return this.#read(`/v1/mcp-servers/${encodeURIComponent(id)}`, signal);
-  }
-
-  registerMcpServer(draft: McpServerDraft): Promise<McpServer> {
-    return this.#send("POST", "/v1/mcp-servers", { body: draft });
-  }
-
-  // Replaces the server: only if it still has the version, if one is
-  // given, and else the API refuses with 412.
-  replaceMcpServer(
-    id: string,
-    draft: McpServerDraft,
-    version?: string,
-  ): Promise<McpServer> {
-    return this.#send("PUT", `/v1/mcp-servers/${encodeURIComponent(id)}`, {
-      body: draft,
-      version,
-    });
-  }
-
-  // Deletes the server, which the agents that use it lose.
-  deleteMcpServer(id: string): Promise<void> {
-    return this.#send("DELETE", `/v1/mcp-servers/${encodeURIComponent(id)}`);
-  }
-
-  // Checks a server at a URL without keeping it: one that is not
-  // registered, or with its ID one that is, with the values that it keeps.
-  checkMcpServer(
-    draft: McpServerDraft & { id?: string },
-    signal?: AbortSignal,
-  ): Promise<Check> {
-    return this.#send("POST", "/v1/mcp-servers/check", {
-      body: draft,
-      signal,
-    });
-  }
-
   // Opens the stream of what changes in the space, and resolves once it
   // is open, with the changes as the server tells them until the stream
   // ends. The stream tells only what changes after it opens.
@@ -1561,11 +1548,11 @@ export class Api {
         const told = JSON.parse(data) as object;
         if (type === "session") yield { type, session: told as Session };
         else if (type === "deleted") {
-          yield { type, ...(told as { kind: string; id: string }) };
+          yield { type, ...told } as SpaceEvent;
         } else if (
           type === "space" ||
           type === "agent" ||
-          type === "provider" ||
+          type === "model_provider" ||
           type === "mcp_server"
         ) {
           yield { type };
@@ -1714,7 +1701,8 @@ export class Api {
 
   // Sends a request that changes something, and resolves with the answer,
   // or with nothing if the answer has no content. version is the version
-  // of what the request replaces, if it replaces only that.
+  // of what the request replaces, if it replaces only that, and unless tells
+  // that it makes something only if there is none yet.
   async #send<T>(
     method: string,
     path: string,
@@ -1722,7 +1710,13 @@ export class Api {
       body,
       signal,
       version,
-    }: { body?: object; signal?: AbortSignal; version?: string } = {},
+      unless,
+    }: {
+      body?: object;
+      signal?: AbortSignal;
+      version?: string;
+      unless?: boolean;
+    } = {},
   ): Promise<T> {
     const response = await this.#ask(path, {
       method,
@@ -1730,6 +1724,7 @@ export class Api {
         accept: "application/json",
         ...(body && { "content-type": "application/json" }),
         ...(version && { "if-match": version }),
+        ...(unless && { "if-none-match": "*" }),
       },
       ...(body && { body: JSON.stringify(body) }),
       signal,

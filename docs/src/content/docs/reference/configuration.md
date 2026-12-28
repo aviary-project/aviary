@@ -30,8 +30,12 @@ seconds or bytes is a whole number.
 | `auth.userTokenHosts` | `[]` | The hosts of the model providers and MCP servers that may take the token of a turn's sender, as URLs whose paths are ignored, as `egress.allowedHosts` has them. See [Users' tokens](../operate/sign-in.md#users-tokens). |
 | `auth.cli.issuer`, `auth.cli.clientId` | `""` | The public client with which `aviary login` signs people in: the `url` of one of `auth.issuers`, and the client's ID there. Empty: `aviary login` is refused. See [The aviary command](../operate/sign-in.md#the-aviary-command). |
 | `auth.cli.scopes` | `[openid, offline_access]` | The scopes that `aviary login` asks for. |
-| `spaces.default.editors`, `spaces.default.members` | `[]` | The editors and members of the space `default`, as rules like those of `auth.admins`. The [Space](../operate/spaces.md#who-uses-a-space) of another space names its own. |
-| `spaces.default.secretProvider` | | The [secret store](../operate/spaces.md#a-spaces-secret-store) of the space `default`, as a Space declares one. |
+
+## Spaces
+
+| Value | Default | |
+| --- | --- | --- |
+| `spaces.editable` | `true` | Whether administrators, or anyone where callers do not sign in, create and delete [spaces](../operate/spaces.md) by hand. `false`: only Space resources do, and nobody changes by hand what an undeclared space holds. |
 
 ## Encryption
 
@@ -201,7 +205,7 @@ See [Your own database](../operate/installation.md#your-own-database).
 
 | Value | Default | |
 | --- | --- | --- |
-| `substrate.atespace` | `aviary` | The atespace that holds the sandboxes and their templates. |
+| `substrate.atespace` | `aviary` | The atespace that holds the templates of the sandboxes. Each space's sandboxes are in an atespace of its own. |
 | `substrate.images.registry`, `tag`, `digests` | `ghcr.io/agent-substrate/substrate`, `v1.0.1`, the release's | The release's images, each by its digest, which stays the same in a mirror. |
 | `substrate.kubernetesIssuer` | `https://kubernetes.default.svc.cluster.local` | The issuer of the cluster's service account tokens, against which Substrate's API checks the Supervisors'. On EKS, the cluster's OpenID Connect issuer. |
 | `substrate.snapshots.uploadDelay` | `5m` | How long after it is taken a snapshot is uploaded to the object storage. At most `detachDelay`. |

@@ -172,9 +172,9 @@ func TestTheInputCompletesMentions(t *testing.T) {
 // the files that it names are uploaded.
 func TestSendingFiles(t *testing.T) {
 	dir := folder(t, map[string]string{"a.png": "\x89PNG\r\n\x1a\n", "notes.txt": "to do"})
-	responses := map[string]any{"POST /v1/agents/a1/files": v1.File{ID: "f1", URL: "https://aviary.example.com/v1/files/f1", Name: "notes.txt"}}
+	responses := map[string]any{"POST /v1/spaces/team-a/agents/reviewer/files": v1.File{ID: "f1", URL: "https://aviary.example.com/v1/files/f1", Name: "notes.txt"}}
 	fake, api := serve(t, responses)
-	s := newChat(&env{ctx: t.Context(), api: api, dir: dir}, v1.Space{}, v1.Agent{ID: "a1"}, v1.Session{ID: "s1"})
+	s := newChat(&env{ctx: t.Context(), api: api, dir: dir}, team, reviewer, v1.Session{ID: "s1"})
 	agent := newFakeAgent(nil)
 	s.remote = agent
 	s.input.SetValue("compare @a.png with @notes.txt")
@@ -192,7 +192,7 @@ func TestSendingFiles(t *testing.T) {
 		parts[2].Text() != " with @notes.txt" || parts[3].Content != a2a.URL("https://aviary.example.com/v1/files/f1") {
 		t.Errorf("the message's parts = %+v", parts)
 	}
-	if body := fake.body("POST /v1/agents/a1/files"); body != "to do" {
+	if body := fake.body("POST /v1/spaces/team-a/agents/reviewer/files"); body != "to do" {
 		t.Errorf("uploaded %q, want the file", body)
 	}
 	if said, others := textOf(sent[0]); said != "compare @a.png with @notes.txt" || len(others) != 0 {

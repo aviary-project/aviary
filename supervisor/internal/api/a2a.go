@@ -44,18 +44,31 @@ const (
 	maxListedTasks     = 100
 )
 
-// agentKey is the context key of the agent that an A2A request is for.
-type agentKey struct{}
+// atAgent is the path of the address at which an agent is one of the A2A
+// protocol.
+const atAgent = "/a2a/spaces/{space}/agents/{agent}"
+
+// agentKey and agentPathKey are the context keys of the agent that an A2A
+// request is for, and of the path of its address.
+type (
+	agentKey     struct{}
+	agentPathKey struct{}
+)
 
 func agentOf(ctx context.Context) store.Agent {
 	agent, _ := ctx.Value(agentKey{}).(store.Agent)
 	return agent
 }
 
+func agentPath(ctx context.Context) string {
+	path, _ := ctx.Value(agentPathKey{}).(string)
+	return path
+}
+
 // serveAgents registers the address at which each agent is an agent of the
-// A2A protocol, /a2a/agents/{agent}: the card below the address, the
-// JSON-RPC binding at the address and the HTTP+JSON binding below it. A
-// session is a context of the protocol, and a turn is a task.
+// A2A protocol: the card below the address, the JSON-RPC binding at the address
+// and the HTTP+JSON binding below it. A session is a context of the protocol,
+// and a turn is a task.
 func (a *api) serveAgents(mux *http.ServeMux) {
 	enforcer, err := a2asrv.NewAgentCardEnforcer(&a2a.AgentCard{Capabilities: a2aCapabilities})
 	if err != nil {
@@ -69,12 +82,12 @@ func (a *api) serveAgents(mux *http.ServeMux) {
 	}
 	alive := a2asrv.WithTransportKeepAlive(keepalive)
 	responses := a.responses
-	const fields = "GET /a2a/agents/{agent}/sessions/{session}/turns/{turn}/"
+	const fields = "GET " + atAgent + "/sessions/{session}/turns/{turn}/"
 	mux.Handle(fields+"bodies/{body}", a.forAgent(handler(a.readTurnBody)))
 	mux.Handle(fields+"messages", a.forAgent(handler(a.readMessages)))
-	mux.Handle("GET /a2a/agents/{agent}/.well-known/agent-card.json", a.forAgent(handler(a.agentCard)))
-	mux.Handle("POST /a2a/agents/{agent}", a.forAgent(responses.wrap(a2asrv.NewJSONRPCHandler(served, alive))))
-	mux.Handle("/a2a/agents/{agent}/", a.forAgent(responses.wrap(a2asrv.NewRESTHandler(served, alive))))
+	mux.Handle("GET "+atAgent+"/.well-known/agent-card.json", a.forAgent(handler(a.agentCard)))
+	mux.Handle("POST "+atAgent, a.forAgent(responses.wrap(a2asrv.NewJSONRPCHandler(served, alive))))
+	mux.Handle(atAgent+"/", a.forAgent(responses.wrap(a2asrv.NewRESTHandler(served, alive))))
 }
 
 // forAgent passes on the requests for the agent that the path names, with
@@ -84,20 +97,13 @@ func (a *api) serveAgents(mux *http.ServeMux) {
 // body must be JSON and say so.
 func (a *api) forAgent(next http.Handler) http.Handler {
 	return handler(func(w http.ResponseWriter, r *http.Request) error {
-		id, err := pathID(r, "agent")
-		if err != nil {
-			return err
-		}
-		lookup := r.Context()
+		lookup := r
 		if r.Method == http.MethodPost {
 			// It may be a cancellation or an answer.
-			lookup = store.WithReserve(lookup)
+			lookup = r.WithContext(store.WithReserve(r.Context()))
 		}
-		agent, err := a.store.Agent(lookup, id)
+		agent, err := a.agent(lookup, memberRole)
 		if err != nil {
-			return err
-		}
-		if err := a.mayIn(lookup, agent.Space, memberRole); err != nil {
 			return err
 		}
 		if r.ContentLength != 0 {
@@ -107,8 +113,9 @@ func (a *api) forAgent(next http.Handler) http.Handler {
 			}
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, a.driver.MaxMessageBytes())
-		r = r.WithContext(context.WithValue(r.Context(), agentKey{}, agent))
-		http.StripPrefix("/a2a/agents/"+r.PathValue("agent"), next).ServeHTTP(w, r)
+		path := "/a2a/spaces/" + r.PathValue("space") + "/agents/" + r.PathValue("agent")
+		ctx := context.WithValue(context.WithValue(r.Context(), agentKey{}, agent), agentPathKey{}, path)
+		http.StripPrefix(path, next).ServeHTTP(w, r.WithContext(ctx))
 		return nil
 	})
 }

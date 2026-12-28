@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -85,7 +84,7 @@ func TestCheckingAProvider(t *testing.T) {
 	}))
 	t.Cleanup(endpoint.Close)
 	away := gone()
-	s, check := checking(t, "/v1/providers/check", atLocalhost(endpoint), away)
+	s, check := checking(t, "/v1/spaces/default/model-providers/check", atLocalhost(endpoint), away)
 	provider := func(path string) string {
 		return `{"name": "models", "url": "` + atLocalhost(endpoint) + path + `", "api_key": {"secret": {"value": "sk-1"}},
 			"headers": [{"name": "x-team", "value": "a"}]}`
@@ -106,20 +105,28 @@ func TestCheckingAProvider(t *testing.T) {
 	}
 	asks("sk-1")
 	var listed v1.Providers
-	if s.request("GET", "/v1/providers", "", &listed); len(listed.Providers) != 0 {
+	if s.request("GET", "/v1/spaces/default/model-providers", "", &listed); len(listed.Providers) != 0 {
 		t.Errorf("a check kept the provider: %+v", listed.Providers)
 	}
 
-	// A kept provider is checked with the key that it keeps.
-	var created v1.Provider
-	if status := s.request("POST", "/v1/providers", provider("/v1"), &created); status != http.StatusCreated {
-		t.Fatalf("POST /v1/providers: status %d", status)
-	}
-	kept, _ := json.Marshal(created)
-	if checked := check(string(kept)); !checked.Reached || len(checked.Models) != 2 {
-		t.Errorf("the check of a kept provider = %+v", checked)
+	// One that the space has is checked with the key that it keeps: as it is, and
+	// as it would be with what a request gives.
+	var kept v1.Provider
+	path := "/v1" + s.create("model-providers", provider("/v1"))
+	s.request("GET", path, "", &kept)
+	if checked := check(encode(t, kept)); !checked.Reached || len(checked.Models) != 2 {
+		t.Errorf("the check of what the space has = %+v", checked)
 	}
 	asks("sk-1")
+	var checked v1.Check
+	if status := s.request("POST", path+"/check", "", &checked); status != http.StatusOK || !checked.Reached || len(checked.Models) != 2 {
+		t.Errorf("the check of the provider by its name: status %d, %+v", status, checked)
+	}
+	asks("sk-1")
+	// A provider that has no name yet is checked too.
+	if checked := check(`{"url": "` + atLocalhost(endpoint) + `/html"}`); !checked.Reached || checked.Status != http.StatusOK {
+		t.Errorf("the check of a provider without a name = %+v", checked)
+	}
 
 	for body, want := range map[string]v1.Check{
 		provider("/refusing"):                     {Reached: true, Status: http.StatusUnauthorized, Reason: "the provider answered 401 Unauthorized to its list of models", Message: "invalid key"},
@@ -172,7 +179,7 @@ func TestCheckingAnMcpServer(t *testing.T) {
 	gateway := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return failing }, nil))
 	t.Cleanup(gateway.Close)
 	away := gone()
-	s, check := checking(t, "/v1/mcp-servers/check", atLocalhost(endpoint), atLocalhost(gateway), away)
+	s, check := checking(t, "/v1/spaces/default/mcp-servers/check", atLocalhost(endpoint), atLocalhost(gateway), away)
 	server := func(url, key string) string {
 		return `{"name": "tools", "transport": "http", "url": "` + url + `",
 			"headers": [{"name": "authorization", "secret": {"value": "Bearer ` + key + `"}}]}`
@@ -191,7 +198,7 @@ func TestCheckingAnMcpServer(t *testing.T) {
 			t.Errorf("the check of %s = %+v, want %+v", body, checked, want)
 		}
 	}
-	if code := s.refused(http.StatusBadRequest, "POST", "/v1/mcp-servers/check", `{"name": "local", "transport": "stdio", "command": "uvx"}`); code != "invalid_request" {
+	if code := s.refused(http.StatusBadRequest, "POST", "/v1/spaces/default/mcp-servers/check", `{"name": "local", "transport": "stdio", "command": "uvx"}`); code != "invalid_request" {
 		t.Errorf("a check of a server over stdio: %s, want invalid_request", code)
 	}
 }

@@ -529,7 +529,7 @@ function posters(session: Session, turns: Turn[]) {
           kind: "other",
           title: `studio: ${tool}`,
           status: "completed",
-          mcp: { server: id(3, 0, 1), slug: "studio", tool },
+          mcp: { server: "studio", tool },
           input,
           content,
           output: content,

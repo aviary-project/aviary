@@ -40,7 +40,7 @@ func harnessesCommand(o *options) *cobra.Command {
 // values are the flags that give an endpoint's key and headers: headers in
 // plain text as NAME=VALUE, the key and headers whose values are secrets from
 // files, which the installation stores encrypted, and those whose values are
-// in the space's secret store, by their keys.
+// in a secret store of the space, by their keys.
 type values struct {
 	key, keyRef          string
 	plain, secrets, refs []string
@@ -50,9 +50,9 @@ type values struct {
 func (v *values) flags(command *cobra.Command, key bool) {
 	if key {
 		command.Flags().StringVar(&v.key, "api-key-file", "", "file with the endpoint's key, a secret, or - for the standard input")
-		command.Flags().StringVar(&v.keyRef, "api-key-ref", "", "the key in the space's secret store whose value is the endpoint's key")
+		command.Flags().StringVar(&v.keyRef, "api-key-ref", "", "the endpoint's key as STORE/KEY, a key of a secret store of the space")
 	}
-	command.Flags().StringArrayVar(&v.refs, "header-ref", nil, "a header of every request to the endpoint, as NAME=KEY with its value under KEY in the space's secret store; repeatable")
+	command.Flags().StringArrayVar(&v.refs, "header-ref", nil, "a header of every request to the endpoint, as NAME=STORE/KEY with its value under a key of a secret store of the space; repeatable")
 	command.Flags().BoolVar(&v.userToken, "user-token", false, "authorize the requests with the token of the turn's sender, where callers sign in")
 	command.Flags().StringArrayVar(&v.plain, "header", nil, "a header of every request to the endpoint, as NAME=VALUE in plain text; repeatable")
 	command.Flags().StringArrayVar(&v.secrets, "header-file", nil, "a header of every request to the endpoint, as NAME=FILE with a secret value in the file; repeatable")
@@ -81,11 +81,15 @@ func (v *values) apply(headers []v1.Header) ([]v1.Header, error) {
 		given = append(given, v1.Header{Name: strings.ToLower(name), Credential: v1.Credential{Secret: secret}})
 	}
 	for _, flag := range v.refs {
-		name, key, found := strings.Cut(flag, "=")
-		if !found || name == "" || key == "" {
-			return nil, fmt.Errorf("--header-ref %q is not NAME=KEY", flag)
+		name, ref, found := strings.Cut(flag, "=")
+		if !found || name == "" {
+			return nil, fmt.Errorf("--header-ref %q is not NAME=STORE/KEY", flag)
 		}
-		given = append(given, v1.Header{Name: strings.ToLower(name), Credential: v1.Credential{Secret: &v1.Secret{Key: key}}})
+		in, err := client.KeyRef(ref)
+		if err != nil {
+			return nil, fmt.Errorf("--header-ref: %w", err)
+		}
+		given = append(given, v1.Header{Name: strings.ToLower(name), Credential: v1.Credential{StoreRef: in}})
 	}
 	for _, header := range given {
 		replaced := false
@@ -101,14 +105,18 @@ func (v *values) apply(headers []v1.Header) ([]v1.Header, error) {
 	return headers, nil
 }
 
-// keyOf returns the key from the flag's file, as a secret, or named in the
-// space's secret store, or nil if neither flag is set.
+// keyOf returns the key from the flag's file, as a secret, or named in a secret
+// store of the space, or nil if neither flag is set.
 func (v *values) keyOf() (*v1.Credential, error) {
 	switch {
 	case v.key != "" && v.keyRef != "":
 		return nil, errors.New("--api-key-file and --api-key-ref give the key both")
 	case v.keyRef != "":
-		return &v1.Credential{Secret: &v1.Secret{Key: v.keyRef}}, nil
+		in, err := client.KeyRef(v.keyRef)
+		if err != nil {
+			return nil, fmt.Errorf("--api-key-ref: %w", err)
+		}
+		return &v1.Credential{StoreRef: in}, nil
 	case v.key == "":
 		return nil, nil
 	}
@@ -129,50 +137,19 @@ func (v *values) auth() string {
 }
 
 // kindOf names how a value is kept, as a table shows it: a secret, by its key
-// in the secret store, in plain text, or none.
+// where it is kept, in plain text, or none.
 func kindOf(value *v1.Credential) string {
 	switch {
 	case value == nil:
 		return "-"
-	case value.Secret != nil && value.Secret.Key != "":
-		return "store:" + value.Secret.Key
+	case value.StoreRef != nil:
+		return "store:" + value.StoreRef.Name + "/" + value.StoreRef.Key
+	case value.SecretRef != nil:
+		return "Secret:" + value.SecretRef.Name + "/" + value.SecretRef.Key
 	case value.Secret != nil:
 		return "secret"
 	}
 	return "plain"
-}
-
-// findProvider returns the ID of the provider that ref names in the space,
-// or in any space if space is empty.
-func findProvider(ctx context.Context, api *client.Client, space, ref string) (string, error) {
-	providers, err := api.Providers(ctx, space)
-	if err != nil {
-		return "", err
-	}
-	return client.Find(providers, ref, "model provider",
-		func(p v1.Provider) string { return p.ID }, func(p v1.Provider) string { return p.Name })
-}
-
-// findServer returns the ID of the MCP server that ref names, as
-// findProvider does.
-func findServer(ctx context.Context, api *client.Client, space, ref string) (string, error) {
-	servers, err := api.McpServers(ctx, space)
-	if err != nil {
-		return "", err
-	}
-	return client.Find(servers, ref, "MCP server",
-		func(s v1.McpServer) string { return s.ID }, func(s v1.McpServer) string { return s.Name })
-}
-
-// findAgent returns the ID of the agent that ref names, as findProvider
-// does.
-func findAgent(ctx context.Context, api *client.Client, space, ref string) (string, error) {
-	agents, err := api.Agents(ctx, space)
-	if err != nil {
-		return "", err
-	}
-	return client.Find(agents, ref, "agent",
-		func(a v1.Agent) string { return a.ID }, func(a v1.Agent) string { return a.Name })
 }
 
 // headerNames names the headers of an endpoint, as a table shows them, with
@@ -189,490 +166,221 @@ func headerNames(headers []v1.Header, auth string) string {
 }
 
 func providersCommand(o *options) *cobra.Command {
-	command := &cobra.Command{Use: "providers", Short: "Register the model providers of agents"}
-	show := func(command *cobra.Command, value any, providers ...v1.Provider) error {
-		var rows [][]string
-		for _, p := range providers {
+	return heldCommand(o, held[v1.Provider]{
+		use: "providers", one: "model provider", short: "Register the model providers of agents",
+		in:      (*client.Client).Providers,
+		name:    func(p v1.Provider) string { return p.Name },
+		columns: []string{"URL", "KEY", "HEADERS", "DECLARED"},
+		row: func(p v1.Provider) []string {
 			key := kindOf(p.APIKey)
 			if p.Auth == v1.AuthUserToken {
 				key = "user token"
 			}
-			rows = append(rows, []string{p.ID, p.Space, p.Name, p.URL, key, headerNames(p.Headers, "")})
-		}
-		return o.show(command.OutOrStdout(), value, []string{"ID", "SPACE", "NAME", "URL", "KEY", "HEADERS"}, rows)
-	}
-	command.AddCommand(&cobra.Command{
-		Use:   "list",
-		Short: "List the model providers",
-		Args:  cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
-			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				providers, err := api.Providers(ctx, o.spaceName())
-				if err != nil {
-					return err
-				}
-				return show(command, v1.Providers{Providers: providers}, providers...)
-			})
+			return []string{p.URL, key, headerNames(p.Headers, ""), yesOrNone(p.Declared)}
 		},
-	}, &cobra.Command{
-		Use:   "get PROVIDER",
-		Short: "Show a model provider",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(command *cobra.Command, args []string) error {
-			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				id, err := findProvider(ctx, api, o.spaceName(), args[0])
-				if err != nil {
-					return err
-				}
-				provider, err := api.Provider(ctx, id)
-				if err != nil {
-					return err
-				}
-				return show(command, provider, provider)
-			})
+		all: func(providers []v1.Provider) any { return v1.Providers{Providers: providers} },
+		at: func(p *v1.Provider, space, name string) (time.Time, error) {
+			p.Name = name
+			return p.UpdatedAt, into(&p.Space, space)
 		},
-	}, &cobra.Command{
-		Use:   "delete PROVIDER",
-		Short: "Delete a model provider that no agent uses",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(command *cobra.Command, args []string) error {
-			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				id, err := findProvider(ctx, api, o.spaceName(), args[0])
-				if err != nil {
-					return err
-				}
-				if err := api.DeleteProvider(ctx, id); err != nil {
-					return err
-				}
-				fmt.Fprintln(command.OutOrStdout(), "deleted", id)
-				return nil
-			})
-		},
-	})
-	for _, replace := range []bool{false, true} {
-		var file, name, url string
-		var given values
-		edit := &cobra.Command{
-			Use:   "create (-f FILE | --name NAME --url URL [--api-key-file FILE | --user-token] [--header NAME=VALUE]... [--header-file NAME=FILE]...)",
-			Short: "Register a model provider",
-			Long: `Register a model provider: a model endpoint, such as https://api.openai.com/v1,
-and what every request to it carries, which the egress gateway puts into the
+		create: usage{"--url URL [--api-key-file FILE | --api-key-ref STORE/KEY | --user-token] [--header NAME=VALUE]... [--header-file NAME=FILE]... [--header-ref NAME=STORE/KEY]...", `A model provider is a model endpoint, such as https://api.openai.com/v1, and
+what every request to it carries, which the egress gateway puts into the
 sandboxes' requests. The key, and the values of --header-file, are secrets
 read from files, which the installation stores encrypted and never shows.
 The values of --header are in plain text, and shown. With -f, the key can be
 in plain text too. With --user-token, the requests carry the token of the
 turn's sender in place of a key, where callers sign in and the installation
-sends the users' tokens to the URL's host.`,
-			Args: cobra.NoArgs,
-		}
-		if replace {
-			edit.Use = "update PROVIDER (-f FILE | [--name NAME] [--url URL] [--api-key-file FILE] [--header NAME=VALUE]... [--header-file NAME=FILE]...)"
-			edit.Short = "Change a model provider"
-			edit.Long = `Change a model provider. Without -f, what no flag changes stays: also the
-secrets, while the URL stays the same.`
-			edit.Args = cobra.ExactArgs(1)
-		}
-		edit.RunE = func(command *cobra.Command, args []string) error {
-			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				var provider v1.Provider
-				var id string
-				if replace {
-					var err error
-					if id, err = findProvider(ctx, api, o.spaceName(), args[0]); err != nil {
-						return err
-					}
-					if file == "" {
-						if provider, err = api.Provider(ctx, id); err != nil {
-							return err
-						}
-					}
+sends the users' tokens to the URL's host.`},
+		update: usage{"[--url URL] [--api-key-file FILE] [--api-key-ref STORE/KEY] [--header NAME=VALUE]... [--header-file NAME=FILE]... [--header-ref NAME=STORE/KEY]...",
+			"The secrets\nstay too, while the URL does."},
+		flags: func(command *cobra.Command) func(*v1.Provider) error {
+			flags := command.Flags()
+			url := flags.String("url", "", "the base URL of the model endpoint")
+			var given values
+			given.flags(command, true)
+			return func(p *v1.Provider) error {
+				if flags.Changed("url") {
+					p.URL = *url
 				}
-				if file != "" {
-					if err := decodeFile(file, &provider); err != nil {
-						return err
-					}
+				if flags.Changed("user-token") {
+					p.Auth = given.auth()
 				}
-				if command.Flags().Changed("name") {
-					provider.Name = name
-				}
-				if command.Flags().Changed("url") {
-					provider.URL = url
-				}
-				if command.Flags().Changed("user-token") {
-					provider.Auth = given.auth()
-				}
-				var err error
-				if provider.Headers, err = given.apply(provider.Headers); err != nil {
-					return err
-				}
-				if key, err := given.keyOf(); err != nil {
-					return err
-				} else if key != nil {
-					provider.APIKey = key
-				}
-				if replace {
-					provider, err = api.ReplaceProvider(ctx, id, provider)
-				} else {
-					if provider.Space == "" {
-						provider.Space = o.spaceName()
-					}
-					provider, err = api.CreateProvider(ctx, provider)
-				}
+				key, err := given.keyOf()
 				if err != nil {
 					return err
 				}
-				return show(command, provider, provider)
-			})
-		}
-		edit.Flags().StringVarP(&file, "filename", "f", "", "file with the provider in YAML or JSON, or - for the standard input")
-		edit.Flags().StringVar(&name, "name", "", "the provider's name")
-		edit.Flags().StringVar(&url, "url", "", "the base URL of the model endpoint")
-		given.flags(edit, true)
-		command.AddCommand(edit)
-	}
-	return command
+				if key != nil {
+					p.APIKey = key
+				}
+				p.Headers, err = given.apply(p.Headers)
+				return err
+			}
+		},
+	})
 }
 
 func mcpCommand(o *options) *cobra.Command {
-	command := &cobra.Command{Use: "mcp", Short: "Register the MCP servers of agents"}
-	show := func(command *cobra.Command, value any, servers ...v1.McpServer) error {
-		var rows [][]string
-		for _, s := range servers {
+	return heldCommand(o, held[v1.McpServer]{
+		use: "mcp", one: "MCP server", short: "Register the MCP servers of agents",
+		in:      (*client.Client).McpServers,
+		name:    func(s v1.McpServer) string { return s.Name },
+		columns: []string{"TRANSPORT", "TARGET", "HEADERS", "DECLARED"},
+		row: func(s v1.McpServer) []string {
 			target := s.URL
 			if s.Transport == v1.TransportStdio {
 				target = strings.Join(append([]string{s.Command}, s.Args...), " ")
 			}
-			rows = append(rows, []string{s.ID, s.Space, s.Name, s.Transport, target, headerNames(s.Headers, s.Auth)})
-		}
-		return o.show(command.OutOrStdout(), value, []string{"ID", "SPACE", "NAME", "TRANSPORT", "TARGET", "HEADERS"}, rows)
-	}
-	command.AddCommand(&cobra.Command{
-		Use:   "list",
-		Short: "List the MCP servers",
-		Args:  cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
-			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				servers, err := api.McpServers(ctx, o.spaceName())
-				if err != nil {
-					return err
-				}
-				return show(command, v1.McpServers{McpServers: servers}, servers...)
-			})
+			return []string{s.Transport, target, headerNames(s.Headers, s.Auth), yesOrNone(s.Declared)}
 		},
-	}, &cobra.Command{
-		Use:   "get SERVER",
-		Short: "Show an MCP server",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(command *cobra.Command, args []string) error {
-			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				id, err := findServer(ctx, api, o.spaceName(), args[0])
-				if err != nil {
-					return err
-				}
-				server, err := api.McpServer(ctx, id)
-				if err != nil {
-					return err
-				}
-				return show(command, server, server)
-			})
+		all: func(servers []v1.McpServer) any { return v1.McpServers{McpServers: servers} },
+		at: func(s *v1.McpServer, space, name string) (time.Time, error) {
+			s.Name = name
+			return s.UpdatedAt, into(&s.Space, space)
 		},
-	}, &cobra.Command{
-		Use:   "delete SERVER",
-		Short: "Delete an MCP server, which the agents that use it go on without",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(command *cobra.Command, args []string) error {
-			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				id, err := findServer(ctx, api, o.spaceName(), args[0])
-				if err != nil {
-					return err
-				}
-				if err := api.DeleteMcpServer(ctx, id); err != nil {
-					return err
-				}
-				fmt.Fprintln(command.OutOrStdout(), "deleted", id)
-				return nil
-			})
-		},
-	})
-	for _, replace := range []bool{false, true} {
-		var file, name, url, run string
-		var arguments, environment []string
-		var given values
-		edit := &cobra.Command{
-			Use:   "create (-f FILE | --name NAME (--url URL [--header NAME=VALUE]... [--header-file NAME=FILE]... [--user-token] | --command COMMAND [--arg ARG]... [--env NAME=VALUE]...))",
-			Short: "Register an MCP server",
-			Long: `Register an MCP server: one at a URL, over Streamable HTTP, whose headers the
-egress gateway puts into the sandboxes' requests, with the values of
---header-file as secrets that the installation stores encrypted and never
-shows, and with --user-token the token of the turn's sender; or a command
-that the harness runs in the sandbox over stdio, such as
+		create: usage{"(--url URL [--header NAME=VALUE]... [--header-file NAME=FILE]... [--header-ref NAME=STORE/KEY]... [--user-token] | --command COMMAND [--arg ARG]... [--env NAME=VALUE]...)", `An MCP server is one at a URL, over Streamable HTTP, whose headers the egress
+gateway puts into the sandboxes' requests, with the values of --header-file as
+secrets that the installation stores encrypted and never shows, and with
+--user-token the token of the turn's sender; or a command that the harness runs
+in the sandbox over stdio, such as
 npx -y @modelcontextprotocol/server-filesystem. A command's environment
-reaches the sandbox as it is: keep secrets out of it.`,
-			Args: cobra.NoArgs,
-		}
-		if replace {
-			edit.Use = "update SERVER (-f FILE | [--name NAME] [--url URL] [--header NAME=VALUE]... [--header-file NAME=FILE]... [--command COMMAND] [--arg ARG]... [--env NAME=VALUE]...)"
-			edit.Short = "Change an MCP server"
-			edit.Long = `Change an MCP server. Without -f, what no flag changes stays: also the
-secrets, while the URL stays the same. --arg and --env replace all the
-arguments and all the environment.`
-			edit.Args = cobra.ExactArgs(1)
-		}
-		edit.RunE = func(command *cobra.Command, args []string) error {
-			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				var server v1.McpServer
-				var id string
-				if replace {
-					var err error
-					if id, err = findServer(ctx, api, o.spaceName(), args[0]); err != nil {
-						return err
-					}
-					if file == "" {
-						if server, err = api.McpServer(ctx, id); err != nil {
-							return err
-						}
-					}
-				}
-				if file != "" {
-					if err := decodeFile(file, &server); err != nil {
-						return err
-					}
-				}
-				flags := command.Flags()
-				if flags.Changed("name") {
-					server.Name = name
-				}
+reaches the sandbox as it is: keep secrets out of it.`},
+		update: usage{"[--url URL] [--header NAME=VALUE]... [--header-file NAME=FILE]... [--header-ref NAME=STORE/KEY]... [--command COMMAND] [--arg ARG]... [--env NAME=VALUE]...",
+			"The secrets\nstay too, while the URL does. --arg and --env replace all the arguments and all\nthe environment."},
+		deletes: ", which the agents that use it go on without",
+		flags: func(command *cobra.Command) func(*v1.McpServer) error {
+			flags := command.Flags()
+			url := flags.String("url", "", "the server's URL, for a server over Streamable HTTP")
+			run := flags.String("command", "", "the server's command, for a server over stdio")
+			arguments := flags.StringArray("arg", nil, "an argument of the command; repeatable")
+			environment := flags.StringArray("env", nil, "an environment variable of the command, as NAME=VALUE; repeatable")
+			var given values
+			given.flags(command, false)
+			return func(s *v1.McpServer) (err error) {
 				if flags.Changed("url") {
-					server.Transport, server.URL, server.Command, server.Args, server.Env = v1.TransportHTTP, url, "", nil, nil
+					s.Transport, s.URL, s.Command, s.Args, s.Env = v1.TransportHTTP, *url, "", nil, nil
 				}
 				if flags.Changed("command") {
-					server.Transport, server.Command, server.URL, server.Headers, server.Auth = v1.TransportStdio, run, "", nil, ""
+					s.Transport, s.Command, s.URL, s.Headers, s.Auth = v1.TransportStdio, *run, "", nil, ""
 				}
 				if flags.Changed("user-token") {
-					server.Auth = given.auth()
+					s.Auth = given.auth()
 				}
 				if flags.Changed("arg") {
-					server.Args = arguments
+					s.Args = *arguments
 				}
 				if flags.Changed("env") {
-					server.Env = map[string]string{}
-					for _, variable := range environment {
+					s.Env = map[string]string{}
+					for _, variable := range *environment {
 						name, value, found := strings.Cut(variable, "=")
 						if !found {
 							return fmt.Errorf("--env %q is not NAME=VALUE", variable)
 						}
-						server.Env[name] = value
+						s.Env[name] = value
 					}
 				}
-				var err error
-				if server.Headers, err = given.apply(server.Headers); err != nil {
-					return err
-				}
-				if replace {
-					server, err = api.ReplaceMcpServer(ctx, id, server)
-				} else {
-					if server.Space == "" {
-						server.Space = o.spaceName()
-					}
-					server, err = api.CreateMcpServer(ctx, server)
-				}
-				if err != nil {
-					return err
-				}
-				return show(command, server, server)
-			})
-		}
-		edit.Flags().StringVarP(&file, "filename", "f", "", "file with the server in YAML or JSON, or - for the standard input")
-		edit.Flags().StringVar(&name, "name", "", "the server's name, from which the harness names its tools")
-		edit.Flags().StringVar(&url, "url", "", "the server's URL, for a server over Streamable HTTP")
-		edit.Flags().StringVar(&run, "command", "", "the server's command, for a server over stdio")
-		edit.Flags().StringArrayVar(&arguments, "arg", nil, "an argument of the command; repeatable")
-		edit.Flags().StringArrayVar(&environment, "env", nil, "an environment variable of the command, as NAME=VALUE; repeatable")
-		given.flags(edit, false)
-		command.AddCommand(edit)
-	}
-	return command
+				s.Headers, err = given.apply(s.Headers)
+				return err
+			}
+		},
+	})
 }
 
 func agentsCommand(o *options) *cobra.Command {
-	command := &cobra.Command{Use: "agents", Short: "Register agents"}
-	show := func(command *cobra.Command, value any, agents ...v1.Agent) error {
-		var rows [][]string
-		for _, a := range agents {
-			rows = append(rows, []string{a.ID, a.Space, a.Name, a.Harness, a.Model, a.Provider, orNone(strings.Join(a.McpServerNames, ","))})
-		}
-		return o.show(command.OutOrStdout(), value, []string{"ID", "SPACE", "NAME", "HARNESS", "MODEL", "PROVIDER", "MCP SERVERS"}, rows)
-	}
-	command.AddCommand(&cobra.Command{
-		Use:   "list",
-		Short: "List the agents",
-		Args:  cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
-			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				agents, err := api.Agents(ctx, o.spaceName())
-				if err != nil {
-					return err
-				}
-				return show(command, v1.Agents{Agents: agents}, agents...)
-			})
+	return heldCommand(o, held[v1.Agent]{
+		use: "agents", one: "agent", short: "Register agents",
+		in:      (*client.Client).Agents,
+		name:    func(a v1.Agent) string { return a.Name },
+		columns: []string{"HARNESS", "MODEL", "PROVIDER", "MCP SERVERS", "DECLARED"},
+		row: func(a v1.Agent) []string {
+			return []string{a.Harness, a.Model, a.Provider, orNone(strings.Join(a.McpServers, ",")), yesOrNone(a.Declared)}
 		},
-	}, &cobra.Command{
-		Use:   "get AGENT",
-		Short: "Show an agent",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(command *cobra.Command, args []string) error {
-			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				id, err := findAgent(ctx, api, o.spaceName(), args[0])
-				if err != nil {
-					return err
-				}
-				agent, err := api.Agent(ctx, id)
-				if err != nil {
-					return err
-				}
-				return show(command, agent, agent)
-			})
+		all: func(agents []v1.Agent) any { return v1.Agents{Agents: agents} },
+		at: func(a *v1.Agent, space, name string) (time.Time, error) {
+			a.Name = name
+			return a.UpdatedAt, into(&a.Space, space)
 		},
-	}, &cobra.Command{
-		Use:   "delete AGENT",
-		Short: "Delete an agent, which ends its sessions and deletes their sandboxes",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(command *cobra.Command, args []string) error {
-			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				id, err := findAgent(ctx, api, o.spaceName(), args[0])
-				if err != nil {
-					return err
-				}
-				if err := api.DeleteAgent(ctx, id); err != nil {
-					return err
-				}
-				fmt.Fprintln(command.OutOrStdout(), "deleted", id)
-				return nil
-			})
-		},
-	})
-	for _, replace := range []bool{false, true} {
-		var file, name, description, harness, instructions, instructionsFile, provider, model string
-		var servers, examples []string
-		var a2ui bool
-		edit := &cobra.Command{
-			Use:   "create (-f FILE | --name NAME --harness HARNESS --provider PROVIDER --model MODEL [flags])",
-			Short: "Register an agent",
-			Long: `Register an agent: a harness with a model of a provider, instructions, and MCP
-servers. Talk to it with aviary chat, or over A2A at /a2a/agents/<ID>.`,
-			Args: cobra.NoArgs,
-		}
-		if replace {
-			edit.Use = "update AGENT (-f FILE | [flags])"
-			edit.Short = "Change an agent"
-			edit.Long = `Change an agent. Its harness does not change. Without -f, what no flag
-changes stays. --mcp replaces all of the agent's MCP servers, and --example all
-of its examples.`
-			edit.Args = cobra.ExactArgs(1)
-		}
-		edit.RunE = func(command *cobra.Command, args []string) error {
-			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				var agent v1.Agent
-				var id string
-				if replace {
-					var err error
-					if id, err = findAgent(ctx, api, o.spaceName(), args[0]); err != nil {
-						return err
-					}
-					if file == "" {
-						if agent, err = api.Agent(ctx, id); err != nil {
-							return err
-						}
-					}
-				}
-				if file != "" {
-					if err := decodeFile(file, &agent); err != nil {
-						return err
-					}
-				}
-				flags := command.Flags()
-				set := func(flag string, field *string, value string) {
+		create: usage{"--harness HARNESS --provider PROVIDER --model MODEL [flags]", `An agent is a harness with a model of a provider, instructions, and MCP servers.
+Talk to it with aviary chat, or over A2A at /a2a/spaces/SPACE/agents/NAME.`},
+		update:  usage{"[flags]", "The harness of\nan agent does not change. --mcp replaces all of its MCP servers, and --example\nall of its examples."},
+		deletes: ", which stops its turns, ends its sessions and deletes their sandboxes",
+		flags: func(command *cobra.Command) func(*v1.Agent) error {
+			flags := command.Flags()
+			var given v1.Agent
+			var instructionsFile string
+			flags.StringVar(&given.DisplayName, "display-name", "", "what people read in place of the agent's name")
+			flags.StringVar(&given.Description, "description", "", "what the agent does, for its A2A card")
+			flags.StringVar(&given.Harness, "harness", "", "the harness that the agent runs in, as aviary harnesses list names it")
+			flags.StringVar(&given.Instructions, "instructions", "", "instructions that the agent gets before every turn")
+			flags.StringVar(&instructionsFile, "instructions-file", "", "file with the agent's instructions, or - for the standard input")
+			flags.StringVar(&given.Provider, "provider", "", "the model provider of the agent's model")
+			flags.StringVar(&given.Model, "model", "", "the provider's name for the agent's model")
+			flags.StringArrayVar(&given.McpServers, "mcp", nil, "an MCP server that the agent uses; repeatable")
+			flags.StringArrayVar(&given.Examples, "example", nil, "a message with which a person may begin, for clients to offer; repeatable")
+			flags.BoolVar(&given.A2UI, "a2ui", false, "let the agent draw A2UI surfaces, such as charts and forms, for clients that show them")
+			command.MarkFlagsMutuallyExclusive("instructions", "instructions-file")
+			return func(a *v1.Agent) error {
+				for flag, set := range map[string]func(){
+					"display-name": func() { a.DisplayName = given.DisplayName },
+					"description":  func() { a.Description = given.Description },
+					"harness":      func() { a.Harness = given.Harness },
+					"instructions": func() { a.Instructions = given.Instructions },
+					"provider":     func() { a.Provider = given.Provider },
+					"model":        func() { a.Model = given.Model },
+					"mcp":          func() { a.McpServers = given.McpServers },
+					"example":      func() { a.Examples = given.Examples },
+					"a2ui":         func() { a.A2UI = given.A2UI },
+				} {
 					if flags.Changed(flag) {
-						*field = value
+						set()
 					}
-				}
-				set("name", &agent.Name, name)
-				set("description", &agent.Description, description)
-				set("harness", &agent.Harness, harness)
-				set("instructions", &agent.Instructions, instructions)
-				set("provider", &agent.Provider, provider)
-				set("model", &agent.Model, model)
-				if flags.Changed("a2ui") {
-					agent.A2UI = a2ui
-				}
-				if instructionsFile != "" {
-					content, err := readFile(instructionsFile)
-					if err != nil {
-						return err
-					}
-					agent.Instructions = string(content)
 				}
 				// An empty value leaves none.
-				given := func(flag string, field *[]string, values []string) {
-					if flags.Changed(flag) {
-						*field = slices.DeleteFunc(slices.Clone(values), func(value string) bool { return value == "" })
-					}
-				}
-				given("mcp", &agent.McpServers, servers)
-				given("example", &agent.Examples, examples)
-				// The API takes IDs, of which the flags and the file may give
-				// the beginnings or the names.
-				var err error
-				if agent.Provider != "" {
-					if agent.Provider, err = findProvider(ctx, api, o.spaceName(), agent.Provider); err != nil {
-						return err
-					}
-				}
-				for i, server := range agent.McpServers {
-					if agent.McpServers[i], err = findServer(ctx, api, o.spaceName(), server); err != nil {
-						return err
-					}
-				}
-				if replace {
-					agent, err = api.ReplaceAgent(ctx, id, agent)
-				} else {
-					if agent.Space == "" {
-						agent.Space = o.spaceName()
-					}
-					agent, err = api.CreateAgent(ctx, agent)
-				}
-				if err != nil {
+				empty := func(value string) bool { return value == "" }
+				a.McpServers, a.Examples = slices.DeleteFunc(a.McpServers, empty), slices.DeleteFunc(a.Examples, empty)
+				if instructionsFile != "" {
+					content, err := readFile(instructionsFile)
+					a.Instructions = string(content)
 					return err
 				}
-				return show(command, agent, agent)
-			})
-		}
-		flags := edit.Flags()
-		flags.StringVarP(&file, "filename", "f", "", "file with the agent in YAML or JSON, or - for the standard input")
-		flags.StringVar(&name, "name", "", "the agent's name")
-		flags.StringVar(&description, "description", "", "what the agent does, for its A2A card")
-		flags.StringVar(&harness, "harness", "", "the harness that the agent runs in, as aviary harnesses list names it")
-		flags.StringVar(&instructions, "instructions", "", "instructions that the agent gets before every turn")
-		flags.StringVar(&instructionsFile, "instructions-file", "", "file with the agent's instructions, or - for the standard input")
-		flags.StringVar(&provider, "provider", "", "the model provider of the agent's model")
-		flags.StringVar(&model, "model", "", "the provider's name for the agent's model")
-		flags.StringArrayVar(&servers, "mcp", nil, "an MCP server that the agent uses; repeatable")
-		flags.StringArrayVar(&examples, "example", nil, "a message with which a person may begin, for clients to offer; repeatable")
-		flags.BoolVar(&a2ui, "a2ui", false, "let the agent draw A2UI surfaces, such as charts and forms, for clients that show them")
-		edit.MarkFlagsMutuallyExclusive("instructions", "instructions-file")
-		command.AddCommand(edit)
-	}
-	return command
+				return nil
+			}
+		},
+	})
 }
 
 func spacesCommand(o *options) *cobra.Command {
-	command := &cobra.Command{Use: "spaces", Short: "List the spaces that the installation declares"}
+	command := &cobra.Command{Use: "spaces", Short: "Create, list and delete spaces, which hold the agents"}
+	table := func(spaces []v1.Space) [][]string {
+		var rows [][]string
+		for _, space := range spaces {
+			rows = append(rows, []string{space.Name, orNone(space.Role), yesOrNone(space.Declared), space.CreatedAt.Local().Format(time.DateTime)})
+		}
+		return rows
+	}
+	columns := []string{"NAME", "ROLE", "DECLARED", "CREATED"}
 	command.AddCommand(&cobra.Command{
+		Use:   "create NAME",
+		Short: "Create a space",
+		Long: `Create a space. Where callers sign in, only administrators do.
+
+The name has lowercase letters, digits and hyphens, and does not change.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(command *cobra.Command, args []string) error {
+			return o.run(command, func(ctx context.Context, api *client.Client) error {
+				created, err := api.CreateSpace(ctx, args[0])
+				if err != nil {
+					return err
+				}
+				return o.show(command.OutOrStdout(), created, columns, table([]v1.Space{created}))
+			})
+		},
+	}, &cobra.Command{
 		Use:   "list",
 		Short: "List the spaces",
 		Long: `List the spaces that you see. Where callers sign in, these are the spaces
 in which you have a role, whose ROLE is editor or member, and every space
-for an administrator.`,
+for an administrator. DECLARED spaces come from Space resources, and are
+changed and deleted there.`,
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
@@ -680,15 +388,23 @@ for an administrator.`,
 				if err != nil {
 					return err
 				}
-				var rows [][]string
-				for _, space := range spaces {
-					store := "-"
-					if provider := space.SecretProvider; provider != nil && provider.Vault != nil {
-						store = provider.Vault.Address + " " + provider.Vault.Mount + "/" + provider.Vault.Path
-					}
-					rows = append(rows, []string{space.Name, orNone(space.Role), store, space.CreatedAt.Local().Format(time.DateTime)})
+				return o.show(command.OutOrStdout(), spaces, columns, table(spaces.Spaces))
+			})
+		},
+	}, &cobra.Command{
+		Use:   "delete NAME",
+		Short: "Delete a space with all that is in it",
+		Long: `Delete a space, which no Space resource declares, with its agents, model
+providers and MCP servers. Running turns are stopped, and the sessions end and
+lose their sandboxes and files. Where callers sign in, only administrators do.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(command *cobra.Command, args []string) error {
+			return o.run(command, func(ctx context.Context, api *client.Client) error {
+				if err := api.DeleteSpace(ctx, args[0]); err != nil {
+					return err
 				}
-				return o.show(command.OutOrStdout(), v1.Spaces{Spaces: spaces}, []string{"NAME", "ROLE", "SECRET STORE", "CREATED"}, rows)
+				fmt.Fprintln(command.OutOrStdout(), "deleted", args[0])
+				return nil
 			})
 		},
 	})

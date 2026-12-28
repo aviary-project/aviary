@@ -7,47 +7,15 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	v1 "aviary/api/v1"
 )
 
-func TestFind(t *testing.T) {
-	agents := []v1.Agent{
-		{ID: "01a2-aaaa", Name: "reviewer"},
-		{ID: "01a2-bbbb", Name: "writer"},
-		{ID: "01a3-cccc", Name: "writer"},
-		{ID: "01a4-dddd", Name: "01a2"},
-	}
-	id := func(a v1.Agent) string { return a.ID }
-	name := func(a v1.Agent) string { return a.Name }
-	for ref, want := range map[string]string{
-		"01a2-bbbb": "01a2-bbbb",
-		"01a3":      "01a3-cccc",
-		"reviewer":  "01a2-aaaa",
-		"01a4-dd":   "01a4-dddd",
-	} {
-		if got, err := Find(agents, ref, "agent", id, name); err != nil || got != want {
-			t.Errorf("Find(%q) = %q, %v, want %q", ref, got, err, want)
-		}
-	}
-	for ref, why := range map[string]string{
-		"writer":  "more than one",
-		"01a2":    "more than one",
-		"nobody":  "no agent",
-		"01a2-cc": "no agent",
-	} {
-		if got, err := Find(agents, ref, "agent", id, name); err == nil || !strings.Contains(err.Error(), why) {
-			t.Errorf("Find(%q) = %q, %v, want an error that says %q", ref, got, err, why)
-		}
-	}
-}
-
 func TestRefusals(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/agents/missing" {
+		if r.URL.Path == "/v1/spaces/team-a/agents/missing" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
 			w.Write([]byte(`{"code": "not_found", "message": "no such resource"}`))
@@ -62,51 +30,43 @@ func TestRefusals(t *testing.T) {
 	defer server.Close()
 	api := New(server.URL+"/", server.Client())
 
-	_, err := api.Agent(context.Background(), "missing")
+	_, err := api.Agents("team-a").Get(context.Background(), "missing")
 	if !NotFound(err) || err.Error() != "no such resource" {
-		t.Errorf("Agent of a missing agent: %v", err)
+		t.Errorf("Get of a missing agent: %v", err)
 	}
-	_, err = api.CreateAgent(context.Background(), v1.Agent{Name: "a"})
+	_, err = api.Agents("team-a").Create(context.Background(), "a", v1.Agent{})
 	if refusal, ok := err.(*Error); !ok || refusal.Status != http.StatusBadGateway || err.Error() != "Bad Gateway" {
-		t.Errorf("CreateAgent behind a proxy that fails: %v", err)
+		t.Errorf("Create behind a proxy that fails: %v", err)
 	}
 }
 
 // A replacement of a resource as the client read it sends its version in
-// If-Match, and one without a version sends none. A refusal because the
-// resource changed meanwhile is told apart.
-func TestReplacingWhatWasRead(t *testing.T) {
-	read := time.UnixMicro(1733480000123456)
-	var mu sync.Mutex
-	var matched []string
+// If-Match, and a request to create one that there must be none of its name.
+// Refusals because the resource changed meanwhile and because there is one are told
+// apart, though the status of both is the same.
+func TestCreatingAndReplacing(t *testing.T) {
+	var asked []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		matched = append(matched, r.Header.Get("If-Match"))
-		mu.Unlock()
+		asked = append(asked, strings.Join([]string{r.Method, r.URL.Path, r.Header.Get("If-Match"), r.Header.Get("If-None-Match")}, " "))
 		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusPreconditionFailed)
 		if r.Header.Get("If-Match") != "" {
-			w.WriteHeader(http.StatusPreconditionFailed)
 			w.Write([]byte(`{"code": "changed", "message": "it changed since you read it: read it again"}`))
 			return
 		}
-		w.Write([]byte(`{}`))
+		w.Write([]byte(`{"code": "exists", "message": "there is one of the name already"}`))
 	}))
 	defer server.Close()
 	api := New(server.URL, server.Client())
 
-	if _, err := api.ReplaceAgent(context.Background(), "a1", v1.Agent{Name: "a", UpdatedAt: read}); !Changed(err) {
-		t.Errorf("ReplaceAgent of an agent that changed: %v, want Changed", err)
+	if _, err := api.Agents("team-a").Replace(context.Background(), "a", v1.Agent{}, time.UnixMicro(1733480000123456)); !Changed(err) {
+		t.Errorf("Replace of an agent that changed: %v, want Changed", err)
 	}
-	if _, err := api.ReplaceProvider(context.Background(), "p1", v1.Provider{Name: "p"}); err != nil {
-		t.Errorf("ReplaceProvider without a version: %v", err)
+	if _, err := api.Providers("team-a").Create(context.Background(), "p", v1.Provider{}); err == nil || Changed(err) || err.Error() != "there is one of the name already" {
+		t.Errorf("Create of a provider that there is: %v, want that there is one", err)
 	}
-	if _, err := api.ReplaceMcpServer(context.Background(), "m1", v1.McpServer{Name: "m", UpdatedAt: read}); !Changed(err) {
-		t.Errorf("ReplaceMcpServer of a server that changed: %v, want Changed", err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if want := []string{`"1733480000123456"`, "", `"1733480000123456"`}; !slices.Equal(matched, want) {
-		t.Errorf("If-Match = %q, want %q", matched, want)
+	if want := []string{`PUT /v1/spaces/team-a/agents/a "1733480000123456" `, `PUT /v1/spaces/team-a/model-providers/p  *`}; !slices.Equal(asked, want) {
+		t.Errorf("asked = %q, want %q", asked, want)
 	}
 }
 
@@ -216,10 +176,10 @@ func TestSpaceEvents(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		w.Write([]byte("event: agent\ndata: {\"id\": \"a1\", \"name\": \"reviewer\"}\n\n: keep-alive\n\n" +
+		w.Write([]byte("event: agent\ndata: {\"name\": \"reviewer\"}\n\n: keep-alive\n\n" +
 			"event: other\ndata: {}\n\n" +
-			"event: session\ndata: {\"id\": \"s1\", \"agent_id\": \"a1\", \"sandbox\": \"asleep\"}\n\n" +
-			"event: deleted\ndata: {\"kind\": \"mcp_server\", \"id\": \"m1\"}\n\n"))
+			"event: session\ndata: {\"id\": \"s1\", \"agent\": \"reviewer\", \"sandbox\": \"asleep\"}\n\n" +
+			"event: deleted\ndata: {\"kind\": \"mcp_server\", \"name\": \"docs\"}\n\n"))
 	}))
 	defer server.Close()
 	api := New(server.URL, server.Client())
@@ -234,7 +194,7 @@ func TestSpaceEvents(t *testing.T) {
 	if event, err := stream.Next(); err != nil || event.Session == nil || event.Session.Sandbox != "asleep" {
 		t.Errorf("the second event = %+v, %v, want the session", event, err)
 	}
-	if event, err := stream.Next(); err != nil || event.Deleted == nil || *event.Deleted != (v1.Deleted{Kind: "mcp_server", ID: "m1"}) {
+	if event, err := stream.Next(); err != nil || event.Deleted == nil || *event.Deleted != (v1.Deleted{Kind: "mcp_server", Name: "docs"}) {
 		t.Errorf("the third event = %+v, %v, want what is gone", event, err)
 	}
 	if _, err := stream.Next(); err != io.EOF {

@@ -33,9 +33,9 @@ func (s *Store) ReserveWorkspace(ctx context.Context, sender Person, session uui
 
 // PlaceHolder is a session whose work holds a place on the workers.
 type PlaceHolder struct {
-	ID, AgentID uuid.UUID
-	// Space is the name of the agent's space.
-	Space, Title string
+	ID    uuid.UUID
+	Agent AgentName
+	Title string
 	// By tells what holds it: a turn, background work, or the person's use
 	// of the workspace, as a terminal is.
 	By []string
@@ -49,7 +49,7 @@ func (s *Store) PlaceHolders(ctx context.Context, sender Person) ([]PlaceHolder,
 	}
 	holders := make([]PlaceHolder, len(rows))
 	for i, row := range rows {
-		holders[i] = PlaceHolder{ID: row.ID, AgentID: row.AgentID, Space: row.Space, Title: row.Title, By: row.HeldBy}
+		holders[i] = PlaceHolder{ID: row.ID, Agent: AgentName{Space: row.Space, Name: row.Agent}, Title: row.Title, By: row.HeldBy}
 	}
 	return holders, nil
 }

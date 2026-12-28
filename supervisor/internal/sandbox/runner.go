@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/google/uuid"
 	"golang.org/x/time/rate"
 )
 
@@ -126,9 +125,8 @@ type Action struct {
 
 // McpServer is an MCP server as a harness reaches or runs it.
 type McpServer struct {
-	// ID identifies the server in the turn's events.
-	ID uuid.UUID `json:"id"`
-	// Name names the server, and its tools, to the harness.
+	// Name names the server, and its tools, to the harness and in the turn's
+	// events.
 	Name string `json:"name"`
 	// Transport is "http" for a server at URL, over Streamable HTTP, or
 	// "stdio" for one that the harness runs as Command.

@@ -1,6 +1,17 @@
 // An example of an installation, for development without one and for tests.
-import type { Agent, McpServer, Me, Provider, Space } from "../client/api.ts";
-import type { Handler } from "./answer.ts";
+import {
+  type AccessRule,
+  type Agent,
+  type Kind,
+  kinds,
+  type McpServer,
+  type Me,
+  type Provider,
+  type SecretStore,
+  type Space,
+  type Value,
+} from "../client/api.ts";
+import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { issuer } from "./provider.ts";
 
 export const me: Me = {
@@ -19,25 +30,75 @@ export const me: Me = {
   },
 };
 
-// The spaces that declare a secret store: the person edits two of them.
-const withStore = ["payments", "platform", "support"];
+// Every kind of what a space holds can be changed by hand.
+export const editable = Object.keys(kinds) as Kind[];
+
+const at = {
+  created_at: "2026-12-01T09:00:00Z",
+  updated_at: "2026-12-01T09:00:00Z",
+};
 
 export const spaces: Space[] = Object.entries(me.roles ?? {}).map(
-  ([name, role]) => ({
-    name,
-    created_at: "2026-12-01T09:00:00Z",
-    role,
-    ...(withStore.includes(name) && {
-      secret_provider: {
-        vault: {
-          address: "https://vault.example.com",
-          mount: "secret",
-          path: `${name}/aviary`,
-        },
-      },
-    }),
-  }),
+  ([name, role]) => ({ name, created_at: at.created_at, role, editable }),
 );
+
+// Who has a role in each space: the groups of its name.
+export const accessRules: (AccessRule & { space: string })[] = spaces.flatMap(
+  ({ name: space }) => [
+    {
+      space,
+      name: "leads",
+      role: "editor",
+      claim: "groups",
+      values: [`${space}-leads`],
+      ...at,
+    },
+    {
+      space,
+      name: "team",
+      role: "member",
+      claim: "groups",
+      values: [space, "contractors"],
+      ...at,
+    },
+  ],
+);
+
+// The secret stores of the spaces that have one, of which the person edits two.
+// One has another besides.
+export const secretStores: (SecretStore & { space: string })[] = [
+  storeAt("payments", "vault"),
+  // A resource declares it, with its token in a Kubernetes Secret.
+  storeAt("payments", "company", "shared/models", {
+    declared: true,
+    token: { secret_ref: { name: "vault-token", key: "token" } },
+  }),
+  storeAt("platform", "shared", "shared/models"),
+  storeAt("platform", "vault"),
+  storeAt("support", "vault"),
+];
+
+function storeAt(
+  space: string,
+  name: string,
+  path = `${space}/aviary`,
+  // Of a token that is stored, it tells that there is one.
+  {
+    token = { secret: { stored: true } },
+    ...rest
+  }: { token?: Value; declared?: boolean } = {},
+) {
+  const address = "https://vault.example.com";
+  return {
+    space,
+    name,
+    ...rest,
+    vault: { address, mount: "secret", path, token },
+    ...at,
+  };
+}
+
+const stores = new Set(secretStores.map(({ space }) => space));
 
 // An agent's name, description, harness, model and MCP servers.
 type Registered = [string, string, string, string, string[]];
@@ -130,6 +191,12 @@ const more = [
 // The agents that draw surfaces, such as charts and forms.
 const drawing = new Set(["analyst", "data-analyst", "reply-drafter"]);
 
+// What people call the agents that have another name for them.
+const titles: Record<string, string> = {
+  "perf-profiler": "Performance profiler",
+  "ux-copy-editor": "UX copy editor",
+};
+
 // What to ask of the agents for whom someone wrote it.
 // prettier-ignore
 const asks: Record<string, string[]> = {
@@ -142,14 +209,14 @@ const asks: Record<string, string[]> = {
   analyst: ["How did sign-ups go this month? Show me by plan.", "Draft the renewal email to Northwind"],
 };
 
-// Which of a space's providers has the model: the first has OpenAI's, the
-// second Anthropic's, and the third those that run nearby.
-function providerOf(model: string): number {
-  return model.startsWith("gpt-") ? 0 : model.startsWith("claude-") ? 1 : 2;
+// Which of a space's providers has the model.
+function providerOf(model: string): string {
+  if (model.startsWith("gpt-")) return "openai";
+  return model.startsWith("claude-") ? "anthropic" : "local";
 }
 
 // IDs issued after the initial records of the example installation.
-export const sequence = { registered: 100, opened: 0 };
+export const sequence = { opened: 0 };
 
 // An ID of the API's form, with the numbers in it.
 export function id(kind: number, space: number, index: number): string {
@@ -158,54 +225,48 @@ export function id(kind: number, space: number, index: number): string {
 }
 
 export const agents: Agent[] = Object.entries(registered).flatMap(
-  ([space, rows], spaceIndex) => {
-    const servers = [...new Set(rows.flatMap((row) => row[4]))];
-    return rows.map(
-      ([name, description, harness, model, tools], index): Agent => {
-        const minute = String(index).padStart(2, "0");
-        return {
-          id: id(1, spaceIndex, index),
-          space,
-          name,
-          ...(description && { description }),
-          harness,
-          provider: id(2, spaceIndex, providerOf(model)),
-          model,
-          ...(tools.length > 0 && {
-            mcp_servers: tools.map((tool) =>
-              id(3, spaceIndex, servers.indexOf(tool)),
-            ),
-            mcp_server_names: tools,
-          }),
-          ...(drawing.has(name) && { a2ui: true }),
-          ...(asks[name] && { examples: asks[name] }),
-          created_at: `2026-12-01T09:${minute}:00Z`,
-          updated_at: `2026-12-01T09:${minute}:00Z`,
-        };
-      },
-    );
-  },
+  ([space, rows]) =>
+    rows.map(([name, description, harness, model, tools], index): Agent => {
+      const minute = String(index).padStart(2, "0");
+      return {
+        space,
+        name,
+        ...(titles[name] && { display_name: titles[name] }),
+        ...(description && { description }),
+        harness,
+        provider: providerOf(model),
+        model,
+        ...(tools.length > 0 && { mcp_servers: tools }),
+        ...(drawing.has(name) && { a2ui: true }),
+        ...(asks[name] && { examples: asks[name] }),
+        created_at: `2026-12-01T09:${minute}:00Z`,
+        updated_at: `2026-12-01T09:${minute}:00Z`,
+      };
+    }),
 );
+
+// The agent that a session or a path names.
+export const agentOf = (of: { space: string; agent: string }) =>
+  agents.find(({ space, name }) => space === of.space && name === of.agent);
 
 // The MCP servers of each space: those that its agents use, in the order in
 // which the agents name them, and then the others, in the space that has
 // many agents.
 export const mcpServers: McpServer[] = Object.entries(registered).flatMap(
-  ([space, rows], spaceIndex) =>
+  ([space, rows]) =>
     [
       ...new Set([
         ...rows.flatMap((row) => row[4]),
         ...(space === "platform" ? more : []),
       ]),
-    ].map((name, index): McpServer => ({
-      id: id(3, spaceIndex, index),
+    ].map((name): McpServer => ({
       space,
       name,
       created_at: "2026-12-01T09:00:00Z",
       updated_at: "2026-12-01T09:00:00Z",
       // One runs in the sandbox, and the others are at a gateway, which
-      // takes a token for each: a key of the space's secret store where the
-      // space has one.
+      // takes a token for each: a key of a secret store where the space has
+      // one.
       ...(name === "browser"
         ? { transport: "stdio", command: "npx", args: ["@example/browser"] }
         : {
@@ -214,9 +275,9 @@ export const mcpServers: McpServer[] = Object.entries(registered).flatMap(
             headers: [
               {
                 name: "authorization",
-                secret: withStore.includes(space)
-                  ? { key: name }
-                  : { stored: true as const },
+                ...(stores.has(space)
+                  ? { store_ref: { name: "vault", key: name } }
+                  : { secret: { stored: true as const } }),
               },
             ],
           }),
@@ -225,18 +286,21 @@ export const mcpServers: McpServer[] = Object.entries(registered).flatMap(
 
 // The model providers of each space that has agents: OpenAI's and
 // Anthropic's endpoints with their keys, one that runs nearby without a
-// key, and in one space a gateway that takes the token of each turn's
-// sender.
+// key, in one space a gateway that takes the token of each turn's sender,
+// and in one a gateway that a resource declares, with its key in a
+// Kubernetes Secret.
 export const providers: Provider[] = Object.entries(registered).flatMap(
-  ([space, rows], spaceIndex) => {
+  ([space, rows]) => {
     if (rows.length === 0) return [];
-    const stored = withStore.includes(space);
+    const stored = stores.has(space);
     const at = { created_at: "2026-12-01T09:00:00Z" };
-    const listed: Omit<Provider, "id" | "space" | "updated_at">[] = [
+    const listed: Omit<Provider, "space" | "updated_at">[] = [
       {
         name: "openai",
         url: "https://api.openai.com/v1",
-        api_key: { secret: stored ? { key: "openai" } : { stored: true } },
+        api_key: stored
+          ? { store_ref: { name: "vault", key: "openai" } }
+          : { secret: { stored: true } },
         ...at,
       },
       {
@@ -254,16 +318,29 @@ export const providers: Provider[] = Object.entries(registered).flatMap(
               url: "https://llm-gateway.example.com/platform/v1",
               headers: [
                 { name: "x-team", value: "platform" },
-                { name: "x-gateway-key", secret: { key: "gateway" } },
+                {
+                  name: "x-gateway-key",
+                  store_ref: { name: "shared", key: "gateway" },
+                },
               ],
               auth: "user_token",
               ...at,
             },
           ]
         : []),
+      ...(space === "payments"
+        ? [
+            {
+              name: "company",
+              declared: true,
+              url: "https://llm-gateway.example.com/payments/v1",
+              api_key: { secret_ref: { name: "company-models", key: "key" } },
+              ...at,
+            },
+          ]
+        : []),
     ];
-    return listed.map((provider, index) => ({
-      id: id(2, spaceIndex, index),
+    return listed.map((provider) => ({
       space,
       ...provider,
       updated_at: provider.created_at,
@@ -275,10 +352,30 @@ export const providers: Provider[] = Object.entries(registered).flatMap(
 // name.
 export const missingKeys = ["pagerduty"];
 
-// Answers who the caller is and the spaces that they see.
+// Answers who the caller is and the spaces that they see, and creates and
+// deletes spaces for an administrator.
 export const introduce: Handler = (url, init) => {
-  if ((init?.method ?? "GET") !== "GET") return null;
-  if (url.pathname === "/v1/me") return Response.json(me);
-  if (url.pathname === "/v1/spaces") return Response.json({ spaces });
-  return null;
+  const method = init?.method ?? "GET";
+  if (method === "GET") {
+    if (url.pathname === "/v1/me") return Response.json(me);
+    if (url.pathname === "/v1/spaces")
+      return Response.json({ spaces, editable: me.admin });
+    return null;
+  }
+  const asked = /^\/v1\/spaces\/([^/]+)$/.exec(url.pathname);
+  if (!asked) return null;
+  if (!me.admin) return forbidden();
+  const name = decodeURIComponent(asked[1]!);
+  const had = spaces.findIndex((space) => space.name === name);
+  if (method === "DELETE") {
+    if (had < 0) return notFound(`no space named "${name}"`);
+    if (spaces[had]!.declared)
+      return refused(409, "declared", "a Space resource declares the space");
+    spaces.splice(had, 1);
+    return new Response(null, { status: 204 });
+  }
+  if (had >= 0) return refused(412, "exists", "there is one of the name");
+  const space = { name, created_at: new Date().toISOString(), editable };
+  spaces.push(space);
+  return Response.json(space, { status: 201 });
 };

@@ -42,12 +42,12 @@ func TestWhoDrawsSurfaces(t *testing.T) {
 	drawer := s.agent(`"a2ui": true`)
 	plain := s.agent()
 	var read v1.Agent
-	if status := s.request("GET", "/v1/agents/"+drawer, "", &read); status != http.StatusOK || !read.A2UI {
+	if status := s.request("GET", "/v1"+drawer, "", &read); status != http.StatusOK || !read.A2UI {
 		t.Errorf("the agent that draws = %+v, status %d", read, status)
 	}
 	declares := func(agent string) bool {
 		var card a2a.AgentCard
-		if status := s.request("GET", "/a2a/agents/"+agent+"/.well-known/agent-card.json", "", &card); status != http.StatusOK {
+		if status := s.request("GET", "/a2a"+agent+"/.well-known/agent-card.json", "", &card); status != http.StatusOK {
 			t.Fatalf("card: status %d", status)
 		}
 		for _, extension := range card.Capabilities.Extensions {
@@ -93,9 +93,8 @@ func TestWhoDrawsSurfaces(t *testing.T) {
 	}
 
 	// An agent that is replaced without it no longer draws.
-	body := `{"name": "an agent", "model": "a-model", "provider": "` + read.Provider + `"}`
 	var replaced v1.Agent
-	if status := s.request("PUT", "/v1/agents/"+drawer, body, &replaced); status != http.StatusOK || replaced.A2UI || declares(drawer) {
+	if status := s.request("PUT", "/v1"+drawer, `{"model": "a-model", "provider": "models"}`, &replaced); status != http.StatusOK || replaced.A2UI || declares(drawer) {
 		t.Errorf("the agent replaced without a2ui = %+v, status %d", replaced, status)
 	}
 }

@@ -15,25 +15,27 @@ one of two kinds:
   The harness images include `npx` and `uvx`.
 
 Over the API, see [MCP servers](../reference/api/registry.md#mcp-servers) in
-the API reference, which also lists every field.
+the API reference, which also lists every field. In a
+[declared space](../operate/spaces.md#declaring-a-space), an
+[`MCPServer`](../reference/resources.md#mcpserver) resource declares one.
 
 ## A server at a URL
 
 ```bash
-aviary mcp create --name search --url https://mcp.example.com/mcp --header-file authorization=./token \
+aviary mcp create search --url https://mcp.example.com/mcp --header-file authorization=./token \
   --header x-region=eu
 ```
 
 Headers work as a [model provider's](./model-providers.md#keys-and-headers-stay-out-of-sandboxes)
 do: `--header-file` for a secret, `--header` for plain text, and
-`--header-ref` for a key in the space's secret store. `--user-token` sends
+`--header-ref` for a key of a secret store. `--user-token` sends
 the token of the person who sent the turn, as a
 [provider](./model-providers.md#the-users-token-in-place-of-a-key) can.
 
 ## A command
 
 ```bash
-aviary mcp create --name time --command uvx --arg mcp-server-time --env TZ=Europe/Berlin
+aviary mcp create time --command uvx --arg mcp-server-time --env TZ=Europe/Berlin
 ```
 
 The command runs in the sandbox for as long as the harness runs. Its

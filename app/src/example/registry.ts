@@ -2,34 +2,45 @@
 // API lists, registers, replaces, deletes and checks it for a space's
 // editors, and the secret stores of the spaces.
 import {
+  type AccessRuleDraft,
   type AgentDraft,
   type Check,
   type Header,
+  type Kind as KindName,
+  kinds as resources,
   type McpServerDraft,
   type ProviderDraft,
+  type SecretStore,
+  type SecretStoreDraft,
+  type StoreCheck,
   together,
   type Value,
 } from "../client/api.ts";
-import { ended } from "../client/turn.ts";
+import { stopped } from "./a2a.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { tell } from "./events.ts";
 import {
+  accessRules,
   agents,
-  id,
   mcpServers,
   me,
   missingKeys,
   providers,
-  sequence,
+  secretStores,
   spaces,
 } from "./installation.ts";
 import { sessions, turns } from "./sessions.ts";
 
-// What the registry keeps of a kind, under a path of the API.
+// What the registry keeps of a kind, each by its name in a space.
 interface Kept {
-  id: string;
   space: string;
   name: string;
+  declared?: boolean;
+  role?: string;
+  claim?: string;
+  values?: string[];
+  vault?: SecretStore["vault"];
+  transport?: string;
   url?: string;
   headers?: Header[];
   api_key?: Value;
@@ -41,55 +52,79 @@ interface Kept {
 // what is the kind's own.
 interface Kind<Draft> {
   all: Kept[];
-  // The name of its events, and of what it is in a refusal.
+  // The name of its events, unless the space tells of it, and of their list with
+  // an s.
   event: string;
-  named: string;
-  // The number in the IDs of the kind.
-  number: number;
-  // What the API keeps of a draft, or its refusal of the draft.
-  taken: (draft: Draft, space: string) => Omit<Kept, "id" | "space"> | Response;
-  // The refusal to delete one, if the API refuses, or else what deleting
-  // it does besides.
-  gone: (kept: Kept) => Response | void;
-  checked: (draft: Draft) => Check | Response;
+  ofSpace?: boolean;
+  // What the API keeps of a draft beside its names, or its refusal of the draft.
+  taken: (draft: Draft) => Omit<Kept, "space" | "name"> | Response;
+  // What deleting one does besides.
+  gone?: (kept: Kept) => void;
+  // What a check of a draft finds, and of one that is kept if that is another.
+  checked?: (draft: Draft) => Check | Response;
+  checkedAs?: (kept: Kept) => StoreCheck;
 }
 
 const kinds: Record<
   string,
-  Kind<ProviderDraft> | Kind<McpServerDraft> | Kind<AgentDraft>
+  | Kind<ProviderDraft>
+  | Kind<McpServerDraft>
+  | Kind<AgentDraft>
+  | Kind<AccessRuleDraft>
+  | Kind<SecretStoreDraft>
 > = {
-  providers: {
+  "access-rules": {
+    all: accessRules,
+    event: "access_rule",
+    ofSpace: true,
+    taken: ({ role, claim, values }: AccessRuleDraft) => {
+      if (!claim || !values.length)
+        return refused(400, "invalid", "a rule needs a claim and values");
+      return { role, claim, values };
+    },
+  } satisfies Kind<AccessRuleDraft>,
+  "secret-stores": {
+    all: secretStores,
+    event: "secret_store",
+    ofSpace: true,
+    taken: ({ vault }: SecretStoreDraft) => {
+      if (!vault.token)
+        return refused(400, "invalid", "vault.token has no value");
+      const { address, mount, path } = vault;
+      return (
+        taken({ url: address }) ?? {
+          vault: {
+            address,
+            mount: mount || "secret",
+            path,
+            token: { secret: { stored: true } },
+          },
+        }
+      );
+    },
+    checkedAs: checkStore,
+  } satisfies Kind<SecretStoreDraft>,
+  "model-providers": {
     all: providers,
-    event: "provider",
-    named: "provider",
-    number: 2,
+    event: "model_provider",
     taken: (draft: ProviderDraft) =>
       taken(draft) ?? {
-        name: draft.name.trim(),
         url: draft.url,
         ...values(draft),
         ...(draft.auth && { auth: draft.auth }),
       },
-    gone: (provider) => {
-      if (agents.some((agent) => agent.provider === provider.id)) {
-        return refused(409, "provider_in_use", "an agent uses the provider");
-      }
-    },
     checked: (draft: ProviderDraft) => models(draft.url),
   } satisfies Kind<ProviderDraft>,
   "mcp-servers": {
     all: mcpServers,
     event: "mcp_server",
-    named: "MCP server",
-    number: 3,
     taken: (draft: McpServerDraft) => {
       if (draft.transport === "stdio") {
         if (!draft.command?.trim()) {
           return refused(400, "invalid", "a server over stdio needs a command");
         }
-        const { name, command, args, env } = draft;
+        const { command, args, env } = draft;
         return {
-          name: name.trim(),
           transport: "stdio",
           command,
           ...(args?.length && { args }),
@@ -98,23 +133,12 @@ const kinds: Record<
       }
       return (
         taken({ ...draft, url: draft.url ?? "" }) ?? {
-          name: draft.name.trim(),
           transport: "http",
           url: draft.url,
           ...values(draft),
           ...(draft.auth && { auth: draft.auth }),
         }
       );
-    },
-    // The agents that use a server lose it.
-    gone: (server) => {
-      for (const agent of agents) {
-        const at = agent.mcp_servers?.indexOf(server.id) ?? -1;
-        if (at < 0) continue;
-        agent.mcp_servers!.splice(at, 1);
-        agent.mcp_server_names!.splice(at, 1);
-        tell(agent.space, "agent", agent);
-      }
     },
     checked: (draft: McpServerDraft) =>
       draft.transport === "stdio"
@@ -129,28 +153,12 @@ export const harnesses = ["claude-code", "codex", "opencode"];
 kinds.agents = {
   all: agents,
   event: "agent",
-  named: "agent",
-  number: 1,
-  taken: (draft: AgentDraft, space: string) => {
+  taken: (draft: AgentDraft) => {
     const invalid = (message: string) => refused(400, "invalid", message);
-    if (!draft.name?.trim()) return invalid("an agent needs a name");
     if (draft.harness && !harnesses.includes(draft.harness)) {
       return invalid(`no harness named "${draft.harness}"`);
     }
     if (!draft.model?.trim()) return invalid("an agent needs a model");
-    if (
-      !providers.some(
-        (other) => other.id === draft.provider && other.space === space,
-      )
-    ) {
-      return invalid("the provider is not one of the agent's space");
-    }
-    const used = (draft.mcp_servers ?? []).map((id) =>
-      mcpServers.find((other) => other.id === id && other.space === space),
-    );
-    if (used.includes(undefined)) {
-      return invalid("an MCP server is not one of the agent's space");
-    }
     const { examples = [], look = "" } = draft;
     if (
       examples.length > 6 ||
@@ -160,48 +168,36 @@ kinds.agents = {
     }
     if (look.length > 64) return invalid("look must have at most 64 bytes");
     return {
-      name: draft.name.trim(),
+      ...(draft.display_name && { display_name: draft.display_name }),
       ...(draft.description && { description: draft.description }),
       harness: draft.harness,
       ...(draft.instructions && { instructions: draft.instructions }),
       provider: draft.provider,
       model: draft.model.trim(),
-      ...(used.length > 0 && {
-        mcp_servers: draft.mcp_servers,
-        mcp_server_names: used.map((server) => server!.name),
-      }),
+      ...(draft.mcp_servers?.length && { mcp_servers: draft.mcp_servers }),
       ...(draft.a2ui && { a2ui: true }),
       ...(examples.length > 0 && { examples }),
       ...(look && { look }),
     };
   },
-  // Its sessions end with it, unless a turn of one goes on.
+  // Its turns stop, and its sessions end with it.
   gone: (agent: Kept) => {
-    const its = sessions.filter((session) => session.agent_id === agent.id);
-    if (
-      its.some((session) =>
-        (turns.get(session.id) ?? []).some((turn) => !ended(turn)),
-      )
-    ) {
-      return refused(
-        409,
-        "session_busy",
-        "a turn of one of the agent's sessions has not ended",
-      );
-    }
-    for (const session of its) {
+    for (const session of sessionsOf(agent)) {
+      for (const turn of turns.get(session.id) ?? []) stopped.add(turn.id);
       session.ended_at ??= new Date().toISOString();
       delete session.sandbox;
     }
   },
-  checked: () => notFound("no such resource"),
 } as unknown as Kind<ProviderDraft>;
+
+const sessionsOf = (agent: Kept) =>
+  sessions.filter(
+    (session) => session.space === agent.space && session.agent === agent.name,
+  );
 
 // Derive the counts from the same records that the session lists use.
 function withSessions<T extends Kept>(agent: T) {
-  const open = sessions.filter(
-    (session) => session.agent_id === agent.id && !session.ended_at,
-  ).length;
+  const open = sessionsOf(agent).filter((session) => !session.ended_at).length;
   return open ? { ...agent, open_sessions: open } : agent;
 }
 
@@ -214,83 +210,38 @@ export const register: Handler = (url, init) => {
       harnesses: harnesses.map((name) => ({ name })),
     });
   }
-  if (method === "GET" && url.pathname === "/v1/agents") {
-    const space = url.searchParams.get("space") ?? "";
-    if (!spaces.some((other) => other.name === space)) {
-      return notFound(`no space named "${space}" that you may use`);
-    }
+  const asked =
+    /^\/v1\/spaces\/([^/]+)\/(access-rules|secret-stores|model-providers|mcp-servers|agents)(?:\/([^/]+?))?(\/check)?$/.exec(
+      url.pathname,
+    );
+  if (!asked) return null;
+  const space = decodeURIComponent(asked[1]!);
+  // A draft is checked without its name.
+  const draft = asked[3] === "check" && !asked[4];
+  const name = draft ? "" : decodeURIComponent(asked[3] ?? "");
+  const of = spaces.find((other) => other.name === space);
+  if (!of) return notFound(`no space named "${space}" that you may use`);
+  const listed = asked[2]!.replaceAll("-", "_") as KindName;
+  const agent = listed === "agents";
+  if (listed === "access_rules" && !edits(space)) return forbidden();
+  const kind = kinds[asked[2]!] as Kind<ProviderDraft & McpServerDraft>;
+  if (method === "GET" && !name) {
+    const all = kind.all
+      .filter((one) => one.space === space)
+      .sort((a, b) => (a.name < b.name ? -1 : 1));
     return Response.json({
-      agents: agents.filter((agent) => agent.space === space).map(withSessions),
+      [`${kind.event}s`]: agent ? all.map(withSessions) : all,
     });
   }
-  if (method === "GET" && url.pathname === "/v1/providers") {
-    const space = url.searchParams.get("space");
-    return Response.json({
-      providers: providers.filter((provider) => provider.space === space),
-    });
-  }
-  if (method === "GET" && url.pathname === "/v1/mcp-servers") {
-    const space = url.searchParams.get("space");
-    return Response.json({
-      mcp_servers: mcpServers.filter((server) => server.space === space),
-    });
-  }
-  const store = /^\/v1\/spaces\/([^/]+)\/secret-store\/check$/.exec(
-    url.pathname,
+  const at = kind.all.findIndex(
+    (other) => other.space === space && other.name === name,
   );
-  if (method === "POST" && store) return checkStore(store[1]!);
-  const asked = /^\/v1\/(providers|mcp-servers|agents)(?:\/([^/]+))?$/.exec(
-    url.pathname,
-  );
-  if (!asked || (method === "GET" && !asked[2])) return null;
-  const agent = asked[1] === "agents";
-  const kind = kinds[asked[1]!] as Kind<ProviderDraft & McpServerDraft>;
-  const body = () =>
-    JSON.parse(String(init?.body)) as ProviderDraft &
-      McpServerDraft & { id?: string; harness?: string };
-  if (method === "POST" && asked[2] === "check" && !agent) {
-    const draft = body();
-    const space = kind.all.find((other) => other.id === draft.id)?.space;
-    if (!edits(draft.space ?? space ?? "default")) return forbidden();
-    const found = kind.checked(draft);
-    return found instanceof Response ? found : Response.json(found);
-  }
-  if (method === "POST" && !asked[2]) {
-    const draft = body();
-    const space = draft.space ?? "default";
-    if (!spaces.some((other) => other.name === space)) {
-      return notFound(`no space named "${space}"`);
-    }
-    if (!edits(space)) return forbidden();
-    const kept = kind.taken(draft, space);
-    if (kept instanceof Response) return kept;
-    const now = new Date().toISOString();
-    const made: Kept = {
-      id: id(
-        kind.number,
-        spaces.findIndex((other) => other.name === space),
-        sequence.registered++,
-      ),
-      space,
-      ...kept,
-      created_at: now,
-      updated_at: now,
-    };
-    kind.all.push(made);
-    tell(space, kind.event, made);
-    return Response.json(made, { status: 201 });
-  }
-  const at = kind.all.findIndex((other) => other.id === asked[2]);
   const had = kind.all[at];
-  if (!had) return notFound(`no such ${kind.named}`);
   // Whoever has a role in a space reads what it has registered.
   if (method === "GET") {
+    if (!had) return notFound("no such resource");
     // What an agent's sessions used, summed.
-    const used = agent
-      ? sessions.flatMap((session) =>
-          session.agent_id === had.id ? (session.usage ?? []) : [],
-        )
-      : [];
+    const used = agent ? sessionsOf(had).flatMap((one) => one.usage ?? []) : [];
     return Response.json(
       {
         ...(agent ? withSessions(had) : had),
@@ -299,83 +250,124 @@ export const register: Handler = (url, init) => {
       { headers: { etag: version(had) } },
     );
   }
-  if (!edits(had.space)) return forbidden();
+  if (!edits(space)) return forbidden();
+  const body = () =>
+    JSON.parse(String(init?.body)) as ProviderDraft &
+      McpServerDraft &
+      Partial<SecretStoreDraft> & { harness?: string };
+  const conditions = new Headers(init?.headers);
+  const match = conditions.get("if-match");
+  const changed =
+    match !== null && (!had || match !== version(had))
+      ? refused(412, "changed", "it changed since you read it")
+      : undefined;
+  // What only resources change, no request does, nor checks as it would be.
+  const locked =
+    had?.declared || !of.editable.includes(listed)
+      ? refused(409, "declared", `only ${resources[listed]} resources do that`)
+      : undefined;
+  if (method === "POST") {
+    if (draft && locked) return locked;
+    const one = draft ? body() : had;
+    if (!one) return notFound("no such resource");
+    if (kind.checkedAs) return Response.json(kind.checkedAs(one as Kept));
+    const found = kind.checked!(one as ProviderDraft & McpServerDraft);
+    return found instanceof Response ? found : Response.json(found);
+  }
+  if (locked) return locked;
+  if (
+    listed === "access_rules" &&
+    !me.admin &&
+    [had, method === "PUT" ? body() : undefined].some(
+      (rule) => (rule as Kept | undefined)?.role === "editor",
+    )
+  )
+    return refused(403, "forbidden", "only administrators decide on editors");
+  const told = (event: string, data: object) =>
+    kind.ofSpace ? tell(space, "space", of) : tell(space, event, data);
   if (method === "PUT") {
-    const match = new Headers(init?.headers).get("if-match");
-    if (match && match !== "*" && match !== version(had)) {
-      return refused(
-        412,
-        "changed",
-        `the ${kind.named} was changed since it was read`,
-      );
+    if (had && conditions.get("if-none-match") === "*") {
+      return refused(412, "exists", "there is one of the name already");
+    }
+    if (changed) return changed;
+    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name)) {
+      return refused(400, "invalid", "a name has letters, digits and dashes");
     }
     const draft = body();
-    // A stored secret goes to no other endpoint than the one that it was
-    // stored for.
-    const stored = [draft.api_key, ...(draft.headers ?? [])].some(
-      (value) => value && "secret" in value && "stored" in value.secret,
-    );
-    if (stored && had.url !== draft.url) {
+    // A stored secret goes nowhere else than where it was stored for.
+    const stored = [
+      draft.api_key,
+      draft.vault?.token,
+      ...(draft.headers ?? []),
+    ].some((value) => value && "secret" in value && "stored" in value.secret);
+    if (stored && (!had || placeOf(had) !== placeOf(draft))) {
       return refused(
         400,
         "invalid",
-        "the URL changed: give the value of each stored secret again",
+        "a stored value must be given again: where it goes has changed",
       );
     }
-    const kept = kind.taken(draft, had.space);
+    const kept = kind.taken(draft);
     if (kept instanceof Response) return kept;
-    const kept_ = had as Kept & { harness?: string };
-    if (agent && draft.harness && draft.harness !== kept_.harness) {
+    const { harness } = (had ?? {}) as { harness?: string };
+    if (harness && draft.harness && draft.harness !== harness) {
       return refused(400, "invalid", "an agent's harness does not change");
     }
-    const replaced: Kept = {
-      id: had.id,
-      space: had.space,
+    const now = new Date().toISOString();
+    const put: Kept = {
+      space,
+      name,
       ...kept,
-      ...(agent && { harness: kept_.harness }),
-      created_at: had.created_at,
-      updated_at: new Date().toISOString(),
+      ...(harness && { harness }),
+      created_at: had?.created_at ?? now,
+      updated_at: now,
     };
-    kind.all[at] = replaced;
-    tell(had.space, kind.event, replaced);
-    return Response.json(agent ? withSessions(replaced) : replaced);
+    if (had) kind.all[at] = put;
+    else kind.all.push(put);
+    told(kind.event, put);
+    return Response.json(agent ? withSessions(put) : put, {
+      status: had ? 200 : 201,
+    });
   }
   if (method === "DELETE") {
-    const refusal = kind.gone(had);
-    if (refusal) return refusal;
+    if (!had) return notFound("no such resource");
+    if (changed) return changed;
+    kind.gone?.(had);
     kind.all.splice(at, 1);
-    tell(had.space, "deleted", { kind: kind.event, id: had.id });
+    told("deleted", { kind: kind.event, name });
     return new Response(null, { status: 204 });
   }
   return null;
 };
 
-// What a check of the space's secret store finds: whether it has the keys
-// that the values of the space's providers and MCP servers name.
-function checkStore(name: string): Response {
-  const space = spaces.find((other) => other.name === decodeURIComponent(name));
-  if (!space) return notFound("no such space");
-  if (!edits(space.name)) return forbidden();
-  if (!space.secret_provider) {
-    return notFound("the space declares no secret store");
-  }
+// What a check of a secret store finds: whether it has the keys that the values
+// of its space's providers and MCP servers name.
+function checkStore({ space, name: store }: Kept): StoreCheck {
   const named = [
-    ...providers.filter((provider) => provider.space === space.name),
-    ...mcpServers.filter((server) => server.space === space.name),
+    ...providers.filter((provider) => provider.space === space),
+    ...mcpServers.filter((server) => server.space === space),
   ].flatMap((resource) =>
     [
       ...("api_key" in resource && resource.api_key ? [resource.api_key] : []),
       ...(resource.headers ?? []),
     ].flatMap((value) =>
-      "secret" in value && "key" in value.secret ? value.secret.key : [],
+      "store_ref" in value && value.store_ref.name === store
+        ? value.store_ref.key
+        : [],
     ),
   );
-  return Response.json({
+  return {
     reached: true,
     keys: [...new Set(named)]
       .toSorted()
       .map((key) => ({ key, present: !missingKeys.includes(key) })),
-  });
+  };
+}
+
+// Where the secrets of something that is kept go.
+function placeOf({ url, vault }: Pick<Kept, "url" | "vault">): string {
+  const { address, mount, path } = vault ?? {};
+  return JSON.stringify([url, address, mount || "secret", path]);
 }
 
 // The version of something that is kept, as the API tells it: when it was
@@ -390,13 +382,8 @@ function edits(space: string): boolean {
 
 // The refusal of what an endpoint at a URL lacks, if the API would not
 // take it.
-function taken(
-  draft: Pick<ProviderDraft, "name" | "url" | "headers" | "api_key"> & {
-    space?: string;
-  },
-): Response | undefined {
+function taken(draft: Pick<ProviderDraft, "url">): Response | undefined {
   const invalid = (message: string) => refused(400, "invalid", message);
-  if (!draft.name?.trim()) return invalid("a name is needed");
   let url: URL;
   try {
     url = new URL(draft.url);

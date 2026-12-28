@@ -3,7 +3,7 @@ import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { SquarePen } from "lucide-react";
 import { useEffect, useState } from "react";
-import { ApiError, type Session } from "../../client/api.ts";
+import { ApiError, displayName, type Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
@@ -58,11 +58,13 @@ export function SessionList({
   const [settings, change] = useSettings();
   const mine = signedIn && settings.sessions === "mine";
   const agents = useQuery(agentsQuery(api, space));
-  const names = new Map(agents.data?.map((agent) => [agent.id, agent.name]));
+  const names = new Map(
+    agents.data?.map((agent) => [agent.name, displayName(agent)]),
+  );
   // The agents whose sessions the list has, of those that the space still
   // has: of all its agents if none are chosen.
   const chosen = (settings.agents[space] ?? []).filter(
-    (id) => !agents.data || names.has(id),
+    (name) => !agents.data || names.has(name),
   );
   // Whether the list has the sessions that have ended, in place of those
   // that have not.
@@ -222,7 +224,7 @@ export function SessionList({
             </h2>
             {group.map((session) => {
               const state = stateOf(session, actsIn(me, session));
-              const agent = names.get(session.agent_id) ?? "Unknown agent";
+              const agent = names.get(session.agent) ?? session.agent;
               const asked = name === "Needs you" && asks(session);
               return (
                 <div key={session.id} className={styles.line}>
@@ -241,7 +243,7 @@ export function SessionList({
                       .filter(Boolean)
                       .join("\n")}
                   >
-                    <Mark name={agent} />
+                    <Mark name={session.agent} />
                     {session.parent_session && (
                       <CalledMark className={styles.called} />
                     )}

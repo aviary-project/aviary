@@ -199,6 +199,6 @@
 
   <!-- Where an agent's card is -->
   <rect class="strip" x="48" y="496" width="804" height="38" rx="10"/>
-  <text class="m" x="66" y="519.5"><tspan class="way">GET</tspan> /a2a/agents/<tspan class="dim">{id}</tspan>/.well-known/agent-card.json</text>
+  <text class="m" x="66" y="519.5"><tspan class="way">GET</tspan> /a2a/spaces/<tspan class="dim">{space}</tspan>/agents/<tspan class="dim">{name}</tspan>/.well-known/agent-card.json</text>
   <text class="k way r" x="834" y="519.5">A2A 1.0</text>
 </svg>

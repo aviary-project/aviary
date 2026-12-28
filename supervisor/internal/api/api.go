@@ -8,6 +8,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,17 +21,18 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/capacity"
+	"aviary/supervisor/internal/credentials"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/store"
-	"aviary/supervisor/internal/vault"
 )
 
 const maxBodyBytes = 1 << 20
@@ -56,6 +58,7 @@ type api struct {
 	// does not say.
 	address string
 	callers Callers
+	spaces  Spaces
 	secrets Secrets
 	// kept remembers which tokens of callers were kept with them.
 	kept keptTokens
@@ -72,9 +75,8 @@ type Secrets struct {
 	// Keys seal the values of secrets, or are nil if the installation has no
 	// encryption key.
 	Keys *secret.Keys
-	// Stores reads the values in the spaces' secret stores, which secrets
-	// name by their keys.
-	Stores *vault.Stores
+	// Values opens the values of the model providers and the MCP servers.
+	Values *credentials.Opener
 }
 
 // apiError is an error that refuses a request with the status and the body.
@@ -101,11 +103,11 @@ var (
 	errSessionOver = refusal(http.StatusConflict, "session_ended", "the session has ended")
 	errSessionOpen = refusal(http.StatusConflict, "session_not_ended", "the session has not ended: end it first")
 	errAgentGone   = refusal(http.StatusConflict, "agent_deleted", "the agent is deleted")
-	errInUse       = refusal(http.StatusConflict, "provider_in_use", "an agent uses the provider")
 	errInternal    = refusal(http.StatusInternalServerError, "internal", "internal error")
 	errNoBody      = refusal(http.StatusBadRequest, "invalid_request", "request body is required")
 	errNotJSON     = refusal(http.StatusUnsupportedMediaType, "unsupported_media_type", "the request body must be application/json")
 	errChanged     = refusal(http.StatusPreconditionFailed, "changed", "it changed since you read it: read it again")
+	errExists      = refusal(http.StatusPreconditionFailed, "exists", "there is one of the name already")
 	errClientLeft  = refusal(statusClientLeft, "client_left", "the client went away before the answer")
 )
 
@@ -114,15 +116,16 @@ var (
 // address is where clients reach the API, such as
 // https://aviary.example.com, or empty: the API then names the address at
 // which each request reached it. callers says how the API knows who calls
-// it, secrets what it keeps secrets with, reach sends the Supervisor's own
-// requests to the model providers and the MCP servers, and m counts the
-// connections that stay open. When ctx ends, whoever waits for a task is
-// answered, and when serving ends, nothing more is sent to clients of agents.
-func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets,
-	reach *http.Client, m *metrics.Metrics) (http.Handler, func()) {
+// it, made how spaces are made, secrets what the API keeps secrets with, reach
+// sends the Supervisor's own requests to the model providers and the MCP
+// servers, and m counts the connections that stay open. When ctx ends, whoever
+// waits for a task is answered, and when serving ends, nothing more is sent to
+// clients of agents.
+func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, made Spaces,
+	secrets Secrets, reach *http.Client, m *metrics.Metrics) (http.Handler, func()) {
 	a := &api{
 		admission: newAdmission(dr.MaxMessageBytes(), m), responses: newTaskResponses(serving),
-		store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, reach: reach, closing: ctx.Done(),
+		store: st, events: ev, driver: dr, address: address, callers: callers, spaces: made, secrets: secrets, reach: reach, closing: ctx.Done(),
 		watching: newWatching()}
 	var changes sync.WaitGroup
 	changes.Go(func() { st.WatchChanges(ctx, a.watching.note, a.watching.listening) })
@@ -132,9 +135,6 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 			a.watching.note(store.Change{Kind: outputKind, ID: session, Session: session})
 		})
 	})
-	if callers.Spaces != nil {
-		callers.Spaces.Watch(func(name string) { a.spaceDeclared(ctx, name) })
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -142,7 +142,7 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
 		select {
 		case <-a.watching.listened:
-			if ctx.Err() == nil && (callers.Spaces == nil || callers.Spaces.HasSynced()) && dr.Ready() {
+			if ctx.Err() == nil && dr.Ready() {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -154,28 +154,20 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.Handle("GET /v1/me", handler(a.me))
 	mux.Handle("GET /v1/harnesses", handler(a.listHarnesses))
 	mux.Handle("GET /v1/spaces", handler(a.listSpaces))
-	mux.Handle("POST /v1/providers", handler(a.createProvider))
-	mux.Handle("POST /v1/providers/check", handler(a.checkProvider))
-	mux.Handle("GET /v1/providers", handler(a.listProviders))
-	mux.Handle("GET /v1/providers/{provider}", handler(a.getProvider))
-	mux.Handle("PUT /v1/providers/{provider}", handler(a.replaceProvider))
-	mux.Handle("DELETE /v1/providers/{provider}", handler(a.deleteProvider))
-	mux.Handle("POST /v1/mcp-servers", handler(a.createMcpServer))
-	mux.Handle("POST /v1/mcp-servers/check", handler(a.checkMcpServer))
-	mux.Handle("GET /v1/mcp-servers", handler(a.listMcpServers))
-	mux.Handle("GET /v1/mcp-servers/{server}", handler(a.getMcpServer))
-	mux.Handle("PUT /v1/mcp-servers/{server}", handler(a.replaceMcpServer))
-	mux.Handle("DELETE /v1/mcp-servers/{server}", handler(a.deleteMcpServer))
-	mux.Handle("POST /v1/agents", handler(a.createAgent))
-	mux.Handle("GET /v1/agents", handler(a.listAgents))
-	mux.Handle("GET /v1/agents/{agent}", handler(a.getAgent))
-	mux.Handle("PUT /v1/agents/{agent}", handler(a.replaceAgent))
-	mux.Handle("DELETE /v1/agents/{agent}", handler(a.deleteAgent))
-	mux.Handle("GET /v1/agents/{agent}/sessions", handler(a.listSessions))
-	mux.Handle("POST /v1/agents/{agent}/files", handler(a.uploadFile))
+	mux.Handle("PUT /v1/spaces/{space}", handler(a.createSpace))
+	mux.Handle("DELETE /v1/spaces/{space}", handler(a.deleteSpace))
+	serveHeld(mux, a, accessRules)
+	serveHeld(mux, a, secretStores)
+	serveHeld(mux, a, providers)
+	serveHeld(mux, a, mcpServers)
+	serveHeld(mux, a, agents)
+	mux.Handle("POST /v1/spaces/{space}/secret-stores/{name}/check", handler(a.checkSecretStore))
+	serveChecks(mux, a, providers, func(given v1.Provider) string { return given.Name }, (*api).reachProvider)
+	serveChecks(mux, a, mcpServers, func(given v1.McpServer) string { return given.Name }, (*api).reachMcpServer)
+	mux.Handle("GET /v1/spaces/{space}/agents/{agent}/sessions", handler(a.listSessions))
+	mux.Handle("POST /v1/spaces/{space}/agents/{agent}/files", handler(a.uploadFile))
 	mux.Handle("GET /v1/files/{file}", handler(a.downloadFile))
 	mux.Handle("GET /v1/spaces/{space}/events", handler(a.spaceEvents))
-	mux.Handle("POST /v1/spaces/{space}/secret-store/check", handler(a.checkSecretStore))
 	mux.Handle("GET /v1/spaces/{space}/sessions", handler(a.listSpaceSessions))
 	mux.Handle("GET /v1/spaces/{space}/sessions/recent", handler(a.recentSessions))
 	mux.Handle("GET /v1/spaces/{space}/sessions/stats", handler(a.sessionStats))
@@ -208,7 +200,19 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.Handle("DELETE /v1/sessions/{session}", handler(a.endSession))
 	mux.Handle("DELETE /v1/sessions/{session}/record", handler(a.deleteSession))
 	a.serveAgents(mux)
-	return a.logged(a.identify(a.admit(a.keepTokens(a.addressed(mux))))), changes.Wait
+	return a.logged(a.identify(a.admit(a.keepTokens(a.addressed(readable(mux)))))), changes.Wait
+}
+
+// readable answers that nothing is at a path which is no text to the database:
+// one with a NUL character, or with bytes that are not UTF-8.
+func readable(next http.Handler) http.Handler {
+	return handler(func(w http.ResponseWriter, r *http.Request) error {
+		if !utf8.ValidString(r.URL.Path) || strings.ContainsRune(r.URL.Path, 0) {
+			return errNotFound
+		}
+		next.ServeHTTP(w, r)
+		return nil
+	})
 }
 
 func (a *api) listHarnesses(w http.ResponseWriter, _ *http.Request) error {
@@ -254,8 +258,6 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure = errSessionOpen
 	case errors.Is(err, store.ErrAgentDeleted):
 		failure = errAgentGone
-	case errors.Is(err, store.ErrInUse):
-		failure = errInUse
 	case errors.Is(err, store.ErrChanged):
 		failure = errChanged
 	case r.Context().Err() != nil:
@@ -347,28 +349,23 @@ func queryIDs(r *http.Request, name string) ([]uuid.UUID, error) {
 	return ids, nil
 }
 
-// ifMatch returns when the resource that a PUT request replaces must have
-// been updated last for the request to replace it: updated, its UpdatedAt as
-// the request found it, if the request's If-Match header names its ETag, or
-// the zero time, for any time, if the request has no If-Match or If-Match: *.
-// An If-Match that names another ETag is errChanged.
-func ifMatch(r *http.Request, updated time.Time) (time.Time, error) {
+// ifMatch returns errChanged if the request's If-Match header is for another
+// version than the one that was updated then: without the header, or with *, it is
+// for any.
+func ifMatch(r *http.Request, updated time.Time) error {
 	values := r.Header.Values("If-Match")
 	if len(values) == 0 {
-		return time.Time{}, nil
+		return nil
 	}
 	current := v1.ETag(updated)
 	for _, value := range values {
 		for tag := range strings.SplitSeq(value, ",") {
-			switch strings.TrimSpace(tag) {
-			case "*":
-				return time.Time{}, nil
-			case current:
-				return updated, nil
+			if tag = strings.TrimSpace(tag); tag == "*" || tag == current {
+				return nil
 			}
 		}
 	}
-	return time.Time{}, errChanged
+	return errChanged
 }
 
 // queryBool returns the named query parameter, true or false, or false if it
@@ -399,21 +396,29 @@ func invalid(message string) error {
 
 // decode reads the request's body, which must be JSON and say so. A page in
 // a browser cannot send such a request to another site without that site's
-// leave, which the API gives to none.
+// leave, which the API gives to none. No text in it can have a NUL character,
+// which the database does not take.
 func decode(w http.ResponseWriter, r *http.Request, into any) error {
 	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" {
 		return errNotJSON
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	decoder.DisallowUnknownFields()
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	var large *http.MaxBytesError
-	switch err := decoder.Decode(into); {
+	if errors.As(err, &large) {
+		return err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err == nil {
+		err = decoder.Decode(into)
+	}
+	switch {
 	case errors.Is(err, io.EOF):
 		return errNoBody
-	case errors.As(err, &large):
-		return err
 	case err != nil:
 		return invalid("request body is not valid JSON for this endpoint")
+	case store.HasNUL(body):
+		return invalid("the request body must not have a NUL character")
 	}
 	return nil
 }

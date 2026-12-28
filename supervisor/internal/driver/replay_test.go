@@ -292,7 +292,7 @@ func loseConfirmation(t *testing.T, arrives bool) {
 	}))
 	t.Cleanup(server.Close)
 	session := i.idle()
-	name := sandbox.ID("", session.ID)
+	name := sandboxOf(session.ID)
 	driver := New(i.config, delayedRunner{i.service, name, sandbox.RunnerAt(server.URL)}, i.store, i.events, metrics.New(nil))
 	i.start(driver)
 	turn := i.send(driver, session, "a long answer")
@@ -631,7 +631,7 @@ func TestRecordReplayFinishBeforeCatchUp(t *testing.T) {
 		t.Fatal("expected a verified prefix and an unread suffix")
 	}
 	c.disconnect()
-	d.config.CancelGrace, d.config.Sweep = 400*time.Millisecond, 50*time.Millisecond
+	d.config.CancelGrace, d.config.Sweep = 2*time.Second, 200*time.Millisecond
 	d.giveUp(ctx, r, store.Failure{Reason: store.FailureTimedOut, Message: "expired"})
 	s := checkpoint(t, i, r, 2, 2)
 	if s.Checkpoint.GeneratedBytes != before.GeneratedBytes || s.Checkpoint.GeneratedBytes == 0 {

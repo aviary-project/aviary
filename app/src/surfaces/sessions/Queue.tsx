@@ -45,7 +45,7 @@ export function Queue({
             key={session.id}
             space={space}
             session={session}
-            agent={names.get(session.agent_id) ?? "Unknown agent"}
+            agent={names.get(session.agent) ?? session.agent}
             open={session.id === open.id}
             next={at === open.at + 1}
             onOpen={() => setOpen({ id: session.id, at })}
@@ -86,7 +86,7 @@ function Waits({
   return (
     <li ref={line} data-open={open || undefined}>
       <div className={styles.line}>
-        <Mark name={agent} />
+        <Mark name={session.agent} />
         {open ? (
           <Link
             to="/s/$space/chat/$session"

@@ -1,0 +1,77 @@
+# MCPServer declares an MCP server of the space of its namespace, whose tools the
+# space's agents can use. The CRD outlives the release, as that of Space does.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: mcpservers.aviary.io
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+spec:
+  group: aviary.io
+  scope: Namespaced
+  names:
+    kind: MCPServer
+    listKind: MCPServerList
+    plural: mcpservers
+    singular: mcpserver
+    categories: [aviary]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: URL
+          type: string
+          jsonPath: .spec.http.url
+        - name: Command
+          type: string
+          jsonPath: .spec.stdio.command
+        - name: Ready
+          type: string
+          jsonPath: .status.conditions[?(@.type=="Ready")].status
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            {{- include "aviary.heldName" . | nindent 12 }}
+            - rule: self.metadata.name.size() <= 32 && self.metadata.name != 'aviary'
+              message: the name begins those of the server's tools, so it has at most 32 characters, and it is not aviary, which every agent has itself
+          properties:
+            spec:
+              type: object
+              x-kubernetes-validations:
+                - rule: has(self.http) != has(self.stdio)
+                  message: a server is over http or over stdio
+              properties:
+                http:
+                  description: A server at a URL, over Streamable HTTP.
+                  type: object
+                  required: [url]
+                  properties:
+                    url: {type: string, pattern: '^https?://'}
+                    headers:
+                      description: The headers that every request to the server carries.
+                      {{- include "aviary.headers" 20 | nindent 22 }}
+                    auth:
+                      {{- include "aviary.auth" . | nindent 22 }}
+                stdio:
+                  description: A command that the harness runs in the sandbox, which sees all of this.
+                  type: object
+                  required: [command]
+                  properties:
+                    command: {type: string, minLength: 1}
+                    args: {type: array, items: {type: string}}
+                    env:
+                      description: The command's environment variables.
+                      type: object
+                      additionalProperties: {type: string}
+            status:
+              {{- include "aviary.status" . | nindent 14 }}

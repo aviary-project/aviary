@@ -9,7 +9,7 @@ the URL that the upload returns. The object storage keeps uploaded files.
 
 | Request | Does |
 | --- | --- |
-| `POST /v1/agents/{agent}/files` | Keeps the request's body as a file for a message to the agent to name, and returns the file with `201 Created`. The query parameter `name` is the file's name, and the `Content-Type` header its media type. |
+| `POST /v1/spaces/{space}/agents/{agent}/files` | Keeps the request's body as a file for a message to the agent to name, and returns the file with `201 Created`. The query parameter `name` is the file's name, and the `Content-Type` header its media type. |
 | `GET /v1/files/{file}` | Sends the file as a download, or the part that a `Range` header names. |
 
 ```json

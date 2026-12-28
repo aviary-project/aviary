@@ -60,6 +60,13 @@
   flex: none;
 }
 
-.about:hover {
-  background: var(--fill-2);
+.about {
+  width: 100%;
+  border: 0;
+  background: none;
+
+  &:hover,
+  &:focus-visible {
+    background: var(--fill-2);
+  }
 }

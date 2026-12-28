@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { displayName } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
 import { useNarrow } from "../../shell/narrow.ts";
 import page from "../../shell/Page.module.css";
@@ -35,7 +36,9 @@ export function Sessions() {
   const anyone = me.kind === "anyone";
   const { ask, question } = useEnding(space);
   const agents = useQuery(agentsQuery(api, space));
-  const names = new Map(agents.data?.map((agent) => [agent.id, agent.name]));
+  const names = new Map(
+    agents.data?.map((agent) => [agent.name, displayName(agent)]),
+  );
   const { view = "open", agent: chosen = [], mine = false, order } = search;
   const narrow = (changed: Partial<SessionsSearch>) =>
     navigate({

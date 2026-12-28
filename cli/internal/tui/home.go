@@ -15,9 +15,11 @@ import (
 type home struct {
 	env    *env
 	spaces []v1.Space
-	list   list
-	loaded bool
-	err    error
+	// editable is set if the caller may create spaces.
+	editable bool
+	list     list
+	loaded   bool
+	err      error
 	// agents counts the agents of each space by its name, as they load, and
 	// gen counts the loads of the spaces, so that a count of an earlier load
 	// is dropped.
@@ -39,7 +41,7 @@ const spacesCounted = 20
 
 type homeLoaded struct {
 	me     v1.Me
-	spaces []v1.Space
+	spaces v1.Spaces
 	err    error
 }
 
@@ -57,7 +59,7 @@ func (h *home) load() tea.Cmd {
 	e := h.env
 	return func() tea.Msg {
 		me, err := e.api.Me(e.ctx)
-		var spaces []v1.Space
+		var spaces v1.Spaces
 		if err == nil {
 			spaces, err = e.api.Spaces(e.ctx)
 		}
@@ -72,7 +74,7 @@ func (h *home) update(msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			return nil
 		}
-		h.env.me, h.spaces = msg.me, msg.spaces
+		h.env.me, h.spaces, h.editable = msg.me, msg.spaces.Spaces, msg.spaces.Editable
 		h.gen++
 		h.agents = map[string]int{}
 		h.fill()
@@ -111,9 +113,9 @@ func (h *home) fill() {
 			agents = strconv.Itoa(n)
 		}
 		ids[i] = space.Name
-		cells[i] = []string{space.Name, roleOf(h.env.me, space), agents, mutedStyle.Render(storeOf(space))}
+		cells[i] = []string{space.Name, roleOf(h.env.me, space), agents}
 	}
-	h.list.setTable([]string{"Space", "Role", "Agents", "Secret store"}, cells, 3, ids)
+	h.list.setTable([]string{"Space", "Role", "Agents"}, cells, 0, ids)
 }
 
 // count returns the commands that count the agents of the first spaces, all
@@ -123,7 +125,7 @@ func (h *home) count() tea.Cmd {
 	var cmds []tea.Cmd
 	for _, space := range h.spaces[:min(len(h.spaces), spacesCounted)] {
 		cmds = append(cmds, func() tea.Msg {
-			agents, err := e.api.Agents(e.ctx, space.Name)
+			agents, err := e.api.Agents(space.Name).List(e.ctx)
 			return toMsg{h, agentsCounted{gen, space.Name, len(agents), err}}
 		})
 	}
@@ -148,11 +150,22 @@ func (h *home) view(width, height int) string {
 	}
 	lines = append(lines, "", " "+headingStyle.Render("Spaces"))
 	if len(h.spaces) == 0 {
-		lines = append(lines, " "+mutedStyle.Render("You have no role in any space. Ask an administrator for access."))
+		lines = append(lines, " "+mutedStyle.Render(h.none()))
 		return strings.Join(lines, "\n")
 	}
 	lines = append(lines, h.list.view(width-1, height-len(lines)))
 	return strings.Join(lines, "\n")
+}
+
+// none says why there are no spaces to show, and how to get one.
+func (h *home) none() string {
+	switch {
+	case h.editable:
+		return "There are no spaces yet. Create one with aviary spaces create NAME."
+	case h.env.me.Admin:
+		return "There are no spaces yet. Declare one with a Space resource."
+	}
+	return "You have no role in any space. Ask an administrator for access."
 }
 
 // unreached returns the body for a failed request: why, and, if the API could
@@ -212,14 +225,6 @@ func roleOf(me v1.Me, space v1.Space) string {
 	return ""
 }
 
-// storeOf says whether the space has a secret store.
-func storeOf(space v1.Space) string {
-	if space.SecretProvider == nil {
-		return ""
-	}
-	return "◆ secret store"
-}
-
 // ownsSession reports whether the caller opened the session.
 func ownsSession(me v1.Me, session v1.Session) bool {
 	return session.Owner != nil && session.Owner.Issuer == me.Issuer && session.Owner.Subject == me.Subject
@@ -236,7 +241,8 @@ func manages(me v1.Me, session v1.Session) bool {
 	return me.Admin || actsOn(me, session)
 }
 
-// edits reports whether the caller may register what the space holds.
+// edits reports whether the caller may register what the space holds, but for what
+// only resources change: see refusal.
 func edits(me v1.Me, space v1.Space) bool {
 	return me.Admin || space.Role == "editor"
 }

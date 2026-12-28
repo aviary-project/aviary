@@ -1,12 +1,13 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { exampleFetch } from "../../example/fetch.ts";
-import { agents } from "../../example/installation.ts";
+import { agents, providers } from "../../example/installation.ts";
+import { accessToken } from "../../example/provider.ts";
 import { sessions } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
 import { called, plumages } from "../../ui/plumage.ts";
-import { cells, device, hold, open, rows, sidebar } from "../../testing.tsx";
+import { cells, device, open, rows, sidebar } from "../../testing.tsx";
 
 // The names of the agents in the table of the page, in order.
 const named = (page: HTMLElement) =>
@@ -198,7 +199,7 @@ test("says that the agents were not read, and tries again", async () => {
   const user = userEvent.setup();
   let down = true;
   const send: Fetch = async (input, init) =>
-    down && String(input).includes("/v1/agents")
+    down && String(input).endsWith("/agents")
       ? Response.json(
           { code: "unavailable", message: "the store is not reached" },
           { status: 503 },
@@ -215,25 +216,14 @@ test("says that the agents were not read, and tries again", async () => {
 
 test("shows an agent: how much it is used, what runs it, and how to call it over A2A", async () => {
   const user = userEvent.setup();
-  const providers = hold();
-  const { history } = open("/s/platform/agents", {
-    send: async (input, init) => {
-      if (new URL(String(input)).pathname === "/v1/providers") {
-        await providers.pending;
-      }
-      return exampleFetch(input, init);
-    },
-  });
+  const { history } = open("/s/platform/agents");
   const list = await screen.findByRole("region", { name: "Agents" });
   await user.click(within(list).getByRole("link", { name: /^reviewer/ }));
   const agent = await screen.findByRole("region", { name: "reviewer" });
-  const id = history.location.pathname.split("/").at(-1)!;
+  expect(history.location.pathname).toBe("/s/platform/agents/reviewer");
   const fact = (name: string) =>
     within(agent).getByText(name).nextElementSibling!.textContent;
   expect(fact("Harness")).toBe("codex");
-  expect(fact("Model")).toBe("gpt-5.2");
-  providers.release();
-  await within(agent).findByRole("link", { name: "openai" });
   expect(fact("Model")).toBe("gpt-5.2 · openai");
   expect(fact("MCP servers")).toBe("github, search");
   expect(fact("A2UI")).toBe("Off");
@@ -243,11 +233,11 @@ test("shows an agent: how much it is used, what runs it, and how to call it over
   );
   expect(now.getByText("Open").closest("div")!.textContent).toBe("Open5");
   expect(now.getByRole("link", { name: "Open" }).getAttribute("href")).toBe(
-    `/s/platform/sessions?agent=${encodeURIComponent(JSON.stringify([id]))}`,
+    `/s/platform/sessions?agent=${encodeURIComponent('["reviewer"]')}`,
   );
   // Its address, and a command and a program that call it, with the
   // person's token where callers sign in.
-  const address = `http://example.invalid/a2a/agents/${id}`;
+  const address = "http://example.invalid/a2a/spaces/platform/agents/reviewer";
   const curl = within(agent).getByRole("region", { name: "Connect over A2A" });
   expect(within(curl).getByText(address)).toBeTruthy();
   expect(curl.textContent).toContain(`curl ${address}/message:send`);
@@ -278,7 +268,7 @@ test("lets only the editors of a space register and change its agents", async ()
   const agent = await screen.findByRole("region", { name: "assistant" });
   expect(within(agent).queryByRole("link", { name: "Edit" })).toBeNull();
   // Without the person's token where no one signs in.
-  history.push("/s/default/agents/new");
+  history.push("/s/default/agents/-/new");
   await waitFor(() =>
     expect(history.location.pathname).toBe("/s/default/agents"),
   );
@@ -293,10 +283,13 @@ test("registers an agent with a model of a provider of its space, changes it and
   await user.click(within(form).getByRole("button", { name: "Register" }));
   expect(within(form).getByText("Give a name")).toBeTruthy();
   expect(within(form).getByText("Give a model")).toBeTruthy();
+  // What people call it suggests its name.
   await user.type(
-    within(form).getByRole("textbox", { name: "Name" }),
-    "dispute-helper",
+    within(form).getByRole("textbox", { name: "Display name" }),
+    "Dispute helper",
   );
+  const name = within(form).getByRole("textbox", { name: "Name" });
+  expect(name).toHaveProperty("value", "dispute-helper");
   await user.type(
     within(form).getByRole("textbox", { name: "Description" }),
     "Answers questions about disputes",
@@ -346,9 +339,8 @@ test("registers an agent with a model of a provider of its space, changes it and
   await user.click(within(form).getByRole("button", { name: "Register" }));
 
   // The agent that was registered, as the space's members see it.
-  const agent = await screen.findByRole("region", { name: "dispute-helper" });
-  const id = history.location.pathname.split("/").at(-1)!;
-  expect(history.location.pathname).toBe(`/s/payments/agents/${id}`);
+  const agent = await screen.findByRole("region", { name: "Dispute helper" });
+  expect(history.location.pathname).toBe("/s/payments/agents/dispute-helper");
   expect(within(agent).getByText("opencode")).toBeTruthy();
   // Its model, with the provider that has it, which leads to the provider.
   expect(within(agent).getByText("Model").nextElementSibling!.textContent).toBe(
@@ -356,7 +348,7 @@ test("registers an agent with a model of a provider of its space, changes it and
   );
   expect(
     within(agent).getByRole("link", { name: "local" }).getAttribute("href"),
-  ).toMatch(/^\/s\/payments\/manage\/providers\/[0-9a-f-]{36}$/);
+  ).toBe("/s/payments/manage/providers/local");
   expect(within(agent).getByText("stripe")).toBeTruthy();
   expect(within(agent).getByText("A2UI").nextElementSibling!.textContent).toBe(
     "On",
@@ -364,9 +356,9 @@ test("registers an agent with a model of a provider of its space, changes it and
   expect(within(agent).getByText("Be brief.")).toBeTruthy();
   expect(within(agent).getByText("답장 초안을 써줘")).toBeTruthy();
   expect(
-    await within(list).findByRole("link", { name: /^dispute-helper/ }),
+    await within(list).findByRole("link", { name: "Dispute helper" }),
   ).toBeTruthy();
-  const kept = () => agents.find((one) => one.id === id)!;
+  const kept = () => agents.find(({ name }) => name === "dispute-helper")!;
   const { look } = kept();
   expect(look).toMatch(/^[a-z]+\/2$/);
   expect(kept().examples).toEqual([
@@ -374,12 +366,15 @@ test("registers an agent with a model of a provider of its space, changes it and
     "답장 초안을 써줘",
   ]);
 
-  // Its harness does not change, and the rest does.
+  // Its name and its harness do not change, and the rest does.
   await user.click(within(agent).getByRole("link", { name: "Edit" }));
   const changing = await screen.findByRole("region", {
-    name: "dispute-helper",
+    name: "Dispute helper",
   });
-  expect(history.location.pathname).toBe(`/s/payments/agents/${id}/edit`);
+  expect(history.location.pathname).toBe(
+    "/s/payments/agents/dispute-helper/edit",
+  );
+  expect(within(changing).queryByRole("textbox", { name: "Name" })).toBeNull();
   expect(
     within(changing).getByRole("combobox", { name: "Harness" }),
   ).toHaveProperty("disabled", true);
@@ -396,21 +391,21 @@ test("registers an agent with a model of a provider of its space, changes it and
   expect(others.length).toBeGreaterThan(1);
   expect(others).toEqual(others.toSorted());
   await user.type(
-    within(changing).getByRole("textbox", { name: "Name" }),
-    "-2",
+    within(changing).getByRole("textbox", { name: "Display name" }),
+    " 2",
   );
   await user.click(within(changing).getByRole("button", { name: "Save" }));
   const changed = await screen.findByRole("region", {
-    name: "dispute-helper-2",
+    name: "Dispute helper 2",
   });
   await waitFor(() =>
     expect(
-      within(list).getByRole("link", { name: /^dispute-helper-2/ }),
+      within(list).getByRole("link", { name: "Dispute helper 2" }),
     ).toBeTruthy(),
   );
-  // It is the same bird by its new name, and nothing else of it is lost.
+  // Nothing else of it is lost.
   expect(kept()).toMatchObject({
-    name: "dispute-helper-2",
+    display_name: "Dispute helper 2",
     look,
     examples: ["Which disputes are open?", "답장 초안을 써줘"],
   });
@@ -418,23 +413,94 @@ test("registers an agent with a model of a provider of its space, changes it and
   await user.click(within(changed).getByRole("button", { name: "Delete" }));
   const sure = await screen.findByRole("alertdialog");
   expect(
-    within(sure).getByText("Delete the agent “dispute-helper-2”?"),
+    within(sure).getByText(
+      "Delete the agent “Dispute helper 2” (dispute-helper)?",
+    ),
   ).toBeTruthy();
   expect(within(sure).getByText("It has no open sessions.")).toBeTruthy();
   await user.click(within(sure).getByRole("button", { name: "Delete" }));
   await waitFor(() =>
-    expect(within(list).queryByText("dispute-helper-2")).toBeNull(),
+    expect(within(list).queryByText("Dispute helper 2")).toBeNull(),
   );
   expect(history.location.pathname).toBe("/s/payments/agents");
 });
 
-test("keeps the bird that an agent had by its name when the name changes", async () => {
+test("takes a name that the space can have and has not, whatever people call the agent", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/payments/agents/-/new");
+  const form = await screen.findByRole("region", { name: "New agent" });
+  const name = within(form).getByRole("textbox", { name: "Name" });
+  await user.type(
+    within(form).getByRole("combobox", { name: "Model" }),
+    "gpt-5.2",
+  );
+  const register = within(form).getByRole("button", { name: "Register" });
+  // A title in another script suggests none.
+  await user.type(
+    within(form).getByRole("textbox", { name: "Display name" }),
+    "환불 도우미",
+  );
+  await user.click(register);
+  expect(within(form).getByText("Give a name")).toBeTruthy();
+  await user.type(name, "Refund_Helper");
+  expect(
+    within(form).getByText(/^Give at most 63 lowercase letters, digits/),
+  ).toBeTruthy();
+  await user.clear(name);
+  await user.type(name, "refund-helper");
+  expect(
+    within(form).getByText("There is one of this name already"),
+  ).toBeTruthy();
+  // A name of the app's own paths is one as any other.
+  await user.clear(name);
+  await user.type(name, "new");
+  await user.click(register);
+  expect(
+    await screen.findByRole("region", { name: "환불 도우미" }),
+  ).toBeTruthy();
+  expect(history.location.pathname).toBe("/s/payments/agents/new");
+});
+
+test("marks the provider and the MCP servers of an agent that its space does not have", async () => {
+  const user = userEvent.setup();
+  const agent = agents.find(({ name }) => name === "chargeback-writer")!;
+  Object.assign(agent, { provider: "gone", mcp_servers: ["stripe", "lost"] });
+  const { history } = open("/s/payments/agents/chargeback-writer");
+  const page = await screen.findByRole("region", { name: "chargeback-writer" });
+  const fact = (name: string) =>
+    within(page).getByText(name).nextElementSibling!.textContent;
+  await waitFor(() =>
+    expect(fact("Model")).toBe("claude-haiku-5-5 · gone (missing)"),
+  );
+  await waitFor(() =>
+    expect(fact("MCP servers")).toBe("stripe, lost (missing)"),
+  );
+  expect(within(page).queryByRole("link", { name: /lost/ })).toBeNull();
+
+  // Its form asks for a provider that there is, and lets go of the server.
+  act(() => history.push("/s/payments/agents/chargeback-writer/edit"));
+  await screen.findByText("The space has no provider of this name");
+  const form = screen.getByRole("region", { name: "chargeback-writer" });
+  await user.click(within(form).getByRole("checkbox", { name: /^lost/ }));
+  await user.click(
+    within(form).getByRole("combobox", { name: "Model provider" }),
+  );
+  await user.click(await screen.findByRole("option", { name: "anthropic" }));
+  await user.click(within(form).getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(
+      agents.find(({ name }) => name === "chargeback-writer"),
+    ).toMatchObject({ provider: "anthropic", mcp_servers: ["stripe"] }),
+  );
+});
+
+test("keeps the bird that an agent has by its name when others come", async () => {
   const user = userEvent.setup();
   const at = agents.findIndex(({ name }) => name === "fraud-analyst");
   const before = agents[at]!;
   const birds = plumages(agents.filter(({ space }) => space === "payments"));
   const its = birds.get("fraud-analyst")!;
-  const { close } = open(`/s/payments/agents/${before.id}/edit`);
+  const { close } = open("/s/payments/agents/fraud-analyst/edit");
   try {
     const form = (name: string) => screen.findByRole("region", { name });
     const picked = (form: HTMLElement) =>
@@ -448,14 +514,14 @@ test("keeps the bird that an agent had by its name when the name changes", async
     const save = within(opened).getByRole("button", { name: "Save" });
     expect(save).toHaveProperty("disabled", true);
     await user.type(
-      within(opened).getByRole("textbox", { name: "Name" }),
-      "-2",
+      within(opened).getByRole("textbox", { name: "Display name" }),
+      "Fraud analyst",
     );
     await user.click(save);
-    const saved = await form("fraud-analyst-2");
+    const saved = await form("Fraud analyst");
     expect(picked(saved).getAttribute("aria-label")).toBe(called(its.bird));
     expect(agents[at]).toMatchObject({
-      name: "fraud-analyst-2",
+      display_name: "Fraud analyst",
       look: its.look,
     });
 
@@ -510,14 +576,16 @@ test("orders and narrows agents, and starts a chat from the table", async () => 
 
 test("guides editors to register the first provider before creating an agent", async () => {
   const send: Fetch = async (input, init) =>
-    new URL(String(input)).pathname === "/v1/providers"
-      ? Response.json({ providers: [] })
+    String(input).endsWith("/model-providers")
+      ? Response.json({ model_providers: [] })
       : exampleFetch(input, init);
-  open("/s/platform/agents/new", { send });
+  open("/s/platform/agents/-/new", { send });
   const create = await screen.findByRole("link", {
     name: "Register a model provider",
   });
-  expect(create.getAttribute("href")).toBe("/s/platform/manage/providers/new");
+  expect(create.getAttribute("href")).toBe(
+    "/s/platform/manage/providers/-/new",
+  );
 });
 
 test("shows sessions for only the selected agent, including other callers and ended sessions", async () => {
@@ -562,7 +630,8 @@ test("pages through a busy agent's sessions without losing the agent filter", as
       sessions: before
         ? [
             {
-              agent_id: agent,
+              space: "platform",
+              agent,
               id: "earliest",
               title: "First imported session",
               active_at: at,
@@ -571,7 +640,8 @@ test("pages through a busy agent's sessions without losing the agent filter", as
           ]
         : Array.from({ length: 50 }, (_, i) => ({
             id: "call-" + (99 - i),
-            agent_id: agent,
+            space: "platform",
+            agent,
             title: "Call " + i,
             active_at: at,
             created_at: at,
@@ -651,4 +721,73 @@ test("shares one period between the directory, an agent and the overview, and re
     overview.getByRole("button", { name: "Period: Last 30 days" }),
   ).toBeTruthy();
   expect(asked).toEqual(["all", "an agent", "an agent", "all"]);
+});
+
+test("changes an agent whose space has no model provider", async () => {
+  const user = userEvent.setup();
+  // They are gone since the agent was made.
+  const others = providers.filter(({ space }) => space !== "payments");
+  providers.splice(0, providers.length, ...others);
+  open("/s/payments/agents/chargeback-writer/edit");
+  const form = within(
+    await screen.findByRole("region", { name: "chargeback-writer" }),
+  );
+  expect(
+    await form.findByText("The space has no provider of this name"),
+  ).toBeTruthy();
+  expect(form.getByText("Give the model's ID")).toBeTruthy();
+  const calls = form.getByRole("textbox", { name: "Display name" });
+  await user.type(calls, "Evidence writer");
+  await user.click(form.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(
+      agents.find(({ name }) => name === "chargeback-writer"),
+    ).toMatchObject({
+      display_name: "Evidence writer",
+      provider: "anthropic",
+    }),
+  );
+});
+
+test("deletes only the agent that the person saw", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/payments/agents/chargeback-writer/edit");
+  // The form is another once it holds theirs.
+  const form = () =>
+    within(screen.getByRole("region", { name: "chargeback-writer" }));
+  await screen.findByRole("region", { name: "chargeback-writer" });
+  // Someone else changes it meanwhile.
+  const kept = agents.find(({ name }) => name === "chargeback-writer")!;
+  await exampleFetch(
+    "http://example.invalid/v1/spaces/payments/agents/chargeback-writer",
+    {
+      method: "PUT",
+      headers: { authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ ...kept, description: "Theirs" }),
+    },
+  );
+  const remove = async () => {
+    await user.click(form().getByRole("button", { name: "Delete" }));
+    const sure = within(await screen.findByRole("alertdialog"));
+    expect(
+      sure.getByText("Delete the agent “chargeback-writer”?"),
+    ).toBeTruthy();
+    await user.click(sure.getByRole("button", { name: "Delete" }));
+  };
+  await remove();
+  expect(
+    await form().findByText("Someone changed it since you opened it."),
+  ).toBeTruthy();
+  await user.click(form().getByRole("button", { name: "See theirs" }));
+  await waitFor(() =>
+    expect(form().getByRole("textbox", { name: "Description" })).toHaveProperty(
+      "value",
+      "Theirs",
+    ),
+  );
+  await remove();
+  await waitFor(() =>
+    expect(history.location.pathname).toBe("/s/payments/agents"),
+  );
+  expect(agents.some(({ name }) => name === "chargeback-writer")).toBe(false);
 });

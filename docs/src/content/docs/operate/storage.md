@@ -13,11 +13,12 @@ PostgreSQL. It records messages, answers and output as each turn runs.
 Substrate uses [a separate schema](./installation.md#your-own-database)
 in the same database.
 
-Provider keys and header values are stored in plain text, or encrypted if
-they are given as secrets: see
-[Encryption keys](./installation.md#encryption-keys). For a value in a
-[space's secret store](./spaces.md#a-spaces-secret-store), only its key is
-stored. Restrict who can read the database and its backups.
+Provider keys, header values and the tokens of
+[secret stores](./spaces.md#secret-stores) are stored in plain text, or
+encrypted if they are given as secrets: see
+[Encryption keys](./installation.md#encryption-keys). For a value in a secret
+store or a Kubernetes Secret, only its key is stored. Restrict who can read
+the database and its backups.
 
 ## The event log
 

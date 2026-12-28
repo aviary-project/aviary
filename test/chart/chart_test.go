@@ -5,6 +5,7 @@ package chart
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -176,7 +177,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_API_URL":                        "",
 			"AVIARY_AUTH_ISSUERS":                   "[]",
 			"AVIARY_AUTH_ADMINS":                    "[]",
-			"AVIARY_DEFAULT_SPACE":                  `{"editors":[],"members":[]}`,
+			"AVIARY_SPACES_EDITABLE":                "true",
 			"AVIARY_AUTH_NAME_CLAIM":                "preferred_username",
 			"AVIARY_AUTH_USER_TOKEN_HOSTS":          "[]",
 			"AVIARY_AUTH_CLI":                       `{"clientId":"","issuer":"","scopes":["openid","offline_access"]}`,
@@ -211,13 +212,12 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_API_URL":                  "https://api.aviary.example.com",
 			"AVIARY_AUTH_ISSUERS":             `[{"audiences":["aviary"],"url":"https://idp.example.com/realms/company"},{"url":"https://other.example.com"}]`,
 			"AVIARY_AUTH_ADMINS":              `[{"claim":"groups","values":["aviary-admins"]}]`,
-			"AVIARY_DEFAULT_SPACE": `{"editors":[],"members":[{"claim":"realm_access.roles","values":["engineer","lead"]}],` +
-				`"secretProvider":{"vault":{"address":"https://vault.example.com","path":"platform/aviary","token":{"secretRef":{"key":"token","name":"vault-token"}}}}}`,
-			"AVIARY_ENCRYPTION_KEYS":       "/var/run/aviary/encryption",
-			"AVIARY_AUTH_USER_TOKEN_HOSTS": `["https://ai-gateway.example.com"]`,
-			"AVIARY_AUTH_CLI":              `{"clientId":"aviary-cli","issuer":"https://idp.example.com/realms/company","scopes":["openid","offline_access"]}`,
-			"AVIARY_AUTH_NAME_CLAIM":       "email",
-			"AVIARY_ENCRYPTION_KEY":        "k2",
+			"AVIARY_SPACES_EDITABLE":          "false",
+			"AVIARY_ENCRYPTION_KEYS":          "/var/run/aviary/encryption",
+			"AVIARY_AUTH_USER_TOKEN_HOSTS":    `["https://ai-gateway.example.com"]`,
+			"AVIARY_AUTH_CLI":                 `{"clientId":"aviary-cli","issuer":"https://idp.example.com/realms/company","scopes":["openid","offline_access"]}`,
+			"AVIARY_AUTH_NAME_CLAIM":          "email",
+			"AVIARY_ENCRYPTION_KEY":           "k2",
 			// A harness without resources has the sandboxes', and one with
 			// some has the rest of the sandboxes'.
 			"AVIARY_HARNESSES": `{"codex":{"image":"registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333",` +
@@ -612,52 +612,51 @@ func TestSubstrate(t *testing.T) {
 	}
 }
 
-// The chart declares the Space resource, whose definition outlives the
-// release, and lets the Supervisors read the Spaces of their namespace and
-// report their status, and nothing else in the cluster.
+// The chart defines the resources that declare spaces and what is in them. The
+// definitions outlive the release, and rule the names. The Supervisors may read
+// the resources of every namespace, hold the Spaces and the Agents until what they
+// declare is deleted, and report the status of each, and nothing else in the cluster. The
+// Secrets of a namespace are theirs to read only once the role for that is bound
+// there.
 func TestSpaces(t *testing.T) {
 	objects := chart(t, "default")
-	definition := find(objects, "CustomResourceDefinition", "spaces.aviary.io")
-	if definition == nil || at(definition, "metadata", "annotations", "helm.sh/resource-policy") != "keep" ||
-		at(definition, "spec", "scope") != "Namespaced" {
-		t.Fatalf("the definition of Space = %v, want a namespaced one that the release keeps", definition)
+	declaring := []any{"spaces", "accessrules", "secretstores", "modelproviders", "mcpservers", "agents"}
+	var statuses []any
+	for _, resource := range declaring {
+		definition := find(objects, "CustomResourceDefinition", fmt.Sprint(resource, ".aviary.io"))
+		if at(definition, "metadata", "annotations", "helm.sh/resource-policy") != "keep" || at(definition, "spec", "scope") != "Namespaced" ||
+			at(definition, "spec", "versions", 0, "schema", "openAPIV3Schema", "x-kubernetes-validations", 0, "rule") == nil {
+			t.Errorf("the definition of %s = %v, want a namespaced one that the release keeps, with a rule for its name", resource, definition)
+		}
+		// Whoever waits for a new resource waits until a Supervisor has seen it.
+		if seen := at(definition, "spec", "versions", 0, "schema", "openAPIV3Schema", "properties", "status", "default", "observedGeneration"); fmt.Sprint(seen) != "-1" {
+			t.Errorf("a new resource of %s has the observed generation %v, want -1", resource, seen)
+		}
+		statuses = append(statuses, fmt.Sprint(resource, "/status"))
 	}
-	// The roles and the secret store are in the schema, which keeps them from
-	// being pruned.
-	spec := at(definition, "spec", "versions", 0, "schema", "openAPIV3Schema", "properties", "spec", "properties")
-	for _, roles := range []string{"editors", "members"} {
-		if at(spec, roles, "items", "properties", "claim") == nil || at(spec, roles, "items", "properties", "values") == nil {
-			t.Errorf("the spec of a Space has no %s: %v", roles, spec)
+	for name, want := range map[string][]any{
+		"aviary-supervisor": {
+			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": declaring, "verbs": []any{"get", "list", "watch"}},
+			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces", "agents"}, "verbs": []any{"patch"}},
+			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": statuses, "verbs": []any{"patch"}},
+		},
+		"aviary-secrets": {map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"get"}}},
+	} {
+		if role := find(objects, "ClusterRole", name); !reflect.DeepEqual(at(role, "rules"), want) {
+			t.Errorf("the rules of %s = %v, want %v", name, at(role, "rules"), want)
 		}
 	}
-	vault := at(spec, "secretProvider", "properties", "vault", "properties")
-	for _, field := range []string{"address", "mount", "path", "token"} {
-		if at(vault, field) == nil {
-			t.Errorf("the secret store of a Space has no %s: %v", field, vault)
+	var roles []string
+	for _, object := range objects {
+		if at(object, "subjects", 0, "name") == "aviary-supervisor" {
+			roles = append(roles, fmt.Sprint(at(object, "kind"), " to ", at(object, "roleRef", "kind"), " ", at(object, "roleRef", "name")))
 		}
 	}
-	role := find(objects, "Role", "aviary-supervisor", "aviary-system")
-	want := []any{
-		map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces"}, "verbs": []any{"get", "list", "watch"}},
-		map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces/status"}, "verbs": []any{"get", "patch", "update"}},
-		map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"get"}},
-	}
-	if !reflect.DeepEqual(at(role, "rules"), want) {
-		t.Errorf("the Supervisors' rules = %v, want %v", at(role, "rules"), want)
-	}
-	if bound := find(objects, "RoleBinding", "aviary-supervisor", "aviary-system"); at(bound, "roleRef", "name") != "aviary-supervisor" {
-		t.Errorf("the Supervisors' role binding = %v", bound)
-	}
-	if roles := find(objects, "ClusterRoleBinding", "aviary-supervisor"); roles != nil {
-		t.Errorf("the Supervisors have a cluster role: %v", roles)
+	if want := []string{"ClusterRoleBinding to ClusterRole aviary-supervisor"}; !slices.Equal(roles, want) {
+		t.Errorf("the roles of the Supervisors = %v, want %v", roles, want)
 	}
 	supervisor := find(objects, "Deployment", "aviary-supervisor", "aviary-system")
 	if at(supervisor, "spec", "template", "spec", "automountServiceAccountToken") != true {
 		t.Error("the Supervisors have no token for the cluster's API")
-	}
-	for _, variable := range at(container(supervisor, "supervisor"), "env").([]any) {
-		if at(variable, "name") == "AVIARY_NAMESPACE" && at(variable, "valueFrom", "fieldRef", "fieldPath") != "metadata.namespace" {
-			t.Errorf("AVIARY_NAMESPACE = %v, want the pod's namespace", variable)
-		}
 	}
 }

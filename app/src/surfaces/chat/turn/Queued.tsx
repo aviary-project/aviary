@@ -7,7 +7,7 @@ import { useApi } from "../../../shell/queries.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Mark } from "../../../ui/Mark.tsx";
-import { useAgent } from "../../agents/queries.ts";
+import { useAgentsName } from "../../agents/queries.ts";
 import lines from "./Called.module.css";
 import styles from "./Queued.module.css";
 import turns from "./TurnView.module.css";
@@ -82,7 +82,7 @@ const does = {
 // once the person stops it. Many can be of one agent, so its title comes
 // first.
 function AtWork({ session }: { session: ActiveSession }) {
-  const name = useAgent(session.agent_id)?.name ?? "Unknown agent";
+  const name = useAgentsName(session);
   return (
     <Link
       className={lines.line}
@@ -90,7 +90,7 @@ function AtWork({ session }: { session: ActiveSession }) {
       params={{ space: session.space, session: session.id }}
       title={`Go to the session with ${name}`}
     >
-      <Mark name={name} />
+      <Mark name={session.agent} />
       <b>{session.title}</b>
       <span className={lines.what}>{name}</span>
       <span className={lines.state}>

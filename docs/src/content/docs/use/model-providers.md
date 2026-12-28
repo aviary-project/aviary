@@ -10,7 +10,7 @@ request to it carries. Each agent uses one model of one provider.
 ## Register a provider
 
 ```bash
-aviary providers create --name models --url https://api.openai.com/v1 --api-key-file ./openai.key \
+aviary providers create models --url https://api.openai.com/v1 --api-key-file ./openai.key \
   --header openai-organization=org-acme
 ```
 
@@ -24,7 +24,10 @@ aviary providers create --name models --url https://api.openai.com/v1 --api-key-
   is a secret.
 
 Over the API, see [Model providers](../reference/api/registry.md#model-providers)
-in the API reference, which also lists every field.
+in the API reference, which also lists every field. In a
+[declared space](../operate/spaces.md#declaring-a-space), a
+[`ModelProvider`](../reference/resources.md#modelprovider) resource declares
+one.
 
 ## Keys and headers stay out of sandboxes
 
@@ -40,9 +43,9 @@ Each key or header value is stored in one of three ways:
   secrets only if the installation has an encryption key.
 - **Plain text**, which the API shows to anyone who can read the provider.
   Use it only for values that are not secret.
-- **A key in the space's secret store**, where the space
-  [declares one](../operate/spaces.md#a-spaces-secret-store):
-  `--api-key-ref openai`, or `--header-ref NAME=KEY` for a header.
+- **A key of a [secret store](../operate/spaces.md#secret-stores)** of the
+  space: `--api-key-ref vault/openai`, or `--header-ref NAME=vault/team` for a
+  header.
 
 ## The user's token in place of a key
 
@@ -51,7 +54,7 @@ use the token of the person who sent the turn in place of a key, such as an
 AI gateway that checks your users' tokens:
 
 ```bash
-aviary providers create --name gateway --url https://ai-gateway.example.com/v1 --user-token
+aviary providers create gateway --url https://ai-gateway.example.com/v1 --user-token
 ```
 
 The installation must list the provider's host in `auth.userTokenHosts`.
@@ -63,8 +66,10 @@ aviary providers update models --url https://gateway.example.com/v1
 ```
 
 When the URL changes, give the secrets again, so that they never go to an
-endpoint they were not meant for. Agents use the change from their next
-turn.
+endpoint they were not meant for. Agents use the new URL from their next
+turn. If its scheme, host or port changes, running turns can no longer send
+requests that carry the key or a header. A new key or header value applies
+from the next request.
 
 ## A model on the local machine
 
@@ -78,3 +83,7 @@ need [`egress.localhost`](../operate/egress.md#localhost) for this.
 ```bash
 aviary providers delete models
 ```
+
+Turns that use the provider lose its key and headers at once, and the next
+turns of its agents fail, until the space has a provider of the name again or
+the agents get another.

@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -13,8 +12,6 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	v1 "aviary/api/v1"
 )
@@ -56,7 +53,7 @@ func meOf(t *testing.T, token string) v1.Me {
 // TestSignIn runs the tests on the installation after `make keycloak`, where
 // callers sign in with the tokens of its Keycloak: alice administers the
 // installation, and in the space default bob is an editor and carol a
-// member. dave has no role.
+// member. dave has no role there.
 func TestSignIn(t *testing.T) {
 	if !signingIn {
 		t.Skip("callers do not sign in: make keycloak has them sign in")
@@ -66,7 +63,7 @@ func TestSignIn(t *testing.T) {
 	}
 	alice, bob, carol, dave := tokenOf(t, "alice"), tokenOf(t, "bob"), tokenOf(t, "carol"), tokenOf(t, "dave")
 
-	response, err := http.Get(apiURL + "/v1/agents")
+	response, err := http.Get(apiURL + "/v1/spaces")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,34 +72,20 @@ func TestSignIn(t *testing.T) {
 		t.Errorf("a request without a token: status %d, WWW-Authenticate %q", response.StatusCode, response.Header.Get("WWW-Authenticate"))
 	}
 
-	// A Space makes carol an editor of its space.
+	// An AccessRule makes carol an editor of its space, and she makes dave a
+	// member by hand.
 	name := unique("signed")
-	spaces := resources.Resource(space).Namespace(system)
-	declared := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "aviary.io/v1alpha1", "kind": "Space", "metadata": map[string]any{"name": name},
-		"spec": map[string]any{"editors": []any{map[string]any{"claim": "groups", "values": []any{"team-a"}}}},
-	}}
-	if _, err := spaces.Create(ctx, declared, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = spaces.Delete(context.Background(), name, metav1.DeleteOptions{}) })
-	eventually(t, time.Minute, "the Space did not become ready", func() bool {
-		read, err := spaces.Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		conditions, _, _ := unstructured.NestedSlice(read.Object, "status", "conditions")
-		for _, condition := range conditions {
-			if fields, _ := condition.(map[string]any); fields["type"] == "Ready" && fields["status"] == "True" {
-				return true
-			}
-		}
-		return false
-	})
-	// Each Supervisor reads the roles from its own copy of the Spaces.
-	eventually(t, soon, "carol did not become an editor of the Space's space", func() bool {
+	declare(t, name)
+	apply(t, name, "AccessRule", "leads", map[string]any{"role": "Editor", "claim": "groups", "values": []any{"team-a"}})
+	eventually(t, soon, "carol did not become an editor of the declared space", func() bool {
 		return meOf(t, carol).Roles[name] == "editor"
 	})
+	for path, want := range map[string]int{"/guests": http.StatusCreated, "/leads": http.StatusForbidden} {
+		if status := requestAs(t, carol, "PUT", "/v1/spaces/"+name+"/access-rules"+path,
+			`{"role": "member", "claim": "preferred_username", "values": ["dave"]}`, nil); status != want {
+			t.Errorf("carol puts the access rule %s: status %d, want %d", path, status, want)
+		}
+	}
 	for _, test := range []struct {
 		user, token string
 		admin       bool
@@ -111,7 +94,7 @@ func TestSignIn(t *testing.T) {
 		{"alice", alice, true, nil},
 		{"bob", bob, false, map[string]string{"default": "editor"}},
 		{"carol", carol, false, map[string]string{"default": "member", name: "editor"}},
-		{"dave", dave, false, nil},
+		{"dave", dave, false, map[string]string{name: "member"}},
 	} {
 		if me := meOf(t, test.token); me.Kind != "person" || me.Issuer != issuer || me.Name != test.user || me.Admin != test.admin || !maps.Equal(me.Roles, test.roles) {
 			t.Errorf("%s is %+v, want one of that name, an administrator: %t, with the roles %v", test.user, me, test.admin, test.roles)
@@ -119,13 +102,18 @@ func TestSignIn(t *testing.T) {
 	}
 
 	// bob registers an agent in the space default, where carol may not.
-	provider := createAs(t, bob, "/v1/providers", v1.Provider{Name: "mock", URL: mockURL, APIKey: secret(mockKey)})
-	agent := createAs(t, bob, "/v1/agents", v1.Agent{Name: "signed-in " + harnesses[0], Harness: harnesses[0], Provider: provider, Model: "mock"})
-	if status := requestAs(t, carol, "POST", "/v1/providers", `{"name": "mock", "url": "`+mockURL+`"}`, nil); status != http.StatusForbidden {
+	provider := createAs(t, bob, "default", "model-providers", "mock", v1.Provider{URL: mockURL, APIKey: secret(mockKey)})
+	registered := func(prefix string, agent v1.Agent) string {
+		t.Helper()
+		agent.Harness, agent.Model = harnesses[0], "mock"
+		return agentPath("default", createAs(t, bob, "default", "agents", prefix, agent))
+	}
+	agent := registered("signed-in", v1.Agent{Provider: provider})
+	if status := requestAs(t, carol, "PUT", "/v1/spaces/default/model-providers/carols", `{"url": "`+mockURL+`"}`, nil); status != http.StatusForbidden {
 		t.Errorf("carol registers a provider in the space default: status %d, want 403", status)
 	}
-	createAs(t, carol, "/v1/providers", v1.Provider{Space: name, Name: "mock", URL: mockURL})
-	for _, path := range []string{"/v1/agents/" + agent, "/a2a/agents/" + agent + "/.well-known/agent-card.json"} {
+	createAs(t, carol, name, "model-providers", "mock", v1.Provider{URL: mockURL})
+	for _, path := range []string{"/v1" + agent, "/a2a" + agent + "/.well-known/agent-card.json"} {
 		if status := requestAs(t, dave, "GET", path, "", nil); status != http.StatusNotFound {
 			t.Errorf("dave gets %s: status %d, want 404", path, status)
 		}
@@ -137,7 +125,7 @@ func TestSignIn(t *testing.T) {
 	hers := c.run(said)
 	sessionsOf := func(token, agent, query string) []string {
 		var listed v1.Sessions
-		if status := requestAs(t, token, "GET", "/v1/agents/"+agent+"/sessions"+query, "", &listed); status != http.StatusOK {
+		if status := requestAs(t, token, "GET", "/v1"+agent+"/sessions"+query, "", &listed); status != http.StatusOK {
 			t.Fatalf("list the sessions of %s: status %d", agent, status)
 		}
 		var ids []string
@@ -209,7 +197,7 @@ func TestSignIn(t *testing.T) {
 
 	// carol's agent calls another agent as carol: the session that it opens
 	// is carol's.
-	callee := createAs(t, bob, "/v1/agents", v1.Agent{Name: "signed-in callee", Harness: harnesses[0], Provider: provider, Model: "mock"})
+	callee := registered("callee", v1.Agent{Provider: provider})
 	if said := c.run(call + callee).said(); !strings.Contains(said, "status 200") || !strings.Contains(said, "pong") {
 		t.Errorf("carol's agent calls another agent: said %q, want status 200 and the other agent's answer", said)
 	}
@@ -222,13 +210,11 @@ func TestSignIn(t *testing.T) {
 
 	// A provider and an MCP server of the user's token get the token of
 	// the turn's sender.
-	tokened := createAs(t, bob, "/v1/providers", v1.Provider{Name: "mock of the user's token", URL: mockURL, Auth: v1.AuthUserToken})
-	web := createAs(t, bob, "/v1/mcp-servers", v1.McpServer{
-		Name: "web", Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp", Auth: v1.AuthUserToken,
+	tokened := createAs(t, bob, "default", "model-providers", "tokened", v1.Provider{URL: mockURL, Auth: v1.AuthUserToken})
+	web := createAs(t, bob, "default", "mcp-servers", "web", v1.McpServer{
+		Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp", Auth: v1.AuthUserToken,
 	})
-	helper := createAs(t, bob, "/v1/agents", v1.Agent{
-		Name: "signed-in helper", Harness: harnesses[0], Provider: tokened, Model: "mock", McpServers: []string{web},
-	})
+	helper := registered("helper", v1.Agent{Provider: tokened, McpServers: []string{web}})
 	// Changing servers requires both ownership and space edit access.
 	for _, test := range []struct{ user, token string }{{"carol", carol}, {"bob", bob}, {"alice", alice}} {
 		if status := requestAs(t, test.token, "PUT", "/v1/sessions/"+c.session+"/mcp-servers/"+web, `{"enabled": true}`, nil); status != http.StatusForbidden {
@@ -239,7 +225,7 @@ func TestSignIn(t *testing.T) {
 	if whose := asked.run("whose"); !strings.Contains(whose.said(), "the token of "+subject) {
 		t.Errorf("the model of the user's token said %q, want the token of carol, %s", whose.said(), subject)
 	}
-	if heard := asked.run(`use web headers {"names": ["authorization"]}`); !strings.Contains(heard.said(), "authorization: Bearer "+carol) {
+	if heard := asked.run("use " + web + ` headers {"names": ["authorization"]}`); !strings.Contains(heard.said(), "authorization: Bearer "+carol) {
 		t.Errorf("the MCP server of the user's token was not sent carol's token: said %q", heard.said())
 	}
 	administrator := meOf(t, alice).Subject
@@ -266,14 +252,15 @@ func TestSignIn(t *testing.T) {
 
 	// Sessions from before sign-in have no owner and remain read-only.
 	var agents v1.Agents
-	if status := requestAs(t, alice, "GET", "/v1/agents?space=default", "", &agents); status != http.StatusOK {
+	if status := requestAs(t, alice, "GET", "/v1/spaces/default/agents", "", &agents); status != http.StatusOK {
 		t.Fatalf("the administrator lists the agents: status %d", status)
 	}
 	before := ""
 	for _, listed := range agents.Agents {
-		if sessions := sessionsOf(alice, listed.ID, ""); strings.HasPrefix(listed.Name, "e2e ") && len(sessions) > 0 {
-			before = listed.ID
-			if mine := sessionsOf(carol, listed.ID, "?mine=true"); len(mine) != 0 {
+		agent := agentPath("default", listed.Name)
+		if sessions := sessionsOf(alice, agent, ""); strings.HasPrefix(listed.Name, "e2e-") && len(sessions) > 0 {
+			before = agent
+			if mine := sessionsOf(carol, agent, "?mine=true"); len(mine) != 0 {
 				t.Errorf("carol lists sessions from before sign-in as hers: %v", mine)
 			}
 			var read v1.Session

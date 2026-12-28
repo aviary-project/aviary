@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -33,12 +34,12 @@ func TestMain(m *testing.M) {
 }
 
 // registry is a fake API that keeps what it is sent, the queries of the
-// lists that it is asked for, and the If-Match of the last replacement.
+// lists that it is asked for, and the conditions of the last PUT.
 type registry struct {
-	mu      sync.Mutex
-	sent    map[string]json.RawMessage
-	asked   map[string]string
-	matched string
+	mu              sync.Mutex
+	sent            map[string]json.RawMessage
+	asked           map[string]string
+	matched, unless string
 }
 
 func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
@@ -50,44 +51,42 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}
 		r.mu.Unlock()
 	}
-	switch request.Method + " " + request.URL.Path {
-	case "GET /v1/spaces":
-		json.NewEncoder(w).Encode(v1.Spaces{Spaces: []v1.Space{{Name: "default"}, {Name: "team-a"}}})
-	case "GET /v1/providers":
-		json.NewEncoder(w).Encode(v1.Providers{Providers: []v1.Provider{
-			{ID: "01a2-1111", Name: "models", URL: "https://models.example.com/v1", APIKey: &v1.Credential{Secret: &v1.Secret{Stored: true}}},
-		}})
-	case "GET /v1/mcp-servers":
-		json.NewEncoder(w).Encode(v1.McpServers{McpServers: []v1.McpServer{
-			{ID: "01a2-2222", Name: "files", Transport: "stdio", Command: "npx"},
-			{ID: "01a2-3333", Name: "search", Transport: "http", URL: "https://mcp.example.com/mcp"},
-		}})
-	case "GET /v1/agents":
-		json.NewEncoder(w).Encode(v1.Agents{Agents: []v1.Agent{{ID: "01a2-4444", Name: "reviewer"}}})
-	case "GET /v1/agents/01a2-4444":
-		json.NewEncoder(w).Encode(v1.Agent{
-			ID: "01a2-4444", Name: "reviewer", Harness: "opencode", Provider: "01a2-1111", Model: "a-model", UpdatedAt: time.UnixMicro(1733480000123456),
-			Examples: []string{"Say hello"}, Look: "wren",
-		})
-	case "PUT /v1/agents/01a2-4444":
+	if held := strings.HasPrefix(request.URL.Path, "/v1/spaces/default/"); held && request.Method == http.MethodPut {
 		body, _ := io.ReadAll(request.Body)
 		r.mu.Lock()
-		r.sent[request.URL.Path], r.matched = body, request.Header.Get("If-Match")
+		r.sent[request.URL.Path] = body
+		r.matched, r.unless = request.Header.Get("If-Match"), request.Header.Get("If-None-Match")
 		r.mu.Unlock()
 		w.Write(body)
-	case "GET /v1/agents/01a2-4444/sessions", "GET /v1/spaces/team-a/sessions":
+		return
+	}
+	switch request.Method + " " + request.URL.Path {
+	case "PUT /v1/spaces/team-b":
+		if request.Header.Get("If-None-Match") != "*" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(v1.Space{Name: "team-b"})
+	case "DELETE /v1/spaces/team-b":
+		w.WriteHeader(http.StatusNoContent)
+	case "GET /v1/spaces":
+		json.NewEncoder(w).Encode(v1.Spaces{Spaces: []v1.Space{{Name: "default"}, {Name: "team-a"}}})
+	case "GET /v1/spaces/default/model-providers", "GET /v1/spaces/team-a/model-providers", "GET /v1/spaces/team-b/model-providers":
+		json.NewEncoder(w).Encode(v1.Providers{Providers: []v1.Provider{
+			{Name: "models", URL: "https://models.example.com/v1", APIKey: &v1.Credential{Secret: &v1.Secret{Stored: true}}},
+		}})
+	case "GET /v1/spaces/default/agents/reviewer":
+		json.NewEncoder(w).Encode(v1.Agent{
+			Space: "default", Name: "reviewer", Harness: "opencode", Provider: "models", Model: "a-model", UpdatedAt: time.UnixMicro(1733480000123456),
+			Examples: []string{"Say hello"}, Look: "wren",
+		})
+	case "GET /v1/spaces/default/agents/reviewer/sessions", "GET /v1/spaces/default/sessions", "GET /v1/spaces/team-a/sessions":
 		json.NewEncoder(w).Encode(v1.Sessions{Sessions: []v1.Session{
 			{ID: "s1", Owner: &v1.Sender{Issuer: "https://idp.example.com", Subject: "ada", Name: "Ada"}},
 		}})
 	case "GET /v1/sessions/s1":
 		json.NewEncoder(w).Encode(v1.Session{ID: "s1", ActiveAt: time.UnixMicro(1733480000123456).UTC()})
-	case "POST /v1/providers", "POST /v1/agents", "POST /v1/mcp-servers":
-		body, _ := io.ReadAll(request.Body)
-		r.mu.Lock()
-		r.sent[request.URL.Path] = body
-		r.mu.Unlock()
-		w.WriteHeader(http.StatusCreated)
-		w.Write(body)
 	case "PUT /v1/sessions/s1":
 		body, _ := io.ReadAll(request.Body)
 		r.mu.Lock()
@@ -123,80 +122,84 @@ func run(t *testing.T, api string, args ...string) (string, error) {
 	return out.String(), err
 }
 
+// create registers what the flags or a file give under the name, in the space
+// default without another, unless there is one of the name.
 func TestRegistering(t *testing.T) {
 	fake := &registry{sent: map[string]json.RawMessage{}}
 	server := httptest.NewServer(fake)
 	defer server.Close()
+	t.Setenv("AVIARY_SPACE", "")
+	const providers = "/v1/spaces/default/model-providers/"
 	directory := t.TempDir()
 	key, token := filepath.Join(directory, "key"), filepath.Join(directory, "token")
 	os.WriteFile(key, []byte("sk-a-key\n"), 0o600)
 	os.WriteFile(token, []byte("Bearer secret\n"), 0o600)
 
-	if _, err := run(t, server.URL, "providers", "create", "--name", "models", "--url", "https://models.example.com/v1",
+	if _, err := run(t, server.URL, "providers", "create", "models", "--url", "https://models.example.com/v1",
 		"--api-key-file", key, "--header-file", "X-Token="+token, "--header", "X-Tenant=acme"); err != nil {
 		t.Fatal(err)
 	}
 	var provider v1.Provider
-	json.Unmarshal(fake.body("/v1/providers"), &provider)
-	if !reflect.DeepEqual(provider.APIKey, &v1.Credential{Secret: &v1.Secret{Value: "sk-a-key"}}) || !reflect.DeepEqual(provider.Headers, []v1.Header{
+	json.Unmarshal(fake.body(providers+"models"), &provider)
+	if provider.Name != "models" || fake.unless != "*" ||
+		!reflect.DeepEqual(provider.APIKey, &v1.Credential{Secret: &v1.Secret{Value: "sk-a-key"}}) || !reflect.DeepEqual(provider.Headers, []v1.Header{
 		{Name: "x-tenant", Credential: v1.Credential{Value: "acme"}}, {Name: "x-token", Credential: v1.Credential{Secret: &v1.Secret{Value: "Bearer secret"}}},
 	}) {
-		t.Errorf("provider sent = %s, want the key and x-token as secrets and x-tenant in plain text", fake.body("/v1/providers"))
+		t.Errorf("provider sent = %s, want the key and x-token as secrets and x-tenant in plain text", fake.body(providers+"models"))
 	}
 
-	// The provider and the MCP servers are named by their names or the
-	// beginnings of their IDs.
-	out, err := run(t, server.URL, "agents", "create", "--name", "a", "--harness", "opencode", "--provider", "models",
-		"--model", "a-model", "--mcp", "files", "--mcp", "01a2-33", "--example", "Review this, please", "--example", "Say hello", "-o", "json")
+	out, err := run(t, server.URL, "agents", "create", "a", "--display-name", "An agent", "--harness", "opencode", "--provider", "models",
+		"--model", "a-model", "--mcp", "files", "--mcp", "search", "--example", "Review this, please", "--example", "Say hello", "-o", "json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var agent v1.Agent
-	json.Unmarshal(fake.body("/v1/agents"), &agent)
-	if agent.Provider != "01a2-1111" || strings.Join(agent.McpServers, ",") != "01a2-2222,01a2-3333" || !strings.Contains(out, `"model": "a-model"`) ||
+	json.Unmarshal(fake.body("/v1/spaces/default/agents/a"), &agent)
+	if agent.Name != "a" || agent.DisplayName != "An agent" || agent.Provider != "models" || strings.Join(agent.McpServers, ",") != "files,search" || !strings.Contains(out, `"model": "a-model"`) ||
 		!slices.Equal(agent.Examples, []string{"Review this, please", "Say hello"}) {
-		t.Errorf("agent sent = %s, output %s", fake.body("/v1/agents"), out)
+		t.Errorf("agent sent = %s, output %s", fake.body("/v1/spaces/default/agents/a"), out)
 	}
 
 	file := filepath.Join(directory, "server.yaml")
 	os.WriteFile(file, []byte("name: time\ntransport: stdio\ncommand: uvx\nargs: [mcp-server-time]\n"), 0o600)
-	if _, err := run(t, server.URL, "mcp", "create", "-f", file); err != nil {
+	if _, err := run(t, server.URL, "mcp", "create", "clock", "-f", file); err != nil {
 		t.Fatal(err)
 	}
-	if sent := string(fake.body("/v1/mcp-servers")); !strings.Contains(sent, `"args":["mcp-server-time"]`) {
+	if sent := string(fake.body("/v1/spaces/default/mcp-servers/clock")); !strings.Contains(sent, `"args":["mcp-server-time"]`) || !strings.Contains(sent, `"name":"clock"`) {
 		t.Errorf("server sent = %s", sent)
 	}
 	os.WriteFile(file, []byte("name: time\nport: 1\n"), 0o600)
-	if _, err := run(t, server.URL, "mcp", "create", "-f", file); err == nil {
+	if _, err := run(t, server.URL, "mcp", "create", "clock", "-f", file); err == nil {
 		t.Error("a file with a field that a server does not have was taken")
 	}
 
-	if _, err := run(t, server.URL, "providers", "create", "--name", "stored", "--url", "https://models.example.com/v1",
-		"--api-key-ref", "openai", "--header-ref", "X-Team=team"); err != nil {
+	if _, err := run(t, server.URL, "providers", "create", "stored", "--url", "https://models.example.com/v1",
+		"--api-key-ref", "vault/openai", "--header-ref", "X-Team=vault/teams/a"); err != nil {
 		t.Fatal(err)
 	}
 	var stored v1.Provider
-	json.Unmarshal(fake.body("/v1/providers"), &stored)
-	if !reflect.DeepEqual(stored.APIKey, &v1.Credential{Secret: &v1.Secret{Key: "openai"}}) ||
-		!reflect.DeepEqual(stored.Headers, []v1.Header{{Name: "x-team", Credential: v1.Credential{Secret: &v1.Secret{Key: "team"}}}}) {
-		t.Errorf("provider sent = %s, want the key and x-team named in the secret store", fake.body("/v1/providers"))
+	json.Unmarshal(fake.body(providers+"stored"), &stored)
+	if !reflect.DeepEqual(stored.APIKey, &v1.Credential{StoreRef: &v1.KeyRef{Name: "vault", Key: "openai"}}) ||
+		!reflect.DeepEqual(stored.Headers, []v1.Header{{Name: "x-team", Credential: v1.Credential{StoreRef: &v1.KeyRef{Name: "vault", Key: "teams/a"}}}}) {
+		t.Errorf("provider sent = %s, want the key and x-team named in the secret store", fake.body(providers+"stored"))
 	}
-	if _, err := run(t, server.URL, "providers", "create", "--name", "stored", "--url", "https://models.example.com/v1",
-		"--api-key-ref", "openai", "--api-key-file", key); err == nil {
-		t.Error("a key given both from a file and in the secret store was taken")
+	for _, given := range [][]string{{"--api-key-ref", "vault/openai", "--api-key-file", key}, {"--api-key-ref", "openai"}, {"--header-ref", "x-team=team"}} {
+		if _, err := run(t, server.URL, append([]string{"providers", "create", "stored", "--url", "https://models.example.com/v1"}, given...)...); err == nil {
+			t.Errorf("a provider with %v was taken", given)
+		}
 	}
 
-	if _, err := run(t, server.URL, "providers", "create", "--name", "gateway", "--url", "https://gateway.example.com/v1", "--user-token"); err != nil {
+	if _, err := run(t, server.URL, "providers", "create", "gateway", "--url", "https://gateway.example.com/v1", "--user-token"); err != nil {
 		t.Fatal(err)
 	}
 	var gateway v1.Provider
-	json.Unmarshal(fake.body("/v1/providers"), &gateway)
+	json.Unmarshal(fake.body(providers+"gateway"), &gateway)
 	if gateway.Auth != v1.AuthUserToken || gateway.APIKey != nil {
-		t.Errorf("provider sent = %s, want one of the user's token", fake.body("/v1/providers"))
+		t.Errorf("provider sent = %s, want one of the user's token", fake.body(providers+"gateway"))
 	}
 
-	if _, err := run(t, server.URL, "agents", "create", "--provider", "nobody"); err == nil || !strings.Contains(err.Error(), `no model provider is "nobody"`) {
-		t.Errorf("an agent of a provider that does not exist: %v", err)
+	if _, err := run(t, server.URL, "agents", "create", "--harness", "opencode"); err == nil {
+		t.Error("an agent without a name was taken")
 	}
 	if _, err := run(t, server.URL, "providers", "list", "-o", "xml"); err == nil {
 		t.Error("an output format that does not exist was taken")
@@ -249,17 +252,19 @@ func TestUpdatingWhatWasRead(t *testing.T) {
 	fake := &registry{sent: map[string]json.RawMessage{}}
 	server := httptest.NewServer(fake)
 	defer server.Close()
-	if _, err := run(t, server.URL, "agents", "update", "reviewer", "--name", "renamed"); err != nil {
+	t.Setenv("AVIARY_SPACE", "")
+	const path = "/v1/spaces/default/agents/reviewer"
+	if _, err := run(t, server.URL, "agents", "update", "reviewer", "--display-name", "Renamed"); err != nil {
 		t.Fatal(err)
 	}
-	sent := fake.body("/v1/agents/01a2-4444")
+	sent := fake.body(path)
 	var agent v1.Agent
 	json.Unmarshal(sent, &agent)
 	fake.mu.Lock()
 	matched := fake.matched
 	fake.mu.Unlock()
-	if agent.Name != "renamed" || agent.Model != "a-model" || matched != `"1733480000123456"` {
-		t.Errorf("agent sent = %s with If-Match %q, want the agent as read, renamed, with its version", sent, matched)
+	if agent.Name != "reviewer" || agent.DisplayName != "Renamed" || agent.Model != "a-model" || matched != `"1733480000123456"` {
+		t.Errorf("agent sent = %s with If-Match %q, want the agent as read, with the display name and its version", sent, matched)
 	}
 	if !slices.Equal(agent.Examples, []string{"Say hello"}) || agent.Look != "wren" {
 		t.Errorf("agent sent = %s, want its examples and look as read", sent)
@@ -268,15 +273,49 @@ func TestUpdatingWhatWasRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cleared v1.Agent
-	json.Unmarshal(fake.body("/v1/agents/01a2-4444"), &cleared)
+	json.Unmarshal(fake.body(path), &cleared)
 	if len(cleared.Examples) != 0 || cleared.Look != "wren" {
-		t.Errorf("agent sent = %s, want no examples", fake.body("/v1/agents/01a2-4444"))
+		t.Errorf("agent sent = %s, want no examples", fake.body(path))
+	}
+}
+
+// A file that tells its version, as get -o yaml writes it, replaces only that, and
+// one of another space than the command's is refused.
+func TestUpdatingFromAFile(t *testing.T) {
+	fake := &registry{sent: map[string]json.RawMessage{}}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	t.Setenv("AVIARY_SPACE", "")
+	out, err := run(t, server.URL, "agents", "get", "reviewer", "-o", "yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "reviewer.yaml")
+	update := func(content string) error {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := run(t, server.URL, "agents", "update", "reviewer", "-f", file)
+		return err
+	}
+	written := regexp.MustCompile(`(?m)^updated_at: .*\n`)
+	for content, version := range map[string]string{
+		written.ReplaceAllString(out, "updated_at: \"2024-12-01T00:00:00Z\"\n"): v1.ETag(time.Date(2024, 12, 1, 0, 0, 0, 0, time.UTC)),
+		written.ReplaceAllString(out, ""):                                       `"1733480000123456"`,
+	} {
+		if err := update(content); err != nil || fake.matched != version {
+			t.Errorf("update from %s: %v, with If-Match %s, want %s", content, err, fake.matched, version)
+		}
+	}
+	if err := update(strings.Replace(out, "space: default", "space: team-b", 1)); err == nil || !strings.Contains(err.Error(), "pass --space team-b") {
+		t.Errorf("update from a file of another space: %v, want it refused", err)
 	}
 }
 
 // sessions list shows whose each session is, lists only the caller's own
 // with --mine, those that were active last first with --order active, and
-// those of the space's agents without an agent.
+// those of all the agents of the space without an agent.
 func TestListingSessions(t *testing.T) {
 	fake := &registry{sent: map[string]json.RawMessage{}, asked: map[string]string{}}
 	server := httptest.NewServer(fake)
@@ -287,7 +326,7 @@ func TestListingSessions(t *testing.T) {
 		defer fake.mu.Unlock()
 		return fake.asked[path]
 	}
-	const agent = "/v1/agents/01a2-4444/sessions"
+	const agent = "/v1/spaces/default/agents/reviewer/sessions"
 	if out, err := run(t, server.URL, "sessions", "list", "reviewer"); err != nil || query(agent) != "limit=20" || !strings.Contains(out, "Ada") {
 		t.Errorf("sessions list: %q, %v, asked for %q", out, err, query(agent))
 	}
@@ -303,45 +342,158 @@ func TestListingSessions(t *testing.T) {
 		query("/v1/spaces/team-a/sessions") != "limit=20&order=active" {
 		t.Errorf("sessions list --space: %v, asked for %q", err, query("/v1/spaces/team-a/sessions"))
 	}
-	if _, err := run(t, server.URL, "sessions", "list"); err == nil || !strings.Contains(err.Error(), "--space") {
-		t.Errorf("sessions list without an agent or a space: %v", err)
+	if _, err := run(t, server.URL, "sessions", "list"); err != nil || query("/v1/spaces/default/sessions") != "limit=20" {
+		t.Errorf("sessions list without an agent or a space: %v, asked for %q", err, query("/v1/spaces/default/sessions"))
 	}
 }
 
-// --space or $AVIARY_SPACE names the space that commands list and create in.
-// Without either, they list from every space and create in the default one.
-func TestTheSpace(t *testing.T) {
-	fake := &registry{sent: map[string]json.RawMessage{}, asked: map[string]string{}}
-	server := httptest.NewServer(fake)
+// spaces create asks for a space that there is not yet, and shows it.
+func TestSpaces(t *testing.T) {
+	server := httptest.NewServer(&registry{})
+	defer server.Close()
+	if out, err := run(t, server.URL, "spaces", "create", "team-b"); err != nil || !strings.Contains(out, "team-b") {
+		t.Errorf("spaces create: %q, %v", out, err)
+	}
+	if out, err := run(t, server.URL, "spaces", "delete", "team-b"); err != nil || out != "deleted team-b\n" {
+		t.Errorf("spaces delete: %q, %v", out, err)
+	}
+}
+
+// An access rule is created only if there is none of its name, and update changes
+// what its flags or a file give of the one that there is. Without a space, that is
+// in the space default.
+func TestAccessRules(t *testing.T) {
+	var sent v1.AccessRule
+	var path, unless, as string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		rule := v1.AccessRule{Name: "people", Role: "member", Claim: "groups", Values: []string{"a", "b"}, UpdatedAt: time.Unix(1, 0)}
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPut {
+			sent, unless, as = v1.AccessRule{}, r.Header.Get("If-None-Match"), r.Header.Get("If-Match")
+			json.NewDecoder(r.Body).Decode(&sent)
+			rule = sent
+			rule.Declared = false
+		}
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(path, "/peopel") {
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(v1.Error{Code: "not_found", Message: "no such resource"})
+			return
+		}
+		if strings.HasSuffix(path, "/access-rules") {
+			json.NewEncoder(w).Encode(v1.AccessRules{AccessRules: []v1.AccessRule{rule}})
+			return
+		}
+		json.NewEncoder(w).Encode(rule)
+	}))
 	defer server.Close()
 	t.Setenv("AVIARY_SPACE", "")
-	query := func() string {
-		fake.mu.Lock()
-		defer fake.mu.Unlock()
-		return fake.asked["/v1/providers"]
-	}
-	created := func() string {
-		var provider v1.Provider
-		json.Unmarshal(fake.body("/v1/providers"), &provider)
-		return provider.Space
-	}
-	create := []string{"providers", "create", "--name", "models", "--url", "https://models.example.com/v1"}
 
-	if _, err := run(t, server.URL, "providers", "list"); err != nil || query() != "" {
-		t.Errorf("a list without a space asked for %q, %v, want every space", query(), err)
+	out, err := run(t, server.URL, "access-rules", "create", "people", "--role", "member", "--claim", "groups", "--value", "a", "--value", "b")
+	if err != nil || path != "/v1/spaces/default/access-rules/people" || unless != "*" || sent.Role != "member" || !slices.Equal(sent.Values, []string{"a", "b"}) || !strings.Contains(out, "a,b") {
+		t.Errorf("create: %q, %v, sent %+v to %s unless %q", out, err, sent, path, unless)
 	}
-	if _, err := run(t, server.URL, create...); err != nil || created() != "" {
-		t.Errorf("a provider created without a space named %q, %v, want none", created(), err)
+	if _, err := run(t, server.URL, "--space", "team-a", "access-rules", "update", "people", "--value", "c"); err != nil ||
+		path != "/v1/spaces/team-a/access-rules/people" || as == "" || sent.Role != "member" || !slices.Equal(sent.Values, []string{"c"}) {
+		t.Errorf("update: %v, sent %+v to %s, if it is %q", err, sent, path, as)
 	}
-	if _, err := run(t, server.URL, "--space", "team-a", "providers", "list"); err != nil || query() != "space=team-a" {
-		t.Errorf("a list with --space asked for %q, %v", query(), err)
+	// A rule as get shows it, which a resource declares.
+	file := filepath.Join(t.TempDir(), "rule.yaml")
+	if err := os.WriteFile(file, []byte("name: people\nrole: editor\nclaim: groups\nvalues: [leads]\ndeclared: true\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := run(t, server.URL, append([]string{"--space", "team-a"}, create...)...); err != nil || created() != "team-a" {
-		t.Errorf("a provider created with --space named %q, %v", created(), err)
+	if out, err := run(t, server.URL, "access-rules", "create", "copy", "-f", file); err != nil || sent.Name != "copy" || sent.Role != "editor" || strings.Contains(out, "yes") {
+		t.Errorf("create a copy of a declared rule: %q, %v, sent %+v, want it not declared", out, err, sent)
 	}
-	t.Setenv("AVIARY_SPACE", "team-b")
-	if _, err := run(t, server.URL, "providers", "list"); err != nil || query() != "space=team-b" {
-		t.Errorf("a list with $AVIARY_SPACE asked for %q, %v", query(), err)
+	if _, err := run(t, server.URL, "access-rules", "update", "people", "-f", file); err != nil || as == "" || sent.Role != "editor" || !slices.Equal(sent.Values, []string{"leads"}) {
+		t.Errorf("update from a file: %v, sent %+v, if it is %q", err, sent, as)
+	}
+	sent = v1.AccessRule{}
+	if _, err := run(t, server.URL, "access-rules", "update", "peopel", "-f", file); err == nil || sent.Name != "" {
+		t.Errorf("update of a rule that is not: %v, sent %+v, want an error and no request", err, sent)
+	}
+	if out, err := run(t, server.URL, "access-rules", "list"); err != nil || !strings.Contains(out, "people") {
+		t.Errorf("list: %q, %v", out, err)
+	}
+	if out, err := run(t, server.URL, "access-rules", "delete", "people"); err != nil || out != "deleted people\n" {
+		t.Errorf("delete: %q, %v", out, err)
+	}
+}
+
+// The commands for secret stores work in one space too, send the token of a file as
+// a secret, and tell why a store cannot be read.
+func TestSecretStores(t *testing.T) {
+	var sent v1.SecretStore
+	var asked string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.Method + " " + r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		from := v1.SecretStore{Name: "vault", UpdatedAt: time.Unix(1, 0), Vault: v1.VaultSecret{
+			Address: "https://vault.example.com", Mount: "secret", Path: "team-a", Token: &v1.Credential{Secret: &v1.Secret{Stored: true}},
+		}}
+		switch {
+		case r.Method == http.MethodPost:
+			json.NewEncoder(w).Encode(v1.SecretStoreCheck{Reason: "permission denied"})
+			return
+		case r.Method == http.MethodPut:
+			sent = v1.SecretStore{}
+			json.NewDecoder(r.Body).Decode(&sent)
+		case strings.HasSuffix(r.URL.Path, "/secret-stores"):
+			json.NewEncoder(w).Encode(v1.SecretStores{SecretStores: []v1.SecretStore{from}})
+			return
+		}
+		json.NewEncoder(w).Encode(from)
+	}))
+	defer server.Close()
+	t.Setenv("AVIARY_SPACE", "")
+	token := filepath.Join(t.TempDir(), "token")
+	os.WriteFile(token, []byte("a-token\n"), 0o600)
+
+	if _, err := run(t, server.URL, "secret-stores", "create", "vault", "--address", "https://vault.example.com", "--path", "team-a", "--token-file", token); err != nil ||
+		asked != "PUT /v1/spaces/default/secret-stores/vault" || !reflect.DeepEqual(sent.Vault, v1.VaultSecret{
+		Address: "https://vault.example.com", Path: "team-a", Token: &v1.Credential{Secret: &v1.Secret{Value: "a-token"}},
+	}) {
+		t.Errorf("create: %v, sent %+v with %s", err, sent, asked)
+	}
+	if _, err := run(t, server.URL, "secret-stores", "update", "vault", "--path", "team-b"); err != nil || sent.Vault.Path != "team-b" ||
+		sent.Vault.Address != "https://vault.example.com" || !sent.Vault.Token.Secret.Stored {
+		t.Errorf("update: %v, sent %+v", err, sent)
+	}
+	// What a command shows is what the API answers, which has no token.
+	for _, verb := range []string{"create", "update"} {
+		if out, err := run(t, server.URL, "-o", "yaml", "secret-stores", verb, "vault", "--path", "team-a", "--token-file", token); err != nil ||
+			strings.Contains(out, "a-token") || !strings.Contains(out, "stored: true") {
+			t.Errorf("%s shows %q, %v, want the store without its token", verb, out, err)
+		}
+	}
+	if out, err := run(t, server.URL, "secret-stores", "list"); err != nil || !strings.Contains(out, "https://vault.example.com") {
+		t.Errorf("list: %q, %v", out, err)
+	}
+	if _, err := run(t, server.URL, "--space", "team-a", "secret-stores", "check", "vault"); err == nil || !strings.Contains(err.Error(), "permission denied") ||
+		asked != "POST /v1/spaces/team-a/secret-stores/vault/check" {
+		t.Errorf("check: %v with %s, want why the store cannot be read", err, asked)
+	}
+}
+
+// --space or $AVIARY_SPACE names the space that commands work in, which is default
+// without either.
+func TestTheSpace(t *testing.T) {
+	fake := &registry{asked: map[string]string{}}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	for _, test := range []struct{ flag, environment, want string }{
+		{"", "", "default"}, {"team-a", "", "team-a"}, {"", "team-b", "team-b"}, {"team-a", "team-b", "team-a"},
+	} {
+		clear(fake.asked)
+		t.Setenv("AVIARY_SPACE", test.environment)
+		_, err := run(t, server.URL, "--space", test.flag, "providers", "list")
+		if _, asked := fake.asked["/v1/spaces/"+test.want+"/model-providers"]; err != nil || !asked {
+			t.Errorf("a list with --space %q and $AVIARY_SPACE %q: %v, asked for %v, want %s", test.flag, test.environment, err, fake.asked, test.want)
+		}
 	}
 	out, err := run(t, server.URL, "spaces", "list")
 	if err != nil || !strings.Contains(out, "team-a") {

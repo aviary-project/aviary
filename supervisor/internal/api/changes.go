@@ -39,10 +39,12 @@ func lifeOfAStream() time.Duration {
 	return streamLife + rand.N(streamLife/4+1)
 }
 
-// change is what changed: its kind, as the store names it, and its ID.
+// change is what changed: its kind, as the store names it, and its ID, or the
+// name that it has in its space.
 type change struct {
 	kind string
 	id   uuid.UUID
+	name string
 }
 
 // told is an event as a stream writes it: its name and its data. A stream
@@ -55,10 +57,10 @@ type told struct {
 	space *store.Space
 }
 
-// deletedTold returns the event that tells that what changed is gone.
-func deletedTold(kind string, id uuid.UUID) (told, error) {
-	data, err := json.Marshal(v1.Deleted{Kind: kind, ID: id.String()})
-	return told{name: "deleted", data: data}, err
+// toldAs returns the event of the name with the data.
+func toldAs(name string, data any) (told, error) {
+	encoded, err := json.Marshal(data)
+	return told{name: name, data: encoded}, err
 }
 
 // writeEvent writes a server-sent event, with its ID if it has one.
@@ -212,7 +214,7 @@ func (w *watching) note(c store.Change) {
 	}
 	watched := len(w.watches) > 0
 	if watched {
-		noted, in := change{c.Kind, c.ID}, c.Space
+		noted, in := change{c.Kind, c.ID, c.Name}, c.Space
 		if c.Session != uuid.Nil {
 			in = c.Session
 		}
@@ -310,24 +312,10 @@ func (a *api) tellChanges(ctx context.Context) {
 			// A client sees a change that is not told when its stream ends
 			// and it reads anew.
 			if err := a.tellChange(ctx, c, in); err != nil && ctx.Err() == nil {
-				slog.ErrorContext(ctx, "tell a change", "kind", c.kind, "id", c.id, "error", err)
+				slog.ErrorContext(ctx, "tell a change", "kind", c.kind, "id", c.id, "name", c.name, "error", err)
 			}
 		}
 	}
-}
-
-// spaceDeclared notes that the declaration of the named space came, changed
-// or went: the roles in it, and its secret store.
-func (a *api) spaceDeclared(ctx context.Context, name string) {
-	if ctx.Err() != nil || !a.watching.watched() {
-		return
-	}
-	space, err := a.store.SpaceNamed(ctx, name)
-	if err != nil {
-		// A space that the store does not have yet is told as it is made.
-		return
-	}
-	a.watching.note(store.Change{Kind: store.KindSpace, ID: space.ID, Space: space.ID})
 }
 
 // tellChange reads what changed, once, and tells it to the streams that
@@ -343,88 +331,61 @@ func (a *api) tellChange(ctx context.Context, c change, space uuid.UUID) error {
 	case store.KindSpace:
 		return a.tellSpace(ctx, c.id)
 	}
-	var event told
+	var follow func(*watch) bool
+	var err error
 	switch c.kind {
 	case store.KindAgent:
-		agent, err := a.store.Agent(ctx, c.id)
-		if err == nil && agent.DeletedAt == nil {
-			space = agent.Space
-			event, err = a.recordTold(ctx, "agent", agent.Space, func(name string) any { return agentShown(agent, name) })
-		} else if err == nil || errors.Is(err, store.ErrNotFound) {
-			event, err = deletedTold(c.kind, c.id)
-		}
-		if err != nil {
-			return err
-		}
+		err = tellHeld(ctx, a, agents, c, space)
 		// The MCP servers of the agent's sessions follow the agent's.
-		for _, watch := range a.watching.matching(func(watch *watch) bool { return watch.agent == c.id }) {
-			if err := a.tellSession(ctx, watch.session, uuid.Nil); err != nil {
-				return err
-			}
-		}
+		follow = func(watch *watch) bool { return watch.agent == c.id }
 	case store.KindProvider:
-		provider, err := a.store.Provider(ctx, c.id)
-		switch {
-		case err == nil:
-			space = provider.Space
-			event, err = a.recordTold(ctx, "provider", provider.Space, func(name string) any { return providerShown(provider, name) })
-		case errors.Is(err, store.ErrNotFound):
-			event, err = deletedTold(c.kind, c.id)
-		}
-		if err != nil {
-			return err
-		}
+		err = tellHeld(ctx, a, providers, c, space)
 	case store.KindMcpServer:
-		server, err := a.store.McpServer(ctx, c.id)
-		switch {
-		case err == nil:
-			space = server.Space
-			event, err = a.recordTold(ctx, "mcp_server", server.Space, func(name string) any { return serverShown(server, name) })
-		case errors.Is(err, store.ErrNotFound):
-			event, err = deletedTold(c.kind, c.id)
-		}
-		if err != nil {
+		err = tellHeld(ctx, a, mcpServers, c, space)
+		// The sessions of the space have those of its servers that are on in them.
+		follow = func(watch *watch) bool { return watch.session != uuid.Nil && watch.space == space }
+	}
+	if err != nil || follow == nil {
+		return err
+	}
+	for _, watch := range a.watching.matching(follow) {
+		if err := a.tellSession(ctx, watch.session, uuid.Nil); err != nil {
 			return err
 		}
-		// The agents that use the server name it.
-		if space != uuid.Nil {
-			agents, err := a.store.Agents(ctx, space)
-			if err != nil {
-				return err
-			}
-			for _, agent := range agents {
-				if slices.Contains(agent.McpServers, c.id) {
-					a.watching.note(store.Change{Kind: store.KindAgent, ID: agent.ID, Space: agent.Space})
-				}
-			}
-		}
-		// The sessions of the space name the servers that are on in them.
-		for _, watch := range a.watching.matching(func(watch *watch) bool { return watch.session != uuid.Nil && watch.space == space }) {
-			if err := a.tellSession(ctx, watch.session, uuid.Nil); err != nil {
-				return err
-			}
-		}
-	default:
-		return nil
-	}
-	if space == uuid.Nil {
-		return nil
-	}
-	for _, watch := range a.watching.matching(func(watch *watch) bool { return watch.session == uuid.Nil && watch.space == space }) {
-		a.watching.send(watch, event)
 	}
 	return nil
 }
 
-// recordTold returns the event that tells a record of the space as shown
-// gives it the space's name.
-func (a *api) recordTold(ctx context.Context, name string, space uuid.UUID, shown func(space string) any) (told, error) {
-	spaceName, err := a.spaceName(ctx, space)
-	if err != nil {
-		return told{}, err
+// tellHeld tells the streams of the space what has the name of the change there
+// now, or that nothing does.
+func tellHeld[T, S any](ctx context.Context, a *api, kind held[T, S], c change, spaceID uuid.UUID) error {
+	watches := a.watching.matching(func(watch *watch) bool { return watch.session == uuid.Nil && watch.space == spaceID })
+	if len(watches) == 0 {
+		return nil
 	}
-	data, err := json.Marshal(shown(spaceName))
-	return told{name: name, data: data}, err
+	space, err := a.store.Space(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	var event told
+	one, err := kind.find(ctx, a.store, space, c.name)
+	switch {
+	case err != nil:
+	case one == nil:
+		event, err = toldAs("deleted", v1.Deleted{Kind: c.kind, Name: c.name})
+	default:
+		var shown []S
+		if shown, err = kind.shown(a, ctx, space, []T{*one}); err == nil {
+			event, err = toldAs(c.kind, shown[0])
+		}
+	}
+	if err != nil {
+		return err
+	}
+	for _, watch := range watches {
+		a.watching.send(watch, event)
+	}
+	return nil
 }
 
 // tellSession reads the session and tells it to the streams of the session
@@ -440,7 +401,7 @@ func (a *api) tellSession(ctx context.Context, id, space uuid.UUID) error {
 		if space == uuid.Nil {
 			return nil
 		}
-		gone, err := deletedTold(store.KindSession, id)
+		gone, err := toldAs("deleted", v1.Deleted{Kind: store.KindSession, ID: id.String()})
 		if err != nil {
 			return err
 		}
@@ -491,8 +452,8 @@ func (a *api) tellSpace(ctx context.Context, id uuid.UUID) error {
 	switch {
 	case err == nil && space.DeletedAt == nil:
 		event = told{name: "space", space: &space}
-	case err == nil || errors.Is(err, store.ErrNotFound):
-		if event, err = deletedTold(store.KindSpace, id); err != nil {
+	case err == nil:
+		if event, err = toldAs("deleted", v1.Deleted{Kind: store.KindSpace, Name: space.Name}); err != nil {
 			return err
 		}
 		event.last = true

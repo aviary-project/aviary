@@ -86,9 +86,9 @@ begin
     where s.session_id = new.session_id and s.asking <> exists (
         select from session_questions q
         where q.session_id = new.session_id and q.outcome is null and q.option_id is null);
-    perform pg_notify('aviary_changes', json_build_object(
+    perform pg_notify('aviary_changes', jsonb_build_object(
         'kind', 'approval', 'id', new.id, 'session', new.session_id)::text);
-    perform pg_notify('aviary_changes', json_build_object('kind', 'session', 'id', new.session_id)::text);
+    perform pg_notify('aviary_changes', jsonb_build_object('kind', 'session', 'id', new.session_id)::text);
     return null;
 end
 $$;

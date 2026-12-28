@@ -29,7 +29,8 @@ import (
 type api struct {
 	mu        sync.Mutex
 	responses map[string]any
-	sent      map[string]string
+	// sent has the last body of each route, and matched its last If-Match.
+	sent, matched map[string]string
 }
 
 // refusal is a response that refuses a request.
@@ -43,7 +44,7 @@ type sse string
 
 func serve(t *testing.T, responses map[string]any) (*api, *client.Client) {
 	t.Helper()
-	fake := &api{responses: responses, sent: map[string]string{}}
+	fake := &api{responses: responses, sent: map[string]string{}, matched: map[string]string{}}
 	server := httptest.NewServer(http.HandlerFunc(fake.serve))
 	t.Cleanup(server.Close)
 	return fake, client.New(server.URL, server.Client())
@@ -56,7 +57,7 @@ func (f *api) serve(w http.ResponseWriter, r *http.Request) {
 	var body []byte
 	if r.Body != nil {
 		body, _ = io.ReadAll(r.Body)
-		f.sent[route] = string(body)
+		f.sent[route], f.matched[route] = string(body), r.Header.Get("If-Match")
 	}
 	response, found := f.responses[route]
 	if !found && r.URL.RawQuery != "" {
@@ -101,6 +102,13 @@ func (f *api) body(route string) string {
 	return f.sent[route]
 }
 
+// version returns the version for which the last request to the route was.
+func (f *api) version(route string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.matched[route]
+}
+
 // called reports whether a request was sent to the route.
 func (f *api) called(route string) bool {
 	f.mu.Lock()
@@ -115,7 +123,7 @@ func open(t *testing.T, api *client.Client, space string, agent ...Remote) *app 
 	t.Helper()
 	config := Config{API: api, Space: space}
 	if len(agent) > 0 {
-		config.Talk = func(context.Context, string) (Remote, error) { return agent[0], nil }
+		config.Talk = func(context.Context, string, string) (Remote, error) { return agent[0], nil }
 	}
 	e := &env{ctx: context.Background(), api: api, config: config}
 	first := []screen{newHome(e)}
@@ -140,7 +148,7 @@ func press(t *testing.T, a *app, keys ...string) {
 
 // pressOf returns the key press of a key's name, such as "enter" or "a".
 func pressOf(name string) tea.KeyPressMsg {
-	codes := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "up": tea.KeyUp, "down": tea.KeyDown, "tab": tea.KeyTab, "backspace": tea.KeyBackspace, "space": tea.KeySpace}
+	codes := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "up": tea.KeyUp, "down": tea.KeyDown, "tab": tea.KeyTab, "backspace": tea.KeyBackspace, "space": tea.KeySpace, "pgdown": tea.KeyPgDown}
 	if code, found := codes[name]; found {
 		return tea.KeyPressMsg{Code: code}
 	}
@@ -231,16 +239,17 @@ func shows(t *testing.T, a *app, texts ...string) {
 }
 
 var (
-	team = v1.Space{Name: "team-a", Role: "editor", SecretProvider: &v1.SecretProvider{Vault: &v1.VaultSecret{
-		Address: "https://vault.example.com", Mount: "secret", Path: "team-a/aviary",
-	}}}
-	models = v1.Provider{ID: "p1", Space: "team-a", Name: "models", URL: "https://models.example.com/v1",
-		APIKey:  &v1.Credential{Secret: &v1.Secret{Key: "openai"}},
-		Headers: []v1.Header{{Name: "x-team", Credential: v1.Credential{Value: "a"}}}}
-	docs = v1.McpServer{ID: "m1", Space: "team-a", Name: "docs", Transport: v1.TransportHTTP, URL: "https://docs.example.com/mcp",
+	team  = v1.Space{Name: "team-a", Role: "editor", Editable: []string{"access_rules", "secret_stores", "model_providers", "mcp_servers", "agents"}}
+	vault = v1.SecretStore{Name: "vault", Vault: v1.VaultSecret{
+		Address: "https://vault.example.com", Mount: "secret", Path: "team-a/aviary", Token: &v1.Credential{Secret: &v1.Secret{Stored: true}},
+	}}
+	models = v1.Provider{Space: "team-a", Name: "models", URL: "https://models.example.com/v1",
+		APIKey:  &v1.Credential{StoreRef: &v1.KeyRef{Name: "vault", Key: "openai"}},
+		Headers: []v1.Header{{Name: "x-team", Credential: v1.Credential{Value: "a"}}}, UpdatedAt: time.UnixMicro(1733480000123456)}
+	docs = v1.McpServer{Space: "team-a", Name: "docs", Transport: v1.TransportHTTP, URL: "https://docs.example.com/mcp",
 		Headers: []v1.Header{{Name: "authorization", Credential: v1.Credential{Secret: &v1.Secret{Stored: true}}}}}
-	reviewer = v1.Agent{ID: "a1", Space: "team-a", Name: "reviewer", Harness: "opencode", Provider: "p1", Model: "big",
-		McpServers: []string{"m1"}, A2UI: true, Instructions: "Review the change.\nBe brief.",
+	reviewer = v1.Agent{Space: "team-a", Name: "reviewer", Harness: "opencode", Provider: "models", Model: "big",
+		McpServers: []string{"docs"}, A2UI: true, Instructions: "Review the change.\nBe brief.",
 		Examples: []string{"Review the open pull request"}, Look: "kingfisher"}
 )
 
@@ -251,20 +260,25 @@ var ada = &v1.Sender{Issuer: "https://idp.example.com", Subject: "ada", Name: "a
 // team-a, as an editor of it sees them.
 func installation() map[string]any {
 	return map[string]any{
-		"GET /v1/me":                                       v1.Me{Kind: "person", Issuer: "https://idp.example.com", Subject: "ada", Roles: map[string]string{"team-a": "editor"}},
-		"GET /v1/spaces":                                   v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, team}},
-		"GET /v1/agents?space=team-a":                      v1.Agents{Agents: []v1.Agent{reviewer}},
-		"GET /v1/providers?space=team-a":                   v1.Providers{Providers: []v1.Provider{models}},
-		"POST /v1/providers/check":                         v1.Check{Reached: true, Status: 200, Models: []string{"big", "small"}},
-		"POST /v1/mcp-servers/check":                       v1.Check{Reached: true, Status: 200, Tools: []string{"search"}},
-		"GET /v1/mcp-servers?space=team-a":                 v1.McpServers{McpServers: []v1.McpServer{docs}},
-		"GET /v1/agents?space=default":                     v1.Agents{},
-		"GET /v1/providers?space=default":                  v1.Providers{},
-		"GET /v1/mcp-servers?space=default":                v1.McpServers{},
-		"GET /v1/harnesses":                                v1.Harnesses{Harnesses: []v1.Harness{{Name: "codex"}, {Name: "opencode"}}},
-		"GET /v1/agents/a1/sessions?limit=50&order=active": v1.Sessions{},
-		"GET /a2a/agents/a1/.well-known/agent-card.json": map[string]any{
-			"supportedInterfaces": []map[string]string{{"url": "https://aviary.example.com/a2a/agents/a1"}},
+		"GET /v1/me":                          v1.Me{Kind: "person", Issuer: "https://idp.example.com", Subject: "ada", Roles: map[string]string{"team-a": "editor"}},
+		"GET /v1/spaces":                      v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, team}},
+		"GET /v1/spaces/team-a/secret-stores": v1.SecretStores{SecretStores: []v1.SecretStore{vault}},
+		"POST /v1/spaces/team-a/secret-stores/vault/check":                     v1.SecretStoreCheck{Reached: true, Keys: []v1.SecretKey{{Key: "openai", Present: true}}},
+		"GET /v1/spaces/default/secret-stores":                                 v1.SecretStores{},
+		"GET /v1/spaces/team-a/agents":                                         v1.Agents{Agents: []v1.Agent{reviewer}},
+		"GET /v1/spaces/team-a/model-providers":                                v1.Providers{Providers: []v1.Provider{models}},
+		"POST /v1/spaces/team-a/model-providers/models/check":                  v1.Check{Reached: true, Status: 200, Models: []string{"big", "small"}},
+		"POST /v1/spaces/team-a/mcp-servers/docs/check":                        v1.Check{Reached: true, Status: 200, Tools: []string{"search"}},
+		"POST /v1/spaces/team-a/model-providers/check":                         v1.Check{Reached: true, Status: 200, Models: []string{"big", "small"}},
+		"POST /v1/spaces/team-a/mcp-servers/check":                             v1.Check{Reached: true, Status: 200, Tools: []string{"search"}},
+		"GET /v1/spaces/team-a/mcp-servers":                                    v1.McpServers{McpServers: []v1.McpServer{docs}},
+		"GET /v1/spaces/default/agents":                                        v1.Agents{},
+		"GET /v1/spaces/default/model-providers":                               v1.Providers{},
+		"GET /v1/spaces/default/mcp-servers":                                   v1.McpServers{},
+		"GET /v1/harnesses":                                                    v1.Harnesses{Harnesses: []v1.Harness{{Name: "codex"}, {Name: "opencode"}}},
+		"GET /v1/spaces/team-a/agents/reviewer/sessions?limit=50&order=active": v1.Sessions{},
+		"GET /a2a/spaces/team-a/agents/reviewer/.well-known/agent-card.json": map[string]any{
+			"supportedInterfaces": []map[string]string{{"url": "https://aviary.example.com/a2a/spaces/team-a/agents/reviewer"}},
 		},
 	}
 }
@@ -274,21 +288,21 @@ func installation() map[string]any {
 func TestGoingThroughASpace(t *testing.T) {
 	_, api := serve(t, installation())
 	a := open(t, api, "")
-	shows(t, a, "█████╗", "Signed in as ada", "default", "member", "team-a", "editor", "◆ secret store")
+	shows(t, a, "█████╗", "Signed in as ada", "default", "member", "team-a", "editor")
 
 	press(t, a, "down", "enter")
 	shows(t, a, "team-a", "your role: editor", "Agents", "1", "reviewer", "Model providers", "models",
-		"MCP servers", "docs", "Secret store", "https://vault.example.com  secret/team-a/aviary")
+		"MCP servers", "docs", pad("Secret stores", 18)+pad("1", 5)+"vault")
 
 	press(t, a, "p")
-	shows(t, a, "Model providers", "models", "https://models.example.com/v1", "key openai of the secret store", "x-team: a")
+	shows(t, a, "Model providers", "models", "https://models.example.com/v1", "key openai of the secret store vault", "x-team: a")
 	press(t, a, "esc", "m")
 	shows(t, a, "docs", "http", "https://docs.example.com/mcp")
 	press(t, a, "esc", "a")
 	shows(t, a, "reviewer", "opencode", "big", "models", "Review the change.", "Be brief.",
-		"A2A address", "https://aviary.example.com/a2a/agents/a1")
+		"A2A address", "https://aviary.example.com/a2a/spaces/team-a/agents/reviewer")
 	press(t, a, "esc", "s")
-	shows(t, a, "Vault or OpenBao", "https://vault.example.com", "team-a/aviary", "openai", "key of the provider models")
+	shows(t, a, "Vault or OpenBao", "https://vault.example.com", "team-a/aviary", "✓ Reached the store", "✓ "+pad("openai", 20)+"key of the provider models")
 }
 
 // An agent's A2A address is the one that its card names. A client that
@@ -296,13 +310,13 @@ func TestGoingThroughASpace(t *testing.T) {
 // its card names that, and the address is the API's path alone.
 func TestAgentAddressThroughAForwardedPort(t *testing.T) {
 	fake, api := serve(t, installation())
-	fake.set("GET /a2a/agents/a1/.well-known/agent-card.json", map[string]any{
-		"supportedInterfaces": []map[string]string{{"url": api.Address() + "/a2a/agents/a1"}},
+	fake.set("GET /a2a/spaces/team-a/agents/reviewer/.well-known/agent-card.json", map[string]any{
+		"supportedInterfaces": []map[string]string{{"url": api.Address() + "/a2a/spaces/team-a/agents/reviewer"}},
 	})
 	api.Forwarded = true
 	a := open(t, api, "team-a")
 	press(t, a, "a")
-	shows(t, a, "A2A address", "/a2a/agents/a1")
+	shows(t, a, "A2A address", "/a2a/spaces/team-a/agents/reviewer")
 	if strings.Contains(screenOf(a), api.Address()) {
 		t.Errorf("the screen names the forwarded address %s:\n%s", api.Address(), screenOf(a))
 	}
@@ -330,9 +344,9 @@ func TestAMemberSeesWhatASpaceHolds(t *testing.T) {
 	responses := installation()
 	helper, provider, server := reviewer, models, docs
 	helper.Space, provider.Space, server.Space = "default", "default", "default"
-	responses["GET /v1/agents?space=default"] = v1.Agents{Agents: []v1.Agent{helper}}
-	responses["GET /v1/providers?space=default"] = v1.Providers{Providers: []v1.Provider{provider}}
-	responses["GET /v1/mcp-servers?space=default"] = v1.McpServers{McpServers: []v1.McpServer{server}}
+	responses["GET /v1/spaces/default/agents"] = v1.Agents{Agents: []v1.Agent{helper}}
+	responses["GET /v1/spaces/default/model-providers"] = v1.Providers{Providers: []v1.Provider{provider}}
+	responses["GET /v1/spaces/default/mcp-servers"] = v1.McpServers{McpServers: []v1.McpServer{server}}
 	fake, api := serve(t, responses)
 	a := open(t, api, "default")
 	shows(t, a, "your role: member", "Agents            1    reviewer", "Model providers   1    models", "MCP servers       1    docs")
@@ -342,7 +356,7 @@ func TestAMemberSeesWhatASpaceHolds(t *testing.T) {
 	shows(t, a, "https://models.example.com/v1", "key openai of the secret store", "x-team: a")
 	press(t, a, "esc", "m")
 	shows(t, a, "https://docs.example.com/mcp")
-	if strings.Contains(screenOf(a), "Status") || fake.called("POST /v1/providers/check") || fake.called("POST /v1/mcp-servers/check") {
+	if strings.Contains(screenOf(a), "Status") || fake.called("POST /v1/spaces/default/model-providers/models/check") || fake.called("POST /v1/spaces/default/mcp-servers/docs/check") {
 		t.Errorf("a member checks what only the space's editors check:\n%s", screenOf(a))
 	}
 }
@@ -360,9 +374,9 @@ func TestSigningInIsRequired(t *testing.T) {
 // API's refusal says why.
 func TestRegisteringAProvider(t *testing.T) {
 	fake, api := serve(t, installation())
-	fake.set("POST /v1/providers", v1.Provider{ID: "p2", Name: "openai"})
-	fake.set("PUT /v1/providers/p1", models)
-	fake.set("DELETE /v1/providers/p1", nil)
+	fake.set("PUT /v1/spaces/team-a/model-providers/openai", v1.Provider{Name: "openai"})
+	fake.set("PUT /v1/spaces/team-a/model-providers/models", models)
+	fake.set("DELETE /v1/spaces/team-a/model-providers/models", nil)
 	a := open(t, api, "team-a")
 	press(t, a, "p", "n")
 	shows(t, a, "New model provider", "Name", "URL")
@@ -386,8 +400,8 @@ func TestRegisteringAProvider(t *testing.T) {
 	shows(t, a, "✓ Reached: it lists 2 models.", "save it")
 	press(t, a, "enter")
 	var sent v1.Provider
-	if err := json.Unmarshal([]byte(fake.body("POST /v1/providers")), &sent); err != nil {
-		t.Fatalf("the request = %q: %v", fake.body("POST /v1/providers"), err)
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/model-providers/openai")), &sent); err != nil {
+		t.Fatalf("the request = %q: %v", fake.body("PUT /v1/spaces/team-a/model-providers/openai"), err)
 	}
 	if sent.Space != "team-a" || sent.Name != "openai" || sent.URL != "https://api.openai.com/v1" || sent.APIKey == nil ||
 		sent.APIKey.Secret == nil || sent.APIKey.Secret.Value != "sk-123" || len(sent.Headers) != 1 || sent.Headers[0].Value != "a" {
@@ -398,35 +412,294 @@ func TestRegisteringAProvider(t *testing.T) {
 	// The form of a provider has what it has: here, a key of the store. One
 	// that is not reached is saved after the person says so, or the person
 	// goes back to the form.
-	fake.set("POST /v1/providers/check", v1.Check{Reason: "the provider refused the connection"})
+	fake.set("POST /v1/spaces/team-a/model-providers/check", v1.Check{Reason: "the provider refused the connection"})
 	press(t, a, "e")
-	shows(t, a, "Change models", "https://models.example.com/v1")
-	press(t, a, "enter", "enter", "enter", "enter", "enter")
+	shows(t, a, "Change models", "models, which does not change", "https://models.example.com/v1")
+	press(t, a, "enter", "enter", "enter", "enter")
 	shows(t, a, "✗ Not reached: the provider refused the connection.", "save it anyway")
 	var checked v1.Provider
-	if err := json.Unmarshal([]byte(fake.body("POST /v1/providers/check")), &checked); err != nil || checked.ID != "p1" {
-		t.Errorf("the provider checked = %+v, %v, want it with its ID, for the values that it keeps", checked, err)
+	if err := json.Unmarshal([]byte(fake.body("POST /v1/spaces/team-a/model-providers/check")), &checked); err != nil || checked.Name != "models" {
+		t.Errorf("the provider checked = %+v, %v, want it with its name, for the values that it keeps", checked, err)
 	}
 	press(t, a, "esc")
 	shows(t, a, "Change models")
-	press(t, a, "enter", "enter", "enter", "enter", "enter", "enter")
-	if err := json.Unmarshal([]byte(fake.body("PUT /v1/providers/p1")), &sent); err != nil || sent.APIKey == nil ||
-		sent.APIKey.Secret == nil || sent.APIKey.Secret.Key != "openai" || sent.Headers[0].Name != "x-team" {
+	press(t, a, "enter", "enter", "enter", "enter", "enter")
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/model-providers/models")), &sent); err != nil || sent.APIKey == nil ||
+		sent.APIKey.StoreRef == nil || *sent.APIKey.StoreRef != *models.APIKey.StoreRef || sent.Headers[0].Name != "x-team" {
 		t.Errorf("the provider sent unchanged = %+v, %v", sent, err)
 	}
 
-	// An agent uses the provider: the UI says so and does not ask.
+	// The question tells what becomes of the agents that use the provider.
 	press(t, a, "d")
-	shows(t, a, "The agent reviewer uses it: change it first.")
-	fake.set("GET /v1/agents?space=team-a", v1.Agents{})
-	press(t, a, "r", "d")
+	shows(t, a, "Delete the model provider \"models\"? The turns of reviewer fail without it. y deletes it, any other key keeps it.")
+	fake.set("GET /v1/spaces/team-a/agents", v1.Agents{})
+	press(t, a, "n", "r", "d")
 	shows(t, a, "Delete the model provider \"models\"? y deletes it, any other key keeps it.")
 	press(t, a, "y")
 	shows(t, a, "Deleted the model provider \"models\".")
+	if version := fake.version("DELETE /v1/spaces/team-a/model-providers/models"); version != v1.ETag(models.UpdatedAt) {
+		t.Errorf("DELETE of the provider for the version %q, want the one that the list shows", version)
+	}
 
-	fake.set("DELETE /v1/providers/p1", refusal{http.StatusConflict, v1.Error{Code: "provider_in_use", Message: "agents use the provider: reviewer"}})
+	fake.set("DELETE /v1/spaces/team-a/model-providers/models", refusal{http.StatusConflict, v1.Error{Code: "declared", Message: "a resource declares it"}})
 	press(t, a, "d", "y")
-	shows(t, a, "agents use the provider: reviewer")
+	shows(t, a, "a resource declares it")
+}
+
+// A name that the space cannot have is refused as it is typed, and one that it has
+// already leaves the form as it was filled.
+func TestNamesThatAreRefused(t *testing.T) {
+	fake, api := serve(t, installation())
+	fake.set("PUT /v1/spaces/team-a/mcp-servers/docs", refusal{http.StatusPreconditionFailed, v1.Error{Code: "exists", Message: "there is one of the name already"}})
+	a := open(t, api, "team-a")
+	press(t, a, "m", "n")
+	typing(t, a, "My docs")
+	press(t, a, "enter")
+	shows(t, a, "give at most 32 lowercase letters, digits and dashes")
+	for range "My docs" {
+		press(t, a, "backspace")
+	}
+	typing(t, a, "docs")
+	press(t, a, "enter", "down", "enter")
+	typing(t, a, "uvx")
+	press(t, a, "enter", "enter", "enter")
+	shows(t, a, "there is one of the name already", "New MCP server", "docs")
+	if strings.Contains(screenOf(a), "Someone changed it") {
+		t.Errorf("a taken name is told as a change:\n%s", screenOf(a))
+	}
+}
+
+// What people call an agent is shown in place of its name, which the list and the
+// details have too. A provider or an MCP server that the space does not have is
+// marked.
+func TestAnAgentWithADisplayName(t *testing.T) {
+	responses := installation()
+	helper := reviewer
+	helper.DisplayName, helper.Provider, helper.McpServers = "Code reviewer", "gone", []string{"docs", "lost"}
+	responses["GET /v1/spaces/team-a/agents"] = v1.Agents{Agents: []v1.Agent{helper}}
+	responses["GET /v1/spaces/team-a/agents/reviewer"] = helper
+	_, api := serve(t, responses)
+	a := open(t, api, "team-a")
+	shows(t, a, pad("Agents", 18)+pad("1", 5)+"Code reviewer")
+	press(t, a, "a")
+	shows(t, a, "Code reviewer  reviewer", "Display name", "gone (missing)", "docs, lost (missing)")
+	press(t, a, "enter")
+	shows(t, a, "Code reviewer", "big of gone (missing)", "MCP: docs, lost (missing)")
+}
+
+// What an agent names and its space lacks stays as it is in the agent's form, and
+// in that of an agent from a file, where it is marked, until another is chosen.
+func TestTheFormOfAnAgentThatLacksSomething(t *testing.T) {
+	helper := reviewer
+	helper.Provider, helper.McpServers = "gone", []string{"docs", "lost"}
+	responses := installation()
+	responses["GET /v1/spaces/team-a/agents"] = v1.Agents{Agents: []v1.Agent{helper}}
+	responses["GET /v1/spaces/team-a/model-providers"] = v1.Providers{}
+	const path = "PUT /v1/spaces/team-a/agents/reviewer"
+	responses[path] = helper
+	fake, api := serve(t, responses)
+	a := open(t, api, "team-a")
+	sent := func() (agent v1.Agent) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(fake.body(path)), &agent); err != nil {
+			t.Fatalf("the request = %q: %v", fake.body(path), err)
+		}
+		return agent
+	}
+	through := func(pages ...string) {
+		t.Helper()
+		for _, page := range pages {
+			shows(t, a, page)
+			press(t, a, "enter")
+		}
+	}
+	// The space has no provider at all, which the form does not need.
+	press(t, a, "a", "e", "enter", "enter")
+	through("gone (missing)", "the space has no model provider gone", "lost (missing)", "A2UI surfaces", "Instructions")
+	if agent := sent(); agent.Provider != "gone" || !slices.Equal(agent.McpServers, []string{"docs", "lost"}) {
+		t.Errorf("the agent sent unchanged = %+v, want what it named", agent)
+	}
+
+	// A server that is left out stays so while a check of one ends.
+	press(t, a, "e", "enter", "enter", "enter", "enter")
+	shows(t, a, "docs", "lost (missing)")
+	press(t, a, "down", "space")
+	form := a.top()
+	settle(t, a, func() tea.Msg { return toMsg{form, checkEnded{}} })
+	press(t, a, "enter")
+	settle(t, a, func() tea.Msg { return toMsg{form, checkEnded{}} })
+	through("A2UI surfaces", "Instructions")
+	if agent := sent(); !slices.Equal(agent.McpServers, []string{"docs"}) {
+		t.Errorf("the servers sent = %v, want docs alone", agent.McpServers)
+	}
+}
+
+// The servers that are found are none, as the form goes on.
+func TestFindingNoServerInAForm(t *testing.T) {
+	_, api := serve(t, installation())
+	a := open(t, api, "team-a")
+	press(t, a, "a", "e", "enter", "enter", "enter", "enter")
+	shows(t, a, "MCP servers", "docs")
+	press(t, a, "/", "z", "z", "down", "enter", "enter")
+	shows(t, a, "A2UI surfaces")
+}
+
+// An agent from a file keeps the harness that the file names, also if the
+// installation has none of the name, and needs a provider in the space.
+func TestAFileThatNamesWhatIsNotThere(t *testing.T) {
+	folder := t.TempDir()
+	t.Chdir(folder)
+	file := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(folder, "helper.yaml"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	responses := installation()
+	const path = "PUT /v1/spaces/team-a/agents/helper"
+	responses[path] = reviewer
+	fake, api := serve(t, responses)
+	a := open(t, api, "team-a")
+	file("name: helper\nharness: another\nprovider: models\nmodel: big\n")
+	press(t, a, "a", "@", "enter")
+	shows(t, a, "another (missing)")
+	for !fake.called(path) {
+		page := screenOf(a)
+		if press(t, a, "enter"); screenOf(a) == page {
+			t.Fatalf("enter does not go on from:\n%s", page)
+		}
+	}
+	var sent v1.Agent
+	if err := json.Unmarshal([]byte(fake.body(path)), &sent); err != nil || sent.Harness != "another" {
+		t.Errorf("the agent sent = %+v, %v, want the harness of the file", sent, err)
+	}
+
+	fake.set("GET /v1/spaces/team-a/model-providers", v1.Providers{})
+	a = open(t, api, "team-a")
+	file("name: helper\nharness: opencode\nmodel: big\n")
+	press(t, a, "a", "@", "enter")
+	shows(t, a, "Register a model provider in the space first")
+}
+
+// What is deleted, or ended, is what the question named, also if that goes or
+// others come while it is asked.
+func TestTheAnswerIsForWhatWasAsked(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	other := reviewer
+	other.Name = "translator"
+	responses["GET /v1/spaces/team-a/agents"] = v1.Agents{Agents: []v1.Agent{reviewer, other}}
+	now := time.Now()
+	first := v1.Session{Owner: ada, ID: "s1", Agent: "reviewer", Title: "Review the release notes", Sandbox: "awake", CreatedAt: now, ActiveAt: now}
+	second := first
+	second.ID, second.Title = "s9", "Another talk"
+	responses["GET /v1/spaces/team-a/agents/reviewer/sessions?limit=50&order=active"] = v1.Sessions{Sessions: []v1.Session{first, second}}
+	fake, api := serve(t, responses)
+	a := open(t, api, "team-a")
+	happens := func(event *client.SpaceEvent) {
+		t.Helper()
+		settle(t, a, func() tea.Msg { return spaceChange{space: "team-a", event: event} })
+	}
+	press(t, a, "a", "enter", "x")
+	shows(t, a, `End the session "Review the release notes"`)
+	first.EndedAt = &now
+	happens(&client.SpaceEvent{Session: &first})
+	press(t, a, "y")
+	if !fake.called("DELETE /v1/sessions/s1") || fake.called("DELETE /v1/sessions/s9") {
+		t.Error("the answer was not for the session that was asked about")
+	}
+	press(t, a, "esc", "d")
+	shows(t, a, `Delete the agent "reviewer"?`)
+	deleted := &client.SpaceEvent{Deleted: &v1.Deleted{Kind: "agent", Name: "reviewer"}}
+	happens(deleted)
+	press(t, a, "y")
+	if !fake.called("DELETE /v1/spaces/team-a/agents/reviewer") || fake.called("DELETE /v1/spaces/team-a/agents/translator") {
+		t.Error("the answer was not for the agent that was asked about")
+	}
+
+	// The agent goes while its screen asks about a session, which leaves nothing to
+	// answer.
+	a = open(t, api, "team-a")
+	press(t, a, "a", "enter", "x")
+	happens(deleted)
+	shows(t, a, "The agent was deleted.")
+	press(t, a, "esc")
+	shows(t, a, "translator")
+}
+
+// What a resource declares is changed there, and so is every one of a kind that the
+// space's editors do not change by hand.
+func TestWhatOnlyResourcesChange(t *testing.T) {
+	declared, space := reviewer, team
+	declared.Declared, space.Editable = true, []string{"agents"}
+	responses := installation()
+	responses["GET /v1/spaces"] = v1.Spaces{Spaces: []v1.Space{space}}
+	responses["GET /v1/spaces/team-a/agents"] = v1.Agents{Agents: []v1.Agent{declared}}
+	responses["GET /v1/spaces/team-a/agents/reviewer"] = declared
+	responses["GET /v1/spaces/team-a/secret-stores"] = v1.SecretStores{}
+	_, api := serve(t, responses)
+	a := open(t, api, "team-a")
+	press(t, a, "a")
+	shows(t, a, "by its Agent resource")
+	for _, key := range []string{"e", "d"} {
+		press(t, a, key)
+		shows(t, a, "Refused: its Agent resource declares it: change that instead.")
+	}
+	press(t, a, "n")
+	shows(t, a, "New agent")
+	press(t, a, "esc", "enter", "e")
+	shows(t, a, "Refused: its Agent resource declares it")
+	press(t, a, "esc", "esc", "p")
+	for _, key := range []string{"n", "e", "d"} {
+		press(t, a, key)
+		shows(t, a, "Refused: only ModelProvider resources change the space's model providers.")
+	}
+	if press(t, a, "?"); strings.Contains(screenOf(a), "register one") {
+		t.Errorf("the help tells how to register one:\n%s", screenOf(a))
+	}
+	press(t, a, "esc", "esc", "s")
+	shows(t, a, "Only SecretStore resources change the space's secret stores.")
+}
+
+// A space can have no secret store, or no longer the one that a value names. Its
+// forms open, and leave such a value as it is.
+func TestFormsWithoutTheSecretStore(t *testing.T) {
+	responses := installation()
+	responses["GET /v1/spaces/team-a/secret-stores"] = v1.SecretStores{}
+	had := models
+	had.Headers = []v1.Header{{Name: "x-team", Credential: v1.Credential{StoreRef: &v1.KeyRef{Name: "vault", Key: "team"}}}}
+	responses["GET /v1/spaces/team-a/model-providers"] = v1.Providers{Providers: []v1.Provider{had}}
+	fake, api := serve(t, responses)
+	fake.set("PUT /v1/spaces/team-a/model-providers/models", had)
+	a := open(t, api, "team-a")
+	press(t, a, "p", "n")
+	shows(t, a, "New model provider", "Name", "URL")
+	press(t, a, "esc", "e")
+	shows(t, a, "Change models", "https://models.example.com/v1")
+	press(t, a, "enter", "enter", "enter", "enter", "enter")
+	var sent v1.Provider
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/model-providers/models")), &sent); err != nil || sent.APIKey == nil || sent.APIKey.StoreRef == nil ||
+		*sent.APIKey.StoreRef != *had.APIKey.StoreRef || len(sent.Headers) != 1 || sent.Headers[0].StoreRef == nil || *sent.Headers[0].StoreRef != *had.Headers[0].StoreRef {
+		t.Errorf("the provider sent unchanged = %+v, %v", sent, err)
+	}
+}
+
+// The secret stores of a space scroll if there are many.
+func TestManySecretStores(t *testing.T) {
+	responses := installation()
+	var stores []v1.SecretStore
+	for i := range 9 {
+		stores = append(stores, vault)
+		stores[i].Name = fmt.Sprintf("vault-%d", i)
+		responses["POST /v1/spaces/team-a/secret-stores/"+stores[i].Name+"/check"] = v1.SecretStoreCheck{Reached: true}
+	}
+	responses["GET /v1/spaces/team-a/secret-stores"] = v1.SecretStores{SecretStores: stores}
+	_, api := serve(t, responses)
+	a := open(t, api, "team-a")
+	press(t, a, "s")
+	shows(t, a, "vault-0")
+	press(t, a, "pgdown", "pgdown", "pgdown")
+	shows(t, a, "vault-8")
 }
 
 // A member of a space is told that only editors register what it holds.
@@ -441,7 +714,7 @@ func TestAMemberDoesNotRegister(t *testing.T) {
 // a line each, and its environment.
 func TestRegisteringAServer(t *testing.T) {
 	fake, api := serve(t, installation())
-	fake.set("POST /v1/mcp-servers", v1.McpServer{ID: "m2", Name: "local"})
+	fake.set("PUT /v1/spaces/team-a/mcp-servers/local", v1.McpServer{Name: "local"})
 	a := open(t, api, "team-a")
 	press(t, a, "m", "n")
 	typing(t, a, "local")
@@ -455,7 +728,7 @@ func TestRegisteringAServer(t *testing.T) {
 	typing(t, a, "WORD=plum")
 	press(t, a, "enter")
 	var sent v1.McpServer
-	if err := json.Unmarshal([]byte(fake.body("POST /v1/mcp-servers")), &sent); err != nil || sent.Transport != v1.TransportStdio ||
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/mcp-servers/local")), &sent); err != nil || sent.Transport != v1.TransportStdio ||
 		sent.Command != "uvx" || strings.Join(sent.Args, " ") != "--with probe" || sent.Env["WORD"] != "plum" {
 		t.Errorf("the server sent = %+v, %v", sent, err)
 	}
@@ -475,7 +748,7 @@ func TestShortcutsTakeCapitals(t *testing.T) {
 // it from enter, as the hints then say, and ctrl+j in every terminal.
 func TestNewLines(t *testing.T) {
 	fake, api := serve(t, installation())
-	fake.set("POST /v1/agents", v1.Agent{ID: "a2", Name: "writer"})
+	fake.set("PUT /v1/spaces/team-a/agents/writer", v1.Agent{Name: "writer"})
 	a := open(t, api, "team-a")
 	press(t, a, "a", "n")
 	shows(t, a, "ctrl+j new line")
@@ -485,7 +758,7 @@ func TestNewLines(t *testing.T) {
 	press(t, a, "n")
 	shows(t, a, "shift+enter new line")
 	typing(t, a, "writer")
-	press(t, a, "enter", "enter", "enter", "enter", "enter", "space", "enter", "enter")
+	press(t, a, "enter", "enter", "enter", "enter", "enter", "enter", "space", "enter", "enter")
 	shows(t, a, "Instructions", "shift+enter starts a new line")
 	typing(t, a, "Write.")
 	press(t, a, "shift+enter")
@@ -494,7 +767,7 @@ func TestNewLines(t *testing.T) {
 	typing(t, a, "Cite.")
 	press(t, a, "enter")
 	var sent v1.Agent
-	if err := json.Unmarshal([]byte(fake.body("POST /v1/agents")), &sent); err != nil || sent.Instructions != "Write.\nBe brief.\nCite." {
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/agents/writer")), &sent); err != nil || sent.Instructions != "Write.\nBe brief.\nCite." {
 		t.Errorf("the agent sent = %+v, %v", sent, err)
 	}
 }
@@ -503,7 +776,7 @@ func TestNewLines(t *testing.T) {
 // how many tools it lists.
 func TestRegisteringAServerAtAURL(t *testing.T) {
 	fake, api := serve(t, installation())
-	fake.set("POST /v1/mcp-servers", v1.McpServer{ID: "m2", Name: "web"})
+	fake.set("PUT /v1/spaces/team-a/mcp-servers/web", v1.McpServer{Name: "web"})
 	a := open(t, api, "team-a")
 	press(t, a, "m", "n")
 	typing(t, a, "web")
@@ -513,7 +786,7 @@ func TestRegisteringAServerAtAURL(t *testing.T) {
 	shows(t, a, "✓ Reached: it lists 1 tool.", "save it")
 	press(t, a, "enter")
 	var sent v1.McpServer
-	if err := json.Unmarshal([]byte(fake.body("POST /v1/mcp-servers")), &sent); err != nil || sent.URL != "https://mcp.example.com/mcp" {
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/mcp-servers/web")), &sent); err != nil || sent.URL != "https://mcp.example.com/mcp" {
 		t.Errorf("the server sent = %+v, %v", sent, err)
 	}
 	shows(t, a, "Registered the MCP server web.")
@@ -524,8 +797,8 @@ func TestRegisteringAServerAtAURL(t *testing.T) {
 // deleted, and one that is stored stays as it is.
 func TestTheHeaderList(t *testing.T) {
 	fake, api := serve(t, installation())
-	fake.set("POST /v1/mcp-servers", v1.McpServer{ID: "m2", Name: "web"})
-	fake.set("PUT /v1/mcp-servers/m1", docs)
+	fake.set("PUT /v1/spaces/team-a/mcp-servers/web", v1.McpServer{Name: "web"})
+	fake.set("PUT /v1/spaces/team-a/mcp-servers/docs", docs)
 	a := open(t, api, "team-a")
 	press(t, a, "m", "n")
 	typing(t, a, "web")
@@ -553,17 +826,17 @@ func TestTheHeaderList(t *testing.T) {
 	}
 	press(t, a, "enter", "enter")
 	var sent v1.McpServer
-	if err := json.Unmarshal([]byte(fake.body("POST /v1/mcp-servers")), &sent); err != nil || len(sent.Headers) != 1 ||
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/mcp-servers/web")), &sent); err != nil || len(sent.Headers) != 1 ||
 		sent.Headers[0].Name != "authorization" || sent.Headers[0].Secret == nil || sent.Headers[0].Secret.Value != "Bearer k" {
 		t.Errorf("the server sent = %+v, %v", sent, err)
 	}
 
 	press(t, a, "e")
 	shows(t, a, "Change docs")
-	press(t, a, "enter", "enter", "enter", "enter")
+	press(t, a, "enter", "enter", "enter")
 	shows(t, a, "authorization", "secret", "stored")
 	press(t, a, "enter", "enter")
-	if err := json.Unmarshal([]byte(fake.body("PUT /v1/mcp-servers/m1")), &sent); err != nil || len(sent.Headers) != 1 ||
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/mcp-servers/docs")), &sent); err != nil || len(sent.Headers) != 1 ||
 		sent.Headers[0].Secret == nil || !sent.Headers[0].Secret.Stored {
 		t.Errorf("the server sent unchanged = %+v, %v", sent, err)
 	}
@@ -573,10 +846,10 @@ func TestTheHeaderList(t *testing.T) {
 // it lists none says why, with what it said, as the agent's form does.
 func TestAServerThatListsNoTools(t *testing.T) {
 	responses := installation()
-	responses["POST /v1/mcp-servers/check"] = v1.Check{Reached: true, Status: http.StatusUnauthorized,
+	responses["POST /v1/spaces/team-a/mcp-servers/check"] = v1.Check{Reached: true, Status: http.StatusUnauthorized,
 		Reason: "the server answered 401 Unauthorized", Message: "the token is not valid for this server"}
 	fake, api := serve(t, responses)
-	fake.set("POST /v1/mcp-servers", v1.McpServer{ID: "m2", Name: "web"})
+	fake.set("PUT /v1/spaces/team-a/mcp-servers/web", v1.McpServer{Name: "web"})
 	a := open(t, api, "team-a")
 	press(t, a, "m", "n")
 	typing(t, a, "web")
@@ -587,9 +860,10 @@ func TestAServerThatListsNoTools(t *testing.T) {
 		`It said: "the token is not valid for this server"`, "save it")
 	press(t, a, "enter")
 	shows(t, a, "Registered the MCP server web.")
+	fake.set("POST /v1/spaces/team-a/mcp-servers/docs/check", responses["POST /v1/spaces/team-a/mcp-servers/check"])
 	press(t, a, "esc", "a", "n")
 	typing(t, a, "writer")
-	press(t, a, "enter", "enter", "enter", "enter", "enter")
+	press(t, a, "enter", "enter", "enter", "enter", "enter", "enter")
 	shows(t, a, "MCP servers", "docs", "✓ reached", "⚠ no tools: 401 Unauthorized, the token is not valid for this server")
 }
 
@@ -597,10 +871,12 @@ func TestAServerThatListsNoTools(t *testing.T) {
 // behind it that refuses, is reached, with a warning that it lists none.
 func TestAnEndpointThatListsNothing(t *testing.T) {
 	responses := installation()
-	responses["POST /v1/providers/check"] = v1.Check{Reached: true, Status: http.StatusOK, Models: []string{}}
-	responses["POST /v1/mcp-servers/check"] = v1.Check{Reached: true, Status: http.StatusOK, Tools: []string{}}
+	responses["POST /v1/spaces/team-a/model-providers/models/check"] = v1.Check{Reached: true, Status: http.StatusOK, Models: []string{}}
+	for _, server := range []string{"", "docs/"} {
+		responses["POST /v1/spaces/team-a/mcp-servers/"+server+"check"] = v1.Check{Reached: true, Status: http.StatusOK, Tools: []string{}}
+	}
 	fake, api := serve(t, responses)
-	fake.set("POST /v1/mcp-servers", v1.McpServer{ID: "m2", Name: "web"})
+	fake.set("PUT /v1/spaces/team-a/mcp-servers/web", v1.McpServer{Name: "web"})
 	a := open(t, api, "team-a")
 	press(t, a, "m", "n")
 	typing(t, a, "web")
@@ -613,7 +889,7 @@ func TestAnEndpointThatListsNothing(t *testing.T) {
 	}
 	press(t, a, "enter", "esc", "a", "n")
 	typing(t, a, "writer")
-	press(t, a, "enter", "enter", "enter")
+	press(t, a, "enter", "enter", "enter", "enter")
 	shows(t, a, "Model provider", "✓ reached  ⚠ no models")
 	press(t, a, "enter")
 	shows(t, a, "Type a model name", "⚠ the provider lists no models")
@@ -627,13 +903,13 @@ func TestAnEndpointThatListsNothing(t *testing.T) {
 // does when the servers behind it fail, says the error as it is checked.
 func TestAnErrorInPlaceOfTools(t *testing.T) {
 	responses := installation()
-	responses["POST /v1/mcp-servers/check"] = v1.Check{Reached: true, Status: http.StatusOK,
+	responses["POST /v1/spaces/team-a/mcp-servers/docs/check"] = v1.Check{Reached: true, Status: http.StatusOK,
 		Reason: "the server answered with an error", Message: "Every MCP server in scope failed to list tools"}
 	_, api := serve(t, responses)
 	a := open(t, api, "team-a")
 	press(t, a, "a", "n")
 	typing(t, a, "writer")
-	press(t, a, "enter", "enter", "enter", "enter", "enter")
+	press(t, a, "enter", "enter", "enter", "enter", "enter", "enter")
 	shows(t, a, "MCP servers", "⚠ no tools: the server answered with an error, Every MCP server in scope")
 }
 
@@ -645,10 +921,11 @@ func TestALongRefusal(t *testing.T) {
 		"and send it in every request as the docs of the gateway say, until the end"
 	refused := v1.Check{Reached: true, Status: http.StatusUnauthorized, Reason: "the endpoint answered 401 Unauthorized", Message: long}
 	responses := installation()
-	responses["POST /v1/providers/check"] = refused
-	responses["POST /v1/mcp-servers/check"] = refused
+	for _, at := range []string{"model-providers/models/check", "mcp-servers/check", "mcp-servers/docs/check"} {
+		responses["POST /v1/spaces/team-a/"+at] = refused
+	}
 	fake, api := serve(t, responses)
-	fake.set("POST /v1/mcp-servers", v1.McpServer{ID: "m2", Name: "web"})
+	fake.set("PUT /v1/spaces/team-a/mcp-servers/web", v1.McpServer{Name: "web"})
 	a := open(t, api, "team-a")
 	lineWith := func(text string) string {
 		for _, line := range strings.Split(screenOf(a), "\n") {
@@ -669,7 +946,7 @@ func TestALongRefusal(t *testing.T) {
 	}
 	press(t, a, "enter", "esc", "a", "n")
 	typing(t, a, "writer")
-	press(t, a, "enter", "enter", "enter")
+	press(t, a, "enter", "enter", "enter", "enter")
 	shows(t, a, "Model provider", "⚠ no models: 401 Unauthorized, the key")
 	if line := lineWith("https://models.example.com/v1"); !strings.HasSuffix(line, "…") {
 		t.Errorf("the provider is not cut to a line: %q", line)
@@ -688,11 +965,13 @@ func TestALongRefusal(t *testing.T) {
 // takes its instructions on many lines.
 func TestRegisteringAnAgent(t *testing.T) {
 	fake, api := serve(t, installation())
-	fake.set("POST /v1/agents", v1.Agent{ID: "a2", Name: "writer"})
+	fake.set("PUT /v1/spaces/team-a/agents/writer", v1.Agent{Name: "writer"})
 	a := open(t, api, "team-a")
 	press(t, a, "a", "n")
 	shows(t, a, "New agent", "Harness", "codex", "opencode")
 	typing(t, a, "writer")
+	press(t, a, "enter")
+	typing(t, a, "Note writer")
 	press(t, a, "enter")
 	typing(t, a, "Writes notes")
 	press(t, a, "enter", "down", "enter")
@@ -710,9 +989,9 @@ func TestRegisteringAnAgent(t *testing.T) {
 	typing(t, a, "Be brief.")
 	press(t, a, "enter")
 	var sent v1.Agent
-	if err := json.Unmarshal([]byte(fake.body("POST /v1/agents")), &sent); err != nil || sent.Space != "team-a" || sent.Name != "writer" ||
-		sent.Description != "Writes notes" || sent.Harness != "opencode" || sent.Provider != "p1" || sent.Model != "big" ||
-		strings.Join(sent.McpServers, ",") != "m1" || !sent.A2UI || sent.Instructions != "Write.\nBe brief." {
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/agents/writer")), &sent); err != nil || sent.Space != "team-a" || sent.Name != "writer" || sent.DisplayName != "Note writer" ||
+		sent.Description != "Writes notes" || sent.Harness != "opencode" || sent.Provider != "models" || sent.Model != "big" ||
+		strings.Join(sent.McpServers, ",") != "docs" || !sent.A2UI || sent.Instructions != "Write.\nBe brief." {
 		t.Errorf("the agent sent = %+v, %v", sent, err)
 	}
 	shows(t, a, "Registered the agent writer.")
@@ -722,19 +1001,19 @@ func TestRegisteringAnAgent(t *testing.T) {
 // model that is typed.
 func TestAModelThatIsTyped(t *testing.T) {
 	responses := installation()
-	responses["POST /v1/providers/check"] = v1.Check{Reason: "the provider refused the connection"}
+	responses["POST /v1/spaces/team-a/model-providers/models/check"] = v1.Check{Reason: "the provider refused the connection"}
 	fake, api := serve(t, responses)
-	fake.set("POST /v1/agents", v1.Agent{ID: "a2", Name: "writer"})
+	fake.set("PUT /v1/spaces/team-a/agents/writer", v1.Agent{Name: "writer"})
 	a := open(t, api, "team-a")
 	press(t, a, "a", "n")
 	typing(t, a, "writer")
-	press(t, a, "enter", "enter", "enter", "enter")
+	press(t, a, "enter", "enter", "enter", "enter", "enter")
 	shows(t, a, "Type a model name", "the provider refused the connection")
 	press(t, a, "enter")
 	typing(t, a, "custom")
 	press(t, a, "enter", "enter", "enter", "enter")
 	var sent v1.Agent
-	if err := json.Unmarshal([]byte(fake.body("POST /v1/agents")), &sent); err != nil || sent.Model != "custom" {
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/agents/writer")), &sent); err != nil || sent.Model != "custom" {
 		t.Errorf("the agent sent = %+v, %v", sent, err)
 	}
 }
@@ -755,7 +1034,7 @@ func TestAnAgentFromAFile(t *testing.T) {
 	}
 	t.Chdir(folder)
 	fake, api := serve(t, installation())
-	fake.set("POST /v1/agents", v1.Agent{ID: "a3", Name: "from-file"})
+	fake.set("PUT /v1/spaces/team-a/agents/from-file", v1.Agent{Name: "from-file"})
 	a := open(t, api, "team-a")
 	press(t, a, "a", "@")
 	shows(t, a, "agents/", "notes.txt")
@@ -764,10 +1043,10 @@ func TestAnAgentFromAFile(t *testing.T) {
 	shows(t, a, "reader.yaml")
 	press(t, a, "enter")
 	shows(t, a, "New agent", "from-file")
-	press(t, a, "enter", "enter", "enter", "enter", "enter", "enter", "enter", "enter")
+	press(t, a, "enter", "enter", "enter", "enter", "enter", "enter", "enter", "enter", "enter")
 	var sent v1.Agent
-	if err := json.Unmarshal([]byte(fake.body("POST /v1/agents")), &sent); err != nil || sent.Name != "from-file" ||
-		sent.Provider != "p1" || strings.Join(sent.McpServers, ",") != "m1" || sent.Instructions != "Read the file." {
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/agents/from-file")), &sent); err != nil || sent.Name != "from-file" ||
+		sent.Provider != "models" || strings.Join(sent.McpServers, ",") != "docs" || sent.Instructions != "Read the file." {
 		t.Errorf("the agent sent from the file = %+v, %v", sent, err)
 	}
 
@@ -786,16 +1065,16 @@ func TestAnAgentFromAFile(t *testing.T) {
 // Changing an agent keeps its harness, and what is not changed.
 func TestChangingAnAgent(t *testing.T) {
 	fake, api := serve(t, installation())
-	fake.set("PUT /v1/agents/a1", reviewer)
+	fake.set("PUT /v1/spaces/team-a/agents/reviewer", reviewer)
 	a := open(t, api, "team-a")
 	press(t, a, "a", "e")
-	shows(t, a, "Change reviewer", "opencode, which does not change")
+	shows(t, a, "Change reviewer", "reviewer, which does not change", "opencode, which does not change")
 	for range 9 {
 		press(t, a, "enter")
 	}
 	var sent v1.Agent
-	if err := json.Unmarshal([]byte(fake.body("PUT /v1/agents/a1")), &sent); err != nil || sent.Harness != "opencode" ||
-		sent.Instructions != reviewer.Instructions || strings.Join(sent.McpServers, ",") != "m1" || !sent.A2UI ||
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/agents/reviewer")), &sent); err != nil || sent.Harness != "opencode" ||
+		sent.Instructions != reviewer.Instructions || strings.Join(sent.McpServers, ",") != "docs" || !sent.A2UI ||
 		!slices.Equal(sent.Examples, reviewer.Examples) || sent.Look != reviewer.Look {
 		t.Errorf("the agent sent unchanged = %+v, %v", sent, err)
 	}
@@ -805,15 +1084,15 @@ func TestChangingAnAgent(t *testing.T) {
 // with two turns, and one that ended.
 func sessions(responses map[string]any) {
 	now := time.Now()
-	ongoing := v1.Session{Owner: ada, ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "awake", CreatedAt: now, ActiveAt: now,
+	ongoing := v1.Session{Owner: ada, ID: "s1", Agent: "reviewer", Title: "Review the release notes", Sandbox: "awake", CreatedAt: now, ActiveAt: now,
 		LastTurn: &v1.Turn{ID: "t2", Seq: 2, State: "failed"}}
-	ended := v1.Session{Owner: ada, ID: "s2", AgentID: "a1", Title: "Old talk", CreatedAt: now, ActiveAt: now, EndedAt: &now}
+	ended := v1.Session{Owner: ada, ID: "s2", Agent: "reviewer", Title: "Old talk", CreatedAt: now, ActiveAt: now, EndedAt: &now}
 	said := func(text string) json.RawMessage {
 		encoded, _ := json.Marshal(map[string]any{"role": "ROLE_USER", "parts": []map[string]string{{"text": text}}})
 		return encoded
 	}
-	responses["GET /v1/agents/a1"] = reviewer
-	responses["GET /v1/agents/a1/sessions?limit=50&order=active"] = v1.Sessions{Sessions: []v1.Session{ongoing, ended}}
+	responses["GET /v1/spaces/team-a/agents/reviewer"] = reviewer
+	responses["GET /v1/spaces/team-a/agents/reviewer/sessions?limit=50&order=active"] = v1.Sessions{Sessions: []v1.Session{ongoing, ended}}
 	responses["GET /v1/sessions/s1"] = ongoing
 	responses["GET /v1/sessions/s1/turns?limit=50"] = v1.Turns{Turns: []v1.Turn{
 		{ID: "t2", Seq: 2, State: "failed", Message: said("And the docs?"), Sender: &v1.Sender{Name: "mia"},
@@ -848,17 +1127,19 @@ func toldAs(t *testing.T, events ...any) sse {
 // gone, and the space itself.
 func TestTheSpaceAsItChanges(t *testing.T) {
 	responses := installation()
-	critic := reviewer
-	critic.Name = "critic"
-	unshared := team
-	unshared.SecretProvider = nil
+	critic := v1.Agent{Space: "team-a", Name: "critic", Harness: "codex", Provider: "models", Model: "big"}
 	responses["GET /v1/spaces/team-a/events"] = toldAs(t,
-		"agent", critic, "provider", v1.Provider{ID: "p2", Space: "team-a", Name: "spare", URL: "https://spare.example.com/v1"},
-		"deleted", v1.Deleted{Kind: "mcp_server", ID: "m1"}, "space", unshared)
-	_, api := serve(t, responses)
+		"agent", critic, "model_provider", v1.Provider{Space: "team-a", Name: "spare", URL: "https://spare.example.com/v1"},
+		"deleted", v1.Deleted{Kind: "mcp_server", Name: "docs"})
+	fake, api := serve(t, responses)
 	a := open(t, api, "team-a")
-	shows(t, a, pad("Agents", 18)+pad("1", 5)+"critic", pad("Model providers", 18)+pad("2", 5)+"models, spare",
-		pad("MCP servers", 18)+pad("0", 5), pad("Secret store", 23)+"none")
+	shows(t, a, pad("Agents", 18)+pad("2", 5)+"critic, reviewer", pad("Model providers", 18)+pad("2", 5)+"models, spare",
+		pad("MCP servers", 18)+pad("0", 5), pad("Secret stores", 18)+pad("1", 5)+"vault")
+
+	// An event of the space is for its secret stores too.
+	fake.set("GET /v1/spaces/team-a/secret-stores", v1.SecretStores{})
+	settle(t, a, func() tea.Msg { return spaceChange{space: "team-a", event: &client.SpaceEvent{Space: &team}} })
+	shows(t, a, pad("Secret stores", 18)+pad("0", 5))
 }
 
 // The screens below the space's follow what changes in it, as it tells them:
@@ -875,33 +1156,33 @@ func TestFollowersOfTheSpace(t *testing.T) {
 		settle(t, a, func() tea.Msg { return spaceChange{space: "team-a", event: event} })
 	}
 	press(t, a, "a")
-	writer := v1.Agent{ID: "a2", Space: "team-a", Name: "writer", Harness: "codex", Provider: "p1", Model: "big"}
+	writer := v1.Agent{Space: "team-a", Name: "writer", Harness: "codex", Provider: "models", Model: "big"}
 	change(&client.SpaceEvent{Agent: &writer})
 	shows(t, a, "reviewer", "writer")
 	press(t, a, "enter")
 	shows(t, a, "●  Review the release notes")
-	change(&client.SpaceEvent{Session: &v1.Session{Owner: ada, ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "asleep",
+	change(&client.SpaceEvent{Session: &v1.Session{Owner: ada, ID: "s1", Agent: "reviewer", Title: "Review the release notes", Sandbox: "asleep",
 		LastTurn: &v1.Turn{ID: "t3", Seq: 3, State: "completed"}}})
 	shows(t, a, "○  Review the release notes", "completed")
-	change(&client.SpaceEvent{Session: &v1.Session{Owner: ada, ID: "s3", AgentID: "a1", Title: "A new talk", Sandbox: "awake", CreatedAt: time.Now(), ActiveAt: time.Now()}})
-	change(&client.SpaceEvent{Session: &v1.Session{Owner: ada, ID: "s4", AgentID: "a2", Title: "Their talk"}})
+	change(&client.SpaceEvent{Session: &v1.Session{Owner: ada, ID: "s3", Agent: "reviewer", Title: "A new talk", Sandbox: "awake", CreatedAt: time.Now(), ActiveAt: time.Now()}})
+	change(&client.SpaceEvent{Session: &v1.Session{Owner: ada, ID: "s4", Agent: "writer", Title: "Their talk"}})
 	shown := screenOf(a)
 	if !strings.Contains(shown, "●  A new talk") || strings.Index(shown, "A new talk") > strings.Index(shown, "Review the release notes") ||
 		strings.Contains(shown, "Their talk") {
 		t.Errorf("the sessions, after a new session of the agent and one of another agent:\n%s", shown)
 	}
-	change(&client.SpaceEvent{Deleted: &v1.Deleted{Kind: "agent", ID: "a1"}})
+	change(&client.SpaceEvent{Deleted: &v1.Deleted{Kind: "agent", Name: "reviewer"}})
 	shows(t, a, "The agent was deleted.")
 	// The list loads again as it shows again, as the API has it now.
-	fake.set("GET /v1/agents?space=team-a", v1.Agents{Agents: []v1.Agent{reviewer, writer}})
+	fake.set("GET /v1/spaces/team-a/agents", v1.Agents{Agents: []v1.Agent{reviewer, writer}})
 	press(t, a, "esc")
-	change(&client.SpaceEvent{Deleted: &v1.Deleted{Kind: "agent", ID: "a1"}})
+	change(&client.SpaceEvent{Deleted: &v1.Deleted{Kind: "agent", Name: "reviewer"}})
 	shows(t, a, "writer")
 	if strings.Contains(screenOf(a), "reviewer") {
 		t.Errorf("the deleted agent is listed:\n%s", screenOf(a))
 	}
-	scout := v1.Agent{ID: "a3", Space: "team-a", Name: "scout", Harness: "codex", Provider: "p1", Model: "big"}
-	fake.set("GET /v1/agents?space=team-a", v1.Agents{Agents: []v1.Agent{scout}})
+	scout := v1.Agent{Space: "team-a", Name: "scout", Harness: "codex", Provider: "models", Model: "big"}
+	fake.set("GET /v1/spaces/team-a/agents", v1.Agents{Agents: []v1.Agent{scout}})
 	change(nil)
 	shows(t, a, "scout")
 }
@@ -947,11 +1228,11 @@ func TestMineOrAllSessions(t *testing.T) {
 	sessions(responses)
 	now := time.Now()
 	carol := &v1.Sender{Issuer: "https://idp.example.com", Subject: "carol", Name: "carol"}
-	responses["GET /v1/agents/a1/sessions?limit=50&order=active"] = v1.Sessions{Sessions: []v1.Session{
-		{Owner: ada, ID: "s1", AgentID: "a1", Title: "Mine", Sandbox: "awake", CreatedAt: now, ActiveAt: now},
-		{Owner: carol, ID: "s5", AgentID: "a1", Title: "Hers", Sandbox: "asleep", CreatedAt: now.Add(-time.Hour), ActiveAt: now.Add(-time.Hour)}}}
-	responses["GET /v1/agents/a1/sessions?limit=50&mine=true&order=active"] = v1.Sessions{Sessions: []v1.Session{
-		{Owner: ada, ID: "s1", AgentID: "a1", Title: "Mine", Sandbox: "awake", CreatedAt: now, ActiveAt: now}}}
+	responses["GET /v1/spaces/team-a/agents/reviewer/sessions?limit=50&order=active"] = v1.Sessions{Sessions: []v1.Session{
+		{Owner: ada, ID: "s1", Agent: "reviewer", Title: "Mine", Sandbox: "awake", CreatedAt: now, ActiveAt: now},
+		{Owner: carol, ID: "s5", Agent: "reviewer", Title: "Hers", Sandbox: "asleep", CreatedAt: now.Add(-time.Hour), ActiveAt: now.Add(-time.Hour)}}}
+	responses["GET /v1/spaces/team-a/agents/reviewer/sessions?limit=50&mine=true&order=active"] = v1.Sessions{Sessions: []v1.Session{
+		{Owner: ada, ID: "s1", Agent: "reviewer", Title: "Mine", Sandbox: "awake", CreatedAt: now, ActiveAt: now}}}
 	_, api := serve(t, responses)
 	a := open(t, api, "team-a")
 	press(t, a, "a", "enter")
@@ -969,7 +1250,7 @@ func TestMineOrAllSessions(t *testing.T) {
 // A form that edits what was replaced since it was read keeps its answers.
 func TestSomeoneChangedIt(t *testing.T) {
 	fake, api := serve(t, installation())
-	fake.set("PUT /v1/agents/a1", refusal{http.StatusPreconditionFailed, v1.Error{Code: "changed", Message: "changed"}})
+	fake.set("PUT /v1/spaces/team-a/agents/reviewer", refusal{http.StatusPreconditionFailed, v1.Error{Code: "changed", Message: "changed"}})
 	a := open(t, api, "team-a")
 	press(t, a, "a", "e")
 	for range 8 {
@@ -978,13 +1259,24 @@ func TestSomeoneChangedIt(t *testing.T) {
 	shows(t, a, "Someone changed it since you opened it. esc, then open it again to see their version.", "Change reviewer")
 }
 
+// Whoever may create spaces is told how while there are none, and an
+// administrator who may not, what makes them.
+func TestNoSpaces(t *testing.T) {
+	fake, api := serve(t, installation())
+	fake.set("GET /v1/spaces", v1.Spaces{Editable: true})
+	shows(t, open(t, api, ""), "There are no spaces yet. Create one with aviary spaces create NAME.")
+	fake.set("GET /v1/spaces", v1.Spaces{})
+	fake.set("GET /v1/me", v1.Me{Kind: "anyone", Admin: true})
+	shows(t, open(t, api, ""), "There are no spaces yet. Declare one with a Space resource.")
+}
+
 // A space that the caller lost its role in takes the caller back to the
 // spaces.
 func TestAccessToASpaceIsLost(t *testing.T) {
 	fake, api := serve(t, installation())
 	a := open(t, api, "team-a")
 	press(t, a, "a")
-	fake.set("GET /v1/agents?space=team-a", refusal{http.StatusNotFound, v1.Error{Code: "not_found", Message: `no space named "team-a" that you may use`}})
+	fake.set("GET /v1/spaces/team-a/agents", refusal{http.StatusNotFound, v1.Error{Code: "not_found", Message: `no space named "team-a" that you may use`}})
 	fake.set("GET /v1/spaces", v1.Spaces{})
 	press(t, a, "r")
 	shows(t, a, `You no longer have access to "team-a".`, "You have no role in any space")

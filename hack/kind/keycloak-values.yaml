@@ -1,7 +1,6 @@
 # The sign-in that make keycloak turns on: callers sign in with tokens of the
 # Keycloak of hack/kind/keycloak.yaml, which aviary login gets through its
-# client aviary-cli. Those in platform-admins administer the installation,
-# and in the space default, platform-users are editors and team-a members.
+# client aviary-cli. Those in platform-admins administer the installation.
 auth:
   issuers:
     - url: http://keycloak.localhost:8081/realms/aviary
@@ -12,11 +11,3 @@ auth:
   admins:
     - claim: groups
       values: [platform-admins]
-spaces:
-  default:
-    editors:
-      - claim: groups
-        values: [platform-users]
-    members:
-      - claim: groups
-        values: [team-a]

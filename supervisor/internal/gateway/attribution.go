@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 )
 
@@ -68,7 +69,7 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 		if request.GetRequestHeaders() == nil {
 			return status.Error(codes.InvalidArgument, "only the headers of a request are processed")
 		}
-		id, sessionID, known := s.sandboxOf(attribute(request, actorAttribute))
+		id, sessionID, known := sandboxOf(attribute(request, actorAttribute))
 		if !known {
 			return errNotTheSandbox
 		}
@@ -96,9 +97,9 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 	}
 }
 
-// model refuses a request to the model provider of the session's agent if it
-// takes the token of the turn's sender and there is none. FetchSecret has let
-// it pass, since the gateway does not say why it refuses a request.
+// model refuses a request to the harness's model provider if it takes the token
+// of the turn's sender and there is none. FetchSecret has let it pass, since
+// the gateway does not say why it refuses a request.
 func (s *Service) model(ctx context.Context, request *extprocv3.ProcessingRequest, origin store.Origin, answer *extprocv3.ProcessingResponse) error {
 	if origin.TokenURL == "" {
 		return nil
@@ -122,12 +123,11 @@ func (s *Service) mcp(ctx context.Context, request *extprocv3.ProcessingRequest,
 	if !read {
 		return err
 	}
-	serverID, err := uuid.Parse(named)
-	if err != nil {
+	if spaces.CheckServerName(named) != nil {
 		refuse(ctx, answer, typev3.StatusCode_Forbidden, ServerHeader+" does not name an MCP server", "session", sessionID, "mcp_server", named)
 		return nil
 	}
-	headers, err := s.mcpHeaders(ctx, id, sessionID, serverID, to)
+	headers, err := s.mcpHeaders(ctx, id, sessionID, named, to)
 	switch status.Code(err) {
 	case codes.OK:
 	case codes.PermissionDenied, codes.NotFound:
@@ -215,7 +215,7 @@ func (s *Service) origin(ctx context.Context, id string, sessionID uuid.UUID) (s
 	case origin.Sandbox != id:
 		return store.Origin{}, nil, errNotTheSandbox
 	}
-	fields := map[string]any{"session": sessionID.String(), "agent": origin.AgentID.String(), "space": origin.Space}
+	fields := map[string]any{"session": sessionID.String(), "agent": origin.Agent, "space": origin.Space}
 	if !held {
 		if origin.TurnID != uuid.Nil {
 			fields["turn"] = origin.TurnID.String()

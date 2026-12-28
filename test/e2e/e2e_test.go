@@ -267,25 +267,31 @@ func followSession(t *testing.T, token, session string) <-chan v1.SessionEvent {
 	return told
 }
 
-// create creates a resource and returns its ID.
-func create(t *testing.T, path string, resource any) string {
+// create registers the resource of the kind, such as "agents", under a name of
+// its own that begins with the prefix in the space, and returns the name.
+func create(t *testing.T, space, kind, prefix string, resource any) string {
 	t.Helper()
-	return createAs(t, "", path, resource)
+	return createAs(t, "", space, kind, prefix, resource)
 }
 
-// createAs creates a resource with the token, as create does.
-func createAs(t *testing.T, token, path string, resource any) string {
+// createAs registers the resource with the token, as create does.
+func createAs(t *testing.T, token, space, kind, prefix string, resource any) string {
 	t.Helper()
 	body, err := json.Marshal(resource)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var created struct{ ID string }
-	if status := requestAs(t, token, "POST", path, string(body), &created); status != http.StatusCreated {
-		t.Fatalf("POST %s %s: status %d, want 201", path, body, status)
+	name := unique(prefix)
+	path := "/v1/spaces/" + space + "/" + kind + "/" + name
+	if status := requestAs(t, token, "PUT", path, string(body), nil); status != http.StatusCreated {
+		t.Fatalf("PUT %s %s: status %d, want 201", path, body, status)
 	}
-	return created.ID
+	return name
 }
+
+// agentPath returns the path of the agent of the space, which it has below /v1 and
+// below /a2a. The tests name agents by it.
+func agentPath(space, name string) string { return "/spaces/" + space + "/agents/" + name }
 
 // The mock model server. It accepts model requests only with mockKey, which
 // the sandboxes do not hold: the egress gateway puts it into their model
@@ -300,11 +306,11 @@ const (
 	probeURL = "http://" + mockHost + "/packages/aviary_probe-1.0-py3-none-any.whl"
 )
 
-// provider registers the mock model server as a provider with the key, as a
-// secret, and returns its ID.
-func provider(t *testing.T, key string) string {
+// provider registers the mock model server as a provider of the space with the
+// key, as a secret, and returns its name.
+func provider(t *testing.T, space, key string) string {
 	t.Helper()
-	return create(t, "/v1/providers", v1.Provider{Name: "mock", URL: mockURL, APIKey: secret(key)})
+	return create(t, space, "model-providers", "mock", v1.Provider{URL: mockURL, APIKey: secret(key)})
 }
 
 // secret returns the value as a secret, which the installation stores
@@ -313,30 +319,38 @@ func secret(value string) *v1.Credential {
 	return &v1.Credential{Secret: &v1.Secret{Value: value}}
 }
 
-// agentOf registers an agent of the harness, with a model of a new provider
-// of the mock model server, as changed by more, and returns its ID.
+// agentOf registers an agent of the harness in the space default, unless more
+// gives another, with a model of a new provider of the mock model server, and
+// returns its path.
 func agentOf(t *testing.T, harness string, more ...func(*v1.Agent)) string {
 	t.Helper()
-	agent := v1.Agent{Name: "e2e " + harness, Harness: harness, Provider: provider(t, mockKey), Model: "mock"}
+	agent := v1.Agent{Space: "default", Harness: harness, Model: "mock"}
 	for _, change := range more {
 		change(&agent)
 	}
-	return create(t, "/v1/agents", agent)
+	agent.Provider = provider(t, agent.Space, mockKey)
+	return agentPath(agent.Space, create(t, agent.Space, "agents", "e2e-"+harness, agent))
 }
 
 // instruct changes the agent's instructions. The next turn of each of its
 // sessions needs a new harness.
 func instruct(t *testing.T, agent, instructions string) {
 	t.Helper()
+	change(t, agent, func(a *v1.Agent) { a.Instructions = instructions })
+}
+
+// change replaces the agent as changed by with.
+func change(t *testing.T, agent string, with func(*v1.Agent)) {
+	t.Helper()
 	var changed v1.Agent
-	request(t, "GET", "/v1/agents/"+agent, "", &changed)
-	changed.Instructions = instructions
+	request(t, "GET", "/v1"+agent, "", &changed)
+	with(&changed)
 	body, err := json.Marshal(changed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status := request(t, "PUT", "/v1/agents/"+agent, string(body), nil); status != http.StatusOK {
-		t.Fatalf("change the agent's instructions: status %d", status)
+	if status := request(t, "PUT", "/v1"+agent, string(body), nil); status != http.StatusOK {
+		t.Fatalf("change the agent: status %d", status)
 	}
 }
 
@@ -366,7 +380,7 @@ func (e extending) RoundTrip(request *http.Request) (*http.Response, error) {
 func remoteAs(t *testing.T, token, agent string) *a2aclient.Client {
 	t.Helper()
 	client := &http.Client{Transport: extending{token}}
-	served := []*a2a.AgentInterface{a2a.NewAgentInterface(apiURL+"/a2a/agents/"+agent, a2a.TransportProtocolHTTPJSON)}
+	served := []*a2a.AgentInterface{a2a.NewAgentInterface(apiURL+"/a2a"+agent, a2a.TransportProtocolHTTPJSON)}
 	made, err := a2aclient.NewFromEndpoints(ctx, served, a2aclient.WithRESTTransport(client))
 	if err != nil {
 		t.Fatal(err)

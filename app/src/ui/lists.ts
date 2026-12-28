@@ -14,10 +14,16 @@ const names = new Intl.Collator(undefined, {
   numeric: true,
 });
 
-// The order of a list by the names in it, as a person reads them.
-export function byName(
-  a: { id: string; name: string },
-  b: { id: string; name: string },
-): number {
-  return names.compare(a.name, b.name) || a.id.localeCompare(b.id);
+// The order of a list by what people call what it has, and among those that are
+// called the same by their names.
+export function byName(a: Named, b: Named): number {
+  return (
+    names.compare(a.display_name || a.name, b.display_name || b.name) ||
+    a.name.localeCompare(b.name)
+  );
+}
+
+interface Named {
+  name: string;
+  display_name?: string;
 }

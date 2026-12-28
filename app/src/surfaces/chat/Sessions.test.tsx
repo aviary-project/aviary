@@ -383,7 +383,15 @@ test("lists the sessions of the agents that the person chooses, which the device
   expect(new Set(listed().map(({ agent }) => agent))).toEqual(
     new Set(["docs-writer"]),
   );
-  await user.clear(screen.getByPlaceholderText("Find an agent"));
+  // Also by a name that people do not read.
+  const find = screen.getByPlaceholderText("Find an agent");
+  await user.clear(find);
+  await user.type(find, "ux-copy");
+  const edits = agents.find(({ name }) => name === "ux-copy-editor")!;
+  expect(
+    screen.getAllByRole("option").map((agent) => agent.textContent),
+  ).toEqual([edits.display_name]);
+  await user.clear(find);
   await user.click(screen.getByRole("option", { name: /translator/ }));
   await waitFor(() => expect(listed()).toHaveLength(5));
   expect(listed().at(-1)).toEqual({
@@ -708,8 +716,7 @@ test("takes the title of the harness while the session has that of its first mes
   // Opens the conversation. Its harness can then tell a title, which the app
   // has seen to once it shows how full the context is, which comes after.
   const conversation = async (title: string) => {
-    const { id, agent_id } = sessions.find((other) => other.title === title)!;
-    const { space } = agents.find((other) => other.id === agent_id)!;
+    const { id, space } = sessions.find((other) => other.title === title)!;
     const { close } = open(`/s/${space}/chat/${id}`, { send });
     await waitFor(() => expect(followed.has(id)).toBe(true));
     let used = 80;
@@ -957,9 +964,7 @@ test("ends a session from its line in the list, unless a turn of it goes on", as
       !session.ended_at &&
       session.last_turn !== undefined &&
       !session.last_turn.ended_at &&
-      agents.some(
-        (agent) => agent.id === session.agent_id && agent.space === "platform",
-      ),
+      session.space === "platform",
   )!;
   open("/s/platform/chat/new");
   const going = (await screen.findByText(busy.title!)).closest("div")!;

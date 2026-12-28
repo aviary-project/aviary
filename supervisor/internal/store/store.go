@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,16 +30,9 @@ var (
 	ErrSenderQueueFull = errors.New("sender has too many turns queued")
 	ErrTurnEnded       = errors.New("turn has ended")
 	ErrAgentDeleted    = errors.New("agent is deleted")
-	// ErrInUse means that a provider cannot be deleted because an agent uses
-	// it.
-	ErrInUse = errors.New("in use")
-	// ErrNoProvider and ErrNoMcpServer mean that an agent names a provider or
-	// an MCP server that does not exist.
-	ErrNoProvider  = errors.New("no such provider")
+	// ErrNoMcpServer means that a session cannot turn on an MCP server that its
+	// space does not have.
 	ErrNoMcpServer = errors.New("no such MCP server")
-	// ErrSpaceExists means that a space that is not deleted has the name, or
-	// that a space has had the atespace.
-	ErrSpaceExists = errors.New("space exists")
 	// ErrChanged means the caller no longer has the current version.
 	ErrChanged = errors.New("changed")
 )
@@ -88,21 +82,46 @@ const (
 type Space struct {
 	ID   uuid.UUID
 	Name string
-	// Atespace holds the sandboxes of the space's sessions. It is empty for
-	// the default space, whose sandboxes are in the installation's atespace.
-	Atespace  string
+	// Atespace holds the sandboxes of the space's sessions.
+	Atespace string
+	// Declared is set if a Space declares the space.
+	Declared bool
+	// Editable are the kinds of what the space holds that can be changed by hand
+	// while it is declared, such as "agents": all if it is nil.
+	Editable []string
+	// Access are the rules that give callers roles in the space, in the order
+	// of their names. A deleted space has none.
+	Access    []AccessRule
 	CreatedAt time.Time
 	// DeletedAt is set if the space is deleted.
 	DeletedAt *time.Time
 }
 
-// DefaultSpace is the ID of the default space.
-var DefaultSpace = uuid.MustParse("00000000-0000-0000-0000-000000000001")
+// The roles that access rules give.
+const (
+	RoleEditor = "editor"
+	RoleMember = "member"
+)
+
+// AccessRule gives a role in a space to the callers whose token has one of the
+// values in the claim.
+type AccessRule struct {
+	Space uuid.UUID `json:"space_id"`
+	Name  string    `json:"name"`
+	// Role is RoleEditor or RoleMember.
+	Role   string   `json:"role"`
+	Claim  string   `json:"claim"`
+	Values []string `json:"claim_values"`
+	// Declared is set if an AccessRule declares the rule, in a space that is
+	// declared.
+	Declared  bool      `json:"declared"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
 
 // Provider is a model provider: a model endpoint and what the requests to it
 // carry.
 type Provider struct {
-	ID    uuid.UUID
 	Space uuid.UUID
 	Name  string
 	// URL is the base URL of the model endpoint.
@@ -114,7 +133,10 @@ type Provider struct {
 	APIKey Credential
 	// Auth is AuthFixed or AuthUserToken. A provider of AuthUserToken has no
 	// key.
-	Auth      string
+	Auth string
+	// Declared is set if a ModelProvider declares the provider, in a space that
+	// is declared.
+	Declared  bool
 	CreatedAt time.Time
 	// UpdatedAt is when the provider was last replaced.
 	UpdatedAt time.Time
@@ -123,17 +145,17 @@ type Provider struct {
 // KeyPlace is where the provider's key is kept: a key that was sealed for it
 // opens only there.
 func (p Provider) KeyPlace() string {
-	return "providers/" + p.ID.String() + "/api_key"
+	return "spaces/" + p.Space.String() + "/model-providers/" + p.Name + "/api_key"
 }
 
 // HeaderPlace is where the value of the provider's header is kept.
 func (p Provider) HeaderPlace(name string) string {
-	return "providers/" + p.ID.String() + "/headers/" + name
+	return "spaces/" + p.Space.String() + "/model-providers/" + p.Name + "/headers/" + name
 }
 
 // HeaderPlace is where the value of the server's header is kept.
 func (s McpServer) HeaderPlace(name string) string {
-	return "mcp_servers/" + s.ID.String() + "/headers/" + name
+	return "spaces/" + s.Space.String() + "/mcp-servers/" + s.Name + "/headers/" + name
 }
 
 // Header is a header of the requests to an endpoint.
@@ -144,23 +166,57 @@ type Header struct {
 }
 
 // Credential is a value that the egress gateway puts into requests to an
-// endpoint: in plain text, sealed with one of the installation's keys, which
-// only the Supervisors open, or named by its key in the secret store of the
-// endpoint's space.
+// endpoint, or with which a secret store is read: in plain text, sealed with one
+// of the installation's keys, which only the Supervisors open, or named where it
+// is kept.
 type Credential struct {
 	Plain  string `json:"value,omitempty"`
 	Sealed []byte `json:"sealed,omitempty"`
-	Ref    string `json:"ref,omitempty"`
+	// Store names a key of one of the space's secret stores.
+	Store *KeyRef `json:"store,omitempty"`
+	// Secret names a key of a Kubernetes Secret in the namespace of the space's
+	// name. Only resources name one.
+	Secret *KeyRef `json:"secret,omitempty"`
+}
+
+// KeyRef names a key of what has the name.
+type KeyRef struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
 }
 
 // IsZero reports whether there is no value.
 func (c Credential) IsZero() bool {
-	return c.Plain == "" && len(c.Sealed) == 0 && c.Ref == ""
+	return c.Plain == "" && len(c.Sealed) == 0 && c.Store == nil && c.Secret == nil
+}
+
+// SecretStore is a secret store of a space: a secret of a Vault or OpenBao
+// server's KV version 2 secrets engine, whose keys hold values that the space's
+// providers and MCP servers name.
+type SecretStore struct {
+	Space uuid.UUID
+	Name  string
+	// Address is the URL of the server, Mount the mount path of the engine, and
+	// Path the path of the secret below that.
+	Address string
+	Mount   string
+	Path    string
+	// Token is the token with which the Supervisors read the secret.
+	Token Credential
+	// Declared is set if a SecretStore declares the store, in a space that is
+	// declared.
+	Declared  bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// TokenPlace is where the store's token is kept.
+func (s SecretStore) TokenPlace() string {
+	return "spaces/" + s.Space.String() + "/secret-stores/" + s.Name + "/token"
 }
 
 // McpServer is an MCP server, whose tools agents can use.
 type McpServer struct {
-	ID    uuid.UUID
 	Space uuid.UUID
 	Name  string
 	// Transport is TransportHTTP or TransportStdio.
@@ -176,7 +232,10 @@ type McpServer struct {
 	Env     map[string]string
 	// Auth is AuthFixed or AuthUserToken, which only a server over
 	// TransportHTTP has.
-	Auth      string
+	Auth string
+	// Declared is set if an MCPServer declares the server, in a space that is
+	// declared.
+	Declared  bool
 	CreatedAt time.Time
 	// UpdatedAt is when the server was last replaced.
 	UpdatedAt time.Time
@@ -201,34 +260,38 @@ func authOr(auth string) string {
 }
 
 type Agent struct {
-	ID          uuid.UUID
-	Space       uuid.UUID
-	Name        string
+	ID    uuid.UUID
+	Space uuid.UUID
+	// Name is the agent's name in the space, which does not change. A deleted
+	// agent has left it to another.
+	Name string
+	// DisplayName is what clients call the agent, if not its name.
+	DisplayName string
 	Description string
 	Harness     string
 	// Instructions, if not empty, are given to the agent before every turn.
 	Instructions string
-	// Provider and Model are the agent's model: a provider and the
-	// provider's name for the model. A deleted agent has no provider.
-	Provider uuid.UUID
-	Model    string
-	// McpServers are the MCP servers that the agent uses, in the order of
-	// the servers, and McpServerNames their names, in the same order. A
-	// request to create or replace the agent gives only McpServers.
-	McpServers     []uuid.UUID
-	McpServerNames []string
+	// Provider and Model are the agent's model: the name of a provider and the
+	// provider's name for the model. McpServers are the names of the MCP servers
+	// that the agent uses. The space may have none of a name.
+	Provider   string
+	Model      string
+	McpServers []string
 	// A2UI reports whether the agent draws A2UI surfaces for the clients
 	// that show them.
 	A2UI bool
 	// Look is how clients draw the agent. The store gives it no meaning.
 	Look string
 	// Examples are messages with which a person may begin.
-	Examples  []string
+	Examples []string
+	// Declared is set if an Agent declares the agent, in a space that is
+	// declared.
+	Declared  bool
 	CreatedAt time.Time
 	// UpdatedAt is when the agent was last replaced.
 	UpdatedAt time.Time
-	// DeletedAt is set if the agent is deleted: it is no longer listed and
-	// gets no new sessions, and its sessions have ended.
+	// DeletedAt is set if the agent is deleted: it is no longer listed, takes
+	// no sessions and no messages, and its sessions have ended or are about to.
 	DeletedAt *time.Time
 }
 
@@ -424,12 +487,15 @@ const (
 	// FailureHostNotAllowed means that the agent's model provider is at a
 	// host that the installation does not let sandboxes reach.
 	FailureHostNotAllowed = "host_not_allowed"
+	// FailureNoProvider means that the agent's space has no model provider of
+	// the name that the agent gives.
+	FailureNoProvider = "no_model_provider"
 )
 
 // FailureReasons are the failure reasons.
 var FailureReasons = []string{
 	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureOutOfMemory,
-	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner,
+	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner, FailureHostNotAllowed, FailureNoProvider,
 }
 
 // Usage is the token usage of a turn as reported by its harness. Harnesses
@@ -454,7 +520,9 @@ type Usage struct {
 type Store struct {
 	storage StorageLimits
 	pool    *pool
-	queries *db.Queries
+	holdings
+	// names has the AgentName of each agent whose name was read, by its ID.
+	names *sync.Map
 }
 
 // Open connects to the database at address and checks that its schema suits
@@ -470,7 +538,7 @@ func Open(ctx context.Context, address string) (*Store, error) {
 		return nil, err
 	}
 	pool := &pool{connections: connections, access: newAccess(int64(connections.Config().MaxConns))}
-	return &Store{pool: pool, queries: db.New(pool)}, nil
+	return &Store{pool: pool, holdings: holdings{db.New(pool)}, names: &sync.Map{}}, nil
 }
 
 func connect(ctx context.Context, address string) (*pgxpool.Pool, error) {

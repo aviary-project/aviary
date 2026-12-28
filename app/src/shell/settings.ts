@@ -32,7 +32,7 @@ export interface Settings {
   // How a change of a file is drawn where there is room for both ways: in
   // one column, or what was beside what is.
   diff: "unified" | "split";
-  // The agents whose sessions the list has, by their IDs, for each space
+  // The agents whose sessions the list has, by their names, for each space
   // by its name: of all the space's agents where it names none.
   agents: Record<string, string[]>;
   // Favorite agents on this device, in the order they were starred.

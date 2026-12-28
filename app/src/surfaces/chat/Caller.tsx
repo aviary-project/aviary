@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { ChevronRight, CornerDownRight, CornerLeftUp } from "lucide-react";
+import { displayName } from "../../client/api.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { type Calling, useCaller } from "./called.ts";
@@ -18,8 +19,8 @@ export function CallerMark({ caller }: { caller: Calling }) {
     <span className={styles.crumb}>
       <Link
         {...to(caller)}
-        aria-label={`Back to ${agent.name}`}
-        title={`Called by ${agent.name}\n${session.title}`}
+        aria-label={`Back to ${displayName(agent)}`}
+        title={`Called by ${displayName(agent)}\n${session.title}`}
       >
         <Mark name={agent.name} />
       </Link>
@@ -59,7 +60,7 @@ export function CalledBy({ parent }: { parent?: string }) {
       <Icon glyph={CornerLeftUp} size={14} />
       <span>Called by</span>
       <Mark name={agent.name} />
-      <b>{agent.name}</b>
+      <b>{displayName(agent)}</b>
       <span className={styles.title}>{session.title}</span>
     </Link>
   );

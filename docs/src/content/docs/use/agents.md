@@ -9,7 +9,7 @@ gives it an address, at which it speaks A2A, and an Agent Card.
 ## Register an agent
 
 ```bash
-aviary agents create --name reviewer --harness codex --provider models --model gpt-5.2 \
+aviary agents create reviewer --harness codex --provider models --model gpt-5.2 \
   --description "Reviews changes" --instructions-file ./reviewer.md --mcp search
 ```
 
@@ -19,7 +19,8 @@ aviary agents create --name reviewer --harness codex --provider models --model g
   and the provider's name for the model.
 - `--instructions` or `--instructions-file` give the instructions that the
   agent gets before every turn.
-- `--description` says what the agent does, on its Agent Card.
+- `--display-name` is what people read in place of the name, and
+  `--description` says what the agent does. Both are on its Agent Card.
 - `--example` gives a message with which a person may begin. Repeat it for
   each example.
 - `--mcp` names an [MCP server](./mcp-servers.md) whose tools the agent
@@ -31,11 +32,10 @@ aviary agents create --name reviewer --harness codex --provider models --model g
 The same fields can come from a file:
 
 ```bash
-aviary agents create -f reviewer.yaml
+aviary agents create reviewer -f reviewer.yaml
 ```
 
 ```yaml
-name: reviewer
 harness: codex
 provider: models
 model: gpt-5.2
@@ -47,13 +47,15 @@ examples:
 ```
 
 Over the API, see [Agents](../reference/api/registry.md#agents) in the API
-reference, which also lists every field.
+reference, which also lists every field. In a
+[declared space](../operate/spaces.md#declaring-a-space), an
+[`Agent`](../reference/resources.md#agent) resource declares one.
 
 ## Call it
 
-The agent's address is `/a2a/agents/<ID>` on the API, and its Agent Card is
-at `/a2a/agents/<ID>/.well-known/agent-card.json`. Any A2A client can call
-it, such as the official SDKs for
+The agent's address is `/a2a/spaces/<space>/agents/<name>` on the API, and its
+Agent Card is at `/.well-known/agent-card.json` below that. Any A2A client can
+call it, such as the official SDKs for
 [Python](https://github.com/a2aproject/a2a-python) and
 [JavaScript](https://github.com/a2aproject/a2a-js). With the Python SDK:
 
@@ -65,7 +67,7 @@ from a2a.client import ClientConfig, create_client
 from a2a.helpers import get_stream_response_text, new_text_message
 from a2a.types import Role, SendMessageRequest
 
-AGENT = "http://localhost:8080/a2a/agents/<ID>"
+AGENT = "http://localhost:8080/a2a/spaces/default/agents/reviewer"
 
 
 async def main():
@@ -94,7 +96,7 @@ the response, repeat only the curl command with the same identity, agent
 and message ID. Keep the same `contextId` or leave it out again.
 
 ```bash
-curl -X POST 'http://localhost:8080/a2a/agents/<ID>/message:send' \
+curl -X POST 'http://localhost:8080/a2a/spaces/default/agents/reviewer/message:send' \
   -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' \
   -d '{"message": {"messageId": "'"${MESSAGE_ID:?Set MESSAGE_ID first}"'", "role": "ROLE_USER", "parts": [{"text": "Review the change in PR 42."}]}}'
 ```
@@ -118,5 +120,5 @@ use the change from their next turn.
 aviary agents delete reviewer
 ```
 
-Deleting an agent ends all its sessions and deletes their sandboxes and
-files.
+Deleting an agent stops its running turns, ends all its sessions and deletes
+their sandboxes and files.

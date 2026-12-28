@@ -1,24 +1,33 @@
 import { Combobox } from "@base-ui/react/combobox";
 import { Link, useRouter } from "@tanstack/react-router";
-import { Check, ChevronDown, Search, SlidersHorizontal } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Plus,
+  Search,
+  SlidersHorizontal,
+} from "lucide-react";
 import { useState } from "react";
 import type { Space } from "../client/api.ts";
 import { Icon } from "../ui/Icon.tsx";
 import menu from "../ui/menu.module.css";
 import { sectionOf } from "./places.ts";
-import { useSpace, useSpaces } from "./queries.ts";
+import { useMakesSpaces, useSpace, useSpaces } from "./queries.ts";
+import { NewSpace } from "../surfaces/space/NewSpace.tsx";
 import { roleName } from "./roles.ts";
 import styles from "./SpaceSwitcher.module.css";
 
 // Names the space that the window shows, and goes to another: to its chat,
 // or from a page of the space to the same page of the other's. It leads to
-// what the space is, too. Without a space it names the app. A large one is
-// the title of what is under it.
+// what the space is, too, and an administrator to a new one. Without a space it
+// names the app. A large one is the title of what is under it.
 export function SpaceSwitcher({ large = false }: { large?: boolean }) {
   const spaces = useSpaces();
   const space = useSpace();
   const router = useRouter();
+  const makes = useMakesSpaces();
   const [open, setOpen] = useState(false);
+  const [making, setMaking] = useState(false);
   const name = space?.name ?? "Aviary";
   const looks = `${styles.space} ${large ? styles.large : ""}`;
   if (spaces.length === 0) return <span className={looks}>{name}</span>;
@@ -29,7 +38,7 @@ export function SpaceSwitcher({ large = false }: { large?: boolean }) {
       `/s/${encodeURIComponent(to.name)}${section ? `/${section}` : ""}`,
     );
   };
-  return (
+  const combobox = (
     <Combobox.Root
       autoHighlight
       open={open}
@@ -74,22 +83,43 @@ export function SpaceSwitcher({ large = false }: { large?: boolean }) {
                 </Combobox.Item>
               )}
             </Combobox.List>
-            {space && (
+            {(space || makes) && (
               <div className={menu.foot}>
-                <Link
-                  to="/s/$space/manage"
-                  params={{ space: space.name }}
-                  className={`${menu.item} ${styles.about}`}
-                  onClick={() => setOpen(false)}
-                >
-                  <Icon glyph={SlidersHorizontal} />
-                  Space settings
-                </Link>
+                {space && (
+                  <Link
+                    to="/s/$space/manage"
+                    params={{ space: space.name }}
+                    className={`${menu.item} ${styles.about}`}
+                    onClick={() => setOpen(false)}
+                  >
+                    <Icon glyph={SlidersHorizontal} />
+                    Space settings
+                  </Link>
+                )}
+                {makes && (
+                  <button
+                    type="button"
+                    className={`${menu.item} ${styles.about}`}
+                    onClick={() => {
+                      setOpen(false);
+                      setMaking(true);
+                    }}
+                  >
+                    <Icon glyph={Plus} />
+                    New space
+                  </button>
+                )}
               </div>
             )}
           </Combobox.Popup>
         </Combobox.Positioner>
       </Combobox.Portal>
     </Combobox.Root>
+  );
+  return (
+    <>
+      {combobox}
+      {makes && <NewSpace open={making} onClose={() => setMaking(false)} />}
+    </>
   );
 }

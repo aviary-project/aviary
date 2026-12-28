@@ -60,29 +60,11 @@ auth:
     clientId: ""
     scopes: [openid, offline_access]
 
-# The space default, which every installation has. Where callers sign in,
-# its editors register its agents, model providers and MCP servers, and talk
-# to its agents, and its members talk to its agents: callers whose tokens
-# match one of the rules, as auth.admins has them. Its secretProvider, if
-# set, is its secret store, as a Space declares one. Other spaces are
-# declared by Space resources, which name their own. For example:
-#   default:
-#     editors:
-#       - claim: groups
-#         values: [platform]
-#     members:
-#       - claim: groups
-#         values: [engineering]
-#     secretProvider:
-#       vault:
-#         address: https://vault.example.com
-#         path: platform/aviary
-#         token:
-#           secretRef: {name: vault-token, key: token}
+# The spaces, which hold the agents. An installation begins without any. Space
+# resources declare them, and as long as editable is true, administrators also
+# create and delete spaces by hand, and people change what those hold.
 spaces:
-  default:
-    editors: []
-    members: []
+  editable: true
 
 # The keys with which the Supervisors encrypt the secrets that the API takes,
 # such as a model provider's key given as a secret, before they store them.
@@ -339,7 +321,8 @@ objectStorage:
 # manifests, set up for the Supervisors: they are the egress gateway's
 # credential provider, they own every atespace, and the router lets them in.
 substrate:
-  # The atespace that holds the sandboxes and their templates.
+  # The atespace that holds the templates of the sandboxes. The sandboxes
+  # are in the atespaces of their spaces.
   atespace: aviary
   # The release's images, each pinned by its digest, which stays the same in
   # a mirror of the registry.

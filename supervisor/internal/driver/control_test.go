@@ -49,7 +49,7 @@ type cutOff struct {
 }
 
 func (i *installation) cutOff(session *store.Session) *cutOff {
-	name := sandbox.ID("", session.ID)
+	name := sandboxOf(session.ID)
 	target := i.service.Runners.Runner(name)
 	way := &cutOff{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

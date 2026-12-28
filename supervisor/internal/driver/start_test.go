@@ -112,6 +112,99 @@ func TestLeaseLostDuringPreparation(t *testing.T) {
 	i.left(second, turn.ID)
 }
 
+// An agent that changes while a turn waits to start gives the turn all of its
+// new setup, so that no model is asked of another provider.
+func TestATurnStartsWithItsAgentAsItIsThen(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	d := i.driverWithLog(i.log)
+	session := i.session(store.Agent{Instructions: "Be brief."})
+	turn := i.send(d, session, "hello")
+	storetest.Dispatch(t, i.store)
+	r := i.claim(d, turn.ID)
+	provider := storetest.Put(t, i.store, store.LockedSpace.PutProvider, store.Provider{Space: i.space, Name: "others", URL: "https://others.example.com/v1"})
+	agent, err := i.store.Agent(ctx, session.AgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent.Provider, agent.Model, agent.Instructions = "others", "b-model", "Answer in one word."
+	storetest.Put(t, i.store, store.LockedSpace.PutAgent, agent)
+	i.eventually("the turn starts", func() bool {
+		attached, err := d.attempt(ctx, r)
+		return err == nil && attached != nil
+	})
+	given := i.service.Turn(t)
+	if url, model := given.Environment["AVIARY_LLM_BASE_URL"], given.Environment["AVIARY_LLM_MODEL"]; url != provider.URL || model != "b-model" ||
+		given.Instructions != agent.Instructions {
+		t.Errorf("the turn is given %s at %s and %q, want what its agent has now", model, url, given.Instructions)
+	}
+}
+
+// interrupted is a startService that fails to look a sandbox up once after next
+// is set.
+type interrupted struct {
+	startService
+	next *atomic.Bool
+}
+
+func (s interrupted) Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error) {
+	if s.next.CompareAndSwap(true, false) {
+		return sandbox.Sandbox{}, errors.New("the control plane does not answer")
+	}
+	return s.startService.Sandbox(ctx, name)
+}
+
+// A runner takes one input from each writer of a turn. The turn still starts,
+// with its agent as it is then, if the agent changes after the runner's reply to
+// the first input is lost.
+func TestATurnStartsAfterItsAgentChangesInBetween(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	session := i.session(store.Agent{Instructions: "Be brief."})
+	agent, err := i.store.Agent(ctx, session.AgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prepares atomic.Int32
+	var lost atomic.Bool
+	target := i.service.Runners.Runner("actor")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		var command struct{ Prepare json.RawMessage }
+		if json.Unmarshal(body, &command) == nil && command.Prepare != nil && prepares.Add(1) == 1 {
+			target.ServeHTTP(httptest.NewRecorder(), req)
+			if err := i.store.LockSpace(ctx, "", func(ctx context.Context, locked store.LockedSpace) error {
+				agent.Instructions = "Answer in one word."
+				_, err := locked.PutAgent(ctx, agent)
+				return err
+			}); err != nil {
+				t.Error(err)
+			}
+			lost.Store(true)
+			panic(http.ErrAbortHandler)
+		}
+		target.ServeHTTP(w, req)
+	}))
+	t.Cleanup(server.Close)
+	d := New(i.config, interrupted{startService{i.service, sandbox.RunnerAt(server.URL)}, &lost}, i.store, i.events, metrics.New(nil))
+	i.start(d)
+	turn := i.send(d, session, "hello")
+	i.eventually("the turn starts or ends", func() bool { return len(i.service.Given()) > 0 || i.turn(turn.ID).EndedAt != nil })
+	if ended := i.turn(turn.ID); ended.EndedAt != nil {
+		t.Fatalf("the turn ended as %s: %+v", ended.State, ended.Failure)
+	}
+	given := i.service.Turn(t)
+	if given.Instructions != "Answer in one word." || prepares.Load() < 2 {
+		t.Errorf("after %d inputs the turn is given %q, want what its agent has now", prepares.Load(), given.Instructions)
+	}
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+		t.Errorf("the turn ended as %s: %+v", ended.State, ended.Failure)
+	}
+}
+
 // Prepare and commit but stop before the first activation attempt.
 func (i *installation) grant(d *Driver, r *run) store.Grant {
 	i.t.Helper()
@@ -365,7 +458,7 @@ func TestReplacementCannotReceiveGrantedCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	i.service.Lose(g.Sandbox)
-	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 		t.Fatal(err)
 	}
 	i.send(d, session, "queued")
@@ -406,7 +499,7 @@ func TestQueuedTurnNeverWakesAReplacement(t *testing.T) {
 	t.Parallel()
 	i, d, session := runningSandbox(t)
 	i.service.Lose(session.Sandbox)
-	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 		t.Fatal(err)
 	}
 	next := i.send(d, &session, "new turn")

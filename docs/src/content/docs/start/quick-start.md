@@ -33,8 +33,9 @@ make cluster-up images deploy cli
 
 - `make cluster-up` creates the kind cluster `aviary`.
 - `make images` builds the images and loads them into the cluster.
-- `make deploy` installs Aviary with Agent Substrate. The API is then at
-  http://localhost:8080.
+- `make deploy` installs Aviary with Agent Substrate, and creates the
+  [space](../operate/spaces.md) `default` for your agents. The API is then
+  at http://localhost:8080.
 - `make cli` builds the `aviary` command as `.out/aviary`.
 
 The first run takes several minutes, most of it to build the harness images.
@@ -45,13 +46,13 @@ Tell Aviary where your model is. The key is read from a file, so that it
 stays out of your shell history:
 
 ```bash
-.out/aviary providers create --name models --url https://api.openai.com/v1 --api-key-file ~/openai.key
+.out/aviary providers create models --url https://api.openai.com/v1 --api-key-file ~/openai.key
 ```
 
 A model server on your machine works too, at its usual address:
 
 ```bash
-.out/aviary providers create --name local --url http://localhost:11434/v1
+.out/aviary providers create local --url http://localhost:11434/v1
 ```
 
 Describe the agent: a harness, a model of the provider, and its
@@ -62,7 +63,7 @@ instructions.
 ```
 
 ```bash
-.out/aviary agents create --name helper --harness opencode --provider models --model gpt-5.2 --instructions "Answer briefly."
+.out/aviary agents create helper --harness opencode --provider models --model gpt-5.2 --instructions "Answer briefly."
 ```
 
 ## Talk to it
@@ -82,7 +83,8 @@ context, as `kubectl port-forward` does.
 ## Call it from your code
 
 Your applications and other agents call the agent over A2A, at
-`http://localhost:8080/a2a/agents/<ID>`, with any A2A client or SDK.
+`http://localhost:8080/a2a/spaces/default/agents/helper`, with any A2A client
+or SDK.
 [Call it](../use/agents.md#call-it) has examples in Python and `curl`.
 
 ## Clean up

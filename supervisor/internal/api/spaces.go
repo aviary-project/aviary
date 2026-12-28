@@ -6,16 +6,42 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
-	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
-	"aviary/supervisor/internal/vault"
 )
+
+// Spaces says how the installation's spaces are made, and what they can hold.
+type Spaces struct {
+	// Registry creates and deletes spaces for administrators, if Editable is
+	// set.
+	Registry *spaces.Registry
+	Editable bool
+	Rules    spaces.Rules
+}
+
+var (
+	errOnlyDeclared = refusal(http.StatusConflict, "declared", "only Space resources make and delete this installation's spaces")
+	errDeclared     = refusal(http.StatusConflict, "declared", "a Space resource declares the space: delete that instead")
+)
+
+// editable returns the kinds of what the space holds that can be changed by hand,
+// as the API lists them: all, unless its Space or the installation has only
+// resources change some.
+func (s Spaces) editable(space store.Space) []string {
+	if space.Declared && space.Editable != nil {
+		return space.Editable
+	}
+	kinds := []string{}
+	if space.Declared || s.Editable {
+		for _, kind := range spaces.Kinds() {
+			kinds = append(kinds, kind.Listed)
+		}
+	}
+	return kinds
+}
 
 // noSpace refuses a request that names a space which does not exist, or in
 // which the caller has no role.
@@ -30,7 +56,7 @@ func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	listed := v1.Spaces{Spaces: []v1.Space{}}
+	listed := v1.Spaces{Spaces: []v1.Space{}, Editable: a.mayMakeSpaces(r.Context()) == nil}
 	for _, space := range spaces {
 		if shown, sees := a.spaceShown(r.Context(), space); sees {
 			listed.Spaces = append(listed.Spaces, shown)
@@ -45,8 +71,66 @@ func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
 // do everything.
 func (a *api) spaceShown(ctx context.Context, space store.Space) (v1.Space, bool) {
 	role := a.roleIn(ctx, space)
-	shown := v1.Space{Name: space.Name, CreatedAt: space.CreatedAt, Role: role.String(), SecretProvider: a.secretProviderOf(space.Name)}
+	shown := v1.Space{
+		Name: space.Name, CreatedAt: space.CreatedAt, Declared: space.Declared, Editable: a.spaces.editable(space), Role: role.String(),
+	}
 	return shown, role != noRole || a.allSpaces(ctx)
+}
+
+// mayMakeSpaces refuses to create or delete a space by hand for a caller that
+// does not administer the installation, and in one whose spaces are only
+// declared.
+func (a *api) mayMakeSpaces(ctx context.Context) error {
+	switch {
+	case !callerOf(ctx).admin:
+		return errForbidden
+	case !a.spaces.Editable:
+		return errOnlyDeclared
+	}
+	return nil
+}
+
+// createSpace creates the space that the path names, or returns the one that
+// there is, which a request with If-None-Match: * refuses.
+func (a *api) createSpace(w http.ResponseWriter, r *http.Request) error {
+	if err := a.mayMakeSpaces(r.Context()); err != nil {
+		return err
+	}
+	space, created, err := a.spaces.Registry.Create(r.Context(), r.PathValue("space"))
+	switch {
+	case errors.Is(err, spaces.ErrName):
+		return invalid(err.Error())
+	case err != nil:
+		return err
+	case !created && r.Header.Get("If-None-Match") == "*":
+		return errExists
+	}
+	shown, _ := a.spaceShown(r.Context(), space)
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	respond(w, status, shown)
+	return nil
+}
+
+// deleteSpace deletes the space, which no Space declares, with all that is in
+// it.
+func (a *api) deleteSpace(w http.ResponseWriter, r *http.Request) error {
+	if err := a.mayMakeSpaces(r.Context()); err != nil {
+		return err
+	}
+	err := a.spaces.Registry.Delete(r.Context(), r.PathValue("space"))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return noSpace(r.PathValue("space"))
+	case errors.Is(err, spaces.ErrDeclared):
+		return errDeclared
+	case err != nil:
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 // spaceEvents streams what changes in the space, as server-sent events, each
@@ -58,14 +142,8 @@ func (a *api) spaceShown(ctx context.Context, space store.Space) (v1.Space, bool
 // when its life is over, when the client falls behind or changes may have
 // been missed, and when the Supervisor stops.
 func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
-	if errors.Is(err, store.ErrNotFound) {
-		return noSpace(r.PathValue("space"))
-	}
+	space, err := a.spaceAs(r, memberRole)
 	if err != nil {
-		return err
-	}
-	if err := a.mayInNamed(r.Context(), space.ID, memberRole); err != nil {
 		return err
 	}
 	ctx, stop := a.untilStopping(r.Context())
@@ -121,177 +199,4 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 			return nil
 		}
 	}
-}
-
-// secretProviderOf returns where the secret store that the space declares
-// is, or nil if it declares none.
-func (a *api) secretProviderOf(space string) *v1.SecretProvider {
-	store, found := a.secrets.Stores.Of(space)
-	if !found {
-		return nil
-	}
-	mount := store.Mount
-	if mount == "" {
-		mount = vault.DefaultMount
-	}
-	return &v1.SecretProvider{Vault: &v1.VaultSecret{Address: store.Address, Mount: mount, Path: store.Path}}
-}
-
-// checkSecretStore reads the secret store that the space declares anew, as
-// the egress gateway reads it for values, and tells which of the keys that
-// the values of the space's model providers and MCP servers name it has,
-// without the values. Only the space's editors check it.
-func (a *api) checkSecretStore(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
-	if errors.Is(err, store.ErrNotFound) {
-		return noSpace(r.PathValue("space"))
-	}
-	if err != nil {
-		return err
-	}
-	if err := a.mayInNamed(r.Context(), space.ID, editorRole); err != nil {
-		return err
-	}
-	if !a.secrets.Stores.Has(space.Name) {
-		return refusal(http.StatusNotFound, "not_found", fmt.Sprintf("the space %q declares no secret store", space.Name))
-	}
-	named, err := a.secretKeys(r.Context(), space.ID)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), checkWait)
-	defer cancel()
-	checked := v1.SecretStoreCheck{Keys: []v1.SecretKey{}}
-	held, err := a.secrets.Stores.Keys(ctx, space.Name)
-	switch {
-	case r.Context().Err() != nil:
-		return r.Context().Err()
-	case err != nil:
-		// The store's errors run over several lines.
-		checked.Reason = strings.Join(strings.Fields(err.Error()), " ")
-	default:
-		checked.Reached = true
-	}
-	for _, key := range named {
-		checked.Keys = append(checked.Keys, v1.SecretKey{Key: key, Present: held[key]})
-	}
-	respond(w, http.StatusOK, checked)
-	return nil
-}
-
-// secretKeys returns the keys of the space's secret store that the values of
-// its model providers and MCP servers name, sorted.
-func (a *api) secretKeys(ctx context.Context, space uuid.UUID) ([]string, error) {
-	providers, err := a.store.Providers(ctx, space)
-	if err != nil {
-		return nil, err
-	}
-	servers, err := a.store.McpServers(ctx, space)
-	if err != nil {
-		return nil, err
-	}
-	var keys []string
-	name := func(headers []store.Header) {
-		for _, header := range headers {
-			if header.Ref != "" {
-				keys = append(keys, header.Ref)
-			}
-		}
-	}
-	for _, provider := range providers {
-		if provider.APIKey.Ref != "" {
-			keys = append(keys, provider.APIKey.Ref)
-		}
-		name(provider.Headers)
-	}
-	for _, server := range servers {
-		name(server.Headers)
-	}
-	slices.Sort(keys)
-	return slices.Compact(keys), nil
-}
-
-// spaceOf returns the space of a resource that a request creates, or
-// replaces if had is the resource's space: the space that the request names,
-// or the default space if it names none. A replacement keeps its space,
-// which the request may leave out but cannot change. Only the space's
-// editors create in it.
-func (a *api) spaceOf(ctx context.Context, named string, had uuid.UUID) (uuid.UUID, error) {
-	if had != uuid.Nil {
-		if named == "" {
-			return had, nil
-		}
-		space, err := a.store.Space(ctx, had)
-		if err != nil {
-			return uuid.Nil, err
-		}
-		if named != space.Name {
-			return uuid.Nil, invalid("space cannot change: create another in the other space")
-		}
-		return had, nil
-	}
-	space := store.DefaultSpace
-	if named != "" {
-		found, err := a.store.SpaceNamed(ctx, named)
-		if errors.Is(err, store.ErrNotFound) {
-			return uuid.Nil, noSpace(named)
-		}
-		if err != nil {
-			return uuid.Nil, err
-		}
-		space = found.ID
-	}
-	return space, a.mayInNamed(ctx, space, editorRole)
-}
-
-// mayInNamed is mayIn for a space that the request names, which is no space
-// for a caller that does not see it.
-func (a *api) mayInNamed(ctx context.Context, space uuid.UUID, need role) error {
-	err := a.mayIn(ctx, space, need)
-	if err == errNotFound {
-		name, err := a.spaceName(ctx, space)
-		if err != nil {
-			return err
-		}
-		return noSpace(name)
-	}
-	return err
-}
-
-// listedSpace returns the space whose resources a list asks for in its query
-// parameter space, in which the caller must have the role, or uuid.Nil for
-// every space.
-func (a *api) listedSpace(r *http.Request, need role) (uuid.UUID, error) {
-	named := r.URL.Query().Get("space")
-	if named == "" {
-		return uuid.Nil, nil
-	}
-	space, err := a.store.SpaceNamed(r.Context(), named)
-	if errors.Is(err, store.ErrNotFound) {
-		return uuid.Nil, noSpace(named)
-	}
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return space.ID, a.mayInNamed(r.Context(), space.ID, need)
-}
-
-// spaceNames returns the names of the spaces by their IDs, which responses
-// show in place of the IDs.
-func (a *api) spaceNames(ctx context.Context) (map[uuid.UUID]string, error) {
-	spaces, err := a.store.Spaces(ctx)
-	if err != nil {
-		return nil, err
-	}
-	names := make(map[uuid.UUID]string, len(spaces))
-	for _, space := range spaces {
-		names[space.ID] = space.Name
-	}
-	return names, nil
-}
-
-// spaceName returns the name of the space.
-func (a *api) spaceName(ctx context.Context, id uuid.UUID) (string, error) {
-	space, err := a.store.Space(ctx, id)
-	return space.Name, err
 }

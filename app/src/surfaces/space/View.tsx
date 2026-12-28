@@ -1,29 +1,37 @@
 import { Link } from "@tanstack/react-router";
 import { X } from "lucide-react";
 import type { ReactNode } from "react";
-import type { Agent, Header, Value } from "../../client/api.ts";
+import {
+  type Agent,
+  displayName,
+  type Header,
+  type Value,
+} from "../../client/api.ts";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { dayAndTime } from "../../ui/when.ts";
 import styles from "./Registry.module.css";
-import { filledOf } from "./values.ts";
+import { keyIn } from "./values.ts";
 
 // Something that a space has registered, for those who read it and do not
 // change it: its name, what closes it, and what there is to know of it,
-// which ends with the agents that use it, its ID, and when it was changed
-// last.
+// which ends with the agents that use it, if any can, when it was changed last,
+// and what changes it, for those who would if it were not for that. over stands
+// over all of it.
 export function View({
   title,
   close,
   users,
-  id,
   at,
+  by,
+  over,
   children,
 }: {
   title: string;
   close: () => void;
-  users: Agent[];
-  id: string;
+  users?: Agent[];
   at: string;
+  by?: string;
+  over?: ReactNode;
   // What it is, as the terms and descriptions of a list.
   children: ReactNode;
 }) {
@@ -36,18 +44,21 @@ export function View({
         </span>
       </header>
       <div className={styles.fields}>
-        <dl className={styles.shown}>
-          {children}
-          <Known users={users} id={id} at={at} />
-        </dl>
+        <div>
+          {over}
+          <dl className={styles.shown}>
+            {children}
+            <Known users={users} at={at} by={by} />
+          </dl>
+        </div>
       </div>
     </section>
   );
 }
 
 // What there is to know of something that is kept, under its form: the
-// agents that use it, its ID, and when it was changed last.
-export function Facts(known: { users: Agent[]; id: string; at: string }) {
+// agents that use it, and when it was changed last.
+export function Facts(known: { users?: Agent[]; at: string }) {
   return (
     <dl className={styles.facts}>
       <Known {...known} />
@@ -55,35 +66,49 @@ export function Facts(known: { users: Agent[]; id: string; at: string }) {
   );
 }
 
-// The agents that use something that is kept, its ID, and when it was
-// changed last, as the terms and descriptions of a list.
-function Known({ users, id, at }: { users: Agent[]; id: string; at: string }) {
+// The agents that use something that is kept, when it was changed last, and what
+// changes it, as the terms and descriptions of a list.
+function Known({
+  users,
+  at,
+  by,
+}: {
+  users?: Agent[];
+  at: string;
+  by?: string;
+}) {
   return (
     <>
-      <dt>Used by</dt>
-      <dd>
-        {users.length === 0 ? (
-          "No agents"
-        ) : (
-          <span className={styles.users}>
-            {users.map((agent) => (
-              <Link
-                key={agent.id}
-                to="/s/$space/agents/$agent"
-                params={{ space: agent.space, agent: agent.id }}
-              >
-                {agent.name}
-              </Link>
-            ))}
-          </span>
-        )}
-      </dd>
-      <dt>ID</dt>
-      <dd>
-        <code>{id}</code>
-      </dd>
+      {users && (
+        <>
+          <dt>Used by</dt>
+          <dd>
+            {users.length === 0 ? (
+              "No agents"
+            ) : (
+              <span className={styles.users}>
+                {users.map((agent) => (
+                  <Link
+                    key={agent.name}
+                    to="/s/$space/agents/$agent"
+                    params={{ space: agent.space, agent: agent.name }}
+                  >
+                    {displayName(agent)}
+                  </Link>
+                ))}
+              </span>
+            )}
+          </dd>
+        </>
+      )}
       <dt>Updated</dt>
       <dd>{dayAndTime(at)}</dd>
+      {by && (
+        <>
+          <dt>Changed by</dt>
+          <dd>{by}</dd>
+        </>
+      )}
     </>
   );
 }
@@ -92,17 +117,19 @@ function Known({ users, id, at }: { users: Agent[]; id: string; at: string }) {
 // how it is kept. auth is how the endpoint knows its callers, if not by a
 // key.
 export function Kept({ value, auth }: { value?: Value; auth?: string }) {
-  const { kind, text } = filledOf(value, auth);
-  if (kind === "plain") return <code>{text}</code>;
-  if (kind === "key") {
-    return (
-      <>
-        Secret store · <code>{text}</code>
-      </>
-    );
-  }
-  if (kind === "sender") return "The sender's own token";
-  return kind === "stored" ? "Stored secret" : "None";
+  if (auth === "user_token") return "The sender's own token";
+  if (!value) return "None";
+  if ("value" in value) return <code>{value.value}</code>;
+  if ("secret" in value) return "Stored secret";
+  return "store_ref" in value ? (
+    <>
+      Secret store · <code>{keyIn(value.store_ref)}</code>
+    </>
+  ) : (
+    <>
+      Kubernetes Secret · <code>{keyIn(value.secret_ref)}</code>
+    </>
+  );
 }
 
 // Names with what each has, a line each: the headers that requests carry,

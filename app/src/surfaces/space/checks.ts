@@ -26,42 +26,28 @@ async function inTurn<Found>(check: () => Promise<Found>): Promise<Found> {
 // than every few minutes.
 export const providerCheckQuery = (api: Api, provider: Provider) =>
   queryOptions({
-    queryKey: ["provider-check", provider.id, provider.updated_at],
+    queryKey: [
+      "provider-check",
+      provider.space,
+      provider.name,
+      provider.updated_at,
+    ],
     queryFn: ({ signal }) =>
-      inTurn(() =>
-        api.checkProvider(
-          {
-            id: provider.id,
-            name: provider.name,
-            url: provider.url,
-            headers: provider.headers,
-            api_key: provider.api_key,
-            auth: provider.auth,
-          },
-          signal,
-        ),
-      ),
+      inTurn(() => api.providers(provider.space).check(provider.name, signal)),
     staleTime: 5 * 60_000,
   });
 
 // What a check of an MCP server at a URL finds, likewise.
 export const serverCheckQuery = (api: Api, server: McpServer) =>
   queryOptions({
-    queryKey: ["mcp-server-check", server.id, server.updated_at ?? ""],
+    queryKey: [
+      "mcp-server-check",
+      server.space,
+      server.name,
+      server.updated_at ?? "",
+    ],
     queryFn: ({ signal }) =>
-      inTurn(() =>
-        api.checkMcpServer(
-          {
-            id: server.id,
-            name: server.name,
-            transport: server.transport,
-            url: server.url,
-            headers: server.headers,
-            auth: server.auth,
-          },
-          signal,
-        ),
-      ),
+      inTurn(() => api.mcpServers(server.space).check(server.name, signal)),
     staleTime: 5 * 60_000,
   });
 

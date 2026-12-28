@@ -185,6 +185,14 @@ func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uu
 	case violates(err, "turn_messages_submission"):
 		return Turn{}, 0, ErrSubmitted
 	case errors.Is(err, pgx.ErrNoRows):
+		// The session is locked, so it is as the insert found it.
+		session, err := queries.GetSession(ctx, sessionID)
+		if err != nil {
+			return Turn{}, 0, err
+		}
+		if session.EndedAt == nil {
+			return Turn{}, 0, ErrAgentDeleted
+		}
 		return Turn{}, 0, ErrSessionEnded
 	case err != nil:
 		return Turn{}, 0, err
@@ -440,8 +448,7 @@ type QueuedTurn struct {
 	Harness           string
 	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox, SandboxUID, SandboxState string
-	// Atespace holds the sandboxes of the agent's space, or is empty for the
-	// installation's atespace.
+	// Atespace holds the sandboxes of the agent's space.
 	Atespace string
 	// QueuedSince is the later of the message and the end of earlier
 	// turns in the session, on the database clock.
@@ -563,16 +570,13 @@ type FollowedTurn struct {
 	Checkpoint TurnCheckpoint
 	Clock      TurnClock
 	AgentID    uuid.UUID
-	// Harness, Instructions and Model come from the session's agent.
-	Harness      string
-	Instructions string
-	Model        string
+	// Harness is that of the session's agent.
+	Harness string
 	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox      string
 	SandboxUID   string
 	SandboxState string
-	// Atespace holds the sandboxes of the agent's space, or is empty for the
-	// installation's atespace.
+	// Atespace holds the sandboxes of the agent's space.
 	Atespace string
 	// Dispatched is how long ago the turn was dispatched.
 	Dispatched time.Duration
@@ -607,7 +611,7 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 	}
 	followed := FollowedTurn{Clock: clockOf(row.Turn),
 		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount)),
-		Turn:       turn, AgentID: row.AgentID, Harness: row.Harness, Instructions: row.Instructions, Model: row.Model,
+		Turn:       turn, AgentID: row.AgentID, Harness: row.Harness,
 		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
 	}
 	if row.Sandbox != nil {
@@ -622,6 +626,10 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 }
 
 var nulEscape = []byte(`\u0000`)
+
+// HasNUL reports whether a string in the JSON value has a NUL character, which
+// PostgreSQL does not take.
+func HasNUL(value []byte) bool { return len(withoutNUL(value)) < len(value) }
 
 // withoutNUL returns the JSON value with the NUL characters removed from its
 // strings, as a harness may write them in what a tool printed.
@@ -733,11 +741,11 @@ func forget(ctx context.Context, q *db.Queries, turn db.StartTurnRow, remembered
 type Origin struct {
 	TurnID    uuid.UUID
 	SessionID uuid.UUID
-	AgentID   uuid.UUID
-	Space     string
-	Sandbox   string
-	Owner     Person
-	// TokenURL is the URL of the agent's model provider if it takes the
+	// Agent and Space are the names of the agent and its space.
+	Agent, Space string
+	Sandbox      string
+	Owner        Person
+	// TokenURL is the URL of the harness's model provider if it takes the
 	// owner's token. Only SandboxOrigin tells it.
 	TokenURL string
 }
@@ -752,7 +760,8 @@ func (s *Store) SandboxCaller(ctx context.Context, sessionID uuid.UUID) (Delegat
 	return Delegation{Parent: row.Parent, Root: row.Root}, err
 }
 
-// RunningProvider authenticates the session while a prompt or background work is active.
+// RunningProvider authenticates the session while a prompt or background work
+// is active, and returns the model provider that its harness was set up with.
 func (s *Store) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Origin, Provider, error) {
 	row, err := s.queries.RunningProvider(ctx, sessionID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -761,25 +770,44 @@ func (s *Store) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Origi
 	if err != nil {
 		return Origin{}, Provider{}, err
 	}
-	provider, err := providerFrom(row.Provider)
+	provider, err := providerFrom(row.Provider, nil)
 	return Origin{
-		TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox,
+		TurnID: row.TurnID, SessionID: sessionID, Agent: row.Agent, Space: row.Space, Sandbox: row.Sandbox,
 		Owner: storedPerson(row.OwnerIssuer, row.OwnerSubject),
 	}, provider, err
 }
 
+// HarnessAccess is what decides whether a session's harness gets the values of
+// a model provider.
+type HarnessAccess struct {
+	// Calls means that a turn or its background work may use the provider that
+	// the harness was set up with, and Provided that there still is one.
+	Calls, Provided bool
+	// Busy means that background work goes on, as far as is known.
+	Busy bool
+}
+
+// HarnessAccess tells why RunningProvider finds no provider.
+func (s *Store) HarnessAccess(ctx context.Context, sessionID uuid.UUID) (HarnessAccess, error) {
+	row, err := s.queries.HarnessAccess(ctx, sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return HarnessAccess{}, nil
+	}
+	return HarnessAccess(row), err
+}
+
 // RunningMcpServer also requires the server to be enabled for the session.
-func (s *Store) RunningMcpServer(ctx context.Context, sessionID, serverID uuid.UUID) (Origin, McpServer, error) {
-	row, err := s.queries.RunningMcpServer(ctx, db.RunningMcpServerParams{SessionID: sessionID, ServerID: serverID})
+func (s *Store) RunningMcpServer(ctx context.Context, sessionID uuid.UUID, name string) (Origin, McpServer, error) {
+	row, err := s.queries.RunningMcpServer(ctx, db.RunningMcpServerParams{SessionID: sessionID, Server: name})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Origin{}, McpServer{}, ErrNotFound
 	}
 	if err != nil {
 		return Origin{}, McpServer{}, err
 	}
-	server, err := mcpServerFrom(row.McpServer)
+	server, err := mcpServerFrom(row.McpServer, nil)
 	return Origin{
-		TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox,
+		TurnID: row.TurnID, SessionID: sessionID, Agent: row.Agent, Space: row.Space, Sandbox: row.Sandbox,
 		Owner: storedPerson(row.OwnerIssuer, row.OwnerSubject),
 	}, server, err
 }
@@ -794,7 +822,7 @@ func (s *Store) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (origin 
 	if err != nil {
 		return Origin{}, false, err
 	}
-	origin = Origin{SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox, TokenURL: row.TokenUrl}
+	origin = Origin{SessionID: sessionID, Agent: row.Agent, Space: row.Space, Sandbox: row.Sandbox, TokenURL: row.TokenUrl}
 	if row.Active {
 		origin.TurnID = row.TurnID
 		origin.Owner = storedPerson(row.OwnerIssuer, row.OwnerSubject)

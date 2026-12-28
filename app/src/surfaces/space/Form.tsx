@@ -14,6 +14,10 @@ import { Mark } from "../../ui/Mark.tsx";
 import { outcome, type providerCheckQuery } from "./checks.ts";
 import styles from "./Registry.module.css";
 
+// Whether the API refused a change since another came before it.
+const isChange = (error: unknown) =>
+  error instanceof ApiError && error.code === "changed";
+
 // The form of something that a space registers, around its fields: what
 // names it and closes it, and under the fields what checks it, keeps it
 // and deletes it. Keeping checks first where there is something to check,
@@ -36,8 +40,6 @@ export function Form({
   toOne,
   close,
   under,
-  users,
-  blocked,
   removing,
   children,
 }: {
@@ -45,7 +47,7 @@ export function Form({
   kind: string;
   title: string;
   // What the form changes, if it is kept already.
-  was?: { id: string; name: string };
+  was?: { name: string };
   // What the form has, as a request would send it, and whether it lacks
   // nothing.
   draft: object;
@@ -56,23 +58,20 @@ export function Form({
   check?: () => Promise<Check>;
   stored?: ReturnType<typeof providerCheckQuery>;
   // Keeps what the form has, and resolves with what was kept.
-  save: () => Promise<{ id: string }>;
+  save: () => Promise<{ name: string }>;
   remove?: () => Promise<void>;
   // Reads anew what the form changes, for the form to open again on it.
   reread?: () => Promise<unknown>;
   // Goes to the list, and to something that is kept. close is where what
   // closes the form goes, if not to the list.
   toList: () => Promise<void>;
-  toOne: (id: string) => Promise<void>;
+  toOne: (name: string) => Promise<void>;
   close?: () => Promise<void>;
   // The links back from a form that is a page of its own, with what the
   // page is called there and what stands beside the fields. Else the form
   // is beside the list.
   under?: { links: ReactNode[]; title: string; aside?: ReactNode };
-  // The agents that use what the form changes, whether that keeps it from
-  // being deleted, and what deleting it does.
-  users: Agent[];
-  blocked: boolean;
+  // What deleting it does.
   removing: string;
   // The fields, which say what is wrong with them once the person has
   // tried to keep them.
@@ -114,7 +113,7 @@ export function Form({
     setRefusal({
       of: written,
       why: error instanceof Error ? error.message : String(error),
-      changed: error instanceof ApiError && error.status === 412,
+      changed: isChange(error),
     });
   const run = async (anyway: boolean, keeps: boolean) => {
     setTried(true);
@@ -142,7 +141,7 @@ export function Form({
         await reread?.();
         left.current = false;
       } else {
-        await toOne(saved.id);
+        await toOne(saved.name);
       }
     } catch (error) {
       says(error);
@@ -208,25 +207,9 @@ export function Form({
               )}
             </p>
           )}
-          {blocked && (
-            <p className={styles.blocked}>
-              Agents use this {kind}. Give them another before you delete it.
-            </p>
-          )}
           <div className={styles.acts}>
             {was && remove && (
-              <Button
-                tone="quiet"
-                disabled={blocked}
-                title={
-                  blocked
-                    ? users.length === 1
-                      ? `The agent ${users[0]!.name} uses it: change it first`
-                      : `${users.length} agents use it: change them first`
-                    : undefined
-                }
-                onClick={() => setDeleting(true)}
-              >
+              <Button tone="quiet" onClick={() => setDeleting(true)}>
                 Delete
               </Button>
             )}
@@ -266,11 +249,18 @@ export function Form({
         <Confirm
           open={deleting}
           onClose={() => setDeleting(false)}
-          title={`Delete the ${kind} “${was.name}”?`}
+          title={`Delete the ${kind} “${title}”${was.name === title ? "" : ` (${was.name})`}?`}
           action="Delete"
           failed="Could not delete it"
           onConfirm={async () => {
-            await remove();
+            try {
+              await remove();
+            } catch (error) {
+              if (!isChange(error)) throw error;
+              // The form tells it, where the person can see what it is now.
+              says(error);
+              return;
+            }
             left.current = true;
             await toList();
           }}
@@ -299,8 +289,8 @@ export function Used({ agents }: { agents: Agent[] }) {
     <span className={styles.used}>
       {agents.length > 0 && (
         <span>
-          {agents.slice(0, 4).map(({ id, name }) => (
-            <Mark key={id} name={name} size={14} />
+          {agents.slice(0, 4).map(({ name }) => (
+            <Mark key={name} name={name} size={14} />
           ))}
         </span>
       )}
@@ -365,7 +355,7 @@ export function Answers({
 }
 // The saved connection shares its check with the directory. A draft
 // has its own check and must never update the saved connection's status.
-function Inventory({
+export function Inventory({
   stored,
   listed,
 }: {

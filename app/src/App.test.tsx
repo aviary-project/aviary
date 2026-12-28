@@ -1,7 +1,8 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, expect, test } from "vitest";
 import { exampleFetch } from "./example/fetch.ts";
+import { accessRules, me, spaces } from "./example/installation.ts";
 import { approve } from "./example/provider.ts";
 import type { Fetch } from "./platform/platform.ts";
 import { device, open, openToAnyone, sidebar } from "./testing.tsx";
@@ -167,7 +168,54 @@ test("says that the caller has no space", async () => {
       : exampleFetch(input, init);
   open("/", { send });
   expect(await screen.findByText("No spaces")).toBeTruthy();
+  expect(screen.getByText(/You have no role in a space/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Aviary/ })).toBeNull();
+});
+
+test("tells an administrator where only Space resources make spaces", async () => {
+  const send: Fetch = async (input, init) => {
+    const { pathname } = new URL(String(input));
+    if (pathname === "/v1/spaces") return Response.json({ spaces: [] });
+    const answer = await exampleFetch(input, init);
+    return pathname === "/v1/me"
+      ? Response.json({ ...(await answer.json()), admin: true, roles: {} })
+      : answer;
+  };
+  open("/", { send });
+  expect(await screen.findByText(/Declare the first one/)).toBeTruthy();
+});
+
+test("has whoever may create spaces create the first one", async () => {
+  const user = userEvent.setup();
+  me.admin = true;
+  spaces.splice(0);
+  accessRules.splice(0);
+  const { history } = open("/");
+  await user.click(await screen.findByRole("button", { name: "New space" }));
+  await user.type(
+    await screen.findByRole("textbox", { name: "Name" }),
+    "default{Enter}",
+  );
+  // It has no members yet.
+  expect(await screen.findByText("No access rules yet")).toBeTruthy();
+  expect(history.location.pathname).toBe("/s/default/manage/members");
+  expect(screen.getByRole("combobox", { name: /default/ })).toBeTruthy();
+});
+
+test("goes on to the first space that is made while there is none", async () => {
+  const had = spaces.splice(0);
+  const { history } = open("/");
+  expect(await screen.findByText("No spaces")).toBeTruthy();
+  spaces.push(...had);
+  // The person comes back to the window. What was read is not read again
+  // within its first second.
+  await waitFor(
+    () => {
+      act(() => void window.dispatchEvent(new Event("visibilitychange")));
+      expect(history.location.pathname).toMatch(/^\/s\/default\/chat/);
+    },
+    { timeout: 5000 },
+  );
 });
 
 test("opens to anyone where callers do not sign in, and names no one", async () => {
@@ -291,7 +339,10 @@ test("reads again what the server had no room for, and shows any other failure a
   const asked: string[] = [];
   const send: Fetch = async (input, init) => {
     const { pathname } = new URL(String(input));
-    const failure = { "/v1/spaces": 429, "/v1/agents": 503 }[pathname];
+    const failure = {
+      "/v1/spaces": 429,
+      "/v1/spaces/default/agents": 503,
+    }[pathname];
     if (!failure || asked.includes(pathname)) return exampleFetch(input, init);
     asked.push(pathname);
     return Response.json(
@@ -304,7 +355,7 @@ test("reads again what the server had no room for, and shows any other failure a
   expect(
     await screen.findByText("Could not load the agents", {}, { timeout: 3000 }),
   ).toBeTruthy();
-  expect(asked).toEqual(["/v1/spaces", "/v1/agents"]);
+  expect(asked).toEqual(["/v1/spaces", "/v1/spaces/default/agents"]);
 });
 
 test("sets how the app looks, which the device keeps", async () => {

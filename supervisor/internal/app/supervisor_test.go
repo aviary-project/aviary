@@ -1,7 +1,9 @@
 package app
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,6 +19,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"github.com/google/uuid"
 	credprovider "go.ate.dev/substrate/api/credprovider/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -33,18 +36,17 @@ import (
 	"aviary/supervisor/internal/sandbox/sandboxtest"
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/secret/secrettest"
-	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
-	"aviary/supervisor/internal/vault"
 )
 
 // The tests of this package run whole Supervisors through serveOn, with a
 // database of their own, an event log in memory and fake sandboxes in which
 // nothing runs. A test plays the runner of each turn.
 
-// atespace holds the sandboxes of the tests.
-const atespace = "aviary"
+// atespace is that of the space default, which every installation of the tests
+// has.
+const atespace = "default"
 
 // patience bounds waits for the Supervisor.
 const patience = 10 * time.Second
@@ -76,24 +78,19 @@ type installation struct {
 	// tokens checks the tokens of sandboxes, if a test lets sandboxes call
 	// the API.
 	tokens *auth.Sandboxes
-	// declared holds the Space resources, if a test declares spaces.
-	declared *declared
-	// people checks the tokens of people, if a test has callers sign in,
-	// admins match the administrators, and defaultSpace has the roles of the
-	// default space.
-	people       *auth.People
-	admins       []auth.Rule
-	defaultSpace auth.Roles
+	// making has the fake cluster whose resources the Supervisors follow, and
+	// watches how many of its kinds have been followed.
+	making  spaceSettings
+	watches func() int
+	// people checks the tokens of people, if a test has callers sign in, and
+	// admins match the administrators.
+	people *auth.People
+	admins []auth.Rule
 	// keys seal the secrets that the API takes, unless a test takes them
 	// away.
 	keys *secret.Keys
-	// userTokenHosts are the hosts that may get the users' tokens.
-	userTokenHosts []sandbox.Host
 	// cli is the client of command-line tools, if a test names one.
 	cli *v1.AuthClient
-	// defaultStore is the secret store of the default space, if a test
-	// gives it one.
-	defaultStore *vault.Store
 }
 
 // install returns an installation without Supervisors, with the harnesses
@@ -116,7 +113,8 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 		MaxFileBytes:    1 << 20,
 		UnnamedFile:     time.Hour,
 		Objects:         kept.Store(t, "s3://aviary/"),
-		Sweep:           50 * time.Millisecond,
+		// Short, as in the driver's own tests.
+		Sweep: 200 * time.Millisecond,
 
 		MaxQueuedTurnsPerSender: 100, MaxActiveSessionsPerSender: 10,
 	}
@@ -126,10 +124,16 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 	// Requests have a single place among so few connections. One that used the
 	// pool with a transaction open would wait for itself.
 	few := storetest.Open(t, database+"?pool_max_conns=3")
-	return &installation{
+	i := &installation{
 		t: t, database: database, store: few, log: memorylog.New(), retention: time.Hour,
-		service: sandboxtest.New(t), objects: kept, config: config, keys: secrettest.Keys(t),
+		service: sandboxtest.New(t), objects: kept, config: config, keys: secrettest.Keys(t), making: spaceSettings{editable: true},
 	}
+	i.cluster()
+	storetest.Space(t, few, atespace)
+	if err := i.service.CreateAtespace(t.Context(), atespace); err != nil {
+		t.Fatal(err)
+	}
+	return i
 }
 
 // supervisor is a running Supervisor and its clients.
@@ -177,18 +181,14 @@ func (i *installation) start(on ports, service sandboxes) (*supervisor, context.
 	ev := events.New(i.log, i.retention)
 	go func() {
 		callers := api.Callers{
-			Sandboxes: i.tokens, Atespace: atespace, People: i.people, Admins: i.admins, DefaultSpace: i.defaultSpace,
-			NameClaim: "preferred_username", UserTokenHosts: i.userTokenHosts, CLI: i.cli,
-		}
-		space := spaces.Spec{Roles: i.defaultSpace}
-		if i.defaultStore != nil {
-			space.SecretProvider = &spaces.SecretProvider{Vault: i.defaultStore}
+			Sandboxes: i.tokens, People: i.people, Admins: i.admins,
+			NameClaim: "preferred_username", CLI: i.cli,
 		}
 		// The tests' model providers are on the loopback address, which the
 		// installation's client refuses.
 		reach := outbound.Through("", http.DefaultTransport)
 		stopped <- runServer(ctx, handover, func(ctx context.Context, stop context.CancelCauseFunc) error {
-			return serveOn(ctx, stop, on, i.store, ev, service, i.config, i.address, nil, callers, i.declared, i.keys, space, reach)
+			return serveOn(ctx, stop, on, i.store, ev, service, i.config, i.address, nil, callers, i.making, i.keys, reach)
 		})
 	}()
 	return s, stop, stopped
@@ -202,6 +202,7 @@ func (i *installation) supervisor() *supervisor {
 
 func (i *installation) supervisorOn(on ports) *supervisor {
 	i.t.Helper()
+	following := i.watches() + len(followed)
 	s, stop, stopped := i.start(on, i.service)
 	s.stop = sync.OnceFunc(func() {
 		stop()
@@ -215,6 +216,7 @@ func (i *installation) supervisorOn(on ports) *supervisor {
 		}
 	})
 	i.t.Cleanup(s.stop)
+	eventually(i.t, "the Supervisor follows the cluster", func() bool { return i.watches() >= following })
 	return s
 }
 
@@ -308,32 +310,64 @@ func (s *supervisor) refused(status int, method, path, body string) string {
 	return refused.Code
 }
 
-// create creates a resource and returns its ID.
-func (s *supervisor) create(path, body string) string {
+// create puts what the body names into the space that it names, or else into the
+// space "default". The kind is as in the paths, such as "agents". It returns the
+// path of what it put, which is below /v1, and that of an agent below /a2a too.
+func (s *supervisor) create(kind, body string) string {
 	s.t.Helper()
-	var created struct{ ID string }
-	if status := s.request("POST", path, body, &created); status != http.StatusCreated {
-		s.t.Fatalf("POST %s %s: status %d, want 201", path, body, status)
+	return s.createAs("", kind, body)
+}
+
+func (s *supervisor) createAs(token, kind, body string) string {
+	s.t.Helper()
+	var given struct{ Space, Name string }
+	if err := json.Unmarshal([]byte(body), &given); err != nil {
+		s.t.Fatalf("%s: %v", body, err)
 	}
-	return created.ID
+	path := "/spaces/" + cmp.Or(given.Space, atespace) + "/" + kind + "/" + given.Name
+	if status, _ := s.requestAs(token, "PUT", "/v1"+path, body, nil); status != http.StatusCreated && status != http.StatusOK {
+		s.t.Fatalf("PUT /v1%s %s: status %d, want 201", path, body, status)
+	}
+	return path
 }
 
-// provider creates a provider with a key and returns its ID.
-func (s *supervisor) provider() string {
-	s.t.Helper()
-	return s.create("/v1/providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"value": "sk-a-key"}}}`)
-}
-
-// agent creates an OpenCode agent with a-model of a new provider, and returns
-// its ID. fields are more fields of the agent, as JSON members, which may
-// replace those.
+// agent puts an OpenCode agent of a new name with a-model of the provider
+// "models", and that provider with a key, and returns the agent's path as create
+// does. fields are more fields of the agent, as JSON members, which may replace
+// those.
 func (s *supervisor) agent(fields ...string) string {
 	s.t.Helper()
-	body := `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "` + s.provider() + `"`
+	return s.agentAs("", fields...)
+}
+
+func (s *supervisor) agentAs(token string, fields ...string) string {
+	s.t.Helper()
+	body := `{"name": "agent-` + strings.ToLower(rand.Text()) + `", "harness": "opencode", "model": "a-model", "provider": "models"`
 	for _, field := range fields {
 		body += ", " + field
 	}
-	return s.create("/v1/agents", body+"}")
+	body += "}"
+	var given struct{ Space string }
+	if err := json.Unmarshal([]byte(body), &given); err != nil {
+		s.t.Fatalf("%s: %v", body, err)
+	}
+	s.createAs(token, "model-providers", `{"space": "`+cmp.Or(given.Space, atespace)+`", "name": "models", "url": "https://models.example.com/v1",
+		"api_key": {"secret": {"value": "sk-a-key"}}}`)
+	return s.createAs(token, "agents", body)
+}
+
+// nameIn returns the name of what is at the path, as create returns it.
+func nameIn(path string) string { return path[strings.LastIndex(path, "/")+1:] }
+
+// idOf returns the ID that the store has for the agent at the path.
+func (i *installation) idOf(agent string) uuid.UUID {
+	i.t.Helper()
+	at := strings.Split(agent, "/")
+	kept, err := i.store.AgentNamed(i.t.Context(), i.space(at[2]).ID, at[4])
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	return kept.ID
 }
 
 // A2A.
@@ -366,7 +400,7 @@ func (s *supervisor) remoteVia(agent string, binding a2a.TransportProtocol, tran
 	if len(extensions) > 0 {
 		client.Transport = asking{strings.Join(extensions, ", "), client.Transport}
 	}
-	served := []*a2a.AgentInterface{a2a.NewAgentInterface(s.api+"/a2a/agents/"+agent, binding)}
+	served := []*a2a.AgentInterface{a2a.NewAgentInterface(s.api+"/a2a"+agent, binding)}
 	remote, err := a2aclient.NewFromEndpoints(context.Background(), served,
 		a2aclient.WithJSONRPCTransport(client), a2aclient.WithRESTTransport(client))
 	if err != nil {

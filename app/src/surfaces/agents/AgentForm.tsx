@@ -5,9 +5,15 @@ import {
 } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useId, useState } from "react";
-import type { Agent, AgentDraft, Versioned } from "../../client/api.ts";
+import {
+  type Agent,
+  type AgentDraft,
+  displayName,
+  type Versioned,
+} from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
-import { useApi, useSpace } from "../../shell/queries.ts";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import { addedBy, changedBy, changes } from "../../shell/roles.ts";
 import { Field, TextArea, TextInput } from "../../ui/Field.tsx";
 import { byName, few, finds } from "../../ui/lists.ts";
 import {
@@ -22,7 +28,9 @@ import { useSettled } from "../../ui/settled.ts";
 import { Switch } from "../../ui/Switch.tsx";
 import { providerCheckQuery } from "../space/checks.ts";
 import { Form } from "../space/Form.tsx";
+import { NameField } from "../space/NameField.tsx";
 import { providersQuery, serversQuery } from "../space/queries.ts";
+import { misnamed, nameFrom } from "../space/values.ts";
 import { AgentCard } from "./AgentCard.tsx";
 import styles from "./AgentForm.module.css";
 import { BirdPicker } from "./BirdPicker.tsx";
@@ -37,10 +45,10 @@ export function NewAgent() {
 // The agent of the address, for an editor to change, as it was read when
 // the form opened.
 export function EditAgent() {
-  const { agent } = useParams({
+  const { space, agent } = useParams({
     from: "/window/s/$space/agents/$agent/edit",
   });
-  const read = useSuspenseQuery(agentQuery(useApi(), agent)).data;
+  const read = useSuspenseQuery(agentQuery(useApi(), space, agent)).data;
   return <AgentForm key={`${agent}:${read.version}`} read={read} />;
 }
 
@@ -48,11 +56,12 @@ export function EditAgent() {
 // runs it, the model that it uses, the MCP servers that it has, whether it
 // draws surfaces, what it is told before every turn, and what to ask of it
 // for example. An agent's model is one of a provider of its space, and its
-// harness does not change. Beside the form is the agent's card, as the space
-// will have it.
+// name and its harness do not change. Beside the form is the agent's card, as
+// the space will have it.
 function AgentForm({ read }: { read?: Versioned<Agent> }) {
   // The route found the space.
   const space = useSpace()!;
+  const me = useMe();
   const api = useApi();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -62,11 +71,14 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
   const harnesses = useSuspenseQuery(harnessesQuery(api)).data;
   const agents = useSuspenseQuery(agentsQuery(api, space.name)).data;
 
-  const [name, setName] = useState(was?.name ?? "");
+  const [called_, call] = useState(was?.display_name ?? "");
+  // What people call a new agent suggests its name, until one is written.
+  const [written, setName] = useState(was?.name);
+  const name = written ?? nameFrom(called_);
   const [description, setDescription] = useState(was?.description ?? "");
   const [harness, setHarness] = useState(was?.harness ?? harnesses[0] ?? "");
   const [provider, setProvider] = useState(
-    was?.provider ?? providers[0]?.id ?? "",
+    was?.provider ?? providers[0]?.name ?? "",
   );
   const [model, setModel] = useState(was?.model ?? "");
   const [used, setUsed] = useState(was?.mcp_servers ?? []);
@@ -76,10 +88,15 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
   // What the agent was as the form opened, and what each of the others is.
   const [{ own, worn }] = useState(() => {
     const birds = plumages(agents);
-    const others = agents.filter(({ id }) => id !== was?.id);
+    const others = agents.filter(({ name }) => name !== was?.name);
     return {
       own: was && (plumageOf(was.look) ?? birds.get(was.name)),
-      worn: new Map(others.map(({ name }) => [birds.get(name)!.look, name])),
+      worn: new Map(
+        others.map((other) => [
+          birds.get(other.name)!.look,
+          displayName(other),
+        ]),
+      ),
     };
   });
   const [picked, pick] = useState<string>();
@@ -92,7 +109,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
   const bird = birdOf(settled);
   const [sought, setSought] = useState("");
   // The models that the provider lists are offered for the agent's.
-  const chosen = providers.find((other) => other.id === provider);
+  const chosen = providers.find((other) => other.name === provider);
   const check = useQuery({
     ...(chosen
       ? providerCheckQuery(api, chosen)
@@ -103,10 +120,10 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
 
   const toList = () =>
     navigate({ to: "/s/$space/agents", params: { space: space.name } });
-  const toOne = (id: string) =>
+  const toOne = (agent: string) =>
     navigate({
       to: "/s/$space/agents/$agent",
-      params: { space: space.name, agent: id },
+      params: { space: space.name, agent },
     });
   const back = (
     <Link to="/s/$space/agents" params={{ space: space.name }}>
@@ -124,23 +141,30 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
       </Notice>
     );
   }
-  if (providers.length === 0) {
+  if (!was && providers.length === 0) {
     return (
       <Notice title="No model provider">
-        <p>Connect a model provider before creating an agent.</p>
-        <Link
-          to="/s/$space/manage/providers/new"
-          params={{ space: space.name }}
-        >
-          Register a model provider
-        </Link>
+        <p>
+          Connect a model provider before creating an agent.
+          {!changes(me, space, "model_providers") &&
+            ` ${addedBy(changedBy(space, "model_providers"))}`}
+        </p>
+        {changes(me, space, "model_providers") && (
+          <Link
+            to="/s/$space/manage/providers/-/new"
+            params={{ space: space.name }}
+          >
+            Register a model provider
+          </Link>
+        )}
         {back}
       </Notice>
     );
   }
   const draft: AgentDraft = {
-    ...(!was && { space: space.name, harness }),
+    ...(!was && { harness }),
     name: name.trim(),
+    display_name: called_.trim(),
     description: description.trim(),
     instructions,
     provider,
@@ -149,31 +173,49 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
     a2ui,
     examples: examples.map((example) => example.trim()).filter(Boolean),
     // One that another client gave it stays until another is picked. The
-    // agent keeps its bird when its name changes.
+    // agent keeps the bird that the form shows, whatever others come later.
     look: (picked ?? was?.look) || birdOf(name.trim())?.look,
   };
+  // An agent can keep the provider that the space has no longer.
+  const kept = !!was && provider === was.provider;
   const wrong = {
-    name: name.trim() ? undefined : "Give a name",
+    name: was ? undefined : misnamed(name, agents),
+    provider: chosen ? undefined : "The space has no provider of this name",
     model: model.trim() ? undefined : "Give a model",
   };
   const open = was?.open_sessions ?? 0;
   // Those that the agent has come first, where they stay as they are
-  // turned on and off.
-  const had = (id: string) => (was?.mcp_servers?.includes(id) ? 0 : 1);
-  const found = servers
+  // turned on and off, and so do those that the space does not have.
+  const had = (name: string) => (was?.mcp_servers?.includes(name) ? 0 : 1);
+  const offers = [
+    ...servers.map((server) => ({
+      name: server.name,
+      where:
+        server.transport === "stdio"
+          ? [server.command, ...(server.args ?? [])].join(" ")
+          : server.url,
+    })),
+    ...(was?.mcp_servers ?? [])
+      .filter((name) => !servers.some((server) => server.name === name))
+      .map((name) => ({ name, where: "The space has none of this name" })),
+  ];
+  const found = offers
     .filter((server) => finds(sought, [server.name]))
-    .toSorted((a, b) => had(a.id) - had(b.id) || byName(a, b));
+    .toSorted((a, b) => had(a.name) - had(b.name) || byName(a, b));
   return (
     <Form
       kind="agent"
-      title={was ? was.name : "New agent"}
+      title={was ? displayName(was) : "New agent"}
       was={was}
       draft={draft}
-      valid={!wrong.name && !wrong.model && !!chosen && !!harness}
+      valid={
+        !wrong.name && (!wrong.provider || kept) && !wrong.model && !!harness
+      }
       save={async () => {
-        const saved = was
-          ? await api.replaceAgent(was.id, draft, read.version)
-          : await api.registerAgent(draft);
+        const all = api.agents(space.name);
+        const saved = await (was
+          ? all.replace(draft, read.version)
+          : all.register(draft));
         await queryClient.invalidateQueries({
           queryKey: ["agents", space.name],
         });
@@ -182,7 +224,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
       remove={
         was &&
         (async () => {
-          await api.deleteAgent(was.id);
+          await api.agents(space.name).delete(was.name, read.version);
           await queryClient.invalidateQueries({
             queryKey: ["agents", space.name],
           });
@@ -191,7 +233,10 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
       reread={
         was &&
         (() =>
-          queryClient.fetchQuery({ ...agentQuery(api, was.id), staleTime: 0 }))
+          queryClient.fetchQuery({
+            ...agentQuery(api, space.name, was.name),
+            staleTime: 0,
+          }))
       }
       toList={toList}
       toOne={toOne}
@@ -200,7 +245,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
         aside: (
           <Preview
             bird={bird}
-            name={name}
+            name={called_.trim() || name.trim()}
             description={description}
             model={model}
           />
@@ -218,37 +263,46 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
                 <Link
                   key="agent"
                   to="/s/$space/agents/$agent"
-                  params={{ space: space.name, agent: was.id }}
+                  params={{ space: space.name, agent: was.name }}
                 >
-                  {was.name}
+                  {displayName(was)}
                 </Link>,
               ]
             : []),
         ],
       }}
       // From the form of an agent that is kept, back to the agent.
-      close={was && (() => toOne(was.id))}
-      users={[]}
-      blocked={false}
+      close={was && (() => toOne(was.name))}
       removing={
         open === 0
           ? "It has no open sessions."
           : open === 1
-            ? "Its open session ends, and the session's sandbox is deleted."
-            : `Its ${open} open sessions end, and their sandboxes are deleted.`
+            ? "Its open session ends at once, with whatever runs in it, and its sandbox is deleted."
+            : `Its ${open} open sessions end at once, with whatever runs in them, and their sandboxes are deleted.`
       }
     >
       {(tried) => (
         <>
           <h2 className={styles.group}>Identity</h2>
-          <Field name="Name" wrong={tried ? wrong.name : undefined}>
+          <Field
+            name="Display name"
+            note={was ? `The agent ${was.name}, as people read it` : undefined}
+          >
             <TextInput
-              aria-invalid={(tried && !!wrong.name) || undefined}
-              placeholder="e.g. release-reviewer"
-              value={name}
-              onChange={({ currentTarget }) => setName(currentTarget.value)}
+              placeholder={was?.name ?? "e.g. Release reviewer"}
+              value={called_}
+              onChange={({ currentTarget }) => call(currentTarget.value)}
             />
           </Field>
+          {!was && (
+            <NameField
+              value={name}
+              onChange={setName}
+              wrong={tried ? wrong.name : undefined}
+              placeholder="e.g. release-reviewer"
+              note="In the agent's address and in files"
+            />
+          )}
           <Field
             name="Description"
             note="Shown to people here, and to A2A clients on its agent card"
@@ -299,11 +353,16 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
                 disabled={was !== undefined}
               />
             </Field>
-            <Field name="Model provider" group>
+            <Field name="Model provider" group wrong={wrong.provider}>
               <Select
                 label="Model provider"
                 value={provider}
-                choices={providers.map(({ id, name }) => ({ value: id, name }))}
+                choices={[
+                  ...providers.map(({ name }) => ({ value: name, name })),
+                  ...(chosen
+                    ? []
+                    : [{ value: provider, name: `${provider} (missing)` }]),
+                ]}
                 onChange={setProvider}
               />
             </Field>
@@ -312,11 +371,13 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
             name="Model"
             wrong={tried ? wrong.model : undefined}
             note={
-              check.isPending
-                ? "Loading models…"
-                : models.length > 0
-                  ? `The provider lists ${models.length === 1 ? "1 model" : `${models.length} models`}`
-                  : "The provider does not list its models: give the model's ID"
+              !chosen
+                ? "Give the model's ID"
+                : check.isPending
+                  ? "Loading models…"
+                  : models.length > 0
+                    ? `The provider lists ${models.length === 1 ? "1 model" : `${models.length} models`}`
+                    : "The provider does not list its models: give the model's ID"
             }
           >
             <TextInput
@@ -347,7 +408,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
             </div>
           )}
           <h2 className={styles.group}>Capabilities</h2>
-          {servers.length > 0 && (
+          {offers.length > 0 && (
             <Field
               name={
                 used.length === 0
@@ -361,7 +422,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
               }
               group
             >
-              {servers.length > few && (
+              {offers.length > few && (
                 <TextInput
                   aria-label="Find a server"
                   placeholder="Find a server"
@@ -376,31 +437,28 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
                   <li className={styles.none}>No matching servers</li>
                 )}
                 {found.map((server) => (
-                  <li key={server.id}>
+                  <li key={server.name}>
                     <label>
                       <input
                         type="checkbox"
-                        checked={used.includes(server.id)}
+                        checked={used.includes(server.name)}
                         onChange={({ currentTarget }) =>
                           setUsed(
                             currentTarget.checked
                               ? // In the order in which the space has them.
-                                servers
-                                  .map((other) => other.id)
+                                offers
+                                  .map(({ name }) => name)
                                   .filter(
-                                    (id) =>
-                                      id === server.id || used.includes(id),
+                                    (name) =>
+                                      name === server.name ||
+                                      used.includes(name),
                                   )
-                              : used.filter((id) => id !== server.id),
+                              : used.filter((name) => name !== server.name),
                           )
                         }
                       />
                       <span>{server.name}</span>
-                      <code>
-                        {server.transport === "stdio"
-                          ? [server.command, ...(server.args ?? [])].join(" ")
-                          : server.url}
-                      </code>
+                      <code>{server.where}</code>
                     </label>
                   </li>
                 ))}
@@ -453,7 +511,7 @@ function Preview({
     <div className={styles.preview} aria-hidden>
       <AgentCard
         look={bird?.look}
-        name={name.trim() || <span>Your agent</span>}
+        name={name || <span>Your agent</span>}
         description={description.trim()}
         model={model.trim()}
         state="awake"

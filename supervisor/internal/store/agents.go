@@ -10,74 +10,73 @@ import (
 	"aviary/supervisor/internal/store/internal/db"
 )
 
-// agentServer is the foreign key of an agent's MCP server, as the schema
-// names it.
-const agentServer = "agent_mcp_servers_mcp_server_id_fkey"
+// Agent returns the agent, also if it is deleted.
+func (s *Store) Agent(ctx context.Context, id uuid.UUID) (Agent, error) {
+	return agentFrom(s.queries.GetAgent(ctx, id))
+}
 
-// CreateAgent creates the agent. It returns ErrNoProvider if the provider of
-// its model does not exist, and ErrNoMcpServer if one of its MCP servers
-// does not.
-func (s *Store) CreateAgent(ctx context.Context, agent Agent) (Agent, error) {
+// AgentNamed returns the agent of the name in the space, or if there is none now,
+// the one that was deleted last. It returns ErrNotFound if there never was one.
+func (h holdings) AgentNamed(ctx context.Context, space uuid.UUID, name string) (Agent, error) {
+	return agentFrom(h.queries.GetAgentNamed(ctx, db.GetAgentNamedParams{SpaceID: space, Name: name}))
+}
+
+// Agents returns the agents of the space that are not deleted, in the order of
+// their names.
+func (h holdings) Agents(ctx context.Context, space uuid.UUID) ([]Agent, error) {
+	rows, err := h.queries.ListAgents(ctx, space)
+	return each(rows, err, agentFrom)
+}
+
+// PutAgent creates the agent in its space, or replaces the one of its name, but
+// not its harness.
+func (l LockedSpace) PutAgent(ctx context.Context, agent Agent) (Agent, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Agent{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Agent{}, err
-	}
-	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
-	row, err := queries.CreateAgent(ctx, db.CreateAgentParams{
-		ID: id, SpaceID: spaceOr(agent.Space), Name: agent.Name, Description: agent.Description, Harness: agent.Harness,
-		Instructions: agent.Instructions, ProviderID: agent.Provider, Model: agent.Model, A2UI: agent.A2UI,
-		Look: agent.Look, Examples: agent.Examples,
-	})
-	if err != nil {
-		return Agent{}, missing(err)
-	}
-	created, err := setServers(ctx, queries, agentFrom(row), agent.McpServers)
-	if err != nil {
-		return Agent{}, err
-	}
-	return created, tx.Commit(ctx)
+	return agentFrom(l.queries.PutAgent(ctx, db.PutAgentParams{
+		ID: id, SpaceID: agent.Space, Name: agent.Name, DisplayName: agent.DisplayName, Description: agent.Description,
+		Harness: agent.Harness, Instructions: agent.Instructions, Provider: agent.Provider, Model: agent.Model,
+		McpServers: agent.McpServers, A2UI: agent.A2UI, Look: agent.Look, Examples: agent.Examples, Declared: agent.Declared,
+	}))
 }
 
-// Agent returns the agent, also if it is deleted.
-func (s *Store) Agent(ctx context.Context, id uuid.UUID) (Agent, error) {
-	row, err := s.queries.GetAgent(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Agent{}, ErrNotFound
-	}
-	if err != nil {
-		return Agent{}, err
-	}
-	servers, err := agentServers(ctx, s.queries, id)
-	if err != nil {
-		return Agent{}, err
-	}
-	return withServers(agentFrom(row), servers[id]), nil
+// ReleaseAgent has the agent of the name in the space managed by hand, which a
+// resource declared.
+func (l LockedSpace) ReleaseAgent(ctx context.Context, space uuid.UUID, name string) error {
+	return l.queries.ReleaseAgent(ctx, db.ReleaseAgentParams{SpaceID: space, Name: name})
 }
 
-// Agents returns the agents that are not deleted, in creation order.
-func (s *Store) Agents(ctx context.Context, space uuid.UUID) ([]Agent, error) {
-	rows, err := s.queries.ListAgents(ctx, optionalID(space))
+// AgentName names an agent as clients do.
+type AgentName struct {
+	Space, Name string
+}
+
+// AgentNames returns the names of the agents, by their IDs, also of deleted ones.
+// It reads each only once, since they never change.
+func (s *Store) AgentNames(ctx context.Context, ids ...uuid.UUID) (map[uuid.UUID]AgentName, error) {
+	names := make(map[uuid.UUID]AgentName, len(ids))
+	var unknown []uuid.UUID
+	for _, id := range ids {
+		if name, known := s.names.Load(id); known {
+			names[id] = name.(AgentName)
+		} else {
+			unknown = append(unknown, id)
+		}
+	}
+	if len(unknown) == 0 {
+		return names, nil
+	}
+	rows, err := s.queries.AgentNames(ctx, unknown)
 	if err != nil {
 		return nil, err
 	}
-	agents := make([]Agent, len(rows))
-	ids := make([]uuid.UUID, len(rows))
-	for i, row := range rows {
-		agents[i], ids[i] = agentFrom(row), row.ID
+	for _, row := range rows {
+		names[row.ID] = AgentName{Space: row.Space, Name: row.Name}
+		s.names.Store(row.ID, names[row.ID])
 	}
-	servers, err := agentServers(ctx, s.queries, ids...)
-	if err != nil {
-		return nil, err
-	}
-	for i := range agents {
-		agents[i] = withServers(agents[i], servers[agents[i].ID])
-	}
-	return agents, nil
+	return names, nil
 }
 
 // OpenSessions returns the number of the sessions of each of the agents that
@@ -107,162 +106,79 @@ func (s *Store) AgentUsage(ctx context.Context, agentID uuid.UUID) (Usage, error
 	}, err
 }
 
-// ReplaceAgent replaces the agent with the same ID, but not its harness. If
-// agent.UpdatedAt is not zero, it replaces the agent only if it was last
-// updated then. It returns ErrNotFound if there is no such agent,
-// ErrAgentDeleted if it is deleted, ErrChanged if it was updated at another
-// time, ErrNoProvider if the provider of its model does not exist, and
-// ErrNoMcpServer if one of its MCP servers does not.
-func (s *Store) ReplaceAgent(ctx context.Context, agent Agent) (Agent, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Agent{}, err
-	}
-	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
-	row, err := queries.ReplaceAgent(ctx, db.ReplaceAgentParams{
-		ID: agent.ID, Name: agent.Name, Description: agent.Description, Instructions: agent.Instructions,
-		ProviderID: agent.Provider, Model: agent.Model, A2UI: agent.A2UI, Look: agent.Look, Examples: agent.Examples,
-		IfUpdatedAt: optionalTime(agent.UpdatedAt),
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		if err := tx.Rollback(ctx); err != nil {
-			return Agent{}, err
-		}
-		had, err := s.Agent(ctx, agent.ID)
-		switch {
-		case err != nil:
-			return Agent{}, err
-		case had.DeletedAt != nil:
-			return Agent{}, ErrAgentDeleted
-		}
-		return Agent{}, ErrChanged
-	}
-	if err != nil {
-		return Agent{}, missing(err)
-	}
-	replaced, err := setServers(ctx, queries, agentFrom(row), agent.McpServers)
-	if err != nil {
-		return Agent{}, err
-	}
-	return replaced, tx.Commit(ctx)
+// DeleteAgent deletes the agent of the name in the space: from now on it is not
+// listed, takes no session and no message, and leaves its name to another.
+// EmptyAgent then ends its sessions.
+func (l LockedSpace) DeleteAgent(ctx context.Context, space uuid.UUID, name string) error {
+	return l.queries.DeleteAgent(ctx, db.DeleteAgentParams{SpaceID: space, Name: name})
 }
 
-// DeleteAgent marks the agent as deleted and ends its sessions that have not
-// ended, with the reason EndAgentDeleted. It returns the agent and the sessions that it ended,
-// including their sandboxes. An agent that is
-// already deleted is returned unchanged, without sessions. DeleteAgent
-// returns ErrNotFound if there is no such agent, and ErrSessionBusy if a turn
-// of one of its sessions has not ended.
-func (s *Store) DeleteAgent(ctx context.Context, id uuid.UUID) (Agent, []Session, error) {
+// DeletedAgents returns the deleted agents that may have sessions that have
+// not ended.
+func (s *Store) DeletedAgents(ctx context.Context) ([]uuid.UUID, error) {
+	return s.queries.DeletedAgents(ctx)
+}
+
+// UnfinishedTurnsOfAgent returns the unfinished turns in the agent's sessions
+// that nobody has asked to stop.
+func (s *Store) UnfinishedTurnsOfAgent(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
+	return s.queries.UnfinishedTurnsOfAgent(ctx, id)
+}
+
+// EmptyAgent ends the sessions of the deleted agent that have no unfinished
+// turn, with the reason EndAgentDeleted, and returns them with their
+// sandboxes. Once none is left, the agent is no longer among DeletedAgents.
+// EmptyAgent leaves an agent that is not deleted alone.
+func (s *Store) EmptyAgent(ctx context.Context, id uuid.UUID) ([]Session, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return Agent{}, nil, err
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
-	// Lock the agent, then its sessions, before checking their turns: a
-	// concurrent session or message either is there by then, or finds the
-	// agent deleted and the session ended.
+	// Lock the agent, then its sessions, before looking at their turns: a
+	// session or a message on its way is there by then, or finds the agent
+	// deleted.
 	row, err := queries.LockAgent(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Agent{}, nil, ErrNotFound
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (row.DeletedAt == nil || row.EmptiedAt != nil) {
+		return nil, nil
 	}
 	if err != nil {
-		return Agent{}, nil, err
-	}
-	servers, err := agentServers(ctx, queries, id)
-	if err != nil {
-		return Agent{}, nil, err
-	}
-	if row.DeletedAt != nil {
-		return withServers(agentFrom(row), servers[id]), nil, nil
+		return nil, err
 	}
 	if _, err := queries.LockAgentSessions(ctx, id); err != nil {
-		return Agent{}, nil, err
-	}
-	busy, err := queries.IsAgentBusy(ctx, id)
-	if err != nil {
-		return Agent{}, nil, err
-	}
-	if busy {
-		return Agent{}, nil, ErrSessionBusy
+		return nil, err
 	}
 	rows, err := queries.EndAgentSessions(ctx, id)
 	if err != nil {
-		return Agent{}, nil, err
+		return nil, err
 	}
-	if row, err = queries.DeleteAgent(ctx, id); err != nil {
-		return Agent{}, nil, err
+	if err := queries.EmptyAgent(ctx, id); err != nil {
+		return nil, err
 	}
 	ended := make([]Session, len(rows))
 	for i, row := range rows {
 		ended[i] = sessionFrom(row)
 	}
-	return withServers(agentFrom(row), servers[id]), ended, tx.Commit(ctx)
+	return ended, tx.Commit(ctx)
 }
 
-// missing returns ErrNoProvider or ErrNoMcpServer for the error of a
-// statement that names a provider or an MCP server that does not exist, and
-// any other error as it is.
-func missing(err error) error {
-	switch {
-	case violates(err, agentsProvider):
-		return ErrNoProvider
-	case violates(err, agentServer):
-		return ErrNoMcpServer
+func agentFrom(row db.Agent, err error) (Agent, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Agent{}, ErrNotFound
 	}
-	return err
-}
-
-// setServers makes servers the agent's MCP servers, and returns the agent
-// with them in the order of the servers.
-func setServers(ctx context.Context, queries *db.Queries, agent Agent, servers []uuid.UUID) (Agent, error) {
-	if err := queries.ClearAgentMcpServers(ctx, agent.ID); err != nil {
-		return Agent{}, err
-	}
-	for _, server := range servers {
-		err := queries.AddAgentMcpServer(ctx, db.AddAgentMcpServerParams{AgentID: agent.ID, McpServerID: server})
-		if err != nil {
-			return Agent{}, missing(err)
-		}
-	}
-	kept, err := agentServers(ctx, queries, agent.ID)
-	return withServers(agent, kept[agent.ID]), err
-}
-
-// agentServers returns the MCP servers of the agents, keyed by agent ID, in
-// the order of the servers.
-func agentServers(ctx context.Context, queries *db.Queries, agentIDs ...uuid.UUID) (map[uuid.UUID][]McpServerName, error) {
-	rows, err := queries.ListAgentMcpServers(ctx, agentIDs)
-	if err != nil {
-		return nil, err
-	}
-	servers := map[uuid.UUID][]McpServerName{}
-	for _, row := range rows {
-		servers[row.AgentID] = append(servers[row.AgentID], McpServerName{ID: row.McpServerID, Name: row.Name})
-	}
-	return servers, nil
-}
-
-// withServers returns the agent with the MCP servers.
-func withServers(agent Agent, servers []McpServerName) Agent {
-	agent.McpServers, agent.McpServerNames = nil, nil
-	for _, server := range servers {
-		agent.McpServers = append(agent.McpServers, server.ID)
-		agent.McpServerNames = append(agent.McpServerNames, server.Name)
-	}
-	return agent
-}
-
-func agentFrom(row db.Agent) Agent {
-	agent := Agent{
-		ID: row.ID, Space: row.SpaceID, Name: row.Name, Description: row.Description, Harness: row.Harness,
-		Instructions: row.Instructions, Model: row.Model, A2UI: row.A2UI, Look: row.Look, Examples: row.Examples,
+	return Agent{
+		ID: row.ID, Space: row.SpaceID, Name: row.Name, DisplayName: row.DisplayName, Description: row.Description,
+		Harness: row.Harness, Instructions: row.Instructions, Provider: row.Provider, Model: row.Model,
+		McpServers: some(row.McpServers), A2UI: row.A2UI, Look: row.Look, Examples: some(row.Examples), Declared: row.Declared,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, DeletedAt: row.DeletedAt,
+	}, err
+}
+
+// some returns the items, or nil if there are none.
+func some[T any](items []T) []T {
+	if len(items) == 0 {
+		return nil
 	}
-	if row.ProviderID != nil {
-		agent.Provider = *row.ProviderID
-	}
-	return agent
+	return items
 }

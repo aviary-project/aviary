@@ -380,7 +380,7 @@ func TestTurnCheckpointNotices(t *testing.T) {
 		}
 	}
 	// The next notification bounds the silent writes without a sleep.
-	expect(st.provider().ID)
+	expect(st.agentOf("opencode").ID)
 	st.request(id, writer, "approval.requested", `{"id":"1"}`)
 	expect(session)
 	if _, _, err := st.CancelTurn(ctx, id, store.Person{}, ""); err != nil {
@@ -581,11 +581,8 @@ func TestQuarantineRevokesTurnAccess(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	session := st.session()
-	server, err := st.CreateMcpServer(ctx, store.McpServer{Name: "tools", Transport: store.TransportHTTP, URL: "https://tools.example.com"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.SetSessionMcpServer(ctx, session, server.ID, true); err != nil {
+	storetest.Put(t, st.Store, store.LockedSpace.PutMcpServer, store.McpServer{Space: st.space, Name: "tools", Transport: store.TransportHTTP, URL: "https://tools.example.com"})
+	if err := st.SetSessionMcpServer(ctx, session, "tools", true); err != nil {
 		t.Fatal(err)
 	}
 	other := st.another()
@@ -593,7 +590,7 @@ func TestQuarantineRevokesTurnAccess(t *testing.T) {
 		t.Helper()
 		_, a2a := other.SandboxCaller(ctx, session)
 		_, _, provider := other.RunningProvider(ctx, session)
-		_, _, mcp := other.RunningMcpServer(ctx, session, server.ID)
+		_, _, mcp := other.RunningMcpServer(ctx, session, "tools")
 		if !errors.Is(a2a, want) || !errors.Is(provider, want) || !errors.Is(mcp, want) {
 			t.Fatalf("%s: A2A %v, provider %v, MCP %v, want %v", phase, a2a, provider, mcp, want)
 		}

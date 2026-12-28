@@ -76,14 +76,13 @@ func TestARunnerIsGivenATurn(t *testing.T) {
 	ctx := context.Background()
 	s, runner := running(t)
 	first := testOwner()
-	remote, local := uuid.New(), uuid.New()
 	start := Turn{
 		Prompt:       []json.RawMessage{json.RawMessage(`{"type": "text", "text": "hello"}`)},
 		Instructions: "be kind",
 		Environment:  map[string]string{"AVIARY_LLM_MODEL": "a-model"},
 		McpServers: []McpServer{
-			{ID: remote, Name: "docs", Transport: "http", URL: "https://mcp.example.com/mcp", Headers: []McpHeader{{Name: "x-key", Value: "k"}}},
-			{ID: local, Name: "files", Transport: "stdio", Command: "npx", Args: []string{"-y", "files"}, Env: map[string]string{"ROOT": "/home"}},
+			{Name: "docs", Transport: "http", URL: "https://mcp.example.com/mcp", Headers: []McpHeader{{Name: "x-key", Value: "k"}}},
+			{Name: "files", Transport: "stdio", Command: "npx", Args: []string{"-y", "files"}, Env: map[string]string{"ROOT": "/home"}},
 		},
 	}
 	held, err := runner.Prepare(ctx, first, start)
@@ -98,11 +97,11 @@ func TestARunnerIsGivenATurn(t *testing.T) {
 		turn.Environment["AVIARY_LLM_MODEL"] != "a-model" || len(turn.McpServers) != 2 {
 		t.Fatalf("runner got %+v", turn)
 	}
-	if got := turn.McpServers[0]; got.ID != remote.String() || got.Name != "docs" || got.Transport != "http" ||
+	if got := turn.McpServers[0]; got.Name != "docs" || got.Transport != "http" ||
 		got.URL != "https://mcp.example.com/mcp" || len(got.Headers) != 1 || got.Headers[0].Name != "x-key" || got.Command != "" {
 		t.Errorf("runner got the server %+v", got)
 	}
-	if got := turn.McpServers[1]; got.ID != local.String() || got.Transport != "stdio" || got.Command != "npx" ||
+	if got := turn.McpServers[1]; got.Name != "files" || got.Transport != "stdio" || got.Command != "npx" ||
 		len(got.Args) != 2 || got.Env["ROOT"] != "/home" || got.URL != "" {
 		t.Errorf("runner got the server %+v", got)
 	}

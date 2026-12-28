@@ -1,14 +1,15 @@
 // @vitest-environment node
 import { expect, test, vi } from "vitest";
-import { Api, ApiError, fresh, titleOf, together } from "./api.ts";
+import { agentPath, Api, ApiError, fresh, titleOf, together } from "./api.ts";
 
 // answering is a fetch that answers every request with the response, and
 // keeps the requests that it got.
-function answering(respond: () => Response) {
+function answering(respond: (request: Request) => Response) {
   const requests: Request[] = [];
   const send: typeof fetch = async (input, init) => {
-    requests.push(new Request(input, init));
-    return respond();
+    const request = new Request(input, init);
+    requests.push(request);
+    return respond(request);
   };
   return { send, requests };
 }
@@ -51,28 +52,26 @@ test("lists the spaces", async () => {
     { name: "team-a", created_at: "2026-12-01T09:00:00Z", role: "editor" },
   ];
   const { send } = answering(() => Response.json({ spaces }));
-  expect(await new Api("http://api.test", send).spaces()).toEqual(spaces);
+  expect(await new Api("http://api.test", send).spaces()).toEqual({ spaces });
 });
 
 test("lists the agents of a space", async () => {
   const agents = [
     {
-      id: "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
       space: "team a",
       name: "reviewer",
       harness: "codex",
-      provider: "0193a8b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
+      provider: "models",
       model: "gpt-5.2",
       created_at: "2026-12-01T09:00:00Z",
       updated_at: "2026-12-01T09:00:00Z",
     },
   ];
   const { send, requests } = answering(() => Response.json({ agents }));
-  expect(await new Api("http://api.test", send).agents("team a")).toEqual(
-    agents,
-  );
+  const api = new Api("http://api.test", send);
+  expect(await api.agents("team a").list()).toEqual(agents);
   expect(requests.map((request) => request.url)).toEqual([
-    "http://api.test/v1/agents?space=team+a",
+    "http://api.test/v1/spaces/team%20a/agents",
   ]);
 });
 
@@ -80,7 +79,8 @@ test("lists the sessions of a space a page at a time", async () => {
   const sessions = [
     {
       id: "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
-      agent_id: "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+      space: "default",
+      agent: "reviewer",
       title: "Clean the build.",
       created_at: "2026-12-01T09:00:01Z",
       active_at: "2026-12-01T09:00:12.48Z",
@@ -108,7 +108,8 @@ test("passes literal search text, repeated statuses and the response filter befo
   const before = {
     id: "last",
     active_at: "2026-12-15T11:00:00Z",
-    agent_id: "review",
+    space: "team a",
+    agent: "review",
     title: "Review the queue",
     created_at: "2026-12-15T10:00:00Z",
   };
@@ -183,7 +184,7 @@ test("reads what is now, what was asked in a period and the latest twenty sessio
   const sessions = [
     {
       id: "a",
-      agent_id: "reviewer",
+      agent: "reviewer",
       active_at: since,
       status: "waiting",
       needs_response: true,
@@ -267,21 +268,18 @@ test("gives a session a title", async () => {
 });
 
 test("lists the MCP servers of a space, and turns them on and off for a session", async () => {
-  const servers = [{ id: "a-server", space: "team a", name: "search" }];
-  const session = { id: "a-session", agent_id: "an-agent" };
+  const servers = [{ space: "team a", name: "search" }];
+  const session = { id: "a-session", space: "team a", agent: "an-agent" };
   const answers = [
     Response.json({ mcp_servers: servers }),
-    Response.json({
-      ...session,
-      mcp_servers: [{ id: "a-server", name: "search" }],
-    }),
+    Response.json({ ...session, mcp_servers: ["search"] }),
     Response.json(session),
   ];
   const { send, requests } = answering(() => answers.shift()!);
   const api = new Api("http://api.test", send);
-  expect(await api.mcpServers("team a")).toEqual(servers);
-  expect(await api.serve("a-session", "a-server", true)).toMatchObject({
-    mcp_servers: [{ id: "a-server", name: "search" }],
+  expect(await api.mcpServers("team a").list()).toEqual(servers);
+  expect(await api.serve("a-session", "search", true)).toMatchObject({
+    mcp_servers: ["search"],
   });
   // Its agent's again.
   expect(await api.serveAgents("a-session")).toEqual(session);
@@ -291,212 +289,165 @@ test("lists the MCP servers of a space, and turns them on and off for a session"
       new URL(url).pathname + new URL(url).search,
     ]),
   ).toEqual([
-    ["GET", "/v1/mcp-servers?space=team+a"],
-    ["PUT", "/v1/sessions/a-session/mcp-servers/a-server"],
+    ["GET", "/v1/spaces/team%20a/mcp-servers"],
+    ["PUT", "/v1/sessions/a-session/mcp-servers/search"],
     ["DELETE", "/v1/sessions/a-session/mcp-servers"],
   ]);
   expect(await requests[1]!.json()).toEqual({ enabled: true });
 });
 
-test("lists the model providers of a space, and checks its secret store", async () => {
+test("lists the model providers and the secret stores of a space, and checks a store", async () => {
   const providers = [
     {
-      id: "0193a8b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
       space: "team a",
       name: "models",
       url: "https://api.openai.com/v1",
       headers: [{ name: "x-team", value: "a" }],
-      api_key: { secret: { key: "openai" } },
+      api_key: { store_ref: { name: "vault", key: "openai" } },
       created_at: "2026-12-01T09:00:00Z",
       updated_at: "2026-12-01T09:00:00Z",
     },
   ];
-  const listing = answering(() => Response.json({ providers }));
+  const listing = answering(() =>
+    Response.json({ model_providers: providers }),
+  );
   expect(
-    await new Api("http://api.test", listing.send).providers("team a"),
+    await new Api("http://api.test", listing.send).providers("team a").list(),
   ).toEqual(providers);
   expect(listing.requests[0]!.url).toBe(
-    "http://api.test/v1/providers?space=team+a",
+    "http://api.test/v1/spaces/team%20a/model-providers",
+  );
+
+  const secret_stores = [
+    {
+      name: "vault",
+      vault: { address: "https://vault.test", mount: "secret", path: "team" },
+      created_at: "2026-12-01T09:00:00Z",
+      updated_at: "2026-12-01T09:00:00Z",
+    },
+  ];
+  const stores = answering(() => Response.json({ secret_stores }));
+  expect(
+    await new Api("http://api.test", stores.send).secretStores("team a").list(),
+  ).toEqual(secret_stores);
+  expect(stores.requests[0]!.url).toBe(
+    "http://api.test/v1/spaces/team%20a/secret-stores",
   );
 
   const check = { reached: true, keys: [{ key: "openai", present: false }] };
   const checking = answering(() => Response.json(check));
   expect(
-    await new Api("http://api.test", checking.send).checkStore("team a"),
+    await new Api("http://api.test", checking.send)
+      .secretStores("team a")
+      .check("vault"),
   ).toEqual(check);
   const [request] = checking.requests;
   expect(request!.method).toBe("POST");
   expect(request!.url).toBe(
-    "http://api.test/v1/spaces/team%20a/secret-store/check",
+    "http://api.test/v1/spaces/team%20a/secret-stores/vault/check",
   );
 });
 
-test("reads a provider with its version, and replaces it only if no one has since", async () => {
+test("reads what a space holds with its version, and replaces it only if no one has since", async () => {
   const provider = {
-    id: "0193a8b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
-    space: "default",
+    space: "team a",
     name: "models",
     url: "https://api.openai.com/v1",
     created_at: "2026-12-01T09:00:00Z",
     updated_at: "2026-12-01T09:00:00Z",
   };
+  const at = "http://api.test/v1/spaces/team%20a/model-providers/models";
   const reading = answering(() =>
     Response.json(provider, { headers: { etag: '"1796115600000000"' } }),
   );
-  const read = await new Api("http://api.test", reading.send).provider(
-    provider.id,
-  );
+  const read = await new Api("http://api.test", reading.send)
+    .providers("team a")
+    .read("models");
   expect(read).toEqual({ value: provider, version: '"1796115600000000"' });
+  expect(reading.requests[0]!.url).toBe(at);
 
   const draft = { name: "models", url: "https://api.openai.com/v1" };
   const replacing = answering(() => Response.json(provider));
-  await new Api("http://api.test", replacing.send).replaceProvider(
-    provider.id,
-    draft,
-    read.version,
-  );
+  await new Api("http://api.test", replacing.send)
+    .providers("team a")
+    .replace(draft, read.version);
   const [replaced] = replacing.requests;
   expect(replaced!.method).toBe("PUT");
-  expect(replaced!.url).toBe(`http://api.test/v1/providers/${provider.id}`);
+  expect(replaced!.url).toBe(at);
   expect(replaced!.headers.get("if-match")).toBe('"1796115600000000"');
+  expect(replaced!.headers.get("if-none-match")).toBeNull();
   expect(await replaced!.json()).toEqual(draft);
 
   const refusing = answering(() =>
     Response.json(
-      { code: "changed", message: "the provider was changed" },
+      { code: "changed", message: "it changed since you read it" },
       { status: 412 },
     ),
   );
   await expect(
-    new Api("http://api.test", refusing.send).replaceProvider(
-      provider.id,
-      draft,
-      '"1"',
-    ),
+    new Api("http://api.test", refusing.send)
+      .providers("team a")
+      .replace(draft, '"1"'),
   ).rejects.toMatchObject({ status: 412, code: "changed" });
 });
 
-test("registers, checks and deletes a provider", async () => {
-  const draft = {
-    space: "team-a",
+test("registers, checks and deletes what a space holds", async () => {
+  const sending = answering((request) =>
+    request.method === "DELETE"
+      ? // An answer without content.
+        new Response(null, { status: 204 })
+      : Response.json({ reached: true, status: 200, models: ["gpt-5.2"] }),
+  );
+  const api = new Api("http://api.test", sending.send);
+  const provider = {
     name: "models",
     url: "https://api.openai.com/v1",
     api_key: { secret: { value: "sk-1" } },
   };
-  const registering = answering(() =>
-    Response.json({ id: "p", ...draft }, { status: 201 }),
-  );
-  await new Api("http://api.test", registering.send).registerProvider(draft);
-  expect(registering.requests[0]!.method).toBe("POST");
-  expect(registering.requests[0]!.url).toBe("http://api.test/v1/providers");
-  expect(await registering.requests[0]!.json()).toEqual(draft);
-
-  const check = { reached: true, status: 200, models: ["gpt-5.2"] };
-  const checking = answering(() => Response.json(check));
-  expect(
-    await new Api("http://api.test", checking.send).checkProvider({
-      ...draft,
-      id: "p",
-    }),
-  ).toEqual(check);
-  expect(checking.requests[0]!.url).toBe("http://api.test/v1/providers/check");
-  expect(await checking.requests[0]!.json()).toMatchObject({ id: "p" });
-
-  // An answer without content.
-  const deleting = answering(() => new Response(null, { status: 204 }));
-  expect(
-    await new Api("http://api.test", deleting.send).deleteProvider("p"),
-  ).toBeUndefined();
-  expect(deleting.requests[0]!.method).toBe("DELETE");
-});
-
-test("reads, registers, replaces, checks and deletes an MCP server", async () => {
-  const server = {
-    id: "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c",
-    space: "default",
-    name: "search",
-    transport: "http",
-    url: "https://mcp.example.com/mcp",
-  };
-  const reading = answering(() =>
-    Response.json(server, { headers: { etag: '"7"' } }),
-  );
-  expect(
-    await new Api("http://api.test", reading.send).mcpServer(server.id),
-  ).toEqual({ value: server, version: '"7"' });
-  expect(reading.requests[0]!.url).toBe(
-    `http://api.test/v1/mcp-servers/${server.id}`,
-  );
-
-  const draft = { name: "shell", transport: "stdio", command: "uvx" };
-  const sending = answering(() => Response.json({ id: "s", ...draft }));
-  const api = new Api("http://api.test", sending.send);
-  await api.registerMcpServer(draft);
-  await api.replaceMcpServer("s", draft, '"7"');
-  await api.checkMcpServer({ ...server, id: server.id });
+  await api.providers("team-a").register(provider);
+  expect(await api.providers("team-a").checkDraft(provider)).toEqual({
+    reached: true,
+    status: 200,
+    models: ["gpt-5.2"],
+  });
+  expect(await api.providers("team-a").delete("models")).toBeUndefined();
+  const server = { name: "shell", transport: "stdio", command: "uvx" };
+  await api.mcpServers("team-a").register(server);
+  await api.mcpServers("team-a").checkDraft(server);
+  await api.mcpServers("team-a").check("shell");
+  const agent = { name: "reviewer", provider: "models", model: "gpt-5.2" };
+  await api.agents("team-a").register({ ...agent, harness: "codex" });
+  await api.agents("team-a").delete("reviewer");
   expect(
     sending.requests.map(
       ({ method, url }) => `${method} ${new URL(url).pathname}`,
     ),
   ).toEqual([
-    "POST /v1/mcp-servers",
-    "PUT /v1/mcp-servers/s",
-    "POST /v1/mcp-servers/check",
+    "PUT /v1/spaces/team-a/model-providers/models",
+    "POST /v1/spaces/team-a/model-providers/check",
+    "DELETE /v1/spaces/team-a/model-providers/models",
+    "PUT /v1/spaces/team-a/mcp-servers/shell",
+    "POST /v1/spaces/team-a/mcp-servers/check",
+    "POST /v1/spaces/team-a/mcp-servers/shell/check",
+    "PUT /v1/spaces/team-a/agents/reviewer",
+    "DELETE /v1/spaces/team-a/agents/reviewer",
   ]);
-  expect(sending.requests[1]!.headers.get("if-match")).toBe('"7"');
-
-  const deleting = answering(() => new Response(null, { status: 204 }));
-  await new Api("http://api.test", deleting.send).deleteMcpServer("s");
-  expect(deleting.requests[0]!.method).toBe("DELETE");
+  // One is registered only if the space has none of the name.
+  expect(
+    sending.requests.map(({ headers }) => headers.get("if-none-match")),
+  ).toEqual(["*", null, null, "*", null, null, "*", null]);
+  expect(await sending.requests[0]!.json()).toEqual(provider);
 });
 
-test("lists the harnesses, and reads, registers, replaces and deletes an agent", async () => {
+test("lists the harnesses, and tells where an agent is called over A2A", async () => {
   const listing = answering(() =>
     Response.json({ harnesses: [{ name: "codex" }, { name: "opencode" }] }),
   );
-  expect(await new Api("http://api.test", listing.send).harnesses()).toEqual([
-    "codex",
-    "opencode",
-  ]);
-
-  const agent = {
-    id: "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
-    space: "default",
-    name: "reviewer",
-    harness: "codex",
-    provider: "p",
-    model: "gpt-5.2",
-    usage: { total_tokens: 51200 },
-    created_at: "2026-12-01T09:00:00Z",
-    updated_at: "2026-12-01T09:00:00Z",
-  };
-  const reading = answering(() =>
-    Response.json(agent, { headers: { etag: '"9"' } }),
-  );
+  const api = new Api("http://api.test", listing.send);
+  expect(await api.harnesses()).toEqual(["codex", "opencode"]);
   expect(
-    await new Api("http://api.test", reading.send).agent(agent.id),
-  ).toEqual({ value: agent, version: '"9"' });
-
-  const draft = { name: "reviewer", provider: "p", model: "gpt-5.2" };
-  const sending = answering(() => Response.json(agent));
-  const api = new Api("http://api.test", sending.send);
-  await api.registerAgent({ ...draft, space: "default", harness: "codex" });
-  await api.replaceAgent(agent.id, draft, '"9"');
-  expect(
-    sending.requests.map(
-      ({ method, url }) => `${method} ${new URL(url).pathname}`,
-    ),
-  ).toEqual(["POST /v1/agents", `PUT /v1/agents/${agent.id}`]);
-  expect(sending.requests[1]!.headers.get("if-match")).toBe('"9"');
-  expect(await sending.requests[1]!.json()).toEqual(draft);
-
-  const deleting = answering(() => new Response(null, { status: 204 }));
-  await new Api("http://api.test", deleting.send).deleteAgent(agent.id);
-  expect(deleting.requests[0]!.method).toBe("DELETE");
-  // Where the agent is called over A2A.
-  expect(api.agentAddress(agent.id)).toBe(
-    `http://api.test/a2a/agents/${agent.id}`,
-  );
+    api.agentAddress(agentPath({ space: "team-a", agent: "reviewer" })),
+  ).toBe("http://api.test/a2a/spaces/team-a/agents/reviewer");
 });
 
 test("uploads a file for a message to an agent, and reads a file back", async () => {
@@ -527,10 +478,13 @@ test("uploads a file for a message to an agent, and reads a file back", async ()
   const file = new File(["a,b\n1,2\n"], "sales report.csv", {
     type: "text/csv",
   });
-  expect(await api.upload("an-agent", file)).toEqual(kept);
+  const agent = agentPath({ space: "team-a", agent: "an-agent" });
+  expect(await api.upload(agent, file)).toEqual(kept);
   const [upload] = requests;
   expect(upload!.method).toBe("POST");
-  expect(new URL(upload!.url).pathname).toBe("/v1/agents/an-agent/files");
+  expect(new URL(upload!.url).pathname).toBe(
+    "/v1/spaces/team-a/agents/an-agent/files",
+  );
   expect(new URL(upload!.url).searchParams.get("name")).toBe(
     "sales report.csv",
   );
@@ -551,7 +505,12 @@ test("uploads a file for a message to an agent, and reads a file back", async ()
 });
 
 test("follows the events of a session, from the last that a stream before told", async () => {
-  const session = { id: "a-session", agent_id: "an-agent", sandbox: "awake" };
+  const session = {
+    id: "a-session",
+    space: "team-a",
+    agent: "an-agent",
+    sandbox: "awake",
+  };
   const { send, requests } = answering(
     () =>
       new Response(
@@ -623,10 +582,11 @@ test("ends a session, or says why the API did not", async () => {
 test("lists the sessions of an agent that were active last", async () => {
   const { send, requests } = answering(() => Response.json({ sessions: [] }));
   const api = new Api("http://api.test", send);
-  expect(await api.recent("an-agent", true)).toEqual([]);
+  const agent = agentPath({ space: "team-a", agent: "an-agent" });
+  expect(await api.recent(agent, true)).toEqual([]);
   const url = new URL(requests[0]!.url);
   expect(url.pathname + url.search).toBe(
-    "/v1/agents/an-agent/sessions?order=active&limit=5&ended=false&called=false&mine=true",
+    "/v1/spaces/team-a/agents/an-agent/sessions?order=active&limit=5&ended=false&called=false&mine=true",
   );
 });
 
@@ -753,7 +713,7 @@ test("reads anything again when the API has no room, and for no other reason", a
     // Those that a few are read at once of are read again sooner, and once more.
     const reads: [tries: number, (api: Api) => Promise<unknown>][] = [
       [4, (api) => api.spaces()],
-      [4, (api) => api.provider("p")],
+      [4, (api) => api.providers("s").read("p")],
       [4, (api) => api.file("s", "a.txt")],
       [5, (api) => api.body("/v1/sessions/s/turns/t", ref)],
       [5, (api) => api.read("/v1/files/f")],

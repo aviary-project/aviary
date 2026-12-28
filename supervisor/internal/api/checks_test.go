@@ -1,6 +1,10 @@
 package api
 
-import "testing"
+import (
+	"testing"
+
+	"aviary/supervisor/internal/outbound"
+)
 
 // What an endpoint said as it refused is the message of its error, as the
 // APIs of models, gateways and MCP servers give it, or the first line of its
@@ -28,7 +32,7 @@ func TestRefusals(t *testing.T) {
 	for i := range long {
 		long[i] = 'a'
 	}
-	if got := []rune(refusalOf(long)); len(got) != maxSaid || got[len(got)-1] != '…' {
+	if got := []rune(refusalOf(long)); len(got) != outbound.MaxLine || got[len(got)-1] != '…' {
 		t.Errorf("a long refusal is told as %d characters", len(got))
 	}
 }
