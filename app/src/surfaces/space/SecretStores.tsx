@@ -64,7 +64,7 @@ import {
   valueOf,
   wrongWith,
 } from "./values.ts";
-import { Facts, View } from "./View.tsx";
+import { Facts, Kept, View } from "./View.tsx";
 
 // The secret stores of a space: each with where it is, how many of its keys the
 // space's model providers and MCP servers name, and for the space's editors, who
@@ -272,6 +272,10 @@ function StoreView({ store }: { store: SecretStore }) {
       <dt>Path</dt>
       <dd>
         <code>{store.vault.path}</code>
+      </dd>
+      <dt>Token</dt>
+      <dd>
+        <Kept value={store.vault.token} />
       </dd>
     </View>
   );

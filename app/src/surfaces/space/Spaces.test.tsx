@@ -15,7 +15,7 @@ import {
   spaces,
 } from "../../example/installation.ts";
 import type { Fetch } from "../../platform/platform.ts";
-import { hold, open, rows } from "../../testing.tsx";
+import { hold, open } from "../../testing.tsx";
 
 const spaceOf = (name: string): Space =>
   spaces.find((space) => space.name === name)!;
@@ -208,24 +208,25 @@ test.each([
 
 test("shows what resources declare, and does not have it changed by hand", async () => {
   const user = userEvent.setup();
-  const provider = providers.find(
-    ({ space, name }) => space === "payments" && name === "openai",
-  )!;
-  provider.declared = true;
   open("/s/payments/manage/providers");
   const list = await screen.findByRole("region", { name: "Model providers" });
   expect(
     within(list)
       .getAllByRole("img", { name: "Declared by its ModelProvider resource" })
       .map((mark) => mark.closest('[role="row"]')!),
-  ).toEqual([rows(list).at(-1)]);
+  ).toEqual([
+    within(list).getByRole("link", { name: "company" }).closest('[role="row"]'),
+  ]);
   // The others are still there to change.
   expect(within(list).getByRole("link", { name: "New provider" })).toBeTruthy();
-  await user.click(within(list).getByRole("link", { name: "openai" }));
-  const one = await screen.findByRole("region", { name: "openai" });
+  await user.click(within(list).getByRole("link", { name: "company" }));
+  const one = await screen.findByRole("region", { name: "company" });
   expect(
     within(one).getByText("Changed by").nextElementSibling!.textContent,
   ).toBe("Its ModelProvider resource");
+  expect(within(one).getByText("Key").nextElementSibling!.textContent).toBe(
+    "Kubernetes Secret · company-models/key",
+  );
   expect(within(one).queryByRole("textbox")).toBeNull();
   expect(within(one).queryByRole("button", { name: "Delete" })).toBeNull();
 });

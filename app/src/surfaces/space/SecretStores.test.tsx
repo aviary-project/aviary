@@ -177,3 +177,12 @@ test("asks for the token of a store that a resource declared before, with its to
   await user.click(within(store).getByRole("button", { name: "Save" }));
   expect(await within(store).findByText("Give a value")).toBeTruthy();
 });
+
+test("tells which Kubernetes Secret has the token of a store that a resource declares", async () => {
+  open("/s/payments/manage/secret-stores/company");
+  const store = await screen.findByRole("region", { name: "company" });
+  expect(within(store).getByText("Token").nextElementSibling!.textContent).toBe(
+    "Kubernetes Secret · vault-token/token",
+  );
+  expect(within(store).queryByRole("textbox")).toBeNull();
+});

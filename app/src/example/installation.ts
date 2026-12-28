@@ -9,6 +9,7 @@ import {
   type Provider,
   type SecretStore,
   type Space,
+  type Value,
 } from "../client/api.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { issuer } from "./provider.ts";
@@ -67,18 +68,31 @@ export const accessRules: (AccessRule & { space: string })[] = spaces.flatMap(
 // One has another besides.
 export const secretStores: (SecretStore & { space: string })[] = [
   storeAt("payments", "vault"),
+  // A resource declares it, with its token in a Kubernetes Secret.
+  storeAt("payments", "company", "shared/models", {
+    declared: true,
+    token: { secret_ref: { name: "vault-token", key: "token" } },
+  }),
   storeAt("platform", "shared", "shared/models"),
   storeAt("platform", "vault"),
   storeAt("support", "vault"),
 ];
 
-function storeAt(space: string, name: string, path = `${space}/aviary`) {
+function storeAt(
+  space: string,
+  name: string,
+  path = `${space}/aviary`,
+  // Of a token that is stored, it tells that there is one.
+  {
+    token = { secret: { stored: true } },
+    ...rest
+  }: { token?: Value; declared?: boolean } = {},
+) {
   const address = "https://vault.example.com";
-  // Of the token, it tells that there is one.
-  const token = { secret: { stored: true as const } };
   return {
     space,
     name,
+    ...rest,
     vault: { address, mount: "secret", path, token },
     ...at,
   };
@@ -272,8 +286,9 @@ export const mcpServers: McpServer[] = Object.entries(registered).flatMap(
 
 // The model providers of each space that has agents: OpenAI's and
 // Anthropic's endpoints with their keys, one that runs nearby without a
-// key, and in one space a gateway that takes the token of each turn's
-// sender.
+// key, in one space a gateway that takes the token of each turn's sender,
+// and in one a gateway that a resource declares, with its key in a
+// Kubernetes Secret.
 export const providers: Provider[] = Object.entries(registered).flatMap(
   ([space, rows]) => {
     if (rows.length === 0) return [];
@@ -309,6 +324,17 @@ export const providers: Provider[] = Object.entries(registered).flatMap(
                 },
               ],
               auth: "user_token",
+              ...at,
+            },
+          ]
+        : []),
+      ...(space === "payments"
+        ? [
+            {
+              name: "company",
+              declared: true,
+              url: "https://llm-gateway.example.com/payments/v1",
+              api_key: { secret_ref: { name: "company-models", key: "key" } },
               ...at,
             },
           ]
