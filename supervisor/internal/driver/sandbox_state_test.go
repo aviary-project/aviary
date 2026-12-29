@@ -37,7 +37,7 @@ func runningSandboxAs(t *testing.T, owner string) (*installation, *Driver, store
 	i := install(t, func(c *Config) { c.Sweep = Sweep })
 	d := i.driverWithLog(i.log)
 	session := i.idleAs(i.principal(owner).ID)
-	name, _, err := d.create(ctx, session.ID, atespace, "opencode", sandbox.Egress{})
+	name, _, err := d.create(ctx, session.ID, atespace, sandbox.Egress{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestSandboxMaintenanceRequiresCompleteListing(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing := i.idle()
-	name, _, err := d.create(ctx, missing.ID, atespace, "opencode", sandbox.Egress{})
+	name, _, err := d.create(ctx, missing.ID, atespace, sandbox.Egress{})
 	if err != nil {
 		t.Fatal(err)
 	}

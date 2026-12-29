@@ -1,21 +1,12 @@
 ---
 title: Registry
-description: The requests that create and delete spaces, decide who uses them, make their keys, register secret stores, model providers, MCP servers and agents, list the harnesses, and read the audit log.
+description: The requests that create and delete spaces, decide who uses them, make their keys, register secret stores, model providers, MCP servers, sandboxes and agents, and read the audit log.
 ---
 
-Secret stores, model providers, MCP servers and agents are registered in a
-space, each by a name of its own. A request for a space that does not exist,
+Secret stores, model providers, MCP servers, sandboxes and agents are registered
+in a space, each by a name of its own. A request for a space that does not exist,
 or in which the caller has no role, is refused with `404 not_found`. The
 requests and responses are the Go types of the package `aviary/api/v1`.
-
-## Harnesses
-
-`GET /v1/harnesses` lists the harnesses that agents can use, as the
-installation's values name them:
-
-```json
-{"harnesses": [{"name": "codex"}, {"name": "opencode"}]}
-```
 
 ## Spaces
 
@@ -27,7 +18,7 @@ installation's values name them:
 
 ```json
 {"editable": true, "spaces": [
-  {"name": "default", "created_at": "2026-12-01T09:00:00Z", "editable": ["members", "secret_stores", "model_providers", "mcp_servers", "agents", "keys"], "role": "user"},
+  {"name": "default", "created_at": "2026-12-01T09:00:00Z", "editable": ["members", "secret_stores", "model_providers", "mcp_servers", "sandboxes", "agents", "keys"], "role": "user"},
   {"name": "team-a", "created_at": "2026-12-01T09:00:00Z", "declared": true, "editable": ["agents"], "role": "owner", "owners": [{"group": "team-a-leads"}]}
 ]}
 ```
@@ -175,7 +166,7 @@ in the space, by any client or by Aviary, each as it is now:
 
 ```http
 event: agent
-data: {"space": "default", "name": "reviewer", "harness": "opencode", "provider": "models", "model": "gpt-4o", "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-01T09:05:00Z"}
+data: {"space": "default", "name": "reviewer", "sandbox": "opencode", "provider": "models", "model": "gpt-4o", "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-01T09:05:00Z"}
 
 event: deleted
 data: {"kind": "mcp_server", "name": "search"}
@@ -185,9 +176,9 @@ data: {"kind": "mcp_server", "name": "search"}
 | --- | --- |
 | `space` | The space as `GET /v1/spaces` lists it to the caller, as it, one of its members, one of its keys or one of its secret stores changes. |
 | `agent` | An [agent](#agents), as it is registered or changes. |
-| `model_provider`, `mcp_server` | A [model provider](#model-providers) or an [MCP server](#mcp-servers), likewise, for editors and owners. |
+| `model_provider`, `mcp_server`, `sandbox` | A [model provider](#model-providers), an [MCP server](#mcp-servers) or a [sandbox](#sandboxes) that the space defines, likewise, for editors and owners. A built-in sandbox, once the space deletes the one that took its place. |
 | `session` | A session that the caller reads, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
-| `deleted` | What is gone: its `kind`, `space`, `agent`, `model_provider` or `mcp_server`, with its `name`, or `session` with its `id`. A session is gone once its [record](./sessions.md) is deleted. The stream ends after the space is gone. |
+| `deleted` | What is gone: its `kind`, `space`, `agent`, `model_provider`, `mcp_server` or `sandbox`, with its `name`, or `session` with its `id`. A session is gone once its [record](./sessions.md) is deleted. The stream ends after the space is gone. |
 
 The stream tells only what changes after it opens: a client reads what it
 shows after the stream opens, and again whenever it opens another, and takes
@@ -200,8 +191,8 @@ and when it stops: connect again.
 
 ### Changes by others
 
-`GET` of one member, key, secret store, model provider, MCP server or agent
-sends its version in the `ETag` header, which changes with its `updated_at`.
+`GET` of one member, key, secret store, model provider, MCP server, sandbox or
+agent sends its version in the `ETag` header, which changes with its `updated_at`.
 A `PUT` that sends the version back in `If-Match` replaces the resource only
 if no one replaced it since, and is refused with `412 changed` otherwise: read
 the resource again and redo the change. A `PUT` without `If-Match`, or with
@@ -325,6 +316,45 @@ as a gateway may when the servers behind it fail, `message` is the error's.
 A server over `stdio` is not checked, since the harness runs it in the
 sandbox: `400 invalid_request`.
 
+## Sandboxes
+
+| Request | Does |
+| --- | --- |
+| `GET /v1/spaces/{space}/sandboxes` | Lists the sandboxes that the space's agents can name, in the order of their names: those that it defines, and the installation's [built-in ones](../configuration.md#sandboxes). |
+| `GET /v1/spaces/{space}/sandboxes/{name}` | Returns the sandbox. |
+| `PUT /v1/spaces/{space}/sandboxes/{name}` | Defines the sandbox, or replaces the one of the name, as for a [member](#members). It takes the place of a built-in one of the name. |
+| `DELETE /v1/spaces/{space}/sandboxes/{name}` | Deletes the sandbox, also while agents use it. `204 No Content`. The space then has the built-in one of the name, if there is one. |
+
+```json
+{
+  "sandboxes": [{
+    "space": "default",
+    "name": "codex",
+    "builtin": true,
+    "image": "registry.example.com/aviary-harness-codex@sha256:…",
+    "resources": {"limits": {"cpu": "2", "memory": "2Gi"}}
+  }, {
+    "space": "default",
+    "name": "codex-large",
+    "image": "registry.example.com/aviary-harness-codex@sha256:…",
+    "resources": {"limits": {"cpu": "4", "memory": "8Gi"}},
+    "created_at": "2026-12-01T09:00:00Z",
+    "updated_at": "2026-12-01T09:00:00Z"
+  }]
+}
+```
+
+| Field | |
+| --- | --- |
+| `space`, `name` | Those of the path, which a request may leave out. A name has at most 63 characters. |
+| `builtin` | `true` for one that the installation has for every space, without a version and times. |
+| `image` | Required. The address of a [harness image](../../operate/harness-images.md), with its digest. |
+| `resources` | Required. `limits`, with a `cpu` and a `memory` in Kubernetes quantities. |
+| `declared` | `true` if a Sandbox resource declares the sandbox, which is then changed only there. |
+
+A session gets a change of its sandbox the
+[next time it wakes](../../operate/upgrades.md#sandboxes).
+
 ## Agents
 
 | Request | Does |
@@ -340,7 +370,7 @@ sandbox: `400 invalid_request`.
   "name": "reviewer",
   "display_name": "Code reviewer",
   "description": "Reviews changes",
-  "harness": "codex",
+  "sandbox": "codex",
   "instructions": "Review the change that you are given.",
   "provider": "models",
   "model": "gpt-5.2",
@@ -358,7 +388,7 @@ sandbox: `400 invalid_request`.
 | `space`, `name` | Those of the path, which a request may leave out. A name has at most 63 characters. |
 | `display_name` | What clients show in place of the name, on the agent's card too. At most 100 characters. |
 | `description` | What the agent does, on its card. |
-| `harness` | Required. One of the installation's harnesses. It does not change: `PUT` takes the same harness or none. |
+| `sandbox` | Required. The name of the [sandbox](#sandboxes) that the agent's sessions run in. |
 | `instructions` | Given to the agent before every turn. |
 | `provider`, `model` | Required. The name of the model's provider, and the provider's name for the model. |
 | `mcp_servers` | The names of the MCP servers that the agent uses, each once. |
@@ -367,12 +397,14 @@ sandbox: `400 invalid_request`.
 | `look` | How clients draw the agent, in at most 64 bytes. The API keeps it as given. |
 | `declared` | `true` if an Agent resource declares the agent, which is then changed only there. |
 
-The provider and the MCP servers are those that the agent's space has under
-the names when a turn begins. They can be registered after the agent. A turn
-fails with `no_model_provider` without the provider, and goes on without a
-server that the space does not have.
+The sandbox, the provider and the MCP servers are those that the agent's space
+has under the names when a turn begins. They can be registered after the agent.
+A turn fails with `sandbox_undefined` without the sandbox and with
+`no_model_provider` without the provider, and goes on without a server that the
+space does not have.
 
-Changes apply to each session from its next turn. The agent's address over
+Changes apply to each session from its next turn, and another sandbox from the
+next time that the session wakes. The agent's address over
 A2A is `/a2a/spaces/{space}/agents/{agent}`: see [A2A](./a2a.md).
 
 ## Audit log
@@ -415,7 +447,7 @@ or deleted the session of someone else or answered in it.
 | `credential` | If `by` used a [master key](../../operate/sign-in.md#master-keys) or a [personal token](../../operate/sign-in.md#personal-tokens), its name. |
 | `resource` | In place of `by`, the resource that declares what changed, by its kind and name in the space's namespace, such as `Agent/reviewer`. The audit log of the Kubernetes cluster tells who changed the resource. |
 | `action` | `create`, `update` or `delete`. For a session, `stop` for a turn or background work, `answer` for what it asked, `end`, or `delete` for its record. |
-| `kind`, `name` | What it was done to: one of the `spaces`, `members`, `keys`, `secret_stores`, `model_providers`, `mcp_servers` or `agents`, by its name, which for a member is as in its path, such as `users/ada.kim`, or of the `sessions`, by its ID. `GET /v1/audit` also has the personal `tokens`, which are in no space. |
+| `kind`, `name` | What it was done to: one of the `spaces`, `members`, `keys`, `secret_stores`, `model_providers`, `mcp_servers`, `sandboxes` or `agents`, by its name, which for a member is as in its path, such as `users/ada.kim`, or of the `sessions`, by its ID. `GET /v1/audit` also has the personal `tokens`, which are in no space. |
 | `before`, `after` | The fields that changed, as they were and as they are, in the form in which `GET` of the resource shows them. |
 | `owner`, `agent` | For a session: its owner, and the name of its agent. For a personal token: whose it is. |
 

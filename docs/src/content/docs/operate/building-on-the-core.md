@@ -39,8 +39,8 @@ application, and change the
 
 ## Users, teams and projects
 
-Agents, model providers and MCP servers belong to [spaces](./spaces.md), and
-have names there. An application maps its teams or projects onto spaces, and
+Agents, sandboxes, model providers and MCP servers belong to
+[spaces](./spaces.md), and have names there. An application maps its teams or projects onto spaces, and
 keeps the space of each. It also records which user began each session, unless
 people sign in to Aviary, which then records each session's owner. A
 session's ID is the A2A context of its first task.

@@ -56,6 +56,7 @@ export const kinds = {
   secret_stores: "SecretStore",
   model_providers: "ModelProvider",
   mcp_servers: "MCPServer",
+  sandboxes: "Sandbox",
   agents: "Agent",
   keys: "Key",
 } as const;
@@ -330,19 +331,42 @@ export interface StoreCheck {
   keys?: { key: string; present: boolean }[];
 }
 
-// An agent: a harness with a model, instructions and MCP servers.
+// What a sandbox may use of its worker, in quantities as Kubernetes writes them: "2" or
+// "500m" of the CPU, and "8Gi" of memory.
+export interface Limits {
+  cpu: string;
+  memory: string;
+}
+
+// What the sandboxes of sessions are made of: an image that has a harness, at an address
+// with its digest, and a size. The installation has the built-in ones for every space.
+export interface Sandbox extends Omit<Registered, "created_at" | "updated_at"> {
+  space: string;
+  builtin?: boolean;
+  image: string;
+  resources: { limits: Limits };
+  // When the space defined it, and changed it last.
+  created_at?: string;
+  updated_at?: string;
+}
+
+export type SandboxDraft = Pick<Sandbox, "name" | "image" | "resources">;
+
+// An agent: a model with instructions and MCP servers, and the sandbox that its sessions
+// run in.
 export interface Agent extends Registered {
   space: string;
   // What people call it, if not by its name.
   display_name?: string;
   description?: string;
-  harness: string;
+  // The name of the sandbox that its sessions run in.
+  sandbox: string;
   instructions?: string;
   // The model's provider, and the provider's name for the model.
   provider: string;
   model: string;
   // The names of the agent's MCP servers. The space need not have them, nor the
-  // provider.
+  // provider or the sandbox.
   mcp_servers?: string[];
   // Whether the agent draws surfaces, such as charts and forms, for the
   // clients that show them.
@@ -362,13 +386,13 @@ export const displayName = ({ display_name, name }: Agent) =>
 export const agentPath = ({ space, agent }: { space: string; agent: string }) =>
   `/spaces/${encodeURIComponent(space)}/agents/${encodeURIComponent(agent)}`;
 
-// An agent as a request registers it, or replaces the one of its name. A
-// request that replaces one does not change its harness.
+// An agent as a request registers it, or replaces the one of its name.
 export type AgentDraft = Pick<
   Agent,
   | "name"
   | "display_name"
   | "description"
+  | "sandbox"
   | "instructions"
   | "provider"
   | "model"
@@ -376,7 +400,7 @@ export type AgentDraft = Pick<
   | "a2ui"
   | "examples"
   | "look"
-> & { harness?: string };
+>;
 
 // An MCP server that a space registered for its agents: a server at a URL,
 // or with the transport stdio a command that runs in the sandbox.
@@ -1071,11 +1095,11 @@ export interface ToolContent extends Block {
 // is gone.
 export type SpaceEvent =
   | { type: "session"; session: Session }
-  | { type: "space" | "agent" | "model_provider" | "mcp_server" }
+  | { type: "space" | "agent" | "model_provider" | "mcp_server" | "sandbox" }
   | { type: "deleted"; kind: "session"; id: string }
   | {
       type: "deleted";
-      kind: "space" | "agent" | "model_provider" | "mcp_server";
+      kind: "space" | "agent" | "model_provider" | "mcp_server" | "sandbox";
       name: string;
     };
 
@@ -1225,6 +1249,9 @@ export class Api {
   mcpServers(space: string): Endpoints<McpServer, McpServerDraft> {
     return this.#held(space, "mcp-servers");
   }
+  sandboxes(space: string): Held<Sandbox, SandboxDraft> {
+    return this.#held(space, "sandboxes");
+  }
 
   // What a space holds of the kind, of which nameOf tells the name of a draft, and at
   // the path of a name.
@@ -1288,15 +1315,6 @@ export class Api {
     if (name) query.set("name", name);
     const at = space ? `/spaces/${encodeURIComponent(space)}` : "";
     return this.#get(`/v1${at}/audit?${query}`, signal);
-  }
-
-  // The names of the harnesses that agents can use.
-  async harnesses(signal?: AbortSignal): Promise<string[]> {
-    const listed = await this.#get<{ harnesses: { name: string }[] }>(
-      "/v1/harnesses",
-      signal,
-    );
-    return listed.harnesses.map((harness) => harness.name);
   }
 
   // The address at which the agent of the path is called over A2A.
@@ -1811,7 +1829,8 @@ export class Api {
           type === "space" ||
           type === "agent" ||
           type === "model_provider" ||
-          type === "mcp_server"
+          type === "mcp_server" ||
+          type === "sandbox"
         ) {
           yield { type };
         }

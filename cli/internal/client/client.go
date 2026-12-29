@@ -247,11 +247,6 @@ func KeyRef(text string) (*v1.KeyRef, error) {
 	return &v1.KeyRef{Name: name, Key: key}, nil
 }
 
-func (c *Client) Harnesses(ctx context.Context) ([]v1.Harness, error) {
-	var listed v1.Harnesses
-	return listed.Harnesses, c.do(ctx, http.MethodGet, "/v1/harnesses", nil, &listed)
-}
-
 // SessionQuery asks for a page of sessions, the newest first.
 type SessionQuery struct {
 	// Space is the space whose agents' sessions to list, or only those of Agent

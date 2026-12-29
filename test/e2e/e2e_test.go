@@ -340,12 +340,12 @@ func secret(value string) *v1.Credential {
 	return &v1.Credential{Secret: &v1.Secret{Value: value}}
 }
 
-// agentOf registers an agent of the harness in the space default, unless more
+// agentOf registers an agent in the built-in sandbox of the harness in the space default, unless more
 // gives another, with a model of a new provider of the mock model server, and
 // returns its path.
 func agentOf(t *testing.T, harness string, more ...func(*v1.Agent)) string {
 	t.Helper()
-	agent := v1.Agent{Space: "default", Harness: harness, Model: "mock"}
+	agent := v1.Agent{Space: "default", Sandbox: harness, Model: "mock"}
 	for _, change := range more {
 		change(&agent)
 	}

@@ -67,6 +67,7 @@ func TestAviary(t *testing.T) {
 		each("idle %s session sleeps and recalls", sleeps)
 		run("a terminal wakes a sleeping sandbox", terminal)
 		run("a sandbox wakes from the object storage", stored)
+		run("a session gets another size and goes on", resized)
 		run("a session's workspace is read and changed", workspace)
 		run("a Space makes and deletes a space", spacesFollowDeclarations)
 		each("%s agent draws surfaces and waits on one", func(t *testing.T, harness string) { surfaces(t, harness, 0) })
@@ -578,6 +579,56 @@ func stored(t *testing.T) {
 	checkTimes(t, read)
 }
 
+// A session gets the size that its sandbox has been given the next time that it wakes, and
+// goes on with its conversation and its files.
+func resized(t *testing.T) {
+	image := imageOf(t, harnesses[0])
+	of := func(memory string) v1.Sandbox {
+		return v1.Sandbox{Image: image, Resources: v1.SandboxResources{Limits: v1.SandboxLimits{CPU: "1", Memory: memory}}}
+	}
+	name := create(t, "default", "sandboxes", "resized", of("1Gi"))
+	agent := agentOf(t, harnesses[0], func(agent *v1.Agent) { agent.Sandbox = name })
+	takes := func(memory string) {
+		t.Helper()
+		_, taken, _ := strings.Cut(metrics(t, "state-metrics"), `aviary_awake_sandbox_memory_bytes{agent="`+path.Base(agent)+`",sandbox="`+name+`",space="default",`)
+		if _, bytes, _ := strings.Cut(taken, "} "); !strings.HasPrefix(bytes, memory+"\n") {
+			t.Errorf("the awake sandbox takes %.40q, want %s bytes", bytes, memory)
+		}
+	}
+	c := talk(t, agent)
+	content := unique("content")
+	written := "run printf " + content + " > note.txt"
+	c.run(written)
+	takes("1.073741824e+09")
+	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
+		return sessionOf(t, c.session).Sandbox == "asleep"
+	})
+	larger, err := json.Marshal(of("2Gi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := request(t, "PUT", "/v1/spaces/default/sandboxes/"+name, string(larger), nil); status != http.StatusOK {
+		t.Fatalf("give the sandbox another size: status %d, want 200", status)
+	}
+	if recalled := c.run("recall"); !strings.Contains(recalled.said(), written) {
+		t.Errorf("the session did not recall its turn before it got another size: said %q", recalled.said())
+	}
+	takes("2.147483648e+09")
+	if read := c.run("run cat note.txt"); !strings.Contains(read.said(), content) {
+		t.Errorf("the session does not have its file with another size: said %q", read.said())
+	}
+}
+
+// imageOf returns the address of the image of the built-in sandbox of the harness.
+func imageOf(t *testing.T, harness string) string {
+	t.Helper()
+	var builtin v1.Sandbox
+	if status := request(t, "GET", "/v1/spaces/default/sandboxes/"+harness, "", &builtin); status != http.StatusOK || !builtin.Builtin {
+		t.Fatalf("GET the built-in sandbox %s: status %d, %+v", harness, status, builtin)
+	}
+	return builtin.Image
+}
+
 // An agent uses the tools of an MCP server over HTTP, whose requests carry
 // the server's headers, and of one over stdio, which the harness runs in the
 // sandbox. The sandbox holds neither the provider's key nor the values of
@@ -899,7 +950,7 @@ func commandLine(t *testing.T) {
 	t.Cleanup(func() { request(t, "DELETE", "/v1/spaces/"+team, "", nil) })
 	name := unique("cli")
 	aviary("providers", "create", name, "--url", mockURL, "--api-key-file", key)
-	agent := strings.TrimSpace(aviary("agents", "create", name, "--harness", harnesses[0], "--provider", name, "--model", "mock", "-o", "yaml"))
+	agent := strings.TrimSpace(aviary("agents", "create", name, "--sandbox", harnesses[0], "--provider", name, "--model", "mock", "-o", "yaml"))
 	if !strings.Contains(agent, "name: "+name) {
 		t.Fatalf("created agent = %s", agent)
 	}
@@ -1207,7 +1258,11 @@ func apply(t *testing.T, namespace, kind, name string, spec map[string]any) (rea
 // resource makes the resource of the kind in the namespace, and returns the
 // resources of its kind there.
 func resource(namespace, kind, name string, spec map[string]any) (dynamic.ResourceInterface, error) {
-	of := resources.Resource(schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: strings.ToLower(kind) + "s"}).Namespace(namespace)
+	plural := strings.ToLower(kind) + "s"
+	if kind == "Sandbox" {
+		plural = "sandboxes"
+	}
+	of := resources.Resource(schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: plural}).Namespace(namespace)
 	_, err := of.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "aviary.io/v1alpha1", "kind": kind, "metadata": map[string]any{"name": name}, "spec": spec,
 	}}, metav1.CreateOptions{})
@@ -1256,12 +1311,13 @@ func spacesFollowDeclarations(t *testing.T) {
 	name, probe := unique("team"), unique("probe")
 	becomesReady(t, "the Space", declare(t, name))
 	inSecret := func(key string) map[string]any { return map[string]any{"name": "endpoints", "key": key} }
-	spec := map[string]any{"harness": harnesses[0], "provider": "mock", "model": "mock", "mcpServers": []any{"web"}}
+	spec := map[string]any{"sandbox": "small", "provider": "mock", "model": "mock", "mcpServers": []any{"web"}}
 	ready := apply(t, name, "Agent", "reviewer", spec)
-	eventually(t, time.Minute, "the Agent did not say that its provider and its server are missing", func() bool {
+	eventually(t, time.Minute, "the Agent did not say that its sandbox, its provider and its server are missing", func() bool {
 		_, message := ready()
-		return message == "the space has no model provider mock, no MCP server web"
+		return message == "the space has no sandbox small, no model provider mock, no MCP server web"
 	})
+	apply(t, name, "Sandbox", "small", map[string]any{"image": imageOf(t, harnesses[0]), "resources": map[string]any{"limits": map[string]any{"cpu": "500m", "memory": "1Gi"}}})
 	secretIn(t, name, "endpoints", map[string]string{"model": mockKey, "authorization": "Bearer " + mockKey, "probe": probe})
 	apply(t, name, "ModelProvider", "mock", map[string]any{"url": mockURL, "apiKey": map[string]any{"secretRef": inSecret("model")}})
 	apply(t, name, "MCPServer", "web", map[string]any{"http": map[string]any{"url": "http://" + mcpHost + "/mcp", "headers": []any{
@@ -1291,7 +1347,7 @@ func spacesFollowDeclarations(t *testing.T) {
 	eventually(t, time.Minute, "the space's providers can still be changed by hand", func() bool {
 		return request(t, "PUT", "/v1/spaces/"+name+"/model-providers/by-hand", `{"url": "`+mockURL+`"}`, nil) == http.StatusConflict
 	})
-	if status := request(t, "PUT", "/v1"+agentPath(name, "by-hand"), `{"harness": "`+harnesses[0]+`", "provider": "mock", "model": "mock"}`, nil); status != http.StatusCreated {
+	if status := request(t, "PUT", "/v1"+agentPath(name, "by-hand"), `{"sandbox": "`+harnesses[0]+`", "provider": "mock", "model": "mock"}`, nil); status != http.StatusCreated {
 		t.Errorf("PUT of an agent by hand: status %d, want 201", status)
 	}
 	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {

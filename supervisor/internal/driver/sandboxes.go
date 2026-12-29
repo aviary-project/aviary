@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -241,9 +242,70 @@ func (d *Driver) letGo(ctx context.Context, sessionID uuid.UUID, seen sandbox.Sa
 	}
 }
 
+// definition returns what the sandboxes are made of that a space defines so, or if it
+// defines none of the name, those of the built-in one. It returns why there are none.
+func (d *Driver) definition(of store.Definition) (sandbox.Definition, error) {
+	if of.Image == "" {
+		builtin, found := d.config.Builtins[of.Name]
+		if !found {
+			return sandbox.Definition{}, fmt.Errorf("%w %s", errNoSandbox, of.Name)
+		}
+		of = builtin
+	}
+	return sandbox.Definition{Image: of.Image, Size: sandbox.Size(of.Size)}, nil
+}
+
+// madeOf returns what the sandbox of the session is to be made of by now, and that as it
+// is recorded.
+func (d *Driver) madeOf(ctx context.Context, sessionID uuid.UUID) (sandbox.Definition, store.MadeOf, error) {
+	made, err := d.store.SandboxMade(ctx, sessionID)
+	if err != nil {
+		return sandbox.Definition{}, store.MadeOf{}, err
+	}
+	defined, err := d.definition(made.Defined)
+	return defined, store.MadeOf{Name: made.Defined.Name, Size: store.Size(defined.Size)}, err
+}
+
+// Fits returns what tells why no worker can have a sandbox of the size, if none can. That
+// is unknown while there are no workers, or Substrate does not tell of them.
+func (d *Driver) Fits(ctx context.Context) func(store.Size) error {
+	workers := sync.OnceValue(func() []sandbox.Worker {
+		workers, err := d.sandboxes.Workers(ctx)
+		if err != nil {
+			slog.WarnContext(ctx, "list the workers", "error", err)
+		}
+		return workers
+	})
+	return func(size store.Size) error {
+		var most sandbox.Room
+		for _, worker := range workers() {
+			if worker.Total.Holds(worker.Takes(sandbox.Size(size))) {
+				return nil
+			}
+			most.CPU, most.Memory = max(most.CPU, worker.Total.CPU), max(most.Memory, worker.Total.Memory)
+		}
+		if most == (sandbox.Room{}) {
+			return nil
+		}
+		has := store.Size{CPU: most.CPU, Memory: most.Memory}.Shown().Limits
+		return fmt.Errorf("no worker is as large as the sandbox: they have up to %s CPU and %s of memory", has.CPU, has.Memory)
+	}
+}
+
+// counted has the metrics count something about the session's sandbox, by the name of
+// what it is made of.
+func (d *Driver) counted(ctx context.Context, sessionID uuid.UUID, count func(store.SandboxName)) {
+	name, err := d.store.SandboxNameOf(ctx, sessionID)
+	if err != nil {
+		slog.ErrorContext(ctx, "read what a sandbox is made of", "session", sessionID, "error", err)
+		return
+	}
+	count(name)
+}
+
 // awaken wakes the session's sandbox up, unless it was seen awake, and returns
 // it as it is then. Whatever needs a sandbox awake comes through here, so this is
-// where a sandbox gets what its harness is configured with by now. A snapshot can
+// where a sandbox becomes what it is defined as by now. A snapshot can
 // hold a turn that was stopped while it slept, so the runner hears which turns have
 // ended before anything uses the sandbox.
 func (d *Driver) awaken(ctx context.Context, sessionID uuid.UUID, seen sandbox.Sandbox) (sandbox.Sandbox, error) {
@@ -265,11 +327,12 @@ func (d *Driver) awaken(ctx context.Context, sessionID uuid.UUID, seen sandbox.S
 	return seen, d.endEarlier(ctx, sessionID, name)
 }
 
-// retemplate has a sandbox that is about to wake do so with the image, the size and
-// the runner that its harness has now. That boots it anew with the files of /home, so
-// one with something in its memory that has to go on wakes as it is, and changes the
-// next time. So does one whose snapshot is not stored yet: a harness that does
-// not start would cost it that snapshot.
+// retemplate has a sandbox that is about to wake do so with the image and the size that
+// the session's agent has for it now, and with the installation's runner. That boots it
+// anew with the files of /home, so one with something in its memory that has to go on
+// wakes as it is, and changes the next time. So does one whose snapshot is not stored
+// yet: an image that does not start would cost it that snapshot. One that is no longer
+// defined stays as it is, for its files.
 func (d *Driver) retemplate(ctx context.Context, sessionID uuid.UUID, seen sandbox.Sandbox) error {
 	if seen.State != sandbox.Asleep && seen.State != sandbox.Waking {
 		return nil
@@ -278,9 +341,10 @@ func (d *Driver) retemplate(ctx context.Context, sessionID uuid.UUID, seen sandb
 	if err != nil {
 		return err
 	}
-	template := d.sandboxes.Template(made.Harness)
-	if template == "" {
-		template = seen.Template // The harness is no longer configured.
+	template := seen.Template
+	defined, undefined := d.definition(made.Defined)
+	if undefined == nil {
+		template = d.sandboxes.Template(defined)
 	}
 	if seen.Template != template || seen.Halfway {
 		if !seen.Halfway && (seen.Unstored || made.GoesOn) {
@@ -294,24 +358,24 @@ func (d *Driver) retemplate(ctx context.Context, sessionID uuid.UUID, seen sandb
 			return fmt.Errorf("sandbox %s wakes from a former template: %w", seen.Name, sandbox.ErrOperating)
 		}
 		former := seen.Template
-		if seen, err = d.sandboxes.Retemplate(ctx, seen, made.Harness); err != nil || seen.Template != template {
+		if seen, err = d.sandboxes.Retemplate(ctx, seen, defined); err != nil || seen.Template != template {
 			return err
 		}
 		if former != template {
-			slog.InfoContext(ctx, "sandbox changes with its harness", "session", sessionID, "sandbox", seen.Name, "from", former, "to", template)
+			slog.InfoContext(ctx, "sandbox changes with its definition", "session", sessionID, "sandbox", seen.Name, "from", former, "to", template)
 		}
 	}
 	// Whoever makes room for it reads the size. An earlier attempt can have failed to
 	// record it.
-	if harness, found := d.config.Harnesses[made.Harness]; found && store.Size(harness.Size()) != made.Size {
-		return d.store.SetSandboxSize(ctx, sessionID, seen.UID, store.Size(harness.Size()))
+	if of := (store.MadeOf{Name: made.Defined.Name, Size: store.Size(defined.Size)}); undefined == nil && of != made.MadeOf {
+		return d.store.SetSandboxMade(ctx, sessionID, seen.UID, of)
 	}
 	return nil
 }
 
 // setAside puts the sandbox of a session whose turn failed to start to sleep, unless
-// a person uses it or the next turn waits already. What was wrong can be the harness's
-// image or size, which a sandbox gets anew only as it wakes. One that still wakes is
+// a person uses it or the next turn waits already. What was wrong can be its image or
+// size, which a sandbox gets anew only as it wakes. One that still wakes is
 // left to do so: its node can need longer for the image than the turn had.
 func (d *Driver) setAside(sessionID uuid.UUID) {
 	session, err := d.store.Session(d.running, sessionID)
@@ -539,11 +603,7 @@ func (d *Driver) revert(ctx context.Context, sessionID uuid.UUID, crashed sandbo
 	if err != nil {
 		return err
 	}
-	if name, err := d.store.SandboxNameOf(ctx, sessionID); err != nil {
-		slog.ErrorContext(ctx, "read the name of a crashed sandbox", "session", sessionID, "error", err)
-	} else {
-		d.metrics.Crashed(name, crashed.OutOfMemory())
-	}
+	d.counted(ctx, sessionID, func(in store.SandboxName) { d.metrics.Crashed(in, crashed.OutOfMemory()) })
 	slog.WarnContext(ctx, "crashed sandbox reverted to its last snapshot", "session", sessionID, "sandbox", crashed.Name, "crash", crashed.Message)
 	return d.recordSandbox(ctx, sessionID, crashed.UID, seen)
 }
@@ -558,7 +618,7 @@ func (d *Driver) crash(ctx context.Context, sessionID uuid.UUID, crashed sandbox
 		memory = resource.NewQuantity(made.Size.Memory, resource.BinarySI).String() + " of memory"
 	}
 	return store.Failure{Reason: store.FailureOutOfMemory, Message: "the session's sandbox ran out of its " + memory +
-		", and its files went back to when it last slept: have the agent do less at once, or give its harness a larger sandbox"}
+		", and its files went back to when it last slept: have the agent do less at once, or give it a larger sandbox"}
 }
 
 // The result belongs to the actor that Substrate operated on, which

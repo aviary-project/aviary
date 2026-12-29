@@ -245,7 +245,7 @@ func TestCallsOfViewers(t *testing.T) {
 	st := open(t)
 	here, there := st.agentOf("opencode"), storetest.Space(t, st.Store, "there")
 	storetest.Put(t, st.Store, store.LockedSpace.PutProvider, store.Provider{Space: there.ID, Name: "models", URL: "https://models.example.com/v1"})
-	other := storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{Space: there.ID, Name: "other", Harness: "opencode", Provider: "models", Model: "a-model"})
+	other := storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{Space: there.ID, Name: "other", Sandbox: "opencode", Provider: "models", Model: "a-model"})
 	ada, bob := st.person("ada"), st.person("bob")
 	session, turn, _, err := st.CreateSession(ctx, here.ID, uuid.New(), nil, 0, nil, ada)
 	if err != nil {

@@ -33,11 +33,12 @@ import styles from "./AgentView.module.css";
 import { curl, python } from "./calls.ts";
 import { moodOf } from "./mood.ts";
 import { agentQuery, agentsQuery, byAgent, countsQuery } from "./queries.ts";
+import { sandboxesQuery } from "./sandboxes.ts";
 
 // An agent of a space, with its bird before the ground of its plumage: how
 // its sessions are, what was asked of it, what it is and runs on, and how to
-// call it over A2A from outside the app. Its provider and its MCP servers
-// lead to what the space has registered of them, if it has. From here a chat
+// call it over A2A from outside the app. Its sandbox, its provider and its MCP
+// servers lead to what the space has registered of them, if it has. From here a chat
 // with it begins, and the space's editors change it.
 export function AgentView() {
   const { space, agent: name } = useParams({
@@ -61,6 +62,10 @@ export function AgentView() {
   }).data;
   const servers = useQuery({
     ...serversQuery(api, space),
+    enabled: edits,
+  }).data;
+  const sandboxes = useQuery({
+    ...sandboxesQuery(api, space),
     enabled: edits,
   }).data;
   const lacks = (held: { name: string }[] | undefined, name: string) =>
@@ -145,8 +150,21 @@ export function AgentView() {
                     <dd>{by}</dd>
                   </>
                 )}
-                <dt>Harness</dt>
-                <dd>{agent.harness}</dd>
+                <dt>Sandbox</dt>
+                <dd>
+                  {!edits ? (
+                    agent.sandbox
+                  ) : lacks(sandboxes, agent.sandbox) ? (
+                    <Missing name={agent.sandbox} />
+                  ) : (
+                    <Link
+                      to="/s/$space/sandboxes/$sandbox"
+                      params={{ space, sandbox: agent.sandbox }}
+                    >
+                      {agent.sandbox}
+                    </Link>
+                  )}
+                </dd>
                 <dt>Model</dt>
                 <dd>
                   {agent.model}

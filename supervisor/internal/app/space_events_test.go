@@ -108,8 +108,8 @@ func spaceToldAll(t *testing.T, told <-chan spaceEvent, tests ...func(spaceEvent
 	}
 }
 
-// A space's events tell its agents, providers and MCP servers, and the
-// sessions of its agents, each as it is now whenever it changes, and what
+// A space's events tell its agents, sandboxes, providers and MCP servers, and
+// the sessions of its agents, each as it is now whenever it changes, and what
 // of them is deleted.
 func TestSpaceEvents(t *testing.T) {
 	t.Parallel()
@@ -121,9 +121,16 @@ func TestSpaceEvents(t *testing.T) {
 	spaceTold(t, told, "space", func(space v1.Space) bool { return space.Name == "default" })
 	s.create("mcp-servers", `{"name": "web", "transport": "stdio", "command": "uvx"}`)
 	spaceTold(t, told, "mcp_server", func(m v1.McpServer) bool { return m.Name == "web" })
-	agent := s.create("agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+	// A built-in sandbox is there again once the space's own one of its name is gone.
+	mine := s.create("sandboxes", sandboxOf(codexImage, "2", "4Gi", `"name": "opencode"`))
+	spaceTold(t, told, "sandbox", func(of v1.Sandbox) bool { return of.Name == "opencode" && of.Image == codexImage && !of.Builtin })
+	s.request("DELETE", "/v1"+mine, "", nil)
+	spaceTold(t, told, "sandbox", func(of v1.Sandbox) bool { return of.Name == "opencode" && of.Image == opencodeImage && of.Builtin })
+	s.create("sandboxes", sandboxOf(opencodeImage, "1", "1Gi", `"name": "small"`))
+	spaceTold(t, told, "sandbox", func(of v1.Sandbox) bool { return of.Name == "small" })
+	agent := s.create("agents", `{"name": "an-agent", "sandbox": "opencode", "model": "a-model", "provider": "models"}`)
 	spaceTold(t, told, "agent", func(a v1.Agent) bool { return a.Name == "an-agent" && a.DisplayName == "" })
-	if status := s.request("PUT", "/v1"+agent, `{"display_name": "An agent", "harness": "opencode", "model": "a-model", "provider": "models", "mcp_servers": ["web"]}`, nil); status != http.StatusOK {
+	if status := s.request("PUT", "/v1"+agent, `{"display_name": "An agent", "sandbox": "opencode", "model": "a-model", "provider": "models", "mcp_servers": ["web"]}`, nil); status != http.StatusOK {
 		t.Fatalf("PUT of the agent: status %d", status)
 	}
 	spaceTold(t, told, "agent", func(a v1.Agent) bool {
@@ -142,6 +149,8 @@ func TestSpaceEvents(t *testing.T) {
 
 	s.request("DELETE", "/v1/spaces/default/mcp-servers/web", "", nil)
 	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone == v1.Deleted{Kind: "mcp_server", Name: "web"} })
+	s.request("DELETE", "/v1/spaces/default/sandboxes/small", "", nil)
+	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone == v1.Deleted{Kind: "sandbox", Name: "small"} })
 	if status := s.request("DELETE", "/v1"+agent, "", nil); status != http.StatusNoContent {
 		t.Fatalf("DELETE of the agent: status %d", status)
 	}
@@ -174,7 +183,7 @@ func TestSpaceEventsByRole(t *testing.T) {
 	leads, members := s.followSpace(lead, "default"), s.followSpace(member, "default")
 
 	s.createAs(lead, "model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
-	agent := s.createAs(lead, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+	agent := s.createAs(lead, "agents", `{"name": "an-agent", "sandbox": "opencode", "model": "a-model", "provider": "models"}`)
 	// Changes of a moment are told in any order.
 	anAgent := func(event spaceEvent) bool {
 		return event.name == "agent" && strings.Contains(string(event.data), `"an-agent"`)

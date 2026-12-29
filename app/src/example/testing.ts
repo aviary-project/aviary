@@ -6,6 +6,7 @@ import {
   mcpServers,
   me,
   providers,
+  sandboxes,
   secretStores,
   sequence,
   spaces,
@@ -27,6 +28,7 @@ const initial = structuredClone({
   me,
   members,
   providers,
+  sandboxes,
   secretStores,
   sequence,
   sessions,
@@ -50,6 +52,7 @@ export async function resetExample() {
   agents.splice(0, agents.length, ...fresh.agents);
   mcpServers.splice(0, mcpServers.length, ...fresh.mcpServers);
   providers.splice(0, providers.length, ...fresh.providers);
+  sandboxes.splice(0, sandboxes.length, ...fresh.sandboxes);
   secretStores.splice(0, secretStores.length, ...fresh.secretStores);
   sessions.splice(0, sessions.length, ...fresh.sessions);
   spaces.splice(0, spaces.length, ...fresh.spaces);

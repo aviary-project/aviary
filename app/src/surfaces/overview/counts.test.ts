@@ -25,7 +25,7 @@ const at = (hours: number) =>
 const agent = (name: string): Agent => ({
   space: "default",
   name,
-  harness: "codex",
+  sandbox: "codex",
   provider: "p",
   model: "m",
   created_at: at(100),

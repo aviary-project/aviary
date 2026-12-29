@@ -64,9 +64,10 @@ type Limits struct {
 
 // Occupant is a session as one that takes room on a worker.
 type Occupant struct {
-	Harness string
-	// Size is zero until the session has a sandbox.
-	Size Size
+	// Defined is what the session's agent names for its sandbox, and Size that of the
+	// one that it has, or zero without any.
+	Defined Definition
+	Size    Size
 	// Worker is empty unless the sandbox is awake.
 	Worker string
 }
@@ -316,7 +317,10 @@ func canStart(ctx context.Context, queries *db.Queries, sender, waiter, target u
 	var next, stuck []Occupant
 	own := 0
 	for _, row := range rows {
-		each := Occupant{Harness: row.Harness, Size: Size{row.SandboxCpu, row.SandboxMemory}, Worker: row.SandboxWorker}
+		each := Occupant{
+			Defined: Definition{Name: row.Defined, Image: row.Image, Size: Size{row.Cpu, row.Memory}},
+			Size:    Size{row.SandboxCpu, row.SandboxMemory}, Worker: row.SandboxWorker,
+		}
 		// Any other that is stuck has a place, and what it waits for is awaited too.
 		if row.Awaited && !row.GoesOn && (row.ID == target || !row.Stuck) {
 			next = append(next, each)
@@ -497,7 +501,8 @@ type QueuedTurn struct {
 	// Agent is whom the message is to, in Space, and SentAt when it was sent.
 	Agent, Space uuid.UUID
 	SentAt       time.Time
-	Harness      string
+	// Defined is what the session's agent names for its sandbox.
+	Defined Definition
 	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox, SandboxUID, SandboxState string
 	SandboxSize                       Size
@@ -520,8 +525,9 @@ func (s *Store) NextTurns(ctx context.Context, limit, anyones int) ([]QueuedTurn
 	turns := make([]QueuedTurn, len(rows))
 	for i, row := range rows {
 		turns[i] = QueuedTurn{
-			Sender: row.SenderID, TurnID: row.TurnID, SessionID: row.SessionID, Harness: row.Harness,
-			Agent: row.AgentID, Space: row.SpaceID, SentAt: row.SentAt,
+			Sender: row.SenderID, TurnID: row.TurnID, SessionID: row.SessionID,
+			Defined: Definition{Name: row.Defined, Image: row.Image, Size: Size{row.Cpu, row.Memory}},
+			Agent:   row.AgentID, Space: row.SpaceID, SentAt: row.SentAt,
 			Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, SandboxState: row.SandboxState,
 			SandboxSize: Size{row.SandboxCpu, row.SandboxMemory},
 			Atespace:    row.Atespace, QueuedSince: row.QueuedSince,
@@ -621,8 +627,8 @@ type FollowedTurn struct {
 	Checkpoint TurnCheckpoint
 	Clock      TurnClock
 	AgentID    uuid.UUID
-	// Harness is that of the session's agent, and Space the name of its space.
-	Harness, Space string
+	// Space is the name of the agent's space.
+	Space string
 	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox      string
 	SandboxUID   string
@@ -662,7 +668,7 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 	}
 	followed := FollowedTurn{Clock: clockOf(row.Turn),
 		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount)),
-		Turn:       turn, AgentID: row.AgentID, Harness: row.Harness, Space: row.Space,
+		Turn:       turn, AgentID: row.AgentID, Space: row.Space,
 		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
 	}
 	if row.Sandbox != nil {

@@ -39,7 +39,7 @@ func TestQueueSharedAcrossSupervisors(t *testing.T) {
 	}
 	alice := token("alice")
 	a.createAs(alice, "model-providers", `{"name":"models","url":"https://models.example.com/v1"}`)
-	agent := a.createAs(alice, "agents", `{"name":"worker","harness":"opencode","model":"a-model","provider":"models"}`)
+	agent := a.createAs(alice, "agents", `{"name":"worker","sandbox":"opencode","model":"a-model","provider":"models"}`)
 	clients := []*a2aclient.Client{
 		a.remoteAs(agent, alice),
 		b.remoteVia(agent, a2a.TransportProtocolJSONRPC, bearing{token("alice"), httpClient.Transport}),
@@ -234,7 +234,7 @@ func TestSubmissionAcrossSupervisors(t *testing.T) {
 	a, b := i.supervisor(), second.supervisor()
 	alice := token("alice")
 	a.createAs(alice, "model-providers", `{"name":"models","url":"https://models.example.com/v1"}`)
-	agent := a.createAs(alice, "agents", `{"name":"worker","harness":"opencode","model":"a-model","provider":"models"}`)
+	agent := a.createAs(alice, "agents", `{"name":"worker","sandbox":"opencode","model":"a-model","provider":"models"}`)
 	clients := []*a2aclient.Client{a.remoteAs(agent, alice), b.remoteVia(agent, a2a.TransportProtocolJSONRPC, bearing{token("alice"), httpClient.Transport})}
 	var session string
 	for range 2 {

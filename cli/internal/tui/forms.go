@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	v1 "aviary/api/v1"
@@ -668,9 +670,100 @@ func validEnv(text string) error {
 	return err
 }
 
+// sandboxAnswers are the answers of a sandbox's form.
+type sandboxAnswers struct {
+	name, cpu, memory string
+	// chosen is the sandbox whose image this one has too, or typed if the address of its
+	// image is typed.
+	chosen, image string
+}
+
+// sizeOf tells what a sandbox may use.
+func sizeOf(s v1.Sandbox) string {
+	return s.Resources.Limits.CPU + " CPU · " + s.Resources.Limits.Memory
+}
+
+// sandboxForm returns the form that defines a sandbox in the space, or changes had. Its
+// image is that of one of all, or at an address that is typed.
+func sandboxForm(e *env, space v1.Space, all []v1.Sandbox, had *v1.Sandbox) *formScreen {
+	a, made, title := &sandboxAnswers{chosen: typed}, new(string), "New sandbox"
+	if len(all) > 0 {
+		a.chosen = all[0].Name
+	}
+	// opened is when the sandbox was last replaced as the form read it.
+	var opened time.Time
+	if had != nil {
+		title, opened = "Change "+had.Name, had.UpdatedAt
+		a.name, a.chosen, a.image, a.cpu, a.memory = had.Name, had.Name, had.Image, had.Resources.Limits.CPU, had.Resources.Limits.Memory
+	}
+	var options []huh.Option[string]
+	for _, s := range all {
+		options = append(options, huh.NewOption(optionIn(s.Name+"  "+mutedStyle.Render(imageOf(s)), e.width, 4), s.Name))
+	}
+	options = append(options, huh.NewOption("Type an address", typed))
+	// from returns the sandbox whose image is chosen, or none.
+	from := func() v1.Sandbox {
+		for _, s := range all {
+			if s.Name == a.chosen {
+				return s
+			}
+		}
+		return v1.Sandbox{}
+	}
+	limit := func(title, description string, value *string, usual func() string) *huh.Input {
+		return huh.NewInput().Title(title).Description(description).Value(value).PlaceholderFunc(usual, &a.chosen).Validate(func(text string) error {
+			if limit, err := resource.ParseQuantity(cmp.Or(strings.TrimSpace(text), usual())); err != nil || limit.Sign() <= 0 {
+				return errors.New("give a quantity above zero, such as 2 cores or 8Gi of memory")
+			}
+			return nil
+		})
+	}
+	cpu, memory := func() string { return from().Resources.Limits.CPU }, func() string { return from().Resources.Limits.Memory }
+	return &formScreen{
+		env: e, name: title, created: made, snapshot: snapshotOf(a, nil),
+		build: func() *huh.Form {
+			return huh.NewForm(
+				huh.NewGroup(
+					nameField(&a.name, had != nil, longestName),
+					huh.NewSelect[string]().Title("Image").Description("That of another sandbox, or at an address.").Options(options...).Value(&a.chosen),
+				),
+				huh.NewGroup(
+					huh.NewInput().Title("Image").Description("Its address with its digest, such as registry.example.com/harness@sha256:…").
+						Value(&a.image).Validate(func(address string) error {
+						if !strings.Contains(address, "@sha256:") {
+							return errors.New("the address needs the digest of the image, as @sha256:…")
+						}
+						return nil
+					}),
+				).WithHideFunc(func() bool { return a.chosen != typed }),
+				huh.NewGroup(
+					limit("CPU", "Cores, such as 2 or 500m.", &a.cpu, cpu),
+					limit("Memory", "Such as 8Gi.", &a.memory, memory),
+				),
+			)
+		},
+		send: func() (string, error) {
+			given := v1.Sandbox{
+				Space: space.Name, Name: strings.TrimSpace(a.name), Image: cmp.Or(from().Image, strings.TrimSpace(a.image)),
+				Resources: v1.SandboxResources{Limits: v1.SandboxLimits{
+					CPU: cmp.Or(strings.TrimSpace(a.cpu), cpu()), Memory: cmp.Or(strings.TrimSpace(a.memory), memory()),
+				}},
+			}
+			sandboxes := e.api.Sandboxes(space.Name)
+			if had == nil {
+				_, err := sandboxes.Create(e.ctx, given.Name, given)
+				*made = given.Name
+				return "Registered the sandbox " + given.Name + ".", err
+			}
+			_, err := sandboxes.Replace(e.ctx, had.Name, given, opened)
+			return "Changed the sandbox " + given.Name + ".", err
+		},
+	}
+}
+
 // agentAnswers are the answers of an agent's form.
 type agentAnswers struct {
-	name, displayName, description, harness, provider, model, instructions string
+	name, displayName, description, sandbox, provider, model, instructions string
 	// chosen is the model chosen from those that the provider lists, or
 	// typed if the model is typed.
 	chosen  string
@@ -723,9 +816,8 @@ func modelOptions(c *checks, provider, model string) []huh.Option[string] {
 
 // agentForm returns the form that registers an agent in the space, from what
 // a file gives if from is not nil, or changes had. h is what the space holds,
-// of which the agent picks its provider and MCP servers, and harnesses are
-// the installation's.
-func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1.Agent) *formScreen {
+// of which the agent picks its sandbox, its provider and its MCP servers.
+func agentForm(e *env, space v1.Space, h held, had, from *v1.Agent) *formScreen {
 	a := &agentAnswers{}
 	// opened is when the agent was last replaced as the form read it.
 	var opened time.Time
@@ -740,7 +832,7 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 	}
 	if source != nil {
 		a.name, a.displayName, a.description = source.Name, source.DisplayName, source.Description
-		a.harness, a.provider = source.Harness, source.Provider
+		a.sandbox, a.provider = source.Sandbox, source.Provider
 		a.model, a.instructions, a.servers = source.Model, source.Instructions, slices.Clone(source.McpServers)
 		a.a2ui = source.A2UI
 	}
@@ -754,18 +846,18 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 		lostProvider = a.provider
 	}
 	lostServers := slices.DeleteFunc(slices.Clone(a.servers), func(name string) bool { return slices.Contains(serverNames, name) })
-	if a.harness == "" && len(harnesses) > 0 {
-		a.harness = harnesses[0]
+	if a.sandbox == "" && len(h.sandboxes) > 0 {
+		a.sandbox = h.sandboxes[0].Name
 	}
 	if a.provider == "" && len(h.providers) > 0 {
 		a.provider = h.providers[0].Name
 	}
-	var harnessOptions []huh.Option[string]
-	for _, harness := range harnesses {
-		harnessOptions = append(harnessOptions, huh.NewOption(harness, harness))
+	var sandboxOptions []huh.Option[string]
+	for _, s := range h.sandboxes {
+		sandboxOptions = append(sandboxOptions, huh.NewOption(optionIn(s.Name+"  "+mutedStyle.Render(sizeOf(s)), e.width, 4), s.Name))
 	}
-	if a.harness != "" && !slices.Contains(harnesses, a.harness) {
-		harnessOptions = append(harnessOptions, huh.NewOption(named(a.harness, nil), a.harness))
+	if a.sandbox != "" && !slices.Contains(namesOf(h.sandboxes, sandboxName), a.sandbox) {
+		sandboxOptions = append(sandboxOptions, huh.NewOption(named(a.sandbox, nil), a.sandbox))
 	}
 	// The providers and the servers are checked while the person fills the
 	// form, and the options say what the checks found as each check ends.
@@ -807,17 +899,12 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 		multiline: true,
 		snapshot:  snapshotOf(a, nil),
 		build: func() *huh.Form {
-			var harness huh.Field = huh.NewSelect[string]().Title("Harness").
-				Description("What runs the agent in its sandbox. It does not change.").Options(harnessOptions...).Value(&a.harness)
-			if had != nil {
-				harness = huh.NewNote().Title("Harness").Description(had.Harness + ", which does not change")
-			}
 			return huh.NewForm(
 				huh.NewGroup(
 					nameField(&a.name, had != nil, longestName),
 					huh.NewInput().Title("Display name").Description("What people read in place of the name, if any.").Value(&a.displayName),
 					huh.NewInput().Title("Description").Description("What the agent does, for its A2A card.").Value(&a.description),
-					harness,
+					huh.NewSelect[string]().Title("Sandbox").Options(sandboxOptions...).Value(&a.sandbox),
 				),
 				huh.NewGroup(
 					huh.NewSelect[string]().Title("Model provider").OptionsFunc(providerOptions, &bound{&space.Name, &checked.ended}).Value(&a.provider),
@@ -863,7 +950,7 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 			}
 			agent.Space, agent.Name = space.Name, strings.TrimSpace(a.name)
 			agent.DisplayName, agent.Description = strings.TrimSpace(a.displayName), strings.TrimSpace(a.description)
-			agent.Harness, agent.Provider, agent.Model = a.harness, a.provider, chosen
+			agent.Sandbox, agent.Provider, agent.Model = a.sandbox, a.provider, chosen
 			agent.Instructions, agent.McpServers, agent.A2UI = a.instructions, a.servers, a.a2ui
 			agents := e.api.Agents(space.Name)
 			if had == nil {
@@ -871,7 +958,6 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 				*made = agent.Name
 				return "Registered the agent " + agent.Name + ".", err
 			}
-			agent.Harness = had.Harness
 			_, err := agents.Replace(e.ctx, had.Name, agent, opened)
 			return "Changed the agent " + agent.Name + ".", err
 		},

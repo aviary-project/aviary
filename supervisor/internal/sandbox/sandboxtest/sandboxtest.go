@@ -39,12 +39,8 @@ type Service struct {
 	draining map[string]bool
 	// workers are where the sandboxes are placed, on the first with room.
 	workers []sandbox.Worker
-	// sizes are those of the harnesses' new sandboxes, as far as they matter.
-	sizes map[string]sandbox.Size
-	// changes counts how often each harness was configured anew, and broken has
-	// why no sandbox wakes from a template.
-	changes map[string]int
-	broken  map[string]string
+	// broken has why no sandbox wakes that has the image.
+	broken map[string]string
 	// keeps makes the snapshots keep the processes.
 	keeps bool
 	// held keeps the snapshots of sandboxes that go to sleep on their nodes.
@@ -61,8 +57,9 @@ type made struct {
 	state      sandbox.State
 	message    string
 	created    time.Time
-	template   string
-	halfway    bool
+	// of is what it wakes as.
+	of      sandbox.Definition
+	halfway bool
 	// woken counts the resumes, durable the durable suspensions, and cut the
 	// calls for either that were cut short.
 	woken, durable, cut int
@@ -70,7 +67,6 @@ type made struct {
 	operating int
 	// unstored means that only the node has the last snapshot.
 	unstored bool
-	size     sandbox.Size
 	// worker is where the sandbox was placed last.
 	worker string
 	// busy means that a call wakes the sandbox up or puts it to sleep.
@@ -86,8 +82,8 @@ func (m *made) placed() bool {
 // New returns a Service without sandboxes.
 func New(t testing.TB) *Service {
 	s := &Service{
-		Runners: runnertest.New(t), sandboxes: map[string]*made{}, draining: map[string]bool{}, atespaces: map[string]bool{}, sizes: map[string]sandbox.Size{},
-		changes: map[string]int{}, broken: map[string]string{},
+		Runners: runnertest.New(t), sandboxes: map[string]*made{}, draining: map[string]bool{}, atespaces: map[string]bool{},
+		broken: map[string]string{},
 	}
 	s.Room(0)
 	mux := http.NewServeMux()
@@ -125,35 +121,18 @@ func (s *Service) Create(_ context.Context, request sandbox.Request) (string, er
 	}
 	uid := uuid.NewString()
 	s.sandboxes[name] = &made{
-		request: request, uid: uid, version: 1, state: sandbox.Asleep, created: time.Now(), size: s.sizes[request.Harness],
-		template: s.template(request.Harness), runner: s.Runners.Runner(name),
+		request: request, uid: uid, version: 1, state: sandbox.Asleep, created: time.Now(),
+		of: request.Definition, runner: s.Runners.Runner(name),
 	}
 	return uid, nil
 }
 
-func (s *Service) Template(harness string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.template(harness)
-}
+// Template returns another name for each definition.
+func (s *Service) Template(of sandbox.Definition) string { return fmt.Sprint(of) }
 
-func (s *Service) template(harness string) string {
-	if s.changes[harness] < 0 {
-		return ""
-	}
-	return fmt.Sprint(harness, "-", s.changes[harness])
-}
-
-// Forget has the harness not configured any more.
-func (s *Service) Forget(harness string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.changes[harness] = -1
-}
-
-// Retemplate has the sandbox, which sleeps, wake as the harness is now, with a runner
-// that has no turn, or as it was if the harness is not configured any more.
-func (s *Service) Retemplate(ctx context.Context, seen sandbox.Sandbox, harness string) (sandbox.Sandbox, error) {
+// Retemplate has the sandbox, which sleeps, wake as it is defined now, with a runner that
+// has no turn, or as it was if it is no longer defined.
+func (s *Service) Retemplate(ctx context.Context, seen sandbox.Sandbox, of sandbox.Definition) (sandbox.Sandbox, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	name := seen.Name
@@ -167,9 +146,8 @@ func (s *Service) Retemplate(ctx context.Context, seen sandbox.Sandbox, harness 
 	}
 	m.version++
 	m.halfway = false
-	if template := s.template(harness); template != "" {
-		m.template, m.size = template, s.sizes[harness]
-		m.runner = s.Runners.Runner(name)
+	if of != (sandbox.Definition{}) {
+		m.of, m.runner = of, s.Runners.Runner(name)
 	}
 	return s.seen(name, m), nil
 }
@@ -191,14 +169,11 @@ func (s *Service) GiveUp(ctx context.Context, seen sandbox.Sandbox) error {
 	return nil
 }
 
-// Configure gives the harness another template, which its sandboxes get as they are made
-// or by Retemplate. If why is not empty, no sandbox wakes from it: each crashes for that
-// reason.
-func (s *Service) Configure(harness, why string) {
+// Break has no sandbox wake that has the image: each crashes for the reason.
+func (s *Service) Break(image, why string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.changes[harness]++
-	s.broken[s.template(harness)] = why
+	s.broken[image] = why
 }
 
 func (s *Service) SetEgress(_ context.Context, name string, egress sandbox.Egress) error {
@@ -265,7 +240,7 @@ func (s *Service) Atespace(atespace string) bool {
 func (s *Service) seen(name string, m *made) sandbox.Sandbox {
 	seen := sandbox.Sandbox{
 		Name: name, UID: m.uid, Version: m.version, LastAssignedGeneration: m.generation, Session: m.request.Session.String(),
-		State: m.state, Message: m.message, Created: m.created, Template: m.template, Halfway: m.halfway,
+		State: m.state, Message: m.message, Created: m.created, Template: s.Template(m.of), Halfway: m.halfway,
 		Unstored: (m.state == sandbox.Asleep || m.state == sandbox.Waking) && m.unstored,
 	}
 	if m.placed() {
@@ -300,7 +275,7 @@ func (s *Service) Resume(ctx context.Context, name string) (sandbox.Sandbox, err
 		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrOperating)
 	case m.state == sandbox.Asleep:
 		workers := s.occupied()
-		room := slices.IndexFunc(workers, func(w sandbox.Worker) bool { return !m.halfway && w.Free.Holds(w.Takes(m.size)) })
+		room := slices.IndexFunc(workers, func(w sandbox.Worker) bool { return !m.halfway && w.Free.Holds(w.Takes(m.of.Size)) })
 		if room < 0 {
 			return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrNoWorker)
 		}
@@ -314,7 +289,7 @@ func (s *Service) Resume(ctx context.Context, name string) (sandbox.Sandbox, err
 		return sandbox.Sandbox{}, err
 	}
 	m.version++
-	if why := s.broken[m.template]; why != "" {
+	if why := s.broken[m.of.Image]; why != "" {
 		m.state, m.message = sandbox.Crashed, why
 		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %s", name, why)
 	}
@@ -405,14 +380,6 @@ func (s *Service) Pool(sizes ...sandbox.Size) {
 	}
 }
 
-// Size gives the harness another size, as Configure does another template.
-func (s *Service) Size(harness string, size sandbox.Size) {
-	s.Configure(harness, "")
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.sizes[harness] = size
-}
-
 func (s *Service) Workers(context.Context) ([]sandbox.Worker, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -426,7 +393,7 @@ func (s *Service) occupied() []sandbox.Worker {
 		workers[i].Free = w.Total
 		for _, m := range s.sandboxes {
 			if m.placed() && m.worker == w.Name {
-				workers[i].Free = workers[i].Free.Less(w.Takes(m.size))
+				workers[i].Free = workers[i].Free.Less(w.Takes(m.of.Size))
 			}
 		}
 	}

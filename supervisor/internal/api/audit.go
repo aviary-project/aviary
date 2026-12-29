@@ -22,7 +22,7 @@ func (a *api) spaceAudit(w http.ResponseWriter, r *http.Request) error {
 	}
 	kinds := auditedKinds()
 	if a.may(r.Context(), access, run) != nil {
-		kinds = []string{"secret_stores", "model_providers", "mcp_servers", "agents"}
+		kinds = []string{"secret_stores", "model_providers", "mcp_servers", "sandboxes", "agents"}
 	}
 	return a.respondAudit(w, r, space.ID, kinds)
 }

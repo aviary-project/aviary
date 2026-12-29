@@ -35,12 +35,8 @@ import { AgentCard } from "./AgentCard.tsx";
 import styles from "./AgentForm.module.css";
 import { BirdPicker } from "./BirdPicker.tsx";
 import { Examples } from "./Examples.tsx";
-import {
-  agentQuery,
-  agentsQuery,
-  countsQuery,
-  harnessesQuery,
-} from "./queries.ts";
+import { agentQuery, agentsQuery, countsQuery } from "./queries.ts";
+import { sandboxesQuery } from "./sandboxes.ts";
 
 // An agent that is not registered yet, for an editor to fill in.
 export function NewAgent() {
@@ -61,8 +57,8 @@ export function EditAgent() {
 // runs it, the model that it uses, the MCP servers that it has, whether it
 // draws surfaces, what it is told before every turn, and what to ask of it
 // for example. An agent's model is one of a provider of its space, and its
-// name and its harness do not change. Beside the form is the agent's card, as
-// the space will have it.
+// name does not change. Beside the form is the agent's card, as the space will
+// have it.
 function AgentForm({ read }: { read?: Versioned<Agent> }) {
   // The route found the space.
   const space = useSpace()!;
@@ -73,7 +69,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
   const was = read?.value;
   const providers = useSuspenseQuery(providersQuery(api, space.name)).data;
   const servers = useSuspenseQuery(serversQuery(api, space.name)).data;
-  const harnesses = useSuspenseQuery(harnessesQuery(api)).data;
+  const sandboxes = useSuspenseQuery(sandboxesQuery(api, space.name)).data;
   const agents = useSuspenseQuery(agentsQuery(api, space.name)).data;
 
   const [called_, call] = useState(was?.display_name ?? "");
@@ -81,7 +77,9 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
   const [written, setName] = useState(was?.name);
   const name = written ?? nameFrom(called_);
   const [description, setDescription] = useState(was?.description ?? "");
-  const [harness, setHarness] = useState(was?.harness ?? harnesses[0] ?? "");
+  const [sandbox, setSandbox] = useState(
+    was?.sandbox ?? sandboxes[0]?.name ?? "",
+  );
   const [provider, setProvider] = useState(
     was?.provider ?? providers[0]?.name ?? "",
   );
@@ -121,7 +119,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
       : { queryKey: ["provider-check", "unselected"], enabled: false }),
   });
   const models = check.data?.models ?? [];
-  const offered = useId();
+  const listId = useId();
   const open = useQuery({
     ...countsQuery(api, space.name),
     enabled: !!was,
@@ -139,10 +137,17 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
       Back to agents
     </Link>
   );
-  if (!was && !harnesses.length) {
+  if (!was && sandboxes.length === 0) {
+    const by = changedBy(space, "sandboxes");
     return (
-      <Notice title="No harness available">
-        <p>Ask an administrator to enable one.</p>
+      <Notice title="No sandboxes yet">
+        {changes(me, space, "sandboxes") ? (
+          <Link to="/s/$space/sandboxes/-/new" params={{ space: space.name }}>
+            New sandbox
+          </Link>
+        ) : (
+          by && <p>Managed by {by}</p>
+        )}
         {back}
       </Notice>
     );
@@ -166,10 +171,10 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
     );
   }
   const draft: AgentDraft = {
-    ...(!was && { harness }),
     name: name.trim(),
     display_name: called_.trim(),
     description: description.trim(),
+    sandbox,
     instructions,
     provider,
     model: model.trim(),
@@ -180,10 +185,12 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
     // agent keeps the bird that the form shows, whatever others come later.
     look: (picked ?? was?.look) || birdOf(name.trim())?.look,
   };
-  // An agent can keep the provider that the space has no longer.
+  // An agent can keep the sandbox and the provider that the space has no longer.
   const kept = !!was && provider === was.provider;
+  const runs = sandboxes.some((one) => one.name === sandbox);
   const wrong = {
     name: was ? undefined : misnamed(name, agents),
+    sandbox: runs ? undefined : "No such sandbox",
     provider: chosen ? undefined : "No such provider",
     model: model.trim() ? undefined : "Give a model",
   };
@@ -211,7 +218,10 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
       was={was}
       draft={draft}
       valid={
-        !wrong.name && (!wrong.provider || kept) && !wrong.model && !!harness
+        !wrong.name &&
+        (!wrong.sandbox || sandbox === was?.sandbox) &&
+        (!wrong.provider || kept) &&
+        !wrong.model
       }
       save={async () => {
         const all = api.agents(space.name);
@@ -325,16 +335,17 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
           </Field>
           <h2 className={styles.group}>Runtime</h2>
           <div className={styles.runtime}>
-            <Field name="Harness" group note={!was && "Can’t be changed later"}>
+            <Field name="Sandbox" group wrong={wrong.sandbox}>
               <Select
-                label="Harness"
-                value={harness}
-                choices={(was ? [was.harness] : harnesses).map((value) => ({
-                  value,
-                  name: value,
-                }))}
-                onChange={setHarness}
-                disabled={was !== undefined}
+                label="Sandbox"
+                value={sandbox}
+                choices={[
+                  ...sandboxes.map(({ name }) => ({ value: name, name })),
+                  ...(runs
+                    ? []
+                    : [{ value: sandbox, name: `${sandbox} (missing)` }]),
+                ]}
+                onChange={setSandbox}
               />
             </Field>
             <Field name="Model provider" group wrong={wrong.provider}>
@@ -355,11 +366,11 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
             <TextInput
               aria-invalid={(tried && !!wrong.model) || undefined}
               placeholder="Model ID"
-              list={offered}
+              list={listId}
               value={model}
               onChange={({ currentTarget }) => setModel(currentTarget.value)}
             />
-            <datalist id={offered}>
+            <datalist id={listId}>
               {models.map((listed) => (
                 <option key={listed} value={listed} />
               ))}

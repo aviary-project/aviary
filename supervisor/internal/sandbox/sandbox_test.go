@@ -19,8 +19,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // control is an in-memory Substrate API with the calls that the client uses.
@@ -317,8 +316,11 @@ func (c *control) ListWorkerActorAssignments(_ context.Context, request *ateapi.
 // space is the atespace of the sandboxes in the tests.
 const space = "team-a"
 
-// served returns a client whose templates are in the atespace "aviary", with the
-// harness "opencode", and the API that it calls.
+// opencode is what the sandboxes of the tests are made of.
+var opencode = Definition{Image: "registry.example.com/opencode@sha256:0123", Size: Size{CPU: 2000, Memory: 4 << 30}}
+
+// served returns a client whose templates are in the atespace "aviary", and the API that
+// it calls.
 func served(t *testing.T) (*Client, *control) {
 	t.Helper()
 	api := &control{
@@ -337,23 +339,13 @@ func served(t *testing.T) (*Client, *control) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	harness := Harness{
-		Image:     "registry.example.com/opencode@sha256:0123",
-		Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}},
-	}
-	c := &Client{
+	return &Client{
 		settings: Settings{
 			Atespace: "aviary", Pool: map[string]string{"pool": "sandboxes"}, Router: "https://router.example.com/",
-			Runner: "registry.example.com/runner@sha256:89ab", Harnesses: map[string]Harness{"opencode": harness},
+			Runner: "registry.example.com/runner@sha256:89ab",
 		},
-		conn: conn, control: ateapi.NewControlClient(conn), templates: map[string]*ateapi.ActorTemplate{}, made: map[string]bool{},
-	}
-	template, err := c.template("opencode", harness)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.templates["opencode"] = template
-	return c, api
+		conn: conn, control: ateapi.NewControlClient(conn), made: map[string]bool{},
+	}, api
 }
 
 // Served returns a client of a stand-in for Substrate's API, and what keeps the
@@ -396,7 +388,7 @@ func TestCreateAtespace(t *testing.T) {
 	}
 }
 
-// A sandbox is made asleep from the template of its harness, with the egress
+// A sandbox is made asleep from the template of its definition, with the egress
 // of its session, which a later SetEgress replaces. Created again, it stays
 // as it is.
 func TestCreate(t *testing.T) {
@@ -405,12 +397,12 @@ func TestCreate(t *testing.T) {
 	session := uuid.New()
 	id, name := ID(space, session), Name(session)
 	egress := Egress{Hosts: []Host{{TLS: true, Name: "api.example.com", Port: 443}}}
-	if uid, err := c.Create(ctx, Request{Session: session, Atespace: space, Harness: "opencode", Egress: egress}); err != nil || uid == "" || uid != api.actors[name].Metadata.Uid {
+	if uid, err := c.Create(ctx, Request{Session: session, Atespace: space, Definition: opencode, Egress: egress}); err != nil || uid == "" || uid != api.actors[name].Metadata.Uid {
 		t.Fatal(uid, err)
 	}
 	// Created again without egress, as by a dispatch that finds no sandbox
 	// while the turn's follower has made one.
-	if uid, err := c.Create(ctx, Request{Session: session, Atespace: space, Harness: "opencode"}); err != nil || uid != "" {
+	if uid, err := c.Create(ctx, Request{Session: session, Atespace: space, Definition: opencode}); err != nil || uid != "" {
 		t.Fatalf("create again: %q, %v", uid, err)
 	}
 	if len(api.templates) != 1 || len(api.actors) != 1 || !api.atespaces["aviary"] || api.actors[name].GetMetadata().GetAtespace() != space || api.updates != 0 {
@@ -420,7 +412,7 @@ func TestCreate(t *testing.T) {
 	if rules := api.policies[name].GetRules(); len(rules) != 1 || !proto.Equal(rules[0], first[0]) {
 		t.Errorf("policy of a sandbox that was created again: %v, want that of its creation", rules)
 	}
-	template := c.templates["opencode"]
+	template := api.templates[c.Template(opencode)]
 	if !strings.HasPrefix(template.GetMetadata().GetName(), "opencode-") || api.actors[name].GetActorTemplate().GetName() != template.GetMetadata().GetName() ||
 		template.GetSnapshotConfig().GetPreferredFidelity() != ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY ||
 		template.GetResources().GetLimits().GetCpuMillicores() != 2000 || template.GetWorkerSelector().GetMatchLabels()["pool"] != "sandboxes" {
@@ -458,41 +450,40 @@ func TestCreate(t *testing.T) {
 	if err := c.SetEgress(ctx, ID(space, uuid.New()), changed); !errors.Is(err, ErrNotFound) {
 		t.Errorf("SetEgress of no sandbox = %v, want ErrNotFound", err)
 	}
-	if _, err := c.Create(ctx, Request{Session: uuid.New(), Atespace: space, Harness: "codex"}); err == nil {
-		t.Error("Create with a harness that is not configured succeeded")
-	}
 }
 
-// A changed harness gets a template of another name, since Substrate does not
+// What is defined otherwise gets a template of another name, since Substrate does not
 // update templates.
 func TestTemplateName(t *testing.T) {
 	c, _ := served(t)
-	harness := Harness{
-		Image:     "registry.example.com/opencode@sha256:0123",
-		Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}},
+	names := map[string]string{}
+	add := func(what string, of Definition) {
+		t.Helper()
+		name := c.Template(of)
+		if names[name] != "" || len(validation.IsDNS1123Label(name)) > 0 {
+			t.Errorf("the template of %s is %q, as that of %s", what, name, names[name])
+		}
+		names[name] = what
 	}
-	first, err := c.template("opencode", harness)
-	if err != nil {
-		t.Fatal(err)
-	}
-	harness.Image = "registry.example.com/opencode@sha256:4567"
-	second, err := c.template("opencode", harness)
-	if err != nil || first.GetMetadata().GetName() == second.GetMetadata().GetName() {
-		t.Errorf("templates of two images: %s and %s, %v", first.GetMetadata().GetName(), second.GetMetadata().GetName(), err)
+	add("the first", opencode)
+	for what, change := range map[string]func(*Definition){
+		"another image":          func(of *Definition) { of.Image = "registry.example.com/opencode@sha256:4567" },
+		"more CPU":               func(of *Definition) { of.Size.CPU *= 2 },
+		"more memory":            func(of *Definition) { of.Size.Memory *= 2 },
+		"an image with a tag":    func(of *Definition) { of.Image = "localhost:5001/team/our_harness.v2:1.4@sha256:0123" },
+		"one with a longer name": func(of *Definition) { of.Image = "registry.example.com/" + strings.Repeat("a", 63) + "@sha256:0123" },
+	} {
+		of := opencode
+		change(&of)
+		add(what, of)
 	}
 	c.settings.Runner = "registry.example.com/runner@sha256:cdef"
-	third, err := c.template("opencode", harness)
-	if err != nil || third.GetMetadata().GetName() == second.GetMetadata().GetName() {
-		t.Errorf("templates of two runners: %s and %s, %v", second.GetMetadata().GetName(), third.GetMetadata().GetName(), err)
+	add("another runner", opencode)
+	if name := c.Template(opencode); !strings.HasPrefix(name, "opencode-") {
+		t.Errorf("%s does not tell of its image", name)
 	}
-	harness.Resources.Limits = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("4Gi")}
-	if _, err := c.template("opencode", harness); err == nil {
-		t.Error("a harness without a CPU limit has a template")
-	}
-	harness.Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}
-	c.settings.Runner = ""
-	if _, err := c.template("opencode", harness); err == nil {
-		t.Error("a harness has a template without the image of the runner")
+	if name := c.Template(Definition{}); name != "" {
+		t.Errorf("what is not defined has the template %s", name)
 	}
 }
 
@@ -548,7 +539,7 @@ func TestResume(t *testing.T) {
 	ctx := context.Background()
 	session := uuid.New()
 	id, name := ID(space, session), Name(session)
-	if _, err := c.Create(ctx, Request{Session: session, Atespace: space, Harness: "opencode"}); err != nil {
+	if _, err := c.Create(ctx, Request{Session: session, Atespace: space, Definition: opencode}); err != nil {
 		t.Fatal(err)
 	}
 	api.resume = status.Error(codes.ResourceExhausted, "no worker has room")
@@ -582,7 +573,7 @@ func TestSuspend(t *testing.T) {
 	ctx := context.Background()
 	session := uuid.New()
 	id, name := ID(space, session), Name(session)
-	if _, err := c.Create(ctx, Request{Session: session, Atespace: space, Harness: "opencode"}); err != nil {
+	if _, err := c.Create(ctx, Request{Session: session, Atespace: space, Definition: opencode}); err != nil {
 		t.Fatal(err)
 	}
 	for _, durable := range []bool{true, false} {
@@ -618,7 +609,7 @@ func TestSandboxesAndDelete(t *testing.T) {
 	}
 	sessions := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
 	for _, session := range sessions {
-		if _, err := c.Create(ctx, Request{Session: session, Atespace: space, Harness: "opencode"}); err != nil {
+		if _, err := c.Create(ctx, Request{Session: session, Atespace: space, Definition: opencode}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -647,7 +638,7 @@ func TestWalkSandboxesRequiresEveryPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, err := c.Create(t.Context(), Request{Session: uuid.New(), Atespace: space, Harness: "opencode"}); err != nil {
+		if _, err := c.Create(t.Context(), Request{Session: uuid.New(), Atespace: space, Definition: opencode}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -670,7 +661,7 @@ func TestDeleteByUIDWhileBusy(t *testing.T) {
 	ctx := t.Context()
 	session := uuid.New()
 	id, name := ID(space, session), Name(session)
-	if _, err := c.Create(ctx, Request{Session: session, Atespace: space, Harness: "opencode"}); err != nil {
+	if _, err := c.Create(ctx, Request{Session: session, Atespace: space, Definition: opencode}); err != nil {
 		t.Fatal(err)
 	}
 	uid := api.actors[name].GetMetadata().GetUid()
@@ -704,7 +695,7 @@ func TestDeleteWhileBusy(t *testing.T) {
 	ctx := context.Background()
 	session := uuid.New()
 	id, name := ID(space, session), Name(session)
-	if _, err := c.Create(ctx, Request{Session: session, Atespace: space, Harness: "opencode"}); err != nil {
+	if _, err := c.Create(ctx, Request{Session: session, Atespace: space, Definition: opencode}); err != nil {
 		t.Fatal(err)
 	}
 	api.busy = 1
@@ -745,7 +736,7 @@ func TestSandboxSnapshotObservations(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := uuid.New()
-	if _, err := c.Create(ctx, Request{Session: session, Atespace: space, Harness: "opencode"}); err != nil {
+	if _, err := c.Create(ctx, Request{Session: session, Atespace: space, Definition: opencode}); err != nil {
 		t.Fatal(err)
 	}
 	id, name := ID(space, session), Name(session)

@@ -29,6 +29,8 @@ create trigger providers_changed after insert or update or delete on providers
     for each row execute function aviary_notify_change('model_provider', '', 'space_id', 'name');
 create trigger mcp_servers_changed after insert or update or delete on mcp_servers
     for each row execute function aviary_notify_change('mcp_server', '', 'space_id', 'name');
+create trigger sandboxes_changed after insert or update or delete on sandboxes
+    for each row execute function aviary_notify_change('sandbox', '', 'space_id', 'name');
 
 -- Tell whose session is gone, with which agent it was and in which space, while all
 -- are still known.
@@ -115,6 +117,7 @@ drop trigger spaces_changed on spaces;
 drop trigger sessions_deleted on sessions;
 drop function aviary_notify_session_deleted();
 drop trigger sessions_changed on sessions;
+drop trigger sandboxes_changed on sandboxes;
 drop trigger mcp_servers_changed on mcp_servers;
 drop trigger providers_changed on providers;
 drop trigger agents_changed on agents;

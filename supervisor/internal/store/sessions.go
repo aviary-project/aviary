@@ -491,29 +491,37 @@ func (s *Store) changeSessionMcpServers(ctx context.Context, sessionID uuid.UUID
 	return tx.Commit(ctx)
 }
 
-// Size is what a sandbox may use of a worker: CPU in thousandths of a core, and
-// Memory in bytes.
-type Size struct{ CPU, Memory int64 }
+// MadeOf is what the sandbox of a session was made of last: what its agent named then,
+// and the size that this had.
+type MadeOf struct {
+	Name string
+	Size Size
+}
 
 // SetSandbox attaches a newly created actor only to a session without one.
-func (s *Store) SetSandbox(ctx context.Context, sessionID uuid.UUID, name, uid string, size Size) (bool, error) {
+func (s *Store) SetSandbox(ctx context.Context, sessionID uuid.UUID, name, uid string, of MadeOf) (bool, error) {
 	if name == "" || uid == "" {
 		return false, ErrChanged
 	}
-	changed, err := s.queries.SetSandbox(ctx, db.SetSandboxParams{ID: sessionID, Name: name, Uid: uid, Cpu: size.CPU, Memory: size.Memory})
+	changed, err := s.queries.SetSandbox(ctx, db.SetSandboxParams{
+		ID: sessionID, Name: name, Uid: uid, Definition: of.Name, Cpu: of.Size.CPU, Memory: of.Size.Memory,
+	})
 	return changed == 1, err
 }
 
-// SetSandboxSize records what the sandbox may use from the next time it wakes.
-func (s *Store) SetSandboxSize(ctx context.Context, sessionID uuid.UUID, uid string, size Size) error {
-	return s.queries.SetSandboxSize(ctx, db.SetSandboxSizeParams{ID: sessionID, Uid: uid, Cpu: size.CPU, Memory: size.Memory})
+// SetSandboxMade records what the sandbox is made of from the next time it wakes.
+func (s *Store) SetSandboxMade(ctx context.Context, sessionID uuid.UUID, uid string, of MadeOf) error {
+	return s.queries.SetSandboxMade(ctx, db.SetSandboxMadeParams{
+		ID: sessionID, Uid: uid, Definition: of.Name, Cpu: of.Size.CPU, Memory: of.Size.Memory,
+	})
 }
 
-// SandboxMade is what a session's sandbox is made of.
+// SandboxMade is what a session's sandbox is made of, and is to be.
 type SandboxMade struct {
-	// Harness is that of the session's agent.
-	Harness string
-	Size    Size
+	// MadeOf is zero if the session has no sandbox.
+	MadeOf
+	// Defined is what the session's agent names by now.
+	Defined Definition
 	// GoesOn means that a turn or background work has to go on in its memory.
 	GoesOn bool
 }
@@ -525,7 +533,10 @@ func (s *Store) SandboxMade(ctx context.Context, sessionID uuid.UUID) (SandboxMa
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SandboxMade{}, ErrNotFound
 	}
-	return SandboxMade{Harness: row.Harness, Size: Size{row.SandboxCpu, row.SandboxMemory}, GoesOn: row.GoesOn}, err
+	return SandboxMade{
+		MadeOf:  MadeOf{Name: row.SandboxDefinition, Size: Size{row.SandboxCpu, row.SandboxMemory}},
+		Defined: Definition{Name: row.Defined, Image: row.Image, Size: Size{row.Cpu, row.Memory}}, GoesOn: row.GoesOn,
+	}, err
 }
 
 // ClearSandbox cannot detach an actor under a granted execution. Read the
@@ -607,14 +618,13 @@ func (s *Store) SessionsWithSandbox(ctx context.Context) (map[string]SandboxSess
 	return sessions, nil
 }
 
-// SandboxName is what tells the sandboxes of a space apart: the harness of the
-// agents that run in them.
+// SandboxName is what the agents of a space name for their sandboxes.
 type SandboxName struct {
 	Space, Name string
 }
 
-// SandboxNames returns the names of the sandboxes that the agents of all spaces
-// run in.
+// SandboxNames returns the names of the sandboxes that agents name, and of what the
+// sandboxes of their sessions are made of.
 func (s *Store) SandboxNames(ctx context.Context) ([]SandboxName, error) {
 	rows, err := s.queries.SandboxNames(ctx)
 	if err != nil {
@@ -622,18 +632,18 @@ func (s *Store) SandboxNames(ctx context.Context) ([]SandboxName, error) {
 	}
 	names := make([]SandboxName, len(rows))
 	for i, row := range rows {
-		names[i] = SandboxName{Space: row.Space, Name: row.Harness}
+		names[i] = SandboxName{Space: row.Space, Name: row.Sandbox}
 	}
 	return names, nil
 }
 
-// SandboxNameOf returns the name of the session's sandbox.
+// SandboxNameOf returns the name of what the session's sandbox is made of.
 func (s *Store) SandboxNameOf(ctx context.Context, session uuid.UUID) (SandboxName, error) {
 	row, err := s.queries.SandboxNameOf(ctx, session)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SandboxName{}, ErrNotFound
 	}
-	return SandboxName{Space: row.Space, Name: row.Harness}, err
+	return SandboxName{Space: row.Space, Name: row.Sandbox}, err
 }
 
 // AwakeSandboxes are the awake sandboxes of an agent on a worker, and what they
@@ -654,7 +664,7 @@ func (s *Store) AwakeSandboxes(ctx context.Context) ([]AwakeSandboxes, error) {
 	awake := make([]AwakeSandboxes, len(rows))
 	for i, row := range rows {
 		awake[i] = AwakeSandboxes{
-			SandboxName: SandboxName{Space: row.Space, Name: row.Harness}, Agent: row.Agent, Worker: row.Worker,
+			SandboxName: SandboxName{Space: row.Space, Name: row.Sandbox}, Agent: row.Agent, Worker: row.Worker,
 			Count: int(row.Sandboxes), Size: Size{row.Cpu, row.Memory},
 		}
 	}

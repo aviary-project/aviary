@@ -15,11 +15,6 @@ type Size struct{ CPU, Memory int64 }
 // worker without room for the other has room for it.
 func (s Size) AsLarge(other Size) bool { return s.CPU >= other.CPU && s.Memory >= other.Memory }
 
-// Size returns the size of the harness's new sandboxes.
-func (h Harness) Size() Size {
-	return Size{CPU: h.Resources.Limits.Cpu().MilliValue(), Memory: h.Resources.Limits.Memory().Value()}
-}
-
 // Room is room on a worker.
 type Room struct{ Sandboxes, CPU, Memory int64 }
 

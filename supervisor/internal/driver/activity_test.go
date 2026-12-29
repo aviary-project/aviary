@@ -229,7 +229,7 @@ func TestNobodyTellsAnAsleepRunner(t *testing.T) {
 	i := install(t, func(c *Config) { c.CancelGrace = 5 * time.Second })
 	d := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.idle()
-	if _, _, err := d.create(ctx, session.ID, atespace, "opencode", sandbox.Egress{}); err != nil {
+	if _, _, err := d.create(ctx, session.ID, atespace, sandbox.Egress{}); err != nil {
 		t.Fatal(err)
 	}
 	began := time.Now()
@@ -959,7 +959,7 @@ func delayedParent(t *testing.T, child bool) {
 	storetest.Put(t, i.store, store.LockedSpace.PutProvider, store.Provider{
 		Space: i.space, Name: "models", URL: "https://models.example.com/v1", APIKey: store.Credential{Plain: "sk-1"},
 	})
-	agent := storetest.Put(t, i.store, store.LockedSpace.PutAgent, store.Agent{Space: i.space, Name: "agent", Harness: "opencode", Provider: "models", Model: "model"})
+	agent := storetest.Put(t, i.store, store.LockedSpace.PutAgent, store.Agent{Space: i.space, Name: "agent", Sandbox: "opencode", Provider: "models", Model: "model"})
 	session := &store.Session{AgentID: agent.ID, Owner: store.Admin.ID}
 	d, stop := i.supervisor()
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}

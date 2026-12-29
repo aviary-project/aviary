@@ -11,8 +11,8 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
     Agent, Arc, Client, ContentBlock, Failure, McpServer, MessageId, Ordering, Origin, PathBuf,
-    PromptResponse, ProtocolVersion, Report, SessionId, SessionNotification, Value, dispatch, json,
-    oneshot, remember,
+    PromptResponse, ProtocolVersion, Report, SESSION, SessionId, SessionNotification, Value,
+    called, dispatch, held_with, json, oneshot, write,
 };
 use crate::turn::ReplyTo;
 
@@ -84,6 +84,11 @@ pub(super) async fn open(
             "The harness did not select ACP v2 sessions.",
         ));
     }
+    let now = called(
+        initialized.info.title,
+        initialized.info.name,
+        &initialized.info.version,
+    );
     let takes = initialized
         .capabilities
         .session
@@ -132,7 +137,8 @@ pub(super) async fn open(
         peer.send_request(acp::ResumeSessionRequest::new(id.0.clone(), cwd).mcp_servers(list))
             .block_task()
             .await
-            .map_err(Failure::forgotten)?;
+            .map_err(|error| Failure::forgotten(error, &now))?;
+        held_with(&now);
         return Ok((id, unsupported));
     }
     let (send, recv) = oneshot::channel();
@@ -155,7 +161,8 @@ pub(super) async fn open(
             .session_id
             .0,
     );
-    remember(&id)?;
+    write(SESSION, &id.to_string())?;
+    held_with(&now);
     Ok((id, unsupported))
 }
 

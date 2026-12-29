@@ -159,7 +159,6 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.Handle("DELETE /v1/me/tokens/{name}", handler(a.revokeMyToken))
 	mux.Handle("GET /v1/tokens", handler(a.findTokens))
 	mux.Handle("DELETE /v1/tokens/{token}", handler(a.revokeToken))
-	mux.Handle("GET /v1/harnesses", handler(a.listHarnesses))
 	mux.Handle("GET /v1/spaces", handler(a.listSpaces))
 	mux.Handle("PUT /v1/spaces/{space}", handler(a.createSpace))
 	mux.Handle("DELETE /v1/spaces/{space}", handler(a.deleteSpace))
@@ -171,6 +170,7 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	serveHeld(mux, a, secretStores)
 	serveHeld(mux, a, providers)
 	serveHeld(mux, a, mcpServers)
+	serveHeld(mux, a, sandboxes)
 	serveHeld(mux, a, agents)
 	mux.Handle("POST /v1/spaces/{space}/secret-stores/{name}/check", handler(a.checkSecretStore))
 	serveChecks(mux, a, providers, func(given v1.Provider) string { return given.Name }, (*api).reachProvider)
@@ -226,15 +226,6 @@ func readable(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 		return nil
 	})
-}
-
-func (a *api) listHarnesses(w http.ResponseWriter, _ *http.Request) error {
-	listed := v1.Harnesses{Harnesses: []v1.Harness{}}
-	for _, name := range a.driver.Harnesses() {
-		listed.Harnesses = append(listed.Harnesses, v1.Harness{Name: name})
-	}
-	respond(w, http.StatusOK, listed)
-	return nil
 }
 
 // handler adapts a function that returns an error, which becomes the

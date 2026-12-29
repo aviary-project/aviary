@@ -38,6 +38,25 @@ delete from mcp_servers where space_id = @space_id and name = @name returning *;
 -- name: DeleteMcpServers :many
 delete from mcp_servers where space_id = @space_id returning *;
 
+-- name: ListSandboxes :many
+select * from sandboxes where space_id = @space_id order by name;
+
+-- name: GetSandbox :one
+select * from sandboxes where space_id = @space_id and name = @name;
+
+-- name: PutSandbox :one
+insert into sandboxes (space_id, name, image, cpu, memory, declared)
+values (@space_id, @name, @image, @cpu, @memory, @declared)
+on conflict (space_id, name) do update set image = excluded.image, cpu = excluded.cpu, memory = excluded.memory,
+    declared = excluded.declared, updated_at = now()
+returning *;
+
+-- name: DeleteSandbox :one
+delete from sandboxes where space_id = @space_id and name = @name returning *;
+
+-- name: DeleteSandboxes :many
+delete from sandboxes where space_id = @space_id returning *;
+
 -- name: ListAgents :many
 select * from agents where space_id = @space_id and deleted_at is null order by name;
 
@@ -55,14 +74,13 @@ from agents join spaces on spaces.id = agents.space_id
 where agents.id = any(@ids::uuid[]);
 
 -- name: PutAgent :one
--- The harness of an agent does not change.
-insert into agents (id, space_id, name, display_name, description, harness, instructions, provider, model, mcp_servers, a2ui,
+insert into agents (id, space_id, name, display_name, description, sandbox, instructions, provider, model, mcp_servers, a2ui,
                     look, examples, declared)
-values (@id, @space_id, @name, @display_name, @description, @harness, @instructions, @provider, @model,
+values (@id, @space_id, @name, @display_name, @description, @sandbox, @instructions, @provider, @model,
         coalesce(@mcp_servers::text[], '{}'), @a2ui, @look, coalesce(@examples::text[], '{}'), @declared)
 on conflict (space_id, name) where deleted_at is null do update set display_name = excluded.display_name,
-    description = excluded.description, instructions = excluded.instructions, provider = excluded.provider,
-    model = excluded.model, mcp_servers = excluded.mcp_servers, a2ui = excluded.a2ui, look = excluded.look,
+    description = excluded.description, sandbox = excluded.sandbox, instructions = excluded.instructions,
+    provider = excluded.provider, model = excluded.model, mcp_servers = excluded.mcp_servers, a2ui = excluded.a2ui, look = excluded.look,
     examples = excluded.examples, declared = excluded.declared, updated_at = now()
 returning *;
 
@@ -145,25 +163,30 @@ update sessions set title = @title where id = @id;
 
 -- name: SetSandbox :execrows
 update sessions set sandbox = @name::text, sandbox_uid = @uid::text, sandbox_state = 'asleep',
-    sandbox_cpu = @cpu, sandbox_memory = @memory
+    sandbox_definition = @definition, sandbox_cpu = @cpu, sandbox_memory = @memory
 where id = @id and sandbox is null and ended_at is null;
 
--- name: SetSandboxSize :exec
-update sessions set sandbox_cpu = @cpu, sandbox_memory = @memory where id = @id and sandbox_uid = @uid::text;
+-- name: SetSandboxMade :exec
+update sessions set sandbox_definition = @definition, sandbox_cpu = @cpu, sandbox_memory = @memory
+where id = @id and sandbox_uid = @uid::text;
 
 -- name: SandboxMade :one
--- Tells what the session's sandbox is made of, and whether something in its memory
--- has to go on: a turn that its runner has, or background work.
-select agents.harness, sessions.sandbox_cpu, sessions.sandbox_memory,
+-- Tells what the session's sandbox is made of, what its agent names for it by now, and
+-- whether something in its memory has to go on: a turn that its runner has, or
+-- background work.
+select sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory,
+       agents.sandbox as defined, coalesce(sandboxes.image, '') as image,
+       coalesce(sandboxes.cpu, 0)::bigint as cpu, coalesce(sandboxes.memory, 0)::bigint as memory,
        (exists (select from turns where turns.session_id = sessions.id and turns.state = 'running' and turns.ended_at is null)
         or exists (select from working_sessions w where w.session_id = sessions.id))::boolean as goes_on
 from sessions
 join agents on agents.id = sessions.agent_id
+left join sandboxes on sandboxes.space_id = agents.space_id and sandboxes.name = agents.sandbox
 where sessions.id = @id;
 
 -- name: ClearSandbox :execrows
 update sessions set sandbox = null, sandbox_uid = null, sandbox_state = null, sandbox_version = 0,
-    sandbox_cpu = 0, sandbox_memory = 0, sandbox_worker = '', sandbox_used_until = null, sandbox_sleep_lease_until = null
+    sandbox_definition = '', sandbox_cpu = 0, sandbox_memory = 0, sandbox_worker = '', sandbox_used_until = null, sandbox_sleep_lease_until = null
 where sessions.id = @id and sandbox = @name::text and sandbox_uid = @uid::text
   and not exists (select 1 from turns where session_id = sessions.id and state = 'running' and ended_at is null);
 
@@ -182,22 +205,30 @@ where id = @id and sandbox_uid = @uid::text and sandbox_state <> 'lost';
 -- name: AwakeSandboxes :many
 -- Tells what the awake sandboxes take of the workers, by agent. Those of deleted
 -- agents count to the one that has their name now.
-select spaces.name as space, agents.name as agent, agents.harness, sessions.sandbox_worker as worker, count(*) as sandboxes,
+select spaces.name as space, agents.name as agent, sessions.sandbox_definition as sandbox, sessions.sandbox_worker as worker, count(*) as sandboxes,
        sum(sessions.sandbox_cpu)::bigint as cpu, sum(sessions.sandbox_memory)::bigint as memory
 from sessions
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake' and sessions.ended_at is null
-group by spaces.name, agents.name, agents.harness, sessions.sandbox_worker;
+group by spaces.name, agents.name, sessions.sandbox_definition, sessions.sandbox_worker;
 
 -- name: SandboxNames :many
-select distinct spaces.name as space, agents.harness
+-- Returns what the agents name, and what the sandboxes of their sessions are made of, which
+-- can be what an agent named before.
+select spaces.name as space, agents.sandbox
 from agents
 join spaces on spaces.id = agents.space_id
-where agents.deleted_at is null;
+where agents.deleted_at is null
+union
+select spaces.name, made.sandbox_definition
+from (select distinct agent_id, sandbox_definition from sessions where sandbox is not null) as made
+join agents on agents.id = made.agent_id
+join spaces on spaces.id = agents.space_id;
 
 -- name: SandboxNameOf :one
-select spaces.name as space, agents.harness
+-- Returns what the session's sandbox was made of, or is to be if there is none yet.
+select spaces.name as space, coalesce(nullif(sessions.sandbox_definition, ''), agents.sandbox) as sandbox
 from sessions
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
@@ -1267,13 +1298,16 @@ with recursive awaited(session_id) as (
 ), listed as (
     select session_id from held where stuck union select session_id from awaited
 )
-select sessions.id, agents.harness, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker,
+select sessions.id, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker,
+       agents.sandbox as defined, coalesce(sandboxes.image, '') as image,
+       coalesce(sandboxes.cpu, 0)::bigint as cpu, coalesce(sandboxes.memory, 0)::bigint as memory,
        (sessions.id in (select session_id from awaited))::boolean as awaited,
        coalesce(held.stuck, false)::boolean as stuck, coalesce(held.goes_on, false)::boolean as goes_on,
        coalesce(held.by_sender, false)::boolean as by_sender
 from listed
 join sessions on sessions.id = listed.session_id
 join agents on agents.id = sessions.agent_id
+left join sandboxes on sandboxes.space_id = agents.space_id and sandboxes.name = agents.sandbox
 left join held on held.session_id = sessions.id;
 
 -- name: PlaceHolders :many
@@ -1391,7 +1425,7 @@ with used as materialized (
         (select max_active_sessions from keys where keys.principal_id = used.principal_id), @anyones::int), 0) and not bool_or(
         session_id in (select session_id from turns where ended_at is null and waiting_since is not null))
 ), eligible as (
-    select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
+    select turns.id as turn_id, turns.session_id, agents.sandbox as defined, coalesce(sessions.sandbox, '') as sandbox,
            coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
            sessions.sandbox_cpu, sessions.sandbox_memory, spaces.atespace, next.since::timestamptz as queued_since, turns.created_at as sent_at, sessions.agent_id, agents.space_id,
            turns.sender_id, coalesce(sessions.sandbox_state = 'awake', false) as awake,
@@ -1427,9 +1461,12 @@ with used as materialized (
         order by t.dispatched_at desc limit 1
     ) recent on true
 )
-select turn_id, session_id, sender_id, agent_id, space_id, sent_at, harness, sandbox, sandbox_uid, sandbox_state,
-       sandbox_cpu, sandbox_memory, atespace, queued_since
-from ranked where position <= @max::int
+select turn_id, session_id, sender_id, agent_id, ranked.space_id, sent_at, sandbox, sandbox_uid, sandbox_state,
+       sandbox_cpu, sandbox_memory, atespace, queued_since, defined, coalesce(sandboxes.image, '') as image,
+       coalesce(sandboxes.cpu, 0)::bigint as cpu, coalesce(sandboxes.memory, 0)::bigint as memory
+from ranked
+left join sandboxes on sandboxes.space_id = ranked.space_id and sandboxes.name = defined
+where position <= @max::int
 order by position, queued_since, turn_id;
 
 -- name: IdleSandboxes :many
@@ -1536,7 +1573,7 @@ from turns
 where turns.ended_at is null;
 
 -- name: FollowedTurn :one
-select sqlc.embed(turns), agents.id as agent_id, agents.harness, spaces.name as space,
+select sqlc.embed(turns), agents.id as agent_id, spaces.name as space,
        coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
        sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, spaces.atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,

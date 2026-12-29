@@ -143,7 +143,7 @@ func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim
 			return sender
 		}
 		return func(t store.QueuedTurn) bool {
-			return d.size(t.Harness, t.SandboxSize, t.SandboxState == store.SandboxAwake).AsLarge(sandbox.Size(made.Size))
+			return d.size(t.Defined, t.SandboxSize, t.SandboxState == store.SandboxAwake).AsLarge(sandbox.Size(made.Size))
 		}
 	}
 	at, err := d.store.DispatchReserved(ctx, turn.TurnID, awake, token)
@@ -182,9 +182,12 @@ func (d *Driver) mayStart(ctx context.Context, turn store.QueuedTurn) (bool, err
 
 // place wakes the queued turn's sandbox on a worker, creating it if the
 // session has none, and reports whether a worker had room for it, or could be
-// given room. A sandbox that cannot be created, or fails to wake up for another
-// reason such as a crash, is left to the turn's follower.
+// given room. A sandbox that is not defined or cannot be created, or fails to wake up for
+// another reason such as a crash, is left to the turn's follower.
 func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
+	if _, err := d.definition(turn.Defined); err != nil {
+		return true
+	}
 	id, uid := turn.Sandbox, turn.SandboxUID
 	// The turn's follower replaces a lost sandbox with a new one.
 	state := events.SandboxWaking
@@ -194,7 +197,7 @@ func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 	setup, cancel := context.WithTimeout(ctx, placing)
 	defer cancel()
 	if id == "" {
-		created, createdUID, err := d.create(setup, turn.SessionID, turn.Atespace, turn.Harness, sandbox.Egress{})
+		created, createdUID, err := d.create(setup, turn.SessionID, turn.Atespace, sandbox.Egress{})
 		if err != nil {
 			// The reply may have been lost. The follower retries with
 			// the same session-derived name and checks the recorded UID.

@@ -20,24 +20,24 @@ const nowhere = "aviary.io/nowhere"
 // often it is asked.
 var errRefused = errors.New("refused")
 
-// Retemplate has the sandbox, which was seen asleep, wake from the harness's template of
-// now, and returns it. That boots it anew with its home: what else its snapshot has fits
-// only the template that it was taken of.
+// Retemplate has the sandbox, which was seen asleep, wake as it is defined now, and
+// returns it. That boots it anew with its home: what else its snapshot has fits only the
+// template that it was taken of.
 //
 // Substrate lets a sandbox go to a template only if both have the same volumes, one of
 // which is the runner's image. It compares nothing if the sandbox's template is
 // gone. So to get to another runner, the sandbox first goes to a copy of its template,
 // the bridge, which is then deleted. A call that is cut short leaves the sandbox
 // Halfway for the next one. One that may not go stays with its template, as does one
-// whose harness is no longer configured, and is not Halfway any more.
+// that is no longer defined, and is not Halfway any more.
 //
 // It returns ErrOperating if the sandbox has changed since it was seen: a turn that
 // began meanwhile can be in its new snapshot.
-func (c *Client) Retemplate(ctx context.Context, seen Sandbox, harness string) (Sandbox, error) {
+func (c *Client) Retemplate(ctx context.Context, seen Sandbox, of Definition) (Sandbox, error) {
 	name := seen.Template
-	if c.Template(harness) != "" {
+	if of != (Definition{}) {
 		var err error
-		if name, err = c.prepare(ctx, harness); err != nil {
+		if name, err = c.prepare(ctx, of); err != nil {
 			return Sandbox{}, err
 		}
 	}
@@ -58,7 +58,7 @@ func (c *Client) Retemplate(ctx context.Context, seen Sandbox, harness string) (
 	}
 	moved, err := c.cross(ctx, actor, former, next)
 	if errors.Is(err, errRefused) && former != nil {
-		slog.WarnContext(ctx, "sandbox stays with its template", "sandbox", seen.Name, "template", seen.Template, "harness", harness, "error", err)
+		slog.WarnContext(ctx, "sandbox stays with its template", "sandbox", seen.Name, "template", seen.Template, "refused", name, "error", err)
 		if !seen.Halfway {
 			return seen, nil
 		}

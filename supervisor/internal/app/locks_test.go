@@ -24,7 +24,7 @@ func (s *supervisor) editable(space string) []string {
 }
 
 // all are all of the kinds, as the API lists them.
-var all = []string{"members", "secret_stores", "model_providers", "mcp_servers", "agents", "keys"}
+var all = []string{"members", "secret_stores", "model_providers", "mcp_servers", "sandboxes", "agents", "keys"}
 
 // A Space says which kinds of what its space holds can also be changed by hand. The
 // others are changed only by resources: also nothing that a request gives is
@@ -56,6 +56,7 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 		{"DELETE", in + "model-providers/models", ""},
 		{"POST", in + "model-providers/check", models},
 		{"PUT", in + "mcp-servers/web", `{"transport": "stdio", "command": "uvx"}`},
+		{"PUT", in + "sandboxes/more", sandboxOf(opencodeImage, "2", "4Gi")},
 		{"POST", in + "mcp-servers/check", `{"transport": "http", "url": "https://tools.example.com/mcp"}`},
 		{"PUT", in + "secret-stores/vault", `{"vault": {"address": "https://vault.example.com", "path": "a", "token": {"value": "a"}}}`},
 		{"PUT", in + "keys/more", `{"role": "user"}`},
@@ -67,7 +68,7 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 		}
 	}
 	for _, test := range []struct{ method, path, body string }{
-		{"PUT", "/v1" + agent, `{"harness": "opencode", "provider": "models", "model": "another"}`},
+		{"PUT", "/v1" + agent, `{"sandbox": "opencode", "provider": "models", "model": "another"}`},
 		{"PUT", in + "members/groups/leads", asRole("editor")},
 		{"POST", in + "model-providers/models/check", ""},
 		// No resource declares a key, and one can always be revoked.

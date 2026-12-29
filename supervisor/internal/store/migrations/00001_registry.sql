@@ -216,9 +216,27 @@ create table mcp_servers (
     constraint mcp_servers_user_token check (auth = 'fixed' or transport = 'http')
 );
 
--- An agent names its provider and its MCP servers, which are looked up as a turn
--- begins: the space may have none of a name. Its sessions refer to it by its ID,
--- since a deleted agent leaves its name to another.
+-- What the sandboxes of sessions are made of, besides the installation's built-in ones.
+create table sandboxes (
+    space_id uuid not null references spaces (id),
+    name text not null,
+    -- The address of the image that has the harness, by its digest.
+    image text not null,
+    -- What a sandbox may use of a worker, in thousandths of a core and in bytes.
+    cpu bigint not null,
+    memory bigint not null,
+    -- Whether a Sandbox declares it, in a space that is declared.
+    declared boolean not null,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+
+    primary key (space_id, name),
+    constraint sandboxes_size check (cpu > 0 and memory > 0)
+);
+
+-- An agent names its sandbox, its provider and its MCP servers, which are looked up
+-- as a turn begins: the space may have none of a name. Its sessions refer to it by its
+-- ID, since a deleted agent leaves its name to another.
 create table agents (
     id uuid primary key,
     space_id uuid not null references spaces (id),
@@ -230,7 +248,7 @@ create table agents (
     -- How clients draw the agent, and messages with which a person may begin.
     look text not null default '',
     examples text[] not null default '{}',
-    harness text not null,
+    sandbox text not null,
     provider text not null,
     model text not null,
     mcp_servers text[] not null default '{}',
@@ -292,6 +310,7 @@ create index audit_space on audit (space_id, id);
 drop table audit;
 drop function aviary_agents_named(uuid, text[]);
 drop table agents;
+drop table sandboxes;
 drop table mcp_servers;
 drop table providers;
 drop table personal_tokens;

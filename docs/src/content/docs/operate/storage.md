@@ -8,8 +8,8 @@ Object storage holds snapshots and uploaded files.
 
 ## The database
 
-Aviary saves agents, model providers, MCP servers and sessions in
-PostgreSQL. It records messages, answers and output as each turn runs.
+Aviary saves agents, sandbox definitions, model providers, MCP servers and
+sessions in PostgreSQL. It records messages, answers and output as each turn runs.
 Substrate uses [a separate schema](./installation.md#your-own-database)
 in the same database.
 

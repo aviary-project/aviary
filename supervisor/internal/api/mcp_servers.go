@@ -5,7 +5,6 @@ import (
 	"time"
 
 	v1 "aviary/api/v1"
-	"aviary/supervisor/internal/credentials"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 )
@@ -20,8 +19,8 @@ var mcpServers = held[store.McpServer, v1.McpServer]{
 	},
 	facts: func(server store.McpServer) (time.Time, bool) { return server.UpdatedAt, server.Declared },
 	given: (*api).serverOf, check: spaces.Rules.CheckMcpServer,
-	opens: func(values *credentials.Opener, ctx context.Context, space store.Space, server store.McpServer) error {
-		_, err := values.McpServer(ctx, space, server)
+	lacks: func(a *api, ctx context.Context, space store.Space, server store.McpServer) error {
+		_, err := a.secrets.Values.McpServer(ctx, space, server)
 		return err
 	},
 	put: store.LockedSpace.PutMcpServer, drop: store.LockedSpace.DeleteMcpServer,

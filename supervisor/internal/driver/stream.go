@@ -145,7 +145,7 @@ func (d *Driver) apply(ctx context.Context, c *connection) (*store.Turn, error) 
 			default: // The periodic scan also discovers committed starts.
 			}
 		}
-		d.metrics.Started(store.SandboxName{Space: turn.Space, Name: turn.Harness}, change.startup)
+		d.counted(ctx, turn.SessionID, func(in store.SandboxName) { d.metrics.Started(in, change.startup) })
 		d.readied(ctx, turn.SessionID, turn.ID, events.SandboxReady)
 	case "context.update":
 		err = d.tellContext(ctx, turn, event.Data)

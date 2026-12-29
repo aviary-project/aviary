@@ -117,21 +117,11 @@ stateMetrics:
     requests: {cpu: 10m, memory: 64Mi}
     limits: {memory: 128Mi}
 
-# The harnesses that agents can use, by name. Substrate takes an image only by
-# its digest. Each harness overrides only the fields of sandbox.resources
-# that it sets in resources. Changes reach a session the next time it wakes. For
-# example:
-#   opencode:
-#     image: registry.example.com/aviary-harness-opencode@sha256:...
-#     resources:
-#       limits: {cpu: "2", memory: 4Gi}
-harnesses: {}
-
 runner:
   # The runner image, by its digest, such as
-  # registry.example.com/aviary-runner@sha256:... Every sandbox runs the
-  # runner from it, so the harness images do not contain it. Required with
-  # harnesses. Changes reach a session the next time it wakes.
+  # registry.example.com/aviary-runner@sha256:... Required: every sandbox runs
+  # the runner from it, so the harness images do not contain it. Changes reach
+  # a session the next time it wakes.
   image: ""
   # Milliseconds for which the runner gathers what an agent says or thinks
   # before it reports it as one event, so that an agent that says a letter at
@@ -142,8 +132,17 @@ runner:
 # Each session runs in a sandbox of its own: a Substrate actor that runs the
 # agent's harness in gVisor, with its own home at /home.
 sandbox:
-  # The size of a sandbox on its worker, by its CPU and memory limits, both
-  # required.
+  # The sandboxes that every space has, by name: harness images, which Substrate
+  # takes only by their digests, and their sizes. Each overrides only the fields
+  # of the resources below that it sets. Changes reach a session the next time it
+  # wakes. For example:
+  #   opencode:
+  #     image: registry.example.com/aviary-harness-opencode@sha256:...
+  #     resources:
+  #       limits: {cpu: "2", memory: 4Gi}
+  builtins: {}
+  # The size of those above on their workers, by their CPU and memory limits, both
+  # required, unless their entries give them another.
   resources:
     limits: {cpu: "2", memory: 2Gi}
   # Seconds without a running turn or background work after which a session is

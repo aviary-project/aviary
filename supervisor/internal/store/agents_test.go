@@ -15,20 +15,20 @@ import (
 	"aviary/supervisor/internal/store/storetest"
 )
 
-// An agent names its model provider and its MCP servers, whether its space has
-// them or not. Its own name is one agent's in the space.
+// An agent names its sandbox, its model provider and its MCP servers, whether its space
+// has them or not. Its own name is one agent's in the space.
 func TestAgents(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	made := storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{
-		Space: st.space, Name: "reviewer", DisplayName: "The reviewer", Description: "Reviews changes", Harness: "codex",
+		Space: st.space, Name: "reviewer", DisplayName: "The reviewer", Description: "Reviews changes", Sandbox: "codex",
 		Instructions: "Be brief.", Provider: "models", Model: "a-model", McpServers: []string{"two", "one"}, A2UI: true,
 		Look: "wren", Examples: []string{"Review this", "Say hello"},
 	})
 	want := made
 	if made.ID == uuid.Nil || made.CreatedAt.IsZero() || !made.UpdatedAt.Equal(made.CreatedAt) || made.DeletedAt != nil ||
 		made.DisplayName != "The reviewer" || made.Description != "Reviews changes" || made.Instructions != "Be brief." ||
-		made.Harness != "codex" || made.Provider != "models" || made.Model != "a-model" || !made.A2UI || made.Look != "wren" ||
+		made.Sandbox != "codex" || made.Provider != "models" || made.Model != "a-model" || !made.A2UI || made.Look != "wren" ||
 		!slices.Equal(made.McpServers, []string{"two", "one"}) || !slices.Equal(made.Examples, []string{"Review this", "Say hello"}) {
 		t.Errorf("made = %+v", made)
 	}
@@ -41,8 +41,8 @@ func TestAgents(t *testing.T) {
 
 	// The same name in another space is another agent's.
 	other := storetest.Space(t, st.Store, "other")
-	twin := storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{Space: other.ID, Name: "reviewer", Harness: "opencode", Provider: "models", Model: "a-model"})
-	first := storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{Space: st.space, Name: "auditor", Harness: "opencode", Provider: "models", Model: "a-model"})
+	twin := storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{Space: other.ID, Name: "reviewer", Sandbox: "opencode", Provider: "models", Model: "a-model"})
+	first := storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{Space: st.space, Name: "auditor", Sandbox: "opencode", Provider: "models", Model: "a-model"})
 	if listed, err := st.Agents(ctx, st.space); err != nil || len(listed) != 2 || listed[0].ID != first.ID || listed[1].ID != made.ID ||
 		listed[0].McpServers != nil || listed[0].Examples != nil || !reflect.DeepEqual(listed[1], want) {
 		t.Errorf("Agents = %+v, %v, want the two of the space by name", listed, err)
@@ -63,8 +63,8 @@ func TestAgents(t *testing.T) {
 	}
 }
 
-// Another agent put under the name replaces the one that has it, but for its
-// harness. A deleted agent leaves its name to another, which is a new agent.
+// Another agent put under the name replaces the one that has it. A deleted agent leaves
+// its name to another, which is a new agent.
 func TestPutAgent(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -73,25 +73,25 @@ func TestPutAgent(t *testing.T) {
 		agent.Space, agent.Name = st.space, "reviewer"
 		return storetest.Put(t, st.Store, store.LockedSpace.PutAgent, agent)
 	}
-	agent := put(store.Agent{Description: "old", Harness: "codex", Provider: "models", Model: "a-model", Examples: []string{"Say hello"}})
-	replaced := put(store.Agent{DisplayName: "New", Harness: "opencode", Provider: "others", Model: "another-model", McpServers: []string{"one"}, Look: "robin"})
-	if replaced.ID != agent.ID || replaced.Harness != "codex" || replaced.DisplayName != "New" || replaced.Description != "" ||
+	agent := put(store.Agent{Description: "old", Sandbox: "codex", Provider: "models", Model: "a-model", Examples: []string{"Say hello"}})
+	replaced := put(store.Agent{DisplayName: "New", Sandbox: "opencode", Provider: "others", Model: "another-model", McpServers: []string{"one"}, Look: "robin"})
+	if replaced.ID != agent.ID || replaced.Sandbox != "opencode" || replaced.DisplayName != "New" || replaced.Description != "" ||
 		replaced.Provider != "others" || replaced.Model != "another-model" || !slices.Equal(replaced.McpServers, []string{"one"}) ||
 		replaced.Look != "robin" || replaced.Examples != nil || !replaced.CreatedAt.Equal(agent.CreatedAt) || !replaced.UpdatedAt.After(agent.UpdatedAt) {
-		t.Errorf("replaced = %+v, want all but the harness, the ID and the creation time new", replaced)
+		t.Errorf("replaced = %+v, want all but the ID and the creation time new", replaced)
 	}
 	var last store.Agent
 	for range 2 {
-		last = put(store.Agent{Harness: "opencode", Provider: "models", Model: "a-model"})
+		last = put(store.Agent{Sandbox: "opencode", Provider: "models", Model: "a-model"})
 		storetest.Drop(t, st.Store, store.LockedSpace.DeleteAgent, st.space, "reviewer")
 	}
-	if last.ID == agent.ID || last.Harness != "opencode" {
+	if last.ID == agent.ID || last.Sandbox != "opencode" {
 		t.Errorf("the agent put after the deletion = %+v, want a new one", last)
 	}
 	if kept, err := st.AgentNamed(ctx, st.space, "reviewer"); err != nil || kept.ID != last.ID || kept.DeletedAt == nil {
 		t.Errorf("AgentNamed once all are deleted = %+v, %v, want the one deleted last", kept, err)
 	}
-	next := put(store.Agent{Harness: "codex", Provider: "models", Model: "a-model"})
+	next := put(store.Agent{Sandbox: "codex", Provider: "models", Model: "a-model"})
 	if kept, err := st.AgentNamed(ctx, st.space, "reviewer"); err != nil || kept.ID != next.ID || kept.DeletedAt != nil {
 		t.Errorf("AgentNamed = %+v, %v, want the one that is not deleted", kept, err)
 	}

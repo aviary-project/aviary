@@ -3,7 +3,7 @@ title: CLI
 description: The aviary command, which registers agents and talks to them.
 ---
 
-`aviary` registers the model providers, MCP servers and agents of an
+`aviary` registers the model providers, MCP servers, sandboxes and agents of an
 installation, lists and ends their sessions, and talks to the agents.
 `make cli` builds it for your machine as `.out/aviary`. Copied onto the
 `PATH` as `kubectl-aviary`, it is also `kubectl aviary`.
@@ -47,13 +47,13 @@ show the API's fields.
 
 | Command | Does |
 | --- | --- |
-| `aviary harnesses list` | Lists the harnesses that agents can use. |
 | `aviary spaces list`, `create`, `delete` | Lists the [spaces](../operate/spaces.md) that you see, with your role in each, creates one, or deletes one with all that is in it. |
 | `aviary members list`, `get`, `create`, `update`, `delete` | Decides [who uses the space](../operate/spaces.md#who-uses-a-space). A member's name is `users/` with a user name or `groups/` with a group. `create` and `update` take `--role`. |
 | `aviary keys list`, `get`, `create`, `update`, `rotate`, `delete`, `find` | Makes the [keys](../operate/sign-in.md#keys-of-a-space) of the space. `create` and `rotate` write the key to the standard output. `delete` revokes it. `find [<text>]` lists the keys of all spaces with the text in their names, or that begin with it. |
 | `aviary secret-stores list`, `get`, `create`, `update`, `delete`, `check` | Registers the [secret stores](../operate/spaces.md#secret-stores) of the space. `create` and `update` take `--address`, `--mount`, `--path` and `--token-file`. |
 | `aviary providers list`, `get`, `create`, `update`, `delete` | Registers [model providers](../use/model-providers.md). |
 | `aviary mcp list`, `get`, `create`, `update`, `delete` | Registers [MCP servers](../use/mcp-servers.md). |
+| `aviary sandboxes list`, `get`, `create`, `update`, `delete` | Defines the [sandboxes](../use/agents.md#sandboxes) of the space, beside the installation's built-in ones. |
 | `aviary agents list`, `get`, `create`, `update`, `delete` | Registers [agents](../use/agents.md). |
 | `aviary audit` | Shows [who changed what](../operate/observability.md#the-audit-log) in the space, newest first. `--kind`, repeatable, `--name` and `--search` narrow it, and `--limit` shows more than the last 20 changes. Administrators see every space with `--all-spaces`. |
 | `aviary sessions list [<agent>]`, `get <session>`, `update <session>`, `delete <session>` | Lists an agent's sessions, or without one those of all agents of the space, newest first, shows one, titles one, or ends one. `list` takes `--limit`, `--before`, `--mine`, for only the sessions that you opened, and `--order active`, for those that were active last first. `update` takes `--title`. |
@@ -98,10 +98,15 @@ resource only if it has not changed since then.
 | `--user-token` | The requests of a server at a URL carry the token of the turn's sender. |
 | `--command`, `--arg`, `--env NAME=VALUE` | The command of a server over stdio, its arguments and its environment. `--arg` and `--env` are repeatable, and replace all of them. |
 
+| Flags of `sandboxes create` and `update` | |
+| --- | --- |
+| `--image` | The address of the image that has the harness, with its digest. |
+| `--cpu`, `--memory` | What a sandbox may use, such as `4` and `8Gi`. |
+
 | Flags of `agents create` and `update` | |
 | --- | --- |
 | `--display-name`, `--description` | What people read in place of the agent's name, and what the agent does. |
-| `--harness` | One of the installation's harnesses. It does not change. |
+| `--sandbox` | The sandbox that the agent's sessions run in. |
 | `--provider`, `--model` | The model: a provider, and the provider's name for the model. |
 | `--instructions`, `--instructions-file` | The agent's instructions, or a file of them. |
 | `--mcp` | An MCP server that the agent uses. Repeatable, and replaces all of them. |

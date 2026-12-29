@@ -1,6 +1,7 @@
 package spaces
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,7 +11,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/distribution/reference"
 	"golang.org/x/net/http/httpguts"
+	quantity "k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	v1 "aviary/api/v1"
@@ -24,8 +27,11 @@ import (
 // can be read, and that a space has what an agent names, is none of them: either
 // may come later.
 type Rules struct {
-	// Harnesses are the names of the installation's harnesses.
-	Harnesses []string
+	// Builtin reports whether the installation has a built-in sandbox of the name.
+	Builtin func(name string) bool
+	// Fits returns what tells why no worker can have a sandbox of the size, if none can. That
+	// may change, as with other workers.
+	Fits func(context.Context) func(store.Size) error
 	// Localhost is the host that sandboxes reach in place of a local one, or empty
 	// if they reach none.
 	Localhost string
@@ -212,12 +218,50 @@ func (r Rules) CheckMcpServer(server store.McpServer) error {
 	return errors.New("the transport is http or stdio")
 }
 
-// CheckAgent returns why a space cannot have the agent, whatever its harness, if it
-// cannot.
+// The limits of a sandbox are quantities as Kubernetes writes them, but for those with an
+// exponent: a large one keeps whoever reads it busy.
+var (
+	cpuLimit    = regexp.MustCompile(`^[0-9]{1,15}(\.[0-9]{1,9})?m?$`)
+	memoryLimit = regexp.MustCompile(`^[0-9]{1,15}(\.[0-9]{1,9})?([kMGTPE]|[KMGTPE]i)?$`)
+)
+
+// SizeOf returns the size of a sandbox with the limits, where one that is no limit is zero.
+func SizeOf(cpu, memory string) (size store.Size) {
+	if cpuLimit.MatchString(cpu) {
+		limit, _ := quantity.ParseQuantity(cpu)
+		size.CPU = limit.MilliValue()
+	}
+	if memoryLimit.MatchString(memory) {
+		limit, _ := quantity.ParseQuantity(memory)
+		size.Memory = limit.Value()
+	}
+	return size
+}
+
+// CheckSandbox returns why no space can have the sandbox, if none can.
+func (r Rules) CheckSandbox(sandbox store.Sandbox) error {
+	// Substrate reads the address the same, and takes an image only by its digest.
+	image, err := reference.ParseNormalizedNamed(sandbox.Image)
+	if err != nil {
+		return fmt.Errorf("image must be the address of an image: %w", err)
+	}
+	if _, pinned := image.(reference.Digested); !pinned {
+		return errors.New("image must name a digest, as registry.example.com/harness@sha256:... does")
+	}
+	// Less than a mebibyte is a memory whose unit is missing.
+	if sandbox.Size.CPU <= 0 || sandbox.Size.Memory < 1<<20 {
+		return errors.New(`resources.limits must have a cpu above zero and a memory of at least 1Mi, such as "2" and "8Gi"`)
+	}
+	return nil
+}
+
+// CheckAgent returns why a space cannot have the agent, if it cannot.
 func (r Rules) CheckAgent(agent store.Agent) error {
 	switch {
 	case utf8.RuneCountInString(agent.DisplayName) > maxDisplayName:
 		return fmt.Errorf("the display name has at most %d characters", maxDisplayName)
+	case CheckHeldName(agent.Sandbox) != nil:
+		return errors.New("sandbox must be the name of a sandbox")
 	case CheckHeldName(agent.Provider) != nil:
 		return errors.New("provider must be the name of a model provider")
 	case strings.TrimSpace(agent.Model) == "":
@@ -239,22 +283,6 @@ func (r Rules) CheckAgent(agent store.Agent) error {
 		if slices.Contains(agent.McpServers[:i], server) {
 			return fmt.Errorf("an agent cannot name the MCP server %s twice", server)
 		}
-	}
-	return nil
-}
-
-// CheckHarness returns why the agent cannot have its harness, if it cannot: a new one,
-// or one in place of had, which keeps its harness also when the installation has it no
-// longer.
-func (r Rules) CheckHarness(had *store.Agent, agent store.Agent) error {
-	switch {
-	case had != nil && had.Harness != agent.Harness:
-		return fmt.Errorf("the harness of an agent does not change, and that of %s is %s: give an agent of %s another name", had.Name, had.Harness, agent.Harness)
-	case had != nil:
-	case len(r.Harnesses) == 0:
-		return errors.New("the installation has no harness for agents: its chart values name none")
-	case !slices.Contains(r.Harnesses, agent.Harness):
-		return errors.New("harness must be one of " + strings.Join(r.Harnesses, ", "))
 	}
 	return nil
 }

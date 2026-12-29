@@ -18,8 +18,8 @@ func tuiCommand(o *options) *cobra.Command {
 	return &cobra.Command{
 		Use:   "tui",
 		Short: "Go through the installation, register agents and talk to them in a terminal UI",
-		Long: `Open a terminal UI: the spaces that you see, and in each its agents, model
-providers, MCP servers and secret stores. Editors of a space register and
+		Long: `Open a terminal UI: the spaces that you see, and in each its agents, sandboxes,
+model providers, MCP servers and secret stores. Editors of a space register and
 change what it holds, and everyone with a role talks to its agents, in new
 sessions or in those that go on.
 

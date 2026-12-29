@@ -23,20 +23,25 @@ const (
 	agentsKind kind = iota
 	providersKind
 	serversKind
+	sandboxesKind
 )
 
 // noun names one of the kind, listed the kind as the API does, and resource the
 // kind of the resources that declare one.
 func (k kind) noun() string {
-	return [...]string{"agent", "model provider", "MCP server"}[k]
+	return [...]string{"agent", "model provider", "MCP server", "sandbox"}[k]
+}
+
+func (k kind) nouns() string {
+	return [...]string{"agents", "model providers", "MCP servers", "sandboxes"}[k]
 }
 
 func (k kind) listed() string {
-	return [...]string{"agents", "model_providers", "mcp_servers"}[k]
+	return [...]string{"agents", "model_providers", "mcp_servers", "sandboxes"}[k]
 }
 
 func (k kind) resource() string {
-	return [...]string{"Agent", "ModelProvider", "MCPServer"}[k]
+	return [...]string{"Agent", "ModelProvider", "MCPServer", "Sandbox"}[k]
 }
 
 // refusal says why the caller cannot register one of the kind in the space, or if
@@ -44,11 +49,11 @@ func (k kind) resource() string {
 func (k kind) refusal(me v1.Me, space v1.Space, declared bool) string {
 	switch {
 	case !edits(me, space):
-		return "only the space's editors register and change its " + k.noun() + "s."
+		return "only the space's editors register and change its " + k.nouns() + "."
 	case declared:
 		return "its " + k.resource() + " resource declares it: change that instead."
 	case !slices.Contains(space.Editable, k.listed()):
-		return "only " + k.resource() + " resources change the space's " + k.noun() + "s."
+		return "only " + k.resource() + " resources change the space's " + k.nouns() + "."
 	}
 	return ""
 }
@@ -77,9 +82,6 @@ type listing struct {
 	// confirming deletes the resource that the listing asks about, while it asks:
 	// the one under the cursor may be another by the answer.
 	confirming tea.Cmd
-	// harnesses are the installation's, which a listing of agents loads for
-	// their forms.
-	harnesses []string
 	// pending is the form of a resource that the listing opened, and focus
 	// the name of the resource that it registered, which the cursor goes to
 	// once the listing loads.
@@ -92,9 +94,8 @@ type listing struct {
 }
 
 type listingLoaded struct {
-	held      held
-	open      map[string]int64
-	harnesses []string
+	held held
+	open map[string]int64
 	// a2a is the address below which the agents are called over A2A, if
 	// the listing learned it.
 	a2a *string
@@ -121,8 +122,12 @@ func newServers(e *env, space v1.Space) *listing {
 	return &listing{env: e, space: space, kind: serversKind}
 }
 
+func newSandboxes(e *env, space v1.Space) *listing {
+	return &listing{env: e, space: space, kind: sandboxesKind}
+}
+
 func (l *listing) title() string {
-	return [...]string{"Agents", "Model providers", "MCP servers"}[l.kind]
+	return [...]string{"Agents", "Model providers", "MCP servers", "Sandboxes"}[l.kind]
 }
 
 func (l *listing) init() tea.Cmd { return l.load() }
@@ -148,6 +153,8 @@ func (l *listing) names() []string {
 		return namesOf(l.held.agents, agentName)
 	case providersKind:
 		return namesOf(l.held.providers, providerName)
+	case sandboxesKind:
+		return namesOf(l.held.sandboxes, sandboxName)
 	}
 	return namesOf(l.held.servers, serverName)
 }
@@ -171,23 +178,15 @@ func (l *listing) load() tea.Cmd {
 	e, space, agents, known := l.env, l.space, l.kind == agentsKind, l.env.a2aKnown
 	return func() tea.Msg {
 		h, err := holdings(e, e.me, space)
-		var harnesses []string
 		var open map[string]int64
 		var a2a *string
 		if err == nil && agents {
 			open, err = e.api.OpenSessions(e.ctx, space.Name)
 		}
-		if err == nil && agents {
-			var listed []v1.Harness
-			listed, err = e.api.Harnesses(e.ctx)
-			for _, harness := range listed {
-				harnesses = append(harnesses, harness.Name)
-			}
-			if !known && len(h.agents) > 0 {
-				a2a = a2aOf(e, h.agents[0])
-			}
+		if err == nil && agents && !known && len(h.agents) > 0 {
+			a2a = a2aOf(e, h.agents[0])
 		}
-		return toMsg{l, listingLoaded{held: h, open: open, harnesses: harnesses, a2a: a2a, err: err}}
+		return toMsg{l, listingLoaded{held: h, open: open, a2a: a2a, err: err}}
 	}
 }
 
@@ -294,7 +293,7 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			return lost(msg.err)
 		}
-		l.held, l.open, l.harnesses = msg.held, msg.open, msg.harnesses
+		l.held, l.open = msg.held, msg.open
 		if msg.a2a != nil {
 			l.env.a2a, l.env.a2aKnown = *msg.a2a, true
 		}
@@ -330,7 +329,7 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 		switch shortcut(msg) {
 		case "enter":
 			if l.kind == agentsKind && l.list.index() >= 0 {
-				return push(newAgentScreen(l.env, l.space, l.held.agents[l.list.index()], l.held, l.harnesses))
+				return push(newAgentScreen(l.env, l.space, l.held.agents[l.list.index()], l.held))
 			}
 		case "r":
 			l.status, l.begun = nil, nil
@@ -369,7 +368,11 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 // refusal says why the caller cannot register one, or change the one under the
 // cursor.
 func (l *listing) refusal(existing bool) string {
-	return l.kind.refusal(l.env.me, l.space, existing && l.declared())
+	why := l.kind.refusal(l.env.me, l.space, existing && l.declared())
+	if at := l.list.index(); why == "" && existing && l.kind == sandboxesKind && at >= 0 && l.held.sandboxes[at].Builtin {
+		why = "every space has it. Register one of your own for another size."
+	}
+	return why
 }
 
 // declared reports whether a resource declares the one under the cursor.
@@ -382,6 +385,8 @@ func (l *listing) declared() bool {
 		return l.held.agents[at].Declared
 	case l.kind == providersKind:
 		return l.held.providers[at].Declared
+	case l.kind == sandboxesKind:
+		return l.held.sandboxes[at].Declared
 	}
 	return l.held.servers[at].Declared
 }
@@ -402,6 +407,8 @@ func (l *listing) ends() string {
 		}
 	case providersKind:
 		return turnsOf(l.held.usersOfProvider(l.held.providers[at].Name), "fail without it")
+	case sandboxesKind:
+		return turnsOf(l.held.usersOfSandbox(l.held.sandboxes[at].Name), "fail without it, unless a built-in one has its name")
 	}
 	return turnsOf(l.held.usersOfServer(l.held.servers[at].Name), "go on without it")
 }
@@ -423,8 +430,12 @@ func (l *listing) name() string {
 	return "the " + l.kind.noun() + ` "` + l.names()[l.list.index()] + `"`
 }
 
-// usersOfProvider and usersOfServer return the names of the agents that use the
-// provider or the MCP server of the name.
+// usersOfSandbox, usersOfProvider and usersOfServer return the names of the agents that
+// use the sandbox, the provider or the MCP server of the name.
+func (h held) usersOfSandbox(name string) []string {
+	return h.agentsOf(func(a v1.Agent) bool { return a.Sandbox == name })
+}
+
 func (h held) usersOfProvider(name string) []string {
 	return h.agentsOf(func(a v1.Agent) bool { return a.Provider == name })
 }
@@ -449,7 +460,17 @@ func refuse(why string) tea.Cmd {
 	return func() tea.Msg { return statusMsg{text: "Refused: " + why, failed: true} }
 }
 
-const noProviders = "Register a model provider in the space first: an agent's model is a provider's."
+// lacks tells what an agent of the space needs first, unless the agent names it, or
+// nothing.
+func (h held) lacks(a v1.Agent) string {
+	switch {
+	case a.Provider == "" && len(h.providers) == 0:
+		return "Register a model provider in the space first: an agent's model is a provider's."
+	case a.Sandbox == "" && len(h.sandboxes) == 0:
+		return "Register a sandbox in the space first: an agent's sessions run in one."
+	}
+	return ""
+}
 
 // change opens the form that registers a resource, or changes the one under
 // the cursor.
@@ -472,14 +493,19 @@ func (l *listing) change(existing bool) tea.Cmd {
 			return l.fills(serverForm(l.env, l.space, l.held.stores, &l.held.servers[at]))
 		}
 		return l.fills(serverForm(l.env, l.space, l.held.stores, nil))
+	case sandboxesKind:
+		if existing {
+			return l.fills(sandboxForm(l.env, l.space, l.held.sandboxes, &l.held.sandboxes[at]))
+		}
+		return l.fills(sandboxForm(l.env, l.space, l.held.sandboxes, nil))
 	}
 	if existing {
-		return l.fills(agentForm(l.env, l.space, l.held, l.harnesses, &l.held.agents[at], nil))
+		return l.fills(agentForm(l.env, l.space, l.held, &l.held.agents[at], nil))
 	}
-	if len(l.held.providers) == 0 {
-		return told(noProviders)
+	if first := l.held.lacks(v1.Agent{}); first != "" {
+		return told(first)
 	}
-	return l.fills(agentForm(l.env, l.space, l.held, l.harnesses, nil, nil))
+	return l.fills(agentForm(l.env, l.space, l.held, nil, nil))
 }
 
 // fromFile picks a file of an agent, in YAML or JSON as aviary agents create
@@ -493,10 +519,10 @@ func (l *listing) fromFile() tea.Cmd {
 		if err := decodeFile(path, &agent); err != nil {
 			return refused(fmt.Errorf("%s: %w", filepath.Base(path), err))
 		}
-		if agent.Provider == "" && len(l.held.providers) == 0 {
-			return tea.Sequence(back, told(noProviders))
+		if first := l.held.lacks(agent); first != "" {
+			return tea.Sequence(back, told(first))
 		}
-		return tea.Sequence(back, l.fills(agentForm(l.env, l.space, l.held, l.harnesses, nil, &agent)))
+		return tea.Sequence(back, l.fills(agentForm(l.env, l.space, l.held, nil, &agent)))
 	}))
 }
 
@@ -509,6 +535,8 @@ func (l *listing) delete() tea.Cmd {
 		del, updated = e.api.Agents(space).Delete, l.held.agents[at].UpdatedAt
 	case providersKind:
 		del, updated = e.api.Providers(space).Delete, l.held.providers[at].UpdatedAt
+	case sandboxesKind:
+		del, updated = e.api.Sandboxes(space).Delete, l.held.sandboxes[at].UpdatedAt
 	default:
 		updated = l.held.servers[at].UpdatedAt
 	}
@@ -533,9 +561,9 @@ func (l *listing) fill() {
 			if agent != a.Name {
 				agent += "  " + mutedStyle.Render(a.Name)
 			}
-			cells = append(cells, []string{agent, a.Harness, a.Model, mutedStyle.Render(l.held.providerOf(a)), open})
+			cells = append(cells, []string{agent, l.held.sandboxOf(a), a.Model, mutedStyle.Render(l.held.providerOf(a)), open})
 		}
-		l.list.setTable([]string{"Agent", "Harness", "Model", "Model provider", "Open sessions"}, cells, 3, names)
+		l.list.setTable([]string{"Agent", "Sandbox", "Model", "Model provider", "Open sessions"}, cells, 3, names)
 	case providersKind:
 		for _, p := range l.held.providers {
 			cells = append(cells, []string{p.Name, p.URL, mutedStyle.Render(keyBrief(p)), l.statusCell(p.Name)})
@@ -550,6 +578,15 @@ func (l *listing) fill() {
 			cells = append(cells, []string{s.Name, s.Transport, mutedStyle.Render(where), status})
 		}
 		l.setChecked([]string{"MCP server", "Transport", "Where", "Status"}, cells, 2, names)
+	case sandboxesKind:
+		for _, s := range l.held.sandboxes {
+			name := s.Name
+			if s.Builtin {
+				name += "  " + mutedStyle.Render("built-in")
+			}
+			cells = append(cells, []string{name, mutedStyle.Render(imageOf(s)), s.Resources.Limits.CPU, s.Resources.Limits.Memory})
+		}
+		l.list.setTable([]string{"Sandbox", "Image", "CPU", "Memory"}, cells, 1, names)
 	}
 }
 
@@ -574,6 +611,8 @@ func (l *listing) details() []field {
 		return agentFields(l.held, l.held.agents[at], l.env.a2a)
 	case providersKind:
 		return providerFields(l.held, l.held.providers[at])
+	case sandboxesKind:
+		return sandboxFields(l.held, l.held.sandboxes[at])
 	}
 	return serverFields(l.held, l.held.servers[at])
 }
@@ -598,7 +637,7 @@ func (l *listing) view(width, height int) string {
 
 // empty says that the space holds none of the kind.
 func (l *listing) empty() string {
-	return [...]string{"The space has no agents.", "The space has no model providers.", "The space has no MCP servers."}[l.kind]
+	return [...]string{"The space has no agents.", "The space has no model providers.", "The space has no MCP servers.", "The space has no sandboxes."}[l.kind]
 }
 
 func (l *listing) hints() []hint {
@@ -641,8 +680,16 @@ func (l *listing) help() []helpSection {
 
 func (l *listing) capturing() bool { return l.confirming != nil || l.list.filtering }
 
-// providerOf returns the name of the agent's model provider, and serversOf those
-// of its MCP servers, in amber where the space has none of the name.
+// sandboxOf and providerOf return the names of the agent's sandbox and of its model
+// provider, and serversOf those of its MCP servers, in amber where the space has none of
+// the name.
+func (h held) sandboxOf(a v1.Agent) string {
+	if h.agentsAlone {
+		return a.Sandbox
+	}
+	return named(a.Sandbox, namesOf(h.sandboxes, sandboxName))
+}
+
 func (h held) providerOf(a v1.Agent) string {
 	if h.agentsAlone {
 		return a.Provider
@@ -814,6 +861,23 @@ func providerFields(h held, p v1.Provider) []field {
 	}, p.Declared)
 }
 
+// imageOf returns the address of the sandbox's image without its digest.
+func imageOf(s v1.Sandbox) string {
+	address, _, _ := strings.Cut(s.Image, "@")
+	return address
+}
+
+func sandboxFields(h held, s v1.Sandbox) []field {
+	fields := []field{
+		{"Name", headingStyle.Render(s.Name)}, {"Image", s.Image}, {"CPU", s.Resources.Limits.CPU}, {"Memory", s.Resources.Limits.Memory},
+		{"Used by", usedByNames(h.usersOfSandbox(s.Name))},
+	}
+	if s.Builtin {
+		return append(fields, field{"Built-in", "every space has it"})
+	}
+	return sandboxesKind.declaredBy(append(fields, field{"Created", when(s.CreatedAt)}, field{"Updated", when(s.UpdatedAt)}), s.Declared)
+}
+
 func serverFields(h held, s v1.McpServer) []field {
 	fields := []field{{"Name", headingStyle.Render(s.Name)}, {"Transport", s.Transport}}
 	if s.Transport == v1.TransportStdio {
@@ -860,7 +924,7 @@ func agentFields(h held, a v1.Agent, a2a string) []field {
 	return agentsKind.declaredBy([]field{
 		{"Name", headingStyle.Render(a.Name)}, {"Display name", orDash(a.DisplayName)}, {"A2A address", address},
 		{"Description", orDash(a.Description)},
-		{"Harness", a.Harness}, {"Model", a.Model + mutedStyle.Render(" · provider ") + h.providerOf(a)},
+		{"Sandbox", h.sandboxOf(a)}, {"Model", a.Model + mutedStyle.Render(" · provider ") + h.providerOf(a)},
 		{"MCP servers", orDash(strings.Join(h.serversOf(a), ", "))},
 		{"A2UI surfaces", surfaces},
 		{"Instructions", instructions}, {"Created", when(a.CreatedAt)},

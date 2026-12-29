@@ -233,7 +233,7 @@ func TestCommandsWhereCallersSignIn(t *testing.T) {
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
 	reader := issuer.TokenWith(t, map[string]any{"sub": "max", "groups": []string{"team-a-leads"}})
 	s.createAs(admin, "model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
-	agent := s.createAs(admin, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+	agent := s.createAs(admin, "agents", `{"name": "an-agent", "sandbox": "opencode", "model": "a-model", "provider": "models"}`)
 	owning := s.remoteAs(agent, owner)
 	sent := tell(t, owning, saying("", "hello"))
 	given := s.service.TurnWith(t, string(sent.ID))

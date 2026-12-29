@@ -183,7 +183,7 @@ func TestSessionEvents(t *testing.T) {
 	member := issuer.TokenWith(t, map[string]any{"sub": "max", "groups": []string{"team-a"}})
 	stranger := issuer.TokenWith(t, map[string]any{"sub": "sam"})
 	s.createAs(admin, "model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
-	agent := s.createAs(admin, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+	agent := s.createAs(admin, "agents", `{"name": "an-agent", "sandbox": "opencode", "model": "a-model", "provider": "models"}`)
 	owning, administering := s.remoteAs(agent, owner), s.remoteAs(agent, admin, activity)
 	first := tell(t, owning, saying("", "hello"))
 	given := s.service.TurnWith(t, string(first.ID))

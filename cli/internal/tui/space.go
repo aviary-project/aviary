@@ -49,6 +49,7 @@ type held struct {
 	agentsAlone bool
 
 	stores    []v1.SecretStore
+	sandboxes []v1.Sandbox
 	providers []v1.Provider
 	servers   []v1.McpServer
 	agents    []v1.Agent
@@ -180,6 +181,9 @@ func holdings(e *env, me v1.Me, space v1.Space) (held, error) {
 		return h, err
 	}
 	if h.stores, err = e.api.SecretStores(space.Name).List(e.ctx); err != nil {
+		return h, err
+	}
+	if h.sandboxes, err = e.api.Sandboxes(space.Name).List(e.ctx); err != nil {
 		return h, err
 	}
 	if h.providers, err = e.api.Providers(space.Name).List(e.ctx); err != nil {
@@ -390,6 +394,8 @@ func (h *held) apply(event client.SpaceEvent) bool {
 		h.providers = putNamed(h.providers, *event.Provider, providerName)
 	case event.McpServer != nil:
 		h.servers = putNamed(h.servers, *event.McpServer, serverName)
+	case event.Sandbox != nil:
+		h.sandboxes = putNamed(h.sandboxes, *event.Sandbox, sandboxName)
 	case event.Deleted == nil:
 		return false
 	case event.Deleted.Kind == "agent":
@@ -398,6 +404,8 @@ func (h *held) apply(event client.SpaceEvent) bool {
 		h.providers = without(h.providers, event.Deleted.Name, providerName)
 	case event.Deleted.Kind == "mcp_server":
 		h.servers = without(h.servers, event.Deleted.Name, serverName)
+	case event.Deleted.Kind == "sandbox":
+		h.sandboxes = without(h.sandboxes, event.Deleted.Name, sandboxName)
 	default:
 		return false
 	}
@@ -407,6 +415,7 @@ func (h *held) apply(event client.SpaceEvent) bool {
 func agentName(a v1.Agent) string       { return a.Name }
 func providerName(p v1.Provider) string { return p.Name }
 func serverName(s v1.McpServer) string  { return s.Name }
+func sandboxName(s v1.Sandbox) string   { return s.Name }
 
 // putNamed is put for what a space holds, which is in the order of its names.
 func putNamed[T any](items []T, item T, name func(T) string) []T {
@@ -453,6 +462,7 @@ func (s *spaceScreen) menuEntries() []menuEntry {
 	entries := []menuEntry{{"a", "Agents", of(namesOf(h.agents, called)), func() screen { return newAgents(s.env, s.space) }}}
 	if !h.agentsAlone {
 		entries = append(entries,
+			menuEntry{"b", "Sandboxes", of(namesOf(h.sandboxes, sandboxName)), func() screen { return newSandboxes(s.env, s.space) }},
 			menuEntry{"p", "Model providers", of(namesOf(h.providers, providerName)), func() screen { return newProviders(s.env, s.space) }},
 			menuEntry{"m", "MCP servers", of(namesOf(h.servers, serverName)), func() screen { return newServers(s.env, s.space) }},
 			menuEntry{"s", "Secret stores", of(namesOf(h.stores, func(from v1.SecretStore) string { return from.Name })), func() screen { return newSecretStores(s.env, s.space) }})
@@ -496,7 +506,7 @@ func (s *spaceScreen) view(width, height int) string {
 }
 
 func (s *spaceScreen) hints() []hint {
-	keys := hint{"a p m s l", "agents, providers, MCP, secrets, sessions"}
+	keys := hint{"a b p m s l", "agents, sandboxes, providers, MCP, secrets, sessions"}
 	if s.held.agentsAlone {
 		keys = hint{"a l", "agents, sessions"}
 	}
@@ -506,6 +516,6 @@ func (s *spaceScreen) hints() []hint {
 func (s *spaceScreen) help() []helpSection {
 	return helpOf("Space", []hint{
 		{"enter", "open the view or the recent session under the cursor"}, {"↓ from the last view", "recent sessions, ↑ back"}, {"a", "agents"}, {"l", "the sessions"},
-		{"p m s", "model providers, MCP servers and secret stores, for the space's editors"}, {"r", "reload"},
+		{"b p m s", "sandboxes, model providers, MCP servers and secret stores, for the space's editors"}, {"r", "reload"},
 	}, true)
 }

@@ -29,7 +29,7 @@ export function View({
   title: string;
   close: () => void;
   users?: Agent[];
-  at: string;
+  at?: string;
   by?: string;
   over?: ReactNode;
   // What it is, as the terms and descriptions of a list.
@@ -74,7 +74,7 @@ function Known({
   by,
 }: {
   users?: Agent[];
-  at: string;
+  at?: string;
   by?: string;
 }) {
   return (
@@ -101,8 +101,12 @@ function Known({
           </dd>
         </>
       )}
-      <dt>Updated</dt>
-      <dd>{dayAndTime(at)}</dd>
+      {at && (
+        <>
+          <dt>Updated</dt>
+          <dd>{dayAndTime(at)}</dd>
+        </>
+      )}
       {by && (
         <>
           <dt>Managed by</dt>

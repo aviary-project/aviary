@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -13,8 +14,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/events"
@@ -76,9 +75,21 @@ func install(t *testing.T, changes ...func(*Config)) *installation {
 	return i
 }
 
+// define has the space of the installation define a sandbox so.
+func (i *installation) define(of store.Definition) {
+	i.t.Helper()
+	storetest.Put(i.t, i.store, store.LockedSpace.PutSandbox, store.Sandbox{Space: i.space, Definition: of})
+}
+
+// opencode is the built-in sandbox of the tests, and renewed what a space defines instead.
+var (
+	opencode = store.Definition{Name: "opencode", Image: "registry.example.com/opencode@sha256:0123", Size: store.Size(small)}
+	renewed  = store.Definition{Name: "opencode", Image: "registry.example.com/opencode@sha256:4567", Size: store.Size(small)}
+)
+
 func testConfig() Config {
 	return Config{
-		Harnesses:  map[string]sandbox.Harness{"opencode": {Image: "registry.example.com/opencode@sha256:0123"}},
+		Builtins:   map[string]store.Definition{"opencode": opencode},
 		Hosts:      []sandbox.Host{{TLS: true, Name: "*", Port: 443}},
 		MaxStartup: time.Minute,
 		MaxTurn:    time.Hour,
@@ -123,11 +134,13 @@ func (i *installation) start(driver *Driver) func() {
 }
 
 // session returns a session of a new agent, which begins with its first
-// message. The agent's model is a-model of the provider "models".
+// message. The agent's model is a-model of the provider "models", and its sandbox
+// opencode unless it names one.
 func (i *installation) session(agent store.Agent) *store.Session {
 	i.t.Helper()
 	storetest.Put(i.t, i.store, store.LockedSpace.PutProvider, store.Provider{Space: i.space, Name: "models", URL: "https://models.example.com/v1/"})
-	agent.Space, agent.Name, agent.Harness, agent.Provider, agent.Model = i.space, "agent-"+strings.ToLower(rand.Text()), "opencode", "models", "a-model"
+	agent.Space, agent.Name, agent.Provider, agent.Model = i.space, "agent-"+strings.ToLower(rand.Text()), "models", "a-model"
+	agent.Sandbox = cmp.Or(agent.Sandbox, "opencode")
 	made := storetest.Put(i.t, i.store, store.LockedSpace.PutAgent, agent)
 	return &store.Session{AgentID: made.ID, Owner: store.Admin.ID}
 }
@@ -302,7 +315,7 @@ func TestATurnRunsInTheSandboxOfItsSession(t *testing.T) {
 	made := i.service.Made()[given.Sandbox]
 	// The sandbox reaches the installation's hosts and the provider.
 	reached := []sandbox.Host{{TLS: true, Name: "*", Port: 443}, {TLS: true, Name: "models.example.com", Port: 443}}
-	if i.sandbox(session) != given.Sandbox || made.Session != session.ID || made.Harness != "opencode" ||
+	if i.sandbox(session) != given.Sandbox || made.Session != session.ID || made.Definition != (sandbox.Definition{Image: opencode.Image, Size: small}) ||
 		!slices.Equal(made.Egress.Hosts, reached) || len(made.Egress.Secrets) != 0 {
 		t.Errorf("session sandbox = %q, turn sandbox = %q, request = %+v", i.sandbox(session), given.Sandbox, made)
 	}
@@ -460,16 +473,16 @@ func TestAReadingThatIsCutOffGoesOn(t *testing.T) {
 
 func TestATurnThatDoesNotStartInTimeIsGivenUp(t *testing.T) {
 	t.Parallel()
-	// The agent's harness is not configured.
-	i := install(t, func(config *Config) {
-		config.MaxStartup = 300 * time.Millisecond
-		config.Harnesses = nil
-	})
+	// No sandbox can be made.
+	i := install(t, func(config *Config) { config.MaxStartup = 300 * time.Millisecond })
+	if err := i.service.DeleteAtespace(ctx, atespace); err != nil {
+		t.Fatal(err)
+	}
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
 	turn := i.send(driver, session, "hello")
 	ended := i.ended(turn.ID)
-	if !failed(ended, store.FailureStartup) || !strings.Contains(ended.Failure.Message, "harness opencode is not configured") {
+	if !failed(ended, store.FailureStartup) || !strings.Contains(ended.Failure.Message, "which does not exist") {
 		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 	}
 	if len(i.service.Made()) != 0 {
@@ -1139,7 +1152,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name), store.Size{}); err != nil {
+	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name), store.MadeOf{}); err != nil {
 		t.Fatal(err)
 	}
 	recorded := func(after, state string) {
@@ -1190,7 +1203,8 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	New(i.config, sandboxListing{Service: i.service, listed: []sandbox.Sandbox{listed}}, i.store, i.events, metrics.New(nil)).look(ctx)
 	recorded("a look at sandboxes that were listed earlier", store.SandboxAsleep)
 
-	// A turn wakes the sandbox, which giving the turn up leaves as it is.
+	// A turn wakes the sandbox, which sleeps again once the turn is given up before it
+	// started.
 	turn := i.send(driver, session, "hello")
 	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
 		t.Fatal(err)
@@ -1201,12 +1215,17 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	}
 	recorded("a turn woke the sandbox", store.SandboxAwake)
 	driver.giveUp(ctx, r, store.Failure{Reason: store.FailureRunner})
-	recorded("the turn was given up", store.SandboxAwake)
-	if state := i.service.State(name); state != sandbox.Running {
-		t.Errorf("sandbox state after the turn was given up = %s, want Running", state)
+	driver.inflight.Wait()
+	recorded("the turn was given up", store.SandboxAsleep)
+	if state := i.service.State(name); state != sandbox.Asleep {
+		t.Errorf("sandbox state after the turn was given up = %s, want Asleep", state)
 	}
 
 	// A turn whose sandbox crashed is given up, which reverts the sandbox.
+	if _, err := i.service.Resume(ctx, name); err != nil {
+		t.Fatal(err)
+	}
+	driver.look(ctx)
 	turn = i.send(driver, session, "and then")
 	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
 		t.Fatal(err)
@@ -1259,7 +1278,7 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 		}
 	}
 	create()
-	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name), store.Size{}); err != nil {
+	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name), store.MadeOf{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1285,7 +1304,7 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 		t.Fatal(err)
 	}
 	create()
-	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name), store.Size{}); err != nil {
+	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name), store.MadeOf{}); err != nil {
 		t.Fatal(err)
 	}
 	driver.look(ctx)
@@ -1345,7 +1364,7 @@ func TestTheSandboxOfASessionThatHasEndedIsDeleted(t *testing.T) {
 		if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := i.store.SetSandbox(ctx, session.ID, sandboxOf(session.ID), i.service.UID(sandboxOf(session.ID)), store.Size{}); err != nil {
+		if _, err := i.store.SetSandbox(ctx, session.ID, sandboxOf(session.ID), i.service.UID(sandboxOf(session.ID)), store.MadeOf{}); err != nil {
 			t.Fatal(err)
 		}
 		return session, sandboxOf(session.ID)
@@ -1773,9 +1792,7 @@ func turnOfACrashedSandbox(t *testing.T, crash, reason, message string) {
 	// No look at the sandboxes corrects the recorded state meanwhile.
 	i := install(t, func(config *Config) {
 		config.Sweep = time.Minute
-		config.Harnesses = map[string]sandbox.Harness{"opencode": {Resources: corev1.ResourceRequirements{
-			Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
-		}}}
+		config.Builtins = map[string]store.Definition{"opencode": {Name: "opencode", Image: opencode.Image, Size: store.Size{CPU: 1000, Memory: 2 * gib}}}
 	})
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -1819,15 +1836,6 @@ func TestASandboxWhoseWorkerGoesAwayIsPutToSleep(t *testing.T) {
 	}
 }
 
-func TestAHarnessThatAnInstallationHas(t *testing.T) {
-	t.Parallel()
-	i := install(t)
-	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
-	if !driver.HasHarness("opencode") || driver.HasHarness("codex") {
-		t.Error("HasHarness does not match the configured harnesses")
-	}
-}
-
 // MCP servers can share a host, and a path, with each other and with the
 // provider. The gateway reads the requests to every server at a URL that the
 // installation lets sandboxes reach, and those to a server with headers name
@@ -1858,7 +1866,7 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 		servers = append(servers, server.Name)
 	}
 	agent := storetest.Put(t, i.store, store.LockedSpace.PutAgent, store.Agent{
-		Space: i.space, Name: "agent", Harness: "opencode", Provider: "gateway", Model: "a-model", McpServers: servers,
+		Space: i.space, Name: "agent", Sandbox: "opencode", Provider: "gateway", Model: "a-model", McpServers: servers,
 	})
 	i.send(driver, &store.Session{AgentID: agent.ID, Owner: store.Admin.ID}, "hello")
 	given := i.service.Turn(t)

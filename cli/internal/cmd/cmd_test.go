@@ -35,6 +35,18 @@ func TestMain(m *testing.M) {
 	os.Exit(status)
 }
 
+// The space of the fake API defines the sandbox large, and has a built-in one.
+var (
+	large = v1.Sandbox{
+		Space: "default", Name: "large", Image: "registry.example.com/codex@sha256:0123", UpdatedAt: time.UnixMicro(1733480000123456),
+		Resources: v1.SandboxResources{Limits: v1.SandboxLimits{CPU: "4", Memory: "8Gi"}},
+	}
+	builtin = v1.Sandbox{
+		Space: "default", Name: "opencode", Builtin: true, Image: "registry.example.com/opencode@sha256:4567",
+		Resources: v1.SandboxResources{Limits: v1.SandboxLimits{CPU: "500m", Memory: "4Gi"}},
+	}
+)
+
 // registry is a fake API that keeps what it is sent, the queries of the
 // lists that it is asked for, and the conditions of the last PUT.
 type registry struct {
@@ -80,9 +92,15 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}})
 	case "GET /v1/spaces/default/agents/reviewer":
 		json.NewEncoder(w).Encode(v1.Agent{
-			Space: "default", Name: "reviewer", Harness: "opencode", Provider: "models", Model: "a-model", UpdatedAt: time.UnixMicro(1733480000123456),
+			Space: "default", Name: "reviewer", Sandbox: "opencode", Provider: "models", Model: "a-model", UpdatedAt: time.UnixMicro(1733480000123456),
 			Examples: []string{"Say hello"}, Look: "wren",
 		})
+	case "GET /v1/spaces/default/sandboxes":
+		json.NewEncoder(w).Encode(v1.Sandboxes{Sandboxes: []v1.Sandbox{large, builtin}})
+	case "GET /v1/spaces/default/sandboxes/opencode":
+		json.NewEncoder(w).Encode(builtin)
+	case "GET /v1/spaces/default/sandboxes/large":
+		json.NewEncoder(w).Encode(large)
 	case "GET /v1/spaces/default/agents/reviewer/sessions", "GET /v1/spaces/default/sessions", "GET /v1/spaces/team-a/sessions":
 		json.NewEncoder(w).Encode(v1.Sessions{Sessions: []v1.Session{
 			{ID: "s1", Owner: v1.Principal{ID: "ada", Kind: v1.KindPerson, Name: "Ada"}},
@@ -150,14 +168,14 @@ func TestRegistering(t *testing.T) {
 		t.Errorf("provider sent = %s, want the key and x-token as secrets and x-tenant in plain text", fake.body(providers+"models"))
 	}
 
-	out, err := run(t, server.URL, "agents", "create", "a", "--display-name", "An agent", "--harness", "opencode", "--provider", "models",
+	out, err := run(t, server.URL, "agents", "create", "a", "--display-name", "An agent", "--sandbox", "opencode", "--provider", "models",
 		"--model", "a-model", "--mcp", "files", "--mcp", "search", "--example", "Review this, please", "--example", "Say hello", "-o", "json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var agent v1.Agent
 	json.Unmarshal(fake.body("/v1/spaces/default/agents/a"), &agent)
-	if agent.Name != "a" || agent.DisplayName != "An agent" || agent.Provider != "models" || strings.Join(agent.McpServers, ",") != "files,search" || !strings.Contains(out, `"model": "a-model"`) ||
+	if agent.Name != "a" || agent.DisplayName != "An agent" || agent.Sandbox != "opencode" || agent.Provider != "models" || strings.Join(agent.McpServers, ",") != "files,search" || !strings.Contains(out, `"model": "a-model"`) ||
 		!slices.Equal(agent.Examples, []string{"Review this, please", "Say hello"}) {
 		t.Errorf("agent sent = %s, output %s", fake.body("/v1/spaces/default/agents/a"), out)
 	}
@@ -200,7 +218,31 @@ func TestRegistering(t *testing.T) {
 		t.Errorf("provider sent = %s, want one of the user's token", fake.body(providers+"gateway"))
 	}
 
-	if _, err := run(t, server.URL, "agents", "create", "--harness", "opencode"); err == nil {
+	if _, err := run(t, server.URL, "sandboxes", "create", "small", "--image", "ghcr.io/example/ours@sha256:89ab", "--cpu", "500m", "--memory", "512Mi"); err != nil {
+		t.Fatal(err)
+	}
+	var sandbox v1.Sandbox
+	json.Unmarshal(fake.body("/v1/spaces/default/sandboxes/small"), &sandbox)
+	if sandbox.Name != "small" || sandbox.Image != "ghcr.io/example/ours@sha256:89ab" || sandbox.Resources.Limits != (v1.SandboxLimits{CPU: "500m", Memory: "512Mi"}) {
+		t.Errorf("sandbox sent = %s", fake.body("/v1/spaces/default/sandboxes/small"))
+	}
+	if _, err := run(t, server.URL, "sandboxes", "update", "large", "--memory", "16Gi"); err != nil {
+		t.Fatal(err)
+	}
+	sandbox = v1.Sandbox{}
+	json.Unmarshal(fake.body("/v1/spaces/default/sandboxes/large"), &sandbox)
+	if sandbox.Image != large.Image || sandbox.Resources.Limits != (v1.SandboxLimits{CPU: "4", Memory: "16Gi"}) {
+		t.Errorf("sandbox sent = %s, want only its memory changed", fake.body("/v1/spaces/default/sandboxes/large"))
+	}
+	if _, err := run(t, server.URL, "sandboxes", "update", "opencode", "--memory", "8Gi"); err == nil || !strings.Contains(err.Error(), "opencode is built in") {
+		t.Errorf("a built-in sandbox is changed: %v", err)
+	}
+	if out, err := run(t, server.URL, "sandboxes", "list"); err != nil || strings.Join(strings.Fields(out), " ") != "NAME CPU MEMORY BUILT-IN DECLARED IMAGE "+
+		"large 4 8Gi - - registry.example.com/codex@sha256:0123 opencode 500m 4Gi yes - registry.example.com/opencode@sha256:4567" {
+		t.Errorf("the sandboxes are listed as\n%s%v", out, err)
+	}
+
+	if _, err := run(t, server.URL, "agents", "create", "--sandbox", "opencode"); err == nil {
 		t.Error("an agent without a name was taken")
 	}
 	if _, err := run(t, server.URL, "providers", "list", "-o", "xml"); err == nil {

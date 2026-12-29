@@ -124,13 +124,20 @@ func TestAuditOfWhatASpaceHolds(t *testing.T) {
 	storetest.Put(t, st.Store, store.LockedSpace.PutMember, member)
 	storetest.Drop(t, st.Store, store.LockedSpace.DeleteMember, space, "users/ada")
 
-	agent := store.Agent{Space: space, Name: "reviewer", Harness: "codex", Provider: "models", Model: "small", Instructions: "Review <this>."}
+	sandbox := store.Sandbox{Space: space, Definition: store.Definition{Name: "codex", Image: "codex@sha256:0123", Size: store.Size{CPU: 500, Memory: 2 << 30}}}
+	storetest.Put(t, st.Store, store.LockedSpace.PutSandbox, sandbox)
+	storetest.Put(t, st.Store, store.LockedSpace.PutSandbox, sandbox)
+	sandbox.Size.Memory = 8 << 30
+	storetest.Put(t, st.Store, store.LockedSpace.PutSandbox, sandbox)
+	storetest.Drop(t, st.Store, store.LockedSpace.DeleteSandbox, space, "codex")
+
+	agent := store.Agent{Space: space, Name: "reviewer", Sandbox: "codex", Provider: "models", Model: "small", Instructions: "Review <this>."}
 	storetest.Put(t, st.Store, store.LockedSpace.PutAgent, agent)
 	agent.Model, agent.Instructions, agent.McpServers = "large", "", []string{"tools"}
 	storetest.Put(t, st.Store, store.LockedSpace.PutAgent, agent)
 	storetest.Drop(t, st.Store, store.LockedSpace.DeleteAgent, space, "reviewer")
 	// The next of the name is another agent.
-	storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{Space: space, Name: "reviewer", Harness: "codex", Provider: "models", Model: "small"})
+	storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{Space: space, Name: "reviewer", Sandbox: "codex", Provider: "models", Model: "small"})
 
 	const stored = `{"secret":{"stored":true}}`
 	ada := `{"id":"` + member.Person.ID.String() + `","kind":"person","name":"ada"}`
@@ -154,10 +161,13 @@ func TestAuditOfWhatASpaceHolds(t *testing.T) {
 		`admin create members/users/ada - {"role":"user"}`,
 		`admin update members/users/ada {"role":"user"} {"role":"owner"}`,
 		`admin delete members/users/ada {"person":` + ada + `,"role":"owner"} -`,
-		`admin create agents/reviewer - {"harness":"codex","instructions":"Review \u003cthis\u003e.","model":"small","provider":"models"}`,
+		`admin create sandboxes/codex - {"image":"codex@sha256:0123","resources":{"limits":{"cpu":"500m","memory":"2Gi"}}}`,
+		`admin update sandboxes/codex {"resources":{"limits":{"cpu":"500m","memory":"2Gi"}}} {"resources":{"limits":{"cpu":"500m","memory":"8Gi"}}}`,
+		`admin delete sandboxes/codex {"image":"codex@sha256:0123","resources":{"limits":{"cpu":"500m","memory":"8Gi"}}} -`,
+		`admin create agents/reviewer - {"instructions":"Review \u003cthis\u003e.","model":"small","provider":"models","sandbox":"codex"}`,
 		`admin update agents/reviewer {"instructions":"Review \u003cthis\u003e.","model":"small"} {"mcp_servers":["tools"],"model":"large"}`,
-		`admin delete agents/reviewer {"harness":"codex","mcp_servers":["tools"],"model":"large","provider":"models"} -`,
-		`admin create agents/reviewer - {"harness":"codex","model":"small","provider":"models"}`,
+		`admin delete agents/reviewer {"mcp_servers":["tools"],"model":"large","provider":"models","sandbox":"codex"} -`,
+		`admin create agents/reviewer - {"model":"small","provider":"models","sandbox":"codex"}`,
 	})
 	// Whatever the log shows, the database has no more.
 	if left := rows(t, st.database, `select name from audit where audit::text ~ 'plain|sealed|c2VhbGVk'`); len(left) != 0 {
@@ -177,7 +187,7 @@ func TestAuditOfResources(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	agent := store.Agent{Space: team.ID, Name: "reviewer", Harness: "codex", Provider: "models", Model: "small"}
+	agent := store.Agent{Space: team.ID, Name: "reviewer", Sandbox: "codex", Provider: "models", Model: "small"}
 	storetest.Put(t, st.Store, store.LockedSpace.PutAgent, agent)
 	by("Space/space", func(ctx context.Context, locked store.LockedSpace) error {
 		return locked.Declare(ctx, team, true, []string{"agents"})
@@ -222,9 +232,12 @@ func TestAuditOfADeletedSpace(t *testing.T) {
 	storetest.Put(t, st.Store, store.LockedSpace.PutMember, store.Member{Space: team.ID, Name: "groups/all", Role: store.RoleUser})
 	storetest.Put(t, st.Store, store.LockedSpace.PutSecretStore, store.SecretStore{Space: team.ID, Name: "vault", Token: store.Credential{Plain: "t"}})
 	storetest.Put(t, st.Store, store.LockedSpace.PutMcpServer, store.McpServer{Space: team.ID, Name: "tools", Transport: store.TransportStdio, Command: "uvx"})
+	storetest.Put(t, st.Store, store.LockedSpace.PutSandbox, store.Sandbox{Space: team.ID, Definition: store.Definition{
+		Name: "codex", Image: "codex@sha256:0123", Size: store.Size{CPU: 1000, Memory: 1 << 30},
+	}})
 	for _, name := range []string{"a", "b"} {
 		storetest.Put(t, st.Store, store.LockedSpace.PutProvider, store.Provider{Space: team.ID, Name: name, URL: "https://example.com/v1"})
-		storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{Space: team.ID, Name: name, Harness: "codex", Provider: name, Model: "m"})
+		storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{Space: team.ID, Name: name, Sandbox: "codex", Provider: name, Model: "m"})
 	}
 	made, _ := st.audit(store.AuditListing{Space: team.ID, Limit: 1})
 	if err := st.LockSpace(storetest.ByAdmin(), "team", func(ctx context.Context, locked store.LockedSpace) error {
@@ -253,7 +266,7 @@ func TestAuditOfADeletedSpace(t *testing.T) {
 	}
 	slices.Sort(gone)
 	same(t, "what is gone", gone, []string{
-		"agents/a", "agents/b", "mcp_servers/tools", "members/groups/all", "model_providers/a", "model_providers/b", "secret_stores/vault", "spaces/team",
+		"agents/a", "agents/b", "mcp_servers/tools", "members/groups/all", "model_providers/a", "model_providers/b", "sandboxes/codex", "secret_stores/vault", "spaces/team",
 	})
 	whole, _ := st.audit(store.AuditListing{Kinds: []string{"spaces"}, Name: "team"})
 	same(t, "the spaces of the name", told(whole), []string{"admin create spaces/team - -", "admin delete spaces/team - -", "admin create spaces/team - -"})
@@ -424,7 +437,7 @@ func TestAuditPages(t *testing.T) {
 	// Long fields leave a page fewer entries, but always one.
 	for i := range 3 {
 		storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{
-			Space: other.ID, Name: fmt.Sprintf("long-%d", i), Harness: "codex", Provider: "models", Model: "m", Instructions: strings.Repeat("x", 700<<10),
+			Space: other.ID, Name: fmt.Sprintf("long-%d", i), Sandbox: "codex", Provider: "models", Model: "m", Instructions: strings.Repeat("x", 700<<10),
 		})
 	}
 	long, more := st.audit(store.AuditListing{Space: other.ID, Limit: 10})
@@ -464,7 +477,7 @@ func TestAuditLines(t *testing.T) {
 	ada := store.Author{
 		Principal: storetest.Person(t, st.Store, "ada"), Identity: store.Identity{Issuer: "https://idp.example.com", Subject: "f3b1"},
 	}
-	agent := store.Agent{Space: st.space, Name: "reviewer", Harness: "codex", Provider: "models", Model: "small", Instructions: strings.Repeat("x", 5000)}
+	agent := store.Agent{Space: st.space, Name: "reviewer", Sandbox: "codex", Provider: "models", Model: "small", Instructions: strings.Repeat("x", 5000)}
 	change := func(author store.Author, failure error) {
 		if err := st.LockSpace(store.WithAuthor(ctx, author), "default", func(ctx context.Context, locked store.LockedSpace) error {
 			_, err := locked.PutAgent(ctx, agent)
@@ -486,7 +499,7 @@ func TestAuditLines(t *testing.T) {
 	same(t, "the log", lines, []string{
 		`"msg":"audit","id":"` + entries[1].ID.String() + `","space":"default","action":"create","kind":"agents","name":"reviewer",` +
 			`"by":{"id":"` + ada.Principal.ID.String() + `","kind":"person","name":"ada"},"user":"f3b1","issuer":"https://idp.example.com",` +
-			`"after":{"harness":"codex","instructions":"…","model":"small","provider":"models"}}`,
+			`"after":{"instructions":"…","model":"small","provider":"models","sandbox":"codex"}}`,
 		`"msg":"audit","id":"` + entries[0].ID.String() + `","space":"default","action":"update","kind":"agents","name":"reviewer","resource":"Agent/reviewer",` +
 			`"before":{"model":"small"},"after":{"declared":true,"model":"large"}}`,
 	})

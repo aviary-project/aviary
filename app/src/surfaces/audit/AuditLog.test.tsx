@@ -92,7 +92,7 @@ test("offers the editors of a space the kinds that they build", async () => {
   await user.click(kind);
   expect(
     (await screen.findAllByRole("option")).map((one) => one.textContent),
-  ).toEqual(["All changes", "Agents", "Connections"]);
+  ).toEqual(["All changes", "Agents", "Sandboxes", "Connections"]);
 });
 
 test("whoever only uses a space has no audit log", async () => {

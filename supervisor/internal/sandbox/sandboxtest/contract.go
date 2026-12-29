@@ -19,7 +19,7 @@ type Sandboxes interface {
 	Resume(ctx context.Context, name string) (sandbox.Sandbox, error)
 	Suspend(ctx context.Context, name string, durable bool) (sandbox.Sandbox, error)
 	Revert(ctx context.Context, name string) (sandbox.Sandbox, error)
-	Retemplate(ctx context.Context, seen sandbox.Sandbox, harness string) (sandbox.Sandbox, error)
+	Retemplate(ctx context.Context, seen sandbox.Sandbox, of sandbox.Definition) (sandbox.Sandbox, error)
 	GiveUp(ctx context.Context, seen sandbox.Sandbox) error
 }
 
@@ -31,6 +31,7 @@ type Sandboxes interface {
 func Contract(t *testing.T, sandboxes Sandboxes, slow func(bool)) {
 	ctx := context.Background()
 	const atespace = "team-a"
+	opencode := sandbox.Definition{Image: "registry.example.com/opencode@sha256:0123", Size: sandbox.Size{CPU: 1000, Memory: 1 << 30}}
 	if err := sandboxes.CreateAtespace(ctx, atespace); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +42,7 @@ func Contract(t *testing.T, sandboxes Sandboxes, slow func(bool)) {
 	create := func(t *testing.T) string {
 		t.Helper()
 		session := uuid.New()
-		if _, err := sandboxes.Create(ctx, sandbox.Request{Session: session, Atespace: atespace, Harness: "opencode"}); err != nil {
+		if _, err := sandboxes.Create(ctx, sandbox.Request{Session: session, Atespace: atespace, Definition: opencode}); err != nil {
 			t.Fatal(err)
 		}
 		return sandbox.ID(atespace, session)
@@ -129,10 +130,10 @@ func Contract(t *testing.T, sandboxes Sandboxes, slow func(bool)) {
 		if _, err := wake(ctx, name); !errors.Is(err, sandbox.ErrNoWorker) || !asleep.Halfway {
 			t.Fatalf("halfway: %+v, %v, want ErrNoWorker", asleep, err)
 		}
-		if _, err := sandboxes.Retemplate(ctx, waking, "opencode"); !errors.Is(err, sandbox.ErrOperating) {
+		if _, err := sandboxes.Retemplate(ctx, waking, opencode); !errors.Is(err, sandbox.ErrOperating) {
 			t.Fatal("as it was seen before:", err)
 		}
-		if there, err := sandboxes.Retemplate(ctx, asleep, "opencode"); err != nil || there.Halfway {
+		if there, err := sandboxes.Retemplate(ctx, asleep, opencode); err != nil || there.Halfway {
 			t.Fatalf("on its way again: %+v, %v", there, err)
 		}
 		if _, err := wake(ctx, name); err != nil {

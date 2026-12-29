@@ -5,14 +5,14 @@ description: How Aviary uses a harness image, what the image must provide, and h
 
 A harness is the agent program, such as OpenCode, Codex or Claude Code,
 that runs a session's turns. A harness image packages one harness, and
-`harnesses` in the chart's values names the images that agents can use.
+[sandboxes](../use/agents.md#sandboxes) name the images that agents can use.
 This page is for building an image for a harness that this repository does
 not include.
 
 ## How a session runs the image
 
-Each session's sandbox is made from the image of its agent's harness. The
-sandbox runs the runner, `aviary-runner`, which Substrate mounts at
+Each session runs the image that its agent's sandbox names, in a sandbox of
+its own. That runs the runner, `aviary-runner`, which Substrate mounts at
 `/opt/aviary` from `runner.image`; the image's own entrypoint is not used.
 The runner starts the harness with the image's `AVIARY_HARNESS_COMMAND`,
 drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
@@ -35,7 +35,9 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
 - **Start.** The runner sends `initialize`, then `session/new` in
   `/home/workspace`. When it restarts the harness, it sends `session/resume`
   with the ID kept in `/home/.aviary/harness-session`. If the harness
-  cannot resume, the turn fails with `resume_failed`.
+  cannot resume, the turn fails with `resume_failed`. Give the harness's
+  name and version in `agentInfo`: where another harness held the
+  conversation before, the failure names both.
 - **MCP servers.** The runner passes the agent's servers at session
   creation and resume. It omits unsupported transports and reports them
   on each turn. With ACP v2, the image needs `/usr/bin/env` to run stdio
@@ -166,5 +168,6 @@ Environment variables that start with `AVIARY_` are reserved for Aviary.
    builds `images/harness-<name>` and runs the harness tests on it against
    the mock model server. Add the name to `HARNESSES` in the `Makefile` to
    build and test it with the others.
-3. **Install it.** Push the image, and add it to `harnesses` in the chart's
-   values, by digest.
+3. **Use it.** Push the image, and define a
+   [sandbox](../use/agents.md#sandboxes) with its address, or add it to
+   `sandbox.builtins` in the chart's values for every space, by digest.

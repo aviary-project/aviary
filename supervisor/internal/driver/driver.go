@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -59,8 +58,8 @@ type Sandboxes interface {
 	Workers(ctx context.Context) ([]sandbox.Worker, error)
 	Create(ctx context.Context, request sandbox.Request) (string, error)
 	SetEgress(ctx context.Context, name string, egress sandbox.Egress) error
-	Template(harness string) string
-	Retemplate(ctx context.Context, seen sandbox.Sandbox, harness string) (sandbox.Sandbox, error)
+	Template(of sandbox.Definition) string
+	Retemplate(ctx context.Context, seen sandbox.Sandbox, of sandbox.Definition) (sandbox.Sandbox, error)
 	GiveUp(ctx context.Context, seen sandbox.Sandbox) error
 	Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error)
 	WalkSandboxes(ctx context.Context, atespaces []string, visit func(sandbox.Sandbox)) error
@@ -73,8 +72,9 @@ type Sandboxes interface {
 }
 
 type Config struct {
-	// Harnesses are the harnesses that agents can use, by name.
-	Harnesses map[string]sandbox.Harness
+	// Builtins are the sandboxes that every space has, by name. A space's own one takes the
+	// place of one of these.
+	Builtins map[string]store.Definition
 	// Hosts are the hosts that sandboxes may reach, besides the host that
 	// Localhost names: a model provider or an MCP server at another host is
 	// not reached.
@@ -197,16 +197,8 @@ func New(config Config, sandboxes Sandboxes, st *store.Store, ev *events.Streams
 	}
 }
 
-// HasHarness reports whether the named harness is configured.
-func (d *Driver) HasHarness(name string) bool {
-	_, found := d.config.Harnesses[name]
-	return found
-}
-
-// Harnesses returns the names of the configured harnesses, sorted.
-func (d *Driver) Harnesses() []string {
-	return slices.Sorted(maps.Keys(d.config.Harnesses))
-}
+// Builtins returns the sandboxes that every space has, by name.
+func (d *Driver) Builtins() map[string]store.Definition { return d.config.Builtins }
 
 // Localhost returns the host that sandboxes reach in place of localhost or a
 // loopback address in an endpoint's URL, or "" if the installation names
@@ -582,12 +574,7 @@ func (d *Driver) ended(ctx context.Context, turn store.Turn, writer uuid.UUID) {
 			slog.WarnContext(ctx, "publish turn end", "turn", turn.ID, "error", err)
 		}
 	}
-	in, err := d.store.SandboxNameOf(ctx, turn.SessionID)
-	if err != nil {
-		slog.ErrorContext(ctx, "read the name of a turn's sandbox", "turn", turn.ID, "error", err)
-		return
-	}
-	d.metrics.Ended(in, turn)
+	d.counted(ctx, turn.SessionID, func(in store.SandboxName) { d.metrics.Ended(in, turn) })
 }
 
 // cancellerOf returns who cancelled the turn, if the turn ended cancelled at

@@ -81,8 +81,8 @@ const (
 	TransportStdio = "stdio"
 )
 
-// Space holds agents, model providers and MCP servers. The sessions of its
-// agents have their sandboxes in its atespace.
+// Space holds agents, and the sandboxes, model providers and MCP servers that they name.
+// The sessions of its agents have their sandboxes in its atespace.
 type Space struct {
 	ID   uuid.UUID
 	Name string
@@ -318,12 +318,13 @@ type Agent struct {
 	// DisplayName is what clients call the agent, if not its name.
 	DisplayName string
 	Description string
-	Harness     string
 	// Instructions, if not empty, are given to the agent before every turn.
 	Instructions string
-	// Provider and Model are the agent's model: the name of a provider and the
-	// provider's name for the model. McpServers are the names of the MCP servers
-	// that the agent uses. The space may have none of a name.
+	// Sandbox is the name of the sandbox that the agent's sessions run in. Provider and
+	// Model are the agent's model: the name of a provider and the provider's name for the
+	// model. McpServers are the names of the MCP servers that the agent uses. The space
+	// may have none of a name.
+	Sandbox    string
 	Provider   string
 	Model      string
 	McpServers []string
@@ -487,6 +488,9 @@ const (
 	// FailureSandbox means that the session's sandbox did not start in several
 	// attempts. Its files are kept, and the next turn tries again.
 	FailureSandbox = "sandbox_failed"
+	// FailureUndefined means that the agent's space has no sandbox of the name that the
+	// agent gives.
+	FailureUndefined = "sandbox_undefined"
 	// FailureOutOfMemory means that the session's sandbox crashed at its
 	// memory limit and went back to its last snapshot. Background work that
 	// ran in it ends with the same reason.
@@ -512,7 +516,7 @@ const (
 
 // FailureReasons are the failure reasons.
 var FailureReasons = []string{
-	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureSandbox, FailureOutOfMemory,
+	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureSandbox, FailureUndefined, FailureOutOfMemory,
 	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner, FailureHostNotAllowed, FailureNoProvider,
 }
 

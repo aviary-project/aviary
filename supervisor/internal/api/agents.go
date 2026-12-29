@@ -37,22 +37,13 @@ var agents = held[store.Agent, v1.Agent]{
 	dropped: func(a *api, ctx context.Context, agent store.Agent) { a.driver.EmptyAgent(ctx, agent.ID) },
 }
 
-// agentOf returns the agent that a request gives for the name in the space, to
-// create, or to replace had, whose harness does not change.
-func (a *api) agentOf(request v1.Agent, space store.Space, name string, had *store.Agent) (store.Agent, error) {
-	read := store.Agent{
+// agentOf returns the agent that a request gives for the name in the space.
+func (a *api) agentOf(request v1.Agent, space store.Space, name string, _ *store.Agent) (store.Agent, error) {
+	return store.Agent{
 		Space: space.ID, Name: name, DisplayName: strings.TrimSpace(request.DisplayName), Description: request.Description,
-		Harness: request.Harness, Instructions: request.Instructions, Provider: request.Provider, Model: request.Model,
+		Sandbox: request.Sandbox, Instructions: request.Instructions, Provider: request.Provider, Model: request.Model,
 		McpServers: request.McpServers, A2UI: request.A2UI, Examples: request.Examples, Look: request.Look,
-	}
-	err := sameNames(request.Space, request.Name, space, name)
-	if had != nil {
-		read.Harness = cmp.Or(read.Harness, had.Harness)
-	}
-	if err == nil {
-		err = cannotHold(a.spaces.Rules.CheckHarness(had, read))
-	}
-	return read, err
+	}, sameNames(request.Space, request.Name, space, name)
 }
 
 // called returns what clients call the agent.

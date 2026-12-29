@@ -422,7 +422,7 @@ func TestPersonalTokensGoNowhereElse(t *testing.T) {
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}, "exp": time.Now().Add(time.Hour).Unix()})
 	s.createAs(admin, "model-providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token"}`)
-	agent := s.createAs(admin, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+	agent := s.createAs(admin, "agents", `{"name": "an-agent", "sandbox": "opencode", "model": "a-model", "provider": "models"}`)
 	token := s.tokenAs(admin, `{"name": "root", "role": "admin"}`).Secret
 	var checked v1.Check
 	if status, _ := s.requestAs(token, "POST", "/v1/spaces/default/model-providers/models/check", "", &checked); status != http.StatusOK || checked.Reached ||

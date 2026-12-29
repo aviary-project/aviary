@@ -593,15 +593,19 @@ func TestNextTurns(t *testing.T) {
 	first, _ := st.begin("codex")
 	st.sandbox(first, "one", store.SandboxAwake)
 	second, _ := st.begin("opencode")
+	// The space has only one of the sandboxes that their agents name.
+	codex := store.Definition{Name: "codex", Image: "codex@sha256:0123", Size: store.Size{CPU: 2000, Memory: 4 << 30}}
+	storetest.Put(t, st.Store, store.LockedSpace.PutSandbox, store.Sandbox{Space: st.space, Definition: codex})
+	elsewhere(t, st.Store, "codex", "opencode")
 	next, err := st.NextTurns(ctx, 10, 0)
 	if err != nil || len(next) != 2 {
 		t.Fatalf("NextTurns = %+v, %v, want the two queued turns", next, err)
 	}
-	if next[0].SessionID != first || next[0].Harness != "codex" || next[0].Sandbox != "one" ||
+	if next[0].SessionID != first || next[0].Defined != codex || next[0].Sandbox != "one" ||
 		next[0].SandboxState != store.SandboxAwake || next[0].QueuedSince.IsZero() {
 		t.Errorf("the oldest = %+v, want the first session's, with its sandbox", next[0])
 	}
-	if next[1].SessionID != second || next[1].Harness != "opencode" || next[1].Sandbox != "" || next[1].SandboxState != "" {
+	if next[1].SessionID != second || next[1].Defined != (store.Definition{Name: "opencode"}) || next[1].Sandbox != "" || next[1].SandboxState != "" {
 		t.Errorf("the next = %+v, want the second session's, without a sandbox", next[1])
 	}
 	third, _ := st.begin("codex")
@@ -655,7 +659,7 @@ func TestFollowTurn(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{
-		Space: st.space, Name: "agent", Harness: "codex", Instructions: "Be brief.", Provider: "models", Model: "a-model",
+		Space: st.space, Name: "agent", Sandbox: "codex", Instructions: "Be brief.", Provider: "models", Model: "a-model",
 	})
 	message := json.RawMessage(`{"messageId": "m-1", "parts": [{"text": "hello,\nagent"}], "role": "ROLE_USER"}`)
 	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), message, 0, nil, store.Admin.ID)
@@ -672,7 +676,6 @@ func TestFollowTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	if followed.ID != turn.ID || followed.State != store.TurnDispatching || followed.AgentID != agent.ID ||
-		followed.Harness != "codex" ||
 		followed.Sandbox != "one" || followed.SandboxState != store.SandboxAwake || followed.Dispatched < 0 {
 		t.Errorf("followed = %+v", followed)
 	}
@@ -1297,7 +1300,7 @@ func TestOrigins(t *testing.T) {
 		storetest.Put(t, st.Store, store.LockedSpace.PutMcpServer, store.McpServer{Space: st.space, Name: name, Transport: store.TransportHTTP, URL: "https://" + name + ".example.com"})
 	}
 	agent := storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{
-		Space: st.space, Name: "agent", Harness: "opencode", Provider: "models", Model: "a-model", McpServers: []string{"used"},
+		Space: st.space, Name: "agent", Sandbox: "opencode", Provider: "models", Model: "a-model", McpServers: []string{"used"},
 	})
 	alone := st.running(st.session())
 	if origin, _, err := st.SandboxOrigin(ctx, alone.SessionID); err != nil || origin.TurnID != alone.ID || origin.Owner != store.Admin.ID || origin.Identity != (store.Identity{}) {

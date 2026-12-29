@@ -106,7 +106,8 @@ GO = $(call IN_GO,$(1)) go
 GO_TEST := test -race -shuffle=on -count=1 -timeout 2m
 SQLC := docker run --rm --user $$(id -u):$$(id -g) \
 	--volume $(CURDIR)/supervisor:/src --workdir /src $(SQLC_IMAGE)
-RENDER := helm template aviary $(CHART) --namespace aviary-system
+RENDER := helm template aviary $(CHART) --namespace aviary-system \
+	--set runner.image=registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444
 # A number for this checkout. The services that its tests start are named
 # with it, so that checkouts on one machine can run their tests at the same
 # time.
@@ -199,8 +200,8 @@ test-chart: $(CHART_SUBSTRATE)
 	! $(RENDER) --set objectStorage.files.location=gs://files/ > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.files.location=s3://files/ --set objectStorage.files.accessKeyId=AKIA1111 > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.store.volume.accessMode=ReadOnlyMany > /dev/null 2>&1
-	! $(RENDER) --set harnesses.opencode.image=aviary-harness-opencode:dev > /dev/null 2>&1
-	! $(RENDER) --set harnesses.opencode.image=registry.example.com/opencode@sha256:5555555555555555555555555555555555555555555555555555555555555555 > /dev/null 2>&1
+	! $(RENDER) --set sandbox.builtins.opencode.image=aviary-harness-opencode:dev > /dev/null 2>&1
+	! $(RENDER) --set runner.image=aviary-runner:dev > /dev/null 2>&1
 	! $(RENDER) --set database.external.aviary=postgresql://aviary@db.example.com/aviary > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.location=gs://bucket/ > /dev/null 2>&1
 	! $(RENDER) --set substrate.gvisor.location=https://mirror.example.com/gvisor > /dev/null 2>&1
@@ -398,7 +399,7 @@ images: build
 	mkdir -p .out
 	registry=$$($(KUBECTL) --namespace registry get service registry --output jsonpath='{.spec.clusterIP}'):5000 && \
 	ctr="docker exec $(CLUSTER)-control-plane ctr --namespace k8s.io" && \
-	printf 'harnesses:\n' > $(HARNESS_VALUES).new && \
+	printf 'sandbox:\n  builtins:\n' > $(HARNESS_VALUES).new && \
 	for image in $(HARNESS_IMAGES) $(RUNNER_IMAGE); do \
 		$$ctr images tag --force docker.io/library/$$image $$registry/$$image > /dev/null && \
 		$$ctr images push --plain-http $$registry/$$image > /dev/null && \
@@ -406,7 +407,7 @@ images: build
 		[ -n "$$digest" ] && \
 		name=$${image%:dev} && \
 		case $$name in \
-			aviary-harness-*) printf '  %s:\n    image: localhost:5001/%s@%s\n' $${name#aviary-harness-} $$name $$digest ;; \
+			aviary-harness-*) printf '    %s:\n      image: localhost:5001/%s@%s\n' $${name#aviary-harness-} $$name $$digest ;; \
 			*) printf 'runner:\n  image: localhost:5001/%s@%s\n' $$name $$digest ;; \
 		esac >> $(HARNESS_VALUES).new || exit 1; \
 	done

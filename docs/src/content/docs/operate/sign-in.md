@@ -185,7 +185,7 @@ it.
 | --- | --- | --- |
 | Administrator | `auth.admins` | Create and delete spaces, do what an owner can in every space, and read the whole [audit log](./observability.md#the-audit-log). |
 | Owner of a space | The space's [members](./spaces.md#who-uses-a-space) | Do what an editor can, decide who the space's members are, make its [keys](#keys-of-a-space), stop and end everyone's sessions, and read the space's [audit log](./observability.md#the-audit-log). |
-| Editor of a space | The space's members, or a key | Do what a user can, see and change the space's agents, model providers, MCP servers and secret stores, and read who changed them and everyone's [sessions](#sessions). |
+| Editor of a space | The space's members, or a key | Do what a user can, see and change the space's agents, sandboxes, model providers, MCP servers and secret stores, and read who changed them and everyone's [sessions](#sessions). |
 | User of a space | The space's members, or a key | See the space's agents, talk to them, and read their own sessions. |
 
 A caller without a role in a space does not see it or anything in it. The

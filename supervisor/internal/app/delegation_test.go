@@ -248,7 +248,7 @@ func (s *supervisor) delegationAgents(token string) (string, string) {
 	s.t.Helper()
 	s.createAs(token, "model-providers", `{"name":"models","url":"https://models.example.com/v1"}`)
 	agent := func(name string) string {
-		agent := s.createAs(token, "agents", `{"name":"`+name+`","harness":"opencode","model":"a-model","provider":"models"}`)
+		agent := s.createAs(token, "agents", `{"name":"`+name+`","sandbox":"opencode","model":"a-model","provider":"models"}`)
 		return agent
 	}
 	return agent("parent"), agent("child")

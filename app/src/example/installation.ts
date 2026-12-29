@@ -3,11 +3,13 @@ import {
   type Agent,
   type Kind,
   kinds,
+  type Limits,
   type McpServer,
   type Me,
   type Principal,
   type Provider,
   type Role,
+  type Sandbox,
   type SecretStore,
   type Space,
   type Value,
@@ -96,7 +98,42 @@ function storeAt(
 
 const stores = new Set(secretStores.map(({ space }) => space));
 
-// An agent's name, description, harness, model and MCP servers.
+// The digest of an image, which is the same for all.
+const digest = `@sha256:${"0123456789abcdef".repeat(4)}`;
+const harness = (name: string) =>
+  `registry.example.com/aviary-harness-${name}${digest}`;
+
+// The sandboxes that the installation has for every space.
+export const builtins = ["claude-code", "codex", "opencode"].map((name) => ({
+  name,
+  builtin: true,
+  image: harness(name),
+  resources: { limits: { cpu: "2", memory: "2Gi" } },
+}));
+
+// Those that the spaces define: a name, an image, and the limits.
+// prettier-ignore
+const defined: Record<string, [string, string, Limits][]> = {
+  payments: [["codex-large", harness("codex"), { cpu: "4", memory: "8Gi" }]],
+  platform: [
+    ["codex-browser", `ghcr.io/example/codex-browser:1.4${digest}`, { cpu: "2", memory: "6Gi" }],
+    ["codex-large", harness("codex"), { cpu: "4", memory: "8Gi" }],
+    ["opencode-small", harness("opencode"), { cpu: "500m", memory: "1536Mi" }],
+  ],
+};
+
+export const sandboxes: Sandbox[] = Object.entries(defined).flatMap(
+  ([space, rows]) =>
+    rows.map(([name, image, limits]): Sandbox => ({
+      space,
+      name,
+      image,
+      resources: { limits },
+      ...at,
+    })),
+);
+
+// An agent's name, description, sandbox, model and MCP servers.
 type Registered = [string, string, string, string, string[]];
 
 // The agents of each space, in the order in which they were registered. One
@@ -112,16 +149,16 @@ const registered: Record<string, Registered[]> = {
   payments: [
     ["ledger-auditor", "Checks the ledger against the processor's reports", "codex", "gpt-5.2", ["postgres", "stripe"]],
     ["refund-helper", "환불 요청을 정책에 맞춰 검토한다", "claude-code", "claude-sonnet-5-5", ["stripe", "zendesk"]],
-    ["payments-engineer", "Works on the payment and settlement services", "codex", "gpt-5.2", ["github", "postgres", "sentry"]],
+    ["payments-engineer", "Works on the payment and settlement services", "codex-large", "gpt-5.2", ["github", "postgres", "sentry"]],
     ["chargeback-writer", "Drafts the evidence for a disputed charge", "claude-code", "claude-haiku-5-5", ["stripe"]],
     ["fraud-analyst", "", "opencode", "qwen3-coder", ["bigquery"]],
     ["invoice-checker", "세금계산서와 정산 금액을 대조한다", "opencode", "coder-small", ["postgres"]],
   ],
   platform: [
     ["reviewer", "Reviews changes before they merge", "codex", "gpt-5.2", ["github", "search"]],
-    ["backend-engineer", "결제와 정산 서비스의 백엔드 작업을 맡는다", "codex", "gpt-5.2", ["github", "postgres", "sentry"]],
+    ["backend-engineer", "결제와 정산 서비스의 백엔드 작업을 맡는다", "codex-large", "gpt-5.2", ["github", "postgres", "sentry"]],
     ["incident-scribe", "Writes the timeline of an incident from its channel and its alerts", "claude-code", "claude-sonnet-5-5", ["slack", "pagerduty"]],
-    ["qa-runner", "Runs the regression suite and triages what fails", "codex", "gpt-5.2", ["github", "browser"]],
+    ["qa-runner", "Runs the regression suite and triages what fails", "codex-browser", "gpt-5.2", ["github", "browser"]],
     ["docs-writer", "API 문서와 릴리스 노트를 쓴다", "opencode", "coder-small", ["github"]],
     ["data-analyst", "Answers questions about the warehouse with SQL", "opencode", "qwen3-coder", ["bigquery"]],
     ["release-helper", "Cuts releases and writes their notes", "codex", "gpt-5.2", ["github"]],
@@ -131,14 +168,14 @@ const registered: Record<string, Registered[]> = {
     ["onboarding-buddy", "Answers new engineers' questions about the codebase", "claude-code", "claude-sonnet-5-5", ["github", "search"]],
     ["security-auditor", "Looks for secrets and risky changes in pull requests", "codex", "gpt-5.2", ["github"]],
     ["api-designer", "Reviews API changes against the style guide", "claude-code", "claude-sonnet-5-5", ["github"]],
-    ["changelog-bot", "", "opencode", "coder-small", ["github"]],
+    ["changelog-bot", "", "opencode-small", "coder-small", ["github"]],
     ["dependency-updater", "Bumps dependencies and fixes what breaks", "codex", "gpt-5.2", ["github"]],
     ["flaky-test-hunter", "Finds the tests that fail without a reason, and why", "codex", "gpt-5.2", ["github", "browser"]],
     ["infra-planner", "Terraform 변경을 계획하고 위험을 짚는다", "claude-code", "claude-sonnet-5-5", ["github", "aws"]],
     ["log-investigator", "Reads logs and traces to find where a request failed", "opencode", "qwen3-coder", ["loki", "sentry"]],
     ["migration-writer", "Writes and rehearses database migrations", "codex", "gpt-5.2", ["postgres", "github"]],
     ["oncall-assistant", "온콜 인수인계 문서를 정리한다", "claude-code", "claude-haiku-5-5", ["slack", "pagerduty"]],
-    ["perf-profiler", "Profiles slow endpoints and proposes fixes", "codex", "gpt-5.2", ["github", "grafana"]],
+    ["perf-profiler", "Profiles slow endpoints and proposes fixes", "codex-large", "gpt-5.2", ["github", "grafana"]],
     ["pr-summarizer", "", "opencode", "coder-small", ["github"]],
     ["runbook-keeper", "Keeps the runbooks in step with the systems", "claude-code", "claude-sonnet-5-5", ["github", "search"]],
     ["schema-reviewer", "스키마 변경을 리뷰한다", "codex", "gpt-5.2", ["postgres"]],
@@ -222,14 +259,14 @@ export function id(kind: number, space: number, index: number): string {
 
 export const agents: Agent[] = Object.entries(registered).flatMap(
   ([space, rows]) =>
-    rows.map(([name, description, harness, model, tools], index): Agent => {
+    rows.map(([name, description, sandbox, model, tools], index): Agent => {
       const minute = String(index).padStart(2, "0");
       return {
         space,
         name,
         ...(titles[name] && { display_name: titles[name] }),
         ...(description && { description }),
-        harness,
+        sandbox,
         provider: providerOf(model),
         model,
         ...(tools.length > 0 && { mcp_servers: tools }),

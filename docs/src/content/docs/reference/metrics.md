@@ -35,7 +35,8 @@ Each Supervisor also serves Go runtime and process metrics.
 | `aviary_approval_wait_seconds` | Histogram | `outcome` | Seconds waiting for answers. Overlapping requests count once. The last request determines the option kind, `cancelled` or `other`. Surface answers count as `other`. |
 | `aviary_sandboxes_crashed_total` | Counter | `space`, `sandbox`, `reason` | Crashed sandboxes that went back to their last snapshot, with or without a turn running: [`out_of_memory`](../operate/troubleshooting.md#turns-fail-with-out_of_memory) or `other`. |
 
-The `sandbox` label is the harness of the session's agent.
+The `sandbox` label is what the session's agent named for its sandbox when that
+was made or woke last.
 
 ## Workers
 
@@ -62,7 +63,7 @@ the sum.
 | --- | --- | --- | --- |
 | `aviary_sandboxes` | Gauge | `state` | Sandboxes of sessions that have not ended: `awake`, `asleep` or `lost`. |
 | `aviary_awake_sandboxes` | Gauge | `space`, `agent`, `sandbox`, `worker` | Awake sandboxes of each agent on each [worker](#workers). |
-| `aviary_awake_sandbox_cpu_cores` | Gauge | `space`, `agent`, `sandbox`, `worker` | CPU that they take of the worker: the sum of their [limits](./configuration.md#harnesses-and-sandboxes), used or not. |
+| `aviary_awake_sandbox_cpu_cores` | Gauge | `space`, `agent`, `sandbox`, `worker` | CPU that they take of the worker: the sum of their [limits](./configuration.md#sandboxes), used or not. |
 | `aviary_awake_sandbox_memory_bytes` | Gauge | `space`, `agent`, `sandbox`, `worker` | Memory that they take of the worker, likewise. |
 | `aviary_turns` | Gauge | `state` | Unfinished turns by state. See the [quarantine alert](../operate/observability.md#quarantine-alert). |
 | `aviary_turns_oldest_age_seconds` | Gauge | `state` | Age of the oldest turn in the group, or zero if empty. Measured from submission for queued turns and from dispatch for all others. |

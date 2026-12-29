@@ -94,7 +94,7 @@ func TestWhoDrawsSurfaces(t *testing.T) {
 
 	// An agent that is replaced without it no longer draws.
 	var replaced v1.Agent
-	if status := s.request("PUT", "/v1"+drawer, `{"model": "a-model", "provider": "models"}`, &replaced); status != http.StatusOK || replaced.A2UI || declares(drawer) {
+	if status := s.request("PUT", "/v1"+drawer, `{"sandbox": "opencode", "model": "a-model", "provider": "models"}`, &replaced); status != http.StatusOK || replaced.A2UI || declares(drawer) {
 		t.Errorf("the agent replaced without a2ui = %+v, status %d", replaced, status)
 	}
 }

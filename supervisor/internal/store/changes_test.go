@@ -58,6 +58,8 @@ func TestWatchChanges(t *testing.T) {
 	putServer()
 	storetest.Put(t, st.Store, store.LockedSpace.PutProvider, store.Provider{Space: st.space, Name: "models", URL: "https://models.example.com/v1"})
 	told(store.Change{Kind: store.KindProvider, Space: st.space, Name: "models"})
+	storetest.Put(t, st.Store, store.LockedSpace.PutSandbox, store.Sandbox{Space: st.space, Definition: store.Definition{Name: "codex", Image: "codex@sha256:0123", Size: store.Size{CPU: 2000, Memory: 4 << 30}}})
+	told(store.Change{Kind: store.KindSandbox, Space: st.space, Name: "codex"})
 	agent := st.agentOf("codex")
 	told(store.Change{Kind: store.KindAgent, ID: agent.ID, Space: st.space, Name: agent.Name})
 	session := st.sessionOf(agent.ID)

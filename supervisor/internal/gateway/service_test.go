@@ -85,14 +85,14 @@ func install(t *testing.T) *installation {
 		*server = storetest.Put(t, st, store.LockedSpace.PutMcpServer, made)
 	}
 	in.agent = storetest.Put(t, st, store.LockedSpace.PutAgent, store.Agent{
-		Space: in.space, Name: "agent", Harness: "opencode", Provider: "example", Model: "a-model", McpServers: []string{"used"},
+		Space: in.space, Name: "agent", Sandbox: "opencode", Provider: "example", Model: "a-model", McpServers: []string{"used"},
 	})
 	session, _, _, err := st.CreateSession(ctx, in.agent.ID, in.turn, nil, 0, nil, storetest.Person(t, st, "alice").ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	in.session = session.ID
-	if _, err := st.SetSandbox(ctx, session.ID, sandbox.ID("default", session.ID), "uid", store.Size{}); err != nil {
+	if _, err := st.SetSandbox(ctx, session.ID, sandbox.ID("default", session.ID), "uid", store.MadeOf{}); err != nil {
 		t.Fatal(err)
 	}
 	return in

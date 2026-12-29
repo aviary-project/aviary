@@ -72,8 +72,20 @@ func (s supervisor) provider(name string) store.Provider {
 func (s supervisor) agentOf(harness string) store.Agent {
 	s.t.Helper()
 	return storetest.Put(s.t, s.Store, store.LockedSpace.PutAgent, store.Agent{
-		Space: s.space, Name: "agent-" + strings.ToLower(rand.Text()), Harness: harness, Provider: "models", Model: "a-model",
+		Space: s.space, Name: "agent-" + strings.ToLower(rand.Text()), Sandbox: harness, Provider: "models", Model: "a-model",
 	})
+}
+
+// elsewhere has another space define sandboxes of the names, which agents of the tests' space
+// do not get.
+func elsewhere(t *testing.T, st *store.Store, names ...string) {
+	t.Helper()
+	another := storetest.Space(t, st, "another")
+	for _, name := range names {
+		storetest.Put(t, st, store.LockedSpace.PutSandbox, store.Sandbox{Space: another.ID, Definition: store.Definition{
+			Name: name, Image: "another@sha256:0123", Size: store.Size{CPU: 1, Memory: 1},
+		}})
+	}
 }
 
 // begin returns a new session of a new agent of the harness, with its first
@@ -212,7 +224,7 @@ func (s supervisor) end(id uuid.UUID, outcome store.Outcome) store.Turn {
 func (s supervisor) sandbox(session uuid.UUID, name, state string) {
 	s.t.Helper()
 	uid := uuid.NewString()
-	if set, err := s.SetSandbox(ctx, session, name, uid, store.Size{}); err != nil || !set {
+	if set, err := s.SetSandbox(ctx, session, name, uid, store.MadeOf{Name: "opencode"}); err != nil || !set {
 		s.t.Fatalf("SetSandbox = %t, %v", set, err)
 	}
 	if err := s.SetSandboxState(ctx, session, uid, 1, state, ""); err != nil {

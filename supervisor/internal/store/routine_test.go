@@ -43,7 +43,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	writer := uuid.New()
 	claimed, err := st.ClaimTurnWriter(ctx, followed.Checkpoint, writer)
 	must("ClaimTurnWriter", err)
-	_, err = st.SetSandbox(ctx, session, "sandbox-1", "uid-1", store.Size{})
+	_, err = st.SetSandbox(ctx, session, "sandbox-1", "uid-1", store.MadeOf{})
 	must("SetSandbox", err)
 	must("SetSandboxState", st.SetSandboxState(ctx, session, "uid-1", 1, store.SandboxAwake, ""))
 	_, err = st.FirstUnfinished(ctx, session)
@@ -280,7 +280,7 @@ func seedHistory(t *testing.T, database string, history int) uuid.UUID {
 	long := uuid.MustParse("80000000-0000-4000-8000-000000000001")
 	storetest.Exec(t, database, `
 		with agent as (
-			insert into agents (id, space_id, name, harness, provider, model, declared)
+			insert into agents (id, space_id, name, sandbox, provider, model, declared)
 			select gen_random_uuid(), id, 'ended', 'opencode', 'models', 'a-model', false from spaces returning id
 		), session as (
 			insert into sessions (id, agent_id, owner_id, ended_at)

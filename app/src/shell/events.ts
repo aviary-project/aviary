@@ -42,6 +42,7 @@ export function useSpaceEvents() {
         ["agents", space],
         ["providers", space],
         ["mcp-servers", space],
+        ["sandboxes", space],
       ],
       agent: [
         ["agents", space],
@@ -58,6 +59,7 @@ export function useSpaceEvents() {
         ["mcp-servers", space],
         ["store-check", space],
       ],
+      sandbox: [["sandboxes", space]],
     };
     // Session events carry no per-agent totals. Coalesce bursts of
     // events before refreshing counts for the directory and overview.
@@ -106,6 +108,7 @@ export function useSpaceEvents() {
         read(
           ["providers", space],
           ["mcp-servers", space],
+          ["sandboxes", space],
           ["secret-stores", space],
           ["members", space],
           ["keys", space],

@@ -59,6 +59,9 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 			case errors.Is(err, errNoProvider):
 				r.giveUp(store.Failure{Reason: store.FailureNoProvider, Message: err.Error()})
 				return nil, nil
+			case errors.Is(err, errNoSandbox):
+				r.giveUp(store.Failure{Reason: store.FailureUndefined, Message: err.Error()})
+				return nil, nil
 			}
 			return nil, err
 		}
@@ -251,7 +254,7 @@ func (d *Driver) expired(ctx context.Context, turn store.FollowedTurn) (bool, er
 // allows, and returns its name.
 func (d *Driver) provide(ctx context.Context, r *run, egress sandbox.Egress) (string, error) {
 	d.ready(ctx, r.turn.SessionID, r.turn.ID, events.SandboxStarting)
-	name, uid, err := d.create(ctx, r.turn.SessionID, r.turn.Atespace, r.turn.Harness, egress)
+	name, uid, err := d.create(ctx, r.turn.SessionID, r.turn.Atespace, egress)
 	if err != nil {
 		return "", err
 	}
@@ -260,15 +263,16 @@ func (d *Driver) provide(ctx context.Context, r *run, egress sandbox.Egress) (st
 	return name, nil
 }
 
-// create creates the session's sandbox for the harness in the atespace,
+// create creates the session's sandbox in the atespace as its agent has it,
 // which may reach what egress allows, records it as the session's, and
 // returns its ID.
-func (d *Driver) create(ctx context.Context, sessionID uuid.UUID, atespace, harness string, egress sandbox.Egress) (string, string, error) {
-	if !d.HasHarness(harness) {
-		return "", "", fmt.Errorf("harness %s is not configured", harness)
+func (d *Driver) create(ctx context.Context, sessionID uuid.UUID, atespace string, egress sandbox.Egress) (string, string, error) {
+	defined, of, err := d.madeOf(ctx, sessionID)
+	if err != nil {
+		return "", "", err
 	}
 	name := sandbox.ID(atespace, sessionID)
-	created, err := d.sandboxes.Create(ctx, sandbox.Request{Session: sessionID, Atespace: atespace, Harness: harness, Egress: egress})
+	created, err := d.sandboxes.Create(ctx, sandbox.Request{Session: sessionID, Atespace: atespace, Definition: defined, Egress: egress})
 	if err != nil {
 		if created != "" {
 			d.queueLateSandbox(ctx, sessionID, name, created)
@@ -285,7 +289,7 @@ func (d *Driver) create(ctx context.Context, sessionID uuid.UUID, atespace, harn
 		}
 		uid = seen.UID
 	}
-	ok, err := d.store.SetSandbox(ctx, sessionID, name, uid, store.Size(d.config.Harnesses[harness].Size()))
+	ok, err := d.store.SetSandbox(ctx, sessionID, name, uid, of)
 	if !ok && created != "" {
 		d.queueLateSandbox(ctx, sessionID, name, created)
 	}

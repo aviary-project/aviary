@@ -55,7 +55,7 @@ export function SessionInfo() {
             <span>
               <strong>{displayName(agent)}</strong>
               <small>
-                {agent.harness} · {agent.model}
+                {agent.sandbox} · {agent.model}
               </small>
             </span>
             <Icon glyph={ChevronRight} size={14} />

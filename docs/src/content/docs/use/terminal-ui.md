@@ -19,9 +19,9 @@ the same space at once.
 ## Spaces
 
 The first screen lists the spaces that you see, with your role in each.
-`--space` or `$AVIARY_SPACE` opens a space directly. In a space, `a`, `p`,
-`m`, `s` and `l` open its agents, model providers, MCP servers, secret stores
-and all its sessions, the last active first. The secret stores screen, for
+`--space` or `$AVIARY_SPACE` opens a space directly. In a space, `a`, `b`, `p`,
+`m`, `s` and `l` open its agents, sandboxes, model providers, MCP servers, secret
+stores and all its sessions, the last active first. The secret stores screen, for
 editors, checks that each is reached and has the keys that the values name.
 An agent's details include its A2A address, at which your applications call
 it, and `c` shows a request and a Python program that call it.

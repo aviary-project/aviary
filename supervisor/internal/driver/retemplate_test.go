@@ -7,6 +7,7 @@ import (
 
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
 )
 
 // template returns the template that the sandbox wakes from.
@@ -17,6 +18,11 @@ func (i *installation) template(name string) string {
 		i.t.Fatal(err)
 	}
 	return seen.Template
+}
+
+// of returns the template of the sandboxes that are defined so.
+func (i *installation) of(defined store.Definition) string {
+	return i.service.Template(sandbox.Definition{Image: defined.Image, Size: sandbox.Size(defined.Size)})
 }
 
 // sleeps puts the session's sandbox to sleep.
@@ -31,9 +37,8 @@ func (i *installation) sleeps(d *Driver, session *store.Session) {
 	})
 }
 
-// A sandbox gets what its harness is configured with when it wakes, whatever wakes
-// it, and room is made for the size that it has then. One that is awake stays as it
-// is.
+// A sandbox becomes what it is defined as when it wakes, whatever wakes it, and room is
+// made for the size that it has then. One that is awake stays as it is.
 func TestSandboxChangesAsItWakes(t *testing.T) {
 	t.Parallel()
 	for name, wake := range map[string]func(*installation, *Driver, store.Session){
@@ -61,10 +66,10 @@ func TestSandboxChangesAsItWakes(t *testing.T) {
 			i.resize("opencode", large)
 			i.start(d)
 			wake(i, d, session)
-			if got, want := i.template(session.Sandbox), i.service.Template("opencode"); got != want || got == former {
-				t.Errorf("woke from %s, want %s", got, want)
+			if got := i.template(session.Sandbox); got == former {
+				t.Errorf("woke from %s, as before", got)
 			}
-			if made, err := i.store.SandboxMade(ctx, session.ID); err != nil || sandbox.Size(made.Size) != large {
+			if made, err := i.store.SandboxMade(ctx, session.ID); err != nil || made.MadeOf != (store.MadeOf{Name: "opencode", Size: store.Size(large)}) {
 				t.Errorf("recorded %+v, %v, want the size %+v", made, err, large)
 			}
 			if i.service.State(idle.Sandbox) != sandbox.Asleep {
@@ -88,7 +93,7 @@ func TestSandboxStaysAsItIsForNow(t *testing.T) {
 		d, _ := i.supervisor()
 		session, turn, given, busy := i.asleep(d)
 		former := i.template(given.Sandbox)
-		i.service.Configure("opencode", "")
+		i.define(renewed)
 		i.answer(turn.ID, "1", nil)
 		busy.Tell("finished", finished)
 		if id, option := given.Answered(t); id != "1" || option != "once" {
@@ -104,7 +109,7 @@ func TestSandboxStaysAsItIsForNow(t *testing.T) {
 		}
 		i.sleeps(d, session)
 		i.goesOn(i.send(d, session, "next"), given.Sandbox)
-		if got := i.template(given.Sandbox); got != i.service.Template("opencode") {
+		if got := i.template(given.Sandbox); got != i.of(renewed) {
 			t.Errorf("the next turn runs in %s", got)
 		}
 	})
@@ -121,7 +126,7 @@ func TestSandboxStaysAsItIsForNow(t *testing.T) {
 		if state := b.service.State(name); state != sandbox.Asleep {
 			t.Fatal("the evacuated sandbox is", state)
 		}
-		b.service.Configure("opencode", "")
+		b.define(renewed)
 		b.service.Slow(true)
 		_, leave = b.supervisor()
 		b.becomes(name, sandbox.Waking)
@@ -142,7 +147,7 @@ func TestSandboxStaysAsItIsForNow(t *testing.T) {
 		former := i.template(name)
 		i.service.HoldUploads()
 		i.sleeps(d, session)
-		i.service.Configure("opencode", "")
+		i.define(renewed)
 		i.goesOn(i.send(d, session, "two"), name)
 		if got := i.template(name); got != former {
 			t.Errorf("woke from %s although only its node had the snapshot", got)
@@ -150,14 +155,14 @@ func TestSandboxStaysAsItIsForNow(t *testing.T) {
 		i.sleeps(d, session)
 		i.service.Upload(name)
 		i.goesOn(i.send(d, session, "three"), name)
-		if got := i.template(name); got != i.service.Template("opencode") {
+		if got := i.template(name); got != i.of(renewed) {
 			t.Errorf("woke from %s once the snapshot was stored", got)
 		}
 	})
 }
 
 // A turn whose sandbox crashes whenever it starts fails soon, and says why. The next
-// message does once the harness is put right.
+// message does once the sandbox is put right.
 func TestSandboxThatDoesNotStart(t *testing.T) {
 	t.Parallel()
 	for why, want := range map[string]store.Failure{
@@ -170,7 +175,8 @@ func TestSandboxThatDoesNotStart(t *testing.T) {
 			d, _ := i.supervisor()
 			session, name := i.used(d)
 			i.sleeps(d, session)
-			i.service.Configure("opencode", why)
+			i.service.Break(renewed.Image, why)
+			i.define(renewed)
 			woken, begun := i.service.Woken(name), time.Now()
 			ended := i.ended(i.send(d, session, "two").ID)
 			if !failed(ended, want.Reason) || !strings.HasSuffix(ended.Failure.Message, want.Message) {
@@ -180,15 +186,15 @@ func TestSandboxThatDoesNotStart(t *testing.T) {
 			if tries := i.service.Woken(name) - woken; tries != 1+startAttempts || time.Since(begun) > d.config.MaxStartup/2 {
 				t.Errorf("gave up after %d attempts and %v", tries, time.Since(begun))
 			}
-			i.service.Configure("opencode", "")
+			i.define(opencode)
 			i.goesOn(i.send(d, session, "three"), name)
 		})
 	}
 }
 
 // Substrate goes on waking a sandbox whose image does not come. One that was left so
-// takes what its harness has by now, and one that nobody waits for gives its worker
-// back. It wakes again even if its harness is not configured any more.
+// becomes what it is defined as by now, and one that nobody waits for gives its worker
+// back.
 func TestSandboxThatDoesNotGetToWake(t *testing.T) {
 	t.Parallel()
 	left := func(t *testing.T, i *installation) (*Driver, store.Session) {
@@ -201,14 +207,14 @@ func TestSandboxThatDoesNotGetToWake(t *testing.T) {
 		i.leftWaking(d, &session, session.Sandbox)
 		return d, session
 	}
-	t.Run("before its harness is put right", func(t *testing.T) {
+	t.Run("before it is put right", func(t *testing.T) {
 		t.Parallel()
 		i := install(t)
 		d, session := left(t, i)
-		i.service.Configure("opencode", "")
+		i.define(renewed)
 		i.start(d)
 		i.goesOn(i.send(d, &session, "hello"), session.Sandbox)
-		if got := i.template(session.Sandbox); got != i.service.Template("opencode") {
+		if got := i.template(session.Sandbox); got != i.of(renewed) {
 			t.Errorf("the turn runs in %s", got)
 		}
 	})
@@ -217,7 +223,8 @@ func TestSandboxThatDoesNotGetToWake(t *testing.T) {
 		t.Parallel()
 		i := install(t)
 		d, session := left(t, i)
-		i.service.Configure("opencode", "the image has no manifest")
+		i.service.Break(renewed.Image, "the image has no manifest")
+		i.define(renewed)
 		woken := i.service.Woken(session.Sandbox)
 		i.start(d)
 		ended := i.ended(i.send(d, &session, "hello").ID)
@@ -233,10 +240,138 @@ func TestSandboxThatDoesNotGetToWake(t *testing.T) {
 		i.service.Slow(true)
 		i.start(d)
 		i.becomes(session.Sandbox, sandbox.Asleep)
-		i.service.Forget("opencode")
 		i.service.Slow(false)
 		i.goesOn(i.send(d, &session, "hello"), session.Sandbox)
 	})
+}
+
+// What an agent names may not be there: turns fail at once and say what is missing, also
+// in a sandbox that is awake, and go on once it is defined. The files stay open for people
+// meanwhile, even in a sandbox that did not get to wake.
+func TestUndefinedSandbox(t *testing.T) {
+	t.Parallel()
+	mine := store.Definition{Name: "mine", Image: opencode.Image, Size: opencode.Size}
+	i := install(t)
+	i.define(mine)
+	d, _ := i.supervisor()
+	session := i.session(store.Agent{Sandbox: "mine"})
+	turn := i.send(d, session, "one")
+	name := sandboxOf(session.ID)
+	i.goesOn(turn, name)
+	storetest.Drop(t, i.store, store.LockedSpace.DeleteSandbox, i.space, "mine")
+	for _, in := range []*store.Session{session, i.session(store.Agent{Sandbox: "mine"})} {
+		ended := i.ended(i.send(d, in, "two").ID)
+		if !failed(ended, store.FailureUndefined) || ended.Failure.Message != "the agent's space has no sandbox named mine" {
+			t.Errorf("ended turn = %+v, %+v", ended, ended.Failure)
+		}
+	}
+	if made := i.service.Made(); len(made) != 1 {
+		t.Errorf("made %d sandboxes, want that of the first session alone", len(made))
+	}
+	i.sleeps(d, session)
+	i.service.Pool()
+	woken := i.service.Woken(name)
+	if ended := i.ended(i.send(d, session, "three").ID); !failed(ended, store.FailureUndefined) || i.service.Woken(name) != woken {
+		t.Errorf("ended turn of a sandbox that sleeps = %+v, %+v, after %d wakes", ended, ended.Failure, i.service.Woken(name)-woken)
+	}
+	i.service.Room(0)
+	i.leftWaking(d, session, name)
+	seen, err := i.service.Sandbox(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := i.service.GiveUp(ctx, seen); err != nil {
+		t.Fatal(err)
+	}
+	i.becomes(name, sandbox.Asleep)
+	workspace, err := d.Workspace(ctx, session.ID, store.Admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace.Close()
+	i.define(mine)
+	i.goesOn(i.send(d, session, "four"), name)
+}
+
+// An upgrade that changes a built-in sandbox reaches the sessions that there are. What the
+// space defines by its name comes before it, for as long as it does.
+func TestBuiltinSandboxChanges(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	d, stop := i.supervisor()
+	session, name := i.used(d)
+	i.sleeps(d, session)
+	stop()
+	i.config.Builtins = map[string]store.Definition{"opencode": renewed}
+	d, _ = i.supervisor()
+	runsIn := func(when string, want store.Definition) {
+		t.Helper()
+		i.goesOn(i.send(d, session, when), name)
+		if got := i.template(name); got != i.of(want) {
+			t.Errorf("%s: the turn runs in %s, want %s", when, got, i.of(want))
+		}
+		i.sleeps(d, session)
+	}
+	runsIn("after the upgrade", renewed)
+	mine := store.Definition{Name: "opencode", Image: opencode.Image, Size: store.Size(large)}
+	i.define(mine)
+	runsIn("with one of the space", mine)
+	storetest.Drop(t, i.store, store.LockedSpace.DeleteSandbox, i.space, "opencode")
+	runsIn("without it", renewed)
+}
+
+// A session follows its agent to another sandbox, also to one that is made of the same.
+func TestAgentNamesAnotherSandbox(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	d, _ := i.supervisor()
+	session, name := i.used(d)
+	agent, err := i.store.Agent(ctx, session.AgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, to := range []store.Definition{
+		{Name: "larger", Image: opencode.Image, Size: store.Size(large)}, {Name: "twin", Image: opencode.Image, Size: store.Size(large)},
+		{Name: "newer", Image: renewed.Image, Size: store.Size(small)},
+	} {
+		i.define(to)
+		agent.Sandbox = to.Name
+		storetest.Put(t, i.store, store.LockedSpace.PutAgent, agent)
+		i.sleeps(d, session)
+		i.goesOn(i.send(d, session, to.Name), name)
+		if made, err := i.store.SandboxMade(ctx, session.ID); err != nil || made.MadeOf != (store.MadeOf{Name: to.Name, Size: to.Size}) || made.Defined != to {
+			t.Errorf("made of %+v, %v, want %+v", made, err, to)
+		}
+	}
+}
+
+// No worker holds a sandbox that is larger than each of them. Without workers, nobody
+// knows what that is.
+func TestFits(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	i.service.Pool(sandbox.Size{CPU: 4000, Memory: 2 * gib}, sandbox.Size{CPU: 1000, Memory: 8 * gib})
+	d := i.driverWithLog(i.log)
+	for _, test := range []struct {
+		size store.Size
+		why  string
+	}{
+		{store.Size{CPU: 4000, Memory: 2 * gib}, ""},
+		{store.Size{CPU: 1000, Memory: 8 * gib}, ""},
+		{store.Size{CPU: 2000, Memory: 4 * gib}, "no worker is as large as the sandbox: they have up to 4 CPU and 8Gi of memory"},
+	} {
+		why := ""
+		if err := d.Fits(ctx)(test.size); err != nil {
+			why = err.Error()
+		}
+		if why != test.why {
+			t.Errorf("%+v: %q, want %q", test.size, why, test.why)
+		}
+	}
+	i.service.Pool()
+	if err := d.Fits(ctx)(store.Size(large)); err != nil {
+		t.Error("without workers:", err)
+	}
 }
 
 // The sandbox of a turn that failed to start sleeps, so that the next one wakes it
@@ -269,9 +404,9 @@ func TestSandboxOfAFailedStart(t *testing.T) {
 				return
 			}
 			i.becomes(sandboxName, sandbox.Asleep)
-			i.service.Configure("opencode", "")
+			i.define(renewed)
 			i.goesOn(i.send(d, session, "three"), sandboxName)
-			if got := i.template(sandboxName); got != i.service.Template("opencode") {
+			if got := i.template(sandboxName); got != i.of(renewed) {
 				t.Errorf("the next turn runs in %s", got)
 			}
 		})

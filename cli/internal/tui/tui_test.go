@@ -239,22 +239,29 @@ func shows(t *testing.T, a *app, texts ...string) {
 }
 
 var (
-	team  = v1.Space{Name: "team-a", Role: "editor", Editable: []string{"members", "secret_stores", "model_providers", "mcp_servers", "agents"}}
+	team  = v1.Space{Name: "team-a", Role: "editor", Editable: []string{"members", "secret_stores", "model_providers", "mcp_servers", "sandboxes", "agents"}}
 	vault = v1.SecretStore{Name: "vault", Vault: v1.VaultSecret{
 		Address: "https://vault.example.com", Mount: "secret", Path: "team-a/aviary", Token: &v1.Credential{Secret: &v1.Secret{Stored: true}},
 	}}
 	models = v1.Provider{Space: "team-a", Name: "models", URL: "https://models.example.com/v1",
 		APIKey:  &v1.Credential{StoreRef: &v1.KeyRef{Name: "vault", Key: "openai"}},
 		Headers: []v1.Header{{Name: "x-team", Credential: v1.Credential{Value: "a"}}}, UpdatedAt: time.UnixMicro(1733480000123456)}
-	docs = v1.McpServer{Space: "team-a", Name: "docs", Transport: v1.TransportHTTP, URL: "https://docs.example.com/mcp",
+	codex    = v1.Sandbox{Space: "team-a", Name: "codex", Builtin: true, Image: "registry.example.com/codex@sha256:0123", Resources: limits("2", "2Gi")}
+	opencode = v1.Sandbox{Space: "team-a", Name: "opencode", Builtin: true, Image: "registry.example.com/opencode@sha256:4567", Resources: limits("1", "3Gi")}
+	large    = v1.Sandbox{Space: "team-a", Name: "codex-large", Image: codex.Image, Resources: limits("4", "8Gi"), UpdatedAt: time.UnixMicro(1733480000123456)}
+	docs     = v1.McpServer{Space: "team-a", Name: "docs", Transport: v1.TransportHTTP, URL: "https://docs.example.com/mcp",
 		Headers: []v1.Header{{Name: "authorization", Credential: v1.Credential{Secret: &v1.Secret{Stored: true}}}}}
-	reviewer = v1.Agent{Space: "team-a", Name: "reviewer", Harness: "opencode", Provider: "models", Model: "big",
+	reviewer = v1.Agent{Space: "team-a", Name: "reviewer", Sandbox: "opencode", Provider: "models", Model: "big",
 		McpServers: []string{"docs"}, A2UI: true, Instructions: "Review the change.\nBe brief.",
 		Examples: []string{"Review the open pull request"}, Look: "kingfisher"}
 )
 
 // ada is the caller of the installation, as the owner of a session names it.
 var ada = v1.Principal{ID: "ada", Kind: v1.KindPerson, Name: "ada"}
+
+func limits(cpu, memory string) v1.SandboxResources {
+	return v1.SandboxResources{Limits: v1.SandboxLimits{CPU: cpu, Memory: memory}}
+}
 
 // installation returns the responses of an installation with the space
 // team-a, as an editor of it sees them.
@@ -274,7 +281,7 @@ func installation() map[string]any {
 		"POST /v1/spaces/team-a/mcp-servers/check":                             v1.Check{Reached: true, Status: 200, Tools: []string{"search"}},
 		"GET /v1/spaces/team-a/mcp-servers":                                    v1.McpServers{McpServers: []v1.McpServer{docs}},
 		"GET /v1/spaces/default/agents":                                        v1.Agents{},
-		"GET /v1/harnesses":                                                    v1.Harnesses{Harnesses: []v1.Harness{{Name: "codex"}, {Name: "opencode"}}},
+		"GET /v1/spaces/team-a/sandboxes":                                      v1.Sandboxes{Sandboxes: []v1.Sandbox{codex, large, opencode}},
 		"GET /v1/spaces/team-a/agents/reviewer/sessions?limit=50&order=active": v1.Sessions{},
 		"GET /a2a/spaces/team-a/agents/reviewer/.well-known/agent-card.json": map[string]any{
 			"supportedInterfaces": []map[string]string{{"url": "https://aviary.example.com/a2a/spaces/team-a/agents/reviewer"}},
@@ -300,6 +307,8 @@ func TestGoingThroughASpace(t *testing.T) {
 	press(t, a, "esc", "a")
 	shows(t, a, "reviewer", "opencode", "big", "models", "Review the change.", "Be brief.",
 		"A2A address", "https://aviary.example.com/a2a/spaces/team-a/agents/reviewer")
+	press(t, a, "esc", "b")
+	shows(t, a, "Sandboxes", "codex", "built-in", "codex-large", "8Gi", "opencode")
 	press(t, a, "esc", "s")
 	shows(t, a, "Vault or OpenBao", "https://vault.example.com", "team-a/aviary", "✓ Reached the store", "✓ "+pad("openai", 20)+"key of the provider models")
 }
@@ -515,7 +524,7 @@ func TestAnAgentWithADisplayName(t *testing.T) {
 // in that of an agent from a file, where it is marked, until another is chosen.
 func TestTheFormOfAnAgentThatLacksSomething(t *testing.T) {
 	helper := reviewer
-	helper.Provider, helper.McpServers = "gone", []string{"docs", "lost"}
+	helper.Sandbox, helper.Provider, helper.McpServers = "former", "gone", []string{"docs", "lost"}
 	responses := installation()
 	responses["GET /v1/spaces/team-a/agents"] = v1.Agents{Agents: []v1.Agent{helper}}
 	responses["GET /v1/spaces/team-a/model-providers"] = v1.Providers{}
@@ -539,13 +548,13 @@ func TestTheFormOfAnAgentThatLacksSomething(t *testing.T) {
 	}
 	// The space has no provider at all, which the form does not need.
 	press(t, a, "a", "e", "enter", "enter")
-	through("gone (missing)", "the space has no model provider gone", "lost (missing)", "A2UI surfaces", "Instructions")
-	if agent := sent(); agent.Provider != "gone" || !slices.Equal(agent.McpServers, []string{"docs", "lost"}) {
+	through("former (missing)", "gone (missing)", "the space has no model provider gone", "lost (missing)", "A2UI surfaces", "Instructions")
+	if agent := sent(); agent.Sandbox != "former" || agent.Provider != "gone" || !slices.Equal(agent.McpServers, []string{"docs", "lost"}) {
 		t.Errorf("the agent sent unchanged = %+v, want what it named", agent)
 	}
 
 	// A server that is left out stays so while a check of one ends.
-	press(t, a, "e", "enter", "enter", "enter", "enter")
+	press(t, a, "e", "enter", "enter", "enter", "enter", "enter")
 	shows(t, a, "docs", "lost (missing)")
 	press(t, a, "down", "space")
 	form := a.top()
@@ -562,14 +571,14 @@ func TestTheFormOfAnAgentThatLacksSomething(t *testing.T) {
 func TestFindingNoServerInAForm(t *testing.T) {
 	_, api := serve(t, installation())
 	a := open(t, api, "team-a")
-	press(t, a, "a", "e", "enter", "enter", "enter", "enter")
+	press(t, a, "a", "e", "enter", "enter", "enter", "enter", "enter")
 	shows(t, a, "MCP servers", "docs")
 	press(t, a, "/", "z", "z", "down", "enter", "enter")
 	shows(t, a, "A2UI surfaces")
 }
 
-// An agent from a file keeps the harness that the file names, also if the
-// installation has none of the name, and needs a provider in the space.
+// An agent from a file keeps the sandbox that the file names, also if the
+// space has none of the name, and needs a provider in the space.
 func TestAFileThatNamesWhatIsNotThere(t *testing.T) {
 	folder := t.TempDir()
 	t.Chdir(folder)
@@ -584,7 +593,7 @@ func TestAFileThatNamesWhatIsNotThere(t *testing.T) {
 	responses[path] = reviewer
 	fake, api := serve(t, responses)
 	a := open(t, api, "team-a")
-	file("name: helper\nharness: another\nprovider: models\nmodel: big\n")
+	file("name: helper\nsandbox: another\nprovider: models\nmodel: big\n")
 	press(t, a, "a", "@", "enter")
 	shows(t, a, "another (missing)")
 	for !fake.called(path) {
@@ -594,13 +603,13 @@ func TestAFileThatNamesWhatIsNotThere(t *testing.T) {
 		}
 	}
 	var sent v1.Agent
-	if err := json.Unmarshal([]byte(fake.body(path)), &sent); err != nil || sent.Harness != "another" {
-		t.Errorf("the agent sent = %+v, %v, want the harness of the file", sent, err)
+	if err := json.Unmarshal([]byte(fake.body(path)), &sent); err != nil || sent.Sandbox != "another" {
+		t.Errorf("the agent sent = %+v, %v, want the sandbox of the file", sent, err)
 	}
 
 	fake.set("GET /v1/spaces/team-a/model-providers", v1.Providers{})
 	a = open(t, api, "team-a")
-	file("name: helper\nharness: opencode\nmodel: big\n")
+	file("name: helper\nsandbox: opencode\nmodel: big\n")
 	press(t, a, "a", "@", "enter")
 	shows(t, a, "Register a model provider in the space first")
 }
@@ -984,15 +993,15 @@ func TestALongRefusal(t *testing.T) {
 	}
 }
 
-// An agent's form offers the installation's harnesses, the space's providers
-// and MCP servers, with what their checks found, turns A2UI surfaces on, and
-// takes its instructions on many lines.
+// An agent's form offers the sandboxes, providers and MCP servers of the space, with
+// the sizes of the first and what the checks of the others found, turns A2UI surfaces
+// on, and takes its instructions on many lines.
 func TestRegisteringAnAgent(t *testing.T) {
 	fake, api := serve(t, installation())
 	fake.set("PUT /v1/spaces/team-a/agents/writer", v1.Agent{Name: "writer"})
 	a := open(t, api, "team-a")
 	press(t, a, "a", "n")
-	shows(t, a, "New agent", "Harness", "codex", "opencode")
+	shows(t, a, "New agent", "Sandbox", "codex  2 CPU · 2Gi", "codex-large  4 CPU · 8Gi", "opencode  1 CPU · 3Gi")
 	typing(t, a, "writer")
 	press(t, a, "enter")
 	typing(t, a, "Note writer")
@@ -1014,7 +1023,7 @@ func TestRegisteringAnAgent(t *testing.T) {
 	press(t, a, "enter")
 	var sent v1.Agent
 	if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/agents/writer")), &sent); err != nil || sent.Space != "team-a" || sent.Name != "writer" || sent.DisplayName != "Note writer" ||
-		sent.Description != "Writes notes" || sent.Harness != "opencode" || sent.Provider != "models" || sent.Model != "big" ||
+		sent.Description != "Writes notes" || sent.Sandbox != "codex-large" || sent.Provider != "models" || sent.Model != "big" ||
 		strings.Join(sent.McpServers, ",") != "docs" || !sent.A2UI || sent.Instructions != "Write.\nBe brief." {
 		t.Errorf("the agent sent = %+v, %v", sent, err)
 	}
@@ -1049,7 +1058,7 @@ func TestAnAgentFromAFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(folder, "agents"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	file := "name: from-file\nharness: opencode\nprovider: models\nmodel: big\nmcp_servers: [docs]\ninstructions: Read the file.\n"
+	file := "name: from-file\nsandbox: opencode\nprovider: models\nmodel: big\nmcp_servers: [docs]\ninstructions: Read the file.\n"
 	if err := os.WriteFile(filepath.Join(folder, "agents", "reader.yaml"), []byte(file), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1086,18 +1095,93 @@ func TestAnAgentFromAFile(t *testing.T) {
 	shows(t, a, `unknown field "nmae"`)
 }
 
-// Changing an agent keeps its harness, and what is not changed.
+// The built-in sandboxes are listed with those of the space, and stay as they are. A new one
+// has the image of another in a size of its own, or an image at an address.
+func TestSandboxes(t *testing.T) {
+	fake, api := serve(t, installation())
+	fake.set("PUT /v1/spaces/team-a/sandboxes/opencode", v1.Sandbox{Name: "opencode"})
+	fake.set("PUT /v1/spaces/team-a/sandboxes/ours", v1.Sandbox{Name: "ours"})
+	fake.set("PUT /v1/spaces/team-a/sandboxes/codex-large", large)
+	sent := func(name string) (sandbox v1.Sandbox) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/sandboxes/"+name)), &sandbox); err != nil {
+			t.Fatal(err)
+		}
+		return sandbox
+	}
+	a := open(t, api, "team-a")
+	press(t, a, "b")
+	shows(t, a, "codex  built-in", "registry.example.com/codex@sha256:0123", "Used by", "every space has it")
+	press(t, a, "e")
+	shows(t, a, "Refused: every space has it.")
+	press(t, a, "d")
+	shows(t, a, "Refused: every space has it.")
+
+	press(t, a, "n")
+	typing(t, a, "opencode")
+	press(t, a, "enter")
+	shows(t, a, "codex  registry.example.com/codex", "codex-large  registry.example.com/codex", "opencode  registry.example.com/opencode", "Type an address")
+	press(t, a, "down", "down", "enter")
+	shows(t, a, "CPU", "Memory", "3Gi")
+	typing(t, a, "none")
+	press(t, a, "enter")
+	shows(t, a, "give a quantity above zero")
+	press(t, a, "backspace", "backspace", "backspace", "backspace")
+	typing(t, a, "500m")
+	press(t, a, "enter", "enter")
+	shows(t, a, "Registered the sandbox opencode.")
+	if made := sent("opencode"); made.Name != "opencode" || made.Image != opencode.Image || made.Resources != limits("500m", "3Gi") {
+		t.Errorf("the sandbox sent = %+v, want that of opencode with less CPU", made)
+	}
+
+	press(t, a, "n")
+	typing(t, a, "ours")
+	press(t, a, "enter", "down", "down", "down", "enter")
+	typing(t, a, "ghcr.io/example/ours:1.4")
+	press(t, a, "enter")
+	shows(t, a, "the address needs the digest of the image")
+	typing(t, a, "@sha256:89ab")
+	press(t, a, "enter", "enter")
+	// No other tells what is usual.
+	shows(t, a, "give a quantity above zero")
+	typing(t, a, "1")
+	press(t, a, "enter")
+	typing(t, a, "1Gi")
+	press(t, a, "enter")
+	shows(t, a, "Registered the sandbox ours.")
+	if made := sent("ours"); made.Image != "ghcr.io/example/ours:1.4@sha256:89ab" || made.Resources != limits("1", "1Gi") {
+		t.Errorf("the sandbox sent = %+v, want the image at the address", made)
+	}
+
+	// That of the space takes the place of the built-in one, which is back once it is gone.
+	mine := v1.Sandbox{Space: "team-a", Name: "opencode", Image: codex.Image, Resources: limits("1", "6Gi")}
+	settle(t, a, func() tea.Msg { return spaceChange{space: "team-a", event: &client.SpaceEvent{Sandbox: &mine}} })
+	press(t, a, "down", "down", "down", "d")
+	shows(t, a, "6Gi", `Delete the sandbox "opencode"? The turns of reviewer fail without it, unless a built-in one has its name.`)
+	press(t, a, "n")
+	settle(t, a, func() tea.Msg { return spaceChange{space: "team-a", event: &client.SpaceEvent{Sandbox: &opencode}} })
+	shows(t, a, "opencode  built-in", "3Gi")
+
+	press(t, a, "up", "e")
+	shows(t, a, "Change codex-large", "codex-large, which does not change")
+	press(t, a, "enter", "enter", "enter")
+	if changed := sent("codex-large"); changed.Image != large.Image || changed.Resources != large.Resources {
+		t.Errorf("the sandbox sent unchanged = %+v", changed)
+	}
+}
+
+// Changing an agent keeps what is not changed.
 func TestChangingAnAgent(t *testing.T) {
 	fake, api := serve(t, installation())
 	fake.set("PUT /v1/spaces/team-a/agents/reviewer", reviewer)
 	a := open(t, api, "team-a")
 	press(t, a, "a", "e")
-	shows(t, a, "Change reviewer", "reviewer, which does not change", "opencode, which does not change")
+	shows(t, a, "Change reviewer", "reviewer, which does not change", "Sandbox", "opencode")
 	for range 9 {
 		press(t, a, "enter")
 	}
 	var sent v1.Agent
-	if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/agents/reviewer")), &sent); err != nil || sent.Harness != "opencode" ||
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/spaces/team-a/agents/reviewer")), &sent); err != nil || sent.Sandbox != "opencode" ||
 		sent.Instructions != reviewer.Instructions || strings.Join(sent.McpServers, ",") != "docs" || !sent.A2UI ||
 		!slices.Equal(sent.Examples, reviewer.Examples) || sent.Look != reviewer.Look {
 		t.Errorf("the agent sent unchanged = %+v, %v", sent, err)
@@ -1151,14 +1235,15 @@ func toldAs(t *testing.T, events ...any) sse {
 // gone, and the space itself.
 func TestTheSpaceAsItChanges(t *testing.T) {
 	responses := installation()
-	critic := v1.Agent{Space: "team-a", Name: "critic", Harness: "codex", Provider: "models", Model: "big"}
+	critic := v1.Agent{Space: "team-a", Name: "critic", Sandbox: "codex", Provider: "models", Model: "big"}
 	responses["GET /v1/spaces/team-a/events"] = toldAs(t,
 		"agent", critic, "model_provider", v1.Provider{Space: "team-a", Name: "spare", URL: "https://spare.example.com/v1"},
-		"deleted", v1.Deleted{Kind: "mcp_server", Name: "docs"})
+		"deleted", v1.Deleted{Kind: "mcp_server", Name: "docs"},
+		"sandbox", v1.Sandbox{Space: "team-a", Name: "spare", Image: codex.Image}, "deleted", v1.Deleted{Kind: "sandbox", Name: "codex-large"})
 	fake, api := serve(t, responses)
 	a := open(t, api, "team-a")
 	shows(t, a, pad("Agents", 18)+pad("2", 5)+"critic, reviewer", pad("Model providers", 18)+pad("2", 5)+"models, spare",
-		pad("MCP servers", 18)+pad("0", 5), pad("Secret stores", 18)+pad("1", 5)+"vault")
+		pad("MCP servers", 18)+pad("0", 5), pad("Secret stores", 18)+pad("1", 5)+"vault", pad("Sandboxes", 18)+pad("3", 5)+"codex, opencode, spare")
 
 	// An event of the space is for its secret stores too.
 	fake.set("GET /v1/spaces/team-a/secret-stores", v1.SecretStores{})
@@ -1180,7 +1265,7 @@ func TestFollowersOfTheSpace(t *testing.T) {
 		settle(t, a, func() tea.Msg { return spaceChange{space: "team-a", event: event} })
 	}
 	press(t, a, "a")
-	writer := v1.Agent{Space: "team-a", Name: "writer", Harness: "codex", Provider: "models", Model: "big"}
+	writer := v1.Agent{Space: "team-a", Name: "writer", Sandbox: "codex", Provider: "models", Model: "big"}
 	change(&client.SpaceEvent{Agent: &writer})
 	shows(t, a, "reviewer", "writer")
 	press(t, a, "enter")
@@ -1205,7 +1290,7 @@ func TestFollowersOfTheSpace(t *testing.T) {
 	if strings.Contains(screenOf(a), "reviewer") {
 		t.Errorf("the deleted agent is listed:\n%s", screenOf(a))
 	}
-	scout := v1.Agent{Space: "team-a", Name: "scout", Harness: "codex", Provider: "models", Model: "big"}
+	scout := v1.Agent{Space: "team-a", Name: "scout", Sandbox: "codex", Provider: "models", Model: "big"}
 	fake.set("GET /v1/spaces/team-a/agents", v1.Agents{Agents: []v1.Agent{scout}})
 	change(nil)
 	shows(t, a, "scout")

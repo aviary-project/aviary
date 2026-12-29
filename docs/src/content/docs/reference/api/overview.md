@@ -6,8 +6,8 @@ description: The conventions of the Supervisor's API, its errors, and what it do
 The Supervisors serve the API on port 8080, which the chart's Service
 `aviary-supervisor` publishes on port 80. It has two parts:
 
-- **`/v1`** registers model providers, MCP servers and agents, and lists,
-  follows and ends sessions: see [Registry](./registry.md) and
+- **`/v1`** registers model providers, MCP servers, sandboxes and agents, and
+  lists, follows and ends sessions: see [Registry](./registry.md) and
   [Sessions](./sessions.md).
 - **`/a2a/spaces/{space}/agents/{agent}`** serves each agent over the A2A
   protocol: see [A2A](./a2a.md).
@@ -132,14 +132,14 @@ key's role.
 | Request | Who may |
 | --- | --- |
 | `GET /v1/auth` | Anyone, without a credential. |
-| `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Every caller. `GET /v1/spaces` lists the spaces in which the caller has a role. |
+| `GET /v1/me`, `GET /v1/spaces` | Every caller. `GET /v1/spaces` lists the spaces in which the caller has a role. |
 | Creating and deleting spaces, and removing a space's last owner or giving it another role | Administrators. |
 | A space's members: reading, adding, changing and removing them, and finding whom to add among everyone who has signed in | The space's owners. |
 | A space's keys: all requests | The space's owners. |
 | `GET /v1/keys`, `GET /v1/tokens`, `DELETE /v1/tokens/{token}` | Administrators. |
 | Agents: reading and listing | The space's members. |
 | Agents: registering, changing and deleting | The space's editors and owners. |
-| Model providers, MCP servers and secret stores: all requests | The space's editors and owners. |
+| Model providers, MCP servers, sandboxes and secret stores: all requests | The space's editors and owners. |
 | `GET /v1/spaces/{space}/events` | The space's members, who are told what they may read. |
 | `GET /v1/spaces/{space}/audit` | The space's owners. Its editors, for what they can change. |
 | `GET /v1/audit` | Administrators. |

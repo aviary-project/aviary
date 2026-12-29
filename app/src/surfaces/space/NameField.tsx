@@ -6,14 +6,16 @@ export function NameField({
   onChange,
   wrong,
   placeholder,
+  note = "Can’t be changed later",
 }: {
   value: string;
   onChange: (name: string) => void;
   wrong?: string;
   placeholder: string;
+  note?: string;
 }) {
   return (
-    <Field name="Name" wrong={wrong} note="Can’t be changed later">
+    <Field name="Name" wrong={wrong} note={note}>
       <TextInput
         aria-invalid={!!wrong || undefined}
         placeholder={placeholder}

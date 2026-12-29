@@ -183,8 +183,8 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_AUDIT_RETENTION_SECONDS":        "31536000",
 			"AVIARY_AUTH_USER_TOKEN_HOSTS":          "[]",
 			"AVIARY_AUTH_CLI":                       `{"clientId":"","issuer":"","scopes":["openid","offline_access"]}`,
-			"AVIARY_HARNESSES":                      "{}",
-			"AVIARY_RUNNER_IMAGE":                   "",
+			"AVIARY_SANDBOX_BUILTINS":               "{}",
+			"AVIARY_RUNNER_IMAGE":                   "registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444",
 			"AVIARY_RUNNER_BATCH_MILLISECONDS":      "50",
 			"AVIARY_SANDBOX_ATESPACE":               "aviary",
 			"AVIARY_SANDBOX_POOL":                   `{"aviary.io/pool":"aviary-system"}`,
@@ -223,9 +223,9 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_AUTH_USER_TOKEN_HOSTS":   `["https://ai-gateway.example.com"]`,
 			"AVIARY_AUTH_CLI":                `{"clientId":"aviary-cli","issuer":"https://idp.example.com/realms/company","scopes":["openid","offline_access"]}`,
 			"AVIARY_ENCRYPTION_KEY":          "k2",
-			// A harness without resources has the sandboxes', and one with
+			// A built-in one without resources has the sandboxes', and one with
 			// some has the rest of the sandboxes'.
-			"AVIARY_HARNESSES": `{"codex":{"image":"registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333",` +
+			"AVIARY_SANDBOX_BUILTINS": `{"codex":{"image":"registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333",` +
 				`"resources":{"limits":{"cpu":"1","memory":"1Gi"}}},` +
 				`"opencode":{"image":"registry.example.com/aviary-harness-opencode@sha256:2222222222222222222222222222222222222222222222222222222222222222",` +
 				`"resources":{"limits":{"cpu":"1","memory":"8Gi"}}}}`,
@@ -662,7 +662,7 @@ func TestSubstrate(t *testing.T) {
 // there.
 func TestSpaces(t *testing.T) {
 	objects := chart(t, "default")
-	declaring := []any{"spaces", "members", "secretstores", "modelproviders", "mcpservers", "agents"}
+	declaring := []any{"spaces", "members", "secretstores", "modelproviders", "mcpservers", "sandboxes", "agents"}
 	var statuses []any
 	for _, resource := range declaring {
 		definition := find(objects, "CustomResourceDefinition", fmt.Sprint(resource, ".aviary.io"))

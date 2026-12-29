@@ -114,9 +114,10 @@ egress:
     - https://registry.npmjs.org
     - https://pypi.org
     - https://files.pythonhosted.org
-harnesses:
-  opencode:
-    image: registry.example.com/aviary-harness-opencode@sha256:…
+sandbox:
+  builtins:
+    opencode:
+      image: registry.example.com/aviary-harness-opencode@sha256:…
 runner:
   image: registry.example.com/aviary-runner@sha256:…
 workers:
@@ -211,9 +212,10 @@ the runner by digest:
 ```yaml
 supervisor:
   image: registry.example.com/aviary-supervisor:0.1.0
-harnesses:
-  opencode:
-    image: registry.example.com/aviary-harness-opencode@sha256:…
+sandbox:
+  builtins:
+    opencode:
+      image: registry.example.com/aviary-harness-opencode@sha256:…
 runner:
   image: registry.example.com/aviary-runner@sha256:…
 substrate:
@@ -221,8 +223,8 @@ substrate:
     image: registry.example.com/aviary-substrate-keys:0.1.0
 ```
 
-Substrate pulls sandbox images itself, from a registry that it reaches
-without credentials, or with the kubelet image credential provider that
+Substrate pulls sandbox images itself over HTTPS, from a registry that it
+reaches without credentials, or with the kubelet image credential provider that
 `substrate.atelet.imageCredentialProvider` names. To run another harness,
 see [Harness images](./harness-images.md). If your network does not reach
 the public registries, see [Mirrors](./mirrors.md).

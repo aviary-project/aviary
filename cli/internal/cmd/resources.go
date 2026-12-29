@@ -14,29 +14,6 @@ import (
 	"aviary/cli/internal/client"
 )
 
-func harnessesCommand(o *options) *cobra.Command {
-	command := &cobra.Command{Use: "harnesses", Short: "List the harnesses that agents can use"}
-	command.AddCommand(&cobra.Command{
-		Use:   "list",
-		Short: "List the harnesses",
-		Args:  cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
-			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				harnesses, err := api.Harnesses(ctx)
-				if err != nil {
-					return err
-				}
-				var rows [][]string
-				for _, harness := range harnesses {
-					rows = append(rows, []string{harness.Name})
-				}
-				return o.show(command.OutOrStdout(), v1.Harnesses{Harnesses: harnesses}, []string{"NAME"}, rows)
-			})
-		},
-	})
-	return command
-}
-
 // values are the flags that give an endpoint's key and headers: headers in
 // plain text as NAME=VALUE, the key and headers whose values are secrets from
 // files, which the installation stores encrypted, and those whose values are
@@ -285,23 +262,66 @@ reaches the sandbox as it is: keep secrets out of it.`},
 	})
 }
 
+func sandboxesCommand(o *options) *cobra.Command {
+	return heldCommand(o, held[v1.Sandbox]{
+		use: "sandboxes", one: "sandbox", short: "Define the sandboxes that agents run in",
+		in:      (*client.Client).Sandboxes,
+		name:    func(s v1.Sandbox) string { return s.Name },
+		columns: []string{"CPU", "MEMORY", "BUILT-IN", "DECLARED", "IMAGE"},
+		row: func(s v1.Sandbox) []string {
+			return []string{s.Resources.Limits.CPU, s.Resources.Limits.Memory, yesOrNone(s.Builtin), yesOrNone(s.Declared), s.Image}
+		},
+		all: func(sandboxes []v1.Sandbox) any { return v1.Sandboxes{Sandboxes: sandboxes} },
+		at: func(s *v1.Sandbox, space, name string) (time.Time, error) {
+			s.Name = name
+			return s.UpdatedAt, into(&s.Space, space)
+		},
+		create: usage{"--image IMAGE --cpu CPU --memory MEMORY", `Every session of an agent has a sandbox of its own, made of the image and size of
+the sandbox that the agent names: one of the installation's built-in ones, or one
+that the space defines. To give a built-in one another size, create one with its
+image. One of the name of a built-in one takes its place in the space.`},
+		update:  usage{"[--image IMAGE] [--cpu CPU] [--memory MEMORY]", "Sessions\nget the change the next time they wake."},
+		deletes: ". The turns of the agents that name it fail then, unless a built-in one has its name",
+		flags: func(command *cobra.Command) func(*v1.Sandbox) error {
+			flags := command.Flags()
+			var given v1.Sandbox
+			flags.StringVar(&given.Image, "image", "", "the address of the image that has the harness, with its digest")
+			flags.StringVar(&given.Resources.Limits.CPU, "cpu", "", "how many cores a sandbox may use, such as 2 or 500m")
+			flags.StringVar(&given.Resources.Limits.Memory, "memory", "", "how much memory a sandbox may use, such as 8Gi")
+			return func(s *v1.Sandbox) error {
+				if flags.Changed("image") {
+					s.Image = given.Image
+				}
+				if flags.Changed("cpu") {
+					s.Resources.Limits.CPU = given.Resources.Limits.CPU
+				}
+				if flags.Changed("memory") {
+					s.Resources.Limits.Memory = given.Resources.Limits.Memory
+				}
+				return nil
+			}
+		},
+	})
+}
+
 func agentsCommand(o *options) *cobra.Command {
 	return heldCommand(o, held[v1.Agent]{
 		use: "agents", one: "agent", short: "Register agents",
 		in:      (*client.Client).Agents,
 		name:    func(a v1.Agent) string { return a.Name },
-		columns: []string{"HARNESS", "MODEL", "PROVIDER", "MCP SERVERS", "DECLARED"},
+		columns: []string{"SANDBOX", "MODEL", "PROVIDER", "MCP SERVERS", "DECLARED"},
 		row: func(a v1.Agent) []string {
-			return []string{a.Harness, a.Model, a.Provider, orNone(strings.Join(a.McpServers, ",")), yesOrNone(a.Declared)}
+			return []string{a.Sandbox, a.Model, a.Provider, orNone(strings.Join(a.McpServers, ",")), yesOrNone(a.Declared)}
 		},
 		all: func(agents []v1.Agent) any { return v1.Agents{Agents: agents} },
 		at: func(a *v1.Agent, space, name string) (time.Time, error) {
 			a.Name = name
 			return a.UpdatedAt, into(&a.Space, space)
 		},
-		create: usage{"--harness HARNESS --provider PROVIDER --model MODEL [flags]", `An agent is a harness with a model of a provider, instructions, and MCP servers.
-Talk to it with aviary chat, or over A2A at /a2a/spaces/SPACE/agents/NAME.`},
-		update:  usage{"[flags]", "The harness of\nan agent does not change. --mcp replaces all of its MCP servers, and --example\nall of its examples."},
+		create: usage{"--sandbox SANDBOX --provider PROVIDER --model MODEL [flags]", `An agent is a model of a provider with instructions and MCP servers, and the
+sandbox that its sessions run in. Talk to it with aviary chat, or over A2A at
+/a2a/spaces/SPACE/agents/NAME.`},
+		update:  usage{"[flags]", "--mcp replaces\nall of its MCP servers, and --example all of its examples."},
 		deletes: ", which stops its turns, ends its sessions and deletes their sandboxes",
 		flags: func(command *cobra.Command) func(*v1.Agent) error {
 			flags := command.Flags()
@@ -309,7 +329,7 @@ Talk to it with aviary chat, or over A2A at /a2a/spaces/SPACE/agents/NAME.`},
 			var instructionsFile string
 			flags.StringVar(&given.DisplayName, "display-name", "", "what people read in place of the agent's name")
 			flags.StringVar(&given.Description, "description", "", "what the agent does, for its A2A card")
-			flags.StringVar(&given.Harness, "harness", "", "the harness that the agent runs in, as aviary harnesses list names it")
+			flags.StringVar(&given.Sandbox, "sandbox", "", "the sandbox that the agent runs in, as aviary sandboxes list names it")
 			flags.StringVar(&given.Instructions, "instructions", "", "instructions that the agent gets before every turn")
 			flags.StringVar(&instructionsFile, "instructions-file", "", "file with the agent's instructions, or - for the standard input")
 			flags.StringVar(&given.Provider, "provider", "", "the model provider of the agent's model")
@@ -322,7 +342,7 @@ Talk to it with aviary chat, or over A2A at /a2a/spaces/SPACE/agents/NAME.`},
 				for flag, set := range map[string]func(){
 					"display-name": func() { a.DisplayName = given.DisplayName },
 					"description":  func() { a.Description = given.Description },
-					"harness":      func() { a.Harness = given.Harness },
+					"sandbox":      func() { a.Sandbox = given.Sandbox },
 					"instructions": func() { a.Instructions = given.Instructions },
 					"provider":     func() { a.Provider = given.Provider },
 					"model":        func() { a.Model = given.Model },
@@ -393,9 +413,9 @@ and deleted there.`,
 	}, &cobra.Command{
 		Use:   "delete NAME",
 		Short: "Delete a space with all that is in it",
-		Long: `Delete a space, which no Space resource declares, with its agents, model
-providers and MCP servers. Running turns are stopped, and the sessions end and
-lose their sandboxes and files. Only administrators do.`,
+		Long: `Delete a space, which no Space resource declares, with its agents,
+sandboxes, model providers and MCP servers. Running turns are stopped, and the
+sessions end and lose their sandboxes and files. Only administrators do.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {

@@ -26,7 +26,7 @@ func encode(t *testing.T, value any) string {
 
 // settings are the settings in the environment that the driver needs.
 var settings = map[string]string{
-	harnesses:          `{"opencode": {"image": "registry.example.com/opencode@sha256:0123", "resources": {"limits": {"cpu": "2"}}}}`,
+	sandboxBuiltins:    `{"opencode": {"image": "registry.example.com/opencode@sha256:0123456789012345678901234567890123456789012345678901234567890123", "resources": {"limits": {"cpu": 2, "memory": "4Gi"}}}}`,
 	sandboxHosts:       `["https://*", "http://pypi.example.com:8080"]`,
 	sandboxAnyHTTPPort: "",
 	sandboxLocalhost:   "host.example.com",
@@ -124,7 +124,10 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config.Harnesses["opencode"].Image != "registry.example.com/opencode@sha256:0123" || len(config.Hosts) != 2 ||
+	if config.Builtins["opencode"] != (store.Definition{
+		Name: "opencode", Image: "registry.example.com/opencode@sha256:0123456789012345678901234567890123456789012345678901234567890123",
+		Size: store.Size{CPU: 2000, Memory: 4 << 30},
+	}) || len(config.Hosts) != 2 ||
 		config.Hosts[1] != (sandbox.Host{Name: "pypi.example.com", Port: 8080}) || config.Localhost != "host.example.com" ||
 		config.Idle != time.Minute || config.Retention != 0 || config.MaxTurn != 30*time.Minute || config.MaxStall != time.Hour || config.MaxQueueWait != time.Hour ||
 		config.MaxQueuedTurns != 500 || config.MaxQueuedTurnsPerSender != 100 || config.MaxActiveSessionsPerSender != 10 ||
@@ -135,7 +138,7 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 	}
 
 	for name, value := range map[string]string{
-		harnesses:          `{"opencode": {}}`,
+		sandboxBuiltins:    `{"opencode": {}}`,
 		sandboxHosts:       `["ftp://example.com"]`,
 		sandboxAnyHTTPPort: "8188",
 		sandboxLocalhost:   "localhost",

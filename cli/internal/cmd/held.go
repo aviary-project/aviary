@@ -132,6 +132,9 @@ func heldCommand[T any](o *options, k held[T]) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if change && updated.IsZero() {
+					return fmt.Errorf("%s is built in, for every space: create one of your own with its image", name)
+				}
 				if file != "" {
 					given = *new(T)
 					if err := decodeFile(file, &given); err != nil {

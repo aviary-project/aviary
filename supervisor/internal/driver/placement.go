@@ -17,10 +17,10 @@ import (
 )
 
 // size returns that of a session's sandbox if it is awake, and otherwise the one that
-// it wakes with, which is that of its harness by now.
-func (d *Driver) size(harness string, recorded store.Size, awake bool) sandbox.Size {
-	if configured, found := d.config.Harnesses[harness]; found && !awake {
-		return configured.Size()
+// it wakes with, which is as it is defined by now.
+func (d *Driver) size(of store.Definition, recorded store.Size, awake bool) sandbox.Size {
+	if defined, err := d.definition(of); err == nil && !awake {
+		return defined.Size
 	}
 	return sandbox.Size(recorded)
 }
@@ -64,7 +64,7 @@ func (d *Driver) roomBeside(workers []sandbox.Worker, target store.Occupant, oth
 	}
 	// place puts one on its worker, or else on any that holds it.
 	place := func(one store.Occupant) bool {
-		size := d.size(one.Harness, one.Size, one.Worker != "")
+		size := d.size(one.Defined, one.Size, one.Worker != "")
 		holds := func(w sandbox.Worker) bool { return w.Free.Holds(w.Takes(size)) }
 		i := slices.IndexFunc(workers, func(w sandbox.Worker) bool { return w.Name == one.Worker && holds(w) })
 		if i < 0 {

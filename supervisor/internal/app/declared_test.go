@@ -23,6 +23,7 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/credentials/credentialstest"
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/runnertest"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
@@ -38,10 +39,15 @@ var (
 		"url": "https://tools.example.com/mcp", "headers": []any{map[string]any{"name": "X-Team", "value": "a"}},
 	}}
 	reviewerSpec = map[string]any{
-		"displayName": "Code reviewer", "harness": "opencode", "provider": "models", "model": "a-model",
+		"displayName": "Code reviewer", "sandbox": "opencode", "provider": "models", "model": "a-model",
 		"mcpServers": []any{"web"}, "instructions": "Review the change.",
 	}
 )
+
+// sandboxSpec returns the spec of a sandbox of the image and size.
+func sandboxSpec(image string, cpu, memory any) map[string]any {
+	return map[string]any{"image": image, "resources": map[string]any{"limits": map[string]any{"cpu": cpu, "memory": memory}}}
+}
 
 // with returns the spec with the fields, in place of its own.
 func with(spec, fields map[string]any) map[string]any {
@@ -101,8 +107,8 @@ func (s *supervisor) turnIn(agent, contextID string) (*a2a.Task, *runnertest.Tur
 
 const reviewer = "/spaces/team-a/agents/reviewer"
 
-// A ModelProvider, an MCPServer and an Agent in the namespace of a Space declare
-// what its space holds, in whatever order they come. What changes in them holds
+// A ModelProvider, an MCPServer, a Sandbox and an Agent in the namespace of a Space
+// declare what its space holds, in whatever order they come. What changes in them holds
 // from the agent's next turn on, and what is deleted goes at once.
 func TestDeclaredAgents(t *testing.T) {
 	t.Parallel()
@@ -131,8 +137,16 @@ func TestDeclaredAgents(t *testing.T) {
 		!slices.Equal(server.Args, []string{"mcp-server-time"}) || !maps.Equal(server.Env, map[string]string{"TZ": "Asia/Seoul"}) {
 		t.Errorf("the declared server over stdio = %+v", server)
 	}
+	apply(t, client, spaces.Sandboxes, "team-a", "large", sandboxSpec(codexImage, int64(4), "8Gi"))
+	eventually(t, "the sandbox is ready", func() bool { return isReady(t, client, spaces.Sandboxes, "team-a", "large") })
+	var large v1.Sandbox
+	if s.request("GET", "/v1/spaces/team-a/sandboxes/large", "", &large); !large.Declared || large.Image != codexImage ||
+		large.Resources != (v1.SandboxResources{Limits: v1.SandboxLimits{CPU: "4", Memory: "8Gi"}}) {
+		t.Errorf("the declared sandbox = %+v", large)
+	}
 	for path, body := range map[string]string{
-		reviewer: `{"harness": "opencode", "provider": "models", "model": "another"}`,
+		"/spaces/team-a/sandboxes/large": sandboxOf(opencodeImage, "2", "4Gi"),
+		reviewer:                         `{"sandbox": "opencode", "provider": "models", "model": "another"}`,
 		// As it was read.
 		"/spaces/team-a/model-providers/models": `{"url": "https://models.example.com", "api_key": {"secret_ref": {"name": "models", "key": "key"}}}`,
 		"/spaces/team-a/mcp-servers/web":        `{"transport": "stdio", "command": "uvx"}`,
@@ -174,6 +188,12 @@ func TestDeclaredAgents(t *testing.T) {
 	apply(t, client, spaces.ModelProviders, "team-a", "models", modelsSpec)
 	eventually(t, "the agent is ready again", func() bool { return isReady(t, client, spaces.Agents, "team-a", "reviewer") })
 
+	apply(t, client, spaces.Agents, "team-a", "reviewer", with(reviewerSpec, map[string]any{"sandbox": "large"}))
+	remove(t, client, spaces.Sandboxes, "team-a", "large")
+	says(t, client, spaces.Agents, "team-a", "reviewer", "the space has no sandbox large")
+	apply(t, client, spaces.Agents, "team-a", "reviewer", reviewerSpec)
+	eventually(t, "the agent has a sandbox again", func() bool { return isReady(t, client, spaces.Agents, "team-a", "reviewer") })
+
 	before := i.idOf(reviewer)
 	remove(t, client, spaces.Agents, "team-a", "reviewer")
 	given.Stopped(t)
@@ -199,8 +219,11 @@ func TestDeclarationsThatCannotBe(t *testing.T) {
 	i, client := declaring(t)
 	s := i.supervisor()
 	declareReviewer(t, client, "team-a")
+	apply(t, client, spaces.Sandboxes, "team-a", "large", sandboxSpec(opencodeImage, "2", "4Gi"))
+	eventually(t, "the sandbox is ready", func() bool { return isReady(t, client, spaces.Sandboxes, "team-a", "large") })
 	paths := map[schema.GroupVersionResource]string{
 		spaces.Agents: "/v1/spaces/team-a/agents", spaces.ModelProviders: "/v1/spaces/team-a/model-providers", spaces.McpServers: "/v1/spaces/team-a/mcp-servers",
+		spaces.Sandboxes: "/v1/spaces/team-a/sandboxes",
 	}
 	was := map[string]map[string]any{}
 	read := func(path string) map[string]any {
@@ -209,7 +232,7 @@ func TestDeclarationsThatCannotBe(t *testing.T) {
 		s.request("GET", path, "", &shown)
 		return shown
 	}
-	for of, name := range map[schema.GroupVersionResource]string{spaces.Agents: "reviewer", spaces.ModelProviders: "models", spaces.McpServers: "web"} {
+	for of, name := range map[schema.GroupVersionResource]string{spaces.Agents: "reviewer", spaces.ModelProviders: "models", spaces.McpServers: "web", spaces.Sandboxes: "large"} {
 		was[paths[of]+"/"+name] = read(paths[of] + "/" + name)
 	}
 	at := func(url string, more map[string]any) map[string]any {
@@ -224,8 +247,10 @@ func TestDeclarationsThatCannotBe(t *testing.T) {
 		spec map[string]any
 		why  string
 	}{
-		{spaces.Agents, "writer", with(reviewerSpec, map[string]any{"harness": "none"}), "harness must be one of codex, opencode"},
-		{spaces.Agents, "reviewer", with(reviewerSpec, map[string]any{"harness": "codex"}), "the harness of an agent does not change"},
+		{spaces.Agents, "writer", with(reviewerSpec, map[string]any{"sandbox": ""}), "sandbox must be the name of a sandbox"},
+		{spaces.Sandboxes, "large", map[string]any{}, "image must be the address of an image"},
+		{spaces.Sandboxes, "large", sandboxSpec(opencodeImage, "0", "8Gi"), "resources.limits must have a cpu above zero and a memory of at least 1Mi"},
+		{spaces.Sandboxes, "large", sandboxSpec(opencodeImage, "2", "a lot"), "resources.limits must have a cpu above zero and a memory of at least 1Mi"},
 		{spaces.Agents, "reviewer", with(reviewerSpec, map[string]any{"mcpServers": []any{"aviary"}}), "every agent has one of its own"},
 		{spaces.Agents, "reviewer", with(reviewerSpec, map[string]any{"instructions": "a\x00b"}), "NUL character"},
 		{spaces.ModelProviders, "models", with(modelsSpec, map[string]any{"url": "http://models.example.com/v1"}), "does not let sandboxes reach http://models.example.com"},
@@ -337,11 +362,11 @@ func TestDeclarationsThatLackSomething(t *testing.T) {
 	apply(t, client, spaces.McpServers, "team-a", "web", map[string]any{"http": map[string]any{
 		"url": "https://tools.example.com/mcp", "headers": []any{with(stored, map[string]any{"name": "x-key"})},
 	}})
-	apply(t, client, spaces.Agents, "team-a", "reviewer", with(reviewerSpec, map[string]any{"mcpServers": []any{"web", "local"}}))
+	apply(t, client, spaces.Agents, "team-a", "reviewer", with(reviewerSpec, map[string]any{"sandbox": "large", "mcpServers": []any{"web", "local"}}))
 	says(t, client, spaces.ModelProviders, "team-a", "in-a-store", "the key: the space has no secret store vault")
 	says(t, client, spaces.ModelProviders, "team-a", "in-a-secret", "the key: the Secret models: the namespace team-a has no Secret models")
 	says(t, client, spaces.McpServers, "team-a", "web", "the header x-key: the space has no secret store vault")
-	says(t, client, spaces.Agents, "team-a", "reviewer", "the space has no model provider models, no MCP server local")
+	says(t, client, spaces.Agents, "team-a", "reviewer", "the space has no sandbox large, no model provider models, no MCP server local")
 	eventually(t, "the Space names what is not ready", func() bool {
 		status, message := condition(t, client, "team-a", "ContentReady")
 		return status == "False" && message == "not ready: ModelProvider in-a-secret, ModelProvider in-a-store, MCPServer web, Agent reviewer"
@@ -358,6 +383,7 @@ func TestDeclarationsThatLackSomething(t *testing.T) {
 		t.Fatalf("add the secret store: status %d", status)
 	}
 	s.create("model-providers", `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1"}`)
+	s.create("sandboxes", sandboxOf(opencodeImage, "2", "4Gi", `"space": "team-a"`, `"name": "large"`))
 	s.create("mcp-servers", `{"space": "team-a", "name": "local", "transport": "stdio", "command": "uvx"}`)
 	for name, of := range map[string]schema.GroupVersionResource{"in-a-store": spaces.ModelProviders, "web": spaces.McpServers, "reviewer": spaces.Agents} {
 		eventually(t, name+" is ready", func() bool { return isReady(t, client, of, "team-a", name) })
@@ -365,36 +391,21 @@ func TestDeclarationsThatLackSomething(t *testing.T) {
 }
 
 // An Agent takes over the agent of its name that was made by hand, with its
-// conversations, unless that has another harness.
+// conversations.
 func TestAgentsTakeOverWhatWasMadeByHand(t *testing.T) {
 	t.Parallel()
 	i, client := declaring(t)
 	s := i.supervisor()
 	s.request("PUT", "/v1/spaces/team-a", "", nil)
 	s.agent(`"space": "team-a"`, `"name": "reviewer"`)
-	writer := s.agent(`"space": "team-a"`, `"name": "writer"`)
 	sent, given := s.turnIn(reviewer, "")
 	given.Tell("finished", map[string]string{"stop_reason": "end_turn"})
 	declare(t, client, "team-a")
 	apply(t, client, spaces.Agents, "team-a", "reviewer", with(reviewerSpec, map[string]any{"mcpServers": []any{}}))
-	apply(t, client, spaces.Agents, "team-a", "writer", with(reviewerSpec, map[string]any{"harness": "codex"}))
 	eventually(t, "the Agent has taken the agent over", func() bool { return isReady(t, client, spaces.Agents, "team-a", "reviewer") })
 	if _, given = s.turnIn(reviewer, sent.ContextID); !strings.Contains(given.Instructions, "Review the change.") {
 		t.Errorf("the instructions of the next turn = %q, want those that are declared", given.Instructions)
 	}
-
-	says(t, client, spaces.Agents, "team-a", "writer", "that of writer is opencode")
-	var agent v1.Agent
-	if s.request("GET", "/v1"+writer, "", &agent); agent.Declared || agent.Harness != "opencode" {
-		t.Errorf("the agent of another harness = %+v, want it as it was made by hand", agent)
-	}
-	if status := s.request("DELETE", "/v1"+writer, "", nil); status != http.StatusNoContent {
-		t.Fatalf("delete it by hand: status %d, want 204", status)
-	}
-	eventually(t, "the other is made then", func() bool {
-		s.request("GET", "/v1"+writer, "", &agent)
-		return agent.Declared && agent.Harness == "codex"
-	})
 }
 
 // What was declared is managed by hand while no Space declares the space. Once one
@@ -462,7 +473,7 @@ func TestAnAgentMadeByHandWhileItsAgentGoes(t *testing.T) {
 	away.Store(true)
 	remove(t, client, spaces.Agents, "team-a", "reviewer")
 	eventually(t, "the declared agent is deleted", func() bool { return s.request("GET", "/v1"+reviewer, "", nil) == http.StatusNotFound })
-	if status := s.request("PUT", "/v1"+reviewer, `{"harness": "opencode", "provider": "models", "model": "a-model"}`, nil); status != http.StatusCreated {
+	if status := s.request("PUT", "/v1"+reviewer, `{"sandbox": "opencode", "provider": "models", "model": "a-model"}`, nil); status != http.StatusCreated {
 		t.Fatalf("create the agent by hand: status %d, want 201", status)
 	}
 	made := i.idOf(reviewer)
@@ -473,23 +484,21 @@ func TestAnAgentMadeByHandWhileItsAgentGoes(t *testing.T) {
 	}
 }
 
-// An Agent whose harness the installation has no longer says so, and can still be
-// changed otherwise.
-func TestAnAgentWhoseHarnessIsGone(t *testing.T) {
+// A Sandbox that is larger than the workers says so, until they are larger.
+func TestASandboxLargerThanTheWorkers(t *testing.T) {
 	t.Parallel()
 	i, client := declaring(t)
-	s := i.supervisor()
-	declareReviewer(t, client, "team-a")
-	s.stop()
-	delete(i.config.Harnesses, "opencode")
-	s = i.supervisor()
-	says(t, client, spaces.Agents, "team-a", "reviewer", "the installation has no harness opencode")
-	apply(t, client, spaces.Agents, "team-a", "reviewer", with(reviewerSpec, map[string]any{"model": "another-model"}))
-	eventually(t, "the agent has another model", func() bool {
-		var agent v1.Agent
-		s.request("GET", "/v1"+reviewer, "", &agent)
-		return agent.Model == "another-model"
+	i.service.Pool(sandbox.Size{CPU: 2000, Memory: 4 << 30})
+	i.supervisor()
+	declare(t, client, "team-a")
+	apply(t, client, spaces.Sandboxes, "team-a", "large", sandboxSpec(codexImage, "2", "8Gi"))
+	says(t, client, spaces.Sandboxes, "team-a", "large", "no worker is as large as the sandbox")
+	eventually(t, "the Space names it", func() bool {
+		status, message := condition(t, client, "team-a", "ContentReady")
+		return status == "False" && message == "not ready: Sandbox large"
 	})
+	i.service.Pool(sandbox.Size{CPU: 8000, Memory: 16 << 30})
+	eventually(t, "it is ready with a larger worker", func() bool { return isReady(t, client, spaces.Sandboxes, "team-a", "large") })
 }
 
 // An Agent does not wait for a Space that is gone, as while its namespace is

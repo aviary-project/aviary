@@ -4,6 +4,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -59,7 +60,7 @@ const (
 	eventsRetention    = "AVIARY_EVENTS_RETENTION_SECONDS"
 	filesLocation      = "AVIARY_FILES_LOCATION"
 	apiURL             = "AVIARY_API_URL"
-	harnesses          = "AVIARY_HARNESSES"
+	sandboxBuiltins    = "AVIARY_SANDBOX_BUILTINS"
 	runnerImage        = "AVIARY_RUNNER_IMAGE"
 	runnerBatch        = "AVIARY_RUNNER_BATCH_MILLISECONDS"
 	maxQueuedTurns     = "AVIARY_MAX_QUEUED_TURNS"
@@ -282,7 +283,7 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 	if config.Objects, err = objects.Open(ctx, location); err != nil {
 		return err
 	}
-	settings, err := sandboxSettings(config.Harnesses)
+	settings, err := sandboxSettings()
 	if err != nil {
 		return err
 	}
@@ -484,7 +485,7 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	dr := driver.New(config, sandboxes, st, ev, m)
 	registry := spaces.New(st, sandboxes, dr, spacesEvery)
 	rules := spaces.Rules{
-		Harnesses: dr.Harnesses(), Localhost: dr.Localhost(), Allows: dr.Allows,
+		Builtin: func(name string) bool { return config.Builtins[name].Image != "" }, Fits: dr.Fits, Localhost: dr.Localhost(), Allows: dr.Allows,
 		SignIn: callers.People != nil, Encrypts: keys != nil, UserTokenHosts: making.tokenHosts,
 	}
 	values := credentials.New(keys, st, making.cluster, reach)
@@ -598,35 +599,34 @@ func apiAddress() (string, error) {
 	return strings.TrimSuffix(address, "/"), nil
 }
 
-func harnessSettings() (map[string]sandbox.Harness, error) {
-	encoded, err := env(harnesses)
+// builtinSettings reads the sandboxes that every space has, by name.
+func builtinSettings() (map[string]store.Definition, error) {
+	encoded, err := env(sandboxBuiltins)
 	if err != nil {
 		return nil, err
 	}
-	var configured map[string]sandbox.Harness
-	if err := json.Unmarshal([]byte(encoded), &configured); err != nil {
-		return nil, fmt.Errorf("%s: %w", harnesses, err)
+	var specs map[string]spaces.SandboxSpec
+	if err := json.Unmarshal([]byte(encoded), &specs); err != nil {
+		return nil, fmt.Errorf("%s: %w", sandboxBuiltins, err)
 	}
-	for name, harness := range configured {
-		if harness.Image == "" {
-			return nil, fmt.Errorf("%s: harness %s has no image", harnesses, name)
+	builtins := map[string]store.Definition{}
+	for name, spec := range specs {
+		builtins[name] = spec.Definition(name)
+		if err := cmp.Or(spaces.CheckHeldName(name), spaces.Rules{}.CheckSandbox(store.Sandbox{Definition: builtins[name]})); err != nil {
+			return nil, fmt.Errorf("%s: %s: %w", sandboxBuiltins, name, err)
 		}
 	}
-	return configured, nil
+	return builtins, nil
 }
 
 // sandboxSettings reads the settings of the sandboxes and of the Substrate
 // that runs them.
-func sandboxSettings(harnesses map[string]sandbox.Harness) (sandbox.Settings, error) {
-	// An installation without harnesses needs no runner.
-	settings := sandbox.Settings{Harnesses: harnesses, Runner: os.Getenv(runnerImage)}
-	if len(harnesses) > 0 && settings.Runner == "" {
-		return settings, fmt.Errorf("%s is not set", runnerImage)
-	}
+func sandboxSettings() (sandbox.Settings, error) {
+	var settings sandbox.Settings
 	var err error
 	for name, value := range map[string]*string{
-		sandboxAtespace: &settings.Atespace,
-		substrateAPI:    &settings.API, substrateAuthority: &settings.Authority, substrateToken: &settings.TokenFile, substrateCA: &settings.CAFile,
+		sandboxAtespace: &settings.Atespace, runnerImage: &settings.Runner,
+		substrateAPI: &settings.API, substrateAuthority: &settings.Authority, substrateToken: &settings.TokenFile, substrateCA: &settings.CAFile,
 		substrateRouter: &settings.Router, routerName: &settings.RouterName, substrateIdentity: &settings.IdentityFile,
 	} {
 		if *value, err = env(name); err != nil {
@@ -738,7 +738,7 @@ func gatewayTLS() (*tls.Config, error) {
 func driverConfig() (driver.Config, error) {
 	var config driver.Config
 	var err error
-	if config.Harnesses, err = harnessSettings(); err != nil {
+	if config.Builtins, err = builtinSettings(); err != nil {
 		return config, err
 	}
 	if config.Hosts, err = sandboxHostsOf(); err != nil {

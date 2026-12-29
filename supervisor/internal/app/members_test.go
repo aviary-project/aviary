@@ -88,6 +88,7 @@ func TestWhatEachRoleMayDo(t *testing.T) {
 	agent := s.agentAs(admin)
 	s.createAs(admin, "mcp-servers", `{"name": "tools", "transport": "stdio", "command": "uvx"}`)
 	s.createAs(admin, "secret-stores", `{"name": "vault", "vault": {"address": "https://vault.example.com", "path": "team", "token": {"value": "a-token"}}}`)
+	s.createAs(admin, "sandboxes", sandboxOf(opencodeImage, "2", "4Gi", `"name": "large"`))
 
 	const in = "/v1/spaces/default"
 	const ok, invalid, changed = http.StatusOK, http.StatusBadRequest, http.StatusPreconditionFailed
@@ -122,11 +123,15 @@ func TestWhatEachRoleMayDo(t *testing.T) {
 		{editor, "PUT", in + "/mcp-servers/tools", changed},
 		{editor, "DELETE", in + "/mcp-servers/tools", changed},
 		{editor, "POST", in + "/mcp-servers/check", invalid},
+		{editor, "GET", in + "/sandboxes", ok},
+		{editor, "GET", in + "/sandboxes/large", ok},
+		{editor, "PUT", in + "/sandboxes/large", changed},
+		{editor, "DELETE", in + "/sandboxes/large", changed},
 		{editor, "PUT", in + "/secret-stores/vault", changed},
 		{editor, "DELETE", in + "/secret-stores/vault", changed},
 		{editor, "POST", in + "/secret-stores/none/check", http.StatusNotFound},
 		{editor, "GET", in + "/audit", ok},
-		{editor, "GET", in + "/audit?kind=agents&kind=model_providers&kind=mcp_servers&kind=secret_stores", ok},
+		{editor, "GET", in + "/audit?kind=agents&kind=model_providers&kind=mcp_servers&kind=secret_stores&kind=sandboxes", ok},
 		{owner, "GET", in + "/audit?kind=members", ok},
 		{owner, "GET", in + "/audit?kind=sessions", ok},
 		{owner, "GET", in + "/audit?kind=agents&kind=spaces", ok},

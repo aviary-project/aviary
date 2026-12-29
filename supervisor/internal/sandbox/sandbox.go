@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,7 +28,6 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -148,14 +148,13 @@ const (
 	Memory  Fidelity = "memory"
 )
 
-// Harness is a harness as the installation configures it.
-type Harness struct {
-	// Image contains the harness. Substrate takes an image only by its
-	// digest, as in registry.example.com/harness@sha256:....
-	Image string `json:"image"`
-	// Resources sets the sandbox's size on its worker by its CPU and memory
-	// limits. Requests are ignored.
-	Resources corev1.ResourceRequirements `json:"resources"`
+// Definition is what a sandbox is made of. The zero Definition is that of one which is
+// no longer defined.
+type Definition struct {
+	// Image contains the harness. Substrate takes an image only by its digest, as in
+	// registry.example.com/harness@sha256:....
+	Image string
+	Size  Size
 }
 
 // Request describes the sandbox to create for a session.
@@ -163,7 +162,7 @@ type Request struct {
 	Session uuid.UUID
 	// Atespace holds the sandbox.
 	Atespace string
-	Harness  string
+	Definition
 	// Egress is where the sandbox may connect.
 	Egress Egress
 }
@@ -183,8 +182,6 @@ type Settings struct {
 	Atespace string
 	// Pool selects the sandboxes' workers by the labels of their pool.
 	Pool map[string]string
-	// Harnesses are the harnesses that agents can use, by name.
-	Harnesses map[string]Harness
 	// Runner is the runner's image, by digest. Sandboxes mount it, so that
 	// harness images need not contain the runner.
 	Runner string
@@ -196,8 +193,6 @@ type Client struct {
 	conn     *grpc.ClientConn
 	control  ateapi.ControlClient
 	router   *http.Client
-	// templates are the harnesses' actor templates, by harness.
-	templates map[string]*ateapi.ActorTemplate
 
 	mu sync.Mutex
 	// made holds the names of the templates known to exist.
@@ -210,14 +205,7 @@ func New(settings Settings) (*Client, error) {
 	if len(validation.IsDNS1123Label(settings.Atespace)) > 0 {
 		return nil, fmt.Errorf("atespace %q is not a DNS label", settings.Atespace)
 	}
-	c := &Client{settings: settings, templates: map[string]*ateapi.ActorTemplate{}, made: map[string]bool{}}
-	for name, harness := range settings.Harnesses {
-		template, err := c.template(name, harness)
-		if err != nil {
-			return nil, err
-		}
-		c.templates[name] = template
-	}
+	c := &Client{settings: settings, made: map[string]bool{}}
 	authorities, err := certificates(settings.CAFile)
 	if err != nil {
 		return nil, err
@@ -309,17 +297,13 @@ func AtespaceOf(id string) string {
 	return atespace
 }
 
-// template returns the harness's actor template. Substrate does not update
-// templates, so the name carries a hash of the definition, and a harness
-// that the installation changes gets a new template. See Retemplate for the
-// sandboxes that have the former one.
-func (c *Client) template(name string, harness Harness) (*ateapi.ActorTemplate, error) {
-	size := harness.Size()
-	if size.CPU == 0 || size.Memory == 0 {
-		return nil, fmt.Errorf("harness %s needs limits of cpu and memory", name)
-	}
-	if c.settings.Runner == "" {
-		return nil, fmt.Errorf("harness %s needs the image of the runner", name)
+// template returns the actor template of the sandboxes that are defined so. Substrate
+// does not update templates, so the name carries a hash of what is in it, and what is
+// defined otherwise gets a new template. See Retemplate for the sandboxes that have the
+// former one.
+func (c *Client) template(of Definition) (*ateapi.ActorTemplate, error) {
+	if of.Image == "" || of.Size.CPU <= 0 || of.Size.Memory <= 0 || c.settings.Runner == "" {
+		return nil, fmt.Errorf("a sandbox needs its image, that of the runner and a size, not %+v", of)
 	}
 	env := []*ateapi.EnvVar{
 		{Name: "HOME", Value: "/home"},
@@ -335,7 +319,7 @@ func (c *Client) template(name string, harness Harness) (*ateapi.ActorTemplate, 
 		WorkerSelector: &ateapi.Selector{MatchLabels: c.settings.Pool},
 		Containers: []*ateapi.Container{{
 			Name:    "harness",
-			Image:   harness.Image,
+			Image:   of.Image,
 			Command: []string{runnerDir + "/aviary-runner"},
 			Env:     env,
 			WakeupProbe: &ateapi.WakeupProbe{
@@ -353,23 +337,30 @@ func (c *Client) template(name string, harness Harness) (*ateapi.ActorTemplate, 
 				TrustBundle: &ateapi.TrustBundleDataSource{Names: []string{"system-roots.ate.dev", "egress-mitm.ate.dev"}, Path: "ca.pem"},
 			}}}},
 		},
-		Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: size.CPU, MemoryBytes: size.Memory}},
+		Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: of.Size.CPU, MemoryBytes: of.Size.Memory}},
 		// Snapshots that keep the processes and their memory let a turn that
 		// was running go on when the sandbox wakes. Substrate may capture
 		// less, as under memory pressure. A golden snapshot, which is taken
 		// once of each template, would not make sandboxes start any sooner.
 		SnapshotConfig: &ateapi.SnapshotConfig{PreferredFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, GoldenSnapshotConfig: noGolden()},
 	}
-	definition, err := proto.MarshalOptions{Deterministic: true}.Marshal(template)
+	content, err := proto.MarshalOptions{Deterministic: true}.Marshal(template)
 	if err != nil {
 		return nil, err
 	}
 	// A DNS label has 63 characters at most.
-	template.Metadata.Name = fmt.Sprintf("%.30s-%s", name, digest(definition))
-	if len(validation.IsDNS1123Label(template.Metadata.Name)) > 0 {
-		return nil, fmt.Errorf("harness name %q does not make a DNS label", name)
-	}
+	template.Metadata.Name = fmt.Sprintf("%.30s-%s", called(of.Image), digest(content))
 	return template, nil
+}
+
+// called returns the name of the image at the address, without its registry, tag and
+// digest, as a DNS label has it. It tells people what a template is of.
+func called(address string) string {
+	name := path.Base(address)
+	if end := strings.IndexAny(name, ":@"); end >= 0 {
+		name = name[:end]
+	}
+	return strings.NewReplacer(".", "-", "_", "-").Replace(name)
 }
 
 // digest names what has the content: nobody finds another content of that name.
@@ -382,18 +373,22 @@ func noGolden() *ateapi.GoldenSnapshotConfig {
 	return &ateapi.GoldenSnapshotConfig{Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED}
 }
 
-// Template returns the name of the template that new sandboxes of the harness have,
-// or none if the harness is not configured.
-func (c *Client) Template(harness string) string {
-	return c.templates[harness].GetMetadata().GetName()
+// Template returns the name of the template that new sandboxes have which are defined so,
+// or none if there can be none.
+func (c *Client) Template(of Definition) string {
+	template, err := c.template(of)
+	if err != nil {
+		return ""
+	}
+	return template.GetMetadata().GetName()
 }
 
-// prepare creates the harness's template and its atespace unless they exist,
-// and returns the template's name.
-func (c *Client) prepare(ctx context.Context, harness string) (string, error) {
-	template, found := c.templates[harness]
-	if !found {
-		return "", fmt.Errorf("harness %s is not configured", harness)
+// prepare creates the template of what is defined so, and its atespace, unless they
+// exist, and returns the template's name.
+func (c *Client) prepare(ctx context.Context, of Definition) (string, error) {
+	template, err := c.template(of)
+	if err != nil {
+		return "", err
 	}
 	name := template.Metadata.Name
 	c.mu.Lock()
@@ -405,8 +400,7 @@ func (c *Client) prepare(ctx context.Context, harness string) (string, error) {
 	if err := c.CreateAtespace(ctx, c.settings.Atespace); err != nil {
 		return "", err
 	}
-	_, err := c.control.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: template})
-	if err != nil && status.Code(err) != codes.AlreadyExists {
+	if _, err := c.control.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: template}); err != nil && status.Code(err) != codes.AlreadyExists {
 		return "", fmt.Errorf("create actor template %s: %w", name, err)
 	}
 	c.mu.Lock()
@@ -460,11 +454,11 @@ func (c *Client) DeleteAtespace(ctx context.Context, atespace string) error {
 }
 
 // Create creates the session's sandbox, asleep, with the request's egress, in
-// the request's atespace from the harness's template in the installation's.
+// the request's atespace from the definition's template in the installation's.
 // Only a newly created sandbox returns a UID, even if setting egress
 // fails. An existing sandbox keeps its egress and returns an empty UID.
 func (c *Client) Create(ctx context.Context, request Request) (string, error) {
-	template, err := c.prepare(ctx, request.Harness)
+	template, err := c.prepare(ctx, request.Definition)
 	if err != nil {
 		return "", err
 	}

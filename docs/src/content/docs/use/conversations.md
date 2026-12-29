@@ -72,7 +72,8 @@ A session with no running turn or background work is put to sleep after five
 minutes by default, or sooner when another session needs its room. A snapshot holds its
 sandbox, which then uses no CPU or memory. The next message wakes it, and
 the harness continues where it left off. Have the agent keep what it needs in
-`/home`: after an upgrade of the harness, nothing else is there.
+`/home`: after an upgrade, or a change of its [sandbox](./agents.md#sandboxes),
+nothing else is there.
 
 ## Open a shell in the sandbox
 

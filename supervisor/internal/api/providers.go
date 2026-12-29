@@ -5,7 +5,6 @@ import (
 	"time"
 
 	v1 "aviary/api/v1"
-	"aviary/supervisor/internal/credentials"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 )
@@ -20,8 +19,8 @@ var providers = held[store.Provider, v1.Provider]{
 	},
 	facts: func(provider store.Provider) (time.Time, bool) { return provider.UpdatedAt, provider.Declared },
 	given: (*api).providerOf, check: spaces.Rules.CheckProvider,
-	opens: func(values *credentials.Opener, ctx context.Context, space store.Space, provider store.Provider) error {
-		_, _, err := values.Provider(ctx, space, provider)
+	lacks: func(a *api, ctx context.Context, space store.Space, provider store.Provider) error {
+		_, _, err := a.secrets.Values.Provider(ctx, space, provider)
 		return err
 	},
 	put: store.LockedSpace.PutProvider, drop: store.LockedSpace.DeleteProvider,

@@ -45,6 +45,12 @@ func (c *Client) McpServers(space string) Held[v1.McpServer] {
 	return in[v1.McpServer](c, space, "mcp-servers")
 }
 
+// Sandboxes returns what the agents of the space can name: the sandboxes that it defines,
+// and the installation's built-in ones.
+func (c *Client) Sandboxes(space string) Held[v1.Sandbox] {
+	return in[v1.Sandbox](c, space, "sandboxes")
+}
+
 func (c *Client) Agents(space string) Held[v1.Agent] {
 	return in[v1.Agent](c, space, "agents")
 }

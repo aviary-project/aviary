@@ -712,7 +712,40 @@ async fn lost_harness_session_fails_every_turn() {
         assert_eq!(names(&events), ["failed"]);
         assert_eq!(ending(&events).data["reason"], "resume_failed");
         let message = ending(&events).data["message"].as_str().unwrap();
-        assert!(message.contains("unknown session"), "{message}");
+        assert_eq!(message, "resume harness session: unknown session");
+    }
+}
+
+/// A harness that cannot go on with another one's session says so by their names.
+/// The conversation goes on with the one that can.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_harness_is_named() {
+    for version in ["1", "2"] {
+        let home = Home::new();
+        let sessions = home.path().join("workspace/.fake-harness");
+        let away = home.path().join("away");
+        let run = async |turn, harness, script| {
+            let mut command = runner(&home);
+            command.env("AVIARY_ACP_VERSION", version);
+            command.env("FAKE_HARNESS_NAME", harness);
+            let runner = start(command).await;
+            let start = json!({"session_events": version == "2", "prompt": prompt(script)});
+            let turn = runner.turn_with(turn, start).await;
+            runner.events(&turn).await
+        };
+        let refused = async |turn, message| {
+            fs::rename(&sessions, &away).unwrap();
+            let events = run(turn, "OpenCode", "say no").await;
+            fs::rename(&away, &sessions).unwrap();
+            assert_eq!(ending(&events).data["reason"], "resume_failed");
+            assert_eq!(ending(&events).data["message"], message);
+        };
+        run(1, "Codex", "say one").await;
+        let message = "This conversation was held with Codex 1, and the sandbox now runs OpenCode 1: unknown session";
+        refused(2, message).await;
+        refused(3, message).await;
+        assert_eq!(said(&run(4, "Claude", "recall").await), "say one");
+        refused(5, "This conversation was held with Claude 1, and the sandbox now runs OpenCode 1: unknown session").await;
     }
 }
 

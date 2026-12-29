@@ -785,7 +785,7 @@ func TestATurnKeepsItsProvider(t *testing.T) {
 		s.create("model-providers", `{"name": "`+name+`", "url": "https://`+name+`.example.com/v1", "api_key": {"secret": {"value": "sk-`+name+`"}}}`)
 	}
 	with := func(provider, model string) string {
-		return `{"name": "an-agent", "harness": "opencode", "model": "` + model + `", "provider": "` + provider + `"}`
+		return `{"name": "an-agent", "sandbox": "opencode", "model": "` + model + `", "provider": "` + provider + `"}`
 	}
 	provider("one")
 	provider("two")

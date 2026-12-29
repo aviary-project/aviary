@@ -1,6 +1,7 @@
-import type { AuditEntry, Role } from "../../client/api.ts";
+import type { AuditEntry, Role, Sandbox } from "../../client/api.ts";
 import { roleName } from "../../shell/roles.ts";
 import { dayAndTime } from "../../ui/when.ts";
+import { sizeOf } from "../agents/sandboxes.ts";
 
 // What each kind of thing is called where the audit log tells of one.
 const kinds: Record<string, string> = {
@@ -11,6 +12,7 @@ const kinds: Record<string, string> = {
   secret_stores: "secret store",
   model_providers: "provider",
   mcp_servers: "MCP server",
+  sandboxes: "sandbox",
   agents: "agent",
 };
 
@@ -19,6 +21,7 @@ export type Choices = readonly { value: string; name: string }[];
 
 const all = { value: "", name: "All changes" };
 const agents = { value: "agents", name: "Agents" };
+const sandboxes = { value: "sandboxes", name: "Sandboxes" };
 const connections = {
   value: "model_providers mcp_servers secret_stores",
   name: "Connections",
@@ -29,12 +32,13 @@ export const narrowed: Choices = [
   { value: "members", name: "Members" },
   { value: "keys", name: "Keys" },
   agents,
+  sandboxes,
   connections,
   { value: "sessions", name: "Sessions" },
 ];
 
 // Those of what the editors of a space build.
-export const built: Choices = [all, agents, connections];
+export const built: Choices = [all, agents, sandboxes, connections];
 
 // What an entry says after who did it: a verb, what it was done to, and what of it.
 export interface Says {
@@ -121,6 +125,7 @@ const labels: Record<string, string> = {
   replaced: "Old key",
   expires_at: "Expires",
   env: "Environment",
+  resources: "Size",
 };
 
 // What a field of the API is called.
@@ -147,6 +152,8 @@ export function valueOf(field: string, value: unknown): string {
     );
   // The values of variables are left out.
   if (field === "env") return Object.keys(value).join(", ");
+  if (field === "resources")
+    return sizeOf((value as Sandbox["resources"]).limits);
   const of = value as Record<string, string>;
   if (field === "vault") return `${of.address} ${of.mount}/${of.path}`;
   if (of.begins) return `${of.begins} until ${dayAndTime(of.expires_at!)}`;

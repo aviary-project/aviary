@@ -10,10 +10,13 @@ same time. Sleeping sandboxes take no room on a worker.
 
 A sandbox must fit on a single worker. To run more sessions at once,
 [add workers](../reference/configuration.md#workers) or adjust the
-[resource limits](../reference/configuration.md#harnesses-and-sandboxes)
+[resource limits](../reference/configuration.md#sandboxes)
 of the sandboxes. Full workers alone are no reason to: idle sandboxes stay
 awake until others need their room. Look at how long turns wait in the
 [queue](../reference/metrics.md#turns).
+
+A space's editors can define sandboxes as large as a worker, unless only
+[resources](./spaces.md#changes-by-hand) do.
 
 ## Turns
 
@@ -45,13 +48,13 @@ work.
 
 ## Idle sessions
 
-A shorter [idle timeout](../reference/configuration.md#harnesses-and-sandboxes)
+A shorter [idle timeout](../reference/configuration.md#sandboxes)
 frees room sooner. A longer one avoids waking the sandbox between messages.
 
 A session with [background work](../use/conversations.md#background-work)
 is not idle. It keeps its room until the work ends, even if other turns
 wait. To bound this, set how long a session is
-[kept without a message](../reference/configuration.md#harnesses-and-sandboxes).
+[kept without a message](../reference/configuration.md#sandboxes).
 The session then ends with its work.
 
 ## Storage

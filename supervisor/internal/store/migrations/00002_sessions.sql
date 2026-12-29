@@ -18,8 +18,10 @@ create table sessions (
     sandbox_uid text,
     sandbox_state text,
     sandbox_version bigint not null default 0 check (sandbox_version >= 0),
-    -- What the sandbox may use of a worker, in thousandths of a core and in
-    -- bytes, and which worker has it while it is awake.
+    -- The definition in the space that the sandbox was made of last, what it may use
+    -- of a worker, in thousandths of a core and in bytes, and which worker has it while
+    -- it is awake.
+    sandbox_definition text not null default '',
     sandbox_cpu bigint not null default 0,
     sandbox_memory bigint not null default 0,
     sandbox_worker text not null default '',

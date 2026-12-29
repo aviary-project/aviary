@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/metrics"
@@ -27,8 +25,8 @@ const gib = 1 << 30
 // A small sandbox and a large one, which takes as much room as four small ones.
 var small, large = sandbox.Size{CPU: 1000, Memory: gib}, sandbox.Size{CPU: 4000, Memory: 4 * gib}
 
-// sized gives the installation another harness, large, and the harnesses their
-// sizes. It returns an agent for each.
+// sized gives the space another sandbox, large, and the sandboxes their sizes. It returns
+// an agent for each.
 func (i *installation) sized() (smaller, larger store.Agent) {
 	i.t.Helper()
 	smaller, err := i.store.Agent(ctx, i.session(store.Agent{}).AgentID)
@@ -37,16 +35,14 @@ func (i *installation) sized() (smaller, larger store.Agent) {
 	}
 	i.resize("opencode", small)
 	i.resize("large", large)
-	larger = storetest.Put(i.t, i.store, store.LockedSpace.PutAgent, store.Agent{Space: i.space, Name: "large", Harness: "large", Provider: smaller.Provider, Model: smaller.Model})
+	larger = storetest.Put(i.t, i.store, store.LockedSpace.PutAgent, store.Agent{Space: i.space, Name: "large", Sandbox: "large", Provider: smaller.Provider, Model: smaller.Model})
 	return smaller, larger
 }
 
-// resize gives new sandboxes of the harness the size.
-func (i *installation) resize(harness string, size sandbox.Size) {
-	i.config.Harnesses[harness] = sandbox.Harness{Image: "registry.example.com/" + harness + "@sha256:0123", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
-		corev1.ResourceCPU: *resource.NewMilliQuantity(size.CPU, resource.DecimalSI), corev1.ResourceMemory: *resource.NewQuantity(size.Memory, resource.BinarySI),
-	}}}
-	i.service.Size(harness, size)
+// resize gives the sandbox of the name the size.
+func (i *installation) resize(name string, size sandbox.Size) {
+	i.t.Helper()
+	i.define(store.Definition{Name: name, Image: opencode.Image, Size: store.Size(size)})
 }
 
 // idleOf returns a session of the agent that has no sandbox and nothing to do.
@@ -66,7 +62,7 @@ func (i *installation) idleOf(agent store.Agent) store.Session {
 func (i *installation) awakeAndIdle(d *Driver, agent store.Agent) store.Session {
 	i.t.Helper()
 	session := i.idleOf(agent)
-	name, uid, err := d.create(ctx, session.ID, atespace, agent.Harness, sandbox.Egress{})
+	name, uid, err := d.create(ctx, session.ID, atespace, sandbox.Egress{})
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -76,7 +72,7 @@ func (i *installation) awakeAndIdle(d *Driver, agent store.Agent) store.Session 
 	return i.sessionOf(session.ID)
 }
 
-func TestWorkerRoomForDifferentHarnesses(t *testing.T) {
+func TestWorkerRoomForDifferentSandboxes(t *testing.T) {
 	t.Parallel()
 	i := install(t)
 	small, large := i.sized()
@@ -241,7 +237,7 @@ func TestRoomForALargeSandbox(t *testing.T) {
 func TestOneSupervisorMakesRoomForATurn(t *testing.T) {
 	t.Parallel()
 	i, first, oldest := runningSandbox(t)
-	other := i.awakeAndIdle(first, store.Agent{ID: oldest.AgentID, Harness: "opencode"})
+	other := i.awakeAndIdle(first, store.Agent{ID: oldest.AgentID})
 	i.service.Room(2)
 	turn := i.send(first, i.session(store.Agent{}), "needs a worker")
 	i.service.Slow(true)
@@ -288,6 +284,11 @@ func TestWhoMayWaitForALargeSandbox(t *testing.T) {
 	t.Parallel()
 	i := install(t)
 	smaller, larger := i.sized()
+	// What another space has by the name is not what the agent runs in.
+	another := storetest.Space(t, i.store, "another")
+	storetest.Put(t, i.store, store.LockedSpace.PutSandbox, store.Sandbox{
+		Space: another.ID, Definition: store.Definition{Name: "opencode", Image: opencode.Image, Size: store.Size(large)},
+	})
 	i.service.Pool(large)
 	d, _ := i.supervisor()
 	works := func() store.Turn {
@@ -372,7 +373,10 @@ func TestRoomBesideThoseWhoWait(t *testing.T) {
 		return sandbox.Worker{Name: name, Total: sandbox.Room{Sandboxes: 10, CPU: 4000, Memory: 4 * gib}}
 	}
 	on := func(worker string, n int) []store.Occupant {
-		return slices.Repeat([]store.Occupant{{Harness: "opencode", Size: store.Size(small), Worker: worker}}, n)
+		return slices.Repeat([]store.Occupant{{Size: store.Size(small), Worker: worker}}, n)
+	}
+	of := func(size sandbox.Size) store.Occupant {
+		return store.Occupant{Defined: store.Definition{Image: opencode.Image, Size: store.Size(size)}}
 	}
 	for _, c := range []struct {
 		name          string
@@ -386,12 +390,12 @@ func TestRoomBesideThoseWhoWait(t *testing.T) {
 		{"no place left", slices.Concat(on("a", 4), on("b", 4)), false, false},
 		{"one that is still to be placed", slices.Concat(on("a", 4), on("b", 3), on("", 1)), false, false},
 		{"one whose worker goes away", slices.Concat(on("a", 4), on("gone", 1)), true, false},
-		{"a new one of the large harness", []store.Occupant{{Harness: "large"}, {Harness: "opencode"}}, true, false},
+		{"a new one that is large", []store.Occupant{of(large), of(small)}, true, false},
 	} {
 		workers := []sandbox.Worker{worker("a"), worker("b")}
-		for harness, want := range map[string]bool{"opencode": c.small, "large": c.larger} {
-			if got := d.roomBeside(workers, store.Occupant{Harness: harness}, c.others); got != want {
-				t.Errorf("beside %s: room for %s %t, want %t", c.name, harness, got, want)
+		for size, want := range map[sandbox.Size]bool{small: c.small, large: c.larger} {
+			if got := d.roomBeside(workers, of(size), c.others); got != want {
+				t.Errorf("beside %s: room for one of %+v %t, want %t", c.name, size, got, want)
 			}
 		}
 	}
@@ -715,7 +719,7 @@ func TestClosedWorkspacesLeaveRoomAcrossSupervisors(t *testing.T) {
 	var sessions [4]uuid.UUID
 	for j := range sessions {
 		id := i.idle().ID
-		if _, _, err := a.create(ctx, id, atespace, "opencode", sandbox.Egress{}); err != nil {
+		if _, _, err := a.create(ctx, id, atespace, sandbox.Egress{}); err != nil {
 			t.Fatal(err)
 		}
 		sessions[j] = id

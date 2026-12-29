@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"iter"
 	"net"
@@ -115,16 +116,28 @@ type installation struct {
 	cli *v1.AuthClient
 }
 
-// install returns an installation without Supervisors, with the harnesses
+// The images of the built-in sandboxes.
+var (
+	opencodeImage = "registry.example.com/harness-opencode@sha256:" + strings.Repeat("0", 64)
+	codexImage    = "registry.example.com/harness-codex@sha256:" + strings.Repeat("1", 64)
+)
+
+// sandboxOf returns what defines a sandbox of the image and size in a request, with more
+// of its fields.
+func sandboxOf(image, cpu, memory string, more ...string) string {
+	return fmt.Sprintf(`{"image": %q, "resources": {"limits": {"cpu": %q, "memory": %q}}%s}`, image, cpu, memory, strings.Join(append([]string{""}, more...), ", "))
+}
+
+// install returns an installation without Supervisors, with the built-in sandboxes
 // opencode and codex. changes modify the default driver config.
 func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 	t.Helper()
 	database := storetest.New(t)
 	kept := objectstest.New(t)
 	config := driver.Config{
-		Harnesses: map[string]sandbox.Harness{
-			"opencode": {Image: "registry.example.com/harness-opencode@sha256:0123"},
-			"codex":    {Image: "registry.example.com/harness-codex@sha256:4567"},
+		Builtins: map[string]store.Definition{
+			"opencode": {Name: "opencode", Image: opencodeImage, Size: store.Size{CPU: 1500, Memory: 4 << 30}},
+			"codex":    {Name: "codex", Image: codexImage, Size: store.Size{CPU: 1500, Memory: 4 << 30}},
 		},
 		Hosts:           []sandbox.Host{{TLS: true, Name: "*", Port: 443}},
 		MaxStartup:      time.Minute,
@@ -361,8 +374,8 @@ func (s *supervisor) createAs(token, kind, body string) string {
 	return path
 }
 
-// agent puts an OpenCode agent of a new name with a-model of the provider
-// "models", and that provider with a key, and returns the agent's path as create
+// agent puts an agent of a new name in the sandbox "opencode" with a-model of the
+// provider "models", and that provider with a key, and returns the agent's path as create
 // does. fields are more fields of the agent, as JSON members, which may replace
 // those.
 func (s *supervisor) agent(fields ...string) string {
@@ -372,7 +385,7 @@ func (s *supervisor) agent(fields ...string) string {
 
 func (s *supervisor) agentAs(token string, fields ...string) string {
 	s.t.Helper()
-	body := `{"name": "agent-` + strings.ToLower(rand.Text()) + `", "harness": "opencode", "model": "a-model", "provider": "models"`
+	body := `{"name": "agent-` + strings.ToLower(rand.Text()) + `", "sandbox": "opencode", "model": "a-model", "provider": "models"`
 	for _, field := range fields {
 		body += ", " + field
 	}

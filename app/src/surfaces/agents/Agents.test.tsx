@@ -223,7 +223,7 @@ test("shows an agent: how much it is used, what runs it, and how to call it over
   expect(history.location.pathname).toBe("/s/platform/agents/reviewer");
   const fact = (name: string) =>
     within(agent).getByText(name).nextElementSibling!.textContent;
-  expect(fact("Harness")).toBe("codex");
+  expect(fact("Sandbox")).toBe("codex");
   expect(fact("Model")).toBe("gpt-5.2 · openai");
   expect(fact("MCP servers")).toBe("github, search");
   expect(fact("A2UI")).toBe("Off");
@@ -313,10 +313,13 @@ test("registers an agent with a model of a provider of its space, changes it and
   await user.click(
     within(form).getAllByRole("button", { name: "Remove the example" })[2]!,
   );
-  // Its harness, among the installation's, and its provider, among the
-  // space's, whose models are offered.
-  await user.click(within(form).getByRole("combobox", { name: "Harness" }));
-  await user.click(await screen.findByRole("option", { name: "opencode" }));
+  // Its sandbox and its provider, among the space's. The models of that are
+  // offered.
+  await user.click(within(form).getByRole("combobox", { name: "Sandbox" }));
+  expect(
+    (await screen.findAllByRole("option")).map((one) => one.textContent),
+  ).toEqual(["claude-code", "codex", "codex-large", "opencode"]);
+  await user.click(screen.getByRole("option", { name: "opencode" }));
   await user.click(
     within(form).getByRole("combobox", { name: "Model provider" }),
   );
@@ -364,7 +367,7 @@ test("registers an agent with a model of a provider of its space, changes it and
     "답장 초안을 써줘",
   ]);
 
-  // Its name and its harness do not change, and the rest does.
+  // Its name does not change, and the rest does.
   await user.click(within(agent).getByRole("link", { name: "Edit" }));
   const changing = await screen.findByRole("region", {
     name: "Dispute helper",
@@ -373,9 +376,8 @@ test("registers an agent with a model of a provider of its space, changes it and
     "/s/payments/agents/dispute-helper/edit",
   );
   expect(within(changing).queryByRole("textbox", { name: "Name" })).toBeNull();
-  expect(
-    within(changing).getByRole("combobox", { name: "Harness" }),
-  ).toHaveProperty("disabled", true);
+  await user.click(within(changing).getByRole("combobox", { name: "Sandbox" }));
+  await user.click(await screen.findByRole("option", { name: "codex-large" }));
   expect(
     within(changing)
       .getByRole("switch", { name: "A2UI" })
@@ -404,6 +406,7 @@ test("registers an agent with a model of a provider of its space, changes it and
   // Nothing else of it is lost.
   expect(kept()).toMatchObject({
     display_name: "Dispute helper 2",
+    sandbox: "codex-large",
     look,
     examples: ["Which disputes are open?", "답장 초안을 써줘"],
   });
@@ -452,14 +455,19 @@ test("takes a name that the space can have and has not, whatever people call the
   expect(history.location.pathname).toBe("/s/payments/agents/new");
 });
 
-test("marks the provider and the MCP servers of an agent that its space does not have", async () => {
+test("marks the sandbox, the provider and the MCP servers of an agent that its space does not have", async () => {
   const user = userEvent.setup();
   const agent = agents.find(({ name }) => name === "chargeback-writer")!;
-  Object.assign(agent, { provider: "gone", mcp_servers: ["stripe", "lost"] });
+  Object.assign(agent, {
+    sandbox: "former",
+    provider: "gone",
+    mcp_servers: ["stripe", "lost"],
+  });
   const { history } = open("/s/payments/agents/chargeback-writer");
   const page = await screen.findByRole("region", { name: "chargeback-writer" });
   const fact = (name: string) =>
     within(page).getByText(name).nextElementSibling!.textContent;
+  await waitFor(() => expect(fact("Sandbox")).toBe("former (missing)"));
   await waitFor(() =>
     expect(fact("Model")).toBe("claude-haiku-5-5 · gone (missing)"),
   );
@@ -547,8 +555,8 @@ test("orders and narrows agents, and starts a chat from the table", async () => 
   await user.click(within(column).getByRole("button"));
   expect(column.getAttribute("aria-sort")).toBeNull();
   expect(named(page)[0]).toBe("backend-engineer");
-  await user.click(list.getByRole("combobox", { name: "Filter by harness" }));
-  await user.click(await screen.findByRole("option", { name: "codex" }));
+  await user.click(list.getByRole("combobox", { name: "Filter by sandbox" }));
+  await user.click(await screen.findByRole("option", { name: "codex-large" }));
   await user.type(
     list.getByRole("textbox", { name: "Find an agent" }),
     "postgres",

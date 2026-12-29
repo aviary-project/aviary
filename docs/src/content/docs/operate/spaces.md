@@ -3,8 +3,8 @@ title: Spaces
 description: How to create the spaces that hold agents, or declare them with all that they hold as Kubernetes resources, who uses each, its secret stores, and what deleting one deletes.
 ---
 
-A space holds agents, model providers and MCP servers, and the sessions of
-its agents. Each space's sandboxes run in an
+A space holds agents, sandboxes, model providers and MCP servers, and the
+sessions of its agents. Its sessions run in an
 [Agent Substrate](https://github.com/agent-substrate/substrate) atespace of
 its own. An installation begins without a space.
 
@@ -52,7 +52,7 @@ metadata:
   name: reviewer
   namespace: team-a
 spec:
-  harness: codex
+  sandbox: codex
   provider: openai
   model: gpt-5.2
   instructions: |
@@ -68,7 +68,8 @@ A resource is `Ready` once the space holds it and what it names is there, and
 its status says why until then. The Space's condition `ContentReady` names the
 resources that are not ready.
 
-Changes need no restart: an agent has them from its sessions' next turns on.
+Changes need no restart: an agent has them from its sessions' next turns on, and
+another sandbox from the [next time they wake](./upgrades.md#sandboxes).
 What you delete goes at once, whoever uses it, and is back as soon as you
 declare it again. Conversations are not:
 
@@ -84,8 +85,7 @@ or annotate them with `kustomize.toolkit.fluxcd.io/prune: disabled` for Flux.
 
 What a resource declares is changed only through the resource. What you
 register by hand in a declared space stays beside it, and a resource takes over
-what has its name, an agent with its conversations unless its harness is
-another.
+what has its name, an agent with its conversations.
 
 Kubernetes RBAC decides who may declare what, not Aviary: a platform team can
 keep Spaces and Members to itself, and let a team declare the rest in its
@@ -97,7 +97,7 @@ conversations, so give that only to the installation's administrators.
 
 `editable` in a Space names the kinds that people may still register and
 change by hand in the space. Here, only resources change its members, secret
-stores, providers and MCP servers:
+stores, providers, MCP servers and sandboxes:
 
 ```yaml
 spec:
@@ -213,18 +213,19 @@ space's secret.
 
 ## What is in a space
 
-Providers, MCP servers and agents are registered in a space, by names of
-their own there: the path names it in the API, and `--space` in the `aviary`
-command, which takes `default` without it. An agent names the provider and the
-MCP servers that it uses, and its turns look them up in its space.
+Providers, MCP servers, [sandboxes](../use/agents.md#sandboxes) and agents
+are registered in a space, by names of their own there: the path names it in the
+API, and `--space` in the `aviary` command, which takes `default` without it. An
+agent names the sandbox, the provider and the MCP servers that it uses, and its
+turns look them up in its space.
 
 ## Deleting a space
 
 `aviary spaces delete` deletes a space, and deleting its Space or its
 namespace deletes a declared one. Everything in it goes: the Supervisors
 cancel the running turns, end the sessions and delete their sandboxes,
-delete the agents, providers and MCP servers, revoke the keys, and then delete
-the atespace.
+delete the agents, sandboxes, providers and MCP servers, revoke the keys, and
+then delete the atespace.
 This cannot be undone.
 
 In a new cluster that continues with the database of another, the spaces

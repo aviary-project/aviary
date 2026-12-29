@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { CornerDownRight } from "lucide-react";
 import { Fragment, memo, useMemo, useState } from "react";
 import type { ActionPayload } from "@a2ui/web_core";
@@ -72,6 +73,7 @@ export const TurnView = memo(function TurnView({
   onAgain,
   reviewed = false,
   onReview,
+  toSandbox,
   subagents = none,
   calls = none,
   onWork,
@@ -110,6 +112,8 @@ export const TurnView = memo(function TurnView({
   onAgain?: (turn: Turn) => Promise<void>;
   reviewed?: boolean;
   onReview?: (turn: string) => void;
+  // The agent whose sandbox the person can change.
+  toSandbox?: string;
   subagents?: readonly SubagentWork[];
   calls?: readonly Call[];
   onWork?: (work: string) => void;
@@ -373,6 +377,7 @@ export const TurnView = memo(function TurnView({
           stoppedBy={stoppedBy}
           answers={onAnswer !== undefined}
           onAgain={cutsInput(turn) ? undefined : onAgain}
+          toSandbox={toSandbox}
         />
         {!goesOn &&
           turn.state === "completed" &&
@@ -398,18 +403,28 @@ export const TurnView = memo(function TurnView({
   );
 });
 
+// Why turns fail that another sandbox, or this one put right, can help.
+const ofSandbox = new Set([
+  "sandbox_undefined",
+  "sandbox_failed",
+  "resume_failed",
+  "out_of_memory",
+]);
+
 function Outcome({
   turn,
   bird,
   stoppedBy,
   answers,
   onAgain,
+  toSandbox,
 }: {
   turn: Turn;
   bird: string;
   stoppedBy?: string;
   answers: boolean;
   onAgain?: (turn: Turn) => Promise<void>;
+  toSandbox?: string;
 }) {
   const notice = [
     turn.execution && executionNotice[turn.execution],
@@ -440,6 +455,18 @@ function Outcome({
           <Dot state="failed" />
           <span>
             {turn.failure?.message ?? turn.failure?.reason ?? "Failed"}
+            {toSandbox && ofSandbox.has(turn.failure?.reason ?? "") && (
+              <>
+                {" "}
+                <Link
+                  from="/s/$space"
+                  to="/s/$space/agents/$agent/edit"
+                  params={(params) => ({ ...params, agent: toSandbox })}
+                >
+                  Change sandbox
+                </Link>
+              </>
+            )}
           </span>
           {turn.execution !== "unknown" && (
             <Again turn={turn} onAgain={onAgain} />

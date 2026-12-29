@@ -62,7 +62,7 @@ behind this, and follows a message from a client to the sandbox and back.
   turn, session, agent, space and user that it is for.
 - **A person in the loop.** When a harness asks a person for permission,
   the turn waits for the answer while its sandbox sleeps.
-- **Spaces and sign-in.** Agents, providers and MCP servers live in
+- **Spaces and sign-in.** Agents, sandboxes, providers and MCP servers live in
   [spaces](docs/src/content/docs/operate/spaces.md). Callers
   [sign in](docs/src/content/docs/operate/sign-in.md) with your identity
   provider's tokens, whose groups give them roles in spaces, and each turn
@@ -81,7 +81,7 @@ behind this, and follows a message from a client to the sandbox and back.
 ```sh
 make cluster-up images deploy cli
 .out/aviary providers create models --url https://api.openai.com/v1 --api-key-file ~/openai.key
-.out/aviary agents create helper --harness opencode --provider models --model gpt-5.2
+.out/aviary agents create helper --sandbox opencode --provider models --model gpt-5.2
 .out/aviary chat helper
 ```
 

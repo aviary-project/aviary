@@ -172,6 +172,7 @@ type SpaceEvent struct {
 	Agent     *v1.Agent
 	Provider  *v1.Provider
 	McpServer *v1.McpServer
+	Sandbox   *v1.Sandbox
 	Session   *v1.Session
 	Deleted   *v1.Deleted
 }
@@ -199,6 +200,9 @@ func (e *SpaceEvents) Next() (SpaceEvent, error) {
 		case "mcp_server":
 			event.McpServer = &v1.McpServer{}
 			into = event.McpServer
+		case "sandbox":
+			event.Sandbox = &v1.Sandbox{}
+			into = event.Sandbox
 		case "session":
 			event.Session = &v1.Session{}
 			into = event.Session

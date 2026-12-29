@@ -11,9 +11,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
-	"k8s.io/apimachinery/pkg/api/resource"
-
-	corev1 "k8s.io/api/core/v1"
 )
 
 // cut fails the call if it is the one that is to be cut short: after it is done, as when
@@ -88,41 +85,27 @@ func (c *control) UpdateActor(_ context.Context, request *ateapi.UpdateActorRequ
 	return proto.CloneOf(actor), err
 }
 
-// configured returns a client for the same Substrate whose harnesses and runner are
-// changed.
-func (c *Client) configured(t *testing.T, change func(*Harness, *Settings)) *Client {
-	t.Helper()
-	settings := c.settings
-	settings.Harnesses = map[string]Harness{}
-	for name, harness := range c.settings.Harnesses {
-		harness.Resources.Limits = harness.Resources.Limits.DeepCopy()
-		change(&harness, &settings)
-		settings.Harnesses[name] = harness
-	}
-	next := &Client{settings: settings, control: c.control, templates: map[string]*ateapi.ActorTemplate{}, made: map[string]bool{}}
-	for name, harness := range settings.Harnesses {
-		template, err := next.template(name, harness)
-		if err != nil {
-			t.Fatal(err)
-		}
-		next.templates[name] = template
-	}
-	return next
-}
-
 const otherDigest = "@sha256:1111111111111111111111111111111111111111111111111111111111111111"
 
-var changes = map[string]func(*Harness, *Settings){
-	"the size":   func(h *Harness, _ *Settings) { h.Resources.Limits[corev1.ResourceMemory] = resource.MustParse("8Gi") },
-	"the image":  func(h *Harness, _ *Settings) { h.Image = "registry.example.com/opencode" + otherDigest },
-	"the runner": func(_ *Harness, s *Settings) { s.Runner = "registry.example.com/runner" + otherDigest },
-	"all at once": func(h *Harness, s *Settings) {
-		h.Resources.Limits[corev1.ResourceMemory] = resource.MustParse("8Gi")
-		h.Image, s.Runner = "registry.example.com/opencode"+otherDigest, "registry.example.com/runner"+otherDigest
+var changes = map[string]func(*Definition, *Settings){
+	"the size":   func(of *Definition, _ *Settings) { of.Size.Memory *= 2 },
+	"the image":  func(of *Definition, _ *Settings) { of.Image = "registry.example.com/opencode" + otherDigest },
+	"the runner": func(_ *Definition, s *Settings) { s.Runner = "registry.example.com/runner" + otherDigest },
+	"all at once": func(of *Definition, s *Settings) {
+		of.Image, of.Size.Memory = "registry.example.com/another"+otherDigest, 2*of.Size.Memory
+		s.Runner = "registry.example.com/runner" + otherDigest
 	},
 }
 
-// A sleeping sandbox gets the template that its harness has now, whatever has changed,
+// changed returns a client for the same Substrate, and a definition, after a change of the
+// installation's settings or of what was defined.
+func (c *Client) changed(of Definition, change func(*Definition, *Settings)) (*Client, Definition) {
+	settings := c.settings
+	change(&of, &settings)
+	return &Client{settings: settings, control: c.control, made: map[string]bool{}}, of
+}
+
+// A sleeping sandbox gets the template of what it is defined as now, whatever has changed,
 // and wherever an earlier attempt was cut short.
 func TestRetemplate(t *testing.T) {
 	for what, change := range changes {
@@ -133,14 +116,14 @@ func TestRetemplate(t *testing.T) {
 					t.Fatal(err)
 				}
 				session := uuid.New()
-				uid, err := former.Create(ctx, Request{Session: session, Atespace: space, Harness: "opencode"})
+				uid, err := former.Create(ctx, Request{Session: session, Atespace: space, Definition: opencode})
 				if err != nil {
 					t.Fatal(err)
 				}
 				id := ID(space, session)
-				c := former.configured(t, change)
-				want := c.Template("opencode")
-				if want == former.Template("opencode") {
+				c, defined := former.changed(opencode, change)
+				want := c.Template(defined)
+				if want == former.Template(opencode) {
 					t.Fatalf("%s makes no difference to the template", what)
 				}
 				api.changes = 0
@@ -149,17 +132,17 @@ func TestRetemplate(t *testing.T) {
 				} else {
 					api.cutBefore = at
 				}
-				seen, err := c.Retemplate(ctx, look(t, c, id), "opencode")
+				seen, err := c.Retemplate(ctx, look(t, c, id), defined)
 				if err != nil {
 					if at == 0 {
 						t.Fatalf("%s: %v", what, err)
 					}
 					// Until it is over the sandbox has its former template, or waits on the bridge.
 					between := look(t, c, id)
-					if between.Template != former.Template("opencode") && between.Template != want && !between.Halfway {
+					if between.Template != former.Template(opencode) && between.Template != want && !between.Halfway {
 						t.Errorf("%s, cut at %d: left with %q", what, at, between.Template)
 					}
-					if seen, err = c.Retemplate(ctx, between, "opencode"); err != nil {
+					if seen, err = c.Retemplate(ctx, between, defined); err != nil {
 						t.Errorf("%s, cut at %d: again: %v", what, at, err)
 					}
 				}
@@ -183,17 +166,17 @@ func TestBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := uuid.New()
-	if _, err := former.Create(ctx, Request{Session: session, Atespace: space, Harness: "opencode"}); err != nil {
+	if _, err := former.Create(ctx, Request{Session: session, Atespace: space, Definition: opencode}); err != nil {
 		t.Fatal(err)
 	}
 	// Another client is about to delete the bridge as well.
 	api.remove = status.Error(codes.Aborted, "another operation is in progress for this template")
-	c := former.configured(t, changes["the runner"])
-	if _, err := c.Retemplate(ctx, look(t, former, ID(space, session)), "opencode"); !errors.Is(err, ErrOperating) {
+	c, _ := former.changed(opencode, changes["the runner"])
+	if _, err := c.Retemplate(ctx, look(t, former, ID(space, session)), opencode); !errors.Is(err, ErrOperating) {
 		t.Fatal("on the bridge that another client deletes:", err)
 	}
 	seen := look(t, former, ID(space, session))
-	if !seen.Halfway || seen.Template == former.Template("opencode") {
+	if !seen.Halfway || seen.Template == former.Template(opencode) {
 		t.Fatalf("left with %+v, want it on the bridge", seen)
 	}
 	if _, err := former.Resume(ctx, seen.Name); !errors.Is(err, ErrNoWorker) {
@@ -201,27 +184,27 @@ func TestBridge(t *testing.T) {
 	}
 }
 
-// The sandboxes of a harness share its template, which stays when one of them leaves it,
-// whatever the harness is called.
+// Sandboxes that are defined the same share a template, which stays when one of them leaves
+// it, whatever it is called.
 func TestFormerTemplateStays(t *testing.T) {
 	for _, name := range []string{"opencode", "bridge", "a-bridge"} {
-		base, api := served(t)
-		base.settings.Harnesses = map[string]Harness{name: base.settings.Harnesses["opencode"]}
-		former := base.configured(t, func(*Harness, *Settings) {})
+		former, api := served(t)
 		if err := former.CreateAtespace(ctx, space); err != nil {
 			t.Fatal(err)
 		}
+		named := opencode
+		named.Image = "registry.example.com/" + name + "@sha256:0123"
 		session := uuid.New()
-		if _, err := former.Create(ctx, Request{Session: session, Atespace: space, Harness: name}); err != nil {
+		if _, err := former.Create(ctx, Request{Session: session, Atespace: space, Definition: named}); err != nil {
 			t.Fatal(err)
 		}
 		seen := look(t, former, ID(space, session))
-		c := former.configured(t, changes["the runner"])
-		moved, err := c.Retemplate(ctx, seen, name)
-		if err != nil || seen.Halfway || moved.Halfway || moved.Template != c.Template(name) {
+		c, _ := former.changed(named, changes["the runner"])
+		moved, err := c.Retemplate(ctx, seen, named)
+		if err != nil || seen.Halfway || moved.Halfway || moved.Template != c.Template(named) {
 			t.Errorf("%s: from %+v to %+v, %v", name, seen, moved, err)
 		}
-		if api.templates[former.Template(name)] == nil {
+		if api.templates[former.Template(named)] == nil {
 			t.Errorf("%s: the template of its other sandboxes is gone", name)
 		}
 	}
@@ -244,49 +227,49 @@ func TestRetemplateLeavesAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := uuid.New()
-	if _, err := former.Create(ctx, Request{Session: session, Atespace: space, Harness: "opencode"}); err != nil {
+	if _, err := former.Create(ctx, Request{Session: session, Atespace: space, Definition: opencode}); err != nil {
 		t.Fatal(err)
 	}
-	id, had := ID(space, session), former.Template("opencode")
-	c := former.configured(t, changes["the runner"])
+	id, had := ID(space, session), former.Template(opencode)
+	c, _ := former.changed(opencode, changes["the runner"])
 	asleep := look(t, c, id)
 	awake, err := c.Resume(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Retemplate(ctx, awake, "opencode"); !errors.Is(err, ErrOperating) {
+	if _, err := c.Retemplate(ctx, awake, opencode); !errors.Is(err, ErrOperating) {
 		t.Errorf("awake: %v, want ErrOperating", err)
 	}
 	if _, err := c.Suspend(ctx, id, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Retemplate(ctx, asleep, "opencode"); !errors.Is(err, ErrOperating) || look(t, c, id).Template != had {
+	if _, err := c.Retemplate(ctx, asleep, opencode); !errors.Is(err, ErrOperating) || look(t, c, id).Template != had {
 		t.Errorf("asleep again: %v, want ErrOperating", err)
 	}
 	another := look(t, c, id)
 	another.UID = uuid.NewString()
-	if _, err := c.Retemplate(ctx, another, "opencode"); !errors.Is(err, ErrOperating) || look(t, c, id).Template != had {
+	if _, err := c.Retemplate(ctx, another, opencode); !errors.Is(err, ErrOperating) || look(t, c, id).Template != had {
 		t.Errorf("another of the same name: %v, want ErrOperating", err)
 	}
+	kept := proto.CloneOf(api.templates[had])
 	api.templates[had].Containers[0].VolumeMounts[0].MountPath = "/somewhere/else"
-	if seen, err := c.Retemplate(ctx, look(t, c, id), "opencode"); err != nil || seen.Template != had {
+	if seen, err := c.Retemplate(ctx, look(t, c, id), opencode); err != nil || seen.Template != had {
 		t.Errorf("with another home: %q, %v, want it to stay with %s", seen.Template, err, had)
 	}
 	if len(api.templates) != 2 {
 		t.Errorf("%d templates, want the former and the present one", len(api.templates))
 	}
-	api.templates[had] = proto.CloneOf(former.templates["opencode"])
+	api.templates[had] = kept
 	api.elsewhere = true
-	if seen, err := c.Retemplate(ctx, look(t, c, id), "opencode"); err != nil || seen.Template != had || seen.Halfway {
+	if seen, err := c.Retemplate(ctx, look(t, c, id), opencode); err != nil || seen.Template != had || seen.Halfway {
 		t.Errorf("with snapshots elsewhere: %+v, %v, want it to stay with %s", seen, err, had)
 	}
 	api.actors["session-"+session.String()].WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{nowhere: "true"}}
-	if seen, err := c.Retemplate(ctx, look(t, c, id), "opencode"); err != nil || seen.Template != had || seen.Halfway {
+	if seen, err := c.Retemplate(ctx, look(t, c, id), opencode); err != nil || seen.Template != had || seen.Halfway {
 		t.Errorf("after it was given up on: %+v, %v, want it to stay with %s and wake", seen, err, had)
 	}
 	api.actors["session-"+session.String()].WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{nowhere: "true"}}
-	delete(c.templates, "opencode")
-	if seen, err := c.Retemplate(ctx, look(t, c, id), "opencode"); err != nil || seen.Template != had || seen.Halfway {
-		t.Errorf("once its harness is gone: %+v, %v, want it to stay with %s and wake", seen, err, had)
+	if seen, err := c.Retemplate(ctx, look(t, c, id), Definition{}); err != nil || seen.Template != had || seen.Halfway {
+		t.Errorf("once it is no longer defined: %+v, %v, want it to stay with %s and wake", seen, err, had)
 	}
 }

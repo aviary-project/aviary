@@ -197,7 +197,7 @@ func crashAt(t *testing.T, point string) {
 	r := &crashRunner{target: i.service.Runners.Runner(name), point: point, t: t, resolved: make(chan struct{})}
 	next := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	turn := i.send(next, session, "once")
-	if _, _, err := next.create(ctx, session.ID, atespace, "opencode", sandbox.Egress{}); err != nil {
+	if _, _, err := next.create(ctx, session.ID, atespace, sandbox.Egress{}); err != nil {
 		t.Fatal(err)
 	}
 	actor, err := i.service.Resume(ctx, name)

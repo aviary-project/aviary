@@ -103,8 +103,8 @@ func root() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "aviary",
 		Short: "Register the agents of an Aviary installation, and talk to them",
-		Long: `aviary registers the model providers, MCP servers and agents of an Aviary
-installation, lists their sessions and talks to the agents.
+		Long: `aviary registers the model providers, MCP servers, sandboxes and agents of an
+Aviary installation, lists their sessions and talks to the agents.
 
 It reaches the API at --server or $AVIARY_SERVER. Without either, it forwards
 a local port to the Supervisors of the cluster that the kubeconfig names, as
@@ -142,7 +142,7 @@ What is registered has a name in a space. The commands work in the space that
 	flags.StringVarP(&o.output, "output", "o", "table", "output format: table, json or yaml")
 	flags.StringVar(&o.space, "space", "", "the space to work in (default $AVIARY_SPACE, or default)")
 	command.AddCommand(
-		harnessesCommand(o), spacesCommand(o), membersCommand(o), keysCommand(o), secretStoresCommand(o), providersCommand(o), mcpCommand(o),
+		spacesCommand(o), membersCommand(o), keysCommand(o), secretStoresCommand(o), providersCommand(o), mcpCommand(o), sandboxesCommand(o),
 		agentsCommand(o), auditCommand(o), sessionsCommand(o), chatCommand(o), shellCommand(o), cpCommand(o), tuiCommand(o), loginCommand(o), logoutCommand(o),
 		whoamiCommand(o), tokensCommand(o),
 	)
