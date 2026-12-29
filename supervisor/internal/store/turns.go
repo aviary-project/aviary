@@ -585,8 +585,6 @@ func (s *Store) DispatchedTurns(ctx context.Context) ([]DispatchedTurn, error) {
 
 // UnfinishedTurn is a turn that has not ended, as the state metrics count it.
 type UnfinishedTurn struct {
-	// Harness is the harness of the session's agent.
-	Harness string
 	// State is TurnQueued, TurnDispatching or TurnRunning.
 	State string
 	// Started reports whether the turn has started: its harness was ready for
@@ -610,8 +608,7 @@ func (s *Store) UnfinishedTurns(ctx context.Context) ([]UnfinishedTurn, error) {
 	turns := make([]UnfinishedTurn, len(rows))
 	for i, row := range rows {
 		turns[i] = UnfinishedTurn{
-			Harness: row.Harness, State: row.State, Started: row.Started, Waiting: row.Waiting,
-			Quarantined: row.Quarantined, Age: seconds(row.Age),
+			State: row.State, Started: row.Started, Waiting: row.Waiting, Quarantined: row.Quarantined, Age: seconds(row.Age),
 		}
 	}
 	return turns, nil
@@ -624,8 +621,8 @@ type FollowedTurn struct {
 	Checkpoint TurnCheckpoint
 	Clock      TurnClock
 	AgentID    uuid.UUID
-	// Harness is that of the session's agent.
-	Harness string
+	// Harness is that of the session's agent, and Space the name of its space.
+	Harness, Space string
 	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox      string
 	SandboxUID   string
@@ -666,7 +663,7 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 	}
 	followed := FollowedTurn{Clock: clockOf(row.Turn),
 		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount)),
-		Turn:       turn, AgentID: row.AgentID, Harness: row.Harness,
+		Turn:       turn, AgentID: row.AgentID, Harness: row.Harness, Space: row.Space,
 		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
 		SandboxSize: Size{row.SandboxCpu, row.SandboxMemory},
 	}
@@ -878,16 +875,6 @@ func (s *Store) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (origin 
 		origin.Owner, origin.Identity, origin.Key = row.OwnerID, Identity{Issuer: row.Issuer, Subject: row.Subject}, row.KeyName
 	}
 	return origin, row.Held, nil
-}
-
-// TurnHarness returns the harness of the turn's agent, or ErrNotFound if
-// there is no such turn.
-func (s *Store) TurnHarness(ctx context.Context, turnID uuid.UUID) (string, error) {
-	harness, err := s.queries.GetTurnHarness(ctx, turnID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrNotFound
-	}
-	return harness, err
 }
 
 // Waited returns how long the turn has waited for people in all, including

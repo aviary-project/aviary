@@ -118,7 +118,8 @@ func installation(t *testing.T) {
 	for _, harness := range harnesses {
 		t.Run(harness, func(t *testing.T) {
 			t.Parallel()
-			c := talk(t, agentOf(t, harness))
+			agent := agentOf(t, harness)
+			c := talk(t, agent)
 			before := metrics(t, "supervisor")
 			for deadline := time.Now().Add(5 * time.Minute); ; {
 				last := c.end(c.send("say ready").ID)
@@ -131,14 +132,22 @@ func installation(t *testing.T) {
 				t.Logf("a %s turn ended as %s %v; retrying", harness, last.State, last.Failure)
 			}
 
-			ended := `aviary_turns_ended_total{harness="` + harness + `",reason="",state="completed"}`
-			generated := `aviary_turn_generated_bytes_sum{harness="` + harness + `",state="completed"}`
-			eventually(t, soon, "the Supervisors did not report the completed turn and its output", func() bool {
+			const ended, generated = `aviary_turns_ended_total{reason="",state="completed"}`, `aviary_turn_generated_bytes_sum{state="completed"}`
+			started := `aviary_turn_startup_duration_seconds_count{sandbox="` + harness + `",space="default"}`
+			eventually(t, soon, "the Supervisors did not report the completed turn, its output and its start", func() bool {
 				after := metrics(t, "supervisor")
-				return total(after, ended) > total(before, ended) && total(after, generated) > total(before, generated)
+				return total(after, ended) > total(before, ended) && total(after, generated) > total(before, generated) && total(after, started) > total(before, started)
 			})
-			if total(metrics(t, "state-metrics"), `aviary_sandboxes{state="awake"}`) == 0 {
+			state := metrics(t, "state-metrics")
+			if total(state, `aviary_sandboxes{state="awake"}`) == 0 {
 				t.Error("no awake sandbox reported")
+			}
+			// One pod tells what the sandbox takes of its worker, and others how large
+			// that worker is.
+			_, takes, _ := strings.Cut(state, `aviary_awake_sandbox_cpu_cores{agent="`+path.Base(agent)+`",sandbox="`+harness+`",space="default",worker="`)
+			worker, _, _ := strings.Cut(takes, `"`)
+			if total(metrics(t, "supervisor"), `aviary_worker_cpu_cores{worker="`+worker+`"}`) == 0 {
+				t.Errorf("the sandbox takes CPU of the worker %q, which no Supervisor knows", worker)
 			}
 		})
 	}

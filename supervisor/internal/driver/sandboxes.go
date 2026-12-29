@@ -459,7 +459,11 @@ func (d *Driver) revert(ctx context.Context, sessionID uuid.UUID, crashed sandbo
 	if err != nil {
 		return err
 	}
-	d.metrics.Crashed(crashed.OutOfMemory())
+	if name, err := d.store.SandboxNameOf(ctx, sessionID); err != nil {
+		slog.ErrorContext(ctx, "read the name of a crashed sandbox", "session", sessionID, "error", err)
+	} else {
+		d.metrics.Crashed(name, crashed.OutOfMemory())
+	}
 	slog.WarnContext(ctx, "crashed sandbox reverted to its last snapshot", "session", sessionID, "sandbox", crashed.Name, "crash", crashed.Message)
 	return d.recordSandbox(ctx, sessionID, crashed.UID, seen)
 }

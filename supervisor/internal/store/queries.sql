@@ -166,6 +166,30 @@ where id = @id and sandbox_uid = @uid::text and sandbox_version < @version::bigi
 update sessions set sandbox_state = 'lost', sandbox_worker = ''
 where id = @id and sandbox_uid = @uid::text and sandbox_state <> 'lost';
 
+-- name: AwakeSandboxes :many
+-- Tells what the awake sandboxes take of the workers, by agent. Those of deleted
+-- agents count to the one that has their name now.
+select spaces.name as space, agents.name as agent, agents.harness, sessions.sandbox_worker as worker, count(*) as sandboxes,
+       sum(sessions.sandbox_cpu)::bigint as cpu, sum(sessions.sandbox_memory)::bigint as memory
+from sessions
+join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
+where sessions.sandbox is not null and sessions.sandbox_state = 'awake' and sessions.ended_at is null
+group by spaces.name, agents.name, agents.harness, sessions.sandbox_worker;
+
+-- name: SandboxNames :many
+select distinct spaces.name as space, agents.harness
+from agents
+join spaces on spaces.id = agents.space_id
+where agents.deleted_at is null;
+
+-- name: SandboxNameOf :one
+select spaces.name as space, agents.harness
+from sessions
+join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
+where sessions.id = @id;
+
 -- name: CountSandboxes :many
 -- Counts the sandboxes of the sessions that have not ended, by state.
 select sandbox_state as state, count(*) as sandboxes from sessions
@@ -1186,13 +1210,6 @@ from (
 where position = 1 or item_seq <= (@last_items::int[])[array_position(@turn_ids::uuid[], turn_id)]
 order by turn_id, position;
 
--- name: GetTurnHarness :one
-select agents.harness
-from turns
-join sessions on sessions.id = turns.session_id
-join agents on agents.id = sessions.agent_id
-where turns.id = @id;
-
 -- name: CountQueuedTurns :one
 select count(*) as total,
        count(*) filter (where sender_id = @sender_id) as by_sender
@@ -1500,17 +1517,15 @@ where turns.ended_at is null and turns.state in ('dispatching', 'running');
 -- name: ListUnfinishedTurns :many
 -- Lists the turns that have not ended. age is the seconds since the turn left
 -- the queue or, for a queued turn, since its message.
-select agents.harness, turns.state, (turns.started_at is not null)::boolean as started,
+select turns.state, (turns.started_at is not null)::boolean as started,
        (turns.waiting_since is not null and turns.cancel_requested_at is null and turns.failure_reason is null)::boolean as waiting,
        (turns.failure_reason is not null and turns.control_deadline <= now())::boolean as quarantined,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as age
 from turns
-join sessions on sessions.id = turns.session_id
-join agents on agents.id = sessions.agent_id
 where turns.ended_at is null;
 
 -- name: FollowedTurn :one
-select sqlc.embed(turns), agents.id as agent_id, agents.harness,
+select sqlc.embed(turns), agents.id as agent_id, agents.harness, spaces.name as space,
        coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
        sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_cpu, sessions.sandbox_memory, spaces.atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,

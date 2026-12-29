@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -200,13 +199,8 @@ func Run(ctx context.Context, args []string) error {
 	return errors.New("usage: aviary-supervisor [migrate [<version>] | state-metrics | master-key]")
 }
 
-// serveState serves the state metrics, which need the database and the names
-// of the harnesses.
+// serveState serves the state metrics, which need only the database.
 func serveState(ctx context.Context, stop context.CancelCauseFunc, database string) error {
-	configured, err := harnessSettings()
-	if err != nil {
-		return err
-	}
 	st, err := store.Open(ctx, database)
 	if err != nil {
 		return err
@@ -216,13 +210,13 @@ func serveState(ctx context.Context, stop context.CancelCauseFunc, database stri
 	if err != nil {
 		return err
 	}
-	return serveStateOn(ctx, stop, on, st, slices.Sorted(maps.Keys(configured)))
+	return serveStateOn(ctx, stop, on, st)
 }
 
 // serveStateOn serves the state metrics on the listener until ctx is done.
-func serveStateOn(ctx context.Context, stop context.CancelCauseFunc, on net.Listener, st *store.Store, harnesses []string) error {
+func serveStateOn(ctx context.Context, stop context.CancelCauseFunc, on net.Listener, st *store.Store) error {
 	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", metrics.NewState(st, harnesses).Handler())
+	mux.Handle("GET /metrics", metrics.NewState(st).Handler())
 	server := newHTTPServer(mux)
 	failed := make(chan error, 1)
 	var serving sync.WaitGroup
@@ -483,8 +477,9 @@ type sandboxes interface {
 // are nil if the installation has no encryption key.
 func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *store.Store, ev *events.Streams, sandboxes sandboxes, config driver.Config,
 	address string, secured *tls.Config, callers api.Callers, making spaceSettings, keys *secret.Keys, reach *http.Client) error {
-	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
+	m := metrics.New(st.SandboxNames)
 	m.DatabaseWait(st.DatabaseWait)
+	m.Workers(sandboxes.Workers)
 	config.MayStart = api.MayStart(st, callers)
 	dr := driver.New(config, sandboxes, st, ev, m)
 	registry := spaces.New(st, sandboxes, dr, spacesEvery)

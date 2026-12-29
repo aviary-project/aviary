@@ -12,8 +12,9 @@ For Agent Substrate, scrape `/metrics` on the `prometheus` or `metrics`
 port of each component in `ate-system`.
 
 The Grafana dashboard in `deploy/grafana/aviary.json` charts Aviary's
-metrics: the queue, turns by state and reason, latencies, approvals, tokens,
-sandboxes, and the Supervisors' runtime. The dashboard in
+metrics: what the sandboxes of each agent take of the workers, the queue,
+turns by state and reason, latencies, approvals, tokens, and the
+Supervisors' runtime. The dashboard in
 `deploy/grafana/substrate.json` charts Substrate's: its workers and their
 placement, actors and their snapshots, the store, the router and the egress
 gateway. Both can be imported into any Grafana with a Prometheus data

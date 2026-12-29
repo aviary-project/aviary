@@ -62,7 +62,7 @@ func (d *Driver) run(ctx context.Context, f *follower) {
 		}
 		return
 	}
-	defer d.metrics.Following(turn.Harness)()
+	defer d.metrics.Following()()
 	r := &run{turn: turn, follower: f, givenUp: turn.Failure}
 	if r.givenUp == nil {
 		result, err := d.track(ctx, r)

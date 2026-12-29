@@ -139,7 +139,7 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 			return turn, again, err
 		}
 		answer.Message, answer.By = sent, by
-		if err := h.driver.Answer(ctx, turn.ID, agentOf(ctx).Harness, *target, answer); err != nil {
+		if err := h.driver.Answer(ctx, turn.ID, *target, answer); err != nil {
 			return store.Turn{}, nil, answerError(err)
 		}
 	}

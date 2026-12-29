@@ -458,7 +458,7 @@ func TestDispatchRecordsQueueTime(t *testing.T) {
 	wait := followed.Clock.Dispatched.Sub(turn.CreatedAt)
 	reply := httptest.NewRecorder()
 	d.metrics.Handler().ServeHTTP(reply, httptest.NewRequest("GET", "/", nil))
-	want := `aviary_turn_queue_duration_seconds_sum{harness="opencode"} ` + strconv.FormatFloat(wait.Seconds(), 'g', -1, 64)
+	want := `aviary_turn_queue_duration_seconds_sum ` + strconv.FormatFloat(wait.Seconds(), 'g', -1, 64)
 	if !strings.Contains(reply.Body.String(), want+"\n") {
 		t.Errorf("queue time should include placement, want %s", want)
 	}

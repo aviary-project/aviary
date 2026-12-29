@@ -35,8 +35,6 @@ spec:
           args: ["state-metrics"]
           env:
             {{- include "aviary.databaseEnv" . | nindent 12 }}
-            - name: AVIARY_HARNESSES
-              value: {{ include "aviary.harnesses" . | quote }}
           ports:
             - name: metrics
               containerPort: 9092

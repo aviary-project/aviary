@@ -14,12 +14,13 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// readTimeout limits how long a scrape waits for the store.
+// readTimeout limits how long a scrape waits for what it reads.
 const readTimeout = 8 * time.Second
 
 // Counts is what State reads from the store.
 type Counts interface {
 	SandboxCounts(ctx context.Context) (map[string]int, error)
+	AwakeSandboxes(ctx context.Context) ([]store.AwakeSandboxes, error)
 	UnfinishedTurns(ctx context.Context) ([]store.UnfinishedTurn, error)
 }
 
@@ -31,23 +32,29 @@ type State struct {
 	registry *prometheus.Registry
 }
 
-// NewState returns a State that reads counts. It reports every series of the
-// harnesses, including those without turns.
-func NewState(counts Counts, harnesses []string) *State {
+// NewState returns a State that reads counts.
+func NewState(counts Counts) *State {
 	registry := prometheus.NewRegistry()
+	taken := []string{"space", "agent", "sandbox", "worker"}
 	registry.MustRegister(
 		sandboxes{counts: counts, desc: prometheus.NewDesc(
 			"aviary_sandboxes", "Number of sandboxes of sessions that have not ended, by state.", []string{"state"}, nil,
 		)},
+		awake{
+			counts: counts,
+			count:  prometheus.NewDesc("aviary_awake_sandboxes", "Number of awake sandboxes, by their agent and the pod of their worker.", taken, nil),
+			cpu:    prometheus.NewDesc("aviary_awake_sandbox_cpu_cores", "CPU that the awake sandboxes take of the workers, which is their limit, in cores.", taken, nil),
+			memory: prometheus.NewDesc("aviary_awake_sandbox_memory_bytes", "Memory that the awake sandboxes take of the workers, which is their limit, in bytes.", taken, nil),
+		},
 		turns{
-			counts: counts, harnesses: harnesses,
+			counts: counts,
 			count: prometheus.NewDesc(
-				"aviary_turns", "Number of turns that have not ended, by harness and state.", []string{"harness", "state"}, nil,
+				"aviary_turns", "Number of turns that have not ended, by state.", []string{"state"}, nil,
 			),
 			oldest: prometheus.NewDesc(
 				"aviary_turns_oldest_age_seconds",
-				"Time since the oldest turn of a harness and state left the queue or, for queued turns, since its message, in seconds. 0 without such a turn.",
-				[]string{"harness", "state"}, nil,
+				"Time since the oldest turn of a state left the queue or, for queued turns, since its message, in seconds. 0 without such a turn.",
+				[]string{"state"}, nil,
 			),
 		},
 		collectors.NewGoCollector(),
@@ -94,6 +101,35 @@ func (s sandboxes) Collect(collected chan<- prometheus.Metric) {
 	}
 }
 
+// awake collects what the awake sandboxes take of the workers.
+type awake struct {
+	counts             Counts
+	count, cpu, memory *prometheus.Desc
+}
+
+func (a awake) Describe(descs chan<- *prometheus.Desc) {
+	descs <- a.count
+	descs <- a.cpu
+	descs <- a.memory
+}
+
+func (a awake) Collect(collected chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+	defer cancel()
+	sandboxes, err := a.counts.AwakeSandboxes(ctx)
+	if err != nil {
+		unread(ctx, collected, a.count, "list awake sandboxes", err)
+		return
+	}
+	for _, of := range sandboxes {
+		for desc, value := range map[*prometheus.Desc]float64{
+			a.count: float64(of.Count), a.cpu: float64(of.Size.CPU) / 1000, a.memory: float64(of.Size.Memory),
+		} {
+			collected <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, value, of.Space, of.Agent, of.Name, of.Worker)
+		}
+	}
+}
+
 const (
 	turnQueued           = "queued"
 	turnStarting         = "starting"
@@ -118,11 +154,10 @@ func stateOf(turn store.UnfinishedTurn) string {
 	return turnStarting
 }
 
-// turns collects the number of unfinished turns of each harness in each
-// state, and the age of the oldest of them.
+// turns collects the number of unfinished turns in each state, and the age of
+// the oldest of them.
 type turns struct {
 	counts        Counts
-	harnesses     []string
 	count, oldest *prometheus.Desc
 }
 
@@ -139,20 +174,14 @@ func (t turns) Collect(collected chan<- prometheus.Metric) {
 		unread(ctx, collected, t.count, "list unfinished turns", err)
 		return
 	}
-	type group struct{ harness, state string }
-	count, oldest := map[group]int{}, map[group]time.Duration{}
-	for _, harness := range t.harnesses {
-		for _, state := range turnStates {
-			count[group{harness, state}] = 0
-		}
-	}
+	count, oldest := map[string]int{}, map[string]time.Duration{}
 	for _, turn := range unfinished {
-		of := group{turn.Harness, stateOf(turn)}
-		count[of]++
-		oldest[of] = max(oldest[of], turn.Age)
+		state := stateOf(turn)
+		count[state]++
+		oldest[state] = max(oldest[state], turn.Age)
 	}
-	for of, turns := range count {
-		collected <- prometheus.MustNewConstMetric(t.count, prometheus.GaugeValue, float64(turns), of.harness, of.state)
-		collected <- prometheus.MustNewConstMetric(t.oldest, prometheus.GaugeValue, oldest[of].Seconds(), of.harness, of.state)
+	for _, state := range turnStates {
+		collected <- prometheus.MustNewConstMetric(t.count, prometheus.GaugeValue, float64(count[state]), state)
+		collected <- prometheus.MustNewConstMetric(t.oldest, prometheus.GaugeValue, oldest[state].Seconds(), state)
 	}
 }

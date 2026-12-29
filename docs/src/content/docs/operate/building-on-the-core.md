@@ -79,8 +79,8 @@ user.
 
 ## Metrics
 
-The [metrics](../reference/metrics.md) are by harness, not by agent or
-team. To charge teams for tokens, read the
+The [metrics](../reference/metrics.md) of turns and tokens do not tell
+agents or teams apart. To charge teams for tokens, read the
 [usage](../reference/api/sessions.md) of each session, which sums what its
 harness reports of turns and of
 [follow-ups](../reference/api/sessions.md#follow-ups), and add it up by your

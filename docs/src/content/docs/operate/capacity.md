@@ -11,7 +11,9 @@ same time. Sleeping sandboxes take no room on a worker.
 A sandbox must fit on a single worker. To run more sessions at once,
 [add workers](../reference/configuration.md#workers) or adjust the
 [resource limits](../reference/configuration.md#harnesses-and-sandboxes)
-of the sandboxes.
+of the sandboxes. Full workers alone are no reason to: idle sandboxes stay
+awake until others need their room. Look at how long turns wait in the
+[queue](../reference/metrics.md#turns).
 
 ## Turns
 

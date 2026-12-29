@@ -12,16 +12,303 @@
       }
     ]
   },
-  "description": "Sandboxes, turns, latency and tokens of an Aviary installation, from its metrics, and what its sandboxes sent out, from the egress gateway's log.",
+  "description": "What the sandboxes of an Aviary installation take of its workers, its turns, latency and tokens, from its metrics, and what its sandboxes sent out, from the egress gateway's log.",
   "editable": true,
   "graphTooltip": 1,
   "links": [],
   "panels": [
     {
       "type": "row",
+      "title": "Workers",
+      "id": 120,
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0},
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Awake sandboxes",
+      "description": "Sandboxes on the workers. Idle ones count too: they stay awake until they time out or others need the room.",
+      "id": 121,
+      "gridPos": {"h": 9, "w": 8, "x": 0, "y": 1},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "targets": [
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (${by:raw}) (aviary_awake_sandboxes{namespace=\"$namespace\"})",
+          "legendFormat": "{{space}} {{sandbox}}{{agent}}{{worker}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineInterpolation": "stepAfter", "fillOpacity": 70, "lineWidth": 0, "showPoints": "never", "axisSoftMax": 1, "stacking": {"mode": "normal", "group": "A"}}
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {"calcs": [], "displayMode": "list", "placement": "bottom", "showLegend": true},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "CPU taken",
+      "description": "CPU limits of the awake sandboxes, used or not, and the CPU of all workers.",
+      "id": 122,
+      "gridPos": {"h": 9, "w": 8, "x": 8, "y": 1},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "targets": [
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (${by:raw}) (aviary_awake_sandbox_cpu_cores{namespace=\"$namespace\"})",
+          "legendFormat": "{{space}} {{sandbox}}{{agent}}{{worker}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum(max by (worker) (aviary_worker_cpu_cores{namespace=\"$namespace\"}))",
+          "legendFormat": "all workers",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:cores",
+          "min": 0,
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineInterpolation": "stepAfter", "fillOpacity": 70, "lineWidth": 0, "showPoints": "never", "axisSoftMax": 1, "stacking": {"mode": "normal", "group": "A"}}
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "all workers"},
+            "properties": [
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "text"}},
+              {"id": "custom.stacking", "value": {"mode": "none"}},
+              {"id": "custom.fillOpacity", "value": 0},
+              {"id": "custom.lineWidth", "value": 1},
+              {"id": "custom.lineStyle", "value": {"fill": "dash", "dash": [6, 4]}}
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"calcs": [], "displayMode": "list", "placement": "bottom", "showLegend": true},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Memory taken",
+      "description": "Memory limits of the awake sandboxes, used or not, and the memory of all workers.",
+      "id": 123,
+      "gridPos": {"h": 9, "w": 8, "x": 16, "y": 1},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "targets": [
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (${by:raw}) (aviary_awake_sandbox_memory_bytes{namespace=\"$namespace\"})",
+          "legendFormat": "{{space}} {{sandbox}}{{agent}}{{worker}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum(max by (worker) (aviary_worker_memory_bytes{namespace=\"$namespace\"}))",
+          "legendFormat": "all workers",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0,
+          "color": {"mode": "palette-classic"},
+          "custom": {"drawStyle": "line", "lineInterpolation": "stepAfter", "fillOpacity": 70, "lineWidth": 0, "showPoints": "never", "axisSoftMax": 1, "stacking": {"mode": "normal", "group": "A"}}
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "all workers"},
+            "properties": [
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "text"}},
+              {"id": "custom.stacking", "value": {"mode": "none"}},
+              {"id": "custom.fillOpacity", "value": 0},
+              {"id": "custom.lineWidth", "value": 1},
+              {"id": "custom.lineStyle", "value": {"fill": "dash", "dash": [6, 4]}}
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"calcs": [], "displayMode": "list", "placement": "bottom", "showLegend": true},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    },
+    {
+      "type": "table",
+      "title": "Taken now",
+      "description": "What the awake sandboxes take of the workers now, and its share of all of them.",
+      "id": 124,
+      "gridPos": {"h": 9, "w": 14, "x": 0, "y": 10},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "targets": [
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (${by:raw}) (aviary_awake_sandboxes{namespace=\"$namespace\"})",
+          "format": "table",
+          "instant": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (${by:raw}) (aviary_awake_sandbox_cpu_cores{namespace=\"$namespace\"})",
+          "format": "table",
+          "instant": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (${by:raw}) (aviary_awake_sandbox_cpu_cores{namespace=\"$namespace\"}) / scalar(sum(max by (worker) (aviary_worker_cpu_cores{namespace=\"$namespace\"})))",
+          "format": "table",
+          "instant": true,
+          "refId": "C"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (${by:raw}) (aviary_awake_sandbox_memory_bytes{namespace=\"$namespace\"})",
+          "format": "table",
+          "instant": true,
+          "refId": "D"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (${by:raw}) (aviary_awake_sandbox_memory_bytes{namespace=\"$namespace\"}) / scalar(sum(max by (worker) (aviary_worker_memory_bytes{namespace=\"$namespace\"})))",
+          "format": "table",
+          "instant": true,
+          "refId": "E"
+        }
+      ],
+      "transformations": [
+        {"id": "merge", "options": {}},
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {"Time": true},
+            "indexByName": {"space": 0, "sandbox": 1, "agent": 1, "worker": 1, "Value #A": 2, "Value #B": 3, "Value #C": 4, "Value #D": 5, "Value #E": 6},
+            "renameByName": {"Value #A": "awake", "Value #B": "CPU", "Value #C": "of all CPU", "Value #D": "memory", "Value #E": "of all memory"}
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {"align": "auto", "minWidth": 60, "cellOptions": {"type": "auto"}}
+        },
+        "overrides": [
+          {"matcher": {"id": "byName", "options": "worker"}, "properties": [{"id": "custom.width", "value": 195}]},
+          {"matcher": {"id": "byName", "options": "awake"}, "properties": [{"id": "custom.width", "value": 65}]},
+          {"matcher": {"id": "byName", "options": "CPU"}, "properties": [{"id": "unit", "value": "suffix:cores"}, {"id": "custom.width", "value": 85}]},
+          {"matcher": {"id": "byName", "options": "memory"}, "properties": [{"id": "unit", "value": "bytes"}, {"id": "custom.width", "value": 85}]},
+          {"matcher": {"id": "byName", "options": "of all CPU"}, "properties": [{"id": "unit", "value": "percentunit"}, {"id": "decimals", "value": 0}, {"id": "custom.width", "value": 95}]},
+          {
+            "matcher": {"id": "byName", "options": "of all memory"},
+            "properties": [{"id": "unit", "value": "percentunit"}, {"id": "decimals", "value": 0}, {"id": "custom.width", "value": 115}]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "sortBy": [{"displayName": "of all CPU", "desc": true}],
+        "footer": {"show": false, "reducer": ["sum"], "fields": ""}
+      }
+    },
+    {
+      "type": "table",
+      "title": "Workers now",
+      "description": "How much of each worker its awake sandboxes take.",
+      "id": 125,
+      "gridPos": {"h": 9, "w": 10, "x": 14, "y": 10},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "targets": [
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (worker) (aviary_awake_sandboxes{namespace=\"$namespace\"}) or max by (worker) (aviary_worker_cpu_cores{namespace=\"$namespace\"}) * 0",
+          "format": "table",
+          "instant": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "(sum by (worker) (aviary_awake_sandbox_cpu_cores{namespace=\"$namespace\"}) or max by (worker) (aviary_worker_cpu_cores{namespace=\"$namespace\"}) * 0) / max by (worker) (aviary_worker_cpu_cores{namespace=\"$namespace\"})",
+          "format": "table",
+          "instant": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "(sum by (worker) (aviary_awake_sandbox_memory_bytes{namespace=\"$namespace\"}) or max by (worker) (aviary_worker_memory_bytes{namespace=\"$namespace\"}) * 0) / max by (worker) (aviary_worker_memory_bytes{namespace=\"$namespace\"})",
+          "format": "table",
+          "instant": true,
+          "refId": "C"
+        }
+      ],
+      "transformations": [
+        {"id": "merge", "options": {}},
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {"Time": true},
+            "indexByName": {"space": 0, "sandbox": 1, "agent": 1, "worker": 1, "Value #A": 2, "Value #B": 3, "Value #C": 4},
+            "renameByName": {"Value #A": "awake", "Value #B": "CPU", "Value #C": "memory"}
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {"align": "auto", "minWidth": 60, "cellOptions": {"type": "auto"}}
+        },
+        "overrides": [
+          {"matcher": {"id": "byName", "options": "worker"}, "properties": [{"id": "custom.width", "value": 195}]},
+          {"matcher": {"id": "byName", "options": "awake"}, "properties": [{"id": "custom.width", "value": 70}]},
+          {
+            "matcher": {"id": "byName", "options": "CPU"},
+            "properties": [
+              {"id": "unit", "value": "percentunit"},
+              {"id": "decimals", "value": 0},
+              {"id": "min", "value": 0},
+              {"id": "max", "value": 1},
+              {"id": "custom.cellOptions", "value": {"type": "gauge", "mode": "basic", "valueDisplayMode": "text"}},
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}
+            ]
+          },
+          {
+            "matcher": {"id": "byName", "options": "memory"},
+            "properties": [
+              {"id": "unit", "value": "percentunit"},
+              {"id": "decimals", "value": 0},
+              {"id": "min", "value": 0},
+              {"id": "max", "value": 1},
+              {"id": "custom.cellOptions", "value": {"type": "gauge", "mode": "basic", "valueDisplayMode": "text"}},
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "sortBy": [{"displayName": "worker", "desc": false}],
+        "footer": {"show": false, "reducer": ["sum"], "fields": ""}
+      }
+    },
+    {
+      "type": "row",
       "title": "Overview",
       "id": 1,
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0},
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 19},
       "collapsed": false,
       "panels": []
     },
@@ -30,7 +317,7 @@
       "title": "Pods up",
       "description": "Supervisor pods whose metrics endpoint answered the last scrape.",
       "id": 2,
-      "gridPos": {"h": 4, "w": 4, "x": 0, "y": 1},
+      "gridPos": {"h": 4, "w": 4, "x": 0, "y": 20},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -67,19 +354,19 @@
       "title": "Turns",
       "description": "Dispatched turns include any still occupying a session slot in quarantine.",
       "id": 3,
-      "gridPos": {"h": 4, "w": 4, "x": 4, "y": 1},
+      "gridPos": {"h": 4, "w": 4, "x": 4, "y": 20},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state!=\"queued\"})",
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", state!=\"queued\"})",
           "instant": true,
           "legendFormat": "dispatched",
           "refId": "A"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"queued\"})",
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", state=\"queued\"})",
           "instant": true,
           "legendFormat": "queued",
           "refId": "B"
@@ -116,9 +403,9 @@
     {
       "type": "stat",
       "title": "Accepted turns",
-      "description": "Messages accepted as turns per minute, of all harnesses.",
+      "description": "Messages accepted as turns per minute.",
       "id": 4,
-      "gridPos": {"h": 4, "w": 4, "x": 8, "y": 1},
+      "gridPos": {"h": 4, "w": 4, "x": 8, "y": 20},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -153,12 +440,12 @@
       "title": "Turn success",
       "description": "Completed turns among the turns that completed, failed or expired in the selected range. Cancelled turns are not counted.",
       "id": 5,
-      "gridPos": {"h": 4, "w": 4, "x": 12, "y": 1},
+      "gridPos": {"h": 4, "w": 4, "x": 12, "y": 20},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(increase(aviary_turns_ended_total{namespace=\"$namespace\", harness=~\"$harness\", state=\"completed\"}[$__range])) / sum(increase(aviary_turns_ended_total{namespace=\"$namespace\", harness=~\"$harness\", state=~\"completed|failed|expired\"}[$__range]))",
+          "expr": "sum(increase(aviary_turns_ended_total{namespace=\"$namespace\", state=\"completed\"}[$__range])) / sum(increase(aviary_turns_ended_total{namespace=\"$namespace\", state=~\"completed|failed|expired\"}[$__range]))",
           "instant": true,
           "legendFormat": "success",
           "refId": "A"
@@ -191,19 +478,19 @@
       "title": "Failed and expired turns",
       "description": "Turns that failed, and turns that expired in the queue, in the selected range.",
       "id": 6,
-      "gridPos": {"h": 4, "w": 4, "x": 16, "y": 1},
+      "gridPos": {"h": 4, "w": 4, "x": 16, "y": 20},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(increase(aviary_turns_ended_total{namespace=\"$namespace\", harness=~\"$harness\", state=\"failed\"}[$__range])) or vector(0)",
+          "expr": "sum(increase(aviary_turns_ended_total{namespace=\"$namespace\", state=\"failed\"}[$__range])) or vector(0)",
           "instant": true,
           "legendFormat": "failed",
           "refId": "A"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(increase(aviary_turns_ended_total{namespace=\"$namespace\", harness=~\"$harness\", state=\"expired\"}[$__range])) or vector(0)",
+          "expr": "sum(increase(aviary_turns_ended_total{namespace=\"$namespace\", state=\"expired\"}[$__range])) or vector(0)",
           "instant": true,
           "legendFormat": "expired",
           "refId": "B"
@@ -240,7 +527,7 @@
       "title": "Refused messages",
       "description": "Messages that were not accepted as turns in the selected range, because the queue was full or the session was busy.",
       "id": 7,
-      "gridPos": {"h": 4, "w": 4, "x": 20, "y": 1},
+      "gridPos": {"h": 4, "w": 4, "x": 20, "y": 20},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -277,12 +564,12 @@
       "title": "Queue wait p95",
       "description": "95th percentile of the time that turns waited in the queue, over the selected range.",
       "id": 8,
-      "gridPos": {"h": 4, "w": 12, "x": 0, "y": 5},
+      "gridPos": {"h": 4, "w": 12, "x": 0, "y": 24},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(aviary_turn_queue_duration_seconds_bucket{namespace=\"$namespace\", harness=~\"$harness\"}[$__range])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(aviary_turn_queue_duration_seconds_bucket{namespace=\"$namespace\"}[$__range])))",
           "instant": true,
           "legendFormat": "p95",
           "refId": "A"
@@ -314,12 +601,12 @@
       "title": "Startup p95",
       "description": "95th percentile of the time from a turn leaving the queue until its harness was ready for the message, over the selected range. It includes creating or waking the sandbox.",
       "id": 9,
-      "gridPos": {"h": 4, "w": 12, "x": 12, "y": 5},
+      "gridPos": {"h": 4, "w": 12, "x": 12, "y": 24},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(aviary_turn_startup_duration_seconds_bucket{namespace=\"$namespace\", harness=~\"$harness\"}[$__range])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(aviary_turn_startup_duration_seconds_bucket{namespace=\"$namespace\"}[$__range])))",
           "instant": true,
           "legendFormat": "p95",
           "refId": "A"
@@ -350,7 +637,7 @@
       "type": "row",
       "title": "Sandboxes",
       "id": 14,
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 9},
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 28},
       "collapsed": false,
       "panels": []
     },
@@ -359,7 +646,7 @@
       "title": "Sandboxes now",
       "description": "Sandboxes of the sessions that have not ended, by state, as the state metrics count them in the database.",
       "id": 15,
-      "gridPos": {"h": 8, "w": 4, "x": 0, "y": 10},
+      "gridPos": {"h": 8, "w": 4, "x": 0, "y": 29},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -419,7 +706,7 @@
       "title": "Sandboxes by state",
       "description": "Sandboxes of the sessions that have not ended. An awake sandbox runs on a worker, and an asleep one is kept as a snapshot. A lost one is gone although its session has not ended.",
       "id": 16,
-      "gridPos": {"h": 8, "w": 12, "x": 4, "y": 10},
+      "gridPos": {"h": 8, "w": 12, "x": 4, "y": 29},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -465,7 +752,7 @@
       "title": "Crashed sandboxes by reason",
       "description": "Sandboxes per minute that crashed and went back to their last snapshot.",
       "id": 110,
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 10},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 29},
       "interval": "1m",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
@@ -504,10 +791,113 @@
       }
     },
     {
+      "type": "table",
+      "title": "Sandboxes by name",
+      "description": "Turns that started in the selected range and how long that took, turns that failed before their harness was ready, and sandboxes that crashed.",
+      "id": 126,
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 37},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "targets": [
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (space, sandbox) (increase(aviary_turn_startup_duration_seconds_bucket{namespace=\"$namespace\", le=\"+Inf\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "histogram_quantile(0.5, sum by (le, space, sandbox) (increase(aviary_turn_startup_duration_seconds_bucket{namespace=\"$namespace\"}[$__range]))) > 0",
+          "format": "table",
+          "instant": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "histogram_quantile(0.95, sum by (le, space, sandbox) (increase(aviary_turn_startup_duration_seconds_bucket{namespace=\"$namespace\"}[$__range]))) > 0",
+          "format": "table",
+          "instant": true,
+          "refId": "C"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (space, sandbox) (increase(aviary_turn_startup_failures_total{namespace=\"$namespace\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "refId": "D"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (space, sandbox) (increase(aviary_sandboxes_crashed_total{namespace=\"$namespace\", reason=\"out_of_memory\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "refId": "E"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (space, sandbox) (increase(aviary_sandboxes_crashed_total{namespace=\"$namespace\", reason!=\"out_of_memory\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "refId": "F"
+        }
+      ],
+      "transformations": [
+        {"id": "merge", "options": {}},
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {"Time": true},
+            "indexByName": {"space": 0, "sandbox": 1, "agent": 1, "worker": 1, "Value #A": 2, "Value #B": 3, "Value #C": 4, "Value #D": 5, "Value #E": 6, "Value #F": 7},
+            "renameByName": {"Value #A": "started", "Value #B": "startup p50", "Value #C": "startup p95", "Value #D": "failed to start", "Value #E": "out of memory", "Value #F": "other crashes"}
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "custom": {"align": "auto", "minWidth": 60, "cellOptions": {"type": "auto"}}
+        },
+        "overrides": [
+          {"matcher": {"id": "byName", "options": "startup p50"}, "properties": [{"id": "unit", "value": "s"}, {"id": "decimals", "value": 1}]},
+          {"matcher": {"id": "byName", "options": "startup p95"}, "properties": [{"id": "unit", "value": "s"}, {"id": "decimals", "value": 1}]},
+          {
+            "matcher": {"id": "byName", "options": "failed to start"},
+            "properties": [
+              {"id": "color", "value": {"mode": "thresholds"}},
+              {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "text", "value": null}, {"color": "red", "value": 0.5}]}},
+              {"id": "custom.cellOptions", "value": {"type": "color-text"}}
+            ]
+          },
+          {
+            "matcher": {"id": "byName", "options": "out of memory"},
+            "properties": [
+              {"id": "color", "value": {"mode": "thresholds"}},
+              {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "text", "value": null}, {"color": "red", "value": 0.5}]}},
+              {"id": "custom.cellOptions", "value": {"type": "color-text"}}
+            ]
+          },
+          {
+            "matcher": {"id": "byName", "options": "other crashes"},
+            "properties": [
+              {"id": "color", "value": {"mode": "thresholds"}},
+              {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "text", "value": null}, {"color": "red", "value": 0.5}]}},
+              {"id": "custom.cellOptions", "value": {"type": "color-text"}}
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "sortBy": [{"displayName": "started", "desc": true}],
+        "footer": {"show": false, "reducer": ["sum"], "fields": ""}
+      }
+    },
+    {
       "type": "row",
       "title": "Turns",
       "id": 20,
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 18},
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 45},
       "collapsed": false,
       "panels": []
     },
@@ -516,40 +906,40 @@
       "title": "Turns now",
       "description": "Turns that have not ended, by state, as the state metrics count them in the database.",
       "id": 100,
-      "gridPos": {"h": 8, "w": 4, "x": 0, "y": 19},
+      "gridPos": {"h": 8, "w": 4, "x": 0, "y": 46},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"queued\"})",
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", state=\"queued\"})",
           "instant": true,
           "legendFormat": "queued",
           "refId": "A"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"starting\"})",
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", state=\"starting\"})",
           "instant": true,
           "legendFormat": "starting",
           "refId": "B"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"running\"})",
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", state=\"running\"})",
           "instant": true,
           "legendFormat": "running",
           "refId": "C"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"awaiting_approval\"})",
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", state=\"awaiting_approval\"})",
           "instant": true,
           "legendFormat": "awaiting approval",
           "refId": "D"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"quarantined\"})",
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", state=\"quarantined\"})",
           "instant": true,
           "legendFormat": "quarantined",
           "refId": "E"
@@ -592,36 +982,36 @@
       "title": "Turns by state",
       "description": "A quarantined turn still holds its session slot because the Supervisor could not confirm a stop.",
       "id": 101,
-      "gridPos": {"h": 8, "w": 12, "x": 4, "y": 19},
+      "gridPos": {"h": 8, "w": 12, "x": 4, "y": 46},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"awaiting_approval\"})",
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", state=\"awaiting_approval\"})",
           "legendFormat": "awaiting approval",
           "refId": "A"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"running\"})",
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", state=\"running\"})",
           "legendFormat": "running",
           "refId": "B"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"starting\"})",
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", state=\"starting\"})",
           "legendFormat": "starting",
           "refId": "C"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"queued\"})",
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", state=\"queued\"})",
           "legendFormat": "queued",
           "refId": "D"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"quarantined\"})",
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", state=\"quarantined\"})",
           "legendFormat": "quarantined",
           "refId": "E"
         }
@@ -652,36 +1042,36 @@
       "title": "Oldest turn by state",
       "description": "Age of the oldest turn in each state: since its message for a queued turn, and since it left the queue for the others. A queued or starting turn well beyond its state's limit means that no Supervisor is ending it.",
       "id": 102,
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 19},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 46},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "max(aviary_turns_oldest_age_seconds{namespace=\"$namespace\", harness=~\"$harness\", state=\"queued\"})",
+          "expr": "max(aviary_turns_oldest_age_seconds{namespace=\"$namespace\", state=\"queued\"})",
           "legendFormat": "queued",
           "refId": "A"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "max(aviary_turns_oldest_age_seconds{namespace=\"$namespace\", harness=~\"$harness\", state=\"starting\"})",
+          "expr": "max(aviary_turns_oldest_age_seconds{namespace=\"$namespace\", state=\"starting\"})",
           "legendFormat": "starting",
           "refId": "B"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "max(aviary_turns_oldest_age_seconds{namespace=\"$namespace\", harness=~\"$harness\", state=\"running\"})",
+          "expr": "max(aviary_turns_oldest_age_seconds{namespace=\"$namespace\", state=\"running\"})",
           "legendFormat": "running",
           "refId": "C"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "max(aviary_turns_oldest_age_seconds{namespace=\"$namespace\", harness=~\"$harness\", state=\"awaiting_approval\"})",
+          "expr": "max(aviary_turns_oldest_age_seconds{namespace=\"$namespace\", state=\"awaiting_approval\"})",
           "legendFormat": "awaiting approval",
           "refId": "D"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "max(aviary_turns_oldest_age_seconds{namespace=\"$namespace\", harness=~\"$harness\", state=\"quarantined\"})",
+          "expr": "max(aviary_turns_oldest_age_seconds{namespace=\"$namespace\", state=\"quarantined\"})",
           "legendFormat": "quarantined",
           "refId": "E"
         }
@@ -709,9 +1099,9 @@
     {
       "type": "timeseries",
       "title": "Accepted turns",
-      "description": "Turns accepted per minute, of all harnesses: those accepted while no other turn was queued, and those queued behind other turns.",
+      "description": "Turns accepted per minute: those accepted while no other turn was queued, and those queued behind other turns.",
       "id": 21,
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 27},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 54},
       "interval": "1m",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
@@ -750,13 +1140,13 @@
       "title": "Ended turns by state",
       "description": "Turns that ended per minute, by state.",
       "id": 22,
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 27},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 54},
       "interval": "1m",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum by (state) (rate(aviary_turns_ended_total{namespace=\"$namespace\", harness=~\"$harness\"}[$__rate_interval])) * 60",
+          "expr": "sum by (state) (rate(aviary_turns_ended_total{namespace=\"$namespace\"}[$__rate_interval])) * 60",
           "legendFormat": "{{state}}",
           "refId": "A"
         }
@@ -785,12 +1175,12 @@
       "title": "Turns by Supervisor",
       "description": "Turns that each Supervisor follows. A turn whose Supervisor stops is taken over by another.",
       "id": 23,
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 27},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 54},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "label_replace(sum by (pod) (aviary_turns_followed{namespace=\"$namespace\", harness=~\"$harness\"}), \"pod\", \"$1\", \"pod\", \"aviary-supervisor-(.+)\")",
+          "expr": "label_replace(sum by (pod) (aviary_turns_followed{namespace=\"$namespace\"}), \"pod\", \"$1\", \"pod\", \"aviary-supervisor-(.+)\")",
           "legendFormat": "{{pod}}",
           "refId": "A"
         }
@@ -815,13 +1205,13 @@
       "title": "Failed turns by reason",
       "description": "Turns that failed per minute, by failure reason.",
       "id": 24,
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 35},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 62},
       "interval": "1m",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum by (reason) (rate(aviary_turns_ended_total{namespace=\"$namespace\", harness=~\"$harness\", state=\"failed\"}[$__rate_interval])) * 60",
+          "expr": "sum by (reason) (rate(aviary_turns_ended_total{namespace=\"$namespace\", state=\"failed\"}[$__rate_interval])) * 60",
           "legendFormat": "{{reason}}",
           "refId": "A"
         }
@@ -854,12 +1244,12 @@
       "title": "Failures by reason",
       "description": "Turns that failed in the selected range, by failure reason.",
       "id": 25,
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 35},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 62},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sort_desc(sum by (reason) (increase(aviary_turns_ended_total{namespace=\"$namespace\", harness=~\"$harness\", state=\"failed\"}[$__range])))",
+          "expr": "sort_desc(sum by (reason) (increase(aviary_turns_ended_total{namespace=\"$namespace\", state=\"failed\"}[$__range])))",
           "instant": true,
           "legendFormat": "{{reason}}",
           "refId": "A"
@@ -899,53 +1289,11 @@
       }
     },
     {
-      "type": "table",
-      "title": "Ended turns by harness",
-      "description": "Turns that ended in the selected range, by harness and state.",
-      "id": 26,
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 35},
-      "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "targets": [
-        {
-          "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum by (harness, state) (increase(aviary_turns_ended_total{namespace=\"$namespace\", harness=~\"$harness\"}[$__range]))",
-          "format": "table",
-          "instant": true,
-          "refId": "A"
-        }
-      ],
-      "transformations": [
-        {"id": "groupingToMatrix", "options": {"columnField": "state", "rowField": "harness", "valueField": "Value", "emptyValue": "zero"}},
-        {"id": "calculateField", "options": {"mode": "reduceRow", "reduce": {"reducer": "sum"}, "alias": "total", "replaceFields": false}},
-        {"id": "organize", "options": {"renameByName": {"harness\\state": "harness"}, "indexByName": {"harness\\state": 0, "completed": 1, "failed": 2, "cancelled": 3, "expired": 4, "total": 5}}}
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "decimals": 0,
-          "color": {"mode": "fixed", "fixedColor": "text"},
-          "custom": {"align": "auto", "minWidth": 60, "cellOptions": {"type": "color-text"}}
-        },
-        "overrides": [
-          {"matcher": {"id": "byName", "options": "harness"}, "properties": [{"id": "custom.width", "value": 110}]},
-          {"matcher": {"id": "byName", "options": "completed"}, "properties": [{"id": "color", "value": {"mode": "thresholds"}}, {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "text", "value": null}, {"color": "green", "value": 0.5}]}}]},
-          {"matcher": {"id": "byName", "options": "failed"}, "properties": [{"id": "color", "value": {"mode": "thresholds"}}, {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "text", "value": null}, {"color": "red", "value": 0.5}]}}]},
-          {"matcher": {"id": "byName", "options": "cancelled"}, "properties": [{"id": "color", "value": {"mode": "thresholds"}}, {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "text", "value": null}, {"color": "orange", "value": 0.5}]}}]},
-          {"matcher": {"id": "byName", "options": "expired"}, "properties": [{"id": "color", "value": {"mode": "thresholds"}}, {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "text", "value": null}, {"color": "#8e8e8e", "value": 0.5}]}}]}
-        ]
-      },
-      "options": {
-        "cellHeight": "sm",
-        "showHeader": true,
-        "footer": {"show": false, "reducer": ["sum"], "fields": ""}
-      }
-    },
-    {
       "type": "timeseries",
       "title": "Refused messages by reason",
       "description": "Messages refused per minute. queue_full means the shared queue was full. sender_queue_full means a sender reached its queue limit. delegation_limit means an agent began too many tasks at once or in a row, or that its turn had stopped. delegation_deadlock means an agent could not wait for a task that might never start then. storage_rate means the sender reached a creation rate limit. storage_full means the sender ran out of storage.",
       "id": 27,
-      "gridPos": {"h": 8, "w": 6, "x": 0, "y": 43},
+      "gridPos": {"h": 8, "w": 6, "x": 0, "y": 70},
       "interval": "1m",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
@@ -979,7 +1327,7 @@
       "title": "Queue length when accepted",
       "description": "Queued turns, the new one included, when turns were accepted: 1 when no other turn was queued.",
       "id": 28,
-      "gridPos": {"h": 8, "w": 6, "x": 6, "y": 43},
+      "gridPos": {"h": 8, "w": 6, "x": 6, "y": 70},
       "interval": "1m",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
@@ -1018,13 +1366,13 @@
       "title": "Approval answers by outcome",
       "description": "Approval requests answered per minute, by the kind of the selected option, cancelled if the turn was stopped first, or other for one that the Agent Client Protocol does not define.",
       "id": 29,
-      "gridPos": {"h": 8, "w": 6, "x": 12, "y": 43},
+      "gridPos": {"h": 8, "w": 6, "x": 12, "y": 70},
       "interval": "1m",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum by (outcome) (rate(aviary_approval_wait_seconds_count{namespace=\"$namespace\", harness=~\"$harness\"}[$__rate_interval])) * 60",
+          "expr": "sum by (outcome) (rate(aviary_approval_wait_seconds_count{namespace=\"$namespace\"}[$__rate_interval])) * 60",
           "legendFormat": "{{outcome}}",
           "refId": "A"
         }
@@ -1055,12 +1403,12 @@
       "title": "Turns waiting for an answer",
       "description": "Turns waiting for a person's answer to an approval request or on a surface.",
       "id": 103,
-      "gridPos": {"h": 8, "w": 6, "x": 18, "y": 43},
+      "gridPos": {"h": 8, "w": 6, "x": 18, "y": 70},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"awaiting_approval\"})",
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", state=\"awaiting_approval\"})",
           "legendFormat": "waiting",
           "refId": "A"
         }
@@ -1084,7 +1432,7 @@
       "type": "row",
       "title": "Latency",
       "id": 30,
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 51},
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 78},
       "collapsed": false,
       "panels": []
     },
@@ -1093,25 +1441,25 @@
       "title": "Queue wait",
       "description": "Time that turns waited in the queue, from their message until a Supervisor took them.",
       "id": 31,
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 52},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 79},
       "interval": "1m",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(aviary_turn_queue_duration_seconds_bucket{namespace=\"$namespace\", harness=~\"$harness\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(aviary_turn_queue_duration_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "refId": "A"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(aviary_turn_queue_duration_seconds_bucket{namespace=\"$namespace\", harness=~\"$harness\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(aviary_turn_queue_duration_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
           "legendFormat": "p95",
           "refId": "B"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(aviary_turn_queue_duration_seconds_bucket{namespace=\"$namespace\", harness=~\"$harness\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(aviary_turn_queue_duration_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
           "legendFormat": "p99",
           "refId": "C"
         }
@@ -1136,24 +1484,18 @@
     },
     {
       "type": "timeseries",
-      "title": "Startup by harness",
-      "description": "Time from a turn leaving the queue until its harness was ready for the message, by harness. It includes creating or waking the sandbox.",
+      "title": "Startup p95 by sandbox",
+      "description": "95th percentile of the time from a turn leaving the queue until its harness was ready for the message. It includes creating or waking the sandbox.",
       "id": 32,
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 52},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 79},
       "interval": "1m",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.95, sum by (le, harness) (rate(aviary_turn_startup_duration_seconds_bucket{namespace=\"$namespace\", harness=~\"$harness\"}[$__rate_interval])))",
-          "legendFormat": "{{harness}} p95",
+          "expr": "histogram_quantile(0.95, sum by (le, space, sandbox) (rate(aviary_turn_startup_duration_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval]))) > 0",
+          "legendFormat": "{{space}} {{sandbox}}",
           "refId": "A"
-        },
-        {
-          "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.5, sum by (le, harness) (rate(aviary_turn_startup_duration_seconds_bucket{namespace=\"$namespace\", harness=~\"$harness\"}[$__rate_interval])))",
-          "legendFormat": "{{harness}} p50",
-          "refId": "B"
         }
       ],
       "fieldConfig": {
@@ -1163,9 +1505,7 @@
           "color": {"mode": "palette-classic"},
           "custom": {"drawStyle": "line", "fillOpacity": 0, "lineWidth": 1}
         },
-        "overrides": [
-          {"matcher": {"id": "byRegexp", "options": ".* p50"}, "properties": [{"id": "custom.lineStyle", "value": {"fill": "dash", "dash": [6, 4]}}]}
-        ]
+        "overrides": []
       },
       "options": {
         "legend": {"calcs": ["max"], "displayMode": "list", "placement": "bottom", "showLegend": true},
@@ -1177,13 +1517,13 @@
       "title": "Startup distribution",
       "description": "Turns per minute by startup time. Turns that create or wake a sandbox take longer than those whose sandbox is running.",
       "id": 33,
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 52},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 79},
       "interval": "1m",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum by (le) (increase(aviary_turn_startup_duration_seconds_bucket{namespace=\"$namespace\", harness=~\"$harness\"}[$__interval]))",
+          "expr": "sum by (le) (increase(aviary_turn_startup_duration_seconds_bucket{namespace=\"$namespace\"}[$__interval]))",
           "format": "heatmap",
           "legendFormat": "{{le}}",
           "refId": "A"
@@ -1207,19 +1547,19 @@
       "title": "Run duration by state",
       "description": "Time from a turn's harness being ready for the message until the turn ended, by state.",
       "id": 34,
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 60},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 87},
       "interval": "1m",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.95, sum by (le, state) (rate(aviary_turn_run_duration_seconds_bucket{namespace=\"$namespace\", harness=~\"$harness\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, state) (rate(aviary_turn_run_duration_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
           "legendFormat": "{{state}} p95",
           "refId": "A"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.5, sum by (le, state) (rate(aviary_turn_run_duration_seconds_bucket{namespace=\"$namespace\", harness=~\"$harness\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le, state) (rate(aviary_turn_run_duration_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
           "legendFormat": "{{state}} p50",
           "refId": "B"
         }
@@ -1248,13 +1588,13 @@
       "title": "Run duration distribution",
       "description": "Turns per minute by run duration.",
       "id": 35,
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 60},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 87},
       "interval": "1m",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum by (le) (increase(aviary_turn_run_duration_seconds_bucket{namespace=\"$namespace\", harness=~\"$harness\"}[$__interval]))",
+          "expr": "sum by (le) (increase(aviary_turn_run_duration_seconds_bucket{namespace=\"$namespace\"}[$__interval]))",
           "format": "heatmap",
           "legendFormat": "{{le}}",
           "refId": "A"
@@ -1278,19 +1618,19 @@
       "title": "Approval wait by outcome",
       "description": "Time from a harness asking for approval until it had the answer, by outcome.",
       "id": 36,
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 60},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 87},
       "interval": "1m",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(aviary_approval_wait_seconds_bucket{namespace=\"$namespace\", harness=~\"$harness\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(aviary_approval_wait_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
           "legendFormat": "{{outcome}} p95",
           "refId": "A"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.5, sum by (le, outcome) (rate(aviary_approval_wait_seconds_bucket{namespace=\"$namespace\", harness=~\"$harness\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le, outcome) (rate(aviary_approval_wait_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
           "legendFormat": "{{outcome}} p50",
           "refId": "B"
         }
@@ -1321,7 +1661,7 @@
       "type": "row",
       "title": "Tokens",
       "id": 40,
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 68},
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 95},
       "collapsed": false,
       "panels": []
     },
@@ -1330,13 +1670,13 @@
       "title": "Tokens by kind",
       "description": "Tokens per minute that the harnesses reported for ended turns, by kind. Harnesses differ in what they count.",
       "id": 41,
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 69},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 96},
       "interval": "1m",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum by (kind) (rate(aviary_turn_tokens_total{namespace=\"$namespace\", harness=~\"$harness\"}[$__rate_interval])) * 60",
+          "expr": "sum by (kind) (rate(aviary_turn_tokens_total{namespace=\"$namespace\"}[$__rate_interval])) * 60",
           "legendFormat": "{{kind}}",
           "refId": "A"
         }
@@ -1362,46 +1702,16 @@
       }
     },
     {
-      "type": "timeseries",
-      "title": "Tokens by harness",
-      "description": "Tokens of all kinds per minute that the harnesses reported for ended turns, by harness.",
-      "id": 42,
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 69},
-      "interval": "1m",
-      "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "targets": [
-        {
-          "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum by (harness) (rate(aviary_turn_tokens_total{namespace=\"$namespace\", harness=~\"$harness\"}[$__rate_interval])) * 60",
-          "legendFormat": "{{harness}}",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "count:/min",
-          "min": 0,
-          "color": {"mode": "palette-classic"},
-          "custom": {"drawStyle": "line", "fillOpacity": 10, "gradientMode": "opacity", "lineWidth": 1, "showPoints": "never"}
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {"calcs": ["mean"], "displayMode": "list", "placement": "bottom", "showLegend": true},
-        "tooltip": {"mode": "multi", "sort": "desc"}
-      }
-    },
-    {
       "type": "bargauge",
       "title": "Tokens per ended turn",
       "description": "Average tokens per turn that ended in the selected range, by kind.",
       "id": 43,
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 69},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 96},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum by (kind) (increase(aviary_turn_tokens_total{namespace=\"$namespace\", harness=~\"$harness\"}[$__range])) / scalar(sum(increase(aviary_turns_ended_total{namespace=\"$namespace\", harness=~\"$harness\"}[$__range])))",
+          "expr": "sum by (kind) (increase(aviary_turn_tokens_total{namespace=\"$namespace\"}[$__range])) / scalar(sum(increase(aviary_turns_ended_total{namespace=\"$namespace\"}[$__range])))",
           "instant": true,
           "legendFormat": "{{kind}}",
           "refId": "A"
@@ -1441,7 +1751,7 @@
       "type": "row",
       "title": "Egress",
       "id": 90,
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 77},
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 104},
       "collapsed": false,
       "panels": []
     },
@@ -1450,7 +1760,7 @@
       "title": "Requests that leave the sandboxes",
       "description": "What the sandboxes sent out, from the egress gateway's log: each connection that it passed through unread, by host, and each request that it read, by host and path, with the space, user, agent, session and turn that it was for. Traffic of background work can have a user and no turn. When no turn or background work goes on, and while a person's command runs in the sandbox, it names neither. Requests that the gateway refused are left out.",
       "id": 91,
-      "gridPos": {"h": 12, "w": 24, "x": 0, "y": 78},
+      "gridPos": {"h": 12, "w": 24, "x": 0, "y": 105},
       "datasource": {"type": "loki", "uid": "${logs}"},
       "targets": [
         {
@@ -1498,7 +1808,7 @@
       "title": "Requests of people's commands",
       "description": "What the commands that people run in sandboxes, such as shells, sent out through the runner's proxy, from the Supervisors' log: each request, by host and path, with the space, the person who ran the command, the agent, the session and the sandbox.",
       "id": 92,
-      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 90},
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 117},
       "datasource": {"type": "loki", "uid": "${logs}"},
       "targets": [
         {
@@ -1546,7 +1856,7 @@
       "type": "row",
       "title": "Load",
       "id": 111,
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 100},
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 127},
       "collapsed": false,
       "panels": []
     },
@@ -1555,7 +1865,7 @@
       "title": "Requests held open",
       "description": "Requests that each Supervisor holds open, such as event streams, terminals and file transfers.",
       "id": 112,
-      "gridPos": {"h": 8, "w": 6, "x": 0, "y": 101},
+      "gridPos": {"h": 8, "w": 6, "x": 0, "y": 128},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1584,7 +1894,7 @@
       "title": "Refused requests",
       "description": "Requests refused per minute. request_busy means that too many came at once. unauthenticated means that a request had no credential that the API takes, by reason.",
       "id": 113,
-      "gridPos": {"h": 8, "w": 6, "x": 6, "y": 101},
+      "gridPos": {"h": 8, "w": 6, "x": 6, "y": 128},
       "interval": "1m",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
@@ -1627,7 +1937,7 @@
       "title": "Waiting for the database",
       "description": "How much work of each Supervisor waited for a database connection at once, on average.",
       "id": 114,
-      "gridPos": {"h": 8, "w": 6, "x": 12, "y": 101},
+      "gridPos": {"h": 8, "w": 6, "x": 12, "y": 128},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1656,7 +1966,7 @@
       "title": "Output held back",
       "description": "How many sessions at once, on average, had more output than their pace lets through.",
       "id": 115,
-      "gridPos": {"h": 8, "w": 6, "x": 18, "y": 101},
+      "gridPos": {"h": 8, "w": 6, "x": 18, "y": 128},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1684,7 +1994,7 @@
       "type": "row",
       "title": "Supervisor runtime",
       "id": 80,
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 109},
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 136},
       "collapsed": false,
       "panels": []
     },
@@ -1693,7 +2003,7 @@
       "title": "Supervisor pods",
       "description": "The Supervisor pods now: how long they have run, and their CPU, memory, goroutines and open files.",
       "id": 81,
-      "gridPos": {"h": 6, "w": 12, "x": 0, "y": 110},
+      "gridPos": {"h": 6, "w": 12, "x": 0, "y": 137},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1767,7 +2077,7 @@
       "title": "Supervisor pods up",
       "description": "Whether each Supervisor pod answered its scrapes. Replaced pods end and new pods begin.",
       "id": 82,
-      "gridPos": {"h": 6, "w": 12, "x": 12, "y": 110},
+      "gridPos": {"h": 6, "w": 12, "x": 12, "y": 137},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1800,7 +2110,7 @@
       "title": "CPU",
       "description": "CPU used by each Supervisor, in cores.",
       "id": 83,
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 116},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 143},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1829,7 +2139,7 @@
       "title": "Memory",
       "description": "Resident memory of each Supervisor, and the part of it that its Go heap uses.",
       "id": 84,
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 116},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 143},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1866,7 +2176,7 @@
       "title": "Goroutines",
       "description": "Goroutines of each Supervisor. They grow with the turns that it follows and the event streams that it serves.",
       "id": 85,
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 116},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 143},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1896,7 +2206,7 @@
       "title": "Garbage collection",
       "description": "Garbage collections per minute of each Supervisor, and the longest of its recent stop-the-world pauses (dashed, right axis).",
       "id": 86,
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 124},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 151},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1940,7 +2250,7 @@
       "title": "Open files",
       "description": "File descriptors that each Supervisor has open, its network connections included.",
       "id": 87,
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 124},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 151},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1970,7 +2280,7 @@
       "title": "Network",
       "description": "Bytes per second that each Supervisor received and sent over the network.",
       "id": 88,
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 124},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 151},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -2051,21 +2361,15 @@
         "sort": 1
       },
       {
-        "type": "query",
-        "name": "harness",
-        "label": "Harness",
-        "datasource": {"type": "prometheus", "uid": "${datasource}"},
-        "definition": "label_values(aviary_turns_followed{namespace=\"$namespace\"}, harness)",
-        "query": "label_values(aviary_turns_followed{namespace=\"$namespace\"}, harness)",
-        "current": {"text": ["All"], "value": ["$__all"]},
+        "type": "custom",
+        "name": "by",
+        "label": "By",
+        "query": "Sandbox : space\\, sandbox, Agent : space\\, agent, Space : space, Worker : worker",
+        "current": {"text": "Sandbox", "value": "space, sandbox"},
         "hide": 0,
-        "includeAll": true,
-        "allValue": ".*",
-        "multi": true,
-        "options": [],
-        "refresh": 2,
-        "regex": "",
-        "sort": 1
+        "includeAll": false,
+        "multi": false,
+        "options": []
       }
     ]
   },

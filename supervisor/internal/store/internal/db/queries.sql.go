@@ -443,6 +443,56 @@ func (q *Queries) AuditSession(ctx context.Context, arg AuditSessionParams) (Aud
 	return i, err
 }
 
+const awakeSandboxes = `-- name: AwakeSandboxes :many
+select spaces.name as space, agents.name as agent, agents.harness, sessions.sandbox_worker as worker, count(*) as sandboxes,
+       sum(sessions.sandbox_cpu)::bigint as cpu, sum(sessions.sandbox_memory)::bigint as memory
+from sessions
+join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
+where sessions.sandbox is not null and sessions.sandbox_state = 'awake' and sessions.ended_at is null
+group by spaces.name, agents.name, agents.harness, sessions.sandbox_worker
+`
+
+type AwakeSandboxesRow struct {
+	Space     string
+	Agent     string
+	Harness   string
+	Worker    string
+	Sandboxes int64
+	Cpu       int64
+	Memory    int64
+}
+
+// Tells what the awake sandboxes take of the workers, by agent. Those of deleted
+// agents count to the one that has their name now.
+func (q *Queries) AwakeSandboxes(ctx context.Context) ([]AwakeSandboxesRow, error) {
+	rows, err := q.db.Query(ctx, awakeSandboxes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AwakeSandboxesRow
+	for rows.Next() {
+		var i AwakeSandboxesRow
+		if err := rows.Scan(
+			&i.Space,
+			&i.Agent,
+			&i.Harness,
+			&i.Worker,
+			&i.Sandboxes,
+			&i.Cpu,
+			&i.Memory,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const beginSandboxSleep = `-- name: BeginSandboxSleep :one
 update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => $1::float8)
 where sessions.id = $2 and sandbox_uid = $3::text and sessions.ended_at is null and sandbox_state = 'awake'
@@ -2825,7 +2875,7 @@ func (q *Queries) FirstWaitingRequest(ctx context.Context, turnID uuid.UUID) (Fi
 }
 
 const followedTurn = `-- name: FollowedTurn :one
-select turns.id, turns.session_id, turns.seq, turns.parent_turn_id, turns.root_turn_id, turns.depth, turns.sender_id, turns.state, turns.status_changed_at, turns.created_at, turns.dispatched_at, turns.dispatched_awake, turns.started_at, turns.ended_at, turns.waiting_since, turns.waited, turns.execution_id, turns.cancel_requested_at, turns.cancelled_by, turns.limit_reason, turns.limit_message, turns.control_deadline, turns.stop_control_seq, turns.writer_id, turns.record_revision, turns.record_digest, turns.record_incomplete, turns.recorded_seq, turns.last_output_seq, turns.generated_bytes, turns.replay_through, turns.replay_finished, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.failure_data, turns.outcome_unknown, turns.forgotten_at, turns.forgotten_after, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, agents.id as agent_id, agents.harness,
+select turns.id, turns.session_id, turns.seq, turns.parent_turn_id, turns.root_turn_id, turns.depth, turns.sender_id, turns.state, turns.status_changed_at, turns.created_at, turns.dispatched_at, turns.dispatched_awake, turns.started_at, turns.ended_at, turns.waiting_since, turns.waited, turns.execution_id, turns.cancel_requested_at, turns.cancelled_by, turns.limit_reason, turns.limit_message, turns.control_deadline, turns.stop_control_seq, turns.writer_id, turns.record_revision, turns.record_digest, turns.record_incomplete, turns.recorded_seq, turns.last_output_seq, turns.generated_bytes, turns.replay_through, turns.replay_finished, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.failure_data, turns.outcome_unknown, turns.forgotten_at, turns.forgotten_after, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, agents.id as agent_id, agents.harness, spaces.name as space,
        coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
        sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_cpu, sessions.sandbox_memory, spaces.atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
@@ -2842,6 +2892,7 @@ type FollowedTurnRow struct {
 	Turn          Turn
 	AgentID       uuid.UUID
 	Harness       string
+	Space         string
 	ItemCount     int32
 	Sandbox       *string
 	SandboxUid    *string
@@ -2904,6 +2955,7 @@ func (q *Queries) FollowedTurn(ctx context.Context, id uuid.UUID) (FollowedTurnR
 		&i.Turn.CachedWriteTokens,
 		&i.AgentID,
 		&i.Harness,
+		&i.Space,
 		&i.ItemCount,
 		&i.Sandbox,
 		&i.SandboxUid,
@@ -3542,21 +3594,6 @@ func (q *Queries) GetTurnAnswer(ctx context.Context, arg GetTurnAnswerParams) (G
 	var i GetTurnAnswerRow
 	err := row.Scan(&i.RequestID, &i.AnswerHash)
 	return i, err
-}
-
-const getTurnHarness = `-- name: GetTurnHarness :one
-select agents.harness
-from turns
-join sessions on sessions.id = turns.session_id
-join agents on agents.id = sessions.agent_id
-where turns.id = $1
-`
-
-func (q *Queries) GetTurnHarness(ctx context.Context, id uuid.UUID) (string, error) {
-	row := q.db.QueryRow(ctx, getTurnHarness, id)
-	var harness string
-	err := row.Scan(&harness)
-	return harness, err
 }
 
 const getTurnInput = `-- name: GetTurnInput :one
@@ -5822,18 +5859,15 @@ func (q *Queries) ListTurns(ctx context.Context, arg ListTurnsParams) ([]Turn, e
 }
 
 const listUnfinishedTurns = `-- name: ListUnfinishedTurns :many
-select agents.harness, turns.state, (turns.started_at is not null)::boolean as started,
+select turns.state, (turns.started_at is not null)::boolean as started,
        (turns.waiting_since is not null and turns.cancel_requested_at is null and turns.failure_reason is null)::boolean as waiting,
        (turns.failure_reason is not null and turns.control_deadline <= now())::boolean as quarantined,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as age
 from turns
-join sessions on sessions.id = turns.session_id
-join agents on agents.id = sessions.agent_id
 where turns.ended_at is null
 `
 
 type ListUnfinishedTurnsRow struct {
-	Harness     string
 	State       string
 	Started     bool
 	Waiting     bool
@@ -5853,7 +5887,6 @@ func (q *Queries) ListUnfinishedTurns(ctx context.Context) ([]ListUnfinishedTurn
 	for rows.Next() {
 		var i ListUnfinishedTurnsRow
 		if err := rows.Scan(
-			&i.Harness,
 			&i.State,
 			&i.Started,
 			&i.Waiting,
@@ -7650,6 +7683,58 @@ func (q *Queries) SandboxCaller(ctx context.Context, sessionID uuid.UUID) (Sandb
 	var i SandboxCallerRow
 	err := row.Scan(&i.Parent, &i.Root)
 	return i, err
+}
+
+const sandboxNameOf = `-- name: SandboxNameOf :one
+select spaces.name as space, agents.harness
+from sessions
+join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
+where sessions.id = $1
+`
+
+type SandboxNameOfRow struct {
+	Space   string
+	Harness string
+}
+
+func (q *Queries) SandboxNameOf(ctx context.Context, id uuid.UUID) (SandboxNameOfRow, error) {
+	row := q.db.QueryRow(ctx, sandboxNameOf, id)
+	var i SandboxNameOfRow
+	err := row.Scan(&i.Space, &i.Harness)
+	return i, err
+}
+
+const sandboxNames = `-- name: SandboxNames :many
+select distinct spaces.name as space, agents.harness
+from agents
+join spaces on spaces.id = agents.space_id
+where agents.deleted_at is null
+`
+
+type SandboxNamesRow struct {
+	Space   string
+	Harness string
+}
+
+func (q *Queries) SandboxNames(ctx context.Context) ([]SandboxNamesRow, error) {
+	rows, err := q.db.Query(ctx, sandboxNames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SandboxNamesRow
+	for rows.Next() {
+		var i SandboxNamesRow
+		if err := rows.Scan(&i.Space, &i.Harness); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const sandboxOrigin = `-- name: SandboxOrigin :one

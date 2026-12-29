@@ -2,6 +2,7 @@
 package metrics
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"time"
@@ -18,23 +19,22 @@ import (
 // the database, such as the number of queued turns, is left to State, since
 // every replica would report the same value.
 type Metrics struct {
-	registry *prometheus.Registry
-	queue    prometheus.Histogram
-	followed *prometheus.GaugeVec
-	ended    *prometheus.CounterVec
-	waited   *prometheus.HistogramVec
-	startup  *prometheus.HistogramVec
-	ran      *prometheus.HistogramVec
-	events   *prometheus.HistogramVec
-	bytes    *prometheus.HistogramVec
-	tokens   *prometheus.CounterVec
-	refused  *prometheus.CounterVec
-	approved *prometheus.HistogramVec
-	crashed  *prometheus.CounterVec
-	open     prometheus.Gauge
-	busy     prometheus.Counter
-	unknown  *prometheus.CounterVec
-	held     prometheus.Counter
+	registry  *prometheus.Registry
+	queue     prometheus.Histogram
+	followed  prometheus.Gauge
+	ended     *prometheus.CounterVec
+	waited    prometheus.Histogram
+	sandboxes *bySandbox
+	ran       *prometheus.HistogramVec
+	events    *prometheus.HistogramVec
+	bytes     *prometheus.HistogramVec
+	tokens    *prometheus.CounterVec
+	refused   *prometheus.CounterVec
+	approved  *prometheus.HistogramVec
+	open      prometheus.Gauge
+	busy      prometheus.Counter
+	unknown   *prometheus.CounterVec
+	held      prometheus.Counter
 }
 
 // Reasons for Refused.
@@ -66,54 +66,50 @@ var (
 	approvalOutcomes = []string{"allow_once", "allow_always", "reject_once", "reject_always", "cancelled", "other"}
 )
 
-// New returns the metrics with every series of the harnesses at zero. A
-// series that appears with its first event would not count that event in
-// rate() or increase().
-func New(harnesses []string) *Metrics {
+// New returns the metrics with every series at zero, also those of each sandbox
+// that the function lists, if there is one. A series that appears with its first
+// event would not count that event in rate() or increase().
+func New(sandboxes func(context.Context) ([]store.SandboxName, error)) *Metrics {
 	m := &Metrics{
-		registry: prometheus.NewRegistry(),
+		registry:  prometheus.NewRegistry(),
+		sandboxes: newBySandbox(sandboxes),
 		queue: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "aviary_turn_queue_length",
 			Help:    "Number of queued turns when a turn is accepted, including that turn.",
 			Buckets: []float64{0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000},
 		}),
-		followed: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		followed: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "aviary_turns_followed",
 			Help: "Number of turns that this Supervisor follows.",
-		}, []string{"harness"}),
+		}),
 		ended: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "aviary_turns_ended_total",
 			Help: "Number of turns that have ended, by state and, for failed turns, reason.",
-		}, []string{"harness", "state", "reason"}),
-		waited: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		}, []string{"state", "reason"}),
+		waited: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "aviary_turn_queue_duration_seconds",
 			Help:    "Time that a turn waited in the queue, from its message or from the end of the turns before it in its session until dispatch, in seconds.",
 			Buckets: []float64{0.1, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1200, 1800, 3600},
-		}, []string{"harness"}),
-		startup: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name:    "aviary_turn_startup_duration_seconds",
-			Help:    "Time from a turn's dispatch until its harness was ready for the message, in seconds.",
-			Buckets: []float64{0.5, 1, 2, 3, 5, 10, 20, 30, 60, 90, 120},
-		}, []string{"harness"}),
+		}),
 		ran: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "aviary_turn_run_duration_seconds",
 			Help:    "Time from a turn's harness being ready for the message until the turn ended, in seconds.",
 			Buckets: []float64{1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 43200, 86400},
-		}, []string{"harness", "state"}),
+		}, []string{"state"}),
 		events: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "aviary_turn_recorded_events",
 			Help:    "Runner events through the final checkpoint of each turn with recorded events, including hidden reports.",
 			Buckets: prometheus.ExponentialBuckets(1, 4, 11),
-		}, []string{"harness", "state"}),
+		}, []string{"state"}),
 		bytes: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "aviary_turn_generated_bytes",
 			Help:    "Bytes in Runner event names and serialized JSON through the final checkpoint of each turn with recorded events.",
 			Buckets: prometheus.ExponentialBuckets(256, 4, 12),
-		}, []string{"harness", "state"}),
+		}, []string{"state"}),
 		tokens: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "aviary_turn_tokens_total",
 			Help: "Number of tokens used by turns, as reported by their harnesses. Not a measurement: harnesses differ in what they count.",
-		}, []string{"harness", "kind"}),
+		}, []string{"kind"}),
 		refused: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "aviary_messages_refused_total",
 			Help: "Number of messages that were not accepted as turns, by reason.",
@@ -122,11 +118,7 @@ func New(harnesses []string) *Metrics {
 			Name:    "aviary_approval_wait_seconds",
 			Help:    "Time that a turn waited for a person to answer the approval requests of its harness, in seconds. outcome is the kind of the option selected for the request that the wait ended with, cancelled if the request was cancelled before anyone answered, or other for a kind that the Agent Client Protocol does not define.",
 			Buckets: []float64{1, 5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600},
-		}, []string{"harness", "outcome"}),
-		crashed: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "aviary_sandboxes_crashed_total",
-			Help: "Number of crashed sandboxes that went back to their last snapshot, by reason: out_of_memory, or other.",
-		}, []string{"reason"}),
+		}, []string{"outcome"}),
 		open: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "aviary_open_connections",
 			Help: "Number of event streams, terminals, file transfers, calls waiting for their task and requests waiting for a sandbox that this Supervisor holds open.",
@@ -145,7 +137,7 @@ func New(harnesses []string) *Metrics {
 		}),
 	}
 	m.registry.MustRegister(
-		m.queue, m.followed, m.ended, m.waited, m.startup, m.ran, m.events, m.bytes, m.tokens, m.refused, m.approved, m.crashed, m.open, m.busy, m.unknown, m.held,
+		m.queue, m.followed, m.ended, m.waited, m.sandboxes, m.ran, m.events, m.bytes, m.tokens, m.refused, m.approved, m.open, m.busy, m.unknown, m.held,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
@@ -155,30 +147,22 @@ func New(harnesses []string) *Metrics {
 	for _, reason := range []string{NoCredential, WrongToken, WrongKey, AppKey, WrongSandbox} {
 		m.unknown.WithLabelValues(reason)
 	}
-	for _, reason := range []string{store.FailureOutOfMemory, otherCrash} {
-		m.crashed.WithLabelValues(reason)
+	for _, state := range []string{store.TurnCompleted, store.TurnCancelled, store.TurnExpired} {
+		m.ended.WithLabelValues(state, "")
 	}
-	for _, harness := range harnesses {
-		m.followed.WithLabelValues(harness)
-		m.waited.WithLabelValues(harness)
-		m.startup.WithLabelValues(harness)
-		for _, state := range []string{store.TurnCompleted, store.TurnCancelled, store.TurnExpired} {
-			m.ended.WithLabelValues(harness, state, "")
-		}
-		for _, reason := range store.FailureReasons {
-			m.ended.WithLabelValues(harness, store.TurnFailed, reason)
-		}
-		for _, state := range ranStates {
-			m.ran.WithLabelValues(harness, state)
-			m.events.WithLabelValues(harness, state)
-			m.bytes.WithLabelValues(harness, state)
-		}
-		for _, kind := range tokenKinds {
-			m.tokens.WithLabelValues(harness, kind)
-		}
-		for _, outcome := range approvalOutcomes {
-			m.approved.WithLabelValues(harness, outcome)
-		}
+	for _, reason := range store.FailureReasons {
+		m.ended.WithLabelValues(store.TurnFailed, reason)
+	}
+	for _, state := range ranStates {
+		m.ran.WithLabelValues(state)
+		m.events.WithLabelValues(state)
+		m.bytes.WithLabelValues(state)
+	}
+	for _, kind := range tokenKinds {
+		m.tokens.WithLabelValues(kind)
+	}
+	for _, outcome := range approvalOutcomes {
+		m.approved.WithLabelValues(outcome)
 	}
 	return m
 }
@@ -194,58 +178,44 @@ func (m *Metrics) Accepted(queued int) {
 	m.queue.Observe(float64(queued))
 }
 
-const otherCrash = "other"
-
-// Crashed counts a crashed sandbox that went back to its last snapshot.
-func (m *Metrics) Crashed(outOfMemory bool) {
-	reason := otherCrash
-	if outOfMemory {
-		reason = store.FailureOutOfMemory
-	}
-	m.crashed.WithLabelValues(reason).Inc()
-}
-
 // Following counts a turn that this Supervisor follows, until the returned
 // function is called.
-func (m *Metrics) Following(harness string) (left func()) {
-	followed := m.followed.WithLabelValues(harness)
-	followed.Inc()
-	return followed.Dec
+func (m *Metrics) Following() (left func()) {
+	m.followed.Inc()
+	return m.followed.Dec
 }
 
 // Dispatched records how long a dispatched turn was queued.
-func (m *Metrics) Dispatched(harness string, waited time.Duration) {
-	m.waited.WithLabelValues(harness).Observe(waited.Seconds())
+func (m *Metrics) Dispatched(waited time.Duration) {
+	m.waited.Observe(waited.Seconds())
 }
 
-// Started records how long a turn took from dispatch until its harness was
-// ready for the message.
-func (m *Metrics) Started(harness string, startup time.Duration) {
-	m.startup.WithLabelValues(harness).Observe(startup.Seconds())
-}
-
-// Ended records how a turn of the harness ended.
-func (m *Metrics) Ended(harness string, turn store.Turn) {
+// Ended records how a turn in the sandbox ended.
+func (m *Metrics) Ended(in store.SandboxName, turn store.Turn) {
 	var reason string
 	if turn.Failure != nil {
 		reason = turn.Failure.Reason
 	}
-	m.ended.WithLabelValues(harness, turn.State, reason).Inc()
+	m.ended.WithLabelValues(turn.State, reason).Inc()
+	if turn.State == store.TurnFailed && turn.StartedAt == nil {
+		m.sandboxes.begin(in)
+		m.sandboxes.failed.WithLabelValues(in.Space, in.Name).Inc()
+	}
 	if turn.StartedAt != nil && turn.EndedAt != nil {
-		m.ran.WithLabelValues(harness, turn.State).Observe(turn.EndedAt.Sub(*turn.StartedAt).Seconds())
+		m.ran.WithLabelValues(turn.State).Observe(turn.EndedAt.Sub(*turn.StartedAt).Seconds())
 	}
 	if turn.RecordedSeq > 0 {
-		m.events.WithLabelValues(harness, turn.State).Observe(float64(turn.RecordedSeq))
-		m.bytes.WithLabelValues(harness, turn.State).Observe(float64(turn.GeneratedBytes))
+		m.events.WithLabelValues(turn.State).Observe(float64(turn.RecordedSeq))
+		m.bytes.WithLabelValues(turn.State).Observe(float64(turn.GeneratedBytes))
 	}
 	if usage := turn.Usage; usage != nil {
-		m.tokens.WithLabelValues(harness, "input").Add(float64(usage.InputTokens))
-		m.tokens.WithLabelValues(harness, "output").Add(float64(usage.OutputTokens))
+		m.tokens.WithLabelValues("input").Add(float64(usage.InputTokens))
+		m.tokens.WithLabelValues("output").Add(float64(usage.OutputTokens))
 		for kind, tokens := range map[string]*int64{
 			"thought": usage.ThoughtTokens, "cached_read": usage.CachedReadTokens, "cached_write": usage.CachedWriteTokens,
 		} {
 			if tokens != nil {
-				m.tokens.WithLabelValues(harness, kind).Add(float64(*tokens))
+				m.tokens.WithLabelValues(kind).Add(float64(*tokens))
 			}
 		}
 	}
@@ -256,11 +226,11 @@ func (m *Metrics) Ended(harness string, turn store.Turn) {
 // chosen for the request that the wait ended with, or "cancelled". Kinds
 // other than those of the Agent Client Protocol are recorded as "other",
 // since the runner is not trusted.
-func (m *Metrics) Approved(harness, outcome string, waited time.Duration) {
+func (m *Metrics) Approved(outcome string, waited time.Duration) {
 	if !slices.Contains(approvalOutcomes, outcome) {
 		outcome = "other"
 	}
-	m.approved.WithLabelValues(harness, outcome).Observe(waited.Seconds())
+	m.approved.WithLabelValues(outcome).Observe(waited.Seconds())
 }
 
 // Opened counts a connection that stays open, until the returned function is

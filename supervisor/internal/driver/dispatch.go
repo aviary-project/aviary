@@ -159,7 +159,7 @@ func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim
 		return sender
 	}
 	if !at.IsZero() {
-		d.metrics.Dispatched(turn.Harness, at.Sub(turn.QueuedSince))
+		d.metrics.Dispatched(at.Sub(turn.QueuedSince))
 		// If following fails here, a sweep takes the turn over.
 		d.follow(ctx, turn.TurnID)
 	}

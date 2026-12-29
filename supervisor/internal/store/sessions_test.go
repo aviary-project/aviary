@@ -1015,6 +1015,64 @@ func TestSandboxes(t *testing.T) {
 	}
 }
 
+// What the awake sandboxes take is told by agent and by worker.
+func TestAwakeSandboxes(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	space, err := st.Space(ctx, st.space)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const gib = 1 << 30
+	awake := func(agent store.Agent, worker string, size store.Size) uuid.UUID {
+		t.Helper()
+		session := st.sessionOf(agent.ID)
+		uid := uuid.NewString()
+		if set, err := st.SetSandbox(ctx, session, uid, uid, size); err != nil || !set {
+			t.Fatal(set, err)
+		}
+		if err := st.SetSandboxState(ctx, session, uid, 1, store.SandboxAwake, worker); err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	coder, writer := st.agentOf("codex"), st.agentOf("opencode")
+	awake(coder, "worker-a", store.Size{CPU: 1000, Memory: gib})
+	awake(coder, "worker-a", store.Size{CPU: 2500, Memory: 4 * gib})
+	awake(coder, "worker-b", store.Size{CPU: 1000, Memory: gib})
+	awake(writer, "worker-a", store.Size{CPU: 500, Memory: 2 * gib})
+	// One that sleeps, and one whose session has ended.
+	st.sandbox(st.sessionOf(writer.ID), "asleep", store.SandboxAsleep)
+	if _, err := st.EndSession(ctx, awake(writer, "worker-b", store.Size{CPU: 1000, Memory: gib}), ""); err != nil {
+		t.Fatal(err)
+	}
+	codex, opencode := store.SandboxName{Space: space.Name, Name: "codex"}, store.SandboxName{Space: space.Name, Name: "opencode"}
+	got, err := st.AwakeSandboxes(ctx)
+	want := []store.AwakeSandboxes{
+		{SandboxName: codex, Agent: coder.Name, Worker: "worker-a", Count: 2, Size: store.Size{CPU: 3500, Memory: 5 * gib}},
+		{SandboxName: codex, Agent: coder.Name, Worker: "worker-b", Count: 1, Size: store.Size{CPU: 1000, Memory: gib}},
+		{SandboxName: opencode, Agent: writer.Name, Worker: "worker-a", Count: 1, Size: store.Size{CPU: 500, Memory: 2 * gib}},
+	}
+	slices.SortFunc(got, func(a, b store.AwakeSandboxes) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Worker, b.Worker))
+	})
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("AwakeSandboxes = %+v, %v, want %+v", got, err, want)
+	}
+
+	names, err := st.SandboxNames(ctx)
+	slices.SortFunc(names, func(a, b store.SandboxName) int { return cmp.Compare(a.Name, b.Name) })
+	if want := []store.SandboxName{codex, opencode}; err != nil || !slices.Equal(names, want) {
+		t.Errorf("SandboxNames = %+v, %v, want %+v", names, err, want)
+	}
+	if name, err := st.SandboxNameOf(ctx, st.sessionOf(writer.ID)); err != nil || name != opencode {
+		t.Errorf("SandboxNameOf = %+v, %v, want %+v", name, err, opencode)
+	}
+	if _, err := st.SandboxNameOf(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("SandboxNameOf none: %v, want ErrNotFound", err)
+	}
+}
+
 func TestSandboxObservationOrder(t *testing.T) {
 	t.Parallel()
 	st := open(t)

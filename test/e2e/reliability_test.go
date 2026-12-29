@@ -76,7 +76,7 @@ func handoff(t *testing.T) {
 
 	var owner *corev1.Pod
 	for _, pod := range pods(t, system, supervisors) {
-		count := total(podMetrics(t, pod.Name), "aviary_turns_followed{")
+		count := total(podMetrics(t, pod.Name), "aviary_turns_followed ")
 		if count == 0 {
 			continue
 		}
@@ -241,7 +241,7 @@ func hung(t *testing.T, harness string) {
 // Only Substrate's words tell that a sandbox crashed at its memory limit. The
 // session goes back to when it last slept, even if that was just before.
 func outOfMemory(t *testing.T) {
-	const series = `aviary_sandboxes_crashed_total{reason="out_of_memory"}`
+	series := `aviary_sandboxes_crashed_total{reason="out_of_memory",sandbox="` + harnesses[0] + `",space="default"}`
 	c := talk(t, agentOf(t, harnesses[0]))
 	c.run("run echo kept > kept.txt")
 	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {

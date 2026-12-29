@@ -583,6 +583,60 @@ func (s *Store) SessionsWithSandbox(ctx context.Context) (map[string]SandboxSess
 	return sessions, nil
 }
 
+// SandboxName is what tells the sandboxes of a space apart: the harness of the
+// agents that run in them.
+type SandboxName struct {
+	Space, Name string
+}
+
+// SandboxNames returns the names of the sandboxes that the agents of all spaces
+// run in.
+func (s *Store) SandboxNames(ctx context.Context) ([]SandboxName, error) {
+	rows, err := s.queries.SandboxNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]SandboxName, len(rows))
+	for i, row := range rows {
+		names[i] = SandboxName{Space: row.Space, Name: row.Harness}
+	}
+	return names, nil
+}
+
+// SandboxNameOf returns the name of the session's sandbox.
+func (s *Store) SandboxNameOf(ctx context.Context, session uuid.UUID) (SandboxName, error) {
+	row, err := s.queries.SandboxNameOf(ctx, session)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SandboxName{}, ErrNotFound
+	}
+	return SandboxName{Space: row.Space, Name: row.Harness}, err
+}
+
+// AwakeSandboxes are the awake sandboxes of an agent on a worker, and what they
+// may use together.
+type AwakeSandboxes struct {
+	SandboxName
+	Agent, Worker string
+	Count         int
+	Size          Size
+}
+
+// AwakeSandboxes returns the awake sandboxes of the sessions that have not ended.
+func (s *Store) AwakeSandboxes(ctx context.Context) ([]AwakeSandboxes, error) {
+	rows, err := s.queries.AwakeSandboxes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	awake := make([]AwakeSandboxes, len(rows))
+	for i, row := range rows {
+		awake[i] = AwakeSandboxes{
+			SandboxName: SandboxName{Space: row.Space, Name: row.Harness}, Agent: row.Agent, Worker: row.Worker,
+			Count: int(row.Sandboxes), Size: Size{row.Cpu, row.Memory},
+		}
+	}
+	return awake, nil
+}
+
 // SandboxCounts returns the number of sandboxes in each state, keyed by
 // state. It counts the sandboxes of the sessions that have not ended. A
 // state without sandboxes may be absent from the map.

@@ -872,12 +872,6 @@ func TestStartTurn(t *testing.T) {
 	if _, _, err := st.another().StartTurnRecord(ctx, st.writer, turn.Checkpoint, progress(1, 1, nil), nil); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("repeated readiness: %v", err)
 	}
-	if harness, err := st.TurnHarness(ctx, turn.ID); err != nil || harness != "opencode" {
-		t.Errorf("TurnHarness = %q, %v", harness, err)
-	}
-	if _, err := st.TurnHarness(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("TurnHarness of none: %v, want ErrNotFound", err)
-	}
 }
 
 func TestEndTurnWithUsage(t *testing.T) {
@@ -1270,7 +1264,7 @@ func TestUnfinishedTurns(t *testing.T) {
 		t.Fatalf("UnfinishedTurns = %+v, %v, want three", unfinished, err)
 	}
 	slices.SortFunc(unfinished, func(a, b store.UnfinishedTurn) int { return len(a.State) - len(b.State) })
-	if got := unfinished[0]; got.State != store.TurnQueued || got.Harness != "codex" || got.Started || got.Waiting {
+	if got := unfinished[0]; got.State != store.TurnQueued || got.Started || got.Waiting {
 		t.Errorf("the queued turn = %+v", got)
 	}
 	if got := unfinished[1]; got.State != store.TurnRunning || !got.Started || !got.Waiting {

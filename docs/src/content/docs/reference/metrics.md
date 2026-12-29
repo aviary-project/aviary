@@ -22,17 +22,30 @@ Each Supervisor also serves Go runtime and process metrics.
 | --- | --- | --- | --- |
 | `aviary_turn_queue_length` | Histogram | | Number of queued turns when a turn is accepted, including that turn. |
 | `aviary_messages_refused_total` | Counter | `reason` | Messages refused with [`queue_full`, `sender_queue_full`, `delegation_limit`, `delegation_deadlock`, `storage_rate` or `storage_full`](./api/a2a.md#errors). |
-| `aviary_turns_followed` | Gauge | `harness` | Turns that this Supervisor follows. |
-| `aviary_turns_ended_total` | Counter | `harness`, `state`, `reason` | Turns that have ended, by state and, for failed turns, [reason](./extensions/activity/v1.md#the-turn-of-a-task). |
-| `aviary_turn_queue_duration_seconds` | Histogram | `harness` | Time from a turn's message, or from when the turns before it in its session ended, until it left the queue. |
-| `aviary_turn_startup_duration_seconds` | Histogram | `harness` | Time from a turn leaving the queue until its harness was ready for the message, waking the sandbox included. |
-| `aviary_turn_run_duration_seconds` | Histogram | `harness`, `state` | Time from a turn's harness being ready until the turn ended. |
-| `aviary_turn_recorded_events` | Histogram | `harness`, `state` | Runner events per ended turn with at least one recorded event. Includes hidden reports and repeated updates. Replays count once. |
-| `aviary_turn_generated_bytes` | Histogram | `harness`, `state` | UTF-8 bytes in the names and JSON payloads of those events. Incomplete records cover only the saved portion. |
+| `aviary_turns_followed` | Gauge | | Turns that this Supervisor follows. |
+| `aviary_turns_ended_total` | Counter | `state`, `reason` | Turns that have ended, by state and, for failed turns, [reason](./extensions/activity/v1.md#the-turn-of-a-task). |
+| `aviary_turn_queue_duration_seconds` | Histogram | | Time from a turn's message, or from when the turns before it in its session ended, until it left the queue. |
+| `aviary_turn_startup_duration_seconds` | Histogram | `space`, `sandbox` | Time from a turn leaving the queue until its harness was ready for the message, waking the sandbox included. |
+| `aviary_turn_startup_failures_total` | Counter | `space`, `sandbox` | Turns that failed before their harness was ready. `aviary_turns_ended_total` has the reasons. |
+| `aviary_turn_run_duration_seconds` | Histogram | `state` | Time from a turn's harness being ready until the turn ended. |
+| `aviary_turn_recorded_events` | Histogram | `state` | Runner events per ended turn with at least one recorded event. Includes hidden reports and repeated updates. Replays count once. |
+| `aviary_turn_generated_bytes` | Histogram | `state` | UTF-8 bytes in the names and JSON payloads of those events. Incomplete records cover only the saved portion. |
 | `aviary_output_held_seconds_total` | Counter | | Time for which turns and background work had more output than their [pace](./configuration.md#output) lets through. See [Heavy use](../operate/observability.md#heavy-use). |
-| `aviary_turn_tokens_total` | Counter | `harness`, `kind` | Tokens that turns used, as their harnesses report them: `input`, `output`, `thought`, `cached_read`, `cached_write`. Harnesses differ in what they count. |
-| `aviary_approval_wait_seconds` | Histogram | `harness`, `outcome` | Seconds waiting for answers. Overlapping requests count once. The last request determines the option kind, `cancelled` or `other`. Surface answers count as `other`. |
-| `aviary_sandboxes_crashed_total` | Counter | `reason` | Crashed sandboxes that went back to their last snapshot, with or without a turn running: [`out_of_memory`](../operate/troubleshooting.md#turns-fail-with-out_of_memory) or `other`. |
+| `aviary_turn_tokens_total` | Counter | `kind` | Tokens that turns used, as their harnesses report them: `input`, `output`, `thought`, `cached_read`, `cached_write`. Harnesses differ in what they count. |
+| `aviary_approval_wait_seconds` | Histogram | `outcome` | Seconds waiting for answers. Overlapping requests count once. The last request determines the option kind, `cancelled` or `other`. Surface answers count as `other`. |
+| `aviary_sandboxes_crashed_total` | Counter | `space`, `sandbox`, `reason` | Crashed sandboxes that went back to their last snapshot, with or without a turn running: [`out_of_memory`](../operate/troubleshooting.md#turns-fail-with-out_of_memory) or `other`. |
+
+The `sandbox` label is the harness of the session's agent.
+
+## Workers
+
+Every Supervisor reports all workers: take the maximum across the pods, not
+the sum.
+
+| Metric | Type | Labels | |
+| --- | --- | --- | --- |
+| `aviary_worker_cpu_cores` | Gauge | `worker` | CPU of a worker, which `worker` names by its pod. |
+| `aviary_worker_memory_bytes` | Gauge | `worker` | Memory of a worker. |
 
 ## Requests
 
@@ -48,8 +61,11 @@ Each Supervisor also serves Go runtime and process metrics.
 | Metric | Type | Labels | |
 | --- | --- | --- | --- |
 | `aviary_sandboxes` | Gauge | `state` | Sandboxes of sessions that have not ended: `awake`, `asleep` or `lost`. |
-| `aviary_turns` | Gauge | `harness`, `state` | Unfinished turns by state. See the [quarantine alert](../operate/observability.md#quarantine-alert). |
-| `aviary_turns_oldest_age_seconds` | Gauge | `harness`, `state` | Age of the oldest turn in the group, or zero if empty. Measured from submission for queued turns and from dispatch for all others. |
+| `aviary_awake_sandboxes` | Gauge | `space`, `agent`, `sandbox`, `worker` | Awake sandboxes of each agent on each [worker](#workers). |
+| `aviary_awake_sandbox_cpu_cores` | Gauge | `space`, `agent`, `sandbox`, `worker` | CPU that they take of the worker: the sum of their [limits](./configuration.md#harnesses-and-sandboxes), used or not. |
+| `aviary_awake_sandbox_memory_bytes` | Gauge | `space`, `agent`, `sandbox`, `worker` | Memory that they take of the worker, likewise. |
+| `aviary_turns` | Gauge | `state` | Unfinished turns by state. See the [quarantine alert](../operate/observability.md#quarantine-alert). |
+| `aviary_turns_oldest_age_seconds` | Gauge | `state` | Age of the oldest turn in the group, or zero if empty. Measured from submission for queued turns and from dispatch for all others. |
 
 ### Turn states
 

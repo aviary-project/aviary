@@ -576,12 +576,12 @@ func (d *Driver) ended(ctx context.Context, turn store.Turn, writer uuid.UUID) {
 			slog.WarnContext(ctx, "publish turn end", "turn", turn.ID, "error", err)
 		}
 	}
-	harness, err := d.store.TurnHarness(ctx, turn.ID)
+	in, err := d.store.SandboxNameOf(ctx, turn.SessionID)
 	if err != nil {
-		slog.ErrorContext(ctx, "read turn harness", "turn", turn.ID, "error", err)
+		slog.ErrorContext(ctx, "read the name of a turn's sandbox", "turn", turn.ID, "error", err)
 		return
 	}
-	d.metrics.Ended(harness, turn)
+	d.metrics.Ended(in, turn)
 }
 
 // cancellerOf returns who cancelled the turn, if the turn ended cancelled at
