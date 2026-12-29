@@ -19,10 +19,11 @@ Each session runs one turn at a time. A turn waits for earlier turns in
 its session and for a worker with room. Aviary takes turns among senders
 and can put idle sandboxes to sleep to make room.
 
-One sender can use only a [part](../reference/configuration.md#per-sender-limits)
-of the workers and the queue, so others can still start turns. A sender's
-turns can thus wait even when a worker has room. The app shows what a turn
-waits for.
+[Limits](../reference/configuration.md#per-sender-limits) bound how many
+sessions one sender can have at work, and how many turns in the queue. A
+sender's turns can thus wait even when a worker has room. The app shows what
+a turn waits for. One sender can still take every worker if they hold no more
+sessions than that: lower the limit to keep room for others.
 
 Turns that wait too long [expire](../reference/configuration.md#limits). To
 see how many can start in time, multiply the places on the workers by the

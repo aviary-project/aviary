@@ -6189,10 +6189,11 @@ func (q *Queries) NameFiles(ctx context.Context, arg NameFilesParams) (int64, er
 
 const nextTurns = `-- name: NextTurns :many
 with used as materialized (
-    select session_id, principal_id from used_worker_places where $2::int > 0 and principal_id <> $3::uuid
+    select session_id, principal_id from used_worker_places where principal_id <> $2::uuid
 ), full_senders as (
     select principal_id from used
-    group by principal_id having count(distinct session_id) >= nullif(aviary_places_of(principal_id, $4::int, $2::int), 0) and not bool_or(
+    group by principal_id having count(distinct session_id) >= nullif(coalesce(
+        (select max_active_sessions from keys where keys.principal_id = used.principal_id), $3::int), 0) and not bool_or(
         session_id in (select session_id from turns where ended_at is null and waiting_since is not null))
 ), eligible as (
     select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
@@ -6202,7 +6203,7 @@ with used as materialized (
            -- Dispatch skips a sender after a refusal. Try its reusable places first.
            row_number() over (
                partition by coalesce(sessions.sandbox_state = 'awake', false), turns.sender_id
-               order by case when sessions.sandbox_state = 'awake' and turns.sender_id <> $3 then
+               order by case when sessions.sandbox_state = 'awake' and turns.sender_id <> $2 then
                    exists (select from held_worker_places p where p.session_id = turns.session_id
                            and p.principal_id = turns.sender_id)
                else false end desc, next.since, turns.id
@@ -6238,7 +6239,6 @@ order by position, queued_since, turn_id
 
 type NextTurnsParams struct {
 	Max       int32
-	Most      int32
 	Unlimited uuid.UUID
 	Anyones   int32
 }
@@ -6261,17 +6261,12 @@ type NextTurnsRow struct {
 // Take one head per sender before second heads, separately in each group.
 // A successful dispatch moves even an old backlog behind waiting peers
 // on the next read, including a read by another Supervisor. Leave out the
-// senders whose sessions hold all places that theirs may have, or trying each
-// of them delays everyone else, unless the most that one may have is not known
-// and zero. A turn that waits for a person in one of these places can give it
-// up to another, so try its sender.
+// senders whose sessions hold all places that theirs may have, as PlacesOf
+// counts them, or trying each of them delays everyone else. A turn that waits
+// for a person in one of these places can give it up to another, so try its
+// sender.
 func (q *Queries) NextTurns(ctx context.Context, arg NextTurnsParams) ([]NextTurnsRow, error) {
-	rows, err := q.db.Query(ctx, nextTurns,
-		arg.Max,
-		arg.Most,
-		arg.Unlimited,
-		arg.Anyones,
-	)
+	rows, err := q.db.Query(ctx, nextTurns, arg.Max, arg.Unlimited, arg.Anyones)
 	if err != nil {
 		return nil, err
 	}
@@ -6503,17 +6498,16 @@ func (q *Queries) PlaceHolders(ctx context.Context, principalID uuid.UUID) ([]Pl
 }
 
 const placesOf = `-- name: PlacesOf :one
-select aviary_places_of($1::uuid, $2::int, $3::int)::int
+select coalesce((select max_active_sessions from keys where principal_id = $1::uuid), $2::int)::int
 `
 
 type PlacesOfParams struct {
 	PrincipalID uuid.UUID
 	Anyones     int32
-	Most        int32
 }
 
 func (q *Queries) PlacesOf(ctx context.Context, arg PlacesOfParams) (int32, error) {
-	row := q.db.QueryRow(ctx, placesOf, arg.PrincipalID, arg.Anyones, arg.Most)
+	row := q.db.QueryRow(ctx, placesOf, arg.PrincipalID, arg.Anyones)
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err

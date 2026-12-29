@@ -1187,9 +1187,10 @@ const (
 type Queued struct {
 	// WaitsFor is empty for a turn that is no longer queued.
 	WaitsFor string `json:"waits_for,omitempty"`
-	// Limit is how many sessions of one sender can be at work at once, and
-	// Sessions are the sender's that are, while the turn waits for one of
-	// them. Only the sender is told which.
+	// Limit is how many sessions of one sender can be at work at once, while
+	// the turn waits for one of them. Sessions are the sender's that are, also
+	// while it waits for a worker, if the sender has a limit. Only the sender
+	// is told which.
 	Limit    int             `json:"limit,omitempty"`
 	Sessions []ActiveSession `json:"sessions,omitempty"`
 }

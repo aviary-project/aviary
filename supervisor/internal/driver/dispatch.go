@@ -72,11 +72,7 @@ func (d *Driver) dispatching(ctx context.Context) {
 // dispatched elsewhere while another sandbox is being prepared.
 func (d *Driver) dispatchAwake(ctx context.Context, current uuid.UUID) []store.QueuedTurn {
 	d.expire(ctx)
-	var room int
-	if total, err := d.sandboxes.WorkerPlaces(ctx, ""); err == nil {
-		room = most(total)
-	}
-	next, err := d.store.NextTurns(ctx, nextTurns, d.config.MaxActiveSessionsPerSender, room)
+	next, err := d.store.NextTurns(ctx, nextTurns, d.config.MaxActiveSessionsPerSender)
 	if err != nil {
 		slog.ErrorContext(ctx, "read queued turns", "error", err)
 		return nil

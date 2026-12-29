@@ -332,8 +332,12 @@ the turn has left the queue.
 | `waits_for` | |
 | --- | --- |
 | `turn` | An earlier turn of the session. |
-| `sender` | One of the sender's sessions at work, which are as many as the [limit](../configuration.md#per-sender-limits) allows. The sender also gets the `sessions`, each with what keeps it at work: a `turn`, `background` work, or `workspace` for a terminal, a command or a file transfer. |
+| `sender` | One of the sender's sessions at work, which are as many as the [limit](../configuration.md#per-sender-limits) allows. |
 | `worker` | A worker with room for the session's sandbox. |
+
+For the last two, a sender who has a limit also gets their `sessions` at
+work, each with what keeps it so: a `turn`, `background` work, or `workspace`
+for a terminal, a command or a file transfer.
 
 ### Reading more of a turn
 

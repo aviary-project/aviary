@@ -192,9 +192,8 @@ limits:
   # Sessions that the workers hold for one sender at once, who is a person who
   # signed in or a key of a space that does not say how many itself: those
   # with a running turn, background work or an open terminal. Later turns
-  # wait in the queue. The sender also leaves the last place on the workers
-  # to others. 0 disables both, as for an application that sends the
-  # messages of all its users with one service token.
+  # wait in the queue. 0 disables the limit, as for an application that
+  # sends the messages of all its users with one service token.
   maxActiveSessionsPerSender: 10
   # Queued turns across all Supervisors, and of one such sender, who
   # also leaves one place per 64 (rounded up) of the shared queue to others.

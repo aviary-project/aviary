@@ -1201,7 +1201,7 @@ from turns where state = 'queued';
 select pg_advisory_xact_lock(hashtextextended('aviary:worker:' || current_schema() || ':' || (@principal_id::uuid)::text, 0));
 
 -- name: PlacesOf :one
-select aviary_places_of(@principal_id::uuid, @anyones::int, @most::int)::int;
+select coalesce((select max_active_sessions from keys where principal_id = @principal_id::uuid), @anyones::int)::int;
 
 -- name: HasWorkerRoom :one
 -- Several uses of one sandbox take one place.
@@ -1331,15 +1331,16 @@ from ends where sessions.id = ends.session_id and sessions.sandbox_uid = ends.wo
 -- Take one head per sender before second heads, separately in each group.
 -- A successful dispatch moves even an old backlog behind waiting peers
 -- on the next read, including a read by another Supervisor. Leave out the
--- senders whose sessions hold all places that theirs may have, or trying each
--- of them delays everyone else, unless the most that one may have is not known
--- and zero. A turn that waits for a person in one of these places can give it
--- up to another, so try its sender.
+-- senders whose sessions hold all places that theirs may have, as PlacesOf
+-- counts them, or trying each of them delays everyone else. A turn that waits
+-- for a person in one of these places can give it up to another, so try its
+-- sender.
 with used as materialized (
-    select session_id, principal_id from used_worker_places where @most::int > 0 and principal_id <> @unlimited::uuid
+    select session_id, principal_id from used_worker_places where principal_id <> @unlimited::uuid
 ), full_senders as (
     select principal_id from used
-    group by principal_id having count(distinct session_id) >= nullif(aviary_places_of(principal_id, @anyones::int, @most::int), 0) and not bool_or(
+    group by principal_id having count(distinct session_id) >= nullif(coalesce(
+        (select max_active_sessions from keys where keys.principal_id = used.principal_id), @anyones::int), 0) and not bool_or(
         session_id in (select session_id from turns where ended_at is null and waiting_since is not null))
 ), eligible as (
     select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,

@@ -374,19 +374,16 @@ func TestKeysOfDeletedSpaces(t *testing.T) {
 	}
 }
 
-// A key's sessions may hold as many places as a person's, or as many as the key says, and
-// never the last one. Only the installation lets any number, and not to a key that says
-// its own.
+// A key's sessions may hold as many places as a person's, or as many as the key says. Only
+// the installation lets any number, and not to a key that says its own.
 func TestPlacesOfKeys(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	ada, plain, few, many := st.person("ada"), st.key(store.Key{Name: "plain"}), st.key(store.Key{Name: "few", MaxActiveSessions: 2}), st.key(store.Key{Name: "many", MaxActiveSessions: 500})
-	for _, test := range []struct{ anyones, most, ada, plain, few, many int }{
-		{10, 100, 10, 10, 2, 100}, {10, 5, 5, 5, 2, 5}, {10, 1, 1, 1, 1, 1}, {0, 100, 0, 0, 2, 100}, {1, 100, 1, 1, 2, 100},
-	} {
+	for _, test := range []struct{ anyones, ada, plain, few, many int }{{10, 10, 10, 2, 500}, {1, 1, 1, 2, 500}, {0, 0, 0, 2, 500}} {
 		for sender, want := range map[uuid.UUID]int{ada: test.ada, plain.ID: test.plain, few.ID: test.few, many.ID: test.many} {
-			if got, err := st.PlacesOf(ctx, sender, test.anyones, test.most); err != nil || got != want {
-				t.Errorf("with %d for anyone and at most %d, a sender has %d places, %v, want %d", test.anyones, test.most, got, err, want)
+			if got, err := st.PlacesOf(ctx, sender, test.anyones); err != nil || got != want {
+				t.Errorf("with %d for anyone, a sender has %d places, %v, want %d", test.anyones, got, err, want)
 			}
 		}
 	}
@@ -415,7 +412,7 @@ func TestPlacesOfKeys(t *testing.T) {
 		anyones int
 		want    []uuid.UUID
 	}{{3, []uuid.UUID{ada, plain.ID}}, {2, nil}, {0, []uuid.UUID{ada, plain.ID}}} {
-		next, err := st.NextTurns(ctx, 10, test.anyones, 100)
+		next, err := st.NextTurns(ctx, 10, test.anyones)
 		if err != nil {
 			t.Fatal(err)
 		}

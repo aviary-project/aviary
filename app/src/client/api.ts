@@ -644,8 +644,9 @@ export interface TurnState {
 
 // What a turn in the queue waits for: an earlier turn of its session, one of
 // its sender's sessions that are at work, as many as limit lets be so at
-// once, or a worker with room. A turn that has left the queue waits for
-// nothing. Only the sender is told which sessions.
+// once, or a worker with room, which one of these sessions can also make. A
+// turn that has left the queue waits for nothing. Only the sender is told
+// which sessions.
 export interface Queued {
   waits_for?: "turn" | "sender" | "worker";
   limit?: number;

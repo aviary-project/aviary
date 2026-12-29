@@ -77,9 +77,37 @@ func TestWorkerRoomForDifferentHarnesses(t *testing.T) {
 	complete(send(large.ID, first.SessionID))
 }
 
-func TestWorkerRoomAcrossSupervisors(t *testing.T) {
+// One person can take every place, and is told by which sessions. Whoever comes then waits
+// for a worker, and gets the place of whatever ends.
+func TestOneSenderTakesAllPlaces(t *testing.T) {
 	t.Parallel()
 	i := install(t)
+	i.service.Room(2)
+	d, _ := i.supervisor()
+	agent := i.session(store.Agent{}).AgentID
+	alice := i.principal("alice")
+	i.service.TurnWith(t, i.sendAs(d, agent, alice).ID.String()).Tell("started", started)
+	last := i.service.TurnWith(t, i.sendAs(d, agent, alice).ID.String())
+	last.Tell("started", started)
+	waits := func(sender store.Principal, holders int) store.Turn {
+		t.Helper()
+		turn := i.sendAs(d, agent, sender)
+		if why, err := d.Waits(ctx, turn); err != nil || why.For != v1.WaitsForWorker || why.Limit != 0 || len(why.Holders) != holders {
+			t.Fatalf("with both places taken: %+v, %v, want it to wait for a worker beside %d sessions of the sender's", why, err, holders)
+		}
+		return turn
+	}
+	if _, err := d.Cancel(ctx, waits(alice, 2).ID, alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	other := waits(i.principal("bob"), 0)
+	last.Tell("finished", finished)
+	i.service.TurnWith(t, other.ID.String()).Tell("started", started)
+}
+
+func TestSenderLimitAcrossSupervisors(t *testing.T) {
+	t.Parallel()
+	i := install(t, func(c *Config) { c.MaxActiveSessionsPerSender = 3 })
 	i.service.Room(4)
 	agent := i.session(store.Agent{}).AgentID
 	first, _ := i.supervisor()
@@ -104,7 +132,7 @@ func TestWorkerRoomAcrossSupervisors(t *testing.T) {
 	other := send(second, "bob")
 	for until := time.Now().Add(patience); i.turn(other.ID).State == store.TurnQueued; {
 		if i.turn(extra.ID).State != store.TurnQueued {
-			t.Fatal("Alice took all four workers while Bob waited")
+			t.Fatal("Alice has a fourth session at work, and may have three")
 		}
 		if time.Now().After(until) {
 			t.Fatal("Bob stayed queued behind Alice")
@@ -123,6 +151,7 @@ func TestWorkspaceAndResumeShareWorkerPlaces(t *testing.T) {
 	t.Parallel()
 	i, d, session := runningSandbox(t)
 	i.service.Room(2)
+	i.config.MaxActiveSessionsPerSender, d.config.MaxActiveSessionsPerSender = 1, 1
 	other := New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
 	who := i.principal("alice")
 	first, err := d.Workspace(ctx, session.ID, who.ID)
@@ -139,7 +168,7 @@ func TestWorkspaceAndResumeShareWorkerPlaces(t *testing.T) {
 	_, _, err = other.usePlace(ctx, who.ID, next, "", true)
 	second.Close()
 	if !errors.Is(err, sandbox.ErrNoWorker) {
-		t.Fatalf("resume took the last place: %v", err)
+		t.Fatalf("resume beside the workspace that she may have: %v", err)
 	}
 	_, release, err := d.usePlace(ctx, who.ID, next, "", true)
 	if err != nil {
@@ -150,7 +179,7 @@ func TestWorkspaceAndResumeShareWorkerPlaces(t *testing.T) {
 		if ws != nil {
 			ws.Close()
 		}
-		t.Fatalf("workspace took the last place: %v", err)
+		t.Fatalf("workspace beside the session that she may have: %v", err)
 	}
 }
 
@@ -170,7 +199,7 @@ func TestSleepingTurnReclaimsSenderPlace(t *testing.T) {
 }
 
 func reclaimSenderPlace(t *testing.T, handoff bool) {
-	i := install(t)
+	i := install(t, func(c *Config) { c.MaxActiveSessionsPerSender = 1 })
 	i.service.Room(2)
 	i.service.KeepProcesses()
 	d, stop := i.supervisor()
@@ -224,7 +253,7 @@ func reclaimSenderPlace(t *testing.T, handoff bool) {
 
 func TestSleepingTurnReacquiresWorkerOnHandoff(t *testing.T) {
 	t.Parallel()
-	i := install(t)
+	i := install(t, func(c *Config) { c.MaxActiveSessionsPerSender = 1 })
 	i.service.Room(2)
 	i.service.KeepProcesses()
 	d, stop := i.supervisor()

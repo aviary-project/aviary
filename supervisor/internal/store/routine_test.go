@@ -59,7 +59,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("StartTurnRecord", err)
 	behind, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Admin.ID, 500)
 	must("CreateTurn", err)
-	_, err = st.NextTurns(ctx, 10, 0, 0)
+	_, err = st.NextTurns(ctx, 10, 0)
 	must("NextTurns", err)
 	_, err = st.ExpireTurns(ctx, time.Hour)
 	must("ExpireTurns", err)
@@ -176,8 +176,8 @@ func TestRoutineSkipsEndedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	reads := indexReads(t, st, []string{"sessions", "turns"}, func(reader supervisor) { routine(t, reader, session) })
-	if reads > 530 {
-		t.Errorf("the routine read %d index entries, want at most 530", reads)
+	if reads > 540 {
+		t.Errorf("the routine read %d index entries, want at most 540", reads)
 	}
 }
 

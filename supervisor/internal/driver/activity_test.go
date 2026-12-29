@@ -615,7 +615,7 @@ func TestSessionPrefixAfterItsTurnIsGivenUp(t *testing.T) {
 
 func givenUpParent(t *testing.T, delayed bool) {
 	t.Parallel()
-	i := install(t, func(c *Config) { c.CancelGrace = 12 * time.Second })
+	i := install(t, func(c *Config) { c.CancelGrace, c.MaxActiveSessionsPerSender = 12*time.Second, 1 })
 	i.service.Room(2)
 	output := i.holdSessionEvents()
 	d, stop := i.supervisor()
@@ -807,7 +807,7 @@ func sleepingReceiver(t *testing.T, surface bool) {
 
 func TestDispatchReusesBackgroundPlace(t *testing.T) {
 	t.Parallel()
-	i := install(t)
+	i := install(t, func(c *Config) { c.MaxActiveSessionsPerSender = 1 })
 	i.service.Room(2)
 	output := i.holdSessionEvents()
 	d, stop := i.supervisor()

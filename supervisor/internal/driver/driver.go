@@ -116,8 +116,7 @@ type Config struct {
 	MaxQueuedTurns, MaxQueuedTurnsPerSender int
 	// MaxActiveSessionsPerSender limits the sandboxes that the work of one
 	// limited sender keeps on the workers at once, unless the sender is a key
-	// with a limit of its own. The sender then also leaves the last place to
-	// others. Zero means no limit.
+	// with a limit of its own. Zero means no limit.
 	MaxActiveSessionsPerSender int
 	// Storage limits new work by creation rate and retained bytes per sender.
 	Storage store.StorageLimits

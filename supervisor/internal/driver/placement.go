@@ -15,19 +15,23 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// most returns how many of the workers' places a limited sender may have at
-// most. A non-preemptible operation cannot borrow the last place, so a limited
-// sender leaves it to others. With only one place, senders take turns.
-func most(total int) int { return max(1, total-1) }
-
 // places returns how many sandboxes the workers hold at once, and how many
-// of them may be the sender's, or zero for any number.
+// of the sender's sessions may be at work at once, or zero for any number.
 func (d *Driver) places(ctx context.Context, sender uuid.UUID, harness string) (total, own int, err error) {
 	total, err = d.sandboxes.WorkerPlaces(ctx, harness)
-	if err == nil && store.Limited(sender) {
-		own, err = d.store.PlacesOf(ctx, sender, d.config.MaxActiveSessionsPerSender, most(total))
+	if err == nil {
+		own, err = d.own(ctx, sender)
 	}
 	return total, own, err
+}
+
+// own returns how many of the sender's sessions may be at work at once, or
+// zero for any number.
+func (d *Driver) own(ctx context.Context, sender uuid.UUID) (int, error) {
+	if !store.Limited(sender) {
+		return 0, nil
+	}
+	return d.store.PlacesOf(ctx, sender, d.config.MaxActiveSessionsPerSender)
 }
 
 // CanStart reports whether a queued turn of the target gets a place at some
@@ -44,9 +48,11 @@ func (d *Driver) CanStart(ctx context.Context, sender, waiter, target uuid.UUID)
 type Waiting struct {
 	// For is one of the values of v1.Queued.WaitsFor.
 	For string
-	// Limit is how many places the sender's sessions may hold, and Holders
-	// are those that do, while the turn waits for one of them.
-	Limit   int
+	// Limit is how many places the sender's sessions may hold, while the turn
+	// waits for one of them.
+	Limit int
+	// Holders are the sender's sessions that hold a place, of which there may
+	// be only so many. One that ends can also make room on a worker.
 	Holders []store.PlaceHolder
 }
 
@@ -55,7 +61,7 @@ func (d *Driver) Waits(ctx context.Context, turn store.Turn) (Waiting, error) {
 	if ahead, err := d.store.HasTurnAhead(ctx, turn); err != nil || ahead {
 		return Waiting{For: v1.WaitsForTurn}, err
 	}
-	_, own, err := d.places(ctx, turn.Sender, "")
+	own, err := d.own(ctx, turn.Sender)
 	if err != nil || own == 0 {
 		return Waiting{For: v1.WaitsForWorker}, err
 	}
@@ -63,12 +69,13 @@ func (d *Driver) Waits(ctx context.Context, turn store.Turn) (Waiting, error) {
 	if err != nil {
 		return Waiting{}, err
 	}
-	// The turn takes the place that its own session holds, if it holds one.
-	reuses := slices.ContainsFunc(holders, func(h store.PlaceHolder) bool { return h.ID == turn.SessionID })
-	if len(holders) < own || reuses {
-		return Waiting{For: v1.WaitsForWorker}, nil
+	// The turn takes the place that its own session holds, if it holds one, as
+	// it also does while it is being placed.
+	others := slices.DeleteFunc(slices.Clone(holders), func(h store.PlaceHolder) bool { return h.ID == turn.SessionID })
+	if reuses := len(others) < len(holders); len(others) < own || reuses {
+		return Waiting{For: v1.WaitsForWorker, Holders: others}, nil
 	}
-	return Waiting{For: v1.WaitsForSender, Limit: own, Holders: holders}, nil
+	return Waiting{For: v1.WaitsForSender, Limit: own, Holders: others}, nil
 }
 
 // A temporary reservation protects a worker place or an upload.

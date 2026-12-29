@@ -80,7 +80,7 @@ seconds or bytes is a whole number.
 | `workers.resources` | `limits: {cpu: "8", memory: 16Gi}` | A worker's resources, in which its sandboxes fit by their limits. |
 
 The room on the workers limits how many sessions are at work at once.
-Each sender can use a [part of it](#per-sender-limits).
+[Another limit](#per-sender-limits) bounds how many of them are one sender's.
 
 ## Limits
 
@@ -135,13 +135,8 @@ work](./api/sessions.md#background-work) goes on, and while its sender has
 a terminal, a command or a file transfer open. It counts once. A session
 that waits for an approval stops counting when its sandbox sleeps.
 
-A sender with a limit also leaves some room for others: one place on the
-workers, and one place per 64 of the shared queue, rounded up. On workers
-with 8 places, a sender can have 7 sessions at work. With the limit at `0`,
-a sender can use everything.
-
-Aviary counts the places by the largest sandbox that fits on each active
-worker. A free place may still be too small for a particular harness.
+A sender with a limit on queued turns also leaves some of the shared queue
+to others: one place per 64, rounded up.
 
 ### Storage per sender
 

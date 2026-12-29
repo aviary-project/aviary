@@ -474,9 +474,9 @@ type QueuedTurn struct {
 // NextTurns returns queued turns that are next in their sessions,
 // in rounds by sender. The limit applies separately to awake sandboxes and all others.
 // It leaves out turns for which their senders have no place left, as PlacesOf counts
-// them, unless the most is zero.
-func (s *Store) NextTurns(ctx context.Context, limit, anyones, most int) ([]QueuedTurn, error) {
-	rows, err := s.queries.NextTurns(ctx, db.NextTurnsParams{Max: int32(limit), Anyones: int32(anyones), Most: int32(most), Unlimited: Admin.ID})
+// them.
+func (s *Store) NextTurns(ctx context.Context, limit, anyones int) ([]QueuedTurn, error) {
+	rows, err := s.queries.NextTurns(ctx, db.NextTurnsParams{Max: int32(limit), Anyones: int32(anyones), Unlimited: Admin.ID})
 	if err != nil {
 		return nil, err
 	}
