@@ -27,7 +27,7 @@ export function Preview({
       <Ring size={176} text={`${kind.toUpperCase()}·${own || "····"}`} />
       <h3>{name}</h3>
       <p>{means[role]}</p>
-      {agents && <p>Only {all.format(agents)}</p>}
+      {agents && <p>Only {all.format(agents) || "…"}</p>}
       <p>
         {ends === undefined
           ? "Never expires"

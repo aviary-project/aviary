@@ -200,19 +200,6 @@
   }
 }
 
-.readers {
-  display: flex;
-  gap: 6px;
-  margin: 14px 6px 0;
-  color: var(--ink-3);
-  font: var(--text-small);
-
-  & > svg {
-    flex: none;
-    margin-top: 1px;
-  }
-}
-
 .recent {
   margin-top: 32px;
 

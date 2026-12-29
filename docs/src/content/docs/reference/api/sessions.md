@@ -295,7 +295,7 @@ its [long values](#long-values) is. For live output, subscribe to the task.
 | `usage` | The token usage that the harness reported: `total_tokens`, `input_tokens`, `output_tokens`, and `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if it gave them. Harnesses count differently. `total_tokens` is the harness's sum of all kinds, since some harnesses count cached tokens in `input_tokens` and others apart from it. |
 | `parent_turn`, `parent_session` | For a message that an agent sent over A2A, the turn from which it [called](#calls) and that turn's session. `parent_session` is absent once that session's record is deleted. |
 | `sender` | Who sent the turn's message, in the form of a session's `owner`. |
-| `cancelled_by` | Who cancelled a `cancelled` turn, in the same form. A turn that stopped because its space was deleted has none. |
+| `cancelled_by` | Who cancelled a `cancelled` turn, in the same form. A turn that Aviary cancelled has none, such as when its space is deleted or its sender loses access. |
 | `message` | The A2A message that began the turn, or only its beginning if `excerpts` lists `/message`. |
 | `items` | What the agent said and did in the turn, in the order in which each began, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) describes them: what it said and thought, its tool calls, its plan and the approval requests of its harness, with who answered each. |
 | `sources` | How much of each message and thought is saved, as [long values](#long-values) at `/text`. Live text can go on after the `end`. |

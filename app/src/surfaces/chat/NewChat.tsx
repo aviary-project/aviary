@@ -10,7 +10,7 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import { Popover } from "@base-ui/react/popover";
-import { ArrowRight, ChevronDown, Eye, History } from "lucide-react";
+import { ArrowRight, ChevronDown, History } from "lucide-react";
 import { type CSSProperties, useLayoutEffect, useRef, useState } from "react";
 import type { Sent } from "../../client/a2a.ts";
 import { type Agent, agentPath, displayName } from "../../client/api.ts";
@@ -28,7 +28,6 @@ import {
   useApi,
   useDraft,
   useMe,
-  useSignIn,
   useTalk,
   useSpace,
 } from "../../shell/queries.ts";
@@ -270,7 +269,6 @@ function Start({
           lead={<Environment agent={agent} space={space} />}
           offers={agent.examples}
         />
-        <Readers />
         <Recent space={space} agent={agent} mine={mine} />
         <Confirm
           open={!!pending}
@@ -286,18 +284,6 @@ function Start({
         </Confirm>
       </div>
     </section>
-  );
-}
-
-// Who else reads what is written in the space, where people sign in.
-function Readers() {
-  const { provider } = useSignIn();
-  if (!provider) return null;
-  return (
-    <p className={styles.readers}>
-      <Icon glyph={Eye} size={14} />
-      Editors, owners and administrators can read this chat
-    </p>
   );
 }
 

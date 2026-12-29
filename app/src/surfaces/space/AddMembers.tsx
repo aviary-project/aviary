@@ -23,12 +23,12 @@ import table from "../../ui/Table.module.css";
 import { useWritten } from "../../ui/written.ts";
 import styles from "./AddMembers.module.css";
 import { Face } from "./Face.tsx";
-import { called, peopleOf } from "./members.ts";
+import { called, givenBy, peopleOf } from "./members.ts";
 import { candidatesQuery } from "./queries.ts";
 import { Roles } from "./Roles.tsx";
 
 // Adds people and groups to the space, several at once with one role. members has it
-// already. One that no one owns needs an owner first.
+// already.
 export function AddMembers({
   space,
   members,
@@ -78,9 +78,7 @@ function Adding({
   const queryClient = useQueryClient();
   const [picked, setPicked] = useState<Candidate[]>([]);
   const { written, write, root, input } = useWritten();
-  const [role, setRole] = useState<Role>(
-    members.some((one) => one.role === "owner") ? "user" : "owner",
-  );
+  const [role, setRole] = useState<Role>("user");
   const [adding, setAdding] = useState(false);
   const [refused, setRefused] = useState<string>();
   const [copied, copy] = useCopy();
@@ -106,8 +104,9 @@ function Adding({
     const left: Candidate[] = [];
     let why = "";
     for (const one of picked) {
+      const { user, group, person } = one;
       try {
-        await kept.register({ user: one.user, group: one.group, role });
+        await kept.register({ user, group, person, role });
       } catch (error) {
         left.push(one);
         why ||=
@@ -203,9 +202,7 @@ function Adding({
                         <em>{roleName(had.role)}</em>
                       ) : (
                         one.role && (
-                          <em>
-                            {roleName(one.role)} by {groupOf(one.by!)}
-                          </em>
+                          <em>{givenBy({ role: one.role, by: one.by! })}</em>
                         )
                       )}
                     </Combobox.Item>
@@ -273,6 +270,3 @@ function aboutOf(one: Candidate, had?: Member): string {
     ? `${one.user} · here ${had.person.name}`
     : one.user!;
 }
-
-// The group of the name of a member.
-const groupOf = (name: string) => name.slice(name.indexOf("/") + 1);

@@ -92,9 +92,18 @@ export interface Who {
   person?: Principal;
 }
 
+// A role, and the name of the member by which a space gives it.
+export interface Grant {
+  role: Role;
+  by: string;
+}
+
 // A person or a service with a role in a space, or a group whose people have the role.
 export interface Member extends Who {
   role: Role;
+  // The greatest role that the space gives the user besides. Only a member that is read
+  // alone tells it.
+  also?: Grant;
   // Those of a group who have signed in.
   people?: People;
   // When the user, or someone of the group, was active last.
@@ -107,7 +116,8 @@ export interface Member extends Who {
   updated_at: string;
 }
 
-export type MemberDraft = Pick<Member, "user" | "group" | "role">;
+// person is whom the user name is for, who the server refuses to take someone else for.
+export type MemberDraft = Pick<Member, "user" | "group" | "role" | "person">;
 
 // Some people: how many they are, and a few of those who were active last.
 export interface People {
@@ -123,13 +133,9 @@ export interface Members {
 }
 
 // A user or a group whom a space can have for a member.
-export interface Candidate extends Who {
+export interface Candidate extends Who, Partial<Grant> {
   // How many of a group have signed in.
   people?: number;
-  // The role that the space gives them already, and the name of the member by which
-  // it does.
-  role?: Role;
-  by?: string;
 }
 
 // What is told of the secret of a key or of a token: how it begins, when it ends, if
@@ -154,9 +160,8 @@ export interface Key extends SecretInfo {
   secret?: string;
   // The secrets from before it was rotated, which still work for a while.
   replaced?: SecretInfo[];
-  // Who made it, and when they were active last.
+  // Who made it.
   created_by?: Principal;
-  creator_active_at?: string;
   created_at: string;
   updated_at: string;
 }

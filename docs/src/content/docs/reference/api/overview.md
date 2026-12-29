@@ -195,6 +195,7 @@ for programs and a `message` for people:
 | 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |
 | 409 | `declared` | A [resource](../../operate/spaces.md#declaring-a-space) declares what the request changes, or only resources [change its kind](../../operate/spaces.md#changes-by-hand). |
+| 409 | `another_person` | The [member](./registry.md#members)'s user name belongs to someone else now. |
 | 410 | `body_gone` | The [long value](./sessions.md#long-values) has changed. Read the turn again. |
 | 412 | `changed` | The resource changed since the caller read it: see [Changes by others](./registry.md#changes-by-others). |
 | 412 | `exists` | The request has `If-None-Match: *`, and there is one of the name. |

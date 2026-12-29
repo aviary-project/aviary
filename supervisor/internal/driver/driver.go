@@ -107,6 +107,9 @@ type Config struct {
 	// MaxQueueWait limits the time a turn may be queued before it expires.
 	// Zero means no limit.
 	MaxQueueWait time.Duration
+	// MayStart, unless it is nil, tells whether whoever sent a queued turn may still talk to
+	// its agent as the turn is about to start, which is cancelled otherwise.
+	MayStart func(ctx context.Context, turn store.QueuedTurn) (bool, error)
 	// MaxQueuedTurns limits the number of queued turns, and
 	// MaxQueuedTurnsPerSender those of one limited sender, who then also
 	// leaves a part of the queue to others. Zero means no limit.

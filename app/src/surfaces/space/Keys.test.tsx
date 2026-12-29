@@ -107,6 +107,22 @@ test("an owner changes what a key may do", async () => {
   expect(kept("slack-bot")!.agents).toBeUndefined();
 });
 
+test("a key is for any agent only once the owner says so", async () => {
+  const user = userEvent.setup();
+  open("/s/payments/manage/keys/slack-bot");
+  const form = within(await screen.findByRole("region", { name: "slack-bot" }));
+  const chip = (name: string) => form.getByRole("button", { name });
+  for (const name of ["invoice-checker", "refund-helper"])
+    await user.click(chip(name));
+  expect(chip("Any agent").getAttribute("aria-pressed")).toBe("false");
+  await user.click(chip("Save"));
+  expect(form.getByRole("alert").textContent).toBe("Choose at least one agent");
+  expect(kept("slack-bot")!.agents).toHaveLength(2);
+  await user.click(chip("Any agent"));
+  await user.click(chip("Save"));
+  await waitFor(() => expect(kept("slack-bot")!.agents).toBeUndefined());
+});
+
 test.each(["the list", "its own page"])(
   "shows the new key of one that is rotated in %s, and which old one still works",
   async (where) => {

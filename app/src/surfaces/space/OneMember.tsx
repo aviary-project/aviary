@@ -8,7 +8,7 @@ import { Avatar } from "../../ui/Avatar.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { dayAndTime } from "../../ui/when.ts";
-import { absent, addedWhen, called, peopleOf } from "./members.ts";
+import { absent, addedWhen, called, givenBy, peopleOf } from "./members.ts";
 import styles from "./OneMember.module.css";
 import { latest, memberQuery, membersQuery } from "./queries.ts";
 import registry from "./Registry.module.css";
@@ -36,7 +36,8 @@ export function OneMember() {
   if (!one) throw notFound();
   const may = changes(me, of, "members", one);
   const by = changedBy(of, "members", one);
-  const { count = 0, latest: people = [] } = read.data.value.people ?? {};
+  const { also, people: { count, latest: people } = { count: 0, latest: [] } } =
+    read.data.value;
   return (
     <section className={registry.one} aria-label={called(one)}>
       <header className={registry.head}>
@@ -68,6 +69,12 @@ export function OneMember() {
               <RoleChoice member={one} give={may ? give : undefined} />
               {refused && <small role="alert">{refused}</small>}
             </dd>
+            {also && (
+              <>
+                <dt>Also</dt>
+                <dd>{givenBy(also)}</dd>
+              </>
+            )}
             <dt>Added</dt>
             <dd title={dayAndTime(one.created_at)}>{addedWhen(one)}</dd>
             <dt>Last active</dt>

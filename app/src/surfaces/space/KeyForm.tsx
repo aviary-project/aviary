@@ -117,19 +117,22 @@ function KeyForm({
 
   const [name, setName] = useState(was?.name ?? "");
   const [role, setRole] = useState(was?.role ?? "user");
-  const [some, setSome] = useState(was?.agents ?? []);
+  // The agents that it may use, or undefined for all. Whoever takes the last one away has
+  // not chosen all.
+  const [some, setSome] = useState(was?.agents);
   const [most, setMost] = useState(String(was?.max_active_sessions ?? ""));
   const [ends, setEnds] = useState<Ends>(90);
-  const narrowed = role === "user" && some.length > 0;
+  const narrowed = role === "user" ? some : undefined;
   const draft: KeyDraft = {
     name: name.trim(),
     role,
     // In the order in which the API has them.
-    agents: narrowed ? some.toSorted() : undefined,
+    agents: narrowed?.toSorted(),
     max_active_sessions: most ? Number(most) : undefined,
   };
   const wrong = {
     name: was ? undefined : misnamed(name, listed.keys),
+    agents: narrowed?.length === 0 ? "Choose at least one agent" : undefined,
     most: !most || Number(most) >= 1 ? undefined : "At least 1",
     ends: endsAt(ends) === "",
   };
@@ -148,7 +151,7 @@ function KeyForm({
       title={was?.name ?? "New key"}
       was={was}
       draft={{ ...draft, ends: was ? undefined : ends }}
-      valid={!wrong.name && !wrong.most && !wrong.ends}
+      valid={!wrong.name && !wrong.agents && !wrong.most && !wrong.ends}
       words={{ make: "Create key", remove: "Revoke" }}
       save={async () => {
         if (read) {
@@ -198,7 +201,7 @@ function KeyForm({
             name={name.trim() || "New key"}
             begins={was?.begins ?? "avk_"}
             role={role}
-            agents={narrowed ? some : undefined}
+            agents={narrowed}
             ends={was ? was.expires_at : endsAt(ends)}
           />
         ),
@@ -222,13 +225,13 @@ function KeyForm({
             />
           </Field>
           {role === "user" && (
-            <Field name="Agents" group>
+            <Field name="Agents" group wrong={tried ? wrong.agents : undefined}>
               <div className={styles.chips}>
                 <button
                   type="button"
                   className={styles.chip}
-                  aria-pressed={some.length === 0}
-                  onClick={() => setSome([])}
+                  aria-pressed={!some}
+                  onClick={() => setSome(undefined)}
                 >
                   Any agent
                 </button>
@@ -237,12 +240,12 @@ function KeyForm({
                     key={agent.name}
                     type="button"
                     className={styles.chip}
-                    aria-pressed={some.includes(agent.name)}
+                    aria-pressed={!!some?.includes(agent.name)}
                     onClick={() =>
                       setSome(
-                        some.includes(agent.name)
+                        some?.includes(agent.name)
                           ? some.filter((other) => other !== agent.name)
-                          : [...some, agent.name],
+                          : [...(some ?? []), agent.name],
                       )
                     }
                   >

@@ -38,11 +38,9 @@ type Key struct {
 	// Secrets are those with which it calls, the newest first. The others are taken only
 	// for a while. A key that is given has the one to add.
 	Secrets []Secret
-	// CreatedBy is who made it, and CreatorActiveAt when a person did something last, as
-	// Member.ActiveAt tells it.
-	CreatedBy       Principal
-	CreatorActiveAt time.Time
-	CreatedAt       time.Time
+	// CreatedBy is who made it.
+	CreatedBy Principal
+	CreatedAt time.Time
 	// UpdatedAt is when it was last changed or rotated.
 	UpdatedAt time.Time
 	// RevokedAt is set if it is revoked.
@@ -72,9 +70,6 @@ func (k Key) Shown() v1.Key {
 	shown := v1.Key{
 		ID: k.ID.String(), Space: k.SpaceName, Name: k.Name, Role: k.Role.String(), Agents: k.Agents, MaxActiveSessions: k.MaxActiveSessions,
 		CreatedBy: k.CreatedBy.Shown(), CreatedAt: k.CreatedAt, UpdatedAt: k.UpdatedAt,
-	}
-	if !k.CreatorActiveAt.IsZero() {
-		shown.CreatorActiveAt = &k.CreatorActiveAt
 	}
 	for i, secret := range k.Secrets {
 		if i == 0 {
@@ -116,15 +111,15 @@ func (h holdings) keys(ctx context.Context, space uuid.UUID, name *string) ([]Ke
 	keys := make([]Key, len(rows))
 	for i, row := range rows {
 		keys[i] = keyFrom(row.Key)
-		keys[i].madeBy(row.MakerKind, row.Maker, row.MakerActiveAt)
+		keys[i].madeBy(row.MakerKind, row.Maker)
 	}
 	return keys, h.withSecrets(ctx, keys)
 }
 
 // madeBy sets who made the key.
-func (k *Key) madeBy(kind, name string, activeAt time.Time) {
+func (k *Key) madeBy(kind, name string) {
 	if k.CreatedBy.ID != uuid.Nil {
-		k.CreatedBy.Kind, k.CreatedBy.Name, k.CreatorActiveAt = kind, name, activeAt
+		k.CreatedBy.Kind, k.CreatedBy.Name = kind, name
 	}
 }
 
@@ -159,7 +154,7 @@ func (s *Store) FindKeys(ctx context.Context, search string, before uuid.UUID, l
 	for i, row := range rows {
 		keys[i] = keyFrom(row.Key)
 		keys[i].SpaceName = row.Space
-		keys[i].madeBy(row.MakerKind, row.Maker, row.MakerActiveAt)
+		keys[i].madeBy(row.MakerKind, row.Maker)
 	}
 	return keys, s.withSecrets(ctx, keys)
 }

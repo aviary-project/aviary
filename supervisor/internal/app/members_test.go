@@ -7,6 +7,7 @@ import (
 	"iter"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/jackc/pgx/v5"
 	"k8s.io/apimachinery/pkg/runtime"
 	kubetesting "k8s.io/client-go/testing"
 
@@ -22,6 +24,7 @@ import (
 	"aviary/supervisor/internal/auth/authtest"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
 )
 
 // asRole is the body of a request that gives a member the role.
@@ -316,6 +319,13 @@ func TestWhoTheMembersAre(t *testing.T) {
 	if one := members["leads"]; one.People == nil || one.People.Count != 1 || one.People.Latest[0] != first {
 		t.Errorf("a group of one = %+v", one)
 	}
+	// What else gives a user a role is told of each alone.
+	for name, want := range map[string]*v1.Grant{"users/ada": {Role: "editor", By: "groups/leads"}, "users/new": nil, "groups/leads": nil} {
+		var one v1.Member
+		if s.requestAs(ada, "GET", at+"/members/"+name, "", &one); !reflect.DeepEqual(one.Also, want) {
+			t.Errorf("%s also has %+v, want %+v", name, one.Also, want)
+		}
+	}
 	// Ada owns the space, whatever her groups are there, and the one who has not signed
 	// in counts for one.
 	if roles := listed.Roles; roles["owner"].Count != 1 || roles["editor"].Count != 1 || len(roles["editor"].Latest) != 0 || roles["user"].Count != 1 || roles["user"].Latest[0] != second {
@@ -381,6 +391,11 @@ func TestAUserNameOfSomeoneElse(t *testing.T) {
 	if role := s.roleIn(first, "default"); role != "editor" {
 		t.Errorf("the first ada = %q, want an editor still", role)
 	}
+	next := s.whoIs(second)
+	var found v1.Candidates
+	if s.requestAs(admin, "GET", "/v1/spaces/default/candidates?q=ada", "", &found); len(found.Candidates) != 1 || *found.Candidates[0].Person != next {
+		t.Errorf("who is found by the user name = %+v, want whoever has it now", found)
+	}
 	// Whoever changes the role would give it to the one or the other.
 	if status, code := s.refusedAs(admin, "PUT", at+"ada", asRole("owner")); status != http.StatusConflict || code != "another_person" {
 		t.Errorf("change the role of the first ada: %d %s, want 409 another_person", status, code)
@@ -388,8 +403,94 @@ func TestAUserNameOfSomeoneElse(t *testing.T) {
 	if status, _ := s.requestAs(admin, "DELETE", at+"ada", "", nil); status != http.StatusNoContent {
 		t.Fatalf("remove the first ada: status %d", status)
 	}
-	if person := add("ada", "user", http.StatusCreated); person == nil || *person != s.whoIs(second) || s.roleIn(second, "default") != "user" || s.roleIn(first, "default") != "" {
-		t.Errorf("the next ada as a member = %+v, with the role %q, and the first has %q", person, s.roleIn(second, "default"), s.roleIn(first, "default"))
+	// A request that tells whom it means adds nobody else.
+	meaning := func(who v1.Principal) string { return `{"role": "user", "person": {"id": "` + who.ID + `"}}` }
+	if status, code := s.refusedAs(admin, "PUT", at+"ada", meaning(ada)); status != http.StatusConflict || code != "another_person" || s.roleIn(second, "default") != "" {
+		t.Errorf("add the first ada by the user name of the next: %d %s, and the next is %q", status, code, s.roleIn(second, "default"))
+	}
+	if status, code := s.refusedAs(admin, "PUT", at+"nobody", meaning(ada)); status != http.StatusConflict || code != "another_person" {
+		t.Errorf("add ada by a user name that nobody has: %d %s, want 409 another_person", status, code)
+	}
+	var member v1.Member
+	if status, _ := s.requestAs(admin, "PUT", at+"ada", meaning(next), &member); status != http.StatusCreated || member.Person == nil || *member.Person != next || s.roleIn(second, "default") != "user" || s.roleIn(first, "default") != "" {
+		t.Errorf("the next ada as a member = %+v, with the role %q, and the first has %q", member, s.roleIn(second, "default"), s.roleIn(first, "default"))
+	}
+}
+
+// A member stays the person that they are as their role changes, also while nobody signs in
+// to the installation: the user name can go to someone else until people do again.
+func TestMembersStayWhoTheyAre(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	s := i.supervisor()
+	ada := tokenOf(t, issuer, "1", "ada")
+	who := s.whoIs(ada)
+	const at = "/v1/spaces/default/members/users/ada"
+	if status := s.request("PUT", at, asRole("user"), nil); status != http.StatusCreated {
+		t.Fatalf("add ada: status %d", status)
+	}
+	s.stop()
+	nobodys := *i
+	nobodys.people = nil
+	s = nobodys.supervisor()
+	var member v1.Member
+	if status := s.request("PUT", at, asRole("editor"), &member); status != http.StatusOK || member.Person == nil || *member.Person != who {
+		t.Errorf("another role without an identity provider: status %d, %+v", status, member)
+	}
+	s.stop()
+	s = i.supervisor()
+	for whose, test := range map[string]struct{ token, want string }{"ada": {ada, "editor"}, "the next ada": {tokenOf(t, issuer, "2", "ada"), ""}} {
+		if role := s.roleIn(test.token, "default"); role != test.want {
+			t.Errorf("the role of %s = %q, want %q", whose, role, test.want)
+		}
+	}
+}
+
+// Of two owners who leave at once, on different Supervisors, one stays.
+func TestTheLastOfTwoOwnersStays(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	i.allow("default", store.RoleOwner, "leads", "heads")
+	second := *i
+	second.store = storetest.Open(t, i.database)
+	a, b := i.supervisor(), second.supervisor()
+	_, of := groupTokens(t, issuer)
+	conn, err := pgx.Connect(t.Context(), i.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+
+	// Both are let in as owners before either has left.
+	held, release := make(chan struct{}), make(chan struct{})
+	go func() {
+		if err := storetest.Open(t, i.database).LockSpace(storetest.ByAdmin(), "default", func(context.Context, store.LockedSpace) error {
+			close(held)
+			<-release
+			return nil
+		}); err != nil {
+			t.Error(err)
+		}
+	}()
+	<-held
+	statuses := make(chan int, 2)
+	for group, s := range map[string]*supervisor{"leads": a, "heads": b} {
+		token := of(group)
+		go func() {
+			statuses <- s.statusOf(token, "DELETE", "/v1/spaces/default/members/groups/"+group, "", "", "")
+		}()
+	}
+	eventually(t, "both wait for the space", func() bool {
+		var waiting int
+		if err := conn.QueryRow(t.Context(), `select count(*) from pg_locks where locktype = 'advisory' and not granted
+			and database = (select oid from pg_database where datname = current_database())`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting == 2
+	})
+	close(release)
+	if got := []int{<-statuses, <-statuses}; !slices.Equal(slices.Sorted(slices.Values(got)), []int{http.StatusNoContent, http.StatusForbidden}) {
+		t.Errorf("two owners leave at once: statuses %v, want one refused", got)
 	}
 }
 

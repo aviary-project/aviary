@@ -2,6 +2,7 @@
 // removes them for the owners of a space, and whom the owners can add.
 import {
   type Candidate,
+  type Grant,
   type Member,
   memberName,
   type Members,
@@ -134,15 +135,29 @@ function shown(one: Kept, most: number): Member {
   };
 }
 
-// The greatest role that the space gives someone, and the member by which it does.
-const given = (space: string, person: Person) =>
+// The member alone, with what else gives a user a role.
+function alone(one: Kept): Member {
+  const [person] = one.user ? within(one) : [];
+  const other = person && by(one.space, person).find((other) => other !== one);
+  const also: Grant | undefined = other && {
+    role: other.role,
+    by: memberName(other),
+  };
+  return { ...shown(one, 100), also };
+}
+
+// The members by which the space gives someone a role, the greatest first.
+const by = (space: string, person: Person) =>
   of(space)
     .filter((one) => within(one).includes(person))
     .toSorted(
       (a, b) =>
         roles.indexOf(b.role) - roles.indexOf(a.role) ||
         Number(!!b.user) - Number(!!a.user),
-    )[0];
+    );
+
+// The greatest of them.
+const given = (space: string, person: Person) => by(space, person)[0];
 
 function listed(space: string): Members {
   const has = (role: Role): People => {
@@ -234,7 +249,7 @@ export const enroll: Handler = (url, init) => {
   const had = of(space).find((one) => memberName(one) === memberName(named));
   if (method === "GET")
     return had
-      ? Response.json(shown(had, 100), { headers: { etag: version(had) } })
+      ? Response.json(alone(had), { headers: { etag: version(had) } })
       : notFound("no such resource");
 
   const conditions = new Headers(init?.headers);
@@ -243,10 +258,16 @@ export const enroll: Handler = (url, init) => {
     return refused(412, "changed", "it changed since you read it");
   if (had?.declared || !its.editable.includes("members"))
     return refused(409, "declared", "only Member resources do that");
-  const role =
+  const { role, person } =
     method === "PUT"
-      ? (JSON.parse(String(init?.body)) as { role: Role }).role
-      : undefined;
+      ? (JSON.parse(String(init?.body)) as { role: Role; person?: Principal })
+      : {};
+  if (person && person.id !== whoIs(named.user)?.id)
+    return refused(
+      409,
+      "another_person",
+      `the user name belongs to ${whoIs(named.user)?.name ?? "nobody"} now`,
+    );
   if (
     !me.admin &&
     had?.role === "owner" &&
@@ -273,5 +294,5 @@ export const enroll: Handler = (url, init) => {
   if (had) members.splice(members.indexOf(had), 1, put);
   else members.push(put);
   changed(its);
-  return Response.json(shown(put, 100), { status: had ? 200 : 201 });
+  return Response.json(alone(put), { status: had ? 200 : 201 });
 };

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -66,7 +67,7 @@ func TestKeys(t *testing.T) {
 	made := s.keyAs(owner, "slack-bot", `{"role": "user", "expires_at": "`+expires.Format(time.RFC3339)+`"}`)
 	key := made.Secret
 	if !auth.IsSecret(key, auth.KeyPrefix) || made.Begins != key[:8] || made.Role != "user" || made.ExpiresAt == nil ||
-		!made.ExpiresAt.Equal(expires) || made.UsedAt != nil || made.CreatedBy == nil || *made.CreatedBy != s.whoIs(owner) || made.CreatorActiveAt == nil {
+		!made.ExpiresAt.Equal(expires) || made.UsedAt != nil || made.CreatedBy == nil || *made.CreatedBy != s.whoIs(owner) {
 		t.Fatalf("the key that was made = %+v", made)
 	}
 
@@ -575,19 +576,30 @@ func TestBackgroundAnswersForKeys(t *testing.T) {
 	runner.Tell("started", b.started())
 	child := b.tell(0, turn.ID, "subagent.update", `{"sessionId":"child","title":"Check the docs","state":{"state":"running"}}`)
 	runner.Tell("finished", b.finished())
-	b.tell(child, turn.ID, "approval.requested", `{"id":"2","tool_call":{"id":"t","title":"rm -r build"},"options":[{"id":"once","name":"Allow"},{"id":"no","name":"Deny"}]}`)
+	long := b.body("/tool_call/input/command", "rm -r build")
+	b.tell(child, turn.ID, "approval.requested", `{"id":"3","tool_call":{"id":"t","title":"rm -r build","input":{"command":""}},"options":[{"id":"once","name":"Allow"},{"id":"no","name":"Deny"}]}`, long)
 	var listed v1.SessionWork
 	eventually(t, "the subagent asks", func() bool {
 		s.requestAs(owner, "GET", at+"/work", "", &listed)
 		return len(listed.Approvals) == 1
 	})
-	path := at + "/approvals/" + listed.Approvals[0].ID
+	path, whole := at+"/approvals/"+listed.Approvals[0].ID, fmt.Sprintf("/bodies/%s?end=%d", long.ID, long.End)
 	for who, test := range map[string]struct {
 		token  string
 		status int
 	}{"a user": {as("mia", "users"), 404}, "an editor": {as("eli", "editors"), 403}, "another key": {reads, 403}} {
 		if status, _ := s.refusedAs(test.token, "POST", path, `{"option_id": "once"}`); status != test.status {
 			t.Errorf("%s answers for the key: status %d, want %d", who, status, test.status)
+		}
+		// Whoever reads the session reads all that its work does.
+		sees := http.StatusOK
+		if test.status == http.StatusNotFound {
+			sees = http.StatusNotFound
+		}
+		for _, what := range []string{at + "/work/" + listed.Work[0].ID + "/events", at + "/work/" + listed.Work[0].ID + whole, path + whole} {
+			if response, _ := s.readAs(test.token, what, ""); response.StatusCode != sees {
+				t.Errorf("%s reads %s: %s, want %d", who, what, response.Status, sees)
+			}
 		}
 	}
 	var given v1.WorkApproval

@@ -35,8 +35,9 @@ type Callers struct {
 	// administrators among them, as members of spaces are named.
 	People *auth.People
 	Admins []string
-	// SignedInFor is how long after someone signed in last agents act for them, and
-	// their personal tokens work, if PersonalTokens is set.
+	// SignedInFor is how long after someone signed in last agents act for them, what they
+	// opened with a token that has expired since goes on, and their personal tokens work, if
+	// PersonalTokens is set.
 	SignedInFor    time.Duration
 	PersonalTokens bool
 	// LookAgain is how often it is decided again whether a request that stays open may
@@ -46,6 +47,9 @@ type Callers struct {
 	// sign people in, or nil if the installation names none.
 	CLI *v1.AuthClient
 }
+
+// lookAgain is how long what was decided for a request holds.
+func (c Callers) lookAgain() time.Duration { return cmp.Or(c.LookAgain, time.Minute) }
 
 // caller is who sends a request: a principal, or an agent from its session's
 // sandbox, which acts for one.
@@ -159,7 +163,7 @@ var (
 	errOnlyAdmins    = refusal(http.StatusForbidden, "forbidden", "only the installation's administrators may do this")
 	errNoOneToActFor = refusal(http.StatusForbidden, "forbidden", "the session owner does not match the installation's sign-in settings")
 	errAwayTooLong   = refusal(http.StatusForbidden, "forbidden",
-		"the person for whom the agent works has not signed in for too long: they have to sign in to Aviary")
+		"the person for whom this is done has not signed in for too long: they have to sign in to Aviary")
 )
 
 func probe(r *http.Request) bool {
@@ -376,34 +380,54 @@ func (a *api) administers(person auth.Caller) bool {
 // with which they signed in last, for a while after that. Their roles are those that
 // the names have by now, and a key's that which it has.
 func (a *api) actFor(ctx context.Context, who *caller, owner uuid.UUID) error {
-	if owner == store.Admin.ID {
+	if err := a.asLast(ctx, who, owner); err != nil {
+		return err
+	}
+	if who.person != nil && time.Since(who.person.Issued) > a.callers.SignedInFor {
+		return errAwayTooLong
+	}
+	return nil
+}
+
+// asLast has the caller be the principal, a person as they signed in last, however long ago
+// that was.
+func (a *api) asLast(ctx context.Context, who *caller, id uuid.UUID) error {
+	if id == store.Admin.ID {
 		who.principal, who.admin = store.Admin, true
 		return nil
 	}
-	principal, last, err := a.store.PrincipalFor(ctx, owner, each(a.issuers(), func(issuer store.Issuer) string { return issuer.URL }))
+	principal, person, err := a.signedInLast(ctx, id)
 	switch {
 	case err != nil:
 		return err
 	case principal.Kind == v1.KindKey:
 		who.principal, who.key = principal, principal.Name
 		return nil
-	case last.Issuer == "":
+	case person == nil:
 		// Their provider is no longer one of the installation's.
 		return errNoOneToActFor
-	case time.Since(last.Issued) > a.callers.SignedInFor:
-		return errAwayTooLong
+	}
+	who.principal, who.person, who.admin = principal, person, a.administers(*person)
+	return nil
+}
+
+// signedInLast returns the principal, and the person as they signed in last with one of the
+// installation's providers, or nil if they never did.
+func (a *api) signedInLast(ctx context.Context, id uuid.UUID) (store.Principal, *auth.Caller, error) {
+	principal, last, err := a.store.PrincipalFor(ctx, id, each(a.issuers(), func(issuer store.Issuer) string { return issuer.URL }))
+	if err != nil || last.Issuer == "" {
+		return principal, nil, err
 	}
 	person := a.callers.People.At(auth.Caller{
 		Issuer: last.Issuer, Subject: last.Subject, Username: last.Username, Name: last.Name, Groups: last.Groups, Issued: last.Issued,
 	})
-	who.principal, who.person, who.admin = principal, &person, a.administers(person)
-	return nil
+	return principal, &person, nil
 }
 
 // again returns the caller of a request that has gone on for a while as they are by now,
 // or why their credential no longer counts. The token of an identity provider counts
-// for as long as the request goes on: whoever sent it has another by the time that it
-// expires.
+// until it expires, by when whoever sent it has another: from then on they are who they
+// were as they signed in last.
 func (a *api) again(ctx context.Context) (*caller, error) {
 	who := callerOf(ctx)
 	switch {
@@ -420,6 +444,9 @@ func (a *api) again(ctx context.Context) (*caller, error) {
 	case who.secret != "":
 		now := &caller{}
 		return now, a.bySecret(ctx, now, who.secret)
+	case who.person != nil && time.Now().After(who.person.Expiry):
+		now := &caller{}
+		return now, a.actFor(ctx, now, who.principal.ID)
 	}
 	return who, nil
 }

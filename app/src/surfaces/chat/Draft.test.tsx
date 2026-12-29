@@ -4,7 +4,14 @@ import { expect, test } from "vitest";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
-import { device, hold, open, sidebar } from "../../testing.tsx";
+import {
+  device,
+  hold,
+  keyed,
+  masterKey,
+  open,
+  sidebar,
+} from "../../testing.tsx";
 
 const lunch = sessions.find((other) => other.title === "점심 메뉴 추천")!;
 const conversation = `/s/default/chat/${lunch.id}`;
@@ -497,6 +504,50 @@ test("names the agent of a bird as soon as the pointer is on it, and writes to t
     screen.getByRole("textbox", { name: "Message reviewer" }),
   ).toBeTruthy();
 });
+
+test.each(["written", "sent in vain"])(
+  "what someone has %s is theirs, whoever signs in here after them",
+  async (how) => {
+    const user = userEvent.setup();
+    const reply = hold();
+    const provided = keyed({ provider: true });
+    const { history } = open("/s/default/chat/new", {
+      async send(input, init) {
+        if (!String(input).endsWith("/message:stream"))
+          return provided(input, init);
+        await reply.pending;
+        throw new TypeError("disconnected");
+      },
+    });
+    const message = async () =>
+      within(
+        await screen.findByRole("region", { name: "New chat" }),
+      ).getByRole<HTMLTextAreaElement>("textbox", { name: /^Message / });
+    const signOut = async (name: string) => {
+      await user.click(await screen.findByRole("button", { name }));
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Sign out" }),
+      );
+    };
+    await user.type(await message(), "for Ada alone");
+    if (how !== "written") await user.keyboard("{Enter}");
+    await signOut("Ada Kim");
+    await user.type(await screen.findByLabelText("Master key"), masterKey);
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByRole("button", { name: "Administrator" });
+    history.push("/s/default/chat/new");
+    await act(async () => reply.release());
+    expect((await message()).value).toBe("");
+
+    await signOut("Administrator");
+    await user.click(
+      await screen.findByRole("button", { name: /^Continue with / }),
+    );
+    await screen.findByRole("button", { name: "Ada Kim" });
+    history.push("/s/default/chat/new");
+    expect((await message()).value).toBe("for Ada alone");
+  },
+);
 
 test("a new chat's pending send stays with its recipient", async () => {
   const user = userEvent.setup();

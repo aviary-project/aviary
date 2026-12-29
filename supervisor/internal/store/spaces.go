@@ -58,6 +58,15 @@ func (s *Store) AccessOf(ctx context.Context, caller Caller) (map[uuid.UUID]Acce
 	return access, err
 }
 
+// GivenBy returns the members by which the space gives the caller a role, with their names
+// and roles alone, the greatest role first.
+func (s *Store) GivenBy(ctx context.Context, space uuid.UUID, caller Caller) ([]Member, error) {
+	rows, err := s.queries.GivenBy(ctx, db.GivenByParams{SpaceID: space, Caller: caller.Principal, Names: caller.Names})
+	return each(rows, err, func(row db.GivenByRow, err error) (Member, error) {
+		return Member{Space: space, Name: row.Name, Role: RoleNamed(row.Role)}, err
+	})
+}
+
 // LockedSpace is the space of a name, or that there is none, while no other
 // Supervisor changes it.
 type LockedSpace struct {

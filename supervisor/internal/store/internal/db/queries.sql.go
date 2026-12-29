@@ -2421,8 +2421,7 @@ func (q *Queries) FindGroups(ctx context.Context, arg FindGroupsParams) ([]FindG
 }
 
 const findKeys = `-- name: FindKeys :many
-select keys.principal_id, keys.space_id, keys.name, keys.role, keys.agents, keys.max_active_sessions, keys.created_by, keys.created_at, keys.updated_at, keys.revoked_at, keys.emptied_at, spaces.name as space, coalesce(makers.kind, '')::text as maker_kind, coalesce(makers.name, '')::text as maker,
-       coalesce((select max(identities.issued_at) from identities where identities.principal_id = keys.created_by), '0001-01-01 00:00:00+00')::timestamptz as maker_active_at
+select keys.principal_id, keys.space_id, keys.name, keys.role, keys.agents, keys.max_active_sessions, keys.created_by, keys.created_at, keys.updated_at, keys.revoked_at, keys.emptied_at, spaces.name as space, coalesce(makers.kind, '')::text as maker_kind, coalesce(makers.name, '')::text as maker
 from keys join spaces on spaces.id = keys.space_id left join principals makers on makers.id = keys.created_by
 where keys.revoked_at is null and keys.principal_id < $1::uuid
     and (strpos(keys.name, lower($2::text)) > 0
@@ -2438,11 +2437,10 @@ type FindKeysParams struct {
 }
 
 type FindKeysRow struct {
-	Key           Key
-	Space         string
-	MakerKind     string
-	Maker         string
-	MakerActiveAt time.Time
+	Key       Key
+	Space     string
+	MakerKind string
+	Maker     string
 }
 
 // Lists the keys of all spaces that have the text in their names or begin so, also if
@@ -2471,7 +2469,6 @@ func (q *Queries) FindKeys(ctx context.Context, arg FindKeysParams) ([]FindKeysR
 			&i.Space,
 			&i.MakerKind,
 			&i.Maker,
-			&i.MakerActiveAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2487,7 +2484,8 @@ const findPeople = `-- name: FindPeople :many
 with given as (
     select unnest($2::text[]) as issuer, unnest($3::text[]) as prefix
 ), found as (
-    select identities.principal_id, principals.name, given.prefix, lower(given.prefix) || identities.username as username, identities.groups,
+    select identities.principal_id, principals.name, given.prefix, identities.issuer, identities.username as own,
+        lower(given.prefix) || identities.username as username, identities.groups,
         starts_with(lower(principals.name), lower($4::text)) or starts_with(lower(given.prefix) || identities.username, lower($4)) as begins,
         identities.issued_at
     from identities join given on given.issuer = identities.issuer join principals on principals.id = identities.principal_id
@@ -2501,6 +2499,8 @@ from found left join lateral (
         array(select 'groups/' || found.prefix || theirs from unnest(found.groups) theirs) || ('users/' || found.username)))
     order by members.role desc, members.name desc limit 1
 ) has on true
+where not exists (select from identities later
+                  where later.issuer = found.issuer and later.username = found.own and later.issued_at > found.issued_at)
 order by found.begins desc, found.issued_at desc
 `
 
@@ -2522,7 +2522,8 @@ type FindPeopleRow struct {
 
 // Finds who has signed in by a part of their name or user name, first those whose begins
 // with it, and then who was active last, each with the greatest role that the space gives
-// them already and the member by which it does, by their user name before a group.
+// them already and the member by which it does, by their user name before a group. Someone
+// whose user name has gone to another since is not found: the name adds the other.
 func (q *Queries) FindPeople(ctx context.Context, arg FindPeopleParams) ([]FindPeopleRow, error) {
 	rows, err := q.db.Query(ctx, findPeople,
 		arg.SpaceID,
@@ -3598,6 +3599,48 @@ func (q *Queries) GetTurnInput(ctx context.Context, id uuid.UUID) (GetTurnInputR
 	return i, err
 }
 
+const givenBy = `-- name: GivenBy :many
+select found.name, found.role::text as role from (
+    select members.name, members.role from members where members.space_id = $1 and members.principal_id = $2::uuid
+    union all
+    select members.name, members.role from members
+    where members.space_id = $1 and members.name = any($3::text[]) and members.principal_id is null
+) found order by found.role desc, found.name
+`
+
+type GivenByParams struct {
+	SpaceID uuid.UUID
+	Caller  uuid.UUID
+	Names   []string
+}
+
+type GivenByRow struct {
+	Name string
+	Role string
+}
+
+// Lists the members by which the space gives the caller a role, as AccessIn finds them, the
+// greatest role first.
+func (q *Queries) GivenBy(ctx context.Context, arg GivenByParams) ([]GivenByRow, error) {
+	rows, err := q.db.Query(ctx, givenBy, arg.SpaceID, arg.Caller, arg.Names)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GivenByRow
+	for rows.Next() {
+		var i GivenByRow
+		if err := rows.Scan(&i.Name, &i.Role); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const grantTurn = `-- name: GrantTurn :one
 with actor as (
     select s.id from sessions s
@@ -4344,8 +4387,7 @@ func (q *Queries) ListHistoryRequests(ctx context.Context, ids []uuid.UUID) ([]T
 }
 
 const listKeys = `-- name: ListKeys :many
-select keys.principal_id, keys.space_id, keys.name, keys.role, keys.agents, keys.max_active_sessions, keys.created_by, keys.created_at, keys.updated_at, keys.revoked_at, keys.emptied_at, coalesce(makers.kind, '')::text as maker_kind, coalesce(makers.name, '')::text as maker,
-       coalesce((select max(identities.issued_at) from identities where identities.principal_id = keys.created_by), '0001-01-01 00:00:00+00')::timestamptz as maker_active_at
+select keys.principal_id, keys.space_id, keys.name, keys.role, keys.agents, keys.max_active_sessions, keys.created_by, keys.created_at, keys.updated_at, keys.revoked_at, keys.emptied_at, coalesce(makers.kind, '')::text as maker_kind, coalesce(makers.name, '')::text as maker
 from keys left join principals makers on makers.id = keys.created_by
 where keys.space_id = $1 and keys.revoked_at is null and ($2::text is null or keys.name = $2::text)
 order by keys.name
@@ -4357,14 +4399,12 @@ type ListKeysParams struct {
 }
 
 type ListKeysRow struct {
-	Key           Key
-	MakerKind     string
-	Maker         string
-	MakerActiveAt time.Time
+	Key       Key
+	MakerKind string
+	Maker     string
 }
 
-// Lists the keys of the space, or only the one of the name, each with who made it and
-// when they signed in last.
+// Lists the keys of the space, or only the one of the name, each with who made it.
 func (q *Queries) ListKeys(ctx context.Context, arg ListKeysParams) ([]ListKeysRow, error) {
 	rows, err := q.db.Query(ctx, listKeys, arg.SpaceID, arg.Name)
 	if err != nil {
@@ -4388,7 +4428,6 @@ func (q *Queries) ListKeys(ctx context.Context, arg ListKeysParams) ([]ListKeysR
 			&i.Key.EmptiedAt,
 			&i.MakerKind,
 			&i.Maker,
-			&i.MakerActiveAt,
 		); err != nil {
 			return nil, err
 		}
@@ -6148,7 +6187,7 @@ with used as materialized (
 ), eligible as (
     select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
            coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
-           spaces.atespace, next.since::timestamptz as queued_since,
+           spaces.atespace, next.since::timestamptz as queued_since, turns.created_at as sent_at, sessions.agent_id, agents.space_id,
            turns.sender_id, coalesce(sessions.sandbox_state = 'awake', false) as awake,
            -- Dispatch skips a sender after a refusal. Try its reusable places first.
            row_number() over (
@@ -6172,7 +6211,7 @@ with used as materialized (
       and (not exists (select from full_senders f where f.principal_id = turns.sender_id)
            or turns.session_id in (select session_id from used))
 ), ranked as (
-    select eligible.turn_id, eligible.session_id, eligible.harness, eligible.sandbox, eligible.sandbox_uid, eligible.sandbox_state, eligible.atespace, eligible.queued_since, eligible.sender_id, eligible.awake, eligible.round, row_number() over (partition by awake order by round,
+    select eligible.turn_id, eligible.session_id, eligible.harness, eligible.sandbox, eligible.sandbox_uid, eligible.sandbox_state, eligible.atespace, eligible.queued_since, eligible.sent_at, eligible.agent_id, eligible.space_id, eligible.sender_id, eligible.awake, eligible.round, row_number() over (partition by awake order by round,
         greatest(queued_since, recent.dispatched_at), queued_since, turn_id) as position
     from eligible
     left join lateral (
@@ -6182,7 +6221,7 @@ with used as materialized (
         order by t.dispatched_at desc limit 1
     ) recent on true
 )
-select turn_id, session_id, sender_id, harness, sandbox, sandbox_uid, sandbox_state, atespace, queued_since
+select turn_id, session_id, sender_id, agent_id, space_id, sent_at, harness, sandbox, sandbox_uid, sandbox_state, atespace, queued_since
 from ranked where position <= $1::int
 order by position, queued_since, turn_id
 `
@@ -6198,6 +6237,9 @@ type NextTurnsRow struct {
 	TurnID       uuid.UUID
 	SessionID    uuid.UUID
 	SenderID     uuid.UUID
+	AgentID      uuid.UUID
+	SpaceID      uuid.UUID
+	SentAt       time.Time
 	Harness      string
 	Sandbox      string
 	SandboxUid   string
@@ -6231,6 +6273,9 @@ func (q *Queries) NextTurns(ctx context.Context, arg NextTurnsParams) ([]NextTur
 			&i.TurnID,
 			&i.SessionID,
 			&i.SenderID,
+			&i.AgentID,
+			&i.SpaceID,
+			&i.SentAt,
 			&i.Harness,
 			&i.Sandbox,
 			&i.SandboxUid,

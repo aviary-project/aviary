@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -305,7 +304,7 @@ func (a *api) admit(next http.Handler) http.Handler {
 		agent := strings.HasPrefix(r.URL.Path, "/a2a/")
 		p := &place{
 			turnBy: time.Now().Add(turnWait), unsized: r.ContentLength < 0,
-			lookAgain: cmp.Or(a.callers.LookAgain, time.Minute), still: a.still, cut: cut,
+			lookAgain: a.callers.lookAgain(), still: a.still, cut: cut,
 		}
 		// A POST can be a cancellation or an answer on either binding, which
 		// must not stand in line.

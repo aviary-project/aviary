@@ -252,4 +252,30 @@ func TestCandidates(t *testing.T) {
 	if found, err := st.Candidates(ctx, team.ID, "han", 5, issuers[:1]); err != nil || len(found) != 3 {
 		t.Errorf("who is found of one issuer = %+v, %v", found, err)
 	}
+
+	// A user name finds whoever has it now, as it would add them, and not who had it before.
+	who := func(search string) string {
+		t.Helper()
+		found, err := st.Candidates(ctx, team.ID, search, 5, issuers[:1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var told []string
+		for _, one := range found {
+			told = append(told, one.Name+" "+one.Person.Name)
+		}
+		return strings.Join(told, ", ")
+	}
+	was, is := signingIn("one", "s-1", "sofia", 0), signingIn("one", "s-2", "sofia", 5)
+	was.Name, is.Name = "Sofia Rossi", "Sofia Lind"
+	st.met(was)
+	st.met(is)
+	if got := who("rossi") + "; " + who("sofia"); got != "; users/sofia Sofia Lind" {
+		t.Errorf("who has had the user name sofia = %q", got)
+	}
+	was.Username, was.Issued = "s.rossi", is.Issued.Add(time.Minute)
+	st.met(was)
+	if got := who("rossi"); got != "users/s.rossi Sofia Rossi" {
+		t.Errorf("Sofia Rossi with another user name = %q", got)
+	}
 }

@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -129,6 +131,42 @@ func (a *api) still(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// MayStart returns what tells the driver whether whoever sent a queued turn may still talk to
+// its agent: they can have lost that while the turn waited, unless it did only for a moment.
+func MayStart(st *store.Store, callers Callers) func(context.Context, store.QueuedTurn) (bool, error) {
+	a := &api{store: st, callers: callers}
+	return func(ctx context.Context, turn store.QueuedTurn) (bool, error) {
+		if time.Since(turn.SentAt) < callers.lookAgain() {
+			return true, nil
+		}
+		err := a.stillTalks(ctx, turn)
+		var refused *apiError
+		if errors.As(err, &refused) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+}
+
+// stillTalks refuses the turn if whoever sent it may no longer talk to its agent. How long ago
+// they signed in was asked as the message came: some tokens last for longer than agents act
+// for a person.
+func (a *api) stillTalks(ctx context.Context, turn store.QueuedTurn) error {
+	who := &caller{}
+	if err := a.asLast(ctx, who, turn.Sender); err != nil {
+		return err
+	}
+	ctx = context.WithValue(ctx, callerKey{}, who)
+	access, err := a.accessIn(ctx, turn.Space)
+	switch {
+	case err != nil:
+		return err
+	case !access.Uses(turn.Agent):
+		return errNotFound
+	}
+	return a.may(ctx, access, talk)
 }
 
 // accessIn returns what the space gives the caller, which is not looked up for an

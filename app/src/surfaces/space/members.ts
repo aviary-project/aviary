@@ -1,9 +1,14 @@
-import type { Member, Who } from "../../client/api.ts";
+import type { Grant, Member, Who } from "../../client/api.ts";
+import { roleName } from "../../shell/roles.ts";
 import { onDay } from "../../ui/when.ts";
 
 // What people call a user or a group: by the name of the person, once they signed in.
 export const called = ({ user, group, person }: Who): string =>
   group ?? person?.name ?? user ?? "";
+
+// A role by the user or the group that has it.
+export const givenBy = ({ role, by }: Grant): string =>
+  `${roleName(role)} by ${by.slice(by.indexOf("/") + 1)}`;
 
 // The people of a group who have signed in.
 export const peopleOf = (count: number): string =>

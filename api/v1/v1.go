@@ -206,7 +206,8 @@ type Who struct {
 	// User is the user name of a person or a service, in lowercase.
 	User  string `json:"user,omitempty"`
 	Group string `json:"group,omitempty"`
-	// Person is who the user is, once they signed in.
+	// Person is who the user is, once they signed in. A request to add a member can tell by
+	// its ID whom it means, and is refused if the user name is someone else's by now.
 	Person *Principal `json:"person,omitempty"`
 }
 
@@ -217,6 +218,9 @@ type Member struct {
 	Who
 	// Role is "user", "editor" or "owner".
 	Role string `json:"role"`
+	// Also is the greatest role that the space gives the user besides, by another member.
+	// Only the response with a single member has it.
+	Also *Grant `json:"also,omitempty"`
 	// People are those of a group who have signed in.
 	People *People `json:"people,omitempty"`
 	// ActiveAt is when the user, or someone of the group, got a token last, which
@@ -229,6 +233,13 @@ type Member struct {
 	AddedBy   *Principal `json:"added_by,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"updated_at"`
+}
+
+// Grant is a role, and By the name of the member by which a space gives it, such as
+// groups/leads.
+type Grant struct {
+	Role string `json:"role"`
+	By   string `json:"by"`
 }
 
 // People are some people: how many they are, and those who were active last.
@@ -279,11 +290,9 @@ type Key struct {
 	SecretInfo
 	// Replaced are the secrets before that, which are still taken for a while.
 	Replaced []SecretInfo `json:"replaced,omitempty"`
-	// CreatedBy is who made the key, and CreatorActiveAt when a person got a token last,
-	// as Member.ActiveAt tells it.
-	CreatedBy       *Principal `json:"created_by,omitempty"`
-	CreatorActiveAt *time.Time `json:"creator_active_at,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
+	// CreatedBy is who made the key.
+	CreatedBy *Principal `json:"created_by,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
 	// UpdatedAt is when the key was last changed or rotated.
 	UpdatedAt time.Time `json:"updated_at"`
 }

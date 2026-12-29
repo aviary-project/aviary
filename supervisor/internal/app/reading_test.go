@@ -493,6 +493,80 @@ func TestAgentsActForWhoSignedIn(t *testing.T) {
 	calls("after bri left the group", http.StatusNotFound)
 }
 
+// What someone opened with a token of their provider goes on while the token lasts, and after
+// that only if they could still open it as they signed in last: a group that they have left by
+// then gives them nothing.
+func TestConnectionsPastTheirToken(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	i.allow("default", store.RoleUser, "users")
+	i.lookAgain = 50 * time.Millisecond
+	s := i.supervisor()
+	as := func(name, group string, issued, expires time.Time) string {
+		return issuer.TokenWith(t, map[string]any{"sub": name, "groups": []string{group}, "iat": issued.Unix(), "exp": expires.Unix()})
+	}
+	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
+	now := time.Now()
+	until := now.Add(5 * time.Second).Truncate(time.Second)
+	left, stays := s.followSpace(as("mia", "users", now.Add(-time.Minute), until), "default"), s.followSpace(as("eli", "users", now.Add(-time.Minute), until), "default")
+	s.whoIs(as("mia", "others", now, now.Add(time.Hour)))
+	s.whoIs(as("eli", "users", now, now.Add(time.Hour)))
+	ends(t, "of who has left the group", left)
+	if time.Now().Before(until) {
+		t.Error("the stream ended before its token did")
+	}
+	agent := nameIn(s.agentAs(admin))
+	spaceTold(t, stays, "agent", func(one v1.Agent) bool { return one.Name == agent })
+}
+
+// A message that waits is cancelled once whoever sent it may no longer talk to the agent:
+// someone who is no member any more, or a key that may use only others. What runs goes on,
+// and so does what the others sent, also a service whose token lasts for longer than agents
+// act for a person.
+func TestQueuedTurnsEndWithTheAccess(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	i.allow("default", store.RoleUser, "users", "services")
+	i.lookAgain = time.Millisecond
+	s := i.supervisor()
+	const day = 24 * time.Hour
+	as := func(name, group string, age time.Duration) string {
+		now := time.Now()
+		return issuer.TokenWith(t, map[string]any{"sub": name, "groups": []string{group}, "iat": now.Add(-age).Unix(), "exp": now.Add(100 * day).Unix()})
+	}
+	admin := as("ada", "aviary-admins", 0)
+	agent, other := s.agentAs(admin), s.agentAs(admin)
+	type sender struct {
+		running     *runnertest.Turn
+		first, next *a2a.Task
+	}
+	sends := func(token string) (of sender) {
+		t.Helper()
+		of.first = tell(t, s.remoteAs(agent, token), saying("", "work for hours"))
+		of.running = s.service.TurnWith(t, string(of.first.ID))
+		of.running.Tell("started", started)
+		of.next = tell(t, s.remoteAs(agent, token), saying(of.first.ContextID, "and then"))
+		return of
+	}
+	mia, bot, ci := sends(as("mia", "users", 0)), sends(s.keyAs(admin, "bot", `{"role": "user"}`).Secret), sends(as("ci", "services", i.signedInFor+day))
+	if status, _ := s.requestAs(admin, "DELETE", "/v1/spaces/default/members/groups/users", "", nil); status != http.StatusNoContent {
+		t.Fatalf("remove the users: status %d", status)
+	}
+	s.keyAs(admin, "bot", `{"role": "user", "agents": ["`+nameIn(other)+`"]}`)
+
+	remote := s.remoteAs(agent, admin)
+	for _, of := range []sender{mia, bot, ci} {
+		of.running.Tell("finished", finished)
+	}
+	s.service.TurnWith(t, string(ci.next.ID)).Tell("started", started)
+	for who, of := range map[string]sender{"mia": mia, "the key": bot} {
+		eventually(t, "what "+who+" sent last is cancelled", func() bool { return task(t, remote, of.next.ID).Status.State == a2a.TaskStateCanceled })
+		if first := task(t, remote, of.first.ID); first.Status.State != a2a.TaskStateCompleted {
+			t.Errorf("what ran for %s is %s, want it completed", who, first.Status.State)
+		}
+	}
+}
+
 // What stays open is ended once whoever opened it could not open it any more: a
 // terminal, a stream, a message that waits for its answer.
 func TestConnectionsEndWithTheAccess(t *testing.T) {

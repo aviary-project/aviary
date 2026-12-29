@@ -126,17 +126,24 @@ test("says that the tokens could not be read, among the settings", async () => {
   expect(await screen.findByText("Could not load the tokens")).toBeTruthy();
 });
 
-test("a person revokes a token", async () => {
+test("a person revokes a token, and is told what stays of one that managed a space", async () => {
   const user = userEvent.setup();
+  kept("agent-sync")!.role = "owner";
   open("/settings/tokens");
-  await user.click(
-    within(await page()).getByRole("button", { name: "Menu of old-macbook" }),
-  );
-  await user.click(await screen.findByRole("menuitem", { name: "Revoke" }));
-  const asked = within(await screen.findByRole("alertdialog"));
-  await user.click(asked.getByRole("button", { name: "Revoke" }));
+  const asks = async (name: string) => {
+    await user.click(
+      within(await page()).getByRole("button", { name: `Menu of ${name}` }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Revoke" }));
+    return screen.findByRole("alertdialog");
+  };
+  const stays = "The keys and members that it made stay.";
+  const asked = await asks("old-macbook");
+  expect(asked.textContent).not.toContain(stays);
+  await user.click(within(asked).getByRole("button", { name: "Revoke" }));
   await waitFor(async () => expect(await named()).not.toContain("old-macbook"));
   expect(kept("old-macbook")).toBeUndefined();
+  expect((await asks("agent-sync")).textContent).toContain(stays);
 });
 
 test.each([0, 1])(

@@ -63,7 +63,8 @@ among those who sign in. The path of a member has its `kind`, `users` or
 | --- | --- |
 | `user`, `group` | The user name, in lowercase, or the group, with the `prefix` of its [identity provider](../../operate/sign-in.md#user-names-and-groups). At most 255 characters. |
 | `role` | Required. `user`, `editor` or `owner`. |
-| `person` | Who the user is, once they signed in. Whoever gets the user name later is not the member: a `PUT` that would mean them is refused with `409 another_person` until the member is removed. |
+| `also` | Of a single user: the greatest `role` that another member gives them, and `by` which one, such as `groups/team-a`. |
+| `person` | Who the user is, once they signed in. Whoever gets the user name later is not the member: a `PUT` that would mean them is refused with `409 another_person` until the member is removed. A `PUT` can give the `id` of the person that it means, and is refused alike if the user name is someone else's. |
 | `people` | Of a group: how many of it have signed in, as `count`, and the `latest` of them to be active, at most 5 in the list and 100 of a single member. |
 | `active_at` | When the user, or someone of the group, last got a token from the identity provider. |
 | `declared` | `true` if a Member resource declares the member, which is then changed only there. Its user is whoever has the user name at the time. |
@@ -121,7 +122,7 @@ themselves.
 | `id` | The key's ID as a [caller](./overview.md#who-calls). |
 | `begins`, `used_at` | How the secret begins, and when it was last used, to the minute. |
 | `replaced` | The secrets before a rotation that still work, each with its `begins`, `expires_at` and `used_at`. |
-| `created_by`, `creator_active_at` | Who made the key, and when that person last got a token from the identity provider. |
+| `created_by` | Who made the key. |
 
 A rotation takes the next secret's `expires_at`, never if left out, and
 `end_now` to end the secrets before it at once, which else work for 24 more

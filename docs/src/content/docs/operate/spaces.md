@@ -159,8 +159,10 @@ A user added this way is one person. If the identity provider later gives the
 user name to someone else, they do not get the role. Only an administrator
 removes the last owner of a space.
 
-Changes apply to the next request, and end streams and terminals that are
-open within a minute.
+Changes apply to the next request. Open streams and terminals end within a
+minute. A turn that is running goes on, and a message that waits is cancelled when
+its turn comes. If someone leaves a group at the identity provider, Aviary learns
+it from their next token.
 
 `Member` resources declare the members of a declared space, in its namespace:
 

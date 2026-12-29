@@ -9,6 +9,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { memberName } from "../../client/api.ts";
 import { tell } from "../../example/events.ts";
+import { exampleFetch } from "../../example/fetch.ts";
 import { ada, me, spaces } from "../../example/installation.ts";
 import { members } from "../../example/members.ts";
 import { cells, open, openToAnyone, rows, sidebar } from "../../testing.tsx";
@@ -292,6 +293,57 @@ test("adds the others when one cannot be added, and keeps that one with why", as
   expect(kept("users/lucas.meyer")!.role).toBe("user");
 });
 
+test("adds nobody but whom the owner picked by the user name", async () => {
+  const user = userEvent.setup();
+  open("/s/payments/manage/members", {
+    async send(input, init) {
+      const body =
+        init?.method === "PUT" ? JSON.parse(String(init.body)) : undefined;
+      // The provider has given the user name to someone else meanwhile.
+      return body?.person?.name === "Yuna Shin"
+        ? Response.json(
+            {
+              code: "another_person",
+              message: "the user name belongs to Yuna Oh now",
+            },
+            { status: 409 },
+          )
+        : exampleFetch(input, init);
+    },
+  });
+  await listed();
+  await user.click(screen.getByRole("button", { name: "Add members" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  await user.type(
+    dialog.getByRole("combobox", { name: "Find people and groups" }),
+    "yuna",
+  );
+  await user.click(await screen.findByRole("option", { name: /Yuna Shin/ }));
+  await user.click(dialog.getByRole("button", { name: "Add" }));
+  expect((await dialog.findByRole("alert")).textContent).toBe(
+    "Could not add Yuna Shin: the user name belongs to Yuna Oh now",
+  );
+  expect(kept("users/yuna.shin")).toBeUndefined();
+});
+
+test("tells what else gives someone a role, which they keep as they are removed", async () => {
+  const user = userEvent.setup();
+  open("/s/payments/manage/members/users/jiwoo.han");
+  const one = within(await screen.findByRole("region", { name: "Jiwoo Han" }));
+  const also = () => one.queryByText("Also")?.nextElementSibling?.textContent;
+  expect(also()).toBe("Editor by payments-oncall");
+  await user.click(one.getByRole("combobox", { name: "Role of Jiwoo Han" }));
+  await user.click(await screen.findByRole("option", { name: "User" }));
+  await waitFor(() => expect(kept("users/jiwoo.han")!.role).toBe("user"));
+  expect(also()).toBe("Editor by payments-oncall");
+  const asked = await remove(user, "Jiwoo Han");
+  expect(asked.textContent).toContain("They stay Editor by payments-oncall.");
+  await waitFor(async () => expect(await counts()).toEqual(["2", "6", "9"]));
+
+  // Whoever has no other goes without a word.
+  expect((await remove(user, "이서연")).textContent).not.toContain("stay");
+});
+
 test("opens a group beside the list, with who of it has signed in, and removes it", async () => {
   const user = userEvent.setup();
   const { history } = open("/s/payments/manage/members");
@@ -403,7 +455,7 @@ test("leaves the members to those who still own the space", async () => {
   expect(screen.queryByRole("link", { name: "Members" })).toBeNull();
 });
 
-test("has an administrator give a new space its owner first", async () => {
+test("has an administrator give a new space its owner", async () => {
   const user = userEvent.setup();
   me.admin = true;
   const others = members.filter(({ space }) => space !== "growth");
@@ -417,6 +469,10 @@ test("has an administrator give a new space its owner first", async () => {
     "growth",
   );
   await user.click(await screen.findByRole("option", { name: /growth-leads/ }));
+  // Nobody gets more than the least without being given it.
+  const role = (name: RegExp) => dialog.getByRole("radio", { name });
+  expect(role(/^User/).getAttribute("aria-checked")).toBe("true");
+  await user.click(role(/^Owner/));
   await user.click(dialog.getByRole("button", { name: "Add" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(await listed()).toEqual({ "growth-leads": "Owner" });

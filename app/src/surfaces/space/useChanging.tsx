@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { useState } from "react";
 import {
@@ -11,11 +11,13 @@ import { spacesQuery, useApi, useMe } from "../../shell/queries.ts";
 import { roleName } from "../../shell/roles.ts";
 import { Confirm } from "../../ui/Confirm.tsx";
 import { said } from "../../ui/said.ts";
-import { called } from "./members.ts";
+import { called, givenBy } from "./members.ts";
+import { keptRoleQuery } from "./queries.ts";
 
 // What changes the members of a space: give gives one another role, and ask asks before
-// one is removed. The person is asked too before they give up owning the space. question
-// is what is asked, and refused says why the last role was not given.
+// one is removed, with the role that they keep by another. The person is asked too before
+// they give up owning the space. question is what is asked, and refused says why the last
+// role was not given.
 export function useChanging(space: string) {
   const me = useMe();
   const api = useApi();
@@ -71,6 +73,10 @@ export function useChanging(space: string) {
 
   const { member, role } = asked ?? {};
   const whom = member && called(member);
+  const { data: keeps } = useQuery({
+    ...keptRoleQuery(api, space, member ? memberName(member) : ""),
+    enabled: asking && !role && !!member?.person,
+  });
   return {
     refused,
     give: async (member: Member, role: Role) => {
@@ -99,7 +105,9 @@ export function useChanging(space: string) {
         failed={role ? "Not changed" : "Not removed"}
         onConfirm={() => change(member!, role)}
       >
-        {role && "You can’t undo this yourself."}
+        {role
+          ? "You can’t undo this yourself."
+          : keeps && `${isMe(member) ? "You" : "They"} stay ${givenBy(keeps)}.`}
       </Confirm>
     ),
   };

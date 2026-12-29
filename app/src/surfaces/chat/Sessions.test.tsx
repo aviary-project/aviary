@@ -17,7 +17,6 @@ import {
   listWhich,
   listWhose,
   open,
-  openToAnyone,
   sidebar,
 } from "../../testing.tsx";
 
@@ -249,20 +248,6 @@ test("leaves the session of another once the person reads it no more", async () 
   } finally {
     again.ms = ms;
   }
-});
-
-test("tells who else reads a chat, where people sign in", async () => {
-  const told = async (send?: Fetch) => {
-    const { close } = open("/s/payments/chat/new", { send });
-    await screen.findByRole("region", { name: "New chat" });
-    const line = screen.queryByText(/can read this chat$/)?.textContent;
-    close();
-    return line;
-  };
-  expect(await told()).toBe(
-    "Editors, owners and administrators can read this chat",
-  );
-  expect(await told(openToAnyone)).toBeUndefined();
 });
 
 test("keeps the sessions that the person pins at the top, whatever else the list has", async () => {

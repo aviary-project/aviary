@@ -458,7 +458,10 @@ func (s *Store) Calls(ctx context.Context, viewers map[uuid.UUID]Viewer, session
 // QueuedTurn is a queued turn with its session's sandbox.
 type QueuedTurn struct {
 	Sender, TurnID, SessionID uuid.UUID
-	Harness                   string
+	// Agent is whom the message is to, in Space, and SentAt when it was sent.
+	Agent, Space uuid.UUID
+	SentAt       time.Time
+	Harness      string
 	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox, SandboxUID, SandboxState string
 	// Atespace holds the sandboxes of the agent's space.
@@ -481,6 +484,7 @@ func (s *Store) NextTurns(ctx context.Context, limit, anyones, most int) ([]Queu
 	for i, row := range rows {
 		turns[i] = QueuedTurn{
 			Sender: row.SenderID, TurnID: row.TurnID, SessionID: row.SessionID, Harness: row.Harness,
+			Agent: row.AgentID, Space: row.SpaceID, SentAt: row.SentAt,
 			Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, SandboxState: row.SandboxState,
 			Atespace: row.Atespace, QueuedSince: row.QueuedSince,
 		}

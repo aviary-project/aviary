@@ -485,6 +485,7 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	address string, secured *tls.Config, callers api.Callers, making spaceSettings, keys *secret.Keys, reach *http.Client) error {
 	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
 	m.DatabaseWait(st.DatabaseWait)
+	config.MayStart = api.MayStart(st, callers)
 	dr := driver.New(config, sandboxes, st, ev, m)
 	registry := spaces.New(st, sandboxes, dr, spacesEvery)
 	rules := spaces.Rules{

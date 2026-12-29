@@ -163,8 +163,8 @@ Personal tokens work while the person signs in now and then: they stop
 without anyone a key of its space instead.
 
 `aviary tokens delete laptop-scripts` revokes a token. An administrator finds
-anyone's by how it begins, with `aviary tokens find avp_Hc4e`, and revokes it
-with `aviary tokens delete --id`.
+anyone's by how it begins or by the person's name, with
+`aviary tokens find avp_Hc4e`, and revokes it with `aviary tokens delete --id`.
 
 People make personal tokens only if their provider has `audiences`: otherwise a
 token that they gave another application could make one. Set

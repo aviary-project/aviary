@@ -1344,7 +1344,7 @@ with used as materialized (
 ), eligible as (
     select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
            coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
-           spaces.atespace, next.since::timestamptz as queued_since,
+           spaces.atespace, next.since::timestamptz as queued_since, turns.created_at as sent_at, sessions.agent_id, agents.space_id,
            turns.sender_id, coalesce(sessions.sandbox_state = 'awake', false) as awake,
            -- Dispatch skips a sender after a refusal. Try its reusable places first.
            row_number() over (
@@ -1378,7 +1378,7 @@ with used as materialized (
         order by t.dispatched_at desc limit 1
     ) recent on true
 )
-select turn_id, session_id, sender_id, harness, sandbox, sandbox_uid, sandbox_state, atespace, queued_since
+select turn_id, session_id, sender_id, agent_id, space_id, sent_at, harness, sandbox, sandbox_uid, sandbox_state, atespace, queued_since
 from ranked where position <= @max::int
 order by position, queued_since, turn_id;
 
@@ -1767,6 +1767,16 @@ select found.space_id, max(found.role)::text as role, max(found.agents)::uuid[] 
     where keys.principal_id = @caller::uuid and keys.revoked_at is null
 ) found group by found.space_id;
 
+-- name: GivenBy :many
+-- Lists the members by which the space gives the caller a role, as AccessIn finds them, the
+-- greatest role first.
+select found.name, found.role::text as role from (
+    select members.name, members.role from members where members.space_id = @space_id and members.principal_id = @caller::uuid
+    union all
+    select members.name, members.role from members
+    where members.space_id = @space_id and members.name = any(@names::text[]) and members.principal_id is null
+) found order by found.role desc, found.name;
+
 -- name: UseKey :one
 -- Returns the key that has the secret, also one that is revoked or whose secret has
 -- expired, and notes when it was used, at most once a minute.
@@ -1781,10 +1791,8 @@ from key_secrets join keys on keys.principal_id = key_secrets.key_id join spaces
 where key_secrets.hash = @hash;
 
 -- name: ListKeys :many
--- Lists the keys of the space, or only the one of the name, each with who made it and
--- when they signed in last.
-select sqlc.embed(keys), coalesce(makers.kind, '')::text as maker_kind, coalesce(makers.name, '')::text as maker,
-       coalesce((select max(identities.issued_at) from identities where identities.principal_id = keys.created_by), '0001-01-01 00:00:00+00')::timestamptz as maker_active_at
+-- Lists the keys of the space, or only the one of the name, each with who made it.
+select sqlc.embed(keys), coalesce(makers.kind, '')::text as maker_kind, coalesce(makers.name, '')::text as maker
 from keys left join principals makers on makers.id = keys.created_by
 where keys.space_id = @space_id and keys.revoked_at is null and (sqlc.narg(name)::text is null or keys.name = sqlc.narg(name)::text)
 order by keys.name;
@@ -1792,8 +1800,7 @@ order by keys.name;
 -- name: FindKeys :many
 -- Lists the keys of all spaces that have the text in their names or begin so, also if
 -- it is all of a secret, the newest first, from the one of the ID on.
-select sqlc.embed(keys), spaces.name as space, coalesce(makers.kind, '')::text as maker_kind, coalesce(makers.name, '')::text as maker,
-       coalesce((select max(identities.issued_at) from identities where identities.principal_id = keys.created_by), '0001-01-01 00:00:00+00')::timestamptz as maker_active_at
+select sqlc.embed(keys), spaces.name as space, coalesce(makers.kind, '')::text as maker_kind, coalesce(makers.name, '')::text as maker
 from keys join spaces on spaces.id = keys.space_id left join principals makers on makers.id = keys.created_by
 where keys.revoked_at is null and keys.principal_id < @before::uuid
     and (strpos(keys.name, lower(@search::text)) > 0
@@ -1979,11 +1986,13 @@ from told group by told.whose;
 -- name: FindPeople :many
 -- Finds who has signed in by a part of their name or user name, first those whose begins
 -- with it, and then who was active last, each with the greatest role that the space gives
--- them already and the member by which it does, by their user name before a group.
+-- them already and the member by which it does, by their user name before a group. Someone
+-- whose user name has gone to another since is not found: the name adds the other.
 with given as (
     select unnest(@issuers::text[]) as issuer, unnest(@prefixes::text[]) as prefix
 ), found as (
-    select identities.principal_id, principals.name, given.prefix, lower(given.prefix) || identities.username as username, identities.groups,
+    select identities.principal_id, principals.name, given.prefix, identities.issuer, identities.username as own,
+        lower(given.prefix) || identities.username as username, identities.groups,
         starts_with(lower(principals.name), lower(@search::text)) or starts_with(lower(given.prefix) || identities.username, lower(@search)) as begins,
         identities.issued_at
     from identities join given on given.issuer = identities.issuer join principals on principals.id = identities.principal_id
@@ -1997,6 +2006,8 @@ from found left join lateral (
         array(select 'groups/' || found.prefix || theirs from unnest(found.groups) theirs) || ('users/' || found.username)))
     order by members.role desc, members.name desc limit 1
 ) has on true
+where not exists (select from identities later
+                  where later.issuer = found.issuer and later.username = found.own and later.issued_at > found.issued_at)
 order by found.begins desc, found.issued_at desc;
 
 -- name: FindGroups :many

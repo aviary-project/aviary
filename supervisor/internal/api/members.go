@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"slices"
@@ -52,7 +53,8 @@ func memberIn(r *http.Request) (string, error) {
 	return "", errNotFound
 }
 
-// memberOf returns the member that a request gives for the name in the space.
+// memberOf returns the member that a request gives for the name in the space, and as its
+// person whom the request means, if it says so.
 func memberOf(_ *api, request v1.Member, space store.Space, name string, _ *store.Member) (store.Member, error) {
 	given := store.Member{Space: space.ID, Name: name, Role: store.RoleNamed(request.Role)}
 	if request.User != "" || request.Group != "" {
@@ -60,34 +62,51 @@ func memberOf(_ *api, request v1.Member, space store.Space, name string, _ *stor
 			return given, invalid("user and group cannot change: the path names the one or the other")
 		}
 	}
+	if request.Person != nil {
+		id, err := uuid.Parse(request.Person.ID)
+		if err != nil {
+			return given, invalid("the id of person must be a UUID")
+		}
+		given.Person.ID = id
+	}
 	return given, nil
 }
 
 // settleMember has a user who has signed in be the member as that person, whoever has
-// the name later, and keeps an owner in the space.
+// the name later and whatever changes of the member, and keeps an owner in the space.
 func (a *api) settleMember(ctx context.Context, from holdings, had, given *store.Member) error {
 	if had != nil && had.Role == store.RoleOwner && (given == nil || given.Role != store.RoleOwner) {
 		if err := a.keepsAnOwner(ctx, from, *had); err != nil {
 			return err
 		}
 	}
-	if given == nil || !a.signingIn() {
+	if given == nil {
 		return nil
 	}
-	username, isUser := strings.CutPrefix(given.Name, v1.Users)
-	if !isUser {
-		return nil
+	meant := given.Person.ID
+	given.Person = store.Principal{}
+	if had != nil {
+		given.Person = had.Person
 	}
-	person, err := from.PersonKnownAs(ctx, each(a.callers.People.Known(username), func(known auth.Known) store.Username { return store.Username(known) }))
-	if err != nil {
-		return err
+	if username, isUser := strings.CutPrefix(given.Name, v1.Users); isUser && a.signingIn() {
+		person, err := from.PersonKnownAs(ctx, each(a.callers.People.Known(username), func(known auth.Known) store.Username { return store.Username(known) }))
+		if err != nil {
+			return err
+		}
+		if given.Person.ID != uuid.Nil && given.Person.ID != person.ID {
+			return anotherPerson("the member is " + given.Person.Name + ", who had the user name before: remove the member first to add whoever has it now")
+		}
+		given.Person = person
 	}
-	if had != nil && had.Person.ID != uuid.Nil && had.Person.ID != person.ID {
-		return refusal(http.StatusConflict, "another_person",
-			"the member is "+had.Person.Name+", who had the user name before: remove the member first to add whoever has it now")
+	if meant != uuid.Nil && meant != given.Person.ID {
+		return anotherPerson("the user name belongs to " + cmp.Or(given.Person.Name, "nobody") + " now")
 	}
-	given.Person = person
 	return nil
+}
+
+// anotherPerson refuses to have a user be a member who is not whom the request means.
+func anotherPerson(why string) error {
+	return refusal(http.StatusConflict, "another_person", why)
 }
 
 var errLastOwner = refusal(http.StatusForbidden, "forbidden", "only an administrator can remove the last owner")
@@ -139,13 +158,34 @@ func (a *api) listMembers(ctx context.Context, space store.Space, all []store.Me
 	return v1.Members{Members: shown, Roles: roles}, nil
 }
 
-// memberShown returns the one member of the space as responses show it.
+// memberShown returns the one member of the space as responses show it, and of a user by
+// what else they have a role.
 func (a *api) memberShown(ctx context.Context, space store.Space, one []store.Member) ([]v1.Member, error) {
 	people, err := a.store.PeopleOf(ctx, space.ID, one[0].Name, alone, a.issuers())
 	if err != nil {
 		return nil, err
 	}
-	return a.membersWith(ctx, space, one, people)
+	shown, err := a.membersWith(ctx, space, one, people)
+	if err == nil && shown[0].User != "" && len(people[one[0].Name].Latest) > 0 {
+		shown[0].Also, err = a.givenBeside(ctx, one[0], people[one[0].Name].Latest[0].ID)
+	}
+	return shown, err
+}
+
+// givenBeside returns the greatest role that the space of the member gives the person by
+// another, or nil if none does.
+func (a *api) givenBeside(ctx context.Context, member store.Member, who uuid.UUID) (*v1.Grant, error) {
+	_, person, err := a.signedInLast(ctx, who)
+	if err != nil || person == nil {
+		return nil, err
+	}
+	given, err := a.store.GivenBy(ctx, member.Space, store.Caller{Principal: who, Names: person.Names()})
+	for _, by := range given {
+		if by.Name != member.Name {
+			return &v1.Grant{Role: by.Role.String(), By: by.Name}, err
+		}
+	}
+	return nil, err
 }
 
 // membersWith returns the members of the space as responses show them, with the people

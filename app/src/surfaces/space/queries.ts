@@ -99,6 +99,16 @@ export const memberQuery = (api: Api, space: string, name: string) =>
     queryFn: ({ signal }) => api.members(space).read(name, signal),
   });
 
+// The role that someone keeps by another member as the one of the name goes, if any. It is
+// read for the question whether that goes, and not anew once it is gone.
+export const keptRoleQuery = (api: Api, space: string, name: string) =>
+  queryOptions({
+    queryKey: ["kept-role", space, name],
+    queryFn: async ({ signal }) =>
+      (await api.members(space).read(name, signal)).value.also ?? null,
+    gcTime: 0,
+  });
+
 // Whom a space can have for members, by a part of their names.
 export const candidatesQuery = (api: Api, space: string, sought: string) =>
   queryOptions({

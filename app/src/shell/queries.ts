@@ -32,9 +32,11 @@ export const useSignIn = () => useContextOf("signIn");
 export const useTalk = () => useContextOf("talk");
 export const useTerminals = () => useContextOf("terminals");
 
+// What the caller has written and not sent. Whoever signs in here after them has their own.
 export function useDraft(name: string) {
   const drafts = useContextOf("drafts");
-  return useMemo(() => drafts(name), [drafts, name]);
+  const theirs = `${useMe().id}.${name}`;
+  return useMemo(() => drafts(theirs), [drafts, theirs]);
 }
 
 // Signs the person out. Their shells close, and what was read as them goes

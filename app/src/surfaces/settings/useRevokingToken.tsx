@@ -32,7 +32,10 @@ export function useRevokingToken(
             void queryClient.invalidateQueries({ queryKey: ["tokens"] });
           }
         }}
-      />
+      >
+        {(asked?.role === "owner" || asked?.role === "admin") &&
+          "The keys and members that it made stay."}
+      </Confirm>
     ),
   };
 }

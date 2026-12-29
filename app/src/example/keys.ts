@@ -41,7 +41,6 @@ const kept = (
     ...(ends !== undefined && { expires_at: after(ends * days) }),
     ...(used !== undefined && { used_at: after(-used * minutes) }),
     created_by: ada,
-    creator_active_at: after(0),
     created_at: after(-made * days),
     updated_at: after(-made * days),
     ...more,

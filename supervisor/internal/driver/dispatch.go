@@ -126,6 +126,10 @@ func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim
 		slog.ErrorContext(ctx, "reserve worker place", "turn", turn.TurnID, "error", err)
 		return false
 	}
+	if may, err := d.mayStart(ctx, turn); !may {
+		d.releasePlace(ctx, p)
+		return err == nil
+	}
 	var token *uuid.UUID
 	if p != nil {
 		token = &p.token
@@ -150,6 +154,23 @@ func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim
 		d.follow(ctx, turn.TurnID)
 	}
 	return true
+}
+
+// mayStart reports whether the turn may start, and cancels it if whoever sent it may no
+// longer talk to the agent. If that cannot be told, the turn waits.
+func (d *Driver) mayStart(ctx context.Context, turn store.QueuedTurn) (bool, error) {
+	if d.config.MayStart == nil {
+		return true, nil
+	}
+	may, err := d.config.MayStart(ctx, turn)
+	if err == nil && !may {
+		slog.InfoContext(ctx, "cancel a turn whose sender may no longer talk to the agent", "session", turn.SessionID, "turn", turn.TurnID)
+		_, err = d.Cancel(ctx, turn.TurnID, uuid.Nil)
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "decide whether a turn may start", "turn", turn.TurnID, "error", err)
+	}
+	return may && err == nil, err
 }
 
 // place wakes the queued turn's sandbox on a worker, creating it if the
