@@ -345,6 +345,62 @@ func TestAgentNamesAnotherSandbox(t *testing.T) {
 	}
 }
 
+// Once the installation takes images from fewer registries, turns that need another image
+// fail at once and say so, also behind one that waits for a worker, and wake nothing for it. A
+// session goes on with the sandbox that it has, also in another size.
+func TestImageOfAnotherRegistry(t *testing.T) {
+	t.Parallel()
+	digest := "@sha256:" + strings.Repeat("0a", 32)
+	ours := store.Definition{Name: "ours", Image: "ghcr.io/our-org/harness" + digest, Size: store.Size(small)}
+	theirs := store.Definition{Name: "theirs", Image: "ghcr.io/their-org/harness" + digest, Size: store.Size(small)}
+	i := install(t)
+	i.define(ours)
+	i.define(theirs)
+	d, stop := i.supervisor()
+	has := i.session(store.Agent{Sandbox: "theirs"})
+	turn := i.send(d, has, "one")
+	i.goesOn(turn, sandboxOf(has.ID))
+	session, name := i.used(d)
+	i.sleeps(d, has)
+	i.sleeps(d, session)
+	stop()
+	i.config.Registries = sandbox.Registries{"ghcr.io/our-org"}
+	theirs.Size = store.Size(large)
+	i.define(theirs)
+	d, _ = i.supervisor()
+	i.goesOn(i.send(d, has, "two"), sandboxOf(has.ID))
+	if got := i.template(sandboxOf(has.ID)); got != i.of(theirs) {
+		t.Errorf("the session goes on in %s, want %s", got, i.of(theirs))
+	}
+
+	names := func(sandbox string) {
+		t.Helper()
+		agent, err := i.store.Agent(ctx, session.AgentID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agent.Sandbox = sandbox
+		storetest.Put(t, i.store, store.LockedSpace.PutAgent, agent)
+	}
+	names("theirs")
+	i.service.Pool()
+	waits := i.send(d, i.session(store.Agent{}), "one")
+	woken := i.service.Woken(name)
+	for _, in := range []*store.Session{session, i.session(store.Agent{Sandbox: "theirs"})} {
+		ended := i.ended(i.send(d, in, "three").ID)
+		if !failed(ended, store.FailureImageNotAllowed) || !strings.Contains(ended.Failure.Message, "no sandbox images from ghcr.io/their-org/harness") {
+			t.Errorf("ended turn = %+v, %+v", ended, ended.Failure)
+		}
+	}
+	if i.service.Woken(name) != woken || i.turn(waits.ID).State != store.TurnQueued {
+		t.Errorf("woke a sandbox %d times, want none, while a turn waits for a worker", i.service.Woken(name)-woken)
+	}
+	i.service.Room(0)
+	i.goesOn(waits, sandboxOf(waits.SessionID))
+	names("ours")
+	i.goesOn(i.send(d, session, "four"), name)
+}
+
 // No worker holds a sandbox that is larger than each of them. Without workers, nobody
 // knows what that is.
 func TestFits(t *testing.T) {
@@ -372,6 +428,25 @@ func TestFits(t *testing.T) {
 	if err := d.Fits(ctx)(store.Size(large)); err != nil {
 		t.Error("without workers:", err)
 	}
+}
+
+// A sandbox in whose image no harness can run gets no turn, which says why. The session goes
+// on once the image is right.
+func TestUnfitImage(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	d, _ := i.supervisor()
+	const why = "the sandbox's image runs as root"
+	i.service.Unfit(why)
+	session := i.session(store.Agent{})
+	ended := i.ended(i.send(d, session, "one").ID)
+	if !failed(ended, store.FailureSandbox) || ended.Failure.Message != why || ended.StartedAt != nil {
+		t.Errorf("ended turn = %+v, %+v", ended, ended.Failure)
+	}
+	name := sandboxOf(session.ID)
+	i.becomes(name, sandbox.Asleep)
+	i.service.Unfit("")
+	i.goesOn(i.send(d, session, "two"), name)
 }
 
 // The sandbox of a turn that failed to start sleeps, so that the next one wakes it

@@ -68,6 +68,7 @@ func TestAviary(t *testing.T) {
 		run("a terminal wakes a sleeping sandbox", terminal)
 		run("a sandbox wakes from the object storage", stored)
 		run("a session gets another size and goes on", resized)
+		run("a session goes on once its image is right", putRight)
 		run("a session's workspace is read and changed", workspace)
 		run("a Space makes and deletes a space", spacesFollowDeclarations)
 		each("%s agent draws surfaces and waits on one", func(t *testing.T, harness string) { surfaces(t, harness, 0) })
@@ -583,10 +584,7 @@ func stored(t *testing.T) {
 // goes on with its conversation and its files.
 func resized(t *testing.T) {
 	image := imageOf(t, harnesses[0])
-	of := func(memory string) v1.Sandbox {
-		return v1.Sandbox{Image: image, Resources: v1.SandboxResources{Limits: v1.SandboxLimits{CPU: "1", Memory: memory}}}
-	}
-	name := create(t, "default", "sandboxes", "resized", of("1Gi"))
+	name := create(t, "default", "sandboxes", "resized", sandboxOf(image, "1Gi"))
 	agent := agentOf(t, harnesses[0], func(agent *v1.Agent) { agent.Sandbox = name })
 	takes := func(memory string) {
 		t.Helper()
@@ -603,19 +601,49 @@ func resized(t *testing.T) {
 	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
 		return sessionOf(t, c.session).Sandbox == "asleep"
 	})
-	larger, err := json.Marshal(of("2Gi"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if status := request(t, "PUT", "/v1/spaces/default/sandboxes/"+name, string(larger), nil); status != http.StatusOK {
-		t.Fatalf("give the sandbox another size: status %d, want 200", status)
-	}
+	redefine(t, name, sandboxOf(image, "2Gi"))
 	if recalled := c.run("recall"); !strings.Contains(recalled.said(), written) {
 		t.Errorf("the session did not recall its turn before it got another size: said %q", recalled.said())
 	}
 	takes("2.147483648e+09")
 	if read := c.run("run cat note.txt"); !strings.Contains(read.said(), content) {
 		t.Errorf("the session does not have its file with another size: said %q", read.said())
+	}
+}
+
+// Any image can be a sandbox's. A turn in one that is no harness image says so, and the
+// session goes on once the image is right, although the first ran as another user.
+func putRight(t *testing.T) {
+	supervisor := pods(t, system, "app.kubernetes.io/name=aviary,app.kubernetes.io/component=supervisor")[0].Spec.Containers[0]
+	runner := supervisor.Env[slices.IndexFunc(supervisor.Env, func(env corev1.EnvVar) bool { return env.Name == "AVIARY_RUNNER_IMAGE" })].Value
+	name := create(t, "default", "sandboxes", "ours", sandboxOf(runner, "1Gi"))
+	c := talk(t, agentOf(t, harnesses[0], func(agent *v1.Agent) { agent.Sandbox = name }))
+	why, _ := c.end(c.send("say hello").ID).Failure["message"].(string)
+	if !strings.Contains(why, "no harness image") {
+		t.Fatalf("a turn in the runner's own image failed with %q, want it to say that this is no harness image", why)
+	}
+	eventually(t, soon, "the sandbox of the failed turn did not sleep", func() bool { return sessionOf(t, c.session).Sandbox == "asleep" })
+	redefine(t, name, sandboxOf(imageOf(t, harnesses[0]), "1Gi"))
+	content := unique("content")
+	if read := c.run("run printf " + content + " > note.txt; cat note.txt"); !strings.Contains(read.said(), content) {
+		t.Errorf("the session does not write its files with the right image: said %q", read.said())
+	}
+}
+
+// sandboxOf returns a sandbox of the image, with a CPU and the memory.
+func sandboxOf(image, memory string) v1.Sandbox {
+	return v1.Sandbox{Image: image, Resources: v1.SandboxResources{Limits: v1.SandboxLimits{CPU: "1", Memory: memory}}}
+}
+
+// redefine replaces the sandbox of the name in the space default.
+func redefine(t *testing.T, name string, sandbox v1.Sandbox) {
+	t.Helper()
+	encoded, err := json.Marshal(sandbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := request(t, "PUT", "/v1/spaces/default/sandboxes/"+name, string(encoded), nil); status != http.StatusOK {
+		t.Fatalf("replace the sandbox: status %d, want 200", status)
 	}
 }
 

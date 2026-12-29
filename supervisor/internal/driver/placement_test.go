@@ -373,7 +373,7 @@ func TestRoomBesideThoseWhoWait(t *testing.T) {
 		return sandbox.Worker{Name: name, Total: sandbox.Room{Sandboxes: 10, CPU: 4000, Memory: 4 * gib}}
 	}
 	on := func(worker string, n int) []store.Occupant {
-		return slices.Repeat([]store.Occupant{{Size: store.Size(small), Worker: worker}}, n)
+		return slices.Repeat([]store.Occupant{{Made: store.MadeOf{Size: store.Size(small)}, Worker: worker}}, n)
 	}
 	of := func(size sandbox.Size) store.Occupant {
 		return store.Occupant{Defined: store.Definition{Image: opencode.Image, Size: store.Size(size)}}

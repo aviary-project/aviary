@@ -291,6 +291,11 @@
   gap: 8px;
   margin: 0;
   color: var(--red-ink);
+
+  /* What a server says begins in lower case. */
+  & > span::first-letter {
+    text-transform: uppercase;
+  }
 }
 
 .acts {

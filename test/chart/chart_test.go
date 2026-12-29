@@ -184,6 +184,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_AUTH_USER_TOKEN_HOSTS":          "[]",
 			"AVIARY_AUTH_CLI":                       `{"clientId":"","issuer":"","scopes":["openid","offline_access"]}`,
 			"AVIARY_SANDBOX_BUILTINS":               "{}",
+			"AVIARY_SANDBOX_REGISTRIES":             "[]",
 			"AVIARY_RUNNER_IMAGE":                   "registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444",
 			"AVIARY_RUNNER_BATCH_MILLISECONDS":      "50",
 			"AVIARY_SANDBOX_ATESPACE":               "aviary",
@@ -229,6 +230,7 @@ func TestSupervisorSettings(t *testing.T) {
 				`"resources":{"limits":{"cpu":"1","memory":"1Gi"}}},` +
 				`"opencode":{"image":"registry.example.com/aviary-harness-opencode@sha256:2222222222222222222222222222222222222222222222222222222222222222",` +
 				`"resources":{"limits":{"cpu":"1","memory":"8Gi"}}}}`,
+			"AVIARY_SANDBOX_REGISTRIES":             `["ghcr.io/our-org","registry.example.com:5000"]`,
 			"AVIARY_RUNNER_IMAGE":                   "registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444",
 			"AVIARY_RUNNER_BATCH_MILLISECONDS":      "47",
 			"AVIARY_SANDBOX_ATESPACE":               "team-a",

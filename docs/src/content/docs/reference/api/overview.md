@@ -186,6 +186,7 @@ for programs and a `message` for people:
 | --- | --- | --- |
 | 400 | `invalid_request` | The request is not as the API takes it. The message says why. |
 | 400 | `host_not_allowed` | A model provider's or an MCP server's URL is at a host that `egress.allowedHosts` does not allow, so sandboxes would not reach it. |
+| 400 | `image_not_allowed` | A sandbox's image is in none of the installation's [registries](../configuration.md#sandboxes). |
 | 401 | `unauthenticated` | The request has no credential that the API takes. The response's `WWW-Authenticate` asks for a bearer token. A request from a sandbox has no valid token from the egress gateway. |
 | 403 | `forbidden` | The caller may not do this: only an administrator, an owner or an editor of the space, or the session's owner may, or the request is from a sandbox and is not for an agent, the agent is not working in its session, or the person for whom it works last signed in too [long ago](../configuration.md#sign-in). |
 | 404 | `not_found` | No such resource, or none that the caller sees. |

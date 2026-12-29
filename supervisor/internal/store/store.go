@@ -486,11 +486,15 @@ const (
 	// agent's files, or crashed and went back to its last snapshot.
 	FailureSandboxLost = "sandbox_lost"
 	// FailureSandbox means that the session's sandbox did not start in several
-	// attempts. Its files are kept, and the next turn tries again.
+	// attempts, or that no harness can run in its image. Its files are kept, and
+	// the next turn tries again.
 	FailureSandbox = "sandbox_failed"
 	// FailureUndefined means that the agent's space has no sandbox of the name that the
 	// agent gives.
 	FailureUndefined = "sandbox_undefined"
+	// FailureImageNotAllowed means that the image of the sandbox that the agent names is
+	// in none of the installation's registries, and the session does not have it already.
+	FailureImageNotAllowed = "image_not_allowed"
 	// FailureOutOfMemory means that the session's sandbox crashed at its
 	// memory limit and went back to its last snapshot. Background work that
 	// ran in it ends with the same reason.
@@ -517,7 +521,7 @@ const (
 // FailureReasons are the failure reasons.
 var FailureReasons = []string{
 	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureSandbox, FailureUndefined, FailureOutOfMemory,
-	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner, FailureHostNotAllowed, FailureNoProvider,
+	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner, FailureHostNotAllowed, FailureImageNotAllowed, FailureNoProvider,
 }
 
 // Usage is the token usage of a turn as reported by its harness. Harnesses

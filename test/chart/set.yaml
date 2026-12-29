@@ -45,6 +45,9 @@ sandbox:
       image: registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333
   resources:
     limits: {cpu: "1", memory: 1Gi}
+  registries:
+    - ghcr.io/our-org
+    - registry.example.com:5000
   idleSeconds: 0
   retentionSeconds: 604800
 egress:

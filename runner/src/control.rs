@@ -267,12 +267,18 @@ pub enum Rejection {
     AdoptRequired,
     ExecutionMismatch,
     InputConflict,
-    Busy { current: Execution },
+    Busy {
+        current: Execution,
+    },
     Aborted,
     NotActive,
     CancelUnsupported,
     ReplayGap,
     ReplayAhead,
+    /// No harness can run in the sandbox's image, for the reason in the message.
+    UnfitImage {
+        message: String,
+    },
 }
 
 impl Rejection {

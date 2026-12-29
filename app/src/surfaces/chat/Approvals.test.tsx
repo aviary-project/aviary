@@ -1,6 +1,6 @@
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, test } from "vitest";
+import { beforeAll, expect, test } from "vitest";
 import type { Approval, Message, Turn } from "../../client/api.ts";
 import { beside } from "../../example/background.ts";
 import { changed } from "../../example/events.ts";
@@ -8,6 +8,11 @@ import { exampleFetch } from "../../example/fetch.ts";
 import { slackBot, spaces } from "../../example/installation.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import { open, openToAnyone } from "../../testing.tsx";
+
+// The renderer of surfaces is read before a test waits for what it draws.
+beforeAll(async () => {
+  await import("../../a2ui/Surface.tsx");
+}, 60_000);
 
 const webhook = () => sessions.find((s) => s.title?.startsWith("웹훅 발송"))!;
 const second: Approval = {

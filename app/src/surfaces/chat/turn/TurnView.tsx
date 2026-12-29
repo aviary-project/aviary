@@ -406,6 +406,7 @@ export const TurnView = memo(function TurnView({
 // Why turns fail that another sandbox, or this one put right, can help.
 const ofSandbox = new Set([
   "sandbox_undefined",
+  "image_not_allowed",
   "sandbox_failed",
   "resume_failed",
   "out_of_memory",

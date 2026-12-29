@@ -6438,7 +6438,7 @@ with used as materialized (
 ), eligible as (
     select turns.id as turn_id, turns.session_id, agents.sandbox as defined, coalesce(sessions.sandbox, '') as sandbox,
            coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
-           sessions.sandbox_cpu, sessions.sandbox_memory, spaces.atespace, next.since::timestamptz as queued_since, turns.created_at as sent_at, sessions.agent_id, agents.space_id,
+           sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, spaces.atespace, next.since::timestamptz as queued_since, turns.created_at as sent_at, sessions.agent_id, agents.space_id,
            turns.sender_id, coalesce(sessions.sandbox_state = 'awake', false) as awake,
            -- Dispatch skips a sender after a refusal. Try its reusable places first.
            row_number() over (
@@ -6462,7 +6462,7 @@ with used as materialized (
       and (not exists (select from full_senders f where f.principal_id = turns.sender_id)
            or turns.session_id in (select session_id from used))
 ), ranked as (
-    select eligible.turn_id, eligible.session_id, eligible.defined, eligible.sandbox, eligible.sandbox_uid, eligible.sandbox_state, eligible.sandbox_cpu, eligible.sandbox_memory, eligible.atespace, eligible.queued_since, eligible.sent_at, eligible.agent_id, eligible.space_id, eligible.sender_id, eligible.awake, eligible.round, row_number() over (partition by awake order by round,
+    select eligible.turn_id, eligible.session_id, eligible.defined, eligible.sandbox, eligible.sandbox_uid, eligible.sandbox_state, eligible.sandbox_definition, eligible.sandbox_cpu, eligible.sandbox_memory, eligible.atespace, eligible.queued_since, eligible.sent_at, eligible.agent_id, eligible.space_id, eligible.sender_id, eligible.awake, eligible.round, row_number() over (partition by awake order by round,
         greatest(queued_since, recent.dispatched_at), queued_since, turn_id) as position
     from eligible
     left join lateral (
@@ -6473,7 +6473,7 @@ with used as materialized (
     ) recent on true
 )
 select turn_id, session_id, sender_id, agent_id, ranked.space_id, sent_at, sandbox, sandbox_uid, sandbox_state,
-       sandbox_cpu, sandbox_memory, atespace, queued_since, defined, coalesce(sandboxes.image, '') as image,
+       sandbox_definition, sandbox_cpu, sandbox_memory, atespace, queued_since, defined, coalesce(sandboxes.image, '') as image,
        coalesce(sandboxes.cpu, 0)::bigint as cpu, coalesce(sandboxes.memory, 0)::bigint as memory
 from ranked
 left join sandboxes on sandboxes.space_id = ranked.space_id and sandboxes.name = defined
@@ -6488,23 +6488,24 @@ type NextTurnsParams struct {
 }
 
 type NextTurnsRow struct {
-	TurnID        uuid.UUID
-	SessionID     uuid.UUID
-	SenderID      uuid.UUID
-	AgentID       uuid.UUID
-	SpaceID       uuid.UUID
-	SentAt        time.Time
-	Sandbox       string
-	SandboxUid    string
-	SandboxState  string
-	SandboxCpu    int64
-	SandboxMemory int64
-	Atespace      string
-	QueuedSince   time.Time
-	Defined       string
-	Image         string
-	Cpu           int64
-	Memory        int64
+	TurnID            uuid.UUID
+	SessionID         uuid.UUID
+	SenderID          uuid.UUID
+	AgentID           uuid.UUID
+	SpaceID           uuid.UUID
+	SentAt            time.Time
+	Sandbox           string
+	SandboxUid        string
+	SandboxState      string
+	SandboxDefinition string
+	SandboxCpu        int64
+	SandboxMemory     int64
+	Atespace          string
+	QueuedSince       time.Time
+	Defined           string
+	Image             string
+	Cpu               int64
+	Memory            int64
 }
 
 // Take one head per sender before second heads, separately in each group.
@@ -6533,6 +6534,7 @@ func (q *Queries) NextTurns(ctx context.Context, arg NextTurnsParams) ([]NextTur
 			&i.Sandbox,
 			&i.SandboxUid,
 			&i.SandboxState,
+			&i.SandboxDefinition,
 			&i.SandboxCpu,
 			&i.SandboxMemory,
 			&i.Atespace,
@@ -8688,7 +8690,7 @@ with recursive awaited(session_id) as (
 ), listed as (
     select session_id from held where stuck union select session_id from awaited
 )
-select sessions.id, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker,
+select sessions.id, sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker,
        agents.sandbox as defined, coalesce(sandboxes.image, '') as image,
        coalesce(sandboxes.cpu, 0)::bigint as cpu, coalesce(sandboxes.memory, 0)::bigint as memory,
        (sessions.id in (select session_id from awaited))::boolean as awaited,
@@ -8708,18 +8710,19 @@ type StuckWorkerPlacesParams struct {
 }
 
 type StuckWorkerPlacesRow struct {
-	ID            uuid.UUID
-	SandboxCpu    int64
-	SandboxMemory int64
-	SandboxWorker string
-	Defined       string
-	Image         string
-	Cpu           int64
-	Memory        int64
-	Awaited       bool
-	Stuck         bool
-	GoesOn        bool
-	BySender      bool
+	ID                uuid.UUID
+	SandboxDefinition string
+	SandboxCpu        int64
+	SandboxMemory     int64
+	SandboxWorker     string
+	Defined           string
+	Image             string
+	Cpu               int64
+	Memory            int64
+	Awaited           bool
+	Stuck             bool
+	GoesOn            bool
+	BySender          bool
 }
 
 // Lists the sessions in places that nothing frees by itself: those of
@@ -8740,6 +8743,7 @@ func (q *Queries) StuckWorkerPlaces(ctx context.Context, arg StuckWorkerPlacesPa
 		var i StuckWorkerPlacesRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.SandboxDefinition,
 			&i.SandboxCpu,
 			&i.SandboxMemory,
 			&i.SandboxWorker,

@@ -60,6 +60,7 @@ seconds or bytes is a whole number.
 | `runner.image` | `""` | Required. The runner's image, by digest. Every sandbox runs the runner from it. |
 | `runner.batchMilliseconds` | `50` | Milliseconds to group text or thought fragments into one event. `0` sends each fragment as it arrives. |
 | `sandbox.resources` | `limits: {cpu: "2", memory: 2Gi}` | The size of the built-in sandboxes on their workers, by their CPU and memory limits, both required, unless their entries in `sandbox.builtins` give them another. |
+| `sandbox.registries` | `[]` | Where the sandboxes that spaces define may have their images from: registries, or paths in them such as `ghcr.io/our-org`. The repositories of the built-in sandboxes' images are always among them. Empty: anywhere. Sessions go on with the sandboxes that they have. |
 | `sandbox.idleSeconds` | `300` | Seconds before an idle sandbox can sleep, including time waiting for approval. `0` disables idle sleep. A sandbox can still sleep to free worker capacity or while waiting on a [surface](./api/a2a.md#surfaces). |
 | `sandbox.retentionSeconds` | `0` | Seconds of inactivity before a session ends and its sandbox is deleted. The period starts when the session opens and resets with each new message. Background work does not extend it. `0` disables expiration. |
 

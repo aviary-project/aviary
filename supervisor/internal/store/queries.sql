@@ -1298,7 +1298,7 @@ with recursive awaited(session_id) as (
 ), listed as (
     select session_id from held where stuck union select session_id from awaited
 )
-select sessions.id, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker,
+select sessions.id, sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker,
        agents.sandbox as defined, coalesce(sandboxes.image, '') as image,
        coalesce(sandboxes.cpu, 0)::bigint as cpu, coalesce(sandboxes.memory, 0)::bigint as memory,
        (sessions.id in (select session_id from awaited))::boolean as awaited,
@@ -1427,7 +1427,7 @@ with used as materialized (
 ), eligible as (
     select turns.id as turn_id, turns.session_id, agents.sandbox as defined, coalesce(sessions.sandbox, '') as sandbox,
            coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
-           sessions.sandbox_cpu, sessions.sandbox_memory, spaces.atespace, next.since::timestamptz as queued_since, turns.created_at as sent_at, sessions.agent_id, agents.space_id,
+           sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, spaces.atespace, next.since::timestamptz as queued_since, turns.created_at as sent_at, sessions.agent_id, agents.space_id,
            turns.sender_id, coalesce(sessions.sandbox_state = 'awake', false) as awake,
            -- Dispatch skips a sender after a refusal. Try its reusable places first.
            row_number() over (
@@ -1462,7 +1462,7 @@ with used as materialized (
     ) recent on true
 )
 select turn_id, session_id, sender_id, agent_id, ranked.space_id, sent_at, sandbox, sandbox_uid, sandbox_state,
-       sandbox_cpu, sandbox_memory, atespace, queued_since, defined, coalesce(sandboxes.image, '') as image,
+       sandbox_definition, sandbox_cpu, sandbox_memory, atespace, queued_since, defined, coalesce(sandboxes.image, '') as image,
        coalesce(sandboxes.cpu, 0)::bigint as cpu, coalesce(sandboxes.memory, 0)::bigint as memory
 from ranked
 left join sandboxes on sandboxes.space_id = ranked.space_id and sandboxes.name = defined

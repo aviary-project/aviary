@@ -40,6 +40,8 @@ type Runners struct {
 	files map[string][]byte
 	// homes holds the workspaces of the sandboxes, by sandbox.
 	homes map[string]*home
+	// unfit is why the runners take no turns, if they take none.
+	unfit string
 }
 
 // New returns an empty set of runners. Open event streams end when the test
@@ -57,6 +59,25 @@ func (rs *Runners) File(sandbox, path string) ([]byte, bool) {
 	defer rs.mu.Unlock()
 	file, found := rs.files[sandbox+"/"+path]
 	return file, found
+}
+
+// Unfit has the runners take no turns and no files of them, since no harness can run in
+// their image for the reason, until it is called without one.
+func (rs *Runners) Unfit(why string) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	rs.unfit = why
+}
+
+// refuses answers a request that needs an image in which a harness can run, if this is
+// none.
+func (rs *Runners) refuses(w http.ResponseWriter) bool {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if rs.unfit != "" {
+		answer(w, 409, map[string]string{"reason": "unfit_image", "message": rs.unfit})
+	}
+	return rs.unfit != ""
 }
 
 // Runner returns a new runner for the named sandbox.
@@ -225,6 +246,9 @@ func (rn *Runner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		file, err := io.ReadAll(r.Body)
 		if err != nil || int64(len(file)) != r.ContentLength {
 			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if rn.runners.refuses(w) {
 			return
 		}
 		rn.runners.mu.Lock()

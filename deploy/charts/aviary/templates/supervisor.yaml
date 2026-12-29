@@ -145,6 +145,8 @@ spec:
             {{- end }}
             - name: AVIARY_SANDBOX_BUILTINS
               value: {{ $builtins | quote }}
+            - name: AVIARY_SANDBOX_REGISTRIES
+              value: {{ .Values.sandbox.registries | toJson | quote }}
             - name: AVIARY_RUNNER_IMAGE
               value: {{ include "aviary.runner" . | quote }}
             - name: AVIARY_RUNNER_BATCH_MILLISECONDS

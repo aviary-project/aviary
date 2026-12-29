@@ -143,7 +143,9 @@ func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim
 			return sender
 		}
 		return func(t store.QueuedTurn) bool {
-			return d.size(t.Defined, t.SandboxSize, t.SandboxState == store.SandboxAwake).AsLarge(sandbox.Size(made.Size))
+			// One that cannot have the sandbox that its agent names needs no room to fail.
+			_, err := d.definition(t.Defined, t.Made.Name)
+			return err == nil && d.size(t.Defined, t.Made, t.SandboxState == store.SandboxAwake).AsLarge(sandbox.Size(made.Size))
 		}
 	}
 	at, err := d.store.DispatchReserved(ctx, turn.TurnID, awake, token)
@@ -182,10 +184,10 @@ func (d *Driver) mayStart(ctx context.Context, turn store.QueuedTurn) (bool, err
 
 // place wakes the queued turn's sandbox on a worker, creating it if the
 // session has none, and reports whether a worker had room for it, or could be
-// given room. A sandbox that is not defined or cannot be created, or fails to wake up for
-// another reason such as a crash, is left to the turn's follower.
+// given room. A sandbox that cannot be what the agent names or cannot be created, or fails
+// to wake up for another reason such as a crash, is left to the turn's follower.
 func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
-	if _, err := d.definition(turn.Defined); err != nil {
+	if _, err := d.definition(turn.Defined, turn.Made.Name); err != nil {
 		return true
 	}
 	id, uid := turn.Sandbox, turn.SandboxUID

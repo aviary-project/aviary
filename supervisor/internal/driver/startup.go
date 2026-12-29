@@ -62,6 +62,9 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 			case errors.Is(err, errNoSandbox):
 				r.giveUp(store.Failure{Reason: store.FailureUndefined, Message: err.Error()})
 				return nil, nil
+			case errors.Is(err, sandbox.ErrRegistry):
+				r.giveUp(store.Failure{Reason: store.FailureImageNotAllowed, Message: err.Error()})
+				return nil, nil
 			}
 			return nil, err
 		}
@@ -229,6 +232,9 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		return nil, nil
 	case errors.Is(err, sandbox.ErrNoRoom):
 		r.giveUp(store.Failure{Reason: store.FailureRunner, Message: "the sandbox has no room for a file that the turn's message names"})
+		return nil, nil
+	case refused(err, sandbox.UnfitImage):
+		r.giveUp(store.Failure{Reason: store.FailureSandbox, Message: err.Error()})
 		return nil, nil
 	case err != nil:
 		return nil, fmt.Errorf("write the files of the turn's message: %w", err)

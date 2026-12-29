@@ -202,7 +202,9 @@ export function Form({
           )}
           {refused && (
             <p className={styles.refused} role="alert">
-              {refused.changed ? "Someone else changed it" : refused.why}
+              <span>
+                {refused.changed ? "Someone else changed it" : refused.why}
+              </span>
               {refused.changed && reread && (
                 <Button
                   tone="quiet"

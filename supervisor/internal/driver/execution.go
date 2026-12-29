@@ -110,6 +110,9 @@ func (d *Driver) prepare(ctx context.Context, r *run, runner *sandbox.Runner, ge
 				// The input differs if the agent changed after a reply was lost.
 				// The runner takes the new one from the turn's next writer.
 				return nil, nil
+			case sandbox.UnfitImage:
+				r.giveUp(store.Failure{Reason: store.FailureSandbox, Message: err.Error()})
+				return nil, nil
 			default:
 				r.giveUp(store.Failure{Reason: store.FailureRunner, Message: err.Error()})
 				return nil, nil

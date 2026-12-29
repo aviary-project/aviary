@@ -77,6 +77,9 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 		rn.runners.activations++
 		rn.runners.mu.Unlock()
 	}
+	if op == "prepare" && rn.runners.refuses(w) {
+		return
+	}
 	var stream *Turn
 	rn.mu.Lock()
 	defer func() {

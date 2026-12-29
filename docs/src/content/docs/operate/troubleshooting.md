@@ -94,7 +94,9 @@ the work, or send the message again once it has ended.
 ## Turns fail with `sandbox_failed`
 
 The session's sandbox crashed each time it started, as when the registry does
-not have its image. The failure's message has the reason. Correct the
+not have its image, or no harness can run in it: see
+[what the image must provide](./harness-images.md#what-the-image-must-provide).
+The failure's message has the reason. Correct the
 [image](../use/agents.md#sandboxes) and send the message again.
 The agent's files and the conversation are kept.
 

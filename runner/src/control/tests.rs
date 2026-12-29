@@ -253,6 +253,9 @@ fn every_refusal_has_a_status_and_a_reason() {
         CancelUnsupported,
         ReplayGap,
         ReplayAhead,
+        UnfitImage {
+            message: "the sandbox's image runs as root".into(),
+        },
     ]
     .map(|error| json!({"status":error.status().as_u16(), "body":error}));
     assert_eq!(json!(rejections), examples()["rejections"]);

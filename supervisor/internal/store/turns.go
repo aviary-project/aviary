@@ -64,10 +64,10 @@ type Limits struct {
 
 // Occupant is a session as one that takes room on a worker.
 type Occupant struct {
-	// Defined is what the session's agent names for its sandbox, and Size that of the
-	// one that it has, or zero without any.
+	// Defined is what the session's agent names for its sandbox, and Made what the one
+	// that it has was made of, or zero without any.
 	Defined Definition
-	Size    Size
+	Made    MadeOf
 	// Worker is empty unless the sandbox is awake.
 	Worker string
 }
@@ -319,7 +319,7 @@ func canStart(ctx context.Context, queries *db.Queries, sender, waiter, target u
 	for _, row := range rows {
 		each := Occupant{
 			Defined: Definition{Name: row.Defined, Image: row.Image, Size: Size{row.Cpu, row.Memory}},
-			Size:    Size{row.SandboxCpu, row.SandboxMemory}, Worker: row.SandboxWorker,
+			Made:    MadeOf{Name: row.SandboxDefinition, Size: Size{row.SandboxCpu, row.SandboxMemory}}, Worker: row.SandboxWorker,
 		}
 		// Any other that is stuck has a place, and what it waits for is awaited too.
 		if row.Awaited && !row.GoesOn && (row.ID == target || !row.Stuck) {
@@ -505,7 +505,7 @@ type QueuedTurn struct {
 	Defined Definition
 	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox, SandboxUID, SandboxState string
-	SandboxSize                       Size
+	Made                              MadeOf
 	// Atespace holds the sandboxes of the agent's space.
 	Atespace string
 	// QueuedSince is the later of the message and the end of earlier
@@ -529,8 +529,8 @@ func (s *Store) NextTurns(ctx context.Context, limit, anyones int) ([]QueuedTurn
 			Defined: Definition{Name: row.Defined, Image: row.Image, Size: Size{row.Cpu, row.Memory}},
 			Agent:   row.AgentID, Space: row.SpaceID, SentAt: row.SentAt,
 			Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, SandboxState: row.SandboxState,
-			SandboxSize: Size{row.SandboxCpu, row.SandboxMemory},
-			Atespace:    row.Atespace, QueuedSince: row.QueuedSince,
+			Made:     MadeOf{Name: row.SandboxDefinition, Size: Size{row.SandboxCpu, row.SandboxMemory}},
+			Atespace: row.Atespace, QueuedSince: row.QueuedSince,
 		}
 	}
 	return turns, nil

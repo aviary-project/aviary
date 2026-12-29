@@ -225,9 +225,12 @@ substrate:
 
 Substrate pulls sandbox images itself over HTTPS, from a registry that it
 reaches without credentials, or with the kubelet image credential provider that
-`substrate.atelet.imageCredentialProvider` names. To run another harness,
-see [Harness images](./harness-images.md). If your network does not reach
-the public registries, see [Mirrors](./mirrors.md).
+`substrate.atelet.imageCredentialProvider` names. With that provider, whoever
+defines a sandbox in a space can run every image that the provider can pull:
+name the registries for spaces to use in
+[`sandbox.registries`](../reference/configuration.md#sandboxes). To run another
+harness, see [Harness images](./harness-images.md). If your network does not
+reach the public registries, see [Mirrors](./mirrors.md).
 
 ## Reaching the API
 

@@ -75,6 +75,8 @@ type Config struct {
 	// Builtins are the sandboxes that every space has, by name. A space's own one takes the
 	// place of one of these.
 	Builtins map[string]store.Definition
+	// Registries are where the sandboxes that spaces define have their images from.
+	Registries sandbox.Registries
 	// Hosts are the hosts that sandboxes may reach, besides the host that
 	// Localhost names: a model provider or an MCP server at another host is
 	// not reached.

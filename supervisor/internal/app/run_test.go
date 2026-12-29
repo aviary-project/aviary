@@ -27,6 +27,7 @@ func encode(t *testing.T, value any) string {
 // settings are the settings in the environment that the driver needs.
 var settings = map[string]string{
 	sandboxBuiltins:    `{"opencode": {"image": "registry.example.com/opencode@sha256:0123456789012345678901234567890123456789012345678901234567890123", "resources": {"limits": {"cpu": 2, "memory": "4Gi"}}}}`,
+	sandboxRegistries:  "[]",
 	sandboxHosts:       `["https://*", "http://pypi.example.com:8080"]`,
 	sandboxAnyHTTPPort: "",
 	sandboxLocalhost:   "host.example.com",
@@ -127,7 +128,7 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 	if config.Builtins["opencode"] != (store.Definition{
 		Name: "opencode", Image: "registry.example.com/opencode@sha256:0123456789012345678901234567890123456789012345678901234567890123",
 		Size: store.Size{CPU: 2000, Memory: 4 << 30},
-	}) || len(config.Hosts) != 2 ||
+	}) || config.Registries != nil || len(config.Hosts) != 2 ||
 		config.Hosts[1] != (sandbox.Host{Name: "pypi.example.com", Port: 8080}) || config.Localhost != "host.example.com" ||
 		config.Idle != time.Minute || config.Retention != 0 || config.MaxTurn != 30*time.Minute || config.MaxStall != time.Hour || config.MaxQueueWait != time.Hour ||
 		config.MaxQueuedTurns != 500 || config.MaxQueuedTurnsPerSender != 100 || config.MaxActiveSessionsPerSender != 10 ||
@@ -139,6 +140,7 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 
 	for name, value := range map[string]string{
 		sandboxBuiltins:    `{"opencode": {}}`,
+		sandboxRegistries:  `["https://ghcr.io/our-org"]`,
 		sandboxHosts:       `["ftp://example.com"]`,
 		sandboxAnyHTTPPort: "8188",
 		sandboxLocalhost:   "localhost",
@@ -163,6 +165,10 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 		if _, err := driverConfig(); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s=%s: %v", name, value, err)
 		}
+	}
+	setting(t, map[string]string{sandboxRegistries: `["ghcr.io/our-org"]`})
+	if config, err := driverConfig(); err != nil || !slices.Equal(config.Registries, []string{"ghcr.io/our-org", "registry.example.com/opencode"}) {
+		t.Errorf("with %s: %v, %v, want that of the built-in sandbox too", sandboxRegistries, config.Registries, err)
 	}
 	setting(t, map[string]string{sandboxAnyHTTPPort: "true"})
 	if config, err := driverConfig(); err != nil || len(config.Hosts) != 3 || config.Hosts[2] != sandbox.AnyHTTP {

@@ -1,9 +1,11 @@
 package spaces
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
 
@@ -31,6 +33,13 @@ func TestCheckSandbox(t *testing.T) {
 		err := Rules{}.CheckSandbox(store.Sandbox{Definition: store.Definition{Image: test.image, Size: test.size}})
 		if test.why == "" && err != nil || test.why != "" && (err == nil || !strings.Contains(err.Error(), test.why)) {
 			t.Errorf("%s of %+v: %v, want %q", test.image, test.size, err, test.why)
+		}
+	}
+	ours := Rules{Registries: sandbox.Registries{"registry.example.com/team"}}
+	for image, taken := range map[string]bool{"registry.example.com/team/harness": true, "node": false} {
+		err := ours.CheckSandbox(store.Sandbox{Definition: store.Definition{Image: image + digest, Size: size}})
+		if taken && err != nil || !taken && !errors.Is(err, sandbox.ErrRegistry) {
+			t.Errorf("%s where images come from %v: %v, want it taken: %t", image, ours.Registries, err, taken)
 		}
 	}
 }

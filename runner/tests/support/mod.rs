@@ -77,6 +77,31 @@ pub fn runner(home: &Home) -> Command {
     command
 }
 
+/// Returns the command run by the user with the ID, as whom bubblewrap runs it
+/// with the arguments, for `start`.
+pub fn as_user(bubblewrap: &Path, id: u32, arguments: &[&str], command: &Command) -> Command {
+    let command = command.as_std();
+    let id = id.to_string();
+    let mut other = Command::new(bubblewrap);
+    other
+        .args(["--die-with-parent", "--unshare-user", "--uid", &id])
+        .args(["--gid", &id, "--dev-bind", "/", "/"])
+        .args(arguments)
+        .arg(command.get_program())
+        .env_clear()
+        .envs(
+            command
+                .get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        )
+        .current_dir(command.get_current_dir().unwrap())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true);
+    other
+}
+
 /// A runner process started by a test.
 pub struct Running {
     pub child: Child,

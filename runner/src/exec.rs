@@ -31,6 +31,7 @@ use tokio::sync::mpsc;
 
 use crate::confine::{self, Confined};
 use crate::harness;
+use crate::image;
 use crate::proxy::{self, Proxy, Record};
 
 /// The protocol that a client of the exec request speaks.
@@ -115,11 +116,13 @@ pub async fn exec(ws: WebSocketUpgrade, RawQuery(query): RawQuery) -> Response {
 async fn run(mut socket: WebSocket, asked: Asked) {
     let (frames, mut sent) = mpsc::channel::<Vec<u8>>(16);
     let (records, mut recorded) = mpsc::channel::<Record>(16);
-    let started = if asked.tty {
-        start_in_terminal(&asked, frames, records)
-    } else {
-        start_with_pipes(&asked, frames, records)
-    };
+    let started = image::fit().and_then(|()| {
+        if asked.tty {
+            start_in_terminal(&asked, frames, records)
+        } else {
+            start_with_pipes(&asked, frames, records)
+        }
+    });
     let mut started = match started {
         Ok(started) => started,
         Err(why) => {

@@ -105,6 +105,33 @@ func (s *supervisor) turnIn(agent, contextID string) (*a2a.Task, *runnertest.Tur
 	return sent, given
 }
 
+// Once the installation takes images from fewer registries, nobody defines a sandbox of
+// another image. One that a space has stays, and says so if it is declared.
+func TestImagesOfOtherRegistries(t *testing.T) {
+	t.Parallel()
+	theirs := "ghcr.io/their-org/harness@sha256:" + strings.Repeat("2", 64)
+	i, client := declaring(t)
+	s := i.supervisor()
+	declare(t, client, "team-a")
+	apply(t, client, spaces.Sandboxes, "team-a", "large", sandboxSpec(theirs, "2", "4Gi"))
+	eventually(t, "the sandbox is ready", func() bool { return isReady(t, client, spaces.Sandboxes, "team-a", "large") })
+	s.stop()
+	i.config.Registries = sandbox.Registries{"registry.example.com"}
+	s = i.supervisor()
+	says(t, client, spaces.Sandboxes, "team-a", "large", "this installation takes no sandbox images from ghcr.io/their-org/harness")
+	var large v1.Sandbox
+	if s.request("GET", "/v1/spaces/team-a/sandboxes/large", "", &large); large.Image != theirs {
+		t.Errorf("the space has %+v, want it as it was", large)
+	}
+	const byHand = "/v1/spaces/default/sandboxes/large"
+	if code := s.refused(http.StatusBadRequest, "PUT", byHand, sandboxOf(theirs, "2", "4Gi")); code != "image_not_allowed" {
+		t.Errorf("an image of another registry: code %q, want image_not_allowed", code)
+	}
+	if status := s.request("PUT", byHand, sandboxOf(opencodeImage, "2", "4Gi"), nil); status != http.StatusCreated {
+		t.Errorf("an image of the installation's: status %d, want 201", status)
+	}
+}
+
 const reviewer = "/spaces/team-a/agents/reviewer"
 
 // A ModelProvider, an MCPServer, a Sandbox and an Agent in the namespace of a Space

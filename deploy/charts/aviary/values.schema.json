@@ -131,6 +131,7 @@
           }
         },
         "resources": {"$ref": "#/$defs/resources"},
+        "registries": {"type": "array", "items": {"type": "string", "pattern": "^[a-zA-Z0-9.:\\[\\]-]+(/[a-z0-9._-]+)*$"}},
         "idleSeconds": {"type": "integer", "minimum": 0},
         "retentionSeconds": {"type": "integer", "minimum": 0}
       }

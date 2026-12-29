@@ -32,6 +32,8 @@ type Rules struct {
 	// Fits returns what tells why no worker can have a sandbox of the size, if none can. That
 	// may change, as with other workers.
 	Fits func(context.Context) func(store.Size) error
+	// Registries are where spaces have the images of their sandboxes from.
+	Registries sandbox.Registries
 	// Localhost is the host that sandboxes reach in place of a local one, or empty
 	// if they reach none.
 	Localhost string
@@ -247,6 +249,9 @@ func (r Rules) CheckSandbox(sandbox store.Sandbox) error {
 	}
 	if _, pinned := image.(reference.Digested); !pinned {
 		return errors.New("image must name a digest, as registry.example.com/harness@sha256:... does")
+	}
+	if err := r.Registries.Check(sandbox.Image); err != nil {
+		return err
 	}
 	// Less than a mebibyte is a memory whose unit is missing.
 	if sandbox.Size.CPU <= 0 || sandbox.Size.Memory < 1<<20 {

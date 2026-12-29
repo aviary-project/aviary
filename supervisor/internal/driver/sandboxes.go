@@ -243,14 +243,19 @@ func (d *Driver) letGo(ctx context.Context, sessionID uuid.UUID, seen sandbox.Sa
 }
 
 // definition returns what the sandboxes are made of that a space defines so, or if it
-// defines none of the name, those of the built-in one. It returns why there are none.
-func (d *Driver) definition(of store.Definition) (sandbox.Definition, error) {
+// defines none of the name, those of the built-in one. It returns why a session can have
+// none. The one that it has already, by its name, goes on wherever its image is from.
+func (d *Driver) definition(of store.Definition, has string) (sandbox.Definition, error) {
 	if of.Image == "" {
 		builtin, found := d.config.Builtins[of.Name]
 		if !found {
 			return sandbox.Definition{}, fmt.Errorf("%w %s", errNoSandbox, of.Name)
 		}
 		of = builtin
+	} else if of.Name != has {
+		if err := d.config.Registries.Check(of.Image); err != nil {
+			return sandbox.Definition{}, err
+		}
 	}
 	return sandbox.Definition{Image: of.Image, Size: sandbox.Size(of.Size)}, nil
 }
@@ -262,7 +267,7 @@ func (d *Driver) madeOf(ctx context.Context, sessionID uuid.UUID) (sandbox.Defin
 	if err != nil {
 		return sandbox.Definition{}, store.MadeOf{}, err
 	}
-	defined, err := d.definition(made.Defined)
+	defined, err := d.definition(made.Defined, made.Name)
 	return defined, store.MadeOf{Name: made.Defined.Name, Size: store.Size(defined.Size)}, err
 }
 
@@ -331,8 +336,8 @@ func (d *Driver) awaken(ctx context.Context, sessionID uuid.UUID, seen sandbox.S
 // the session's agent has for it now, and with the installation's runner. That boots it
 // anew with the files of /home, so one with something in its memory that has to go on
 // wakes as it is, and changes the next time. So does one whose snapshot is not stored
-// yet: an image that does not start would cost it that snapshot. One that is no longer
-// defined stays as it is, for its files.
+// yet: an image that does not start would cost it that snapshot. One that cannot be what
+// the agent names stays as it is, for its files.
 func (d *Driver) retemplate(ctx context.Context, sessionID uuid.UUID, seen sandbox.Sandbox) error {
 	if seen.State != sandbox.Asleep && seen.State != sandbox.Waking {
 		return nil
@@ -342,7 +347,7 @@ func (d *Driver) retemplate(ctx context.Context, sessionID uuid.UUID, seen sandb
 		return err
 	}
 	template := seen.Template
-	defined, undefined := d.definition(made.Defined)
+	defined, undefined := d.definition(made.Defined, made.Name)
 	if undefined == nil {
 		template = d.sandboxes.Template(defined)
 	}

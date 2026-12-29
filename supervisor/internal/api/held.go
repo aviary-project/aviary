@@ -14,6 +14,7 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/capacity"
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 )
@@ -207,6 +208,8 @@ func cannotHold(why error) error {
 		return why
 	case errors.Is(why, spaces.ErrHost):
 		return refusal(http.StatusBadRequest, "host_not_allowed", why.Error())
+	case errors.Is(why, sandbox.ErrRegistry):
+		return refusal(http.StatusBadRequest, "image_not_allowed", why.Error())
 	}
 	return invalid(why.Error())
 }

@@ -27,6 +27,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/distribution/reference"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	credprovider "go.ate.dev/substrate/api/credprovider/v1"
 	"google.golang.org/grpc"
@@ -61,6 +62,7 @@ const (
 	filesLocation      = "AVIARY_FILES_LOCATION"
 	apiURL             = "AVIARY_API_URL"
 	sandboxBuiltins    = "AVIARY_SANDBOX_BUILTINS"
+	sandboxRegistries  = "AVIARY_SANDBOX_REGISTRIES"
 	runnerImage        = "AVIARY_RUNNER_IMAGE"
 	runnerBatch        = "AVIARY_RUNNER_BATCH_MILLISECONDS"
 	maxQueuedTurns     = "AVIARY_MAX_QUEUED_TURNS"
@@ -485,7 +487,8 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	dr := driver.New(config, sandboxes, st, ev, m)
 	registry := spaces.New(st, sandboxes, dr, spacesEvery)
 	rules := spaces.Rules{
-		Builtin: func(name string) bool { return config.Builtins[name].Image != "" }, Fits: dr.Fits, Localhost: dr.Localhost(), Allows: dr.Allows,
+		Builtin: func(name string) bool { return config.Builtins[name].Image != "" }, Fits: dr.Fits, Registries: config.Registries,
+		Localhost: dr.Localhost(), Allows: dr.Allows,
 		SignIn: callers.People != nil, Encrypts: keys != nil, UserTokenHosts: making.tokenHosts,
 	}
 	values := credentials.New(keys, st, making.cluster, reach)
@@ -619,6 +622,36 @@ func builtinSettings() (map[string]store.Definition, error) {
 	return builtins, nil
 }
 
+// registriesOf reads where the sandboxes that spaces define have their images from, a JSON
+// list such as ["ghcr.io/our-org"], or an empty one for anywhere. The images of the built-in
+// ones are among them, so that a space can have one of another size.
+func registriesOf(builtins map[string]store.Definition) (sandbox.Registries, error) {
+	encoded, err := env(sandboxRegistries)
+	if err != nil {
+		return nil, err
+	}
+	var registries sandbox.Registries
+	if err := json.Unmarshal([]byte(encoded), &registries); err != nil {
+		return nil, fmt.Errorf("%s: %w", sandboxRegistries, err)
+	}
+	if len(registries) == 0 {
+		return nil, nil
+	}
+	for i, registry := range registries {
+		if registries[i], err = sandbox.RegistryOf(registry); err != nil {
+			return nil, fmt.Errorf("%s: %w", sandboxRegistries, err)
+		}
+	}
+	for _, builtin := range builtins {
+		image, err := reference.ParseNormalizedNamed(builtin.Image)
+		if err != nil {
+			return nil, err
+		}
+		registries = append(registries, image.Name())
+	}
+	return registries, nil
+}
+
 // sandboxSettings reads the settings of the sandboxes and of the Substrate
 // that runs them.
 func sandboxSettings() (sandbox.Settings, error) {
@@ -739,6 +772,9 @@ func driverConfig() (driver.Config, error) {
 	var config driver.Config
 	var err error
 	if config.Builtins, err = builtinSettings(); err != nil {
+		return config, err
+	}
+	if config.Registries, err = registriesOf(config.Builtins); err != nil {
 		return config, err
 	}
 	if config.Hosts, err = sandboxHostsOf(); err != nil {

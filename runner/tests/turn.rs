@@ -12,8 +12,8 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::time;
 
 use support::{
-    Event, Home, PATIENCE, Session, at, ending, names, on_path, owner, prepare, prompt, refused,
-    runner, said, sent, start, status, stop, stop_within, whole,
+    Event, Home, PATIENCE, Session, as_user, at, ending, names, on_path, owner, prepare, prompt,
+    refused, runner, said, sent, start, status, stop, stop_within, whole,
 };
 
 /// The tests of the Supervisor read the same examples.
@@ -857,19 +857,65 @@ fn own_address() -> String {
     address.to_string()
 }
 
+/// An image in which no harness can run gets no turn, says why, and leaves
+/// nothing in a new home, so that the session goes on with one that is right.
+/// The other users need bubblewrap on the PATH.
 #[tokio::test(flavor = "multi_thread")]
-async fn misconfigured_runner_fails_the_turn() {
+async fn an_image_that_is_not_fit_gets_no_turn() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env_remove("AVIARY_HARNESS_COMMAND");
-    let runner = start(command).await;
-    let events = runner.run(1, "say Hello").await;
-    assert_eq!(names(&events), ["failed"]);
-    assert_eq!(
-        ending(&events).data,
-        json!({"reason": "runner_error", "message": "AVIARY_HARNESS_COMMAND is not set"})
-    );
+    let workspace = home.path().join("workspace");
+    let refuses = async |command, why: &str| {
+        let runner = start(command).await;
+        assert_eq!(runner.healthy().await, StatusCode::OK);
+        // Larger than what the connection holds until it is read.
+        let file = vec![0; 32 << 20];
+        assert_eq!(
+            runner.file("1/notes.txt", file).await.0,
+            StatusCode::CONFLICT
+        );
+        let refusal = refused(&runner, prepare(1, 1, "say Hello"), "unfit_image").await;
+        assert_eq!(refusal["message"], why);
+        let listed = runner.asked("", &[]).await;
+        assert_eq!(listed.0, StatusCode::OK, "{}", listed.1);
+    };
+    let fresh = || {
+        let mut command = runner(&home);
+        command.current_dir(home.path());
+        command
+    };
+    fs::remove_dir(&workspace).unwrap();
+    for no_harness in [None, Some("")] {
+        let mut command = fresh();
+        match no_harness {
+            None => command.env_remove("AVIARY_HARNESS_COMMAND"),
+            Some(empty) => command.env("AVIARY_HARNESS_COMMAND", empty),
+        };
+        let why = "the sandbox's image is no harness image: it does not set AVIARY_HARNESS_COMMAND";
+        refuses(command, why).await;
+    }
+    let bubblewrap = on_path("bwrap");
+    if let Some(bubblewrap) = &bubblewrap {
+        let command = as_user(bubblewrap, 0, &[], &fresh());
+        refuses(command, "the sandbox's image runs as root: a harness image needs another user, such as UID 10000").await;
+    }
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    let right = start(fresh()).await;
+    assert_eq!(said(&right.run(1, "say Hello").await), "Hello");
+    drop(right);
 
+    let Some(bubblewrap) = bubblewrap else {
+        eprintln!("skipped the other users: no bwrap on the PATH");
+        return;
+    };
+    // The workspace belongs to root, which is nobody in the sandbox of the test.
+    let mounted = ["--ro-bind", "/usr", workspace.to_str().unwrap()];
+    let command = as_user(&bubblewrap, 1000, &mounted, &runner(&home));
+    refuses(command, "the sandbox's image runs as UID 1000, and the session's files belong to UID 65534, the user of the image before").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_harness_that_does_not_start_fails_the_turn() {
+    let home = Home::new();
     let mut command = support::runner(&home);
     command.env("AVIARY_HARNESS_COMMAND", "/nowhere/harness");
     let runner = start(command).await;

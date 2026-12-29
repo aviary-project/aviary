@@ -145,6 +145,11 @@ sandbox:
   # required, unless their entries give them another.
   resources:
     limits: {cpu: "2", memory: 2Gi}
+  # Where the sandboxes that spaces define may have their images from: registries,
+  # or paths in them such as ghcr.io/our-org, besides the repositories of the
+  # images above. Empty: anywhere. Sessions go on with the sandboxes that they
+  # have.
+  registries: []
   # Seconds without a running turn or background work after which a session is
   # put to sleep: its sandbox leaves its worker, and a snapshot keeps its
   # processes, their memory and its files. The next turn wakes it on a worker

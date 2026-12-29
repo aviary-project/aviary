@@ -74,6 +74,7 @@ pub fn uses_v2() -> bool {
 
 use crate::confine;
 use crate::event;
+use crate::image::HARNESS_COMMAND;
 use crate::mcp::Titles;
 use crate::show;
 use crate::surfaces;
@@ -81,7 +82,6 @@ use crate::turn::{
     Cut, FAILED, FINISHED, OUTPUT_LIMIT, Order, Origin, Runner, STARTED, Start, Told,
 };
 
-const HARNESS_COMMAND: &str = "AVIARY_HARNESS_COMMAND";
 const INSTRUCTIONS_FILE: &str = "AVIARY_INSTRUCTIONS_FILE";
 const MCP_TOOL_TITLE: &str = "AVIARY_MCP_TOOL_TITLE";
 /// The directory in which the harness reads skills, if the image says.
@@ -890,10 +890,15 @@ fn instruct(instructions: &str) -> Result<(), Failure> {
         )));
     };
     let file = Path::new(&file);
-    if let Some(directory) = file.parent() {
-        fs::create_dir_all(directory).map_err(Failure::runner)?;
-    }
-    fs::write(file, instructions).map_err(Failure::runner)
+    file.parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::write(file, instructions))
+        .map_err(|error| {
+            Failure::runner(format!(
+                "write the instructions to {}: {error}",
+                file.display()
+            ))
+        })
 }
 
 /// What a harness calls itself, with its version.

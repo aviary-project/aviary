@@ -348,7 +348,7 @@ sandbox: `400 invalid_request`.
 | --- | --- |
 | `space`, `name` | Those of the path, which a request may leave out. A name has at most 63 characters. |
 | `builtin` | `true` for one that the installation has for every space, without a version and times. |
-| `image` | Required. The address of a [harness image](../../operate/harness-images.md), with its digest. |
+| `image` | Required. The address of a [harness image](../../operate/harness-images.md), with its digest. It must be in one of the installation's [registries](../configuration.md#sandboxes), if it has any: else `400 image_not_allowed`. |
 | `resources` | Required. `limits`, with a `cpu` and a `memory` in Kubernetes quantities. |
 | `declared` | `true` if a Sandbox resource declares the sandbox, which is then changed only there. |
 
