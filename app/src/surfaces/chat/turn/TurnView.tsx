@@ -57,6 +57,7 @@ export const TurnView = memo(function TurnView({
   session,
   mine,
   agent,
+  bird,
   left,
   missingEdit,
   onShowEdit,
@@ -81,7 +82,9 @@ export const TurnView = memo(function TurnView({
   retryItems?: () => void;
   session: string;
   mine: boolean;
+  // What people call the agent, and its name, which it is drawn by.
   agent: string;
+  bird: string;
   left?: ReadonlyMap<string, Record<string, unknown>[]>;
   missingEdit?: Turn;
   onShowEdit?: (id: string) => void;
@@ -366,7 +369,7 @@ export const TurnView = memo(function TurnView({
         )}
         <Outcome
           turn={turn}
-          agent={agent}
+          bird={bird}
           stoppedBy={stoppedBy}
           answers={onAnswer !== undefined}
           onAgain={cutsInput(turn) ? undefined : onAgain}
@@ -397,13 +400,13 @@ export const TurnView = memo(function TurnView({
 
 function Outcome({
   turn,
-  agent,
+  bird,
   stoppedBy,
   answers,
   onAgain,
 }: {
   turn: Turn;
-  agent: string;
+  bird: string;
   stoppedBy?: string;
   answers: boolean;
   onAgain?: (turn: Turn) => Promise<void>;
@@ -428,7 +431,7 @@ function Outcome({
                 Waits for an answer
               </>
             ) : (
-              <Working agent={agent} at={stepOf(turn)} from={turn.started_at} />
+              <Working bird={bird} at={stepOf(turn)} from={turn.started_at} />
             )}
           </p>
         )}

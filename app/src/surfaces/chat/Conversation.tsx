@@ -502,6 +502,7 @@ export function Conversation() {
     turn,
     mine: !turn.sender || isMe(me, turn.sender),
     agent: agentsName,
+    bird: session.agent,
     left: left.get(turn.id),
     stoppedBy:
       turn.cancelled_by && !isMe(me, turn.cancelled_by)

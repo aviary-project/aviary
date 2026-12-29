@@ -180,13 +180,6 @@ func (w *watching) matching(match func(*watch) bool) []*watch {
 	return matching
 }
 
-// watched reports whether anything is watched.
-func (w *watching) watched() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return len(w.watches) > 0
-}
-
 // watchTurns coalesces wake-ups for a session without building a session
 // response for each task subscriber. The database supplies the actual state.
 func (w *watching) watchTurns(session uuid.UUID) (<-chan struct{}, func()) {

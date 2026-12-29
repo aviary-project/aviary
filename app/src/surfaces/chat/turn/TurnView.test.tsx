@@ -66,6 +66,7 @@ function open(
         session="s"
         mine
         agent="coder"
+        bird="agent"
         subagents={subagents}
         onWork={onWork}
       />

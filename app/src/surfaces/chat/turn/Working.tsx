@@ -3,20 +3,20 @@ import { lasted } from "../../../ui/when.ts";
 import { Mark } from "../../../ui/Mark.tsx";
 import styles from "./TurnView.module.css";
 
-// That the agent goes on, by its mark, whose feathers beat, what it is at if
+// That the agent of the name goes on, by its mark, whose feathers beat, what it is at if
 // that is known, and for how long it has.
 export function Working({
-  agent,
+  bird,
   at,
   from,
 }: {
-  agent?: string;
+  bird?: string;
   at?: string;
   from?: string;
 }) {
   return (
     <>
-      <Mark name={agent} size={18} busy />
+      <Mark name={bird} size={18} busy />
       <span className={styles.working}>{at ?? "Working"}</span>
       {from && <Elapsed from={from} />}
     </>

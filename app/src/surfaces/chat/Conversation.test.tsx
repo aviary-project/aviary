@@ -14,6 +14,7 @@ import { agents, me, spaces } from "../../example/installation.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
+import { plumageOf, shown } from "../../ui/plumage.ts";
 import {
   device,
   listWhose,
@@ -489,6 +490,26 @@ test("tells what a message waits for, with the way to the sessions at work", asy
   );
   expect(history.location.pathname).toMatch(/^\/s\/payments\/chat\//);
   expect(turn!.state).toBe("queued");
+});
+
+test("draws an agent at work as it was picked in its space, whatever people call it", async () => {
+  const user = userEvent.setup();
+  const agent = agents.find(({ name }) => name === "payments-engineer")!;
+  Object.assign(agent, { display_name: "Payments", look: "jay/1" });
+  const { species, turned } = plumageOf("jay/1")!;
+  const color = shown(species.tones[0], turned);
+  // What waits in another space tells of it.
+  const flaky = sessions.find((other) => /flaky on CI/.test(other.title))!;
+  open(`/s/platform/chat/${flaky.id}`);
+  const line = await screen.findByRole(
+    "link",
+    { name: /^Count the rate limit.*Payments/ },
+    { timeout: 3000 },
+  );
+  expect(line.innerHTML).toContain(color);
+  await user.click(line);
+  const works = await screen.findByText("Working");
+  expect(works.parentElement!.innerHTML).toContain(color);
 });
 
 test("leaves the person in the field when they send and stop", async () => {

@@ -225,7 +225,7 @@ example, at midnight, or for weeks at that of Monday. For example,
 
 The first bucket starts with the period, whenever that is. A period can have
 up to 1000 of them. Their requests and usage add up to the `period` of the
-total. To see one agent's, pass its ID as `agent`. A request counts in the
+total. To see one agent's, pass its name as `agent`. A request counts in the
 bucket in which it came, even if it fails or reports its usage later.
 
 Deleting a session's record removes its turns from these counts.

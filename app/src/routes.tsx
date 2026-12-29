@@ -654,23 +654,18 @@ const newChat = createRoute({
   component: NewChat,
 });
 
-// Reads the session with its newest turns, and the agents of the space,
-// which has no such session unless one of them is the session's agent.
+// Reads the session with its newest turns, and the agents of the space, which has no
+// such session if that is another's. Its agent can be deleted.
 async function readSession(
   { api, queryClient }: Context,
   space: string,
   id: string,
 ) {
-  const [session, agents] = await Promise.all([
+  const [session] = await Promise.all([
     found(queryClient.ensureQueryData(sessionQuery(api, id))),
     queryClient.ensureQueryData(agentsQuery(api, space)),
   ]);
-  if (
-    session.space !== space ||
-    !agents.some((agent) => agent.name === session.agent)
-  ) {
-    throw notFound();
-  }
+  if (session.space !== space) throw notFound();
   await queryClient.ensureInfiniteQueryData(turnsQuery(api, id));
 }
 

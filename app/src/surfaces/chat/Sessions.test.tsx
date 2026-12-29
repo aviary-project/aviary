@@ -589,6 +589,23 @@ test("says that the space has no sessions, or no such session", async () => {
   expect(await screen.findByText("No such session")).toBeTruthy();
 });
 
+test("opens the session of an agent that is deleted", async () => {
+  const session = sessions.find(({ title }) => /rate limiter/.test(title))!;
+  agents.splice(
+    agents.findIndex(
+      ({ space, name }) => space === "platform" && name === session.agent,
+    ),
+    1,
+  );
+  Object.assign(session, {
+    ended_at: new Date().toISOString(),
+    end_reason: "agent_deleted",
+  });
+  open(`/s/platform/chat/${session.id}`);
+  const shown = await screen.findByRole("region", { name: session.title });
+  expect(await within(shown).findByText(/^Ended /)).toBeTruthy();
+});
+
 test("begins a new chat with an agent, and names the session after the message", async () => {
   const user = userEvent.setup();
   pacing.ms = 2;

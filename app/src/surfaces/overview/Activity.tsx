@@ -182,7 +182,7 @@ function Event({
           : stateLabels[state];
   return (
     <li>
-      <Mark name={agent} busy={state === "running"} />
+      <Mark name={session.agent} busy={state === "running"} />
       <span className={styles.what}>
         <Link
           to="/s/$space/chat/$session"

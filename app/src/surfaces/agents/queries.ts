@@ -1,8 +1,8 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import {
+  type Agent,
   type Api,
-  displayName,
   type SessionCounts,
   type SessionStats,
 } from "../../client/api.ts";
@@ -41,9 +41,12 @@ export const agentQuery = (api: Api, space: string, name: string) =>
     gcTime: 0,
   });
 
-// What people call the agent of a session, which can be in another space than
-// the window's: by its name until it is read, or if there is none any more.
-export function useAgentsName(of: { space: string; agent: string }): string {
+// The agent of a session, which can be in another space than the window's. There is
+// none until it is read, or any more.
+export function useAgentOf(of: {
+  space: string;
+  agent: string;
+}): Agent | undefined {
   const { space } = useParams({ from: "/window/s/$space" });
   const api = useApi();
   const here = of.space === space;
@@ -52,10 +55,7 @@ export function useAgentsName(of: { space: string; agent: string }): string {
     ...agentQuery(api, of.space, of.agent),
     enabled: !here,
   }).data?.value;
-  const agent = here
-    ? agents?.find(({ name }) => name === of.agent)
-    : elsewhere;
-  return agent ? displayName(agent) : of.agent;
+  return here ? agents?.find(({ name }) => name === of.agent) : elsewhere;
 }
 
 // The harnesses that the installation's agents can use.

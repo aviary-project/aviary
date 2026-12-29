@@ -197,7 +197,7 @@ vi.mock("../../../a2ui/Surface.tsx", () => ({
   Surface: () => <div>Loaded surface</div>,
 }));
 
-const props = { session: "s", mine: true, agent: "Agent" };
+const props = { session: "s", mine: true, agent: "Agent", bird: "agent" };
 test.each([
   ["excerpt", true],
   ["excerpt", false],
