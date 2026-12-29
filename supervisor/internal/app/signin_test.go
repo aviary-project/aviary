@@ -8,6 +8,8 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -49,16 +51,14 @@ func (i *installation) make(name string) {
 }
 
 // allow gives the role in the space to the callers in one of the groups.
-func (i *installation) allow(space, role string, groups ...string) {
+func (i *installation) allow(space string, role store.Role, groups ...string) {
 	i.t.Helper()
-	if err := i.store.LockSpace(i.t.Context(), space, func(ctx context.Context, locked store.LockedSpace) error {
-		found, err := locked.Space(ctx)
-		if err == nil {
-			_, err = locked.PutAccessRule(ctx, store.AccessRule{Space: found.ID, Name: role + "s", Role: role, Claim: "groups", Values: groups})
-		}
-		return err
-	}); err != nil {
+	found, err := i.store.SpaceNamed(i.t.Context(), space)
+	if err != nil {
 		i.t.Fatal(err)
+	}
+	for _, group := range groups {
+		storetest.Put(i.t, i.store, store.LockedSpace.PutMember, store.Member{Space: found.ID, Name: v1.Groups + group, Role: role})
 	}
 }
 
@@ -68,21 +68,35 @@ func (i *installation) allow(space, role string, groups ...string) {
 func signInTo(t *testing.T, i *installation) *authtest.Issuer {
 	t.Helper()
 	issuer := authtest.New(t)
-	people, err := auth.NewPeople([]auth.Issuer{{URL: issuer.URL, CABundle: issuer.CA()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	i.people, i.admins = people, []auth.Rule{{Claim: "groups", Values: []string{"aviary-admins"}}}
+	i.people, i.admins = peopleOf(t, issuer, authtest.Audience), []string{"groups/aviary-admins"}
 	return issuer
 }
 
-// bearing sends requests with a bearer token, if it has one.
+// peopleOf takes the tokens of the issuer that name one of the audiences, or all if there
+// are none.
+func peopleOf(t *testing.T, issuer *authtest.Issuer, audiences ...string) *auth.People {
+	t.Helper()
+	people, err := auth.NewPeople([]auth.Issuer{{URL: issuer.URL, CABundle: issuer.CA(), Audiences: audiences}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return people
+}
+
+// nobody is a token in whose place bearing sends none.
+const nobody = "nobody"
+
+// bearing sends requests with a bearer token, or as the administrator if it has
+// none.
 type bearing struct {
 	token string
 	next  http.RoundTripper
 }
 
 func (b bearing) RoundTrip(request *http.Request) (*http.Response, error) {
+	if b.token == nobody {
+		return httpClient.Transport.(byAdmin).next.RoundTrip(request)
+	}
 	if b.token != "" {
 		request = request.Clone(request.Context())
 		request.Header.Set("Authorization", "Bearer "+b.token)
@@ -125,7 +139,7 @@ func (s *supervisor) remoteAs(agent, token string, extensions ...string) *a2acli
 	return s.remoteVia(agent, a2a.TransportProtocolHTTPJSON, bearing{token, httpClient.Transport}, extensions...)
 }
 
-// Where callers sign in, a request needs a token of one of the issuers. An
+// Where people sign in, a request needs a token of one of the issuers, or a key. An
 // administrator has access to every space. The agents' cards name the issuers, and
 // GET /v1/auth tells anyone the issuers and the client of command-line
 // tools.
@@ -137,46 +151,45 @@ func TestCallersSignIn(t *testing.T) {
 	alice := issuer.TokenWith(t, map[string]any{"sub": "alice", "preferred_username": "Alice", "groups": []string{"aviary-admins"}})
 	bob := issuer.TokenWith(t, map[string]any{"sub": "bob", "groups": []string{"team-a"}})
 
-	status, headers := s.requestAs("", "GET", "/v1/spaces/default/agents", "", nil)
+	status, headers := s.requestAs(nobody, "GET", "/v1/spaces/default/agents", "", nil)
 	if status != http.StatusUnauthorized || !strings.HasPrefix(headers.Get("WWW-Authenticate"), "Bearer") {
 		t.Errorf("a request without a token: status %d, WWW-Authenticate %q", status, headers.Get("WWW-Authenticate"))
 	}
 	if status, _ := s.requestAs(authtest.New(t).TokenWith(t, map[string]any{"sub": "eve"}), "GET", "/v1/spaces/default/agents", "", nil); status != http.StatusUnauthorized {
 		t.Errorf("a request with a token of another issuer: status %d, want 401", status)
 	}
-	if status, _ := s.requestAs("", "GET", "/healthz", "", nil); status != http.StatusNoContent {
+	if status, _ := s.requestAs(nobody, "GET", "/healthz", "", nil); status != http.StatusNoContent {
 		t.Errorf("GET /healthz without a token: status %d, want 204", status)
 	}
 	eventually(t, "GET /readyz without a token", func() bool {
-		status, _ := s.requestAs("", "GET", "/readyz", "", nil)
+		status, _ := s.requestAs(nobody, "GET", "/readyz", "", nil)
 		return status == http.StatusNoContent
 	})
 	var told v1.Auth
-	if status, _ := s.requestAs("", "GET", "/v1/auth", "", &told); status != http.StatusOK || !slices.Equal(told.Issuers, []string{issuer.URL}) ||
+	if status, _ := s.requestAs(nobody, "GET", "/v1/auth", "", &told); status != http.StatusOK || len(told.Issuers) != 1 || told.Issuers[0].URL != issuer.URL || told.Issuers[0].Name == "" ||
 		told.CLI == nil || told.CLI.ClientID != "aviary-cli" || told.CLI.Issuer != issuer.URL || len(told.CLI.Scopes) != 2 {
 		t.Errorf("GET /v1/auth without a token: status %d, %+v", status, told)
 	}
 
 	var me, bobs v1.Me
-	if s.requestAs(alice, "GET", "/v1/me", "", &me); me.Kind != "person" || me.Subject != "alice" || me.Issuer != issuer.URL || me.Name != "Alice" || !me.Admin {
+	if s.requestAs(alice, "GET", "/v1/me", "", &me); me.Kind != "person" || me.Subject != "alice" || me.Issuer != issuer.URL || me.Name != "Alice" || !me.Admin ||
+		me.User != "alice" || !slices.Equal(me.Groups, []string{"aviary-admins"}) {
 		t.Errorf("alice is %+v, want an administrator named Alice", me)
 	}
-	if s.requestAs(bob, "GET", "/v1/me", "", &bobs); bobs.Subject != "bob" || bobs.Name != "" || bobs.Admin || bobs.Roles != nil {
-		t.Errorf("bob is %+v, want no administrator, without a name or roles", bobs)
+	if s.requestAs(bob, "GET", "/v1/me", "", &bobs); bobs.Subject != "bob" || bobs.Name != "bob" || bobs.ID == me.ID || bobs.Admin || bobs.Roles != nil {
+		t.Errorf("bob is %+v, want no administrator, named by his subject, without roles", bobs)
 	}
 
 	s.createAs(alice, "model-providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"value": "sk-a-key"}}}`)
 	agent := s.createAs(alice, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
 	var card a2a.AgentCard
-	if s.requestAs(alice, "GET", "/a2a"+agent+"/.well-known/agent-card.json", "", &card); len(card.SecuritySchemes) != 1 || len(card.SecurityRequirements) != 1 {
-		t.Errorf("the card's security = %+v, %+v, want the issuer", card.SecuritySchemes, card.SecurityRequirements)
+	if s.requestAs(alice, "GET", "/a2a"+agent+"/.well-known/agent-card.json", "", &card); len(card.SecuritySchemes) != 2 || len(card.SecurityRequirements) != 2 {
+		t.Errorf("the card's security = %+v, %+v, want a key or the issuer", card.SecuritySchemes, card.SecurityRequirements)
 	}
-	for _, scheme := range card.SecuritySchemes {
-		if connect, ok := scheme.(a2a.OpenIDConnectSecurityScheme); !ok || connect.OpenIDConnectURL != issuer.URL+"/.well-known/openid-configuration" {
-			t.Errorf("the card's scheme = %+v, want the issuer's discovery document", scheme)
-		}
+	if connect, ok := card.SecuritySchemes["issuer-1"].(a2a.OpenIDConnectSecurityScheme); !ok || connect.OpenIDConnectURL != issuer.URL+"/.well-known/openid-configuration" {
+		t.Errorf("the card's scheme = %+v, want the issuer's discovery document", card.SecuritySchemes["issuer-1"])
 	}
-	if status, _ := s.requestAs("", "GET", "/a2a"+agent+"/.well-known/agent-card.json", "", nil); status != http.StatusUnauthorized {
+	if status, _ := s.requestAs(nobody, "GET", "/a2a"+agent+"/.well-known/agent-card.json", "", nil); status != http.StatusUnauthorized {
 		t.Errorf("the card without a token: status %d, want 401", status)
 	}
 	if status, _ := s.requestAs(bob, "GET", "/a2a"+agent+"/.well-known/agent-card.json", "", nil); status != http.StatusNotFound {
@@ -188,17 +201,91 @@ func TestCallersSignIn(t *testing.T) {
 	}
 }
 
-// Where callers do not sign in, anyone may do everything.
-func TestAnyoneWithoutSigningIn(t *testing.T) {
+// Without an identity provider, only a master key calls the API, as the
+// administrator, for as long as the installation has the key.
+func TestMasterKeys(t *testing.T) {
 	t.Parallel()
-	s := install(t).supervisor()
+	i := install(t)
+	s := i.supervisor()
+	other := "avm_" + strings.Repeat("b", 52)
 	var me v1.Me
-	if status := s.request("GET", "/v1/me", "", &me); status != http.StatusOK || me.Kind != "anyone" || !me.Admin || me.Subject != "" {
-		t.Errorf("GET /v1/me: status %d, %+v, want anyone who may do everything", status, me)
+	if status := s.request("GET", "/v1/me", "", &me); status != http.StatusOK || me.Principal != *store.Admin.Shown() || !me.Admin || me.Issuer != "" || me.Subject != "" {
+		t.Errorf("GET /v1/me: status %d, %+v, want the administrator", status, me)
 	}
 	var told v1.Auth
-	if status := s.request("GET", "/v1/auth", "", &told); status != http.StatusOK || told.Issuers == nil || len(told.Issuers) != 0 || told.CLI != nil {
+	if status, _ := s.requestAs(nobody, "GET", "/v1/auth", "", &told); status != http.StatusOK || told.Issuers == nil || len(told.Issuers) != 0 || told.CLI != nil {
 		t.Errorf("GET /v1/auth: status %d, %+v, want no issuers", status, told)
+	}
+	refused := func(what, token string) {
+		t.Helper()
+		status, headers := s.requestAs(token, "GET", "/v1/me", "", nil)
+		if status != http.StatusUnauthorized || !strings.HasPrefix(headers.Get("WWW-Authenticate"), "Bearer") {
+			t.Errorf("a request with %s: status %d, WWW-Authenticate %q", what, status, headers.Get("WWW-Authenticate"))
+		}
+	}
+	refused("no credential", nobody)
+	refused("another key", other)
+	refused("part of the key", masterKey[:40])
+	refused("a token of an identity provider", authtest.New(t).TokenWith(t, map[string]any{"sub": "eve"}))
+	if !s.exposes(`aviary_auth_refused_total{reason="missing"} 1`, `aviary_auth_refused_total{reason="key"} 2`, `aviary_auth_refused_total{reason="token"} 1`,
+		`aviary_auth_refused_total{reason="app_key"} 0`) {
+		t.Errorf("the metrics do not count the refusals: %s", s.exposed())
+	}
+
+	// The audit log tells keys apart.
+	if err := os.WriteFile(filepath.Join(i.masterKeys, "pipeline"), []byte(other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := s.requestAs(other, "PUT", "/v1/spaces/team-a", "", nil); status != http.StatusCreated {
+		t.Errorf("a request with a key that was added: status %d, want 201", status)
+	}
+	if err := os.Remove(filepath.Join(i.masterKeys, "key")); err != nil {
+		t.Fatal(err)
+	}
+	refused("a key that was taken away", "")
+	var log v1.Audit
+	if s.requestAs(other, "GET", "/v1/spaces/team-a/audit", "", &log); len(log.Entries) != 1 || log.Entries[0].Credential != "pipeline" || *log.Entries[0].By != me.Principal {
+		t.Errorf("the audit log = %+v, want the space created with the key pipeline", log.Entries)
+	}
+}
+
+// A master key also calls where people sign in, but not one that the server of an
+// app has added: whoever opens the app signs in there.
+func TestMasterKeysWherePeopleSignIn(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	host := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}
+	i.making.tokenHosts = []sandbox.Host{host}
+	s := i.supervisor()
+	if s.whoIs("") != *store.Admin.Shown() {
+		t.Errorf("the master key calls as %+v, want the administrator", s.whoIs(""))
+	}
+	byApp := func(token string) int {
+		t.Helper()
+		request, err := http.NewRequest("GET", s.api+"/v1/me", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("X-Aviary-App", "1")
+		response, err := (bearing{token, httpClient.Transport}).RoundTrip(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response.StatusCode
+	}
+	if status := byApp(""); status != http.StatusUnauthorized || !s.exposes(`aviary_auth_refused_total{reason="app_key"} 1`) {
+		t.Errorf("the key of an app's server: status %d, want 401, and that it is counted", status)
+	}
+	if status := byApp(issuer.TokenWith(t, map[string]any{"sub": "mia"})); status != http.StatusOK {
+		t.Errorf("a person through the app: status %d, want 200", status)
+	}
+
+	// The key goes to no endpoint that takes the users' tokens.
+	s.create("model-providers", `{"name": "gateway", "url": "https://gateway.example.com/v1", "auth": "user_token"}`)
+	var checked v1.Check
+	if s.request("POST", "/v1/spaces/default/model-providers/gateway/check", "", &checked); checked.Reached || !strings.Contains(checked.Reason, "carries none that it may get") {
+		t.Errorf("the check of a provider of the users' tokens, with a master key = %+v", checked)
 	}
 }
 
@@ -209,6 +296,16 @@ func (s *supervisor) refusedAs(token, method, path, body string) (int, string) {
 	var refusal v1.Error
 	status, _ := s.requestAs(token, method, path, body, &refusal)
 	return status, refusal.Code
+}
+
+// whoIs returns the principal of the token's owner.
+func (s *supervisor) whoIs(token string) v1.Principal {
+	s.t.Helper()
+	var me v1.Me
+	if status, _ := s.requestAs(token, "GET", "/v1/me", "", &me); status != http.StatusOK || me.ID == "" {
+		s.t.Fatalf("GET /v1/me: status %d, %+v", status, me)
+	}
+	return me.Principal
 }
 
 // sendAs sends the message to the agent with the token, without waiting for
@@ -225,24 +322,21 @@ func (s *supervisor) sendAs(token, agent string, message *a2a.Message) (*a2a.Tas
 	return task, nil
 }
 
-// Where callers sign in, a caller's role in a space decides what it may do
-// there: an editor registers the space's agents, model providers and MCP
-// servers, and talks to its agents, a member reads them and talks to the
-// agents, and others do not see the space. Editors and members read every
-// session of the space's agents. Only the owner sends messages.
+// Where callers sign in, whoever has a role in a space talks to its agents, and nobody
+// else sees the space. Only the owner of a session acts in it, whoever else reads it.
 func TestRolesInSpaces(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
 	i.make("team-a")
-	i.allow("default", store.RoleMember, "team-a")
+	i.allow("default", store.RoleUser, "team-a")
 	i.allow("team-a", store.RoleEditor, "team-a-leads")
-	i.allow("team-a", store.RoleMember, "team-a")
+	i.allow("team-a", store.RoleUser, "team-a")
 	s := i.supervisor()
 	type caller struct{ name, token string }
 	as := func(name string, groups ...string) caller {
 		return caller{name, issuer.TokenWith(t, map[string]any{"sub": name, "groups": groups})}
 	}
-	admin, lead, member, other, stranger := as("ada", "aviary-admins"), as("lee", "team-a-leads"), as("mia", "team-a"), as("max", "team-a"), as("sam")
+	admin, lead, member, other, stranger := as("ada", "aviary-admins"), as("lee", "team-a-leads"), as("mia", "team-a"), as("max", "team-a-leads"), as("sam")
 
 	for _, test := range []struct {
 		caller
@@ -250,7 +344,7 @@ func TestRolesInSpaces(t *testing.T) {
 	}{
 		{admin, map[string]string{"default": "", "team-a": ""}},
 		{lead, map[string]string{"team-a": "editor"}},
-		{member, map[string]string{"default": "member", "team-a": "member"}},
+		{member, map[string]string{"default": "user", "team-a": "user"}},
 		{stranger, map[string]string{}},
 	} {
 		var listed v1.Spaces
@@ -264,72 +358,17 @@ func TestRolesInSpaces(t *testing.T) {
 		}
 	}
 	var me v1.Me
-	if s.requestAs(member.token, "GET", "/v1/me", "", &me); !maps.Equal(me.Roles, map[string]string{"default": "member", "team-a": "member"}) {
+	if s.requestAs(member.token, "GET", "/v1/me", "", &me); !maps.Equal(me.Roles, map[string]string{"default": "user", "team-a": "user"}) {
 		t.Errorf("the roles of %s = %v", member.name, me.Roles)
 	}
 
-	// Only editors register what members read.
-	const url = `{"url": "https://models.example.com/v1"}`
-	provider := s.createAs(lead.token, "model-providers", `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1"}`)
-	for _, test := range []struct {
-		caller
-		space  string
-		status int
-		code   string
-	}{
-		{member, "team-a", http.StatusForbidden, "forbidden"},
-		{stranger, "team-a", http.StatusNotFound, "not_found"},
-		{lead, "default", http.StatusNotFound, "not_found"},
-	} {
-		if status, code := s.refusedAs(test.token, "PUT", "/v1/spaces/"+test.space+"/model-providers/others", url); status != test.status || code != test.code {
-			t.Errorf("%s puts a provider into %s: %d %s, want %d %s", test.name, test.space, status, code, test.status, test.code)
-		}
-	}
+	s.createAs(lead.token, "model-providers", `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1"}`)
 	agent := s.createAs(lead.token, "agents", `{"space": "team-a", "name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
-	for _, test := range []struct {
-		caller
-		method, path string
-		status       int
-	}{
-		{lead, "GET", "/v1" + provider, http.StatusOK},
-		{admin, "GET", "/v1" + provider, http.StatusOK},
-		{member, "GET", "/v1" + provider, http.StatusOK},
-		{stranger, "GET", "/v1" + provider, http.StatusNotFound},
-		{member, "PUT", "/v1" + provider, http.StatusForbidden},
-		{member, "DELETE", "/v1" + provider, http.StatusForbidden},
-		{member, "GET", "/v1/spaces/team-a/model-providers", http.StatusOK},
-		{stranger, "GET", "/v1/spaces/team-a/model-providers", http.StatusNotFound},
-		{member, "GET", "/v1" + agent, http.StatusOK},
-		{stranger, "GET", "/v1" + agent, http.StatusNotFound},
-		{stranger, "GET", "/v1/spaces/team-a/sessions?needs_response=true&q=review", http.StatusNotFound},
-		{stranger, "GET", "/v1/spaces/team-a/sessions/stats", http.StatusNotFound},
-		{stranger, "GET", "/v1/spaces/team-a/sessions/recent", http.StatusNotFound},
-		{member, "DELETE", "/v1" + agent, http.StatusForbidden},
-		{stranger, "DELETE", "/v1" + agent, http.StatusNotFound},
-		{member, "GET", "/a2a" + agent + "/.well-known/agent-card.json", http.StatusOK},
-		{stranger, "GET", "/a2a" + agent + "/.well-known/agent-card.json", http.StatusNotFound},
-	} {
-		if status, _ := s.requestAs(test.token, test.method, test.path, "", nil); status != test.status {
-			t.Errorf("%s: %s %s: status %d, want %d", test.name, test.method, test.path, status, test.status)
-		}
-	}
-	for _, test := range []struct {
-		caller
-		providers, agents int
-	}{
-		{admin, 1, 1}, {lead, 1, 1}, {member, 1, 1}, {stranger, 0, 0},
-	} {
-		var providers v1.Providers
-		var agents v1.Agents
-		s.requestAs(test.token, "GET", "/v1/spaces/team-a/model-providers", "", &providers)
-		s.requestAs(test.token, "GET", "/v1/spaces/team-a/agents", "", &agents)
-		if len(providers.Providers) != test.providers || len(agents.Agents) != test.agents {
-			t.Errorf("%s lists %d providers and %d agents, want %d and %d",
-				test.name, len(providers.Providers), len(agents.Agents), test.providers, test.agents)
-		}
+	if status, code := s.refusedAs(lead.token, "PUT", "/v1/spaces/default/model-providers/others", `{"url": "https://models.example.com/v1"}`); status != http.StatusNotFound || code != "not_found" {
+		t.Errorf("%s puts a provider into another space: %d %s, want 404 not_found", lead.name, status, code)
 	}
 
-	// Each member's session is its own.
+	// Each caller's session is its own.
 	answered := func(sent *a2a.Task) {
 		t.Helper()
 		given := s.service.TurnWith(t, string(sent.ID))
@@ -346,10 +385,10 @@ func TestRolesInSpaces(t *testing.T) {
 	answered(theirs)
 	// Listing without a context has the same read scope as GetTask.
 	for _, binding := range bindings {
-		client := s.remoteVia(agent, binding, bearing{member.token, httpClient.Transport})
+		client := s.remoteVia(agent, binding, bearing{other.token, httpClient.Transport})
 		page, err := client.ListTasks(t.Context(), &a2a.ListTasksRequest{PageSize: 1})
 		if err != nil || page.TotalSize != 2 || len(page.Tasks) != 1 || page.NextPageToken == "" {
-			t.Fatalf("%s: list both members' tasks: %+v, %v", binding, page, err)
+			t.Fatalf("%s: list the tasks of both: %+v, %v", binding, page, err)
 		}
 		token := page.NextPageToken
 		next, err := client.ListTasks(t.Context(), &a2a.ListTasksRequest{PageToken: token})
@@ -358,7 +397,7 @@ func TestRolesInSpaces(t *testing.T) {
 		}
 		unauthorized := s.remoteVia(agent, binding, bearing{stranger.token, httpClient.Transport})
 		if got, err := unauthorized.ListTasks(t.Context(), &a2a.ListTasksRequest{PageToken: token}); err == nil || got != nil {
-			t.Fatalf("%s: unauthorized listing with a member's page token: %+v, %v", binding, got, err)
+			t.Fatalf("%s: unauthorized listing with an editor's page token: %+v, %v", binding, got, err)
 		}
 	}
 	both := []string{theirs.ContextID, mine.ContextID}
@@ -367,7 +406,7 @@ func TestRolesInSpaces(t *testing.T) {
 		query string
 		want  []string
 	}{
-		{member, "", both}, {lead, "", both}, {admin, "", both},
+		{member, "", []string{mine.ContextID}}, {other, "", both}, {lead, "", both}, {admin, "", both},
 		{member, "?mine=true", []string{mine.ContextID}}, {other, "?mine=true", []string{theirs.ContextID}}, {lead, "?mine=true", nil},
 	} {
 		var listed v1.Sessions
@@ -393,7 +432,7 @@ func TestRolesInSpaces(t *testing.T) {
 		var read v1.Session
 		if status, _ := s.requestAs(test.token, "GET", "/v1/sessions/"+mine.ContextID, "", &read); status != test.status {
 			t.Errorf("%s reads the session of %s: status %d, want %d", test.name, member.name, status, test.status)
-		} else if status == http.StatusOK && (read.Owner == nil || *read.Owner != (v1.Sender{Issuer: issuer.URL, Subject: member.name})) {
+		} else if status == http.StatusOK && read.Owner != s.whoIs(member.token) {
 			t.Errorf("the owner of the session of %s, as %s reads it = %+v", member.name, test.name, read.Owner)
 		}
 		if status, _ := s.requestAs(test.token, "GET", "/v1/sessions/"+mine.ContextID+"/turns", "", nil); status != test.status {
@@ -428,23 +467,7 @@ func TestRolesInSpaces(t *testing.T) {
 	answered(again)
 
 	// Session overrides require both ownership and edit access to the space.
-	tools := s.createAs(lead.token, "mcp-servers", `{"space": "team-a", "name": "tools", "transport": "stdio", "command": "uvx"}`)
-	for _, test := range []struct {
-		caller
-		method, path string
-		status       int
-	}{
-		{member, "GET", "/v1" + tools, http.StatusOK},
-		{member, "GET", "/v1/spaces/team-a/mcp-servers", http.StatusOK},
-		{member, "PUT", "/v1" + tools, http.StatusForbidden},
-		{member, "DELETE", "/v1" + tools, http.StatusForbidden},
-		{stranger, "GET", "/v1" + tools, http.StatusNotFound},
-		{stranger, "GET", "/v1/spaces/team-a/mcp-servers", http.StatusNotFound},
-	} {
-		if status, _ := s.requestAs(test.token, test.method, test.path, "", nil); status != test.status {
-			t.Errorf("%s: %s %s: status %d, want %d", test.name, test.method, test.path, status, test.status)
-		}
-	}
+	s.createAs(lead.token, "mcp-servers", `{"space": "team-a", "name": "tools", "transport": "stdio", "command": "uvx"}`)
 	turnOn := "/v1/sessions/" + mine.ContextID + "/mcp-servers/tools"
 	for _, test := range []struct {
 		caller
@@ -467,8 +490,8 @@ func TestRolesInSpaces(t *testing.T) {
 		t.Errorf("%s turns a server on in the session of its own: status %d", lead.name, status)
 	}
 	var withTools v1.Session
-	if s.requestAs(member.token, "GET", "/v1/sessions/"+leads.ContextID, "", &withTools); !slices.Equal(withTools.McpServers, []string{"tools"}) {
-		t.Errorf("the servers that %s sees in the editor's session = %+v", member.name, withTools.McpServers)
+	if s.requestAs(other.token, "GET", "/v1/sessions/"+leads.ContextID, "", &withTools); !slices.Equal(withTools.McpServers, []string{"tools"}) {
+		t.Errorf("the servers that %s sees in the session of %s = %+v", other.name, lead.name, withTools.McpServers)
 	}
 
 	// Who reads a session reads the workspace of its sandbox, and who may
@@ -494,27 +517,27 @@ func TestRolesInSpaces(t *testing.T) {
 		t.Errorf("owner writes a file: status %d", status)
 	}
 
-	// No one can continue an ownerless session after sign-in is enabled.
-	ownerless, first, _, err := s.store.CreateSession(context.Background(), s.idOf(agent), uuid.New(), nil, 0, nil, store.Person{}, "")
+	// No one can continue a session from before sign-in was turned on.
+	before, first, _, err := s.store.CreateSession(context.Background(), s.idOf(agent), uuid.New(), nil, 0, nil, store.Admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.store.CancelTurn(context.Background(), first.ID, store.Person{}, ""); err != nil {
+	if _, _, err := s.store.CancelTurn(context.Background(), first.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the first turn of the session without an owner ends", func() bool {
-		last, err := s.store.LastTurns(context.Background(), []uuid.UUID{ownerless.ID})
-		return err == nil && last[ownerless.ID].EndedAt != nil
+	eventually(t, "the first turn of the session ends", func() bool {
+		last, err := s.store.LastTurns(context.Background(), []uuid.UUID{before.ID})
+		return err == nil && last[before.ID].EndedAt != nil
 	})
 	var read v1.Session
-	if status, _ := s.requestAs(member.token, "GET", "/v1/sessions/"+ownerless.ID.String(), "", &read); status != http.StatusOK || read.Owner != nil {
-		t.Errorf("%s reads a session without an owner: status %d, owner %+v, want none", member.name, status, read.Owner)
+	if status, _ := s.requestAs(other.token, "GET", "/v1/sessions/"+before.ID.String(), "", &read); status != http.StatusOK || read.Owner != *store.Admin.Shown() {
+		t.Errorf("%s reads a session from before: status %d, owner %+v, want store.Admin", other.name, status, read.Owner)
 	}
-	if _, err := s.sendAs(member.token, agent, saying(ownerless.ID.String(), "anyone there?")); !errors.Is(err, a2a.ErrUnauthorized) {
-		t.Errorf("%s sends to a session without an owner: %v, want permission denied", member.name, err)
+	if _, err := s.sendAs(other.token, agent, saying(before.ID.String(), "anyone there?")); !errors.Is(err, a2a.ErrUnauthorized) {
+		t.Errorf("%s sends to a session from before: %v, want permission denied", other.name, err)
 	}
-	if _, err := s.sendAs(admin.token, agent, saying(ownerless.ID.String(), "anyone there?")); !errors.Is(err, a2a.ErrUnauthorized) {
-		t.Errorf("the administrator sends to a session without an owner: %v", err)
+	if _, err := s.sendAs(admin.token, agent, saying(before.ID.String(), "anyone there?")); !errors.Is(err, a2a.ErrUnauthorized) {
+		t.Errorf("the administrator sends to a session from before: %v", err)
 	}
 
 	if status, _ := s.requestAs(other.token, "DELETE", "/v1/sessions/"+theirs.ContextID, "", nil); status != http.StatusOK {
@@ -536,13 +559,18 @@ func TestRolesInSpaces(t *testing.T) {
 	if status, _ := s.requestAs(admin.token, "DELETE", "/v1/sessions/"+mine.ContextID+"/record", "", nil); status != http.StatusNoContent {
 		t.Errorf("administrator deletes another owner's ended session: status %d, want 204", status)
 	}
+	// Only what someone did to the session of another is worth telling.
+	whose := " sessions/" + mine.ContextID + " of mia with an-agent"
+	if told, want := s.audit(admin.token, "/v1/spaces/team-a/audit?kind=sessions"), []string{"ada end" + whose, "ada delete" + whose}; !slices.Equal(told, want) {
+		t.Errorf("the audit log tells of sessions %q, want %q", told, want)
+	}
 }
 
 // Only the owner answers. The record also identifies who cancelled a turn.
 func TestSessionAnswersAndCancellation(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	i.allow("default", store.RoleMember, "team-a")
+	i.allow("default", store.RoleEditor, "team-a")
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
@@ -578,7 +606,7 @@ func TestSessionAnswersAndCancellation(t *testing.T) {
 		return asked.Status.State == a2a.TaskStateInputRequired
 	})
 	record, _ := asked.Metadata[activity].(map[string]any)
-	if sender, _ := record["sender"].(map[string]any); sender["issuer"] != issuer.URL || sender["subject"] != "mia" {
+	if sender, _ := record["sender"].(map[string]any); sender["id"] != s.whoIs(owner).ID {
 		t.Errorf("the record names %v as its sender, want mia", record["sender"])
 	}
 	if _, err := s.sendAs(reader, agent, answering(t, asked, "1", "once")); !errors.Is(err, a2a.ErrUnauthorized) {
@@ -656,22 +684,21 @@ func TestSessionAnswersAndCancellation(t *testing.T) {
 	var turns v1.Turns
 	s.requestAs(admin, "GET", "/v1/sessions/"+first.ContextID+"/turns?limit=1", "", &turns)
 	var approval struct {
-		AnsweredBy *v1.Sender `json:"answered_by"`
+		AnsweredBy v1.Principal `json:"answered_by"`
 	}
 	if len(turns.Turns) == 1 && len(turns.Turns[0].Items) == 1 {
 		_ = json.Unmarshal(turns.Turns[0].Items[0], &approval)
 	}
-	if approval.AnsweredBy == nil || approval.AnsweredBy.Issuer != issuer.URL || approval.AnsweredBy.Subject != "mia" {
+	if approval.AnsweredBy != s.whoIs(owner) {
 		t.Errorf("mia's turn = %+v, want its approval answered by mia", turns.Turns)
 	}
 
 	for _, test := range []struct {
 		what      string
 		canceller string
-		by        string
 	}{
-		{"mia cancels her turn", owner, "mia"},
-		{"the administrator cancels mia's turn", admin, "ada"},
+		{"mia cancels her turn", owner},
+		{"the administrator cancels mia's turn", admin},
 	} {
 		sent := tell(t, owning, saying(first.ContextID, "wait"))
 		given := s.service.TurnWith(t, string(sent.ID))
@@ -692,13 +719,18 @@ func TestSessionAnswersAndCancellation(t *testing.T) {
 		}
 		var turns v1.Turns
 		s.requestAs(admin, "GET", "/v1/sessions/"+first.ContextID+"/turns?limit=1", "", &turns)
-		if len(turns.Turns) != 1 || turns.Turns[0].CancelledBy == nil || turns.Turns[0].CancelledBy.Subject != test.by {
-			t.Errorf("%s: the turn = %+v, want it cancelled by %s", test.what, turns.Turns, test.by)
+		canceller := s.whoIs(test.canceller)
+		if len(turns.Turns) != 1 || turns.Turns[0].CancelledBy == nil || *turns.Turns[0].CancelledBy != canceller {
+			t.Errorf("%s: the turn = %+v, want it cancelled by %+v", test.what, turns.Turns, canceller)
 		}
 		record, _ := task(t, administering, sent.ID).Metadata[activity].(map[string]any)
-		if by, _ := record["cancelled_by"].(map[string]any); by["subject"] != test.by {
-			t.Errorf("%s: the task's record names %v as who cancelled it, want %s", test.what, record["cancelled_by"], test.by)
+		if by, _ := record["cancelled_by"].(map[string]any); by["id"] != canceller.ID {
+			t.Errorf("%s: the task's record names %v as who cancelled it, want %+v", test.what, record["cancelled_by"], canceller)
 		}
+	}
+	told, want := s.audit(admin, "/v1/spaces/default/audit?kind=sessions"), []string{"ada stop sessions/" + first.ContextID + " of mia with an-agent"}
+	if !slices.Equal(told, want) {
+		t.Errorf("the audit log tells of sessions %q, want %q", told, want)
 	}
 }
 
@@ -771,10 +803,9 @@ func TestUserTokens(t *testing.T) {
 	}
 }
 
-// Work goes on as its sender for as long as a client of theirs stays: of the
-// tokens that their requests bring, the one that was issued last counts, for
-// the calls of agents and the endpoints that take it alike. Nothing acts for a
-// person once it has expired, until they are back.
+// Of the tokens that a person's requests bring, the one that was issued last counts:
+// the endpoints that take the users' tokens get it until it expires, and the person's
+// agents have the names that it tells, also after that.
 func TestNewerTokensForWork(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
@@ -846,11 +877,14 @@ func TestNewerTokensForWork(t *testing.T) {
 	tell(t, s.remoteAs(parent, message), saying(sent.ContextID, "and this"))
 	acts("a window with an older token", alices, "alice's window", true)
 	// Alice administers nothing any more, as her newest token has it.
-	brief := token("alice", "brief token", -10, 6, "groups")
+	without := token("alice", "token without groups", -20, 900, "groups")
+	asks(without, true)
+	acts("a newer token without groups", alices, "alice's token without groups", false)
+	brief := token("alice", "brief token", -10, 6)
 	asks(brief, true)
-	acts("a newer token that ends sooner", alices, "alice's brief token", false)
+	acts("a newer token that ends sooner", alices, "alice's brief token", true)
 	time.Sleep(time.Until(at(6)))
-	acts("past the time of the newest", alices, "", false)
+	acts("past the time of the newest", alices, "", true)
 	// Any request will do.
 	s.requestAs(window, "GET", "/v1/spaces/default/agents", "", nil)
 	acts("a window that is still there", alices, "alice's window", true)
@@ -870,40 +904,34 @@ func TestNewerTokensForWork(t *testing.T) {
 func TestKeptTokenThatIsNoLongerTaken(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	actors := authtest.New(t)
-	i.config.SandboxAPI, i.config.MaxAgentDepth = sandboxURL, 2
-	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
+	i.people = peopleOf(t, issuer)
+	host := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}
+	i.making.tokenHosts = []sandbox.Host{host}
 	s := i.supervisor()
 	issued := func(minutes int, audience string) string {
 		return issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}, "aud": []string{audience},
 			"iat": time.Now().Add(time.Duration(-minutes) * time.Minute).Unix()})
 	}
-	parent, child := s.delegationAgents(issued(0, "another"))
-	sent := tell(t, s.remoteAs(parent, issued(0, "another")), saying("", "work for hours"))
+	other := issued(0, "another")
+	s.createAs(other, "model-providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token"}`)
+	agent := s.createAs(other, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+	sent := tell(t, s.remoteAs(agent, other), saying("", "work for hours"))
 	given := i.service.TurnWith(t, string(sent.ID))
 	given.Tell("started", started)
 
 	// From now on the installation takes only tokens for itself.
 	changed := *i
-	people, err := auth.NewPeople([]auth.Issuer{{URL: issuer.URL, CABundle: issuer.CA(), Audiences: []string{"aviary"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	changed.people, changed.store = people, storetest.Open(t, i.database)
+	changed.people, changed.store = peopleOf(t, issuer, authtest.Audience), storetest.Open(t, i.database)
 	next := changed.supervisor()
-	call := func() error {
-		_, err := next.sandboxRemote(child, actors.Token(t, "actor/"+given.Sandbox, sandboxURL)).SendMessage(t.Context(),
-			&a2a.SendMessageRequest{Message: saying("", "help"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
-		return err
-	}
-	if err := call(); err == nil || !strings.Contains(err.Error(), "once they open Aviary or send a message") {
-		t.Fatalf("an agent calls with a token that is refused: %v", err)
-	}
-	if status, _ := next.requestAs(issued(1, "aviary"), "GET", "/v1/spaces/default/agents", "", nil); status != http.StatusOK {
+	before := issued(1, authtest.Audience)
+	if status, _ := next.requestAs(before, "GET", "/v1/spaces/default/agents", "", nil); status != http.StatusOK {
 		t.Fatalf("GET the agents: status %d", status)
 	}
-	if err := call(); err != nil {
-		t.Errorf("an agent calls after its sender has come with a token that is taken: %v", err)
+	answer, err := next.gateway.FetchSecret(t.Context(), &credprovider.FetchSecretRequest{
+		Uri: gateway.ModelKey(host), ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + given.Sandbox,
+	})
+	if value := string(answer.GetOpaqueBytes()); err != nil || value != before {
+		t.Errorf("the model gets the token that is taken: %t, %v", value == before, err)
 	}
 }
 
@@ -922,8 +950,7 @@ func (l *tokenlessLog) Keep(ctx context.Context, name, value string, until time.
 }
 
 // An event log that cannot keep a token fails no request, and is not asked
-// again for each. A message is refused, whose turn could not act for its
-// sender.
+// again for each.
 func TestTokensThatCannotBeKept(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
@@ -943,10 +970,6 @@ func TestTokensThatCannotBeKept(t *testing.T) {
 	if asked := log.asked.Load(); asked != 1 {
 		t.Errorf("the event log was asked %d times to keep one token, want once", asked)
 	}
-	if _, err := s.sendAs(alice, agent, saying("", "hello")); err == nil {
-		t.Error("took a message whose turn has no token")
-	}
-	log.down.Store(false)
 	tell(t, s.remoteAs(agent, alice), saying("", "hello"))
 }
 
@@ -1021,10 +1044,10 @@ func TestSessionOwnerAcrossSignInChanges(t *testing.T) {
 		if value, err := fetch(); err != nil || value != gateway.Placeholder {
 			t.Errorf("provider received token after switch: %t, %v", value != gateway.Placeholder, err)
 		}
-		actor := actors.Token(t, "actor/"+given.Sandbox, sandboxURL)
-		s.sandboxRequest(http.StatusForbidden, actor, "GET", "/a2a"+agent+"/.well-known/agent-card.json")
-		delegate := s.sandboxRemote(agent, actor)
-		if _, err := delegate.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: saying("", "child"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}}); !errors.Is(err, a2a.ErrUnauthorized) {
+		// An agent goes on for the administrator, but for no one who can sign in no
+		// more.
+		delegate := s.sandboxRemote(agent, actors.Token(t, "actor/"+given.Sandbox, sandboxURL))
+		if _, err := delegate.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: saying("", "child"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}}); signedIn != errors.Is(err, a2a.ErrUnauthorized) || !signedIn && err != nil {
 			t.Errorf("delegated after switch: %v", err)
 		}
 		for _, m := range []*a2a.Message{saying(sent.ContextID, "next"), answering(t, asked, "1", "once")} {
@@ -1070,7 +1093,7 @@ func TestTaskQuarantineScope(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
 	i, issuer := signingIn(t)
-	i.allow("default", store.RoleMember, "members")
+	i.allow("default", store.RoleUser, "members")
 	// Keep the driver from probing the overdue stops during the requests.
 	i.config.Sweep = time.Hour
 	private := storetest.Space(t, i.store, "private")
@@ -1103,10 +1126,10 @@ func TestTaskQuarantineScope(t *testing.T) {
 	for _, method := range methods {
 		id := uuid.New()
 		_, err := conn.Exec(ctx, `with session as (
-			insert into sessions(id,agent_id) values(gen_random_uuid(),$1) returning id
+			insert into sessions(id,agent_id,owner_id) values(gen_random_uuid(),$1,$3) returning id
 		)
-		insert into turns(id, session_id, seq, state, execution_id, failure_reason, stop_control_seq, control_deadline, status_changed_at)
-		select $2,id,1,'running',gen_random_uuid(),'runner_error',1,now()-interval '1 minute',date_trunc('milliseconds', now()-interval '2 minutes') from session`, i.idOf(hidden), id)
+		insert into turns(id, session_id, seq, state, sender_id, execution_id, failure_reason, stop_control_seq, control_deadline, status_changed_at)
+		select $2,id,1,'running',$3,gen_random_uuid(),'runner_error',1,now()-interval '1 minute',date_trunc('milliseconds', now()-interval '2 minutes') from session`, i.idOf(hidden), id, store.Admin.ID)
 		if err != nil {
 			t.Fatal(err)
 		}

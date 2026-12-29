@@ -155,8 +155,8 @@ func sessionTold(t *testing.T, told <-chan sessionEvent, holds func(v1.Session) 
 	}
 }
 
-// ends fails the test unless the session's stream ends.
-func ends(t *testing.T, told <-chan sessionEvent) {
+// ends fails the test unless the stream ends.
+func ends[T any](t *testing.T, stream string, told <-chan T) {
 	t.Helper()
 	deadline := time.After(patience)
 	for {
@@ -166,20 +166,20 @@ func ends(t *testing.T, told <-chan sessionEvent) {
 				return
 			}
 		case <-deadline:
-			t.Fatal("the session's stream did not end")
+			t.Fatalf("the stream %s goes on", stream)
 		}
 	}
 }
 
-// A member following the session sees new turns with the owner's identity
-// and can resume after the last event they received.
+// Whoever reads the sessions of everyone follows one of another, sees new turns with
+// the owner's identity, and can resume after the last event they received.
 func TestSessionEvents(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	i.allow("default", store.RoleMember, "team-a")
+	i.allow("default", store.RoleEditor, "team-a")
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "preferred_username": "Ada", "groups": []string{"aviary-admins"}})
-	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "preferred_username": "Mia", "groups": []string{"team-a"}})
+	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "preferred_username": "Mia", "groups": []string{"team-a"}, "iat": time.Now().Add(-time.Minute).Unix()})
 	member := issuer.TokenWith(t, map[string]any{"sub": "max", "groups": []string{"team-a"}})
 	stranger := issuer.TokenWith(t, map[string]any{"sub": "sam"})
 	s.createAs(admin, "model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
@@ -193,11 +193,11 @@ func TestSessionEvents(t *testing.T) {
 	behind := tell(t, owning, saying(first.ContextID, "one more"))
 	again := tell(t, owning, saying(first.ContextID, "again"))
 	second := nextEvent(t, told)
-	if second.told.Task != string(behind.ID) || second.told.Seq != 2 || second.told.Sender == nil ||
-		*second.told.Sender != (v1.Sender{Issuer: issuer.URL, Subject: "mia", Name: "Mia"}) {
+	mia := s.whoIs(owner)
+	if second.told.Task != string(behind.ID) || second.told.Seq != 2 || second.told.Sender != mia || mia.Name != "Mia" {
 		t.Errorf("the first event = %+v, want the owner's turn", second)
 	}
-	if mias := nextEvent(t, told); mias.told.Task != string(again.ID) || mias.told.Seq != 3 || mias.told.Sender == nil || mias.told.Sender.Name != "Mia" {
+	if mias := nextEvent(t, told); mias.told.Task != string(again.ID) || mias.told.Seq != 3 || mias.told.Sender != mia {
 		t.Errorf("the second event = %+v, want mia's turn", mias)
 	}
 	if later := nextEvent(t, s.followSession(member, first.ContextID, second.id)); later.told.Task != string(again.ID) {
@@ -207,7 +207,7 @@ func TestSessionEvents(t *testing.T) {
 	// A queued turn has no output stream. Its record names the sender.
 	read := task(t, administering, behind.ID)
 	record, _ := read.Metadata[activity].(map[string]any)
-	if sender, _ := record["sender"].(map[string]any); sender["name"] != "Mia" || sender["subject"] != "mia" {
+	if sender, _ := record["sender"].(map[string]any); sender["name"] != "Mia" || sender["id"] != mia.ID {
 		t.Errorf("the record of the owner's turn names %v as its sender, want Mia", record["sender"])
 	}
 	// The record names the sender as the sender's latest message names it.
@@ -218,16 +218,19 @@ func TestSessionEvents(t *testing.T) {
 	if sender, _ := record["sender"].(map[string]any); sender["name"] != "Mia L." {
 		t.Errorf("the record of the owner's turn names %v as its sender after a rename, want Mia L.", record["sender"])
 	}
+	// Another window can still have the token from before.
+	if still := s.whoIs(owner); still.ID != mia.ID || still.Name != "Mia L." {
+		t.Errorf("by the older token, mia is %+v, want Mia L.", still)
+	}
 
-	// Every member of the space follows the session, and sees whose it is.
-	// Others do not see it.
+	// They see whose it is. Others do not see it.
 	sessionTold(t, s.followSession(member, first.ContextID, ""), func(session v1.Session) bool {
-		return session.Owner != nil && *session.Owner == (v1.Sender{Issuer: issuer.URL, Subject: "mia", Name: "Mia L."})
+		return session.Owner == v1.Principal{ID: mia.ID, Kind: v1.KindPerson, Name: "Mia L."}
 	})
 	if status, _ := s.requestAs(stranger, "GET", "/v1/sessions/"+first.ContextID+"/events", "", nil); status != http.StatusNotFound {
 		t.Errorf("a stranger follows the session: status %d, want 404", status)
 	}
-	// So the members list the sessions of the space's agents, and their own.
+	// So they list the sessions of the space's agents, and their own.
 	for query, want := range map[string]int{"": 1, "?mine=true": 0} {
 		var listed v1.Sessions
 		if status, _ := s.requestAs(member, "GET", "/v1/spaces/default/sessions"+query, "", &listed); status != http.StatusOK || len(listed.Sessions) != want {
@@ -239,7 +242,7 @@ func TestSessionEvents(t *testing.T) {
 	}
 }
 
-// Where callers do not sign in, a session's events have no sender.
+// The administrator sends the turns of a master key.
 func TestSessionEventsWithoutSigningIn(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
@@ -251,8 +254,8 @@ func TestSessionEventsWithoutSigningIn(t *testing.T) {
 	given.Tell("finished", finished)
 	eventually(t, "the task completes", func() bool { return task(t, remote, first.ID).Status.State == a2a.TaskStateCompleted })
 	next := tell(t, remote, saying(first.ContextID, "again"))
-	if event := nextEvent(t, told); event.name != "task" || event.told.Task != string(next.ID) || event.told.Seq != 2 || event.told.Sender != nil {
-		t.Errorf("the event = %+v, want the next turn without a sender", event)
+	if event := nextEvent(t, told); event.name != "task" || event.told.Task != string(next.ID) || event.told.Seq != 2 || event.told.Sender != *store.Admin.Shown() {
+		t.Errorf("the event = %+v, want the administrator's next turn", event)
 	}
 }
 
@@ -400,7 +403,7 @@ func TestSessionEventsTellTheSession(t *testing.T) {
 
 	storetest.Exec(t, s.database, `select pg_terminate_backend(pid) from pg_stat_activity
 		where datname = current_database() and query = 'listen aviary_changes'`)
-	ends(t, told)
+	ends(t, "of a Supervisor that listens no more", told)
 	told = s.followSession("", sent.ContextID, "")
 	if again := sessionTold(t, told, func(v1.Session) bool { return true }); again.Title != "Greetings" {
 		t.Errorf("the session for a client that connects again = %+v", again)
@@ -408,10 +411,10 @@ func TestSessionEventsTellTheSession(t *testing.T) {
 
 	s.request("DELETE", "/v1/sessions/"+sent.ContextID, "", nil)
 	sessionTold(t, told, func(session v1.Session) bool { return session.EndedAt != nil })
-	ends(t, told)
+	ends(t, "of a session that ended", told)
 	late := s.followSession("", sent.ContextID, "")
 	if first := sessionTold(t, late, func(v1.Session) bool { return true }); first.EndedAt == nil {
 		t.Errorf("the session for a client of an ended session = %+v", first)
 	}
-	ends(t, late)
+	ends(t, "of a session that had ended", late)
 }

@@ -1,7 +1,8 @@
 // Package store keeps the Supervisor's records in PostgreSQL: the model
 // providers, MCP servers and agents that callers register, the sessions of
-// the agents, and the turns and their records. `make sqlc` generates internal/db
-// from queries.sql. items.sql and sandboxes.sql stream rows directly through pgx.
+// the agents, the turns and their records, and the audit log. `make sqlc`
+// generates internal/db from queries.sql. items.sql and sandboxes.sql stream rows
+// directly through pgx.
 package store
 
 import (
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -67,6 +69,8 @@ const (
 	// EndAgentDeleted is the end reason of a session whose agent was
 	// deleted.
 	EndAgentDeleted = "agent_deleted"
+	// EndKeyRevoked is the end reason of a session of a key that was revoked.
+	EndKeyRevoked = "key_revoked"
 )
 
 // Transports of MCP servers.
@@ -88,35 +92,81 @@ type Space struct {
 	Declared bool
 	// Editable are the kinds of what the space holds that can be changed by hand
 	// while it is declared, such as "agents": all if it is nil.
-	Editable []string
-	// Access are the rules that give callers roles in the space, in the order
-	// of their names. A deleted space has none.
-	Access    []AccessRule
+	Editable  []string
 	CreatedAt time.Time
 	// DeletedAt is set if the space is deleted.
 	DeletedAt *time.Time
 }
 
-// The roles that access rules give.
+// Role is what a member may do in a space. One may do all that a lesser one does.
+type Role int
+
 const (
-	RoleEditor = "editor"
-	RoleMember = "member"
+	NoRole Role = iota
+	// RoleUser talks to the agents.
+	RoleUser
+	// RoleEditor builds the agents and what they connect to.
+	RoleEditor
+	// RoleOwner runs the space: its members and its settings.
+	RoleOwner
 )
 
-// AccessRule gives a role in a space to the callers whose token has one of the
-// values in the claim.
-type AccessRule struct {
-	Space uuid.UUID `json:"space_id"`
-	Name  string    `json:"name"`
-	// Role is RoleEditor or RoleMember.
-	Role   string   `json:"role"`
-	Claim  string   `json:"claim"`
-	Values []string `json:"claim_values"`
-	// Declared is set if an AccessRule declares the rule, in a space that is
-	// declared.
-	Declared  bool      `json:"declared"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+// String names the role as the API does, and NoRole with an empty text.
+func (r Role) String() string {
+	return [...]string{NoRole: "", RoleUser: "user", RoleEditor: "editor", RoleOwner: "owner"}[r]
+}
+
+// RoleNamed returns the role of the name, or NoRole if there is none.
+func RoleNamed(name string) Role {
+	for role := RoleOwner; role > NoRole; role-- {
+		if role.String() == name {
+			return role
+		}
+	}
+	return NoRole
+}
+
+// Access is what a space lets a member of it do, or a key.
+type Access struct {
+	Role Role
+	// Agents are the only agents that it may use, or nil for all: a key can be narrowed
+	// to some, of which there may be none by now.
+	Agents []uuid.UUID
+}
+
+// Uses reports whether the access is to the agent, too.
+func (a Access) Uses(agent uuid.UUID) bool {
+	return a.Agents == nil || slices.Contains(a.Agents, agent)
+}
+
+// Is reports whether the access is the same as the other.
+func (a Access) Is(other Access) bool {
+	return a.Role == other.Role && (a.Agents == nil) == (other.Agents == nil) && slices.Equal(a.Agents, other.Agents)
+}
+
+// Member gives a person, a service or a group a role in a space.
+type Member struct {
+	Space uuid.UUID
+	// Name is that of a user, such as "users/ada.kim", or of a group, such as
+	// "groups/leads".
+	Name string
+	Role Role
+	// Person is whose the user name was as the member was added, or first signed in
+	// after that, or zero if no one has. Who gets the name later is not the member.
+	Person Principal
+	// Resource names the Member that declares it, in a space that is declared, if one
+	// does. Its member is whoever has the name at the time, so Person is zero.
+	Resource  string
+	AddedBy   uuid.UUID
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// Caller is by what the members of spaces name who calls: the names of its user and
+// of its groups, unless a member of a user's is a certain person.
+type Caller struct {
+	Principal uuid.UUID
+	Names     []string
 }
 
 // Provider is a model provider: a model endpoint and what the requests to it
@@ -307,9 +357,9 @@ type Session struct {
 	// WaitingSince is set in a list ordered by it: when the session began to
 	// wait for an answer.
 	WaitingSince *time.Time
-	// EndReason is EndExpired or EndAgentDeleted if the session ended for
-	// that reason. It is empty if a caller ended the session, or the session
-	// has not ended.
+	// EndReason is EndExpired, EndAgentDeleted or EndKeyRevoked if the session
+	// ended for that reason. It is empty if a caller ended the session, or the
+	// session has not ended.
 	EndReason string
 	// Sandbox is the name of the session's sandbox, or empty if the session
 	// has none.
@@ -325,47 +375,12 @@ type Session struct {
 	// session: 0 for a session that a client opened.
 	Parent, Root uuid.UUID
 	Depth        int
-	// Owner is the person or service that opened the session where callers
-	// sign in. It is zero for a session opened where they do not.
-	Owner Person
+	// Owner is the principal that opened the session.
+	Owner uuid.UUID
 	// Usage is the sum of the token usage of the session's turns and
 	// responses that have ended. A kind that only some harnesses report is
 	// nil until one reports it.
 	Usage Usage
-}
-
-// Person is a person or a service with a token of one of the installation's
-// identity providers: its issuer, and its subject there. It owns sessions,
-// sends their turns, and cancels them.
-type Person struct {
-	Issuer, Subject string
-}
-
-func storedPerson(issuer, subject *string) Person {
-	if issuer == nil || subject == nil {
-		return Person{}
-	}
-	return Person{Issuer: *issuer, Subject: *subject}
-}
-
-// IsZero reports whether the person is no one.
-func (p Person) IsZero() bool {
-	return p.Subject == ""
-}
-
-// TokenPlace is where the person's token is kept: a token that was sealed
-// for it opens only there.
-func (p Person) TokenPlace() string {
-	return "tokens/" + p.Issuer + "\n" + p.Subject
-}
-
-// nullable returns the person's issuer and subject as the columns hold
-// them: null for no one.
-func (p Person) nullable() (*string, *string) {
-	if p.IsZero() {
-		return nil, nil
-	}
-	return &p.Issuer, &p.Subject
 }
 
 // RootID returns the first session of the session's chain: the session
@@ -417,10 +432,10 @@ type Turn struct {
 	Failure    *Failure
 	Usage      *Usage
 	// Sender copies the session owner for history and queue ordering.
-	Sender Person
-	// CancelledBy is the person or service that first asked the turn to
-	// stop, where callers sign in. It is zero if no one did.
-	CancelledBy      Person
+	Sender uuid.UUID
+	// CancelledBy is the principal that first asked the turn to stop, or
+	// uuid.Nil if none did.
+	CancelledBy      uuid.UUID
 	RecordIncomplete bool
 	// ForgottenAt is when the Supervisor learned that the agent no longer
 	// remembers the turn, as after the session's sandbox went back to an
@@ -541,10 +556,19 @@ func Open(ctx context.Context, address string) (*Store, error) {
 	return &Store{pool: pool, holdings: holdings{db.New(pool)}, names: &sync.Map{}}, nil
 }
 
+// connectTimeout is how long an attempt to connect to the database may take,
+// unless its address sets connect_timeout. A database that starts again can
+// have another address, and what is sent to the one before gets no answer: TCP
+// gives up only after two minutes. It is a variable for tests.
+var connectTimeout = 10 * time.Second
+
 func connect(ctx context.Context, address string) (*pgxpool.Pool, error) {
 	config, err := pgxpool.ParseConfig(address)
 	if err != nil {
 		return nil, err
+	}
+	if config.ConnConfig.ConnectTimeout == 0 {
+		config.ConnConfig.ConnectTimeout = connectTimeout
 	}
 	// PostgreSQL compiles a statement that it expects to be expensive each
 	// time it runs. That can take a second, and none of ours runs so long.

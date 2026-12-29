@@ -5,41 +5,59 @@ import type { Fetch } from "../platform/platform.ts";
 import { addressed, bodyPath } from "./bodies.ts";
 import { limited } from "./limited.ts";
 
-// How callers sign in to the API.
+// How people sign in to the API.
 export interface Auth {
-  // The identity providers whose tokens the API takes: none where callers
-  // do not sign in.
-  issuers: string[];
+  // The identity providers whose tokens the API takes, and what to call them.
+  // Without one, it takes only keys.
+  issuers: { name: string; url: string }[];
   // The client of one of them with which command-line tools sign people
   // in, if the installation names one.
   cli?: { issuer: string; client_id: string; scopes?: string[] };
 }
 
+// Who calls the API: who opened a session, sent a message or stopped a turn.
+export interface Principal {
+  // The same whatever it calls with.
+  id: string;
+  // "admin" is the administrator who calls with a master key, and "key" the key of a
+  // space, which is a caller of its own.
+  kind: "person" | "admin" | "key";
+  name: string;
+}
+
 // Who the API takes the caller for.
-export interface Me {
-  // "anyone" where callers do not sign in.
-  kind: "person" | "anyone";
+export interface Me extends Principal {
+  // Of a person, the identity provider, and their ID there.
   issuer?: string;
   subject?: string;
-  name?: string;
-  // True for administrators and where callers do not sign in.
+  // The user name and the groups by which spaces name a person among their members.
+  user?: string;
+  groups?: string[];
+  // True for administrators, who may do everything.
   admin: boolean;
   // The caller's roles, by the names of the spaces in which it has one.
   roles?: Record<string, Role>;
+  // The name of the personal token that the caller has, if it has one, and when that
+  // or the caller's key ends, if it does.
+  token?: string;
+  expires_at?: string;
   // Whether a turn of theirs has not ended, or background work goes on.
   working?: boolean;
 }
 
-export type Role = "editor" | "member";
+// What a member of a space may do there. Each may do what the ones before may.
+export const roles = ["user", "editor", "owner"] as const;
+export type Role = (typeof roles)[number];
 
 // The kinds of what a space holds, each with that of the Kubernetes resources
-// that can declare one.
+// that can declare one. No resource declares a key, but a Space can have none made.
 export const kinds = {
-  access_rules: "AccessRule",
+  members: "Member",
   secret_stores: "SecretStore",
   model_providers: "ModelProvider",
   mcp_servers: "MCPServer",
   agents: "Agent",
+  keys: "Key",
 } as const;
 export type Kind = keyof typeof kinds;
 
@@ -49,10 +67,12 @@ export interface Space {
   // Whether a Space resource declares the space, which is then changed and
   // deleted only there.
   declared?: boolean;
-  // The kinds that the space's editors change. Only resources change the others.
+  // The kinds that people change by hand. Only resources change the others.
   editable: Kind[];
   // The caller's role in the space. An administrator may have none.
   role?: Role;
+  // Who owns the space, to ask for what the caller may not do.
+  owners?: Who[];
 }
 
 // What a space holds of any kind, with a name of its own there.
@@ -64,18 +84,173 @@ interface Registered {
   updated_at: string;
 }
 
-// Who has a role in a space where callers sign in: those whose token has one of
-// the values in the claim.
-export interface AccessRule extends Registered {
-  role: Role;
-  claim: string;
-  values: string[];
+// A user or a group, as spaces name them for members.
+export interface Who {
+  user?: string;
+  group?: string;
+  // Who the user is, once they signed in.
+  person?: Principal;
 }
 
-export type AccessRuleDraft = Pick<
-  AccessRule,
-  "name" | "role" | "claim" | "values"
+// A role, and the name of the member by which a space gives it.
+export interface Grant {
+  role: Role;
+  by: string;
+}
+
+// A person or a service with a role in a space, or a group whose people have the role.
+export interface Member extends Who {
+  role: Role;
+  // The greatest role that the space gives the user besides. Only a member that is read
+  // alone tells it.
+  also?: Grant;
+  // Those of a group who have signed in.
+  people?: People;
+  // When the user, or someone of the group, was active last.
+  active_at?: string;
+  // Whether a resource declares the member, who is then changed only there.
+  declared?: boolean;
+  // Who added the member by hand.
+  added_by?: Principal;
+  created_at: string;
+  updated_at: string;
+}
+
+// person is whom the user name is for, who the server refuses to take someone else for.
+export type MemberDraft = Pick<Member, "user" | "group" | "role" | "person">;
+
+// Some people: how many they are, and a few of those who were active last.
+export interface People {
+  count: number;
+  latest: Principal[];
+}
+
+// The members of a space, and the people with each role. Everyone counts once there,
+// by the greatest role that they have.
+export interface Members {
+  members: Member[];
+  roles: Record<Role, People>;
+}
+
+// A user or a group whom a space can have for a member.
+export interface Candidate extends Who, Partial<Grant> {
+  // How many of a group have signed in.
+  people?: number;
+}
+
+// What is told of the secret of a key or of a token: how it begins, when it ends, if
+// it does, and when it was used last, if ever.
+export interface SecretInfo {
+  begins: string;
+  expires_at?: string;
+  used_at?: string;
+}
+
+// A key of a space, with which a program calls the API as the key itself. Only the
+// answer that makes or rotates it has the secret.
+export interface Key extends SecretInfo {
+  id: string;
+  space: string;
+  name: string;
+  role: Exclude<Role, "owner">;
+  // The only agents that it may use, if not all.
+  agents?: string[];
+  // How many of its sessions can be at work at once, if not as many as a person's.
+  max_active_sessions?: number;
+  secret?: string;
+  // The secrets from before it was rotated, which still work for a while.
+  replaced?: SecretInfo[];
+  // Who made it.
+  created_by?: Principal;
+  created_at: string;
+  updated_at: string;
+}
+
+export type KeyDraft = Pick<
+  Key,
+  "name" | "role" | "agents" | "max_active_sessions" | "expires_at"
 >;
+
+// Another secret for a key: when it ends, if it does, and whether those before it end
+// at once.
+export interface Rotation {
+  expires_at?: string;
+  end_now?: boolean;
+}
+
+// The keys of a space, or a page of those of all, and how many sessions of one can be
+// at work at once that does not say so itself, if there is a limit.
+export interface Keys {
+  keys: Key[];
+  max_active_sessions?: number;
+  more?: boolean;
+}
+
+// A personal token, with which the scripts of a person call the API as them. Its role is
+// the most that it lets them do in each space, and "admin" lets an administrator do
+// everything.
+export interface Token extends SecretInfo {
+  id: string;
+  name: string;
+  role: Role | "admin";
+  secret?: string;
+  // Of everyone's: whose it is, and whether it does not work since they signed in too
+  // long ago.
+  person?: Principal;
+  paused?: boolean;
+  created_at: string;
+}
+
+export type TokenDraft = Pick<Token, "name" | "role" | "expires_at">;
+
+// The caller's tokens, or a page of everyone's. unavailable tells why the caller can make
+// none.
+export interface Tokens {
+  tokens: Token[];
+  unavailable?: string;
+  more?: boolean;
+}
+
+// Who changed what, or did what in the session of another. by is who, and what they
+// called with if it has a name, or else resource is what declares the change.
+export interface AuditEntry {
+  id: string;
+  at: string;
+  // Empty for a personal token, which is in none.
+  space: string;
+  by?: Principal;
+  credential?: string;
+  resource?: string;
+  action: "create" | "update" | "delete" | "stop" | "end" | "answer";
+  // What it was done to: a kind, and its name, or the ID of a session.
+  kind: string;
+  name: string;
+  // The fields that changed, as they were and as they are.
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+  // Of a session, whose it was, and with which agent.
+  owner?: Principal;
+  agent?: string;
+}
+
+export interface Audit {
+  entries: AuditEntry[];
+  more?: boolean;
+}
+
+// What of the audit log to list: the kinds, and the name of one or the text, that narrow
+// it, and the entry after which a page begins.
+export interface AuditPage {
+  kinds?: string[];
+  name?: string;
+  sought?: string;
+  before?: string;
+}
+
+// The name of a member, whose first part tells what it is: groups/leads is the group
+// leads.
+export const memberName = ({ user, group }: Who): string =>
+  group ? `groups/${group}` : `users/${user}`;
 
 // A secret store of a space, whose keys the values of the space's providers
 // and MCP servers can name: where the server is, the mount of its secrets
@@ -176,10 +351,6 @@ export interface Agent extends Registered {
   examples?: string[];
   // What it is drawn as, if one was picked.
   look?: string;
-  // How many of the agent's sessions have not ended, if any.
-  open_sessions?: number;
-  // What its sessions used, summed, where the agent is read alone.
-  usage?: Usage;
 }
 
 // What people call the agent.
@@ -287,13 +458,6 @@ export function together(all: readonly (Usage | undefined)[]) {
   return sum;
 }
 
-// A person, where callers sign in: who opened a session, or sent a message.
-export interface Person {
-  issuer: string;
-  subject: string;
-  name?: string;
-}
-
 // How an open session is, one of these at a time. In the background only
 // work beside its turns goes on.
 export type SessionStatus =
@@ -385,7 +549,7 @@ export interface Session {
   active_at: string;
   // The session whose agent opened this one over A2A, if one did.
   parent_session?: string;
-  owner?: Person;
+  owner: Principal;
   ended_at?: string;
   end_reason?: string;
   sandbox?: "awake" | "asleep" | "lost";
@@ -543,9 +707,9 @@ export interface ItemPage {
 export interface Turn extends TurnState, ItemPage {
   // The session of the parent turn, while it is kept.
   parent_session?: string;
-  sender?: Person;
-  // Who stopped a turn that was cancelled, where callers sign in.
-  cancelled_by?: Person;
+  sender?: Principal;
+  // Who stopped a turn that was cancelled, if anyone did.
+  cancelled_by?: Principal;
   message: Message;
   waiting_item?: number;
   last_message_item?: number;
@@ -594,7 +758,7 @@ export interface Work {
   usage?: Usage;
   // The last request to stop it. The harness has until confirm_by to end
   // the work, which can be asked for again after that.
-  cancel?: { at: string; by?: Person; confirm_by: string };
+  cancel?: { at: string; by?: Principal; confirm_by: string };
   // The last events of a response, in the list of turns, where that has room
   // for them.
   events?: WorkEvents;
@@ -741,7 +905,7 @@ export interface Resources {
 // events. id is the event's, from which a later stream goes on.
 export type SessionEvent = { id?: string } & (
   | { type: "session"; session: Session }
-  | { type: "task"; task: string; seq: number; sender?: Person }
+  | { type: "task"; task: string; seq: number; sender: Principal }
   | { type: "context"; context: Context }
   // The title that the harness gives the conversation, which the session
   // does not have by that.
@@ -797,7 +961,7 @@ export interface AnswerItem {
   text?: string;
   // It is null where the button sent more than an item has.
   action?: { name: string; context?: Record<string, unknown> } | null;
-  answered_by?: Person;
+  answered_by?: Principal;
 }
 
 // The MCP servers of the agent that its harness cannot use, as their
@@ -818,7 +982,7 @@ export interface Approval {
   options?: ApprovalOption[];
   waiting?: boolean;
   answer?: Message;
-  answered_by?: Person;
+  answered_by?: Principal;
   outcome?: "selected" | "cancelled";
   // The option that was chosen.
   option_id?: string;
@@ -938,7 +1102,22 @@ export const pageSize = {
   calls: 50,
   entries: 200,
   work: 50,
+  found: 50,
 };
+
+// What a person wrote to find something by. Of a key or a token, whatever it was copied
+// with, that is only how it begins: addresses are written to logs.
+export const findable = (sought: string) =>
+  /av[kpm]_\w{0,4}/.exec(sought)?.[0] ?? sought.trim();
+
+// Asks for a page of what has the text, after the one of the ID.
+function foundBy(sought: string, before?: string): URLSearchParams {
+  const query = new URLSearchParams({ limit: String(pageSize.found) });
+  const text = findable(sought);
+  if (text) query.set("q", text);
+  if (before) query.set("before", before);
+  return query;
+}
 
 // A request that the API refused, with the code and the message of its
 // answer.
@@ -991,8 +1170,45 @@ export class Api {
   }
 
   // What a space holds. Deleting an agent stops its turns and ends its sessions.
-  accessRules(space: string): Held<AccessRule, AccessRuleDraft> {
-    return this.#held(space, "access-rules");
+  members(space: string) {
+    const of = `/v1/spaces/${encodeURIComponent(space)}`;
+    // Only the first slash of a name parts it.
+    const at = (name: string) =>
+      name
+        .split(/\/(.*)/s, 2)
+        .map(encodeURIComponent)
+        .join("/");
+    return {
+      ...this.#held<Member, MemberDraft, never>(
+        space,
+        "members",
+        memberName,
+        at,
+      ),
+      list: (signal?: AbortSignal): Promise<Members> =>
+        this.#get(`${of}/members`, signal),
+      // Whom the space can have, among those who have signed in and their groups, by
+      // a part of their names.
+      find: async (sought: string, signal?: AbortSignal) => {
+        const { candidates } = await this.#get<{ candidates: Candidate[] }>(
+          `${of}/candidates?q=${encodeURIComponent(sought)}`,
+          signal,
+        );
+        return candidates;
+      },
+    };
+  }
+  keys(space: string) {
+    const of = `/v1/spaces/${encodeURIComponent(space)}/keys`;
+    return {
+      ...this.#held<Key, KeyDraft, never>(space, "keys"),
+      list: (signal?: AbortSignal): Promise<Keys> => this.#get(of, signal),
+      rotate: (name: string, body: Rotation, version?: string): Promise<Key> =>
+        this.#send("POST", `${of}/${encodeURIComponent(name)}/rotate`, {
+          body,
+          version,
+        }),
+    };
   }
   secretStores(
     space: string,
@@ -1009,12 +1225,16 @@ export class Api {
     return this.#held(space, "mcp-servers");
   }
 
-  #held<Kept, Draft extends { name: string }, Found>(
+  // What a space holds of the kind, of which nameOf tells the name of a draft, and at
+  // the path of a name.
+  #held<Kept, Draft extends object, Found>(
     space: string,
     kind: string,
+    nameOf = (draft: Draft) => (draft as { name: string }).name,
+    at: (name: string) => string = encodeURIComponent,
   ): Endpoints<Kept, Draft, Found> {
     const all = `/v1/spaces/${encodeURIComponent(space)}/${kind}`;
-    const one = (name: string) => `${all}/${encodeURIComponent(name)}`;
+    const one = (name: string) => `${all}/${at(name)}`;
     return {
       list: async (signal) => {
         const answer = await this.#get<Record<string, Kept[]>>(all, signal);
@@ -1022,14 +1242,51 @@ export class Api {
       },
       read: (name, signal) => this.#read(one(name), signal),
       register: (body) =>
-        this.#send("PUT", one(body.name), { body, unless: true }),
+        this.#send("PUT", one(nameOf(body)), { body, unless: true }),
       replace: (body, version) =>
-        this.#send("PUT", one(body.name), { body, version }),
+        this.#send("PUT", one(nameOf(body)), { body, version }),
       delete: (name, version) => this.#send("DELETE", one(name), { version }),
       check: (name, signal) =>
         this.#send("POST", `${one(name)}/check`, { signal }),
       checkDraft: (body) => this.#send("POST", `${all}/check`, { body }),
     };
+  }
+
+  // The personal tokens of the caller.
+  tokens(signal?: AbortSignal): Promise<Tokens> {
+    return this.#get("/v1/me/tokens", signal);
+  }
+  makeToken(body: TokenDraft): Promise<Token> {
+    return this.#send("POST", "/v1/me/tokens", { body });
+  }
+  revokeToken(name: string): Promise<void> {
+    return this.#send("DELETE", `/v1/me/tokens/${encodeURIComponent(name)}`);
+  }
+
+  // The keys of all spaces, and the personal tokens of everyone, for administrators,
+  // the newest first, a page at a time: those that have the text in their names, or
+  // begin with it.
+  allKeys(sought: string, before?: string, signal?: AbortSignal) {
+    return this.#get<Keys>(`/v1/keys?${foundBy(sought, before)}`, signal);
+  }
+  allTokens(sought: string, before?: string, signal?: AbortSignal) {
+    return this.#get<Tokens>(`/v1/tokens?${foundBy(sought, before)}`, signal);
+  }
+  revokeAnyToken(id: string): Promise<void> {
+    return this.#send("DELETE", `/v1/tokens/${encodeURIComponent(id)}`);
+  }
+
+  // Who changed what in a space, or in all without one, the newest first.
+  audit(
+    space: string | undefined,
+    { kinds = [], name, sought, before }: AuditPage,
+    signal?: AbortSignal,
+  ): Promise<Audit> {
+    const query = foundBy(sought ?? "", before);
+    for (const kind of kinds) query.append("kind", kind);
+    if (name) query.set("name", name);
+    const at = space ? `/spaces/${encodeURIComponent(space)}` : "";
+    return this.#get(`/v1${at}/audit?${query}`, signal);
   }
 
   // The names of the harnesses that agents can use.

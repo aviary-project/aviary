@@ -25,7 +25,6 @@ const isChange = (error: unknown) =>
 // the form opened is told, with a way to see it. The person is asked
 // before what they wrote is lost.
 export function Form({
-  kind,
   title,
   was,
   draft,
@@ -41,10 +40,9 @@ export function Form({
   close,
   under,
   removing,
+  words: { make = "Register", remove: removes = "Delete" } = {},
   children,
 }: {
-  // What it is the form of, in words, as "model provider".
-  kind: string;
   title: string;
   // What the form changes, if it is kept already.
   was?: { name: string };
@@ -70,9 +68,16 @@ export function Form({
   // The links back from a form that is a page of its own, with what the
   // page is called there and what stands beside the fields. Else the form
   // is beside the list.
-  under?: { links: ReactNode[]; title: string; aside?: ReactNode };
-  // What deleting it does.
-  removing: string;
+  under?: {
+    links: ReactNode[];
+    title: string;
+    tools?: ReactNode;
+    aside?: ReactNode;
+  };
+  // What goes with it once it is deleted, or lacks it.
+  removing?: string;
+  // What the buttons say that make one and delete it.
+  words?: { make?: string; remove?: string };
   // The fields, which say what is wrong with them once the person has
   // tried to keep them.
   children: (tried: boolean) => ReactNode;
@@ -156,7 +161,7 @@ export function Form({
       aria-label={title}
     >
       {under ? (
-        <Heading under={under.links} title={under.title} />
+        <Heading under={under.links} title={under.title} tools={under.tools} />
       ) : (
         <header className={styles.head}>
           <h2 title={title}>{title}</h2>
@@ -197,11 +202,14 @@ export function Form({
           )}
           {refused && (
             <p className={styles.refused} role="alert">
-              {refused.changed
-                ? "Someone changed it since you opened it."
-                : refused.why}
+              {refused.changed ? "Someone else changed it" : refused.why}
               {refused.changed && reread && (
-                <Button tone="quiet" onClick={() => void reread().catch(says)}>
+                <Button
+                  tone="quiet"
+                  onClick={() =>
+                    void reread().then(() => setRefusal(undefined), says)
+                  }
+                >
                   See theirs
                 </Button>
               )}
@@ -210,7 +218,7 @@ export function Form({
           <div className={styles.acts}>
             {was && remove && (
               <Button tone="quiet" onClick={() => setDeleting(true)}>
-                Delete
+                {removes}
               </Button>
             )}
             <span className={styles.tools}>
@@ -239,7 +247,7 @@ export function Form({
                     ? "Save anyway"
                     : was
                       ? "Save"
-                      : "Register"}
+                      : make}
               </Button>
             </span>
           </div>
@@ -249,9 +257,9 @@ export function Form({
         <Confirm
           open={deleting}
           onClose={() => setDeleting(false)}
-          title={`Delete the ${kind} “${title}”${was.name === title ? "" : ` (${was.name})`}?`}
-          action="Delete"
-          failed="Could not delete it"
+          title={`${removes} ${title}?`}
+          action={removes}
+          failed={`Not ${removes.toLowerCase()}d`}
           onConfirm={async () => {
             try {
               await remove();
@@ -271,13 +279,11 @@ export function Form({
       <Confirm
         open={blocker.status === "blocked"}
         onClose={() => blocker.reset?.()}
-        title="Discard your changes?"
+        title="Discard changes?"
         action="Discard"
-        failed="Could not leave"
+        failed="Not discarded"
         onConfirm={async () => blocker.proceed?.()}
-      >
-        What you wrote here is not saved.
-      </Confirm>
+      />
     </section>
   );
 }

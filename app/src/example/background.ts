@@ -5,7 +5,7 @@ import {
   type Background,
   type Block,
   type Body,
-  type Person,
+  type Principal,
   type Session,
   together,
   type Turn,
@@ -15,11 +15,11 @@ import {
   type WorkEvents,
 } from "../client/api.ts";
 import { unanswered } from "../client/turn.ts";
-import { actsIn, manages } from "../shell/roles.ts";
 import { forbidden, notFound, refused } from "./answer.ts";
 import { changed, happened } from "./events.ts";
-import { id, me } from "./installation.ts";
+import { ada, id } from "./installation.ts";
 import { drawings } from "./posters.ts";
+import { answers, stops } from "./sight.ts";
 
 // A work with its events, in order.
 interface Kept {
@@ -323,9 +323,9 @@ function probes(session: Session, turns: Turn[]) {
     );
   }
   // One was stopped by someone else, and one was lost.
-  const someone: Person = {
-    issuer: me.issuer!,
-    subject: "0e7a4c12-5b9d-4f60-8a31-000000000000",
+  const someone: Principal = {
+    id: "0e7a4c12-5b9d-4f60-8a31-000000000000",
+    kind: "person",
     name: "Jiwoo Han",
   };
   const load = start(
@@ -764,7 +764,7 @@ export function attendBeside(
   if (part === "approvals" && method === "POST") {
     const approval = of.approvals.find((other) => other.id === named);
     if (!approval) return notFound("no such approval");
-    if (!actsIn(me, session)) return forbidden();
+    if (!answers(session)) return forbidden();
     const { option_id } = JSON.parse(String(init?.body)) as {
       option_id: string;
     };
@@ -805,7 +805,7 @@ export function attendBeside(
     return bodyOf(kept.events, body, url.searchParams);
   }
   if (what === "cancel" && method === "POST") {
-    if (!manages(me, session)) return forbidden();
+    if (!stops(session)) return forbidden();
     const { work } = kept;
     if (work.ended_at) return Response.json(work);
     if (!work.cancellable) {
@@ -817,7 +817,7 @@ export function attendBeside(
     }
     work.cancel = {
       at: now(),
-      by: { issuer: me.issuer!, subject: me.subject!, name: me.name },
+      by: ada,
       confirm_by: new Date(Date.now() + 30_000).toISOString(),
     };
     void stopped(session, turns, kept);

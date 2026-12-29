@@ -4,6 +4,7 @@
 package docs
 
 import (
+	"cmp"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -77,11 +78,14 @@ func TestRequests(t *testing.T) {
 	registered := found(t, api, "/api.go", regexp.MustCompile(`\.Handle\("`+request+`"`))
 	// Each kind of what spaces hold has the same requests, and some are checked too.
 	checked := found(t, api, "/api.go", regexp.MustCompile(`serveChecks\(mux, a, (\w+),`))
-	for _, kind := range found(t, api, ".go", regexp.MustCompile(`var (\w+ = held\[.+\]\{\n\tat: "[a-z-]+)"`)) {
-		at := " /v1/spaces/{space}/" + kind[strings.LastIndex(kind, `"`)+1:]
-		registered = append(registered, "GET"+at, "GET"+at+"/{name}", "PUT"+at+"/{name}", "DELETE"+at+"/{name}")
-		if name, _, _ := strings.Cut(kind, " "); slices.Contains(checked, name) {
-			registered = append(registered, "POST"+at+"/check", "POST"+at+"/{name}/check")
+	declared := regexp.MustCompile(`^(\w+) = .+\n\tat: "([a-z-]+)"(?:.* named: "([a-z{}/]+)")?`)
+	for _, line := range found(t, api, ".go", regexp.MustCompile(`var (\w+ = held\[.+\]\{\n\tat: .+)`)) {
+		kind := declared.FindStringSubmatch(line)
+		at := " /v1/spaces/{space}/" + kind[2]
+		one := at + "/" + cmp.Or(kind[3], "{name}")
+		registered = append(registered, "GET"+at, "GET"+one, "PUT"+one, "DELETE"+one)
+		if slices.Contains(checked, kind[1]) {
+			registered = append(registered, "POST"+at+"/check", "POST"+one+"/check")
 		}
 	}
 	documented := found(t, filepath.Join(reference, "api"), ".md", regexp.MustCompile(request))

@@ -1,10 +1,10 @@
 // Package api serves the Supervisor's HTTP API: the registry of model
 // providers, MCP servers and agents under /v1, and each agent as an agent of
 // the Agent2Agent (A2A) protocol under /a2a. A sandbox's request is an
-// agent's, which may call agents over A2A and nothing else. Where callers
-// sign in, the API takes the tokens of the installation's identity
-// providers; otherwise anyone may do everything, and an installation puts in
-// front of the API what decides who may call it.
+// agent's, which may call agents over A2A and nothing else. Every other
+// request needs a credential: a token of one of the installation's identity
+// providers, if it has any, or a personal token that someone made with one, a key
+// of a space, or a master key, which is the administrator's.
 package api
 
 import (
@@ -60,8 +60,10 @@ type api struct {
 	callers Callers
 	spaces  Spaces
 	secrets Secrets
-	// kept remembers which tokens of callers were kept with them.
-	kept keptTokens
+	// known remembers who the callers are, and kept which of their tokens were
+	// kept.
+	known known
+	kept  keptTokens
 	// reach sends the Supervisor's own requests to the model providers and
 	// the MCP servers, to check them.
 	reach   *http.Client
@@ -152,11 +154,20 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	})
 	mux.Handle("GET /v1/auth", handler(a.howToSignIn))
 	mux.Handle("GET /v1/me", handler(a.me))
+	mux.Handle("GET /v1/me/tokens", handler(a.myTokens))
+	mux.Handle("POST /v1/me/tokens", handler(a.makeToken))
+	mux.Handle("DELETE /v1/me/tokens/{name}", handler(a.revokeMyToken))
+	mux.Handle("GET /v1/tokens", handler(a.findTokens))
+	mux.Handle("DELETE /v1/tokens/{token}", handler(a.revokeToken))
 	mux.Handle("GET /v1/harnesses", handler(a.listHarnesses))
 	mux.Handle("GET /v1/spaces", handler(a.listSpaces))
 	mux.Handle("PUT /v1/spaces/{space}", handler(a.createSpace))
 	mux.Handle("DELETE /v1/spaces/{space}", handler(a.deleteSpace))
-	serveHeld(mux, a, accessRules)
+	serveHeld(mux, a, members)
+	mux.Handle("GET /v1/spaces/{space}/candidates", handler(a.candidates))
+	serveHeld(mux, a, keys)
+	mux.Handle("POST /v1/spaces/{space}/keys/{name}/rotate", handler(a.rotateKey))
+	mux.Handle("GET /v1/keys", handler(a.findKeys))
 	serveHeld(mux, a, secretStores)
 	serveHeld(mux, a, providers)
 	serveHeld(mux, a, mcpServers)
@@ -168,6 +179,8 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.Handle("POST /v1/spaces/{space}/agents/{agent}/files", handler(a.uploadFile))
 	mux.Handle("GET /v1/files/{file}", handler(a.downloadFile))
 	mux.Handle("GET /v1/spaces/{space}/events", handler(a.spaceEvents))
+	mux.Handle("GET /v1/spaces/{space}/audit", handler(a.spaceAudit))
+	mux.Handle("GET /v1/audit", handler(a.wholeAudit))
 	mux.Handle("GET /v1/spaces/{space}/sessions", handler(a.listSpaceSessions))
 	mux.Handle("GET /v1/spaces/{space}/sessions/recent", handler(a.recentSessions))
 	mux.Handle("GET /v1/spaces/{space}/sessions/stats", handler(a.sessionStats))
@@ -237,6 +250,8 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var large *http.MaxBytesError
 	switch {
 	case errors.As(err, &failure):
+	case errors.As(context.Cause(r.Context()), &failure):
+		// The request was cut: see place.
 	case errors.Is(err, capacity.ErrBusy):
 		callerOf(r.Context()).busy.Store(true)
 		failure = errRequestBusy
@@ -351,7 +366,9 @@ func queryIDs(r *http.Request, name string) ([]uuid.UUID, error) {
 
 // ifMatch returns errChanged if the request's If-Match header is for another
 // version than the one that was updated then: without the header, or with *, it is
-// for any.
+// for any. A proxy that compresses an answer, as that of the app does, makes its tag a
+// weak one, which tells of the same version: a tag is of when the one was updated, and not
+// of the bytes.
 func ifMatch(r *http.Request, updated time.Time) error {
 	values := r.Header.Values("If-Match")
 	if len(values) == 0 {
@@ -360,7 +377,7 @@ func ifMatch(r *http.Request, updated time.Time) error {
 	current := v1.ETag(updated)
 	for _, value := range values {
 		for tag := range strings.SplitSeq(value, ",") {
-			if tag = strings.TrimSpace(tag); tag == "*" || tag == current {
+			if tag = strings.TrimSpace(tag); tag == "*" || strings.TrimPrefix(tag, "W/") == current {
 				return nil
 			}
 		}

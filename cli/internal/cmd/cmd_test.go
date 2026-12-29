@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -83,7 +85,7 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		})
 	case "GET /v1/spaces/default/agents/reviewer/sessions", "GET /v1/spaces/default/sessions", "GET /v1/spaces/team-a/sessions":
 		json.NewEncoder(w).Encode(v1.Sessions{Sessions: []v1.Session{
-			{ID: "s1", Owner: &v1.Sender{Issuer: "https://idp.example.com", Subject: "ada", Name: "Ada"}},
+			{ID: "s1", Owner: v1.Principal{ID: "ada", Kind: v1.KindPerson, Name: "Ada"}},
 		}})
 	case "GET /v1/sessions/s1":
 		json.NewEncoder(w).Encode(v1.Session{ID: "s1", ActiveAt: time.UnixMicro(1733480000123456).UTC()})
@@ -223,7 +225,7 @@ func TestTheTokenLastsForWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stop()
-	if working, err := o.transport().(*client.Bearer).Working(t.Context()); err != nil || !working {
+	if working, err := o.sender.(*client.Bearer).Working(t.Context()); err != nil || !working {
 		t.Errorf("the person has work: %v, %v", working, err)
 	}
 }
@@ -359,68 +361,257 @@ func TestSpaces(t *testing.T) {
 	}
 }
 
-// An access rule is created only if there is none of its name, and update changes
-// what its flags or a file give of the one that there is. Without a space, that is
-// in the space default.
-func TestAccessRules(t *testing.T) {
-	var sent v1.AccessRule
+// A member is created only if there is none of the name, and update changes the one
+// that there is. Without a space, that is in the space default.
+func TestMembers(t *testing.T) {
+	var sent v1.Member
 	var path, unless, as string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path = r.URL.Path
-		rule := v1.AccessRule{Name: "people", Role: "member", Claim: "groups", Values: []string{"a", "b"}, UpdatedAt: time.Unix(1, 0)}
+		path = r.URL.EscapedPath()
+		member := v1.Member{Group: "team-a", Role: "user", UpdatedAt: time.Unix(1, 0)}
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodPut {
-			sent, unless, as = v1.AccessRule{}, r.Header.Get("If-None-Match"), r.Header.Get("If-Match")
+			sent, unless, as = v1.Member{}, r.Header.Get("If-None-Match"), r.Header.Get("If-Match")
 			json.NewDecoder(r.Body).Decode(&sent)
-			rule = sent
-			rule.Declared = false
+			member = sent
+			member.Declared, member.Person = false, &v1.Principal{Name: "Ada Kim"}
 		}
 		if r.Method == http.MethodDelete {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if r.Method == http.MethodGet && strings.HasSuffix(path, "/peopel") {
+		if r.Method == http.MethodGet && strings.HasSuffix(path, "/none") {
 			w.WriteHeader(http.StatusNotFound)
 			json.NewEncoder(w).Encode(v1.Error{Code: "not_found", Message: "no such resource"})
 			return
 		}
-		if strings.HasSuffix(path, "/access-rules") {
-			json.NewEncoder(w).Encode(v1.AccessRules{AccessRules: []v1.AccessRule{rule}})
+		if strings.HasSuffix(path, "/members") {
+			json.NewEncoder(w).Encode(v1.Members{Members: []v1.Member{member}})
 			return
 		}
-		json.NewEncoder(w).Encode(rule)
+		json.NewEncoder(w).Encode(member)
 	}))
 	defer server.Close()
 	t.Setenv("AVIARY_SPACE", "")
 
-	out, err := run(t, server.URL, "access-rules", "create", "people", "--role", "member", "--claim", "groups", "--value", "a", "--value", "b")
-	if err != nil || path != "/v1/spaces/default/access-rules/people" || unless != "*" || sent.Role != "member" || !slices.Equal(sent.Values, []string{"a", "b"}) || !strings.Contains(out, "a,b") {
+	out, err := run(t, server.URL, "members", "create", "users/ada.kim", "--role", "owner")
+	if err != nil || path != "/v1/spaces/default/members/users/ada.kim" || unless != "*" || sent.Role != "owner" || sent.User != "ada.kim" || sent.Group != "" ||
+		!strings.Contains(out, "users/ada.kim") || !strings.Contains(out, "Ada Kim") {
 		t.Errorf("create: %q, %v, sent %+v to %s unless %q", out, err, sent, path, unless)
 	}
-	if _, err := run(t, server.URL, "--space", "team-a", "access-rules", "update", "people", "--value", "c"); err != nil ||
-		path != "/v1/spaces/team-a/access-rules/people" || as == "" || sent.Role != "member" || !slices.Equal(sent.Values, []string{"c"}) {
+	// Some providers name a group by its path.
+	if _, err := run(t, server.URL, "--space", "team-a", "members", "update", "groups//platform/team-a", "--role", "editor"); err != nil ||
+		path != "/v1/spaces/team-a/members/groups/%2Fplatform%2Fteam-a" || as == "" || sent.Role != "editor" || sent.Group != "/platform/team-a" || sent.User != "" {
 		t.Errorf("update: %v, sent %+v to %s, if it is %q", err, sent, path, as)
 	}
-	// A rule as get shows it, which a resource declares.
-	file := filepath.Join(t.TempDir(), "rule.yaml")
-	if err := os.WriteFile(file, []byte("name: people\nrole: editor\nclaim: groups\nvalues: [leads]\ndeclared: true\n"), 0o600); err != nil {
+	// A member as get shows it, whom a resource declares.
+	file := filepath.Join(t.TempDir(), "member.yaml")
+	if err := os.WriteFile(file, []byte("group: team-a\nrole: editor\ndeclared: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := run(t, server.URL, "access-rules", "create", "copy", "-f", file); err != nil || sent.Name != "copy" || sent.Role != "editor" || strings.Contains(out, "yes") {
-		t.Errorf("create a copy of a declared rule: %q, %v, sent %+v, want it not declared", out, err, sent)
+	if out, err := run(t, server.URL, "members", "create", "users/kai", "-f", file); err != nil || sent.User != "kai" || sent.Group != "" || sent.Role != "editor" || strings.Contains(out, "yes") {
+		t.Errorf("create a copy of a declared member: %q, %v, sent %+v, want it not declared", out, err, sent)
 	}
-	if _, err := run(t, server.URL, "access-rules", "update", "people", "-f", file); err != nil || as == "" || sent.Role != "editor" || !slices.Equal(sent.Values, []string{"leads"}) {
-		t.Errorf("update from a file: %v, sent %+v, if it is %q", err, sent, as)
+	sent = v1.Member{}
+	if _, err := run(t, server.URL, "members", "update", "groups/none", "--role", "user"); err == nil || sent.Role != "" {
+		t.Errorf("update of a member who is not: %v, sent %+v, want an error and no request", err, sent)
 	}
-	sent = v1.AccessRule{}
-	if _, err := run(t, server.URL, "access-rules", "update", "peopel", "-f", file); err == nil || sent.Name != "" {
-		t.Errorf("update of a rule that is not: %v, sent %+v, want an error and no request", err, sent)
+	for _, name := range []string{"ada", "teams/a", "users/", "groups"} {
+		path = ""
+		if _, err := run(t, server.URL, "members", "get", name); err == nil || !strings.Contains(err.Error(), "groups/NAME") || path != "" {
+			t.Errorf("get %q: %v, asked for %q, want how to name a member", name, err, path)
+		}
 	}
-	if out, err := run(t, server.URL, "access-rules", "list"); err != nil || !strings.Contains(out, "people") {
+	if out, err := run(t, server.URL, "members", "list"); err != nil || !strings.Contains(out, "groups/team-a") {
 		t.Errorf("list: %q, %v", out, err)
 	}
-	if out, err := run(t, server.URL, "access-rules", "delete", "people"); err != nil || out != "deleted people\n" {
+	if out, err := run(t, server.URL, "members", "delete", "groups/team-a"); err != nil || out != "deleted groups/team-a\n" {
 		t.Errorf("delete: %q, %v", out, err)
+	}
+}
+
+// The commands for keys write a key once, alone in a table's place, and give one that
+// they make an end.
+func TestKeys(t *testing.T) {
+	const secret = "avk_the-key-itself"
+	kept := v1.Key{
+		ID: "k1", Space: "default", Name: "slack-bot", Role: "user", Agents: []string{"reviewer"},
+		SecretInfo: v1.SecretInfo{Begins: "avk_3fK9", ExpiresAt: new(time.Now().Add(time.Hour).UTC())}, UpdatedAt: time.Unix(1, 0),
+	}
+	var sent v1.Key
+	var rotation v1.KeyRotation
+	var path string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		path = r.URL.RequestURI()
+		answer := kept
+		switch r.Method + " " + r.URL.Path {
+		case "PUT /v1/spaces/default/keys/slack-bot":
+			sent = v1.Key{}
+			json.NewDecoder(r.Body).Decode(&sent)
+			answer = sent
+			if r.Header.Get("If-None-Match") != "" {
+				answer.Secret = secret
+			}
+		case "POST /v1/spaces/default/keys/slack-bot/rotate":
+			rotation = v1.KeyRotation{}
+			json.NewDecoder(r.Body).Decode(&rotation)
+			answer.Secret = secret
+		case "GET /v1/spaces/default/keys", "GET /v1/keys":
+			json.NewEncoder(w).Encode(v1.Keys{Keys: []v1.Key{kept}})
+			return
+		case "DELETE /v1/spaces/default/keys/slack-bot":
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		json.NewEncoder(w).Encode(answer)
+	}))
+	defer server.Close()
+	t.Setenv("AVIARY_SPACE", "")
+	in := func(days int, at *time.Time) bool {
+		return at != nil && time.Until(*at).Round(24*time.Hour) == time.Duration(days)*24*time.Hour
+	}
+
+	command := root()
+	var out, notes bytes.Buffer
+	command.SetOut(&out)
+	command.SetErr(&notes)
+	command.SetArgs([]string{"--server", server.URL, "keys", "create", "slack-bot", "--role", "user", "--agent", "reviewer", "--agent", "triage"})
+	if err := command.Execute(); err != nil || out.String() != secret+"\n" || notes.Len() == 0 {
+		t.Errorf("create writes %q, and next to it %q, %v, want the key alone", out.String(), notes.String(), err)
+	}
+	if sent.Role != "user" || !slices.Equal(sent.Agents, []string{"reviewer", "triage"}) || !in(90, sent.ExpiresAt) {
+		t.Errorf("create sent %+v, want it to expire in 90 days", sent)
+	}
+	if out, err := run(t, server.URL, "keys", "create", "slack-bot", "--role", "editor", "--expires", "never", "-o", "json"); err != nil || sent.ExpiresAt != nil ||
+		!strings.Contains(out, `"secret": "`+secret+`"`) {
+		t.Errorf("create in JSON: %q, %v, sent %+v", out, err, sent)
+	}
+	file := filepath.Join(t.TempDir(), "key.yaml")
+	if err := os.WriteFile(file, []byte("role: user\nmax_active_sessions: 5\nexpires_at: 2099-01-01T00:00:00Z\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, server.URL, "keys", "create", "slack-bot", "-f", file); err != nil || sent.MaxActiveSessions != 5 || sent.ExpiresAt.Year() != 2099 {
+		t.Errorf("create from a file: %v, sent %+v", err, sent)
+	}
+	if _, err := run(t, server.URL, "keys", "create", "slack-bot", "--role", "user", "--expires", "soon"); err == nil || !strings.Contains(err.Error(), "90d") {
+		t.Errorf("create with --expires soon: %v, want what it takes", err)
+	}
+
+	// What an update does not give stays, and an empty name, as of a variable that is not
+	// set, lets no key use all agents.
+	if out, err := run(t, server.URL, "keys", "update", "slack-bot", "--max-active-sessions", "3"); err != nil || sent.MaxActiveSessions != 3 ||
+		!slices.Equal(sent.Agents, kept.Agents) || !sent.ExpiresAt.Equal(*kept.ExpiresAt) || !strings.Contains(out, "avk_3fK9") {
+		t.Errorf("update: %q, %v, sent %+v", out, err, sent)
+	}
+	if _, err := run(t, server.URL, "keys", "update", "slack-bot", "--all-agents"); err != nil || sent.Agents != nil {
+		t.Errorf("update for all agents: %v, sent %+v", err, sent)
+	}
+	// The API refuses an empty list, which the command must not leave out.
+	if err := os.WriteFile(file, []byte("role: user\nagents: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []string{"create", "update"} {
+		sent = v1.Key{}
+		if _, err := run(t, server.URL, "keys", change, "slack-bot", "-f", file); err != nil || sent.Agents == nil {
+			t.Errorf("%s from a file with no agents in its list: %v, sent %+v, want the empty list", change, err, sent)
+		}
+	}
+	for _, change := range []string{"create", "update"} {
+		sent = v1.Key{}
+		if _, err := run(t, server.URL, "keys", change, "slack-bot", "--role", "user", "--agent", ""); err == nil || sent.Role != "" {
+			t.Errorf("%s with an empty agent: %v, sent %+v, want an error and no request", change, err, sent)
+		}
+	}
+	if _, err := run(t, server.URL, "keys", "update", "slack-bot", "--expires", "never"); err == nil {
+		t.Error("an update takes --expires")
+	}
+
+	if out, err := run(t, server.URL, "keys", "rotate", "slack-bot"); err != nil || !strings.HasSuffix(out, secret+"\n") || rotation.EndNow || !in(90, rotation.ExpiresAt) {
+		t.Errorf("rotate: %q, %v, sent %+v", out, err, rotation)
+	}
+	if _, err := run(t, server.URL, "keys", "rotate", "slack-bot", "--end-now", "--expires", "2099-03-31"); err != nil || !rotation.EndNow ||
+		rotation.ExpiresAt.Local().Format(time.DateTime) != "2099-03-31 00:00:00" {
+		t.Errorf("rotate and end now: %v, sent %+v", err, rotation)
+	}
+	// Only how a key begins that was given whole is sent.
+	for _, args := range [][]string{{"list"}, {"get", "slack-bot"}, {"find", "avk_3fK9mVbN8sLrT4wYcE1h"}} {
+		if out, err := run(t, server.URL, append([]string{"keys"}, args...)...); err != nil || !strings.Contains(out, "slack-bot") || !strings.Contains(out, "avk_3fK9") ||
+			!strings.Contains(out, "reviewer") {
+			t.Errorf("keys %v: %q, %v", args, out, err)
+		}
+	}
+	if path != "/v1/keys?limit=20&q=avk_3fK9" {
+		t.Errorf("find asks for %s", path)
+	}
+	if out, err := run(t, server.URL, "keys", "delete", "slack-bot"); err != nil || out != "deleted slack-bot\n" {
+		t.Errorf("delete: %q, %v", out, err)
+	}
+}
+
+// The commands for personal tokens write one once, alone in a table's place, and revoke
+// one's own by its name and anyone's by its ID.
+func TestTokens(t *testing.T) {
+	const secret = "avp_the-token-itself"
+	kept := v1.Token{ID: "t1", Name: "laptop", Role: "user", SecretInfo: v1.SecretInfo{Begins: "avp_Hc4e"}}
+	var sent v1.Token
+	var asked []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		asked = append(asked, r.Method+" "+r.URL.RequestURI())
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/me/tokens":
+			sent = v1.Token{}
+			json.NewDecoder(r.Body).Decode(&sent)
+			made := kept
+			made.Secret = secret
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(made)
+		case "GET /v1/me/tokens":
+			json.NewEncoder(w).Encode(v1.Tokens{Tokens: []v1.Token{kept}})
+		case "GET /v1/tokens":
+			found := kept
+			found.Person, found.Paused = &v1.Principal{Name: "Ada Kim"}, true
+			json.NewEncoder(w).Encode(v1.Tokens{Tokens: []v1.Token{found}})
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+	command := root()
+	var out, notes bytes.Buffer
+	command.SetOut(&out)
+	command.SetErr(&notes)
+	command.SetArgs([]string{"--server", server.URL, "tokens", "create", "laptop"})
+	if err := command.Execute(); err != nil || out.String() != secret+"\n" || notes.Len() == 0 {
+		t.Errorf("create writes %q, and next to it %q, %v, want the token alone", out.String(), notes.String(), err)
+	}
+	if sent.Name != "laptop" || sent.Role != "user" || sent.ExpiresAt == nil || time.Until(*sent.ExpiresAt).Round(24*time.Hour) != 90*24*time.Hour {
+		t.Errorf("create sent %+v, want a user's for 90 days", sent)
+	}
+	for _, test := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"list"}, []string{"laptop", "avp_Hc4e", "never"}},
+		{[]string{"find", "avp_Hc4e"}, []string{"t1", "Ada Kim", "laptop", "paused"}},
+		{[]string{"delete", "laptop"}, []string{"deleted laptop"}},
+		{[]string{"delete", "--id", "t1"}, []string{"deleted t1"}},
+	} {
+		out, err := run(t, server.URL, append([]string{"tokens"}, test.args...)...)
+		if err != nil || slices.ContainsFunc(test.want, func(text string) bool { return !strings.Contains(out, text) }) {
+			t.Errorf("tokens %v: %q, %v, want %v", test.args, out, err, test.want)
+		}
+	}
+	if want := []string{"POST /v1/me/tokens", "GET /v1/me/tokens", "GET /v1/tokens?limit=20&q=avp_Hc4e", "DELETE /v1/me/tokens/laptop", "DELETE /v1/tokens/t1"}; !slices.Equal(asked, want) {
+		t.Errorf("the commands ask for %v, want %v", asked, want)
+	}
+	for _, wrong := range [][]string{
+		{"delete"}, {"delete", "laptop", "--id", "t1"}, {"delete", "laptop", "phone", "--id", "t1"}, {"delete", "laptop", "phone"}, {"create", "laptop", "--expires", "soon"},
+	} {
+		if out, err := run(t, server.URL, append([]string{"tokens"}, wrong...)...); err == nil {
+			t.Errorf("tokens %v: %q, want an error", wrong, out)
+		}
 	}
 }
 
@@ -512,7 +703,8 @@ func TestSigningIn(t *testing.T) {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(v1.Me{
-			Kind: "person", Issuer: "https://idp.example.com", Subject: "alice", Roles: map[string]string{"team-b": "member", "team-a": "editor"},
+			Principal: v1.Principal{Kind: v1.KindPerson, Name: "alice"}, Issuer: "https://idp.example.com", Subject: "a-1", User: "alice.lee", Groups: []string{"leads", "team-a"},
+			Roles: map[string]string{"team-b": "user", "team-a": "editor"},
 		})
 	}))
 	defer server.Close()
@@ -524,7 +716,7 @@ func TestSigningIn(t *testing.T) {
 	t.Setenv("AVIARY_TOKEN_FILE", "")
 	file := filepath.Join(t.TempDir(), "token")
 
-	if out, err := run(t, server.URL, "whoami"); err != nil || last() != "" || !strings.Contains(out, "alice") || !strings.Contains(out, "team-a=editor,team-b=member") {
+	if out, err := run(t, server.URL, "whoami"); err != nil || last() != "" || !strings.Contains(out, "alice") || !strings.Contains(out, "team-a=editor,team-b=user") || !strings.Contains(out, "alice.lee") || !strings.Contains(out, "leads,team-a") {
 		t.Errorf("whoami without a token file: %q, %v, sent %q", out, err, last())
 	}
 	os.WriteFile(file, []byte("first\n"), 0o600)
@@ -538,6 +730,76 @@ func TestSigningIn(t *testing.T) {
 	}
 	if _, err := run(t, server.URL, "--token-file", file+".missing", "whoami"); err == nil {
 		t.Error("a token file that does not exist was taken")
+	}
+}
+
+// Through the cluster of an installation without an identity provider, the command
+// sends its master key, whatever token of another installation's is left in the
+// default file. It does not take the key where people sign in, nor in place of a
+// credential that the person gave.
+func TestTheMasterKey(t *testing.T) {
+	const jwt, key, master = "header.claims.signature", "avk_a-key-that-the-person-has", "avm_the-master-key"
+	var told v1.Auth
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if request.URL.Path == "/v1/auth" {
+			json.NewEncoder(w).Encode(told)
+			return
+		}
+		json.NewEncoder(w).Encode(v1.Me{Principal: v1.Principal{Name: request.Header.Get("Authorization")}})
+	}))
+	defer server.Close()
+	secret := func(context.Context) (string, error) { return master, nil }
+	provider := []v1.Issuer{{Name: "Example", URL: "https://idp.example.com"}}
+	for name, test := range map[string]struct {
+		issuers     []v1.Issuer
+		kept, given string
+		masterKey   func(context.Context) (string, error)
+		want        string
+	}{
+		"through the cluster":                          {masterKey: secret, want: master},
+		"with a token of an identity provider left":    {masterKey: secret, kept: jwt, want: master},
+		"with a key kept":                              {masterKey: secret, kept: key, want: key},
+		"with a token given":                           {masterKey: secret, kept: key, given: jwt, want: jwt},
+		"where people sign in":                         {masterKey: secret, issuers: provider, kept: jwt, want: jwt},
+		"where people sign in, and the person did not": {masterKey: secret, issuers: provider},
+		"at an address":                                {kept: jwt, want: jwt},
+	} {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("AVIARY_TOKEN_FILE", "")
+		told = v1.Auth{Issuers: test.issuers}
+		o := &options{}
+		write := func(file, token string) {
+			if token == "" {
+				return
+			}
+			os.MkdirAll(filepath.Dir(file), 0o700)
+			if err := os.WriteFile(file, []byte(token+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(filepath.Join(home, ".config", "aviary", "token"), test.kept)
+		if test.given != "" {
+			o.tokenFile = filepath.Join(home, "given")
+			write(o.tokenFile, test.given)
+		}
+		sender, err := o.credential(t.Context(), client.New(server.URL, http.DefaultClient), test.masterKey)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		me, err := client.New(server.URL, &http.Client{Transport: sender}).Me(t.Context())
+		if err != nil || strings.TrimPrefix(me.Name, "Bearer ") != test.want {
+			t.Errorf("%s: sent %q, %v, want %q", name, me.Name, err, test.want)
+		}
+	}
+
+	t.Setenv("HOME", t.TempDir())
+	told = v1.Auth{}
+	denied := func(context.Context) (string, error) { return "", errors.New("secrets is forbidden") }
+	if _, err := (&options{}).credential(t.Context(), client.New(server.URL, http.DefaultClient), denied); err == nil ||
+		!strings.Contains(err.Error(), "secrets is forbidden") || !strings.Contains(err.Error(), "--token-file") {
+		t.Errorf("a kubeconfig that may not read the key: %v, want why, and what to do", err)
 	}
 }
 
@@ -556,13 +818,18 @@ func TestLoggingIn(t *testing.T) {
 		sent = append(sent, request.Header.Get("Authorization"))
 		switch request.URL.Path {
 		case "/v1/auth":
-			told := v1.Auth{Issuers: []string{provider.URL}}
+			told := v1.Auth{Issuers: []v1.Issuer{{URL: provider.URL}}}
 			if named {
 				told.CLI = &v1.AuthClient{Issuer: provider.URL, ClientID: idptest.ClientID}
 			}
 			json.NewEncoder(w).Encode(told)
 		case "/v1/me":
-			json.NewEncoder(w).Encode(v1.Me{Kind: "person", Issuer: provider.URL, Subject: "ada", Name: "Ada"})
+			if request.Header.Get("Authorization") == "Bearer avk_revoked" {
+				w.WriteHeader(http.StatusUnauthorized)
+				json.NewEncoder(w).Encode(v1.Error{Code: "unauthenticated", Message: "the key is revoked"})
+				return
+			}
+			json.NewEncoder(w).Encode(v1.Me{Principal: v1.Principal{Kind: v1.KindPerson, Name: "Ada"}, Issuer: provider.URL, Subject: "ada"})
 		}
 	}))
 	defer server.Close()
@@ -596,6 +863,40 @@ func TestLoggingIn(t *testing.T) {
 	}
 	if _, err := run(t, server.URL, "whoami"); err != nil || last() != "" {
 		t.Errorf("whoami after logout: %v, sent %q", err, last())
+	}
+	// A key takes the place of a token and of what renews it, if the API takes the key.
+	if _, err := run(t, server.URL, "login"); err != nil {
+		t.Fatal(err)
+	}
+	with := func(key string) (string, error) {
+		command := root()
+		var out bytes.Buffer
+		command.SetOut(&out)
+		command.SetErr(&out)
+		command.SetIn(strings.NewReader(key + "\n"))
+		command.SetArgs([]string{"--server", server.URL, "login", "--key"})
+		err := command.Execute()
+		return out.String(), err
+	}
+	for _, wrong := range []string{"avk_revoked", ""} {
+		if out, err := with(wrong); err == nil {
+			t.Errorf("login with the key %q: %q, want an error", wrong, out)
+		}
+		if _, err := os.Stat(client.RefreshFile(file)); err != nil {
+			t.Errorf("the token before is gone after a key that was refused: %v", err)
+		}
+	}
+	if out, err := with("avk_a-key"); err != nil || !strings.Contains(out, "Signed in as Ada.") {
+		t.Errorf("login with a key: %q, %v", out, err)
+	}
+	if kept, err := os.ReadFile(file); err != nil || string(kept) != "avk_a-key\n" {
+		t.Errorf("the token file has %q, %v, want the key", kept, err)
+	}
+	if _, err := os.Stat(client.RefreshFile(file)); !os.IsNotExist(err) {
+		t.Errorf("the refresh token of the token before is left: %v", err)
+	}
+	if _, err := run(t, server.URL, "whoami"); err != nil || last() != "Bearer avk_a-key" {
+		t.Errorf("whoami with a key: %v, sent %q", err, last())
 	}
 	mu.Lock()
 	named = false

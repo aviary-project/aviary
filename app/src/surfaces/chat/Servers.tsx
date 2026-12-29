@@ -4,7 +4,7 @@ import { ChevronDown, Plug, Search } from "lucide-react";
 import { useRef, useState } from "react";
 import type { Agent, McpServer, Session } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
-import { actsIn } from "../../shell/roles.ts";
+import { actsIn, editsIn } from "../../shell/roles.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { byName } from "../../ui/lists.ts";
 import menu from "../../ui/menu.module.css";
@@ -33,11 +33,9 @@ export function Servers({
 }) {
   const api = useApi();
   const me = useMe();
-  const role = useSpace()?.role;
+  const of = useSpace();
   const changes =
-    !session.ended_at &&
-    actsIn(me, session) &&
-    (me.kind === "anyone" || me.admin || role === "editor");
+    !session.ended_at && actsIn(me, session) && !!of && editsIn(me, of);
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [find, setFind] = useState("");
@@ -148,14 +146,12 @@ export function Servers({
                   <input
                     ref={field}
                     value={find}
-                    placeholder="Find a server or a tool"
+                    placeholder="Search"
                     onChange={(event) => setFind(event.target.value)}
                   />
                 </label>
                 <div className={styles.list}>
-                  {servers.isPending && (
-                    <p className={styles.note}>Loading the servers</p>
-                  )}
+                  {servers.isPending && <p className={styles.note}>Loading…</p>}
                   {servers.isError && (
                     <p className={styles.note}>{servers.error.message}</p>
                   )}
@@ -204,25 +200,20 @@ export function Servers({
                       type="button"
                       onClick={() => kept(api.serveAgents(session.id))}
                     >
-                      Reset to the agent's
+                      Reset
                     </button>
                   )}
                 </p>
               </>
             ) : (
-              <>
-                <div className={styles.list}>
-                  {on.length === 0 && <p className={styles.note}>None</p>}
-                  {on.map((name) => (
-                    <div key={name} className={styles.row}>
-                      <span className={styles.name}>{name}</span>
-                    </div>
-                  ))}
-                </div>
-                <p className={styles.foot}>
-                  The editors of the space change these
-                </p>
-              </>
+              <div className={styles.list}>
+                {on.length === 0 && <p className={styles.note}>None</p>}
+                {on.map((name) => (
+                  <div key={name} className={styles.row}>
+                    <span className={styles.name}>{name}</span>
+                  </div>
+                ))}
+              </div>
             )}
           </Popover.Popup>
         </Popover.Positioner>

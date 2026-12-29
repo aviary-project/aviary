@@ -28,8 +28,6 @@ import (
 	"time"
 
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	credprovider "go.ate.dev/substrate/api/credprovider/v1"
 	"google.golang.org/grpc"
 	grpccredentials "google.golang.org/grpc/credentials"
@@ -87,6 +85,7 @@ const (
 	sandboxLocalhost   = "AVIARY_SANDBOX_LOCALHOST"
 	sandboxIdle        = "AVIARY_SANDBOX_IDLE_SECONDS"
 	sandboxRetention   = "AVIARY_SANDBOX_RETENTION_SECONDS"
+	auditRetention     = "AVIARY_AUDIT_RETENTION_SECONDS"
 	sandboxAPI         = "AVIARY_SANDBOX_API_URL"
 	substrateAPI       = "AVIARY_SUBSTRATE_API"
 	substrateAuthority = "AVIARY_SUBSTRATE_AUTHORITY"
@@ -97,12 +96,14 @@ const (
 	substrateIdentity  = "AVIARY_SUBSTRATE_IDENTITY_FILE"
 	egressGateway      = "AVIARY_SUBSTRATE_EGRESS_GATEWAY"
 	actorIssuer        = "AVIARY_SUBSTRATE_ACTOR_ISSUER"
+	masterKeys         = "AVIARY_MASTER_KEYS"
 	authIssuers        = "AVIARY_AUTH_ISSUERS"
 	authAdmins         = "AVIARY_AUTH_ADMINS"
+	authSignIn         = "AVIARY_AUTH_SIGN_IN_SECONDS"
+	personalTokens     = "AVIARY_AUTH_PERSONAL_TOKENS"
 	authCLI            = "AVIARY_AUTH_CLI"
 	spacesEditable     = "AVIARY_SPACES_EDITABLE"
 	userTokenHosts     = "AVIARY_AUTH_USER_TOKEN_HOSTS"
-	authNameClaim      = "AVIARY_AUTH_NAME_CLAIM"
 	encryptionKeys     = "AVIARY_ENCRYPTION_KEYS"
 	encryptionKey      = "AVIARY_ENCRYPTION_KEY"
 	actorKeys          = "AVIARY_SUBSTRATE_ACTOR_KEYS"
@@ -167,8 +168,12 @@ func containerMemory() {
 // given version, up or down. Serving does not migrate: an installation runs
 // "migrate" before it starts the Supervisors. With the argument
 // "state-metrics", it instead serves the state metrics of the installation
-// until ctx is done.
+// until ctx is done, and with "master-key" it makes the installation's master key
+// unless there is one.
 func Run(ctx context.Context, args []string) error {
+	if len(args) == 1 && args[0] == "master-key" {
+		return createMasterKey(ctx)
+	}
 	database, err := env(databaseURL)
 	if err != nil {
 		return err
@@ -180,17 +185,11 @@ func Run(ctx context.Context, args []string) error {
 			return serve(ctx, stop, database)
 		})
 	case len(args) == 1 && args[0] == "migrate":
-		if err := reachable(ctx, database); err != nil {
-			return err
-		}
 		return store.Migrate(ctx, database)
 	case len(args) == 2 && args[0] == "migrate":
 		version, err := strconv.ParseInt(args[1], 10, 64)
 		if err != nil {
 			return fmt.Errorf("invalid schema version %q", args[1])
-		}
-		if err := reachable(ctx, database); err != nil {
-			return err
 		}
 		return store.MigrateTo(ctx, database, version)
 	case len(args) == 1 && args[0] == "state-metrics":
@@ -198,36 +197,7 @@ func Run(ctx context.Context, args []string) error {
 			return serveState(ctx, stop, database)
 		})
 	}
-	return errors.New("usage: aviary-supervisor [migrate [<version>] | state-metrics]")
-}
-
-// databasePatience is how long a migration waits for the database to accept
-// connections: an installation may start its database with the Supervisors.
-// It is a variable for tests.
-var databasePatience = 5 * time.Minute
-
-// reachable waits until the database at address accepts connections, or
-// until databasePatience has passed.
-func reachable(ctx context.Context, address string) error {
-	ctx, cancel := context.WithTimeout(ctx, databasePatience)
-	defer cancel()
-	// The address can have settings of the pool, which PostgreSQL refuses.
-	config, err := pgxpool.ParseConfig(address)
-	if err != nil {
-		return fmt.Errorf("read the database's address: %w", err)
-	}
-	for {
-		connection, err := pgx.ConnectConfig(ctx, config.ConnConfig)
-		if err == nil {
-			return connection.Close(ctx)
-		}
-		slog.InfoContext(ctx, "waiting for the database", "error", err)
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("connect to database: %w", err)
-		case <-time.After(2 * time.Second):
-		}
-	}
+	return errors.New("usage: aviary-supervisor [migrate [<version>] | state-metrics | master-key]")
 }
 
 // serveState serves the state metrics, which need the database and the names
@@ -339,7 +309,23 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 	if err != nil {
 		return err
 	}
+	keysOfAdmin, err := env(masterKeys)
+	if err != nil {
+		return err
+	}
+	master, err := auth.LoadMasterKeys(keysOfAdmin)
+	if err != nil {
+		return err
+	}
 	people, admins, err := signIn()
+	if err != nil {
+		return err
+	}
+	signedInFor, err := duration(authSignIn, 1, "a positive number of seconds")
+	if err != nil {
+		return err
+	}
+	takesTokens, err := boolean(personalTokens, true)
 	if err != nil {
 		return err
 	}
@@ -371,13 +357,9 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 		on.gateway.Close()
 		return err
 	}
-	// The claim of the callers' names.
-	nameClaim := os.Getenv(authNameClaim)
-	if nameClaim == "" {
-		nameClaim = "preferred_username"
-	}
 	callers := api.Callers{
-		Sandboxes: tokens, People: people, Admins: admins, NameClaim: nameClaim, CLI: cli,
+		Master: master, Sandboxes: tokens, People: people, Admins: admins, SignedInFor: signedInFor,
+		PersonalTokens: takesTokens, CLI: cli,
 	}
 	return serveOn(ctx, stop, on, st, ev, client, config, address, secured, callers, making, keys, outbound.Client(config.Localhost))
 }
@@ -398,12 +380,12 @@ func encryption() (*secret.Keys, error) {
 
 // signIn reads how callers sign in: the identity providers whose tokens the
 // API takes, as a JSON array such as [{"url": "https://idp.example.com",
-// "audiences": ["aviary"]}], and the rules that match the installation's
-// administrators, such as [{"claim": "groups", "values": ["aviary-admins"]}].
-// Without identity providers, callers do not sign in.
-func signIn() (*auth.People, []auth.Rule, error) {
+// "audiences": ["aviary"]}], and who of their users administers the installation,
+// such as {"users": ["ada.kim"], "groups": ["aviary-admins"]}, whom it returns by
+// the names of members. Without identity providers, callers do not sign in.
+func signIn() (*auth.People, []string, error) {
 	var issuers []auth.Issuer
-	var admins []auth.Rule
+	var admins struct{ Users, Groups []string }
 	for name, into := range map[string]any{authIssuers: &issuers, authAdmins: &admins} {
 		if value := os.Getenv(name); value != "" {
 			decoder := json.NewDecoder(strings.NewReader(value))
@@ -420,7 +402,14 @@ func signIn() (*auth.People, []auth.Rule, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", authIssuers, err)
 	}
-	return people, admins, nil
+	var named []string
+	for _, user := range admins.Users {
+		named = append(named, v1.Users+strings.ToLower(user))
+	}
+	for _, group := range admins.Groups {
+		named = append(named, v1.Groups+group)
+	}
+	return people, named, nil
 }
 
 // cliClient reads the client of one of the issuers of people with which
@@ -496,6 +485,7 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	address string, secured *tls.Config, callers api.Callers, making spaceSettings, keys *secret.Keys, reach *http.Client) error {
 	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
 	m.DatabaseWait(st.DatabaseWait)
+	config.MayStart = api.MayStart(st, callers)
 	dr := driver.New(config, sandboxes, st, ev, m)
 	registry := spaces.New(st, sandboxes, dr, spacesEvery)
 	rules := spaces.Rules{
@@ -775,6 +765,7 @@ func driverConfig() (driver.Config, error) {
 	}{
 		{sandboxIdle, &config.Idle, 0, "a number of seconds, or 0 to keep idle sandboxes awake until another sandbox needs their room"},
 		{sandboxRetention, &config.Retention, 0, "a number of seconds, or 0 to keep sandboxes until their session ends"},
+		{auditRetention, &config.AuditRetention, 0, "a number of seconds, or 0 to keep the audit log for good"},
 		{maxQueueWait, &config.MaxQueueWait, 0, "a number of seconds, or 0 for no limit"},
 		{maxStartup, &config.MaxStartup, 0, "a number of seconds, or 0 for no limit"},
 		{maxTurn, &config.MaxTurn, 0, "a number of seconds, or 0 for no limit"},

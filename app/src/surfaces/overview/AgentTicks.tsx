@@ -34,7 +34,7 @@ type Order = "requests" | "failed" | "tokens" | "recent" | "open";
 // note says when that was which was asked.
 const columns = (note: string): Column<Order>[] => [
   { name: "Agent" },
-  { name: "Latest sessions", note: "Up to 20, the newest on the right" },
+  { name: "Latest sessions", note: "Newest on the right" },
   { name: "Open", number: true, order: "open" },
   { name: "Requests", number: true, order: "requests", note },
   { name: "Failed", number: true, order: "failed", note },
@@ -46,9 +46,6 @@ const columns = (note: string): Column<Order>[] => [
 const tickOf = ({ status, needs_response }: SessionSummary) =>
   status !== "waiting" ? status : needs_response ? "needs" : "waits";
 
-const opened = ({ agent, stats }: Counted) =>
-  stats?.open ?? agent.open_sessions ?? 0;
-
 // The agents of the space, each with its latest sessions and what was
 // asked of it in the period: those that need the person first, unless the
 // person puts them in another order.
@@ -59,7 +56,7 @@ export function AgentTicks({ rows }: { rows: Counted[] }) {
     ? rows
     : rows.toSorted((a, b) =>
         order === "open"
-          ? opened(b) - opened(a)
+          ? (b.stats?.open ?? 0) - (a.stats?.open ?? 0)
           : orderedBy(b, order) - orderedBy(a, order),
       );
   // The legend names what is drawn.
@@ -99,7 +96,7 @@ export function AgentTicks({ rows }: { rows: Counted[] }) {
 
 function AgentRow({ row }: { row: Counted }) {
   const { agent, stats, asked, sessions } = row;
-  const open = opened(row);
+  const open = stats?.open;
   const tokens = fresh(asked?.usage);
   const recent = sessions.toReversed();
   const active = stats?.last_active_at ?? sessions[0]?.active_at;
@@ -159,8 +156,11 @@ function AgentRow({ row }: { row: Counted }) {
           })}
         </span>
       </span>
-      <span {...number(open)} aria-label={`${open} open sessions`}>
-        {open.toLocaleString("en-US")}
+      <span
+        {...number(open)}
+        aria-label={open === undefined ? undefined : `${open} open sessions`}
+      >
+        {open?.toLocaleString("en-US") ?? "—"}
       </span>
       <span {...number(asked?.requests)}>
         {asked?.requests.toLocaleString("en-US") ?? "—"}

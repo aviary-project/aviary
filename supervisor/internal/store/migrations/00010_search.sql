@@ -16,15 +16,14 @@ $$;
 create index sessions_title_search on sessions using gin (aviary_search_keys(lower(title)))
     with (gin_pending_list_limit = 128);
 create index sessions_title_active on sessions (active_at, id) where title <> '';
-create index sessions_title_owner_active on sessions (owner_subject, owner_issuer, active_at, id)
-    where owner_subject is not null and title <> '';
+create index sessions_title_owner_active on sessions (owner_id, active_at, id) where title <> '';
 create index agents_name_search on agents using gin (aviary_search_keys(searched));
-create index people_name_search on people using gin (aviary_search_keys(lower(name)));
+create index principals_name_search on principals using gin (aviary_search_keys(lower(name)));
 create index sessions_id_suffix on sessions (reverse(id::text) text_pattern_ops);
 
 -- +goose Down
 drop index sessions_id_suffix;
-drop index people_name_search;
+drop index principals_name_search;
 drop index agents_name_search;
 drop index sessions_title_owner_active;
 drop index sessions_title_active;

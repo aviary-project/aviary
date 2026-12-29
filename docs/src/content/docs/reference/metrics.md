@@ -40,6 +40,7 @@ Each Supervisor also serves Go runtime and process metrics.
 | --- | --- | --- | --- |
 | `aviary_open_connections` | Gauge | | Requests that this Supervisor [holds open](./api/overview.md#concurrent-requests): event streams, terminals, file transfers, calls that wait for their task and requests that wait for a sandbox. |
 | `aviary_requests_refused_total` | Counter | | Requests refused with [`request_busy`](./api/overview.md#errors). |
+| `aviary_auth_refused_total` | Counter | `reason` | Requests refused with [`unauthenticated`](./api/overview.md#errors): for a `missing` credential, a refused `token` of an identity provider, a `key` or a personal token that is unknown, expired, revoked or paused, an `app_key` that [the app](../operate/sign-in.md#the-app) added though people sign in, or a refused `sandbox_token` of an agent. |
 | `aviary_database_wait_seconds_total` | Counter | | Time for which requests and the Supervisor's own work have waited for a [connection to the database](../operate/capacity.md#the-supervisors). |
 
 ## State

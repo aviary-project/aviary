@@ -90,8 +90,7 @@ create table session_work (
     stop_reason text,
     started_at timestamptz not null default now(),
     ended_at timestamptz,
-    cancel_issuer text,
-    cancel_subject text,
+    cancelled_by uuid,
     cancel_at timestamptz,
     confirm_by timestamptz,
 
@@ -129,6 +128,7 @@ create table session_questions (
     description text,
     option_id text,
     answered_at timestamptz,
+    answered_by uuid references principals (id),
     confirm_by timestamptz,
     outcome text,
     primary key (session_id, stream_id, request_seq)

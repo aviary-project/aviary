@@ -165,7 +165,6 @@ function Sample({ settings }: { settings: Settings }) {
           </div>
         </div>
       </div>
-      <p>Changes are saved on this device.</p>
     </section>
   );
 }

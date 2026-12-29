@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store/internal/db"
 )
 
@@ -31,8 +33,8 @@ func (s *Store) SessionAgentIDs(ctx context.Context, space uuid.UUID, selected [
 
 // Listing asks for a page of sessions.
 type Listing struct {
-	// Owner, if not zero, lists only the owner's sessions.
-	Owner Person
+	// Mine lists only the viewer's own sessions.
+	Mine bool
 	// Ended, if not nil, lists only the sessions that have ended, or only
 	// those that have not.
 	Ended *bool
@@ -43,8 +45,6 @@ type Listing struct {
 	Search string
 	// Statuses, if given, lists open sessions in any of these states.
 	Statuses []string
-	// Ownerless restricts a status listing to sessions opened without sign-in.
-	Ownerless bool
 	// Order is NewestFirst unless set.
 	Order Order
 	// Before is the ID of the last session of the page before, and BeforeAt
@@ -77,17 +77,20 @@ const (
 // endOfTime comes after every time that a session was active.
 var endOfTime = time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
 
-// Sessions returns a page of the sessions of the agents, as listing asks.
-func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listing) ([]Session, error) {
+// Sessions returns a page of the sessions of the agents that the viewer sees, as
+// listing asks.
+func (s *Store) Sessions(ctx context.Context, viewer Viewer, agents []uuid.UUID, listing Listing) ([]Session, error) {
 	longest := listing.Order == LongestWaitingFirst
 	if (longest || len(listing.Statuses) > 0) && listing.Ended != nil && *listing.Ended {
 		return []Session{}, nil
 	}
+	owner := viewer.whose(listing.Mine)
+	agents = viewer.among(agents)
 	switch listing.Order {
 	case LongestWaitingFirst:
-		return s.waitingSessions(ctx, agents, listing)
+		return s.waitingSessions(ctx, owner, agents, listing)
 	case MostTokensFirst, LongestInactiveFirst:
-		return s.sortedSessions(ctx, agents, listing)
+		return s.sortedSessions(ctx, owner, agents, listing)
 	}
 	active := listing.Order == LatestActiveFirst
 	before := listing.Before
@@ -99,10 +102,9 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 		activeBefore, before = endOfTime, uuid.Max
 	}
 	count := int32(listing.Limit)
-	issuer, subject := listing.Owner.nullable()
 	var rows []db.Session
 	var err error
-	switch owned := !listing.Owner.IsZero(); {
+	switch owned := owner != nil; {
 	case listing.Search != "" && len(listing.Statuses) == 0:
 		// Keep matching names and titles even for a complete UUID. Other
 		// formats accepted by uuid.Parse are not suffixes of a session ID.
@@ -111,28 +113,28 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 			fullID = &id
 		}
 		rows, err = s.queries.FindSessions(ctx, db.FindSessionsParams{
-			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Ended: listing.Ended, Called: listing.Called,
+			AgentIds: agents, OwnerID: owner, Ended: listing.Ended, Called: listing.Called,
 			Search: listing.Search, FullID: fullID,
 			Active: active, ActiveBefore: activeBefore, Before: before, Count: count,
 		})
 	case len(listing.Statuses) > 0:
 		rows, err = s.queries.ListSessionsByStatus(ctx, db.ListSessionsByStatusParams{
-			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Called: listing.Called,
-			Statuses: listing.Statuses, Ownerless: listing.Ownerless, Search: listing.Search,
+			AgentIds: agents, OwnerID: owner, Called: listing.Called,
+			Statuses: listing.Statuses, Search: listing.Search,
 			Active: active, ActiveBefore: activeBefore, Before: before, Count: count,
 		})
 	case listing.Ended != nil && !*listing.Ended && active:
 		rows, err = s.queries.ListOpenActiveSessions(ctx, db.ListOpenActiveSessionsParams{
-			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Called: listing.Called,
+			AgentIds: agents, OwnerID: owner, Called: listing.Called,
 			ActiveBefore: activeBefore, Before: before, Count: count,
 		})
 	case listing.Ended != nil && !*listing.Ended:
 		rows, err = s.queries.ListOpenSessions(ctx, db.ListOpenSessionsParams{
-			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Called: listing.Called, Before: before, Count: count,
+			AgentIds: agents, OwnerID: owner, Called: listing.Called, Before: before, Count: count,
 		})
 	case listing.Ended != nil && active && owned:
 		rows, err = s.queries.ListOwnedEndedActiveSessions(ctx, db.ListOwnedEndedActiveSessionsParams{
-			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Called: listing.Called,
+			AgentIds: agents, OwnerID: *owner, Called: listing.Called,
 			ActiveBefore: activeBefore, Before: before, Count: count,
 		})
 	case listing.Ended != nil && active:
@@ -141,13 +143,13 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 		})
 	case listing.Ended != nil && owned:
 		rows, err = s.queries.ListOwnedEndedSessions(ctx, db.ListOwnedEndedSessionsParams{
-			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Called: listing.Called, Before: before, Count: count,
+			AgentIds: agents, OwnerID: *owner, Called: listing.Called, Before: before, Count: count,
 		})
 	case listing.Ended != nil:
 		rows, err = s.queries.ListEndedSessions(ctx, db.ListEndedSessionsParams{AgentIds: agents, Called: listing.Called, Before: before, Count: count})
 	case active && owned:
 		rows, err = s.queries.ListOwnedActiveSessions(ctx, db.ListOwnedActiveSessionsParams{
-			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Called: listing.Called,
+			AgentIds: agents, OwnerID: *owner, Called: listing.Called,
 			ActiveBefore: activeBefore, Before: before, Count: count,
 		})
 	case active:
@@ -156,7 +158,7 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 		})
 	case owned:
 		rows, err = s.queries.ListOwnedSessions(ctx, db.ListOwnedSessionsParams{
-			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Called: listing.Called, Before: before, Count: count,
+			AgentIds: agents, OwnerID: *owner, Called: listing.Called, Before: before, Count: count,
 		})
 	default:
 		rows, err = s.queries.ListSessions(ctx, db.ListSessionsParams{AgentIds: agents, Called: listing.Called, Before: before, Count: count})
@@ -167,10 +169,9 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 	return sessionsFrom(rows), nil
 }
 
-func (s *Store) waitingSessions(ctx context.Context, agents []uuid.UUID, listing Listing) ([]Session, error) {
-	issuer, subject := listing.Owner.nullable()
+func (s *Store) waitingSessions(ctx context.Context, owner *uuid.UUID, agents []uuid.UUID, listing Listing) ([]Session, error) {
 	rows, err := s.queries.ListWaitingSessions(ctx, db.ListWaitingSessionsParams{
-		AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Called: listing.Called, Ownerless: listing.Ownerless, Search: listing.Search,
+		AgentIds: agents, OwnerID: owner, Called: listing.Called, Search: listing.Search,
 		WaitingAfter: listing.BeforeAt, After: listing.Before, Count: int32(listing.Limit),
 	})
 	if err != nil {
@@ -184,17 +185,16 @@ func (s *Store) waitingSessions(ctx context.Context, agents []uuid.UUID, listing
 	return sessions, nil
 }
 
-func (s *Store) sortedSessions(ctx context.Context, agents []uuid.UUID, listing Listing) ([]Session, error) {
-	issuer, subject := listing.Owner.nullable()
+func (s *Store) sortedSessions(ctx context.Context, owner *uuid.UUID, agents []uuid.UUID, listing Listing) ([]Session, error) {
 	byTokens := listing.Order == MostTokensFirst
 	tokens, cursor := listing.BeforeTokens, listing.Before
 	if byTokens && cursor == uuid.Nil {
 		tokens, cursor = math.MaxInt64, uuid.Max
 	}
 	rows, err := s.queries.ListSortedSessions(ctx, db.ListSortedSessionsParams{
-		AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Called: listing.Called,
+		AgentIds: agents, OwnerID: owner, Called: listing.Called,
 		Open: listing.Ended == nil || !*listing.Ended, Ended: len(listing.Statuses) == 0 && (listing.Ended == nil || *listing.Ended),
-		Statuses: listing.Statuses, Ownerless: listing.Ownerless, Search: listing.Search,
+		Statuses: listing.Statuses, Search: listing.Search,
 		ByTokens: byTokens, TokensBefore: tokens, ActiveAfter: listing.BeforeAt, CursorID: cursor, Count: int32(listing.Limit),
 	})
 	if err != nil {
@@ -203,21 +203,20 @@ func (s *Store) sortedSessions(ctx context.Context, agents []uuid.UUID, listing 
 	return sessionsFrom(rows), nil
 }
 
-// SpaceSessions returns those of the sessions that are of agents of the
-// space, deleted ones too, newest first.
-func (s *Store) SpaceSessions(ctx context.Context, space uuid.UUID, ids []uuid.UUID) ([]Session, error) {
+// SpaceSessions returns those of the sessions that the viewer sees and that are of
+// agents of the space, deleted ones too, newest first.
+func (s *Store) SpaceSessions(ctx context.Context, viewer Viewer, space uuid.UUID, ids []uuid.UUID) ([]Session, error) {
 	rows, err := s.queries.SpaceSessions(ctx, db.SpaceSessionsParams{Ids: ids, SpaceID: space})
 	if err != nil {
 		return nil, err
 	}
-	return sessionsFrom(rows), nil
+	return slices.DeleteFunc(sessionsFrom(rows), func(session Session) bool { return !viewer.Sees(session) }), nil
 }
 
-// StatsScope restricts the counts to the selected agents and, with Mine,
-// the caller's sessions. With Since, they include what was asked from then
-// until Until, or until now. Starts, of which Since is the first, divide that.
+// StatsScope restricts the counts, with Mine, to the viewer's own sessions. With Since,
+// they include what was asked from then until Until, or until now. Starts, of which
+// Since is the first, divide that.
 type StatsScope struct {
-	Caller       Person
 	Mine         bool
 	Since, Until *time.Time
 	Starts       []time.Time
@@ -226,10 +225,11 @@ type StatsScope struct {
 // RecentSession is the part of a session shown in an agent's history strip.
 type RecentSession db.RecentSessionsRow
 
-func (s *Store) RecentSessions(ctx context.Context, agents []uuid.UUID, scope StatsScope, perAgent int) ([]RecentSession, error) {
+// RecentSessions returns the latest active of the sessions of each agent that the viewer
+// sees.
+func (s *Store) RecentSessions(ctx context.Context, viewer Viewer, agents []uuid.UUID, scope StatsScope, perAgent int) ([]RecentSession, error) {
 	rows, err := s.queries.RecentSessions(ctx, db.RecentSessionsParams{
-		AgentIds: agents, Mine: scope.Mine,
-		Issuer: scope.Caller.Issuer, Subject: scope.Caller.Subject, PerAgent: int32(perAgent),
+		AgentIds: viewer.among(agents), Mine: viewer.whose(scope.Mine) != nil, Caller: viewer.Owner, PerAgent: int32(perAgent),
 	})
 	if err != nil {
 		return nil, err
@@ -259,7 +259,11 @@ type AgentStats struct {
 // time took. Used reports that any of them told it.
 type RequestStats db.RequestStatsRow
 
-func (s *Store) SessionStats(ctx context.Context, agents []uuid.UUID, scope StatsScope) (Stats, error) {
+// SessionStats counts the sessions of the agents that the viewer sees, and what they used
+// in a period.
+func (s *Store) SessionStats(ctx context.Context, viewer Viewer, agents []uuid.UUID, scope StatsScope) (Stats, error) {
+	agents = viewer.among(agents)
+	mine := viewer.whose(scope.Mine) != nil
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return Stats{}, err
@@ -267,8 +271,7 @@ func (s *Store) SessionStats(ctx context.Context, agents []uuid.UUID, scope Stat
 	defer tx.Rollback(ctx)
 	q := s.queries.WithTx(tx)
 	rows, err := q.SessionStats(ctx, db.SessionStatsParams{
-		AgentIds: agents, Mine: scope.Mine,
-		Issuer: scope.Caller.Issuer, Subject: scope.Caller.Subject,
+		AgentIds: agents, Mine: mine, Caller: viewer.Owner,
 		Since: scope.Since, Until: scope.Until,
 	})
 	if err != nil {
@@ -292,8 +295,7 @@ func (s *Store) SessionStats(ctx context.Context, agents []uuid.UUID, scope Stat
 		until = *scope.Until
 	}
 	asked, err := q.RequestStats(ctx, db.RequestStatsParams{
-		AgentIds: agents, Mine: scope.Mine,
-		Issuer: scope.Caller.Issuer, Subject: scope.Caller.Subject,
+		AgentIds: agents, Mine: mine, Caller: viewer.Owner,
 		Since: *scope.Since, Until: until, Starts: scope.Starts,
 	})
 	if err != nil {
@@ -331,32 +333,30 @@ func (s *Store) ExpireSession(ctx context.Context, id uuid.UUID, lastActive time
 }
 
 func (s *Store) endSession(ctx context.Context, id uuid.UUID, reason string, lastActive *time.Time) (Session, error) {
-	tx, err := s.pool.Begin(ctx)
+	var row db.Session
+	err := s.audited(ctx, func(_ pgx.Tx, trail *trail) (err error) {
+		// Lock the session before checking its turns, so that a concurrent
+		// message either has added its turn or finds the session ended.
+		row, err = trail.queries.LockSession(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil || row.EndedAt != nil || lastActive != nil && row.ActiveAt.After(*lastActive) {
+			return err
+		}
+		row, err = trail.queries.EndSession(ctx, db.EndSessionParams{ID: id, Reason: reason})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrSessionBusy
+		}
+		if err != nil || reason != "" {
+			return err
+		}
+		return trail.did(ctx, v1.AuditEnd, id)
+	})
 	if err != nil {
 		return Session{}, err
 	}
-	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
-	// Lock the session before checking its turns, so that a concurrent
-	// message either has added its turn or finds the session ended.
-	row, err := queries.LockSession(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Session{}, ErrNotFound
-	}
-	if err != nil {
-		return Session{}, err
-	}
-	if row.EndedAt != nil || lastActive != nil && row.ActiveAt.After(*lastActive) {
-		return sessionFrom(row), nil
-	}
-	row, err = queries.EndSession(ctx, db.EndSessionParams{ID: id, Reason: reason})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Session{}, ErrSessionBusy
-	}
-	if err != nil {
-		return Session{}, err
-	}
-	return sessionFrom(row), tx.Commit(ctx)
+	return sessionFrom(row), nil
 }
 
 // SessionInactiveBefore reports whether, just before turn seq, the session
@@ -369,31 +369,31 @@ func (s *Store) SessionInactiveBefore(ctx context.Context, id uuid.UUID, seq int
 // external resources for deletion in the same transaction. Sessions that
 // its agent opened stay, without it as their parent or root.
 func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
-	row, err := queries.LockSession(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if row.EndedAt == nil {
-		return ErrSessionOpen
-	}
-	for _, remove := range []func(context.Context, uuid.UUID) error{
-		queries.DetachSessions, queries.DeleteSessionFiles, queries.DeleteSessionItems,
-		queries.DeleteSessionMessages, queries.DeleteSessionTurns, queries.DeleteSession,
-	} {
-		if err := remove(ctx, id); err != nil {
+	return s.audited(ctx, func(_ pgx.Tx, trail *trail) error {
+		queries := trail.queries
+		row, err := queries.LockSession(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
 			return err
 		}
-	}
-	return tx.Commit(ctx)
+		if row.EndedAt == nil {
+			return ErrSessionOpen
+		}
+		if err := trail.did(ctx, v1.AuditDelete, id); err != nil {
+			return err
+		}
+		for _, remove := range []func(context.Context, uuid.UUID) error{
+			queries.DetachSessions, queries.DeleteSessionFiles, queries.DeleteSessionItems,
+			queries.DeleteSessionMessages, queries.DeleteSessionTurns, queries.DeleteSession,
+		} {
+			if err := remove(ctx, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // SessionCleanup identifies a file or sandbox to remove.
@@ -612,18 +612,18 @@ type IdleSandbox struct {
 // A pending answer, replay or stop still needs the sandbox.
 // A sandbox that UseSandbox records in use is not idle until its use ends.
 func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, error) {
-	return s.idleSandboxes(ctx, limit, false, Person{})
+	return s.idleSandboxes(ctx, limit, false, uuid.Nil)
 }
 
-// ReclaimableSandboxes also includes awake sandboxes whose signed-in
-// sender is queued but has no placement reservation. With a sender, only
-// that sender's idle waits can free one of their places.
-func (s *Store) ReclaimableSandboxes(ctx context.Context, limit int, sender Person) ([]IdleSandbox, error) {
+// ReclaimableSandboxes also includes awake sandboxes whose limited sender is
+// queued but has no placement reservation. With a sender other than uuid.Nil,
+// only that sender's idle waits can free one of their places.
+func (s *Store) ReclaimableSandboxes(ctx context.Context, limit int, sender uuid.UUID) ([]IdleSandbox, error) {
 	return s.idleSandboxes(ctx, limit, true, sender)
 }
 
-func (s *Store) idleSandboxes(ctx context.Context, limit int, pressure bool, sender Person) ([]IdleSandbox, error) {
-	rows, err := s.queries.IdleSandboxes(ctx, db.IdleSandboxesParams{Max: int32(limit), Pressure: pressure, Issuer: sender.Issuer, Subject: sender.Subject})
+func (s *Store) idleSandboxes(ctx context.Context, limit int, pressure bool, sender uuid.UUID) ([]IdleSandbox, error) {
+	rows, err := s.queries.IdleSandboxes(ctx, db.IdleSandboxesParams{Max: int32(limit), Pressure: pressure, SenderID: optionalID(sender), Unlimited: Admin.ID})
 	if err != nil {
 		return nil, err
 	}
@@ -645,6 +645,7 @@ func sessionsFrom(rows []db.Session) []Session {
 func sessionFrom(row db.Session) Session {
 	session := Session{
 		ID: row.ID, AgentID: row.AgentID, Title: row.Title, CreatedAt: row.CreatedAt, ActiveAt: row.ActiveAt, EndedAt: row.EndedAt,
+		Owner: row.OwnerID,
 		Usage: Usage{
 			TotalTokens: row.TotalTokens, InputTokens: row.InputTokens, OutputTokens: row.OutputTokens,
 			ThoughtTokens: row.ThoughtTokens, CachedReadTokens: row.CachedReadTokens, CachedWriteTokens: row.CachedWriteTokens,
@@ -668,13 +669,12 @@ func sessionFrom(row db.Session) Session {
 		session.Root = *row.RootID
 	}
 	session.Depth = int(row.Depth)
-	session.Owner = storedPerson(row.OwnerIssuer, row.OwnerSubject)
 	return session
 }
 
 // UseSandbox reserves an actor for workspace use unless a suspension won.
 func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, uid string, used time.Duration) (bool, error) {
-	token, err := s.ReserveWorkspace(ctx, Person{}, sessionID, uid, 0, used)
+	token, err := s.ReserveWorkspace(ctx, Admin.ID, sessionID, uid, 0, used)
 	return token != uuid.Nil, err
 }
 
@@ -704,7 +704,7 @@ func (s *Store) beginSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid 
 	} else if err != nil {
 		return time.Time{}, err
 	}
-	until, err := q.BeginSandboxSleep(ctx, db.BeginSandboxSleepParams{ID: sessionID, Uid: uid, Seconds: lease.Seconds(), Pressure: pressure})
+	until, err := q.BeginSandboxSleep(ctx, db.BeginSandboxSleepParams{ID: sessionID, Uid: uid, Seconds: lease.Seconds(), Pressure: pressure, Unlimited: Admin.ID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil
 	}

@@ -28,6 +28,11 @@
     margin-left: 3px;
   }
 
+  /* Without a space nothing stands before the first link. */
+  & > nav:first-child > span:first-child::before {
+    content: none;
+  }
+
   & > nav a {
     overflow: hidden;
     color: var(--ink-3);

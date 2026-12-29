@@ -25,7 +25,8 @@ import { Icon } from "../ui/Icon.tsx";
 import { IconButton } from "../ui/IconButton.tsx";
 import { Tile } from "../ui/Logo.tsx";
 import { type Place, useNearSpace, usePlace, useVisited } from "./places.ts";
-import { useApi, useSpace } from "./queries.ts";
+import { useApi, useMe, useSpace, useSpaces } from "./queries.ts";
+import { editsIn } from "./roles.ts";
 import styles from "./Rail.module.css";
 import { useSettings } from "./settings.ts";
 import { Who } from "./Who.tsx";
@@ -42,6 +43,8 @@ export function Places({
   onChat?: () => void;
 }) {
   const at = usePlace();
+  const me = useMe();
+  const found = useSpaces().find(({ name }) => name === space);
   const { chats } = useVisited();
   const router = useRouter();
   const waiting = useResponseCount(
@@ -85,13 +88,14 @@ export function Places({
       History,
       linkOptions({ to: "/s/$space/sessions", params }),
     ],
-    [
+  ];
+  if (found && editsIn(me, found))
+    places.push([
       "connections",
       "Connections",
       Plug,
       linkOptions({ to: "/s/$space/manage/providers", params }),
-    ],
-  ];
+    ]);
   return (
     <nav className={styles.places} aria-label="Main">
       {places.map(([place, name, glyph, to]) => {

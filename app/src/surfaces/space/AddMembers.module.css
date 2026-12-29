@@ -1,0 +1,202 @@
+.backdrop {
+  composes: backdrop from "../../ui/Confirm.module.css";
+}
+
+.dialog.dialog {
+  display: grid;
+  gap: 18px;
+  width: min(540px, 100vw - 32px);
+  max-height: calc(100dvh - 32px);
+  padding: 26px;
+  overflow-y: auto;
+}
+
+.dialog {
+  composes: dialog from "../../ui/Confirm.module.css";
+}
+
+.title {
+  composes: title from "../../ui/Confirm.module.css";
+}
+
+/* Whom the person picked, and after them where they look for more. */
+.field {
+  padding: 7px;
+  border-radius: 12px;
+  background: var(--sheet);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  transition: box-shadow var(--fast) var(--ease);
+
+  &:focus-within {
+    box-shadow:
+      inset 0 0 0 1.5px var(--focus),
+      0 0 0 3px var(--halo);
+  }
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+
+  & > input {
+    flex: 1;
+    min-width: 120px;
+    height: 30px;
+    padding: 0 6px;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--ink-1);
+    font: var(--text);
+    letter-spacing: inherit;
+
+    &::placeholder {
+      color: var(--ink-3);
+    }
+  }
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  height: 30px;
+  padding: 0 5px 0 4px;
+  border-radius: 9px;
+  outline: 0;
+  background: var(--fill-2);
+  font: var(--text-row);
+  font-weight: 500;
+  cursor: default;
+
+  &:focus {
+    box-shadow: inset 0 0 0 1.5px var(--focus);
+  }
+
+  & > span:nth-child(2) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & > button {
+    display: grid;
+    padding: 3px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--ink-3);
+
+    &:hover {
+      background: var(--fill-2);
+      color: var(--ink-1);
+    }
+  }
+}
+
+/* The list is over the dialog that it is of. */
+.over {
+  z-index: 1;
+  outline: 0;
+}
+
+.popup.popup {
+  width: var(--anchor-width);
+  max-height: min(400px, var(--available-height));
+}
+
+.status {
+  color: var(--ink-3);
+  font: var(--text-row);
+
+  &:not(:empty) {
+    padding: 9px;
+  }
+}
+
+.list {
+  outline: 0;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 46px;
+  padding: 0 9px;
+  border-radius: 9px;
+  outline: 0;
+  font: var(--text-row);
+  cursor: default;
+  user-select: none;
+
+  &[data-highlighted] {
+    background: var(--fill-2);
+  }
+
+  &[data-disabled] {
+    color: var(--ink-3);
+  }
+
+  & > span:nth-child(2) > span {
+    overflow: hidden;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & > em {
+    flex: none;
+    max-width: 45%;
+    margin-left: auto;
+    overflow: hidden;
+    color: var(--ink-3);
+    font: var(--text-small);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.refused {
+  margin: 0;
+  color: var(--red-ink);
+}
+
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+
+  /* What copies the link stands apart from what closes the dialog. */
+  & > button:first-child {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 34px;
+    margin-right: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink-2);
+    font: var(--text-row);
+    font-weight: 500;
+    letter-spacing: inherit;
+
+    &:hover {
+      color: var(--ink-1);
+    }
+  }
+
+  @media (max-width: 460px) {
+    & > button:first-child {
+      flex: 1 0 100%;
+    }
+  }
+}

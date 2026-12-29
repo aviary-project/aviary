@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	v1 "aviary/api/v1"
+	"aviary/cli/internal/chat"
 )
 
 // item is an item of a turn, as the API and the activity extension tell it:
@@ -30,9 +31,9 @@ type item struct {
 	Answer   json.RawMessage `json:"answer"`
 	Outcome  string          `json:"outcome"`
 	OptionID string          `json:"option_id"`
-	// AnsweredBy is who answered an approval, where callers sign in.
-	AnsweredBy *v1.Sender `json:"answered_by"`
-	ToolCall   toolCall   `json:"tool_call"`
+	// AnsweredBy is who answered an approval.
+	AnsweredBy *v1.Principal `json:"answered_by"`
+	ToolCall   toolCall      `json:"tool_call"`
 	Options    []struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
@@ -77,9 +78,8 @@ type turnBlock struct {
 	// note, if not empty, makes the block a line that the screen adds
 	// between the turns, not a turn.
 	note string
-	// sender is the name of who sent the message, and issuer and subject
-	// who that is, where callers sign in.
-	sender, issuer, subject string
+	// sender is the name of who sent the message, as chat.NameOf returns it.
+	sender, senderID string
 	// said is the text of the message, and others names its parts that are
 	// not text.
 	said   string
@@ -91,7 +91,7 @@ type turnBlock struct {
 	execution  string
 	incomplete bool
 	waiting    bool
-	// cancelledBy is the name of who cancelled the turn, if known.
+	// cancelledBy is the name of who cancelled the turn, as chat.NameOf returns it.
 	cancelledBy string
 	// created, started and ended are when the turn was queued, began and
 	// ended, where known, and used is the tokens that it used.
@@ -116,7 +116,7 @@ func blockOf(turn v1.Turn) *turnBlock {
 	b := &turnBlock{id: turn.ID, seq: turn.Seq, state: turn.State, execution: turn.Execution, incomplete: turn.Incomplete, waiting: turn.Waiting, changed: true}
 	b.excerpts, b.nextItem = turn.Excerpts, turn.NextItem
 	if turn.Sender != nil {
-		b.sender, b.issuer, b.subject = turn.Sender.Name, turn.Sender.Issuer, turn.Sender.Subject
+		b.sender, b.senderID = chat.NameOf(turn.Sender), turn.Sender.ID
 	}
 	var message a2a.Message
 	if json.Unmarshal(turn.Message, &message) == nil {
@@ -143,9 +143,7 @@ func blockOf(turn v1.Turn) *turnBlock {
 			b.why = turn.Failure.Reason
 		}
 	}
-	if turn.CancelledBy != nil {
-		b.cancelledBy = " by " + senderName(*turn.CancelledBy)
-	}
+	b.cancelledBy = chat.NameOf(turn.CancelledBy)
 	switch {
 	case turn.ForgottenAt == nil:
 	case turn.ForgottenAfter != "":
@@ -302,8 +300,8 @@ func (b *turnBlock) render(v view) string {
 			} else if answer == "" {
 				answer = "waits for an answer"
 			}
-			if it.AnsweredBy != nil {
-				answer += " · " + senderName(*it.AnsweredBy)
+			if by := chat.NameOf(it.AnsweredBy); by != "" {
+				answer += " · " + by
 			}
 			lines = append(lines, "  "+warnStyle.Render("?")+" "+cut(it.ToolCall.Title+mutedStyle.Render(" → "+answer), width-4))
 		case "mcp_unsupported":
@@ -321,7 +319,11 @@ func (b *turnBlock) render(v view) string {
 			lines = append(lines, "  "+mutedStyle.Render("✓ "+took))
 		}
 	case v1.TurnCancelled:
-		lines = append(lines, "  "+warnStyle.Render("■ cancelled")+mutedStyle.Render(b.cancelledBy+b.tookAfter()))
+		by := ""
+		if b.cancelledBy != "" {
+			by = " by " + b.cancelledBy
+		}
+		lines = append(lines, "  "+warnStyle.Render("■ cancelled")+mutedStyle.Render(by+b.tookAfter()))
 	case v1.TurnFailed:
 		lines = append(lines, "  "+errorStyle.Render(cut("✗ failed: "+b.why, width-2))+mutedStyle.Render(b.tookAfter()))
 	case v1.TurnExpired:
@@ -765,9 +767,4 @@ func renderBlocks(blocks []*turnBlock, v view) string {
 		rendered[i] = b.shown
 	}
 	return strings.Join(rendered, "\n\n")
-}
-
-// senderName returns the name of who the sender is, or else their subject.
-func senderName(sender v1.Sender) string {
-	return cmpOr(sender.Name, sender.Subject)
 }

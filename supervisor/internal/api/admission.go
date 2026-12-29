@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,15 +37,15 @@ const (
 type admission struct {
 	// calls are the requests at work, and bodies the bytes of those that are
 	// parsed in memory.
-	calls, bodies *capacity.Limit[store.Person]
+	calls, bodies *capacity.Limit[uuid.UUID]
 	// connections are the requests that wait or pass something on, for hours
 	// if need be, and take little else: event streams, terminals, files, and
 	// whatever waits for a task or a sandbox.
-	connections *capacity.Limit[store.Person]
+	connections *capacity.Limit[uuid.UUID]
 	// controls are a reserve. A message to an agent that finds no place at
 	// work is read there, since it may be a cancellation or an answer.
-	controls  *capacity.Limit[store.Person]
-	downloads *capacity.Limit[store.Person]
+	controls  *capacity.Limit[uuid.UUID]
+	downloads *capacity.Limit[uuid.UUID]
 	metrics   *metrics.Metrics
 }
 
@@ -52,11 +54,11 @@ func newAdmission(maxMessage int64, m *metrics.Metrics) admission {
 	share := min(math.MaxInt64/2, max(8<<20, maxMessage))
 	return admission{
 		// Everyone who had a connection may come back at the same time.
-		calls:       capacity.New[store.Person](64, 32, 1024),
-		bodies:      capacity.New[store.Person](2*share, share, 128),
-		connections: capacity.New[store.Person](1024, 512, 0),
-		controls:    capacity.New[store.Person](4, 2, 128),
-		downloads:   capacity.New[store.Person](16, 8, 8),
+		calls:       capacity.New[uuid.UUID](64, 32, 1024),
+		bodies:      capacity.New[uuid.UUID](2*share, share, 128),
+		connections: capacity.New[uuid.UUID](1024, 512, 0),
+		controls:    capacity.New[uuid.UUID](4, 2, 128),
+		downloads:   capacity.New[uuid.UUID](16, 8, 8),
 		metrics:     m,
 	}
 }
@@ -81,6 +83,19 @@ type place struct {
 	// it did not say how long its body is.
 	turnBy  time.Time
 	unsized bool
+	// decided are the decisions that let the request go on. While it is a
+	// connection, still makes them again, and cut ends it once one is another.
+	decided   decisions
+	lookAgain time.Duration
+	still     func(context.Context) error
+	cut       context.CancelCauseFunc
+}
+
+// decisions have a lock of their own, since a place is locked while its request
+// waits in line.
+type decisions struct {
+	mu   sync.Mutex
+	made []decision
 }
 
 func placeOf(ctx context.Context) *place {
@@ -98,6 +113,46 @@ func (p *place) since() time.Time {
 		return time.Now()
 	}
 	return p.began
+}
+
+// remember adds a decision that let the request go on.
+func (p *place) remember(asked decision) {
+	if p != nil {
+		p.decided.mu.Lock()
+		defer p.decided.mu.Unlock()
+		p.decided.made = append(p.decided.made, asked)
+	}
+}
+
+func (p *place) remembered() []decision {
+	if p == nil {
+		return nil
+	}
+	p.decided.mu.Lock()
+	defer p.decided.mu.Unlock()
+	return slices.Clone(p.decided.made)
+}
+
+// watch cuts the connection once its request would be refused, as when the caller has
+// lost their role. It goes on while that cannot be told.
+func (p *place) watch(ctx context.Context) {
+	again := time.NewTicker(p.lookAgain)
+	defer again.Stop()
+	for {
+		select {
+		case <-again.C:
+		case <-ctx.Done():
+			return
+		}
+		var refused *apiError
+		switch err := p.still(ctx); {
+		case errors.As(err, &refused):
+			p.cut(refused)
+			return
+		case err != nil && ctx.Err() == nil:
+			slog.WarnContext(ctx, "decide again whether a connection may go on", "error", err)
+		}
+	}
 }
 
 func (p *place) leave() {
@@ -138,7 +193,7 @@ func (a *admission) takeTurn(ctx context.Context) error {
 	}
 	p.leave()
 	var err error
-	p.free, err = a.calls.Acquire(ctx, personOf(ctx), 1, time.Until(p.turnBy))
+	p.free, err = a.calls.Acquire(ctx, shareOf(ctx), 1, time.Until(p.turnBy))
 	p.began = time.Now()
 	return refusedBusy(ctx, err)
 }
@@ -156,12 +211,13 @@ func (a *admission) connect(ctx context.Context) error {
 		return context.Canceled
 	}
 	if p.disconnect == nil {
-		free, err := a.connections.Acquire(ctx, personOf(ctx), 1, 0)
+		free, err := a.connections.Acquire(ctx, shareOf(ctx), 1, 0)
 		if err != nil {
 			return err
 		}
 		closed := a.metrics.Opened()
 		p.disconnect = func() { closed(); free() }
+		go p.watch(ctx)
 	}
 	if p.reserved {
 		p.leave()
@@ -210,7 +266,7 @@ func (a *admission) aside(ctx context.Context, wait func() error) error {
 		return context.Canceled
 	}
 	var err error
-	p.free, err = a.calls.Acquire(ctx, personOf(ctx), 1, capacity.Forever)
+	p.free, err = a.calls.Acquire(ctx, shareOf(ctx), 1, capacity.Forever)
 	return err
 }
 
@@ -242,10 +298,14 @@ func (a *api) admit(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return nil
 		}
-		ctx := r.Context()
-		who := personOf(ctx)
+		ctx, cut := context.WithCancelCause(r.Context())
+		defer cut(nil)
+		who := shareOf(ctx)
 		agent := strings.HasPrefix(r.URL.Path, "/a2a/")
-		p := &place{turnBy: time.Now().Add(turnWait), unsized: r.ContentLength < 0}
+		p := &place{
+			turnBy: time.Now().Add(turnWait), unsized: r.ContentLength < 0,
+			lookAgain: a.callers.lookAgain(), still: a.still, cut: cut,
+		}
 		// A POST can be a cancellation or an answer on either binding, which
 		// must not stand in line.
 		early := agent && r.Method == http.MethodPost && r.ContentLength <= readFirst
@@ -285,7 +345,8 @@ func (a *api) admit(next http.Handler) http.Handler {
 			return err
 		}
 		defer p.close()
-		ctx = store.ByPerson(context.WithValue(ctx, placeKey{}, p), who, p.since)
+		ctx = store.ByPrincipal(context.WithValue(ctx, placeKey{}, p), who, p.since)
+		ctx = store.WithAuthor(ctx, callerOf(ctx).author())
 		next.ServeHTTP(w, r.WithContext(ctx))
 		return nil
 	})
@@ -306,7 +367,7 @@ func (a *api) download(ctx context.Context, size int64) (func(), error) {
 	if size >= 0 {
 		cost = 1 + min(3, size>>20)
 	}
-	done, err := a.downloads.Acquire(ctx, personOf(ctx), cost, 150*time.Millisecond)
+	done, err := a.downloads.Acquire(ctx, shareOf(ctx), cost, 150*time.Millisecond)
 	if err != nil {
 		return nil, err
 	}

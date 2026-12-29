@@ -2,10 +2,18 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, expect, test } from "vitest";
 import { exampleFetch } from "./example/fetch.ts";
-import { accessRules, me, spaces } from "./example/installation.ts";
+import { me, spaces } from "./example/installation.ts";
+import { members } from "./example/members.ts";
 import { approve } from "./example/provider.ts";
 import type { Fetch } from "./platform/platform.ts";
-import { device, open, openToAnyone, sidebar } from "./testing.tsx";
+import {
+  device,
+  keyed,
+  masterKey,
+  open,
+  openToAnyone,
+  sidebar,
+} from "./testing.tsx";
 
 // The settings are set on the document, which the tests share.
 afterEach(() => {
@@ -31,7 +39,7 @@ test("opens the first space, and names who is signed in", async () => {
     await screen.findByRole("region", { name: "점심 메뉴 추천" }),
   ).toBeTruthy();
   expect(history.location.pathname).toMatch(/^\/s\/default\/chat\/[0-9a-f-]+$/);
-  expect(await said(user)).toBe("Ada KimMember of default");
+  expect(await said(user)).toBe("Ada KimUser of default");
 });
 
 test("goes to another space: to its chats from a chat, and to the same page from another page", async () => {
@@ -138,7 +146,7 @@ test("a narrow window can leave a chat with no agents", async () => {
   happyDOM.setViewport({ width: 390 });
   try {
     open("/s/growth/chat/new");
-    await screen.findByText("No agents");
+    await screen.findByText("No agents yet");
     expect(screen.getByRole("combobox", { name: "Space growth" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Sessions" }));
     expect(
@@ -168,7 +176,7 @@ test("says that the caller has no space", async () => {
       : exampleFetch(input, init);
   open("/", { send });
   expect(await screen.findByText("No spaces")).toBeTruthy();
-  expect(screen.getByText(/You have no role in a space/)).toBeTruthy();
+  expect(screen.getByText("Ask an administrator for access.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Aviary/ })).toBeNull();
 });
 
@@ -182,14 +190,14 @@ test("tells an administrator where only Space resources make spaces", async () =
       : answer;
   };
   open("/", { send });
-  expect(await screen.findByText(/Declare the first one/)).toBeTruthy();
+  expect(await screen.findByText("Managed by Space resources")).toBeTruthy();
 });
 
 test("has whoever may create spaces create the first one", async () => {
   const user = userEvent.setup();
   me.admin = true;
   spaces.splice(0);
-  accessRules.splice(0);
+  members.splice(0);
   const { history } = open("/");
   await user.click(await screen.findByRole("button", { name: "New space" }));
   await user.type(
@@ -197,7 +205,7 @@ test("has whoever may create spaces create the first one", async () => {
     "default{Enter}",
   );
   // It has no members yet.
-  expect(await screen.findByText("No access rules yet")).toBeTruthy();
+  expect(await screen.findByText("No members yet")).toBeTruthy();
   expect(history.location.pathname).toBe("/s/default/manage/members");
   expect(screen.getByRole("combobox", { name: /default/ })).toBeTruthy();
 });
@@ -218,11 +226,115 @@ test("goes on to the first space that is made while there is none", async () => 
   );
 });
 
-test("opens to anyone where callers do not sign in, and names no one", async () => {
+test("opens at once to anyone where the app's server has a key, and names no one", async () => {
   const { left } = open("/s/default/agents", { send: openToAnyone });
   await screen.findByRole("combobox", { name: /default/ });
   expect(await screen.findByText("researcher")).toBeTruthy();
   expect(screen.queryByText("Administrator")).toBeNull();
+  expect(sidebar().getByRole("link", { name: "Settings" })).toBeTruthy();
+  expect(left).toEqual([]);
+});
+
+// Signs in with the key on the page that asks for one.
+async function withKey(user: UserEvent, key: string, { stay = false } = {}) {
+  const field = await screen.findByLabelText("Master key");
+  await user.clear(field);
+  await user.type(field, key);
+  if (stay) {
+    await user.click(screen.getByText("Stay signed in"));
+  }
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+}
+
+test("asks for a key where there is no identity provider, and goes on to where the person was going", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  const first = open("/s/payments/agents", { send: keyed(), on });
+  expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /SSO/ })).toBeNull();
+  await withKey(user, "avm_another");
+  expect(await screen.findByRole("alert")).toHaveProperty(
+    "textContent",
+    "This key is not valid",
+  );
+  await withKey(user, ` ${masterKey}\n`, { stay: true });
+  expect(await screen.findByText("ledger-auditor")).toBeTruthy();
+  expect(first.history.location.pathname).toBe("/s/payments/agents");
+  first.close();
+
+  // Another window of the browser opens with it, until someone signs out.
+  const tab = { ...on, secrets: device().secrets };
+  open("/s/payments/agents", { send: keyed(), on: tab });
+  await user.click(
+    await screen.findByRole("button", { name: "Administrator" }),
+  );
+  expect((await screen.findByRole("menu")).textContent).toContain("Master key");
+  await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
+  expect(await screen.findByLabelText("Master key")).toBeTruthy();
+  expect(on.settings.read("aviary.key")).toBeNull();
+  // Who signs in next begins at the app's address.
+  await withKey(user, masterKey);
+  await screen.findByRole("combobox", { name: /default/ });
+});
+
+test("asks for a key anew once the server takes it no longer", async () => {
+  const user = userEvent.setup();
+  let taken = true;
+  const send: Fetch = (input, init) =>
+    keyed()(input, taken ? init : { ...init, headers: {} });
+  open("/s/default/agents", { send });
+  await withKey(user, masterKey);
+  await screen.findByText("researcher");
+  taken = false;
+  await user.click(screen.getByRole("combobox", { name: /default/ }));
+  await user.click(await screen.findByRole("option", { name: /support/ }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Your key is no longer valid",
+  );
+  taken = true;
+  await withKey(user, masterKey);
+  expect(await screen.findByText("bug-reproducer")).toBeTruthy();
+});
+
+test("says that the server takes the key no longer as a window opens with it", async () => {
+  const on = device();
+  on.settings.write("aviary.key", "avm_a-key-that-was-taken-away");
+  const first = open("/s/default/agents", { send: keyed(), on });
+  const why = "Your key is no longer valid";
+  expect((await screen.findByRole("alert")).textContent).toBe(why);
+  first.close();
+  // Also when it is loaded again, but not in another window.
+  const again = open("/s/default/agents", { send: keyed(), on });
+  expect((await screen.findByRole("alert")).textContent).toBe(why);
+  again.close();
+  open("/s/default/agents", {
+    send: keyed(),
+    on: { ...on, secrets: device().secrets },
+  });
+  expect(await screen.findByLabelText("Master key")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("signs in with a key at an address of its own where there is an identity provider", async () => {
+  const user = userEvent.setup();
+  const { left, history } = open("/sign-in", {
+    send: keyed({ provider: true }),
+  });
+  expect(
+    await screen.findByRole("button", { name: "Continue with Example" }),
+  ).toBeTruthy();
+  expect(left).toEqual([]);
+  await withKey(user, masterKey);
+  await user.click(
+    await screen.findByRole("button", { name: "Administrator" }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Settings" }));
+  await user.click(await screen.findByRole("link", { name: "Account" }));
+  expect(await screen.findByText("Master key")).toBeTruthy();
+  expect(history.location.pathname).toBe("/settings/account");
+  // Who uses a space is for its administrator to see, by whatever they signed in.
+  history.push("/s/payments/manage/members");
+  expect(await screen.findByRole("region", { name: "Members" })).toBeTruthy();
   expect(left).toEqual([]);
 });
 
@@ -251,14 +363,18 @@ test("signs out, and in again as whom the provider asks for", async () => {
   const { left, close } = open("/s/payments/agents", { on });
   await user.click(await screen.findByRole("button", { name: "Ada Kim" }));
   await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
-  expect(await screen.findByText("Signed out")).toBeTruthy();
+  expect(
+    await screen.findByRole("button", { name: "Continue with Example" }),
+  ).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Ada Kim" })).toBeNull();
   expect(left).toHaveLength(1);
 
   // Another window on the device is signed out too.
   close();
   const again = open("/s/payments/agents", { on });
-  await user.click(await screen.findByRole("button", { name: "Sign in" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Continue with Example" }),
+  );
   expect(await screen.findByRole("button", { name: "Ada Kim" })).toBeTruthy();
   expect(again.left).toHaveLength(1);
   expect(again.left[0]!.searchParams.get("prompt")).toBe("login");
@@ -277,12 +393,13 @@ test("says why the provider did not sign the person in, and tries again", async 
       );
     },
   });
-  expect(await screen.findByText("Could not sign in")).toBeTruthy();
-  expect(
-    screen.getByText("The identity provider refused: access_denied"),
-  ).toBeTruthy();
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "The identity provider refused: access_denied",
+  );
   allowed = true;
-  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await user.click(
+    screen.getByRole("button", { name: "Continue with Example" }),
+  );
   expect(await screen.findByRole("button", { name: "Ada Kim" })).toBeTruthy();
   expect(left).toHaveLength(2);
 });
@@ -424,10 +541,10 @@ test("signs out from the account in the settings", async () => {
   const user = userEvent.setup();
   open("/settings/account");
   await user.click(await screen.findByRole("button", { name: "Sign out" }));
-  expect(await screen.findByText("Signed out")).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
 });
 
-test("has settings, but no account, where callers do not sign in", async () => {
+test("has settings, but no account, for whoever opens the app without signing in", async () => {
   const user = userEvent.setup();
   const { history } = open("/s/default/agents", { send: openToAnyone });
   await user.click(await screen.findByRole("link", { name: "Settings" }));

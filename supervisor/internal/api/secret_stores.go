@@ -15,7 +15,7 @@ import (
 )
 
 var secretStores = held[store.SecretStore, v1.SecretStore]{
-	at: "secret-stores", resource: "SecretStore", reads: memberRole, names: spaces.CheckHeldName,
+	at: "secret-stores", resource: "SecretStore", reads: build, changes: build, names: spaces.CheckHeldName,
 	one: func(from holdings, ctx context.Context, space store.Space, name string) (store.SecretStore, error) {
 		return from.SecretStore(ctx, space.ID, name)
 	},
@@ -26,17 +26,7 @@ var secretStores = held[store.SecretStore, v1.SecretStore]{
 	given: (*api).secretStoreOf, check: spaces.Rules.CheckSecretStore,
 	put: store.LockedSpace.PutSecretStore, drop: store.LockedSpace.DeleteSecretStore,
 	shown: func(_ *api, _ context.Context, space store.Space, all []store.SecretStore) ([]v1.SecretStore, error) {
-		return each(all, func(from store.SecretStore) v1.SecretStore {
-			// The token is not shown, unless it names a Kubernetes Secret.
-			token := v1.Credential{Secret: &v1.Secret{Stored: true}}
-			if from.Token.Secret != nil {
-				token = credentialShown(from.Token)
-			}
-			return v1.SecretStore{
-				Name: from.Name, Vault: v1.VaultSecret{Address: from.Address, Mount: from.Mount, Path: from.Path, Token: &token},
-				Declared: from.Declared && space.Declared, CreatedAt: from.CreatedAt, UpdatedAt: from.UpdatedAt,
-			}
-		}), nil
+		return each(all, func(from store.SecretStore) v1.SecretStore { return from.Shown(space) }), nil
 	},
 	listed: func(all []v1.SecretStore) any { return v1.SecretStores{SecretStores: all} },
 }
@@ -65,7 +55,7 @@ func (a *api) secretStoreOf(request v1.SecretStore, space store.Space, name stri
 // of its values, and tells which of the keys that the values of the space's model
 // providers and MCP servers name it has, without the values.
 func (a *api) checkSecretStore(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.spaceAs(r, editorRole)
+	space, err := a.spaceAs(r, build)
 	if err != nil {
 		return err
 	}

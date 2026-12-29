@@ -5,7 +5,7 @@ import {
   type Agent,
   type Bucket,
   type Item,
-  type Person,
+  type Principal,
   type Queued,
   type Session,
   type SessionCounts,
@@ -17,7 +17,7 @@ import {
   type Turn,
   waits,
 } from "../client/api.ts";
-import { actsIn, manages } from "../shell/roles.ts";
+import { actsIn, editsIn, isMe } from "../shell/roles.ts";
 import { ended } from "../client/turn.ts";
 import { startOf } from "../surfaces/usage/period.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
@@ -30,20 +30,24 @@ import {
   goOn,
 } from "./background.ts";
 import { changed, follow, tell, timed } from "./events.ts";
-import { agentOf, agents, id, mcpServers, me, spaces } from "./installation.ts";
+import {
+  ada,
+  agentOf,
+  agents,
+  id,
+  mcpServers,
+  me,
+  slackBot,
+  spaces,
+} from "./installation.ts";
+import { personOf } from "./members.ts";
+import { sees, stops } from "./sight.ts";
 import { discount, draft, latency, rollout, signups } from "./surfaces.ts";
 
 const now = Date.now();
 const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
 
-const ada: Person = { issuer: me.issuer!, subject: me.subject!, name: me.name };
-const others: Person[] = ["Jiwoo Han", "Minseo Park", "ci-bot"].map(
-  (name, index) => ({
-    issuer: ada.issuer,
-    subject: `0e7a4c12-5b9d-4f60-8a31-${String(index).padStart(12, "0")}`,
-    name,
-  }),
-);
+const others = ["jiwoo.han", "minseo.park", "ci-bot"].map(personOf);
 
 // A command that an agent ran, with what it printed.
 const run = (command: string, printed?: string): ToolCall => ({
@@ -191,7 +195,7 @@ type Opened = [
   string,
   string,
   number,
-  Person,
+  Principal,
   Said[],
   { ended: number; reason?: string }?,
 ];
@@ -435,6 +439,7 @@ const opened: Record<string, Opened[]> = {
     ["refund-helper", "환불 요청 #8812 검토", 30, ada, [["환불 요청 #8812를 검토해줘.", [{ type: "thought", text: "환불 사유와 정책 3.2의 조건을 견준다.\n배송 뒤 7일 안이고 뜯지 않았으니 전액 환불 대상이다." }, { type: "message", text: "정책 3.2에 따라 전액 환불 대상입니다." }]]]],
     ["ledger-auditor", "Reconcile the ledger for November", 1500, others[0]!, [said("Reconcile the ledger for November.", "The ledger matches the processor's report but for two refunds, which I listed in `diff.csv`.")]],
     ["payments-engineer", "Count the rate limit for each API key", 4, ada, [["Count the rate limit for each API key, not for each IP address.", thinking, "running"]]],
+    ["refund-helper", "Refund order #9013", 6, slackBot, [["Refund order #9013, as its customer asks in #refunds.", [...work("The order is two days old, so policy 3.2 covers it."), ...asking("stripe refunds create --charge ch_9013", "call-1", "Refund $42.00")], "running"]]],
   ],
   platform: [
     ["backend-engineer", "웹훅 발송에 재시도와 백오프 넣기", 2, ada, webhooks],
@@ -689,7 +694,7 @@ export const attend: Handler = (url, init) => {
     );
     const names = new Set(selected.map(({ name }) => name));
     const scoped = sessions.filter(
-      (s) => s.space === space && names.has(s.agent),
+      (s) => s.space === space && names.has(s.agent) && sees(s),
     );
     const named = searchParams.getAll("id");
     if (named.length) {
@@ -740,7 +745,7 @@ export const attend: Handler = (url, init) => {
   );
   if (method === "GET" && of) {
     return paged(
-      sessions.filter(({ space, agent }) => space === of[1] && agent === of[2]),
+      sessions.filter((s) => s.space === of[1] && s.agent === of[2] && sees(s)),
       searchParams,
     );
   }
@@ -750,7 +755,7 @@ export const attend: Handler = (url, init) => {
     );
   if (!asked) {
     const of = pathname.startsWith("/v1/sessions/") && pathname.split("/")[3];
-    const session = sessions.find((other) => other.id === of);
+    const session = sessions.find((other) => other.id === of && sees(other));
     const told = session && (turns.get(session.id) ?? []);
     if (told && method === "GET" && pathname.endsWith("/queue")) {
       const turn = told.find((other) => other.id === pathname.split("/")[5]);
@@ -761,7 +766,7 @@ export const attend: Handler = (url, init) => {
     return told ? attendBeside(session, told, url, init) : null;
   }
   const [, named, part, server] = asked;
-  const session = sessions.find((other) => other.id === named);
+  const session = sessions.find((other) => other.id === named && sees(other));
   if (!session) return notFound("no such session");
   if (method === "GET" && !part) return Response.json(session);
   if (method === "GET" && part === "calls") {
@@ -771,7 +776,8 @@ export const attend: Handler = (url, init) => {
         (turns.get(other.id) ?? []).map((turn) => ({ turn, session: other })),
       )
       .filter(
-        ({ turn }) => turn.parent_session === session.id && turn.id < before,
+        ({ turn, session: other }) =>
+          turn.parent_session === session.id && turn.id < before && sees(other),
       )
       .sort((a, b) => (a.turn.id < b.turn.id ? 1 : -1))
       .slice(0, Number(searchParams.get("limit") ?? 20));
@@ -806,7 +812,7 @@ export const attend: Handler = (url, init) => {
     return Response.json(session);
   }
   if (method === "DELETE" && !part) {
-    if (!manages(me, session)) return forbidden();
+    if (!stops(session)) return forbidden();
     if (
       (turns.get(session.id) ?? []).some(
         (turn) => !ended(turn) && turn.execution !== "quarantined",
@@ -822,7 +828,7 @@ export const attend: Handler = (url, init) => {
     return Response.json(session);
   }
   if (method === "DELETE" && part === "record") {
-    if (!manages(me, session)) return forbidden();
+    if (!stops(session)) return forbidden();
     if (!session.ended_at) {
       return refused(409, "session_not_ended", "the session has not ended");
     }
@@ -848,8 +854,7 @@ function queuedOf(told: Turn[], turn: Turn): Queued {
     ...(session.last_turn?.state === "running" ? (["turn"] as const) : []),
   ];
   const holding = sessions.filter(
-    (other) =>
-      other.owner?.subject === turn.sender?.subject && at(other).length > 0,
+    (other) => other.owner.id === turn.sender?.id && at(other).length > 0,
   );
   return {
     waits_for: "sender",
@@ -874,11 +879,8 @@ function serve(
 ): Response {
   const agent = agentOf(session);
   if (!agent) return notFound("no such session");
-  if (
-    !actsIn(me, session) ||
-    (!me.admin && me.roles?.[agent.space] !== "editor")
-  )
-    return forbidden();
+  const of = spaces.find(({ name }) => name === agent.space)!;
+  if (!actsIn(me, session) || !editsIn(me, of)) return forbidden();
   if (session.ended_at) {
     return refused(409, "session_ended", "the session has ended");
   }
@@ -1019,9 +1021,7 @@ function matching(of: Session[], asked: URLSearchParams): Session[] {
   const statuses = asked.getAll("status");
   return of
     .filter((session) => {
-      const mine =
-        session.owner?.issuer === me.issuer &&
-        session.owner?.subject === me.subject;
+      const mine = isMe(me, session.owner);
       if (asked.get("mine") === "true" && !mine) return false;
       if (asked.get("needs_response") === "true" && !needsResponse(session))
         return false;
@@ -1033,7 +1033,7 @@ function matching(of: Session[], asked: URLSearchParams): Session[] {
         session.id.toLowerCase().endsWith(text) ||
         [
           session.title,
-          session.owner?.name,
+          session.owner.name,
           agent?.name,
           agent?.display_name,
         ].some((field) => field?.toLowerCase().includes(text))

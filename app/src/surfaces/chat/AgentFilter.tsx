@@ -6,6 +6,7 @@ import { finds } from "../../ui/lists.ts";
 import { Mark } from "../../ui/Mark.tsx";
 import menu from "../../ui/menu.module.css";
 import { Tooltip } from "../../ui/Tooltip.tsx";
+import { useWritten } from "../../ui/written.ts";
 import styles from "./AgentFilter.module.css";
 
 // Chooses the agents whose sessions a list has, among the space's, which
@@ -23,8 +24,10 @@ export function AgentFilter({
   onChange: (chosen: string[]) => void;
 }) {
   const only = agents.find((agent) => agent.name === chosen[0]);
+  const { root, input } = useWritten();
   return (
     <Combobox.Root
+      {...root}
       autoHighlight
       multiple
       items={agents}
@@ -73,7 +76,7 @@ export function AgentFilter({
           <Combobox.Popup className={`${menu.popup} ${menu.finding}`}>
             <div className={menu.find}>
               <Icon glyph={Search} />
-              <Combobox.Input placeholder="Find an agent" />
+              <Combobox.Input {...input} placeholder="Find an agent" />
               {chosen.length > 0 && (
                 <button type="button" onClick={() => onChange([])}>
                   Clear

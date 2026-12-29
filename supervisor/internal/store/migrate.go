@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,9 +27,9 @@ var migrations embed.FS
 // undefinedTable is the PostgreSQL error code for a table that does not exist.
 const undefinedTable = "42P01"
 
-// Migrate brings the schema of the database at address up to date. A newer
-// schema is left as it is if this build can run on it, so that installing an
-// older release does not fail.
+// Migrate brings the schema of the database at address up to date, once the
+// database accepts connections. A newer schema is left as it is if this build
+// can run on it, so that installing an older release does not fail.
 func Migrate(ctx context.Context, address string) error {
 	return migrate(ctx, address, nil)
 }
@@ -53,11 +54,14 @@ func migrate(ctx context.Context, address string, target *int64) error {
 		}
 		version = *target
 	}
-	pool, err := pgxpool.New(ctx, address)
+	pool, err := connect(ctx, address)
 	if err != nil {
 		return fmt.Errorf("connect to database: %w", err)
 	}
 	defer pool.Close()
+	if err := await(ctx, pool); err != nil {
+		return fmt.Errorf("connect to database: %w", err)
+	}
 	files, err := fs.Sub(migrations, "migrations")
 	if err != nil {
 		return err
@@ -95,6 +99,30 @@ func migrate(ctx context.Context, address string, target *int64) error {
 	}
 	slog.InfoContext(ctx, "database schema migrated", "version", version)
 	return nil
+}
+
+// databasePatience is how long a migration waits for the database to accept
+// connections: an installation may start its database with the Supervisors.
+// It is a variable for tests.
+var databasePatience = 5 * time.Minute
+
+// await waits until the database accepts connections, or until
+// databasePatience has passed.
+func await(ctx context.Context, pool *pgxpool.Pool) error {
+	ctx, cancel := context.WithTimeout(ctx, databasePatience)
+	defer cancel()
+	for {
+		err := pool.Ping(ctx)
+		if err == nil {
+			return nil
+		}
+		slog.InfoContext(ctx, "waiting for the database", "error", err)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
 
 // checkSchema returns an error if the schema is older than this build needs,

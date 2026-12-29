@@ -4,8 +4,8 @@ import { Link, useParams } from "@tanstack/react-router";
 import { SquarePen } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ApiError, displayName, type Session } from "../../client/api.ts";
-import { useApi, useMe } from "../../shell/queries.ts";
-import { actsIn } from "../../shell/roles.ts";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import { actsIn, readsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { SpaceSwitcher } from "../../shell/SpaceSwitcher.tsx";
 import { Who } from "../../shell/Who.tsx";
@@ -35,10 +35,10 @@ const preview = 5;
 // what begins a new one: those that wait for a person first, with what they
 // ask, then those that the person pinned, whatever else the list has, and
 // then by the day of their newest message. It has the sessions of the agents
-// that the person chose, or of all, and where callers sign in the person's
-// own, or everyone's. Those that agents opened are left out unless the person
-// wants them: the conversation that each was called in leads to it. In a
-// narrow window it has the window to itself, and what the rail would have.
+// that the person chose, or of all, and the person's own, or everyone's. Those
+// that agents opened are left out unless the person wants them: the conversation
+// that each was called in leads to it. In a narrow window it has the window to
+// itself, and what the rail would have.
 export function SessionList({
   space,
   finder,
@@ -54,9 +54,9 @@ export function SessionList({
     select: (params) => params.session,
   });
   const me = useMe();
-  const signedIn = me.kind === "person";
   const [settings, change] = useSettings();
-  const mine = signedIn && settings.sessions === "mine";
+  const reads = readsIn(me, useSpace());
+  const mine = !reads || settings.sessions === "mine";
   const agents = useQuery(agentsQuery(api, space));
   const names = new Map(
     agents.data?.map((agent) => [agent.name, displayName(agent)]),
@@ -143,7 +143,7 @@ export function SessionList({
             onChoose={(chosen) =>
               change({ agents: { ...settings.agents, [space]: chosen } })
             }
-            whose={signedIn ? settings.sessions : undefined}
+            whose={reads ? settings.sessions : undefined}
             onWhose={(sessions) => change({ sessions })}
             ended={ended}
             onEnded={setEnded}
@@ -155,7 +155,7 @@ export function SessionList({
       <div className={styles.scroll}>
         {sessions.isPending && (
           <p className={`${styles.note} ${styles.waiting}`} role="status">
-            Loading the sessions
+            Loading…
           </p>
         )}
         {sessions.isError && (
@@ -256,9 +256,7 @@ export function SessionList({
                         <span className={styles.meta} aria-hidden="true">
                           <span>
                             {agent}
-                            {!mine &&
-                              session.owner?.name &&
-                              ` · ${session.owner.name}`}
+                            {!mine && ` · ${session.owner.name}`}
                           </span>
                           <time dateTime={session.active_at}>
                             {when(session.active_at)}

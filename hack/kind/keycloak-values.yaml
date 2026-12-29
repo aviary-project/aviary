@@ -3,11 +3,11 @@
 # client aviary-cli. Those in platform-admins administer the installation.
 auth:
   issuers:
-    - url: http://keycloak.localhost:8081/realms/aviary
+    - name: Keycloak
+      url: http://keycloak.localhost:8081/realms/aviary
       audiences: [aviary]
   cli:
     issuer: http://keycloak.localhost:8081/realms/aviary
     clientId: aviary-cli
   admins:
-    - claim: groups
-      values: [platform-admins]
+    groups: [platform-admins]

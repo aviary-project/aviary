@@ -12,6 +12,7 @@ import {
 } from "../../example/background.ts";
 import { happened } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
+import { spaces } from "../../example/installation.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import { hold, open } from "../../testing.tsx";
 
@@ -599,14 +600,15 @@ test("sends an answer again only if the harness did not take it in time", async 
   expect(enabled()).toEqual([]);
   answered(-1);
   act(() => happened(id, "approval", approval));
-  expect(await screen.findByText(/The answer was not confirmed/)).toBeTruthy();
+  expect(await screen.findByText(/^Not confirmed/)).toBeTruthy();
   expect(enabled()).toEqual(["Allow once"]);
   await user.click(screen.getByRole("button", { name: "Allow once" }));
   expect(await screen.findByText(/All 15 login tickets/)).toBeTruthy();
 });
 
 test("shows what background work asks to those who may not answer", async () => {
-  tickets().owner = { issuer: "idp", subject: "jiwoo", name: "Jiwoo Han" };
+  tickets().owner = { id: "jiwoo", kind: "person", name: "Jiwoo Han" };
+  spaces.find(({ name }) => name === "support")!.role = "editor";
   open(`/s/support/chat/${tickets().id}`);
   const asked = await screen.findByRole("group", {
     name: "Waits for an answer",

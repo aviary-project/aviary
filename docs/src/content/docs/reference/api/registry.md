@@ -1,6 +1,6 @@
 ---
 title: Registry
-description: The requests that create and delete spaces, decide who uses them, register secret stores, model providers, MCP servers and agents, and list the harnesses.
+description: The requests that create and delete spaces, decide who uses them, make their keys, register secret stores, model providers, MCP servers and agents, list the harnesses, and read the audit log.
 ---
 
 Secret stores, model providers, MCP servers and agents are registered in a
@@ -27,8 +27,8 @@ installation's values name them:
 
 ```json
 {"editable": true, "spaces": [
-  {"name": "default", "created_at": "2026-12-01T09:00:00Z", "editable": ["access_rules", "secret_stores", "model_providers", "mcp_servers", "agents"], "role": "member"},
-  {"name": "team-a", "created_at": "2026-12-01T09:00:00Z", "declared": true, "editable": ["agents"], "role": "editor"}
+  {"name": "default", "created_at": "2026-12-01T09:00:00Z", "editable": ["members", "secret_stores", "model_providers", "mcp_servers", "agents", "keys"], "role": "user"},
+  {"name": "team-a", "created_at": "2026-12-01T09:00:00Z", "declared": true, "editable": ["agents"], "role": "owner", "owners": [{"group": "team-a-leads"}]}
 ]}
 ```
 
@@ -36,33 +36,101 @@ installation's values name them:
 | --- | --- |
 | `editable` | Of the list: whether the caller may create spaces, and delete those that are not declared. |
 | `name` | Lowercase letters, digits and hyphens, at most 56 characters. |
-| `editable` | Of a space: the kinds of what it holds that its editors [change by hand](../../operate/spaces.md#changes-by-hand). A request that changes another kind, or checks what its body gives of one, is refused with `409 declared`. |
+| `editable` | Of a space: the kinds of what it holds that people [change by hand](../../operate/spaces.md#changes-by-hand). A request that changes another kind, or checks what its body gives of one, is refused with `409 declared`. |
 | `declared` | `true` if a [Space resource](../../operate/spaces.md#declaring-a-space) declares the space, which is then deleted only there. |
-| `role` | The caller's role, `editor` or `member`, where callers sign in. |
+| `role` | The caller's role, `user`, `editor` or `owner`, if it has one. |
+| `owners` | The [members](#members) who own the space, each with its `user` or `group`, and the `person`. |
 
-### Access rules
+### Members
 
-A space's access rules decide [who uses it](../../operate/spaces.md#who-uses-a-space)
-where callers sign in.
+A space's members decide [who uses it](../../operate/spaces.md#who-uses-a-space)
+among those who sign in. The path of a member has its `kind`, `users` or
+`groups`, and as its `name` the user name or the group, with each `/` as `%2F`.
 
 | Request | Does |
 | --- | --- |
-| `GET /v1/spaces/{space}/access-rules` | Lists the rules, in the order of their names: `{"access_rules": […]}`. |
-| `GET /v1/spaces/{space}/access-rules/{name}` | Returns the rule. |
-| `PUT /v1/spaces/{space}/access-rules/{name}` | Creates the rule, or replaces the one of the name. `201 Created` or `200 OK` with the rule. With `If-None-Match: *` it only creates, and with `If-Match` it [only replaces](#changes-by-others) the version that the caller read. |
-| `DELETE /v1/spaces/{space}/access-rules/{name}` | Deletes the rule. `204 No Content`. |
+| `GET /v1/spaces/{space}/members` | Lists the members, in the order of their names, and the people with each role: `{"members": […], "roles": {"owner": …, "editor": …, "user": …}}`. |
+| `GET /v1/spaces/{space}/members/{kind}/{name}` | Returns the member. |
+| `PUT /v1/spaces/{space}/members/{kind}/{name}` | Adds the member, or gives the one of the name another role. `201 Created` or `200 OK` with the member. With `If-None-Match: *` it only adds, and with `If-Match` it [only replaces](#changes-by-others) the version that the caller read. |
+| `DELETE /v1/spaces/{space}/members/{kind}/{name}` | Removes the member. `204 No Content`. |
+| `GET /v1/spaces/{space}/candidates` | Finds [whom to add](#find-whom-to-add). |
 
 ```json
-{"name": "leads", "role": "editor", "claim": "groups", "values": ["team-a-leads"], "declared": true, "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-01T09:00:00Z"}
+{"user": "ada.kim", "role": "editor", "person": {"id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714", "kind": "person", "name": "Ada Kim"}, "active_at": "2026-12-05T14:17:00Z", "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-01T09:00:00Z"}
 ```
 
 | Field | |
 | --- | --- |
-| `name` | Lowercase letters, digits and hyphens, at most 63 characters. |
-| `role` | Required. The role of the callers that the rule matches: `editor` or `member`. |
-| `claim` | Required. The claim of the callers' tokens, by its dotted path if it is nested, such as `realm_access.roles`. |
-| `values` | Required. A caller with one of these values in the claim has the role. |
-| `declared` | `true` if an AccessRule resource declares the rule, which is then changed only there. |
+| `user`, `group` | The user name, in lowercase, or the group, with the `prefix` of its [identity provider](../../operate/sign-in.md#user-names-and-groups). At most 255 characters. |
+| `role` | Required. `user`, `editor` or `owner`. |
+| `also` | Of a single user: the greatest `role` that another member gives them, and `by` which one, such as `groups/team-a`. |
+| `person` | Who the user is, once they signed in. Whoever gets the user name later is not the member: a `PUT` that would mean them is refused with `409 another_person` until the member is removed. A `PUT` can give the `id` of the person that it means, and is refused alike if the user name is someone else's. |
+| `people` | Of a group: how many of it have signed in, as `count`, and the `latest` of them to be active, at most 5 in the list and 100 of a single member. |
+| `active_at` | When the user, or someone of the group, last got a token from the identity provider. |
+| `declared` | `true` if a Member resource declares the member, which is then changed only there. Its user is whoever has the user name at the time. |
+| `added_by` | Who added the member by hand. |
+
+The people with a role are told as the `people` of a group. Everyone counts
+once, by the greatest role that they have, and so does a user who has not signed
+in yet.
+
+#### Find whom to add
+
+`GET /v1/spaces/{space}/candidates` finds at most 8 users and 8 groups among
+everyone who has signed in to the installation, by the text `q` in a name, a user
+name or a group, whatever its case:
+
+```json
+{"candidates": [
+  {"user": "ada.kim", "person": {"id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714", "kind": "person", "name": "Ada Kim"}, "role": "user", "by": "groups/team-a"},
+  {"group": "team-a-kim", "people": 12}
+]}
+```
+
+| Field | |
+| --- | --- |
+| `user`, `group`, `person` | As of a member. |
+| `people` | How many of the group have signed in. |
+| `role`, `by` | The greatest role that the space gives them already, and the member by which it does. |
+
+### Keys
+
+A space's [keys](../../operate/sign-in.md#keys-of-a-space) call the API as
+themselves.
+
+| Request | Does |
+| --- | --- |
+| `GET /v1/spaces/{space}/keys` | Lists the keys that are not revoked, in the order of their names, as `keys`. `max_active_sessions` is how many of a key's sessions can be at work at once if it does not say so itself. |
+| `GET /v1/spaces/{space}/keys/{name}` | Returns the key. |
+| `PUT /v1/spaces/{space}/keys/{name}` | Makes the key, or changes the one of the name, as for a [member](#members). Only the response that makes it has the `secret`. |
+| `POST /v1/spaces/{space}/keys/{name}/rotate` | Gives the key another `secret`, which only the response has. |
+| `DELETE /v1/spaces/{space}/keys/{name}` | Revokes the key, stops its turns, and ends its sessions. `204 No Content`. |
+| `GET /v1/keys` | Lists the keys of all spaces, newest first: those with the text `q` in their names, or whose secrets begin with it. It takes `limit` and `before`, as the [audit log](#audit-log) does. |
+
+```json
+{"space": "default", "name": "slack-bot", "role": "user", "agents": ["reviewer"], "id": "0193a8a4-2b7e-7c10-8f42-1d9e5a6b3c07", "begins": "avk_3fK9", "expires_at": "2027-03-01T09:00:00Z", "used_at": "2026-12-05T14:17:00Z", "created_by": {"id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714", "kind": "person", "name": "Ada Kim"}, "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-01T09:00:00Z"}
+```
+
+| Field | |
+| --- | --- |
+| `space`, `name` | Those of the path, which a request may leave out. A name has at most 63 characters. |
+| `role` | Required. `user` or `editor`. |
+| `agents` | The names of the only agents that the key may use, also through each other. All if left out. Only for the role `user`. |
+| `max_active_sessions` | How many of the key's sessions can be [at work](../configuration.md#per-sender-limits) at once. As many as a person's if left out. |
+| `expires_at` | When the secret expires. Never if left out as the key is made. Only a rotation changes it. |
+| `secret` | The key itself, to send as the bearer token. |
+| `id` | The key's ID as a [caller](./overview.md#who-calls). |
+| `begins`, `used_at` | How the secret begins, and when it was last used, to the minute. |
+| `replaced` | The secrets before a rotation that still work, each with its `begins`, `expires_at` and `used_at`. |
+| `created_by` | Who made the key. |
+
+A rotation takes the next secret's `expires_at`, never if left out, and
+`end_now` to end the secrets before it at once, which else work for 24 more
+hours:
+
+```json
+{"expires_at": "2027-06-01T09:00:00Z", "end_now": true}
+```
 
 ### Secret stores
 
@@ -73,7 +141,7 @@ its [secret stores](../../operate/spaces.md#secret-stores).
 | --- | --- |
 | `GET /v1/spaces/{space}/secret-stores` | Lists the stores, in the order of their names. |
 | `GET /v1/spaces/{space}/secret-stores/{name}` | Returns the store. |
-| `PUT /v1/spaces/{space}/secret-stores/{name}` | Creates the store, or replaces the one of the name, as for an [access rule](#access-rules). |
+| `PUT /v1/spaces/{space}/secret-stores/{name}` | Creates the store, or replaces the one of the name, as for a [member](#members). |
 | `DELETE /v1/spaces/{space}/secret-stores/{name}` | Deletes the store, also while values name its keys: requests that need one fail then. `204 No Content`. |
 | `POST /v1/spaces/{space}/secret-stores/{name}/check` | Reads the store, and tells which of the keys that the space's values name it has. |
 
@@ -115,10 +183,10 @@ data: {"kind": "mcp_server", "name": "search"}
 
 | Event | |
 | --- | --- |
-| `space` | The space as `GET /v1/spaces` lists it to the caller, as it, one of its access rules or one of its secret stores changes. |
-| `agent` | An [agent](#agents), without `open_sessions` and `usage`, as it is registered or changes. |
-| `model_provider`, `mcp_server` | A [model provider](#model-providers) or an [MCP server](#mcp-servers), likewise. |
-| `session` | A session of the space's agents, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
+| `space` | The space as `GET /v1/spaces` lists it to the caller, as it, one of its members, one of its keys or one of its secret stores changes. |
+| `agent` | An [agent](#agents), as it is registered or changes. |
+| `model_provider`, `mcp_server` | A [model provider](#model-providers) or an [MCP server](#mcp-servers), likewise, for editors and owners. |
+| `session` | A session that the caller reads, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
 | `deleted` | What is gone: its `kind`, `space`, `agent`, `model_provider` or `mcp_server`, with its `name`, or `session` with its `id`. A session is gone once its [record](./sessions.md) is deleted. The stream ends after the space is gone. |
 
 The stream tells only what changes after it opens: a client reads what it
@@ -126,19 +194,19 @@ shows after the stream opens, and again whenever it opens another, and takes
 the newest of each. Changes that come at once can come in any order. The
 stream sends a comment when it has been silent for a while, and ends after
 about five minutes, so that the next one checks the caller's token and roles
-again, when the caller loses its role in the space, when the client falls
-behind, when the Supervisor may have missed changes and when it stops:
-connect again.
+again, when the caller's role in the space or the agents of its [key](#keys)
+change, when the client falls behind, when the Supervisor may have missed changes
+and when it stops: connect again.
 
 ### Changes by others
 
-`GET` of one access rule, secret store, model provider, MCP server or agent
+`GET` of one member, key, secret store, model provider, MCP server or agent
 sends its version in the `ETag` header, which changes with its `updated_at`.
 A `PUT` that sends the version back in `If-Match` replaces the resource only
 if no one replaced it since, and is refused with `412 changed` otherwise: read
 the resource again and redo the change. A `PUT` without `If-Match`, or with
-`If-Match: *`, replaces the resource whatever its version. A `DELETE` takes
-`If-Match` alike.
+`If-Match: *`, replaces the resource whatever its version. A `DELETE` and the
+rotation of a key take `If-Match` alike.
 
 ## Model providers
 
@@ -146,7 +214,7 @@ the resource again and redo the change. A `PUT` without `If-Match`, or with
 | --- | --- |
 | `GET /v1/spaces/{space}/model-providers` | Lists the providers, in the order of their names: `{"model_providers": […]}`. |
 | `GET /v1/spaces/{space}/model-providers/{name}` | Returns the provider. |
-| `PUT /v1/spaces/{space}/model-providers/{name}` | Registers the provider, or replaces the one of the name, as for an [access rule](#access-rules). |
+| `PUT /v1/spaces/{space}/model-providers/{name}` | Registers the provider, or replaces the one of the name, as for a [member](#members). |
 | `DELETE /v1/spaces/{space}/model-providers/{name}` | Deletes the provider, also while agents use it: turns that run get its key and headers no more, and the next ones fail with `no_model_provider`. `204 No Content`. |
 | `POST /v1/spaces/{space}/model-providers/{name}/check` | [Checks](#check-a-provider) the provider. |
 | `POST /v1/spaces/{space}/model-providers/check` | Checks the provider in the body, without keeping it. |
@@ -182,7 +250,7 @@ A key or a header's value is in plain text, or a secret:
 
 | Form | Stored | Shown |
 | --- | --- | --- |
-| `{"value": "…"}` | As it is. | As it is, to everyone who can read the resource: the space's editors and members. |
+| `{"value": "…"}` | As it is. | As it is, to the space's editors and owners. |
 | `{"secret": {"value": "…"}}` | Encrypted with the installation's [key](../../operate/installation.md#encryption-keys). The API refuses it if the installation has none. | As `{"secret": {"stored": true}}`. |
 | `{"secret": {"stored": true}}` | The secret that is stored, unchanged. Only while the URL stays the same: when the URL changes, the secret's value must be given again, so that it goes to no other endpoint. | |
 | `{"store_ref": {"name": "…", "key": "…"}}` | The name of a [secret store](#secret-stores) of the resource's space and of a key in it, which must have a value. The value is read when a request needs it. | As it is. |
@@ -223,7 +291,7 @@ metadata servers of clouds, and it follows no redirect.
 | --- | --- |
 | `GET /v1/spaces/{space}/mcp-servers` | Lists the servers, in the order of their names: `{"mcp_servers": […]}`. |
 | `GET /v1/spaces/{space}/mcp-servers/{name}` | Returns the server. |
-| `PUT /v1/spaces/{space}/mcp-servers/{name}` | Registers the server, or replaces the one of the name, as for an [access rule](#access-rules). |
+| `PUT /v1/spaces/{space}/mcp-servers/{name}` | Registers the server, or replaces the one of the name, as for a [member](#members). |
 | `DELETE /v1/spaces/{space}/mcp-servers/{name}` | Deletes the server, also while agents use it: they go on without it. `204 No Content`. |
 | `POST /v1/spaces/{space}/mcp-servers/{name}/check` | [Checks](#check-an-mcp-server) the server. |
 | `POST /v1/spaces/{space}/mcp-servers/check` | Checks the server in the body, without keeping it. |
@@ -263,7 +331,7 @@ sandbox: `400 invalid_request`.
 | --- | --- |
 | `GET /v1/spaces/{space}/agents` | Lists the agents, in the order of their names: `{"agents": […]}`. |
 | `GET /v1/spaces/{space}/agents/{name}` | Returns the agent. |
-| `PUT /v1/spaces/{space}/agents/{name}` | Registers the agent, or replaces the one of the name, as for an [access rule](#access-rules). |
+| `PUT /v1/spaces/{space}/agents/{name}` | Registers the agent, or replaces the one of the name, as for a [member](#members). |
 | `DELETE /v1/spaces/{space}/agents/{name}` | Deletes the agent, stops its turns, ends its sessions and deletes their sandboxes. `204 No Content`. From then on the agent is not found and takes no message. A session with a running turn ends once the turn has stopped. |
 
 ```json
@@ -280,8 +348,6 @@ sandbox: `400 invalid_request`.
   "a2ui": true,
   "examples": ["Review the open pull request", "What changed in the API this week?"],
   "look": "kingfisher",
-  "open_sessions": 3,
-  "usage": {"total_tokens": 51200, "input_tokens": 48100, "output_tokens": 3100},
   "created_at": "2026-12-01T09:00:00Z",
   "updated_at": "2026-12-01T09:00:00Z"
 }
@@ -300,8 +366,6 @@ sandbox: `400 invalid_request`.
 | `examples` | Up to 6 messages with which a person may begin, each of at most 500 characters. Clients offer them, and the agent's card has them. |
 | `look` | How clients draw the agent, in at most 64 bytes. The API keeps it as given. |
 | `declared` | `true` if an Agent resource declares the agent, which is then changed only there. |
-| `open_sessions` | How many of the agent's sessions have not ended. Only the list and `GET` of the agent have it. |
-| `usage` | The `usage` of the agent's [sessions](./sessions.md), summed. Only `GET` of the agent has it. |
 
 The provider and the MCP servers are those that the agent's space has under
 the names when a turn begins. They can be registered after the agent. A turn
@@ -310,3 +374,51 @@ server that the space does not have.
 
 Changes apply to each session from its next turn. The agent's address over
 A2A is `/a2a/spaces/{space}/agents/{agent}`: see [A2A](./a2a.md).
+
+## Audit log
+
+The [audit log](../../operate/observability.md#the-audit-log) tells who
+created, changed and deleted spaces and what they hold, and who stopped, ended
+or deleted the session of someone else or answered in it.
+
+| Request | Does |
+| --- | --- |
+| `GET /v1/spaces/{space}/audit` | Lists what was done in the space, newest first. |
+| `GET /v1/audit` | Lists what was done in every space, also in deleted ones. |
+
+| Parameter | |
+| --- | --- |
+| `kind` | Only entries of this kind. Repeatable. |
+| `name` | Only entries of what has this name. |
+| `q` | Only entries with this text in `name`, `credential` or `agent`, or in the name of `by` or `owner`, whatever its case. |
+| `limit` | The most entries on a page: 20 by default, and at most 100. |
+| `before` | Only entries older than the one with this `id`, for the next page. |
+
+```json
+{"more": true, "entries": [{
+  "id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714",
+  "at": "2026-12-01T09:05:00Z",
+  "space": "team-a",
+  "by": {"id": "0193a8a1-1b2c-7e4d-9a55-0c4f7d2e6b31", "kind": "person", "name": "ada"},
+  "action": "update",
+  "kind": "agents",
+  "name": "reviewer",
+  "before": {"model": "gpt-4o"},
+  "after": {"model": "gpt-5.2", "mcp_servers": ["search"]}
+}]}
+```
+
+| Field | |
+| --- | --- |
+| `more` | `true` if there are older entries. A page can have fewer than `limit` and still have more after it. |
+| `by` | Who did it. |
+| `credential` | If `by` used a [master key](../../operate/sign-in.md#master-keys) or a [personal token](../../operate/sign-in.md#personal-tokens), its name. |
+| `resource` | In place of `by`, the resource that declares what changed, by its kind and name in the space's namespace, such as `Agent/reviewer`. The audit log of the Kubernetes cluster tells who changed the resource. |
+| `action` | `create`, `update` or `delete`. For a session, `stop` for a turn or background work, `answer` for what it asked, `end`, or `delete` for its record. |
+| `kind`, `name` | What it was done to: one of the `spaces`, `members`, `keys`, `secret_stores`, `model_providers`, `mcp_servers` or `agents`, by its name, which for a member is as in its path, such as `users/ada.kim`, or of the `sessions`, by its ID. `GET /v1/audit` also has the personal `tokens`, which are in no space. |
+| `before`, `after` | The fields that changed, as they were and as they are, in the form in which `GET` of the resource shows them. |
+| `owner`, `agent` | For a session: its owner, and the name of its agent. For a personal token: whose it is. |
+
+Values that can be secret are left out: a field that is the same in `before` and
+`after` has a secret that was replaced, and `…` stands for the value of a key, a
+header or an environment variable in plain text.

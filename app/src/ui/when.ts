@@ -59,6 +59,14 @@ export function daysAgo(time: string, now = new Date()): number {
   return Math.round((day(now) - day(new Date(time))) / 86_400_000);
 }
 
+// The day: Today, Yesterday, or Dec 5.
+export function onDay(time: string, now = new Date()): string {
+  const ago = daysAgo(time, now);
+  if (ago < 2) return ago === 1 ? "Yesterday" : "Today";
+  const at = new Date(time);
+  return dates(at, at, now);
+}
+
 // The time of day, for today and yesterday, and the date before.
 export function when(time: string, now = new Date()): string {
   return daysAgo(time, now) > 1
@@ -66,13 +74,14 @@ export function when(time: string, now = new Date()): string {
     : clock.format(new Date(time));
 }
 
-// The day and the time of day: Today 14:17, or Dec 5, 14:17.
+// The day and the time of day: Today 14:17, Dec 5, 14:17, or Dec 5, 2025, 14:17.
 export function dayAndTime(time: string, now = new Date()): string {
   const ago = daysAgo(time, now);
-  const at = clock.format(new Date(time));
+  const day = new Date(time);
+  const at = clock.format(day);
   if (ago === 0) return `Today ${at}`;
   if (ago === 1) return `Yesterday ${at}`;
-  return `${date.format(new Date(time))}, ${at}`;
+  return `${dates(day, day, now)}, ${at}`;
 }
 
 // How long something took, from one time until another.

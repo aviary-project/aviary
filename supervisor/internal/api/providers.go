@@ -11,7 +11,7 @@ import (
 )
 
 var providers = held[store.Provider, v1.Provider]{
-	at: "model-providers", resource: "ModelProvider", reads: memberRole, names: spaces.CheckHeldName,
+	at: "model-providers", resource: "ModelProvider", reads: build, changes: build, names: spaces.CheckHeldName,
 	one: func(from holdings, ctx context.Context, space store.Space, name string) (store.Provider, error) {
 		return from.Provider(ctx, space.ID, name)
 	},
@@ -26,18 +26,7 @@ var providers = held[store.Provider, v1.Provider]{
 	},
 	put: store.LockedSpace.PutProvider, drop: store.LockedSpace.DeleteProvider,
 	shown: func(_ *api, _ context.Context, space store.Space, all []store.Provider) ([]v1.Provider, error) {
-		return each(all, func(provider store.Provider) v1.Provider {
-			shown := v1.Provider{
-				Space: space.Name, Name: provider.Name, URL: provider.URL, Headers: headersShown(provider.Headers),
-				Auth: authShown(provider.Auth), Declared: provider.Declared && space.Declared,
-				CreatedAt: provider.CreatedAt, UpdatedAt: provider.UpdatedAt,
-			}
-			if !provider.APIKey.IsZero() {
-				key := credentialShown(provider.APIKey)
-				shown.APIKey = &key
-			}
-			return shown
-		}), nil
+		return each(all, func(provider store.Provider) v1.Provider { return provider.Shown(space) }), nil
 	},
 	listed: func(all []v1.Provider) any { return v1.Providers{Providers: all} },
 }

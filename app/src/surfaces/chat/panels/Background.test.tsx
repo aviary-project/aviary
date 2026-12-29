@@ -200,20 +200,20 @@ test("tells an answer that did not come in time from one that was refused, and a
 test("says what its harness cannot stop, and has nothing to stop for those who may not", async () => {
   const { user, region } = await panel(chat(probes()));
   await user.click(await region.findByTitle(shipping));
-  const note = "The agent’s harness cannot stop this separately.";
+  const note = "Can’t be stopped on its own";
   expect(await region.findByText(note)).toBeTruthy();
   expect(region.queryByRole("button", { name: /^Stop/ })).toBeNull();
 });
 
 test("shows someone else's background work without what stops it", async () => {
-  probes().owner = { issuer: "idp", subject: "jiwoo", name: "Jiwoo Han" };
+  probes().owner = { id: "jiwoo", kind: "person", name: "Jiwoo Han" };
   const { user, region } = await panel(chat(probes()));
   await user.click(await region.findByTitle(runs(server)));
   await waitFor(() => expect(screens.at(-1)!.output()).toContain("VITE"));
   expect(region.queryByRole("button", { name: /^Stop/ })).toBeNull();
   await user.keyboard("{Escape}");
   await user.click(region.getByTitle(shipping));
-  expect(region.queryByText(/harness cannot stop/)).toBeNull();
+  expect(region.queryByText("Can’t be stopped on its own")).toBeNull();
 });
 
 test("reads on from what it has while a work shows, and nothing while none does", async () => {
@@ -342,7 +342,7 @@ test("tells in the lists that work goes on, and that it ends with its session", 
     await screen.findByRole("menuitem", { name: "End session" }),
   );
   const asked = await screen.findByRole("alertdialog");
-  expect(asked.textContent).toContain("stops the 4 tasks in the background");
+  expect(asked.textContent).toContain("4 background tasks stop");
   await user.click(within(asked).getByRole("button", { name: "End session" }));
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: /^Background \d/ })).toBeNull(),
@@ -464,11 +464,7 @@ test("reads what ended a page at a time, and says so where the harness tells of 
 
   beside.set(session.id, { kept: [], approvals: [], tracked: false });
   await user.click(sidebar().getByRole("link", { name: /점심 메뉴/ }));
-  expect(
-    await screen.findByText(
-      "The agent’s harness does not report its background work.",
-    ),
-  ).toBeTruthy();
+  expect(await screen.findByText("Not reported by this agent")).toBeTruthy();
 });
 
 test("answers what a subagent asks, in the panel", async () => {

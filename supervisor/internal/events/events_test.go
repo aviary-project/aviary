@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/google/uuid"
+
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
 )
 
@@ -12,6 +15,7 @@ func TestLast(t *testing.T) {
 	tests := []struct {
 		name      string
 		turn      store.Turn
+		canceller store.Principal
 		eventType string
 		data      string
 	}{
@@ -37,6 +41,13 @@ func TestLast(t *testing.T) {
 			data:      `{}`,
 		},
 		{
+			name:      "cancelled at someone's request",
+			turn:      store.Turn{State: store.TurnCancelled},
+			canceller: store.Principal{ID: uuid.MustParse("00000000-0000-7000-8000-000000000001"), Kind: v1.KindPerson, Name: "Ada"},
+			eventType: TurnCancelled,
+			data:      `{"by":{"id":"00000000-0000-7000-8000-000000000001","kind":"person","name":"Ada"}}`,
+		},
+		{
 			name:      "expired",
 			turn:      store.Turn{State: store.TurnExpired},
 			eventType: TurnExpired,
@@ -54,7 +65,7 @@ func TestLast(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			eventType, data := Last(test.turn, "")
+			eventType, data := Last(test.turn, test.canceller)
 			encoded, err := json.Marshal(data)
 			if err != nil {
 				t.Fatal(err)

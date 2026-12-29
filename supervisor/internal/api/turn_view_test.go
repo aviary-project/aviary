@@ -381,7 +381,7 @@ func TestTurnReadStop(t *testing.T) {
 		if waiting && !task.Status.Timestamp.Equal(view.turn.WaitingSince.Truncate(time.Millisecond)) {
 			t.Fatal(task.Status.Timestamp)
 		}
-		metadata, err := recorded(view.turn, named{}, view.items, waitingIn(view.record), true, taskContent{})
+		metadata, err := recorded(view.turn, view.items, waitingIn(view.record), true, taskContent{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -394,13 +394,13 @@ func TestTurnReadStop(t *testing.T) {
 		if err != nil || (last.WaitingTurnID != nil) != waiting || (last.SessionWaitsSince != nil) != waiting {
 			t.Fatal(latest, err)
 		}
-		list, err := st.Sessions(ctx, []uuid.UUID{agentOf(ctx).ID}, store.Listing{Statuses: []string{"waiting"}, Limit: 1})
+		list, err := st.Sessions(ctx, store.Viewer{Everyone: true}, []uuid.UUID{agentOf(ctx).ID}, store.Listing{Statuses: []string{"waiting"}, Limit: 1})
 		if err != nil || (len(list) > 0) != waiting {
 			t.Fatal(list, err)
 		}
 	}
 	check("", a2a.TaskStateInputRequired)
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Person{}, "", 0); err != nil {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Admin.ID, 0); err != nil {
 		t.Fatal(err)
 	}
 	check("", a2a.TaskStateInputRequired)
@@ -435,7 +435,7 @@ func TestTurnReadOutcome(t *testing.T) {
 		if tc.granted {
 			turn.ExecutionID = uuid.New()
 		}
-		task, err := taskOf(t.Context(), &turnView{turn: turn}, named{}, nil, true, nil)
+		task, err := taskOf(t.Context(), &turnView{turn: turn}, nil, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -445,7 +445,7 @@ func TestTurnReadOutcome(t *testing.T) {
 		if task.Status.Message == nil || !strings.Contains(task.Status.Message.Parts[0].Text(), tc.notice) {
 			t.Fatal(task.Status)
 		}
-		_, data := lastOf(turn, "")
+		_, data := lastOf(turn, store.Principal{})
 		var final v1.Turn
 		if json.Unmarshal([]byte(data), &final) != nil || final.Execution != tc.execution || !final.Incomplete {
 			t.Fatal(data)
@@ -615,7 +615,7 @@ func TestListTasksFinishDuringRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := h.events.PublishLast(ctx, ended, cp.WriterID, ended.LastOutputSeq, ""); err != nil {
+		if err := h.events.PublishLast(ctx, ended, cp.WriterID, ended.LastOutputSeq, store.Principal{}); err != nil {
 			t.Fatal(err)
 		}
 	}

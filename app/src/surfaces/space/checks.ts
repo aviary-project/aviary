@@ -69,13 +69,13 @@ export function outcome(
   if (has.length > 0) {
     return {
       well: true,
-      says: `Reached: ${has.length === 1 ? `1 ${one}` : `${has.length} ${listed}`}`,
+      says: has.length === 1 ? `1 ${one}` : `${has.length} ${listed}`,
     };
   }
   return {
     well: false,
     says: sentence(
-      `Reached, but it lists no ${listed}: ${check.reason ?? (check.status ? `HTTP ${check.status}` : "")}`,
+      `No ${listed}: ${check.reason ?? (check.status ? `HTTP ${check.status}` : "")}`,
     ),
     said: check.message,
   };

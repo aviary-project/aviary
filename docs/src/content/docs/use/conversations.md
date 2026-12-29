@@ -94,7 +94,7 @@ aviary shell 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4 -- ls /home/.attachments
 
 A shell wakes a sleeping session and keeps it awake. A shell with no input or
 output for as long as an idle session stays awake closes: open it again to
-go on. Where callers sign in, only the session owner can open a shell.
+go on. Only the session owner can open a shell.
 
 ## Copy files out of the sandbox
 
@@ -113,8 +113,8 @@ aviary sessions list reviewer
 aviary sessions delete 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4
 ```
 
-Where callers [sign in](../operate/sign-in.md#sessions), the list has the
-sessions of everyone in the agent's space, and `--mine` only yours.
+The list has the sessions that you [may read](../operate/sign-in.md#sessions),
+and with `--mine` only yours.
 
 Save any workspace files you need before ending a session. Ending it
 deletes the sandbox and its files, and stops background work. An installation can also end idle

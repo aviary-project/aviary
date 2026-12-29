@@ -1,12 +1,12 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { tell } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
-import { providers } from "../../example/installation.ts";
+import { providers, spaces } from "../../example/installation.ts";
 import { accessToken } from "../../example/provider.ts";
 import type { Fetch } from "../../platform/platform.ts";
-import { cells, open, rows, sidebar } from "../../testing.tsx";
+import { open, rows, sidebar } from "../../testing.tsx";
 
 // The link to one of the pages of what the agents of a space connect to.
 const tab = (name: string) =>
@@ -15,7 +15,17 @@ const tab = (name: string) =>
     { name },
   );
 
-test("opens the settings of a space beside its name: what it is, and what it has", async () => {
+// Has the person build the agents of the space, whose connections only resources change.
+const onlyResources = (space: string) =>
+  Object.assign(
+    spaces.find(({ name }) => name === space)!,
+    {
+      role: "editor",
+      editable: ["agents"],
+    },
+  );
+
+test("opens the settings of a space beside its name: what the person may do in it, and who owns it", async () => {
   const user = userEvent.setup();
   const { history } = open("/s/platform/agents");
   await user.click(await screen.findByRole("combobox", { name: /platform/ }));
@@ -24,16 +34,20 @@ test("opens the settings of a space beside its name: what it is, and what it has
   expect(history.location.pathname).toBe("/s/platform/manage");
   const row = (name: string) =>
     within(page).getByText(name).parentElement!.textContent;
-  expect(row("Your role")).toMatch(/^Your roleYou can .*Editor$/);
+  expect(row("Your role")).toBe("Your roleEditor");
   expect(row("Created")).toBe("CreatedDec 1, 2026");
-  expect(row("Agents")).toBe("Agents28");
-  await waitFor(() => expect(row("Model providers")).toBe("Model providers4"));
-  await waitFor(() => expect(row("MCP servers")).toBe("MCP servers24"));
+  // Everyone knows whom to ask for more, and only they see who else uses it.
+  expect(
+    within(page)
+      .getAllByRole("listitem")
+      .map((owner) => owner.textContent),
+  ).toEqual(["platform-admins"]);
+  expect(within(page).queryByRole("link", { name: "Members" })).toBeNull();
 
-  expect(row("Members")).toBe("Members2 rules");
-
-  // Its secret stores have a page of their own.
-  await user.click(within(page).getByRole("link", { name: "2" }));
+  // What it has is beside it.
+  await user.click(sidebar().getByRole("link", { name: "Connections" }));
+  await screen.findByRole("region", { name: "Model providers" });
+  await user.click(tab("Secret stores")!);
   await screen.findByRole("region", { name: "Secret stores" });
   expect(history.location.pathname).toBe("/s/platform/manage/secret-stores");
   expect(tab("Secret stores")!.getAttribute("aria-current")).toBe("page");
@@ -44,55 +58,49 @@ test("opens the settings of a space beside its name: what it is, and what it has
   ).toBe("page");
 });
 
-test("shows a member what a space is, without what only its editors check", async () => {
-  const user = userEvent.setup();
-  const requests: string[] = [];
+test("shows a user what a space is, and not what its agents connect to", async () => {
+  const asked: string[] = [];
   const send: Fetch = (input, init) => {
-    requests.push(new URL(String(input)).pathname);
+    asked.push(new URL(String(input)).pathname);
     return exampleFetch(input, init);
   };
-  const first = open("/s/default/manage", { send });
+  const { history } = open("/s/default/manage", { send });
   const page = await screen.findByRole("region", { name: "Space settings" });
   expect(within(page).getByText("Name").parentElement!.textContent).toBe(
     "Namedefault",
   );
-  // Who else uses it is for its editors to know.
-  expect(within(page).queryByText("Members")).toBeNull();
-  expect(within(page).getByText("Member")).toBeTruthy();
-  expect(await within(page).findByText("None")).toBeTruthy();
-  await user.click(sidebar().getByRole("link", { name: "Connections" }));
-  await screen.findByRole("region", { name: "Model providers" });
-  expect(tab("MCP servers")).toBeTruthy();
-  expect(tab("Secret stores")).toBeNull();
+  expect(within(page).getByText("User")).toBeTruthy();
+  expect(sidebar().queryByRole("link", { name: "Connections" })).toBeNull();
+  // Nor does an address lead there.
+  for (const place of ["providers/openai", "mcp-servers", "secret-stores"]) {
+    history.push(`/s/default/manage/${place}`);
+    await waitFor(() =>
+      expect(history.location.pathname).toBe("/s/default/manage"),
+    );
+  }
 
-  // Where the space has a store, a member sees where it is and what names its
-  // keys, and does not check it.
-  first.close();
-  open("/s/support/manage/secret-stores", { send });
-  const stores = await screen.findByRole("region", { name: "Secret stores" });
-  expect(rows(stores).map(cells)).toEqual([
-    [
-      "vaulthttps://vault.example.com",
-      "secret/support/aviary",
-      expect.stringMatching(/^\d+ keys$/),
-      "—",
-    ],
-  ]);
+  // An agent names what it has, which leads nowhere.
+  history.push("/s/default/agents/assistant");
+  const agent = await screen.findByRole("region", { name: "assistant" });
   expect(
-    within(stores).queryByRole("link", { name: "New secret store" }),
-  ).toBeNull();
-  await user.click(within(stores).getByRole("link", { name: "vault" }));
-  const store = await screen.findByRole("region", { name: "vault" });
-  expect(within(store).getByText("support/aviary")).toBeTruthy();
-  expect(within(store).queryByRole("textbox")).toBeNull();
-  await user.click(within(store).getByText(/keys in use$/));
-  expect(
-    within(store)
-      .getAllByRole("listitem")
-      .map((key) => key.textContent),
-  ).toContain("openaiopenai");
+    within(agent).getByText("Model").nextElementSibling!.textContent,
+  ).toMatch(/ · anthropic$/);
+  expect(within(agent).queryByRole("link", { name: "anthropic" })).toBeNull();
   // The app asks for nothing that the server would refuse.
-  expect(requests.filter((path) => path.includes("check"))).toEqual([]);
+  expect(asked.filter((path) => /providers|servers|stores/.test(path))).toEqual(
+    [],
+  );
+});
+
+test("leaves what the agents connect to once the person does not build them any more", async () => {
+  const { history } = open("/s/platform/manage/providers");
+  await screen.findByRole("region", { name: "Model providers" });
+  const space = spaces.find(({ name }) => name === "platform")!;
+  space.role = "user";
+  act(() => tell("platform", "space", space));
+  await screen.findByRole("region", { name: "Space settings" });
+  expect(history.location.pathname).toBe("/s/platform/manage");
+  expect(sidebar().queryByRole("link", { name: "Connections" })).toBeNull();
 });
 
 test("lists the model providers of a space to its editors, with whether each answers", async () => {
@@ -107,7 +115,7 @@ test("lists the model providers of a space to its editors, with whether each ans
   await waitFor(() =>
     expect(rows(list).map((row) => row.textContent)).toEqual([
       "anthropichttps://api.anthropic.com/v1Stored secret9 agents3 models",
-      "gatewayhttps://llm-gateway.example.com/platform/v1Sender's tokenNo agents3 models",
+      "gatewayhttps://llm-gateway.example.com/platform/v1Sender’s tokenNo agents3 models",
       "localhttp://localhost:8000/v1No key7 agents2 models",
       "openaihttps://api.openai.com/v1Secret store · vault/openai12 agents3 models",
     ]),
@@ -117,12 +125,13 @@ test("lists the model providers of a space to its editors, with whether each ans
   await user.click(within(list).getByRole("link", { name: /gateway/ }));
   const form = await screen.findByRole("region", { name: "gateway" });
   expect(
-    within(form).getByRole<HTMLInputElement>("textbox", { name: "URL" }).value,
+    within(form).getByRole<HTMLInputElement>("textbox", { name: "Base URL" })
+      .value,
   ).toBe("https://llm-gateway.example.com/platform/v1");
   expect(
     within(form).getByRole("combobox", { name: "How the key is kept" })
       .textContent,
-  ).toBe("The sender's own token");
+  ).toBe("Sender’s token");
   expect(
     within(form)
       .getAllByRole<HTMLInputElement>("textbox", { name: "Header name" })
@@ -147,7 +156,7 @@ test("lists the MCP servers of a space, with how many tools each lists or that i
     );
     // A command is not checked.
     expect(listed()).toContain(
-      "browsernpx @example/browser—2 agentsRuns in the sandbox",
+      "browsernpx @example/browser—2 agentsIn the sandbox",
     );
     expect(listed()).toContain(
       "status-pagehttps://mcp.example.com/status-page1 headerNo agentsNot reached",
@@ -166,22 +175,20 @@ test("lists the MCP servers of a space, with how many tools each lists or that i
   ).toEqual(["docs-search", "search"]);
 });
 
-test("shows the model providers of a space to its members, to read and not to change or check", async () => {
+test("shows the model providers that only resources change, to read and not to change", async () => {
   const user = userEvent.setup();
-  const requests: string[] = [];
-  const send: Fetch = (input, init) => {
-    requests.push(new URL(String(input)).pathname);
-    return exampleFetch(input, init);
-  };
-  const { history } = open("/s/default/manage", { send });
+  onlyResources("default");
+  const { history } = open("/s/default/manage");
   await screen.findByRole("region", { name: "Space settings" });
   await user.click(sidebar().getByRole("link", { name: "Connections" }));
   const list = await screen.findByRole("region", { name: "Model providers" });
-  expect(rows(list).map((row) => row.textContent)).toEqual([
-    "anthropichttps://api.anthropic.com/v1Stored secret1 agent—",
-    "localhttp://localhost:8000/v1No key1 agent—",
-    "openaihttps://api.openai.com/v1Stored secret1 agent—",
-  ]);
+  await waitFor(() =>
+    expect(rows(list).map((row) => row.textContent)).toEqual([
+      "anthropichttps://api.anthropic.com/v1Stored secret1 agent3 models",
+      "localhttp://localhost:8000/v1No key1 agent2 models",
+      "openaihttps://api.openai.com/v1Stored secret1 agent3 models",
+    ]),
+  );
   expect(within(list).queryByRole("link", { name: "New provider" })).toBeNull();
 
   // One opens to be read: a value in plain text as it is, and of the
@@ -205,7 +212,7 @@ test("shows the model providers of a space to its members, to read and not to ch
     expect(history.location.pathname).toBe("/s/default/manage/providers"),
   );
 
-  // Only the space's editors register one.
+  // Nobody registers one here.
   history.push("/s/default/manage/providers/-/new");
   await waitFor(() =>
     expect(history.location.pathname).toBe("/s/default/manage/providers"),
@@ -213,31 +220,31 @@ test("shows the model providers of a space to its members, to read and not to ch
   expect(
     screen.queryByRole("region", { name: "New model provider" }),
   ).toBeNull();
-  expect(requests.filter((path) => path.includes("check"))).toEqual([]);
 });
 
-test("shows the MCP servers of a space to its members: where each is with what its requests carry, or the command that runs it", async () => {
+test("shows the MCP servers that only resources change: where each is with what its requests carry, or the command that runs it", async () => {
   const user = userEvent.setup();
-  const requests: string[] = [];
-  const send: Fetch = (input, init) => {
-    requests.push(new URL(String(input)).pathname);
-    return exampleFetch(input, init);
-  };
-  const { history } = open("/s/support/manage/mcp-servers", { send });
+  onlyResources("support");
+  const { history } = open("/s/support/manage/mcp-servers");
   const list = await screen.findByRole("region", { name: "MCP servers" });
-  expect(rows(list).map((row) => row.textContent)).toEqual([
-    "browsernpx @example/browser—1 agentRuns in the sandbox",
-    "githubhttps://mcp.example.com/github1 header1 agent—",
-    "searchhttps://mcp.example.com/search1 header2 agents—",
-    "zendeskhttps://mcp.example.com/zendesk1 header2 agents—",
-  ]);
+  await waitFor(() =>
+    expect(rows(list).map((row) => row.textContent)).toEqual([
+      "browsernpx @example/browser—1 agentIn the sandbox",
+      "githubhttps://mcp.example.com/github1 header1 agent6 tools",
+      expect.stringMatching(
+        /^searchhttps:\/\/mcp.example.com\/search1 header2 agents\d tools?$/,
+      ),
+      expect.stringMatching(
+        /^zendeskhttps:\/\/mcp.example.com\/zendesk1 header2 agents\d tools?$/,
+      ),
+    ]),
+  );
   expect(within(list).queryByRole("link", { name: "New server" })).toBeNull();
 
   await user.click(within(list).getByRole("link", { name: /github/ }));
   const at = await screen.findByRole("region", { name: "github" });
   const has = (within_: HTMLElement, term: string) =>
     within(within_).getByText(term).nextElementSibling!.textContent;
-  expect(has(at, "Transport")).toBe("At a URL");
   expect(has(at, "URL")).toBe("https://mcp.example.com/github");
   // What authorizes its requests is told only where it is not its headers.
   expect(within(at).queryByText("Authorization")).toBeNull();
@@ -247,7 +254,6 @@ test("shows the MCP servers of a space to its members: where each is with what i
 
   await user.click(within(list).getByRole("link", { name: /browser/ }));
   const command = await screen.findByRole("region", { name: "browser" });
-  expect(has(command, "Transport")).toBe("A command in the sandbox");
   expect(has(command, "Command")).toBe("npx");
   expect(has(command, "Arguments")).toBe("@example/browser");
   expect(has(command, "Environment")).toBe("None");
@@ -256,7 +262,6 @@ test("shows the MCP servers of a space to its members: where each is with what i
   await waitFor(() =>
     expect(history.location.pathname).toBe("/s/support/manage/mcp-servers"),
   );
-  expect(requests.filter((path) => path.includes("check"))).toEqual([]);
 });
 
 test("registers a model provider after a check, changes it unless someone else did first, and deletes it", async () => {
@@ -278,11 +283,11 @@ test("registers a model provider after a check, changes it unless someone else d
   // What was written is not lost without a word.
   await user.click(within(list).getByRole("link", { name: /openai/ }));
   const asked = await screen.findByRole("alertdialog");
-  expect(within(asked).getByText("Discard your changes?")).toBeTruthy();
+  expect(within(asked).getByText("Discard changes?")).toBeTruthy();
   await user.click(within(asked).getByRole("button", { name: "Cancel" }));
 
   await user.type(
-    within(form).getByRole("textbox", { name: "URL" }),
+    within(form).getByRole("textbox", { name: "Base URL" }),
     "https://unreachable.example.com/v1",
   );
   await user.click(
@@ -322,7 +327,7 @@ test("registers a model provider after a check, changes it unless someone else d
   expect(
     within(saved).getByRole("combobox", { name: "How the key is kept" })
       .textContent,
-  ).toBe("Keep the stored secret");
+  ).toBe("Stored secret");
   expect(
     within(saved).getByRole<HTMLInputElement>("textbox", {
       name: "Header name",
@@ -348,12 +353,12 @@ test("registers a model provider after a check, changes it unless someone else d
     await within(saved).findByRole("button", { name: "Save anyway" }),
   );
   expect(
-    await within(saved).findByText("Someone changed it since you opened it."),
+    await within(saved).findByText("Someone else changed it"),
   ).toBeTruthy();
   await user.click(within(saved).getByRole("button", { name: "See theirs" }));
   // The form opens again on what is kept.
   const form_ = () => within(screen.getByRole("region", { name: "staging" }));
-  const url = () => form_().getByRole("textbox", { name: "URL" });
+  const url = () => form_().getByRole("textbox", { name: "Base URL" });
   await waitFor(() =>
     expect(url()).toHaveProperty("value", "http://localhost:8000/v1"),
   );
@@ -369,9 +374,7 @@ test("registers a model provider after a check, changes it unless someone else d
 
   await user.click(form_().getByRole("button", { name: "Delete" }));
   const sure = await screen.findByRole("alertdialog");
-  expect(
-    within(sure).getByText("Delete the model provider “staging”?"),
-  ).toBeTruthy();
+  expect(within(sure).getByText("Delete staging?")).toBeTruthy();
   await user.click(within(sure).getByRole("button", { name: "Delete" }));
   await waitFor(() => expect(within(list).queryByText("staging")).toBeNull());
   expect(history.location.pathname).toBe("/s/payments/manage/providers");
@@ -381,11 +384,7 @@ test("registers a model provider after a check, changes it unless someone else d
   const used = await screen.findByRole("region", { name: "openai" });
   await user.click(within(used).getByRole("button", { name: "Delete" }));
   const warned = await screen.findByRole("alertdialog");
-  expect(
-    within(warned).getByText(
-      /^The turns of the 2 agents that use it fail without it\./,
-    ),
-  ).toBeTruthy();
+  expect(within(warned).getByText("2 agents use it.")).toBeTruthy();
   await user.click(within(warned).getByRole("button", { name: "Cancel" }));
 });
 
@@ -398,7 +397,7 @@ test("names a key of one of the space's secret stores in a model provider", asyn
   const write = (name: string, text: string) =>
     user.type(within(form).getByRole("textbox", { name }), text);
   await write("Name", "shared");
-  await write("URL", "https://api.openai.com/v1");
+  await write("Base URL", "https://api.openai.com/v1");
   await user.click(
     within(form).getByRole("combobox", { name: "How the key is kept" }),
   );
@@ -454,13 +453,11 @@ test("registers an MCP server at a URL or as a command, and deletes one, which i
     }),
   );
   await user.click(
-    await screen.findByRole("option", { name: "The sender's own token" }),
+    await screen.findByRole("option", { name: "Sender’s token" }),
   );
   await user.click(within(form).getByRole("button", { name: "Register" }));
   expect(
-    within(form).getByText(
-      "The sender's token takes the place of the authorization header",
-    ),
+    within(form).getByText("Remove the authorization header"),
   ).toBeTruthy();
   await user.click(
     within(form).getByRole("button", { name: "Remove the header" }),
@@ -473,13 +470,12 @@ test("registers an MCP server at a URL or as a command, and deletes one, which i
   );
   await waitFor(() =>
     expect(row(/notes/).textContent).toBe(
-      "noteshttps://mcp.example.com/notesSender's tokenNo agents5 tools",
+      "noteshttps://mcp.example.com/notesSender’s tokenNo agents5 tools",
     ),
   );
   await user.click(within(saved).getByRole("button", { name: "Delete" }));
   const sure = await screen.findByRole("alertdialog");
-  expect(within(sure).getByText("Delete the MCP server “notes”?")).toBeTruthy();
-  expect(within(sure).getByText("No agent uses it.")).toBeTruthy();
+  expect(within(sure).getByText("Delete notes?")).toBeTruthy();
   await user.click(within(sure).getByRole("button", { name: "Delete" }));
   await waitFor(() => expect(within(list).queryByText("notes")).toBeNull());
 
@@ -492,9 +488,7 @@ test("registers an MCP server at a URL or as a command, and deletes one, which i
     within(command).getByRole("textbox", { name: "Name" }),
     "shell-tools",
   );
-  await user.click(
-    within(command).getByRole("radio", { name: "A command in the sandbox" }),
-  );
+  await user.click(within(command).getByRole("radio", { name: "Command" }));
   expect(within(command).queryByRole("button", { name: "Check" })).toBeNull();
   await user.type(
     within(command).getByRole("textbox", { name: "Command" }),
@@ -513,7 +507,7 @@ test("registers an MCP server at a URL or as a command, and deletes one, which i
   const kept = await screen.findByRole("region", { name: "shell-tools" });
   await within(list).findByRole("link", { name: /shell-tools/ });
   expect(row(/shell-tools/).textContent).toBe(
-    "shell-toolsuvx mcp-shell --safe—No agentsRuns in the sandbox",
+    "shell-toolsuvx mcp-shell --safe—No agentsIn the sandbox",
   );
   expect(
     within(kept).getByRole<HTMLTextAreaElement>("textbox", {
@@ -535,13 +529,12 @@ test("registers an MCP server at a URL or as a command, and deletes one, which i
   const used = await screen.findByRole("region", { name: "zendesk" });
   await user.click(within(used).getByRole("button", { name: "Delete" }));
   const asked = await screen.findByRole("alertdialog");
-  expect(
-    within(asked).getByText("The turns of refund-helper go on without it."),
-  ).toBeTruthy();
+  expect(within(asked).getByText("refund-helper uses it.")).toBeTruthy();
   await user.click(within(asked).getByRole("button", { name: "Cancel" }));
 });
 
-test("follows a model provider that a member reads as the space's editors change it, and says once it is gone", async () => {
+test("follows a model provider that the person only reads as it changes, and says once it is gone", async () => {
+  onlyResources("default");
   const kept = providers.find(
     (provider) => provider.space === "default" && provider.name === "local",
   )!;
@@ -554,8 +547,8 @@ test("follows a model provider that a member reads as the space's editors change
     expect(has("URL")).toBe("http://localhost:8000/v1");
     expect(has("Key")).toBe("None");
 
-    // An editor of the space gives it another address, and a key in plain
-    // text, which the space's members read as it is.
+    // Its resource gives it another address, and a key in plain text, which is
+    // read as it is.
     const changed = {
       ...kept,
       url: "http://localhost:9000/v1",

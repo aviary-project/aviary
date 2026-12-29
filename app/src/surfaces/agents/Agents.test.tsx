@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { exampleFetch } from "../../example/fetch.ts";
-import { agents, providers } from "../../example/installation.ts";
+import { agents, me, providers } from "../../example/installation.ts";
 import { accessToken } from "../../example/provider.ts";
 import { sessions } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
@@ -235,8 +235,7 @@ test("shows an agent: how much it is used, what runs it, and how to call it over
   expect(now.getByRole("link", { name: "Open" }).getAttribute("href")).toBe(
     `/s/platform/sessions?agent=${encodeURIComponent('["reviewer"]')}`,
   );
-  // Its address, and a command and a program that call it, with the
-  // person's token where callers sign in.
+  // Its address, and a command and a program that call it.
   const address = "http://example.invalid/a2a/spaces/platform/agents/reviewer";
   const curl = within(agent).getByRole("region", { name: "Connect over A2A" });
   expect(within(curl).getByText(address)).toBeTruthy();
@@ -267,7 +266,6 @@ test("lets only the editors of a space register and change its agents", async ()
   await user.click(within(list).getByRole("link", { name: /^assistant/ }));
   const agent = await screen.findByRole("region", { name: "assistant" });
   expect(within(agent).queryByRole("link", { name: "Edit" })).toBeNull();
-  // Without the person's token where no one signs in.
   history.push("/s/default/agents/-/new");
   await waitFor(() =>
     expect(history.location.pathname).toBe("/s/default/agents"),
@@ -328,7 +326,7 @@ test("registers an agent with a model of a provider of its space, changes it and
     "qwen3-coder",
   );
   expect(
-    await within(form).findByText("The provider lists 2 models"),
+    await within(form).findByRole("button", { name: "qwen3-coder" }),
   ).toBeTruthy();
   await user.click(within(form).getByRole("checkbox", { name: /stripe/ }));
   await user.click(within(form).getByRole("switch", { name: "A2UI" }));
@@ -412,12 +410,7 @@ test("registers an agent with a model of a provider of its space, changes it and
 
   await user.click(within(changed).getByRole("button", { name: "Delete" }));
   const sure = await screen.findByRole("alertdialog");
-  expect(
-    within(sure).getByText(
-      "Delete the agent “Dispute helper 2” (dispute-helper)?",
-    ),
-  ).toBeTruthy();
-  expect(within(sure).getByText("It has no open sessions.")).toBeTruthy();
+  expect(within(sure).getByText("Delete Dispute helper 2?")).toBeTruthy();
   await user.click(within(sure).getByRole("button", { name: "Delete" }));
   await waitFor(() =>
     expect(within(list).queryByText("Dispute helper 2")).toBeNull(),
@@ -444,13 +437,11 @@ test("takes a name that the space can have and has not, whatever people call the
   expect(within(form).getByText("Give a name")).toBeTruthy();
   await user.type(name, "Refund_Helper");
   expect(
-    within(form).getByText(/^Give at most 63 lowercase letters, digits/),
+    within(form).getByText("Lowercase letters, digits and dashes only"),
   ).toBeTruthy();
   await user.clear(name);
   await user.type(name, "refund-helper");
-  expect(
-    within(form).getByText("There is one of this name already"),
-  ).toBeTruthy();
+  expect(within(form).getByText("Already taken")).toBeTruthy();
   // A name of the app's own paths is one as any other.
   await user.clear(name);
   await user.type(name, "new");
@@ -479,7 +470,7 @@ test("marks the provider and the MCP servers of an agent that its space does not
 
   // Its form asks for a provider that there is, and lets go of the server.
   act(() => history.push("/s/payments/agents/chargeback-writer/edit"));
-  await screen.findByText("The space has no provider of this name");
+  await screen.findByText("No such provider");
   const form = screen.getByRole("region", { name: "chargeback-writer" });
   await user.click(within(form).getByRole("checkbox", { name: /^lost/ }));
   await user.click(
@@ -536,9 +527,7 @@ test("keeps the bird that an agent has by its name when others come", async () =
         name: "Its own colors, worn by ledger-auditor",
       }),
     );
-    expect(
-      within(saved).getByText(/^ledger-auditor looks the same/),
-    ).toBeTruthy();
+    expect(within(saved).getByText("Same as ledger-auditor")).toBeTruthy();
   } finally {
     close();
     agents[at] = before;
@@ -581,7 +570,7 @@ test("guides editors to register the first provider before creating an agent", a
       : exampleFetch(input, init);
   open("/s/platform/agents/-/new", { send });
   const create = await screen.findByRole("link", {
-    name: "Register a model provider",
+    name: "New provider",
   });
   expect(create.getAttribute("href")).toBe(
     "/s/platform/manage/providers/-/new",
@@ -636,6 +625,7 @@ test("pages through a busy agent's sessions without losing the agent filter", as
               title: "First imported session",
               active_at: at,
               created_at: at,
+              owner: me,
             },
           ]
         : Array.from({ length: 50 }, (_, i) => ({
@@ -645,6 +635,7 @@ test("pages through a busy agent's sessions without losing the agent filter", as
             title: "Call " + i,
             active_at: at,
             created_at: at,
+            owner: me,
           })),
     });
   };
@@ -658,15 +649,11 @@ test("pages through a busy agent's sessions without losing the agent filter", as
   const history = within(
     await screen.findByRole("region", { name: "Agent sessions" }),
   );
-  await user.click(
-    await history.findByRole("button", { name: "Load more sessions" }),
-  );
+  await user.click(await history.findByRole("button", { name: "Load more" }));
   expect(await history.findByText("First imported session")).toBeTruthy();
   expect(history.getAllByRole("link")).toHaveLength(51);
   expect(cursors.at(-1)).toBe("2026-12-01T00:00:00Z,call-50");
-  expect(
-    history.queryByRole("button", { name: "Load more sessions" }),
-  ).toBeNull();
+  expect(history.queryByRole("button", { name: "Load more" })).toBeNull();
 });
 
 test("shares one period between the directory, an agent and the overview, and reads only what shows", async () => {
@@ -732,10 +719,7 @@ test("changes an agent whose space has no model provider", async () => {
   const form = within(
     await screen.findByRole("region", { name: "chargeback-writer" }),
   );
-  expect(
-    await form.findByText("The space has no provider of this name"),
-  ).toBeTruthy();
-  expect(form.getByText("Give the model's ID")).toBeTruthy();
+  expect(await form.findByText("No such provider")).toBeTruthy();
   const calls = form.getByRole("textbox", { name: "Display name" });
   await user.type(calls, "Evidence writer");
   await user.click(form.getByRole("button", { name: "Save" }));
@@ -769,15 +753,11 @@ test("deletes only the agent that the person saw", async () => {
   const remove = async () => {
     await user.click(form().getByRole("button", { name: "Delete" }));
     const sure = within(await screen.findByRole("alertdialog"));
-    expect(
-      sure.getByText("Delete the agent “chargeback-writer”?"),
-    ).toBeTruthy();
+    expect(sure.getByText("Delete chargeback-writer?")).toBeTruthy();
     await user.click(sure.getByRole("button", { name: "Delete" }));
   };
   await remove();
-  expect(
-    await form().findByText("Someone changed it since you opened it."),
-  ).toBeTruthy();
+  expect(await form().findByText("Someone else changed it")).toBeTruthy();
   await user.click(form().getByRole("button", { name: "See theirs" }));
   await waitFor(() =>
     expect(form().getByRole("textbox", { name: "Description" })).toHaveProperty(

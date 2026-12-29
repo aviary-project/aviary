@@ -5,14 +5,20 @@ supervisor:
   serviceAccountAnnotations:
     eks.amazonaws.com/role-arn: arn:aws:iam::012345678901:role/aviary-supervisor
 auth:
+  masterKey:
+    secret: master-keys
   issuers:
     - url: https://idp.example.com/realms/company
       audiences: [aviary]
-    - url: https://other.example.com
+    - name: Partner
+      url: https://partner.example.com
+      claims: {username: email}
+      prefix: "partner:"
+      replaces: https://old.example.com
   admins:
-    - claim: groups
-      values: [aviary-admins]
-  nameClaim: email
+    groups: [aviary-admins]
+  signInDays: 7
+  personalTokens: false
   userTokenHosts:
     - https://ai-gateway.example.com
   cli:
@@ -23,6 +29,8 @@ encryption:
   key: k2
 spaces:
   editable: false
+audit:
+  retentionDays: 0
 stateMetrics:
   enabled: false
 harnesses:

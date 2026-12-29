@@ -57,6 +57,7 @@ export const TurnView = memo(function TurnView({
   session,
   mine,
   agent,
+  bird,
   left,
   missingEdit,
   onShowEdit,
@@ -81,7 +82,9 @@ export const TurnView = memo(function TurnView({
   retryItems?: () => void;
   session: string;
   mine: boolean;
+  // What people call the agent, and its name, which it is drawn by.
   agent: string;
+  bird: string;
   left?: ReadonlyMap<string, Record<string, unknown>[]>;
   missingEdit?: Turn;
   onShowEdit?: (id: string) => void;
@@ -188,7 +191,7 @@ export const TurnView = memo(function TurnView({
       <Fragment key={index}>
         {(block.servers ?? []).map((server) => (
           <p key={server.name} className={styles.state}>
-            The harness cannot use the MCP server {server.name}
+            The agent can’t use the MCP server {server.name}
           </p>
         ))}
         {detailNodes(fields.get(block))}
@@ -251,7 +254,7 @@ export const TurnView = memo(function TurnView({
           <span data-pressed={block.action === undefined ? undefined : ""}>
             {block.text ?? block.action?.name}
           </span>
-          {!mine && block.answered_by?.name && (
+          {!mine && block.answered_by && (
             <span className={styles.by}>{block.answered_by.name}</span>
           )}
         </p>
@@ -283,7 +286,7 @@ export const TurnView = memo(function TurnView({
         className={styles.sent}
         data-queued={turn.state === "queued" || undefined}
       >
-        {!mine && turn.sender?.name && (
+        {!mine && turn.sender && (
           <span className={styles.from}>{turn.sender.name}</span>
         )}
         {files.length > 0 && <Carried files={files} />}
@@ -348,7 +351,7 @@ export const TurnView = memo(function TurnView({
                 Retry loading the rest of the turn
               </button>
             ) : (
-              "Loading more steps…"
+              "Loading…"
             )}
           </div>
         )}
@@ -366,7 +369,7 @@ export const TurnView = memo(function TurnView({
         )}
         <Outcome
           turn={turn}
-          agent={agent}
+          bird={bird}
           stoppedBy={stoppedBy}
           answers={onAnswer !== undefined}
           onAgain={cutsInput(turn) ? undefined : onAgain}
@@ -397,13 +400,13 @@ export const TurnView = memo(function TurnView({
 
 function Outcome({
   turn,
-  agent,
+  bird,
   stoppedBy,
   answers,
   onAgain,
 }: {
   turn: Turn;
-  agent: string;
+  bird: string;
   stoppedBy?: string;
   answers: boolean;
   onAgain?: (turn: Turn) => Promise<void>;
@@ -415,7 +418,7 @@ function Outcome({
   return (
     <>
       {turn.incomplete && (
-        <p className={styles.state}>The saved history is incomplete.</p>
+        <p className={styles.state}>The history is incomplete</p>
       )}
       {notice.length > 0 && <p className={styles.state}>{notice.join(" ")}</p>}
       {turn.state === "running" &&
@@ -428,7 +431,7 @@ function Outcome({
                 Waits for an answer
               </>
             ) : (
-              <Working agent={agent} at={stepOf(turn)} from={turn.started_at} />
+              <Working bird={bird} at={stepOf(turn)} from={turn.started_at} />
             )}
           </p>
         )}
@@ -451,7 +454,7 @@ function Outcome({
       )}
       {turn.state === "expired" && (
         <p className={styles.state}>
-          Waited in the queue for too long
+          Timed out in the queue
           {turn.execution !== "unknown" && (
             <Again turn={turn} onAgain={onAgain} />
           )}
@@ -460,7 +463,7 @@ function Outcome({
       {/* The sandbox went back to where the turn asked a person. */}
       {turn.forgotten_at && turn.forgotten_after && (
         <p className={styles.state}>
-          The agent remembers this turn only as far as what it asked
+          The agent forgot what came after its question
         </p>
       )}
     </>
@@ -476,10 +479,9 @@ const stepOf = (turn: Turn) =>
 // What a person has to know of before they go on.
 const executionNotice: Partial<Record<NonNullable<Turn["execution"]>, string>> =
   {
-    unknown:
-      "Outcome unknown. Check whether external actions took effect before sending another request.",
-    stopping: "Waiting for confirmation that execution stopped.",
-    quarantined: "Session quarantined. Execution may still be running.",
+    unknown: "Outcome unknown. Check before you retry.",
+    stopping: "Stopping",
+    quarantined: "It may still be running",
   };
 
 function Again({

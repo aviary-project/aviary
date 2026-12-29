@@ -20,8 +20,7 @@ func (d *Driver) dispatching(ctx context.Context) {
 	ticker := time.NewTicker(recheck)
 	defer ticker.Stop()
 	placed := make(chan bool, 1)
-	var current uuid.UUID
-	var sender store.Person
+	var current, sender uuid.UUID
 	var waiting []store.QueuedTurn
 	var retry, revisit bool
 	d.Wake()
@@ -34,7 +33,7 @@ func (d *Driver) dispatching(ctx context.Context) {
 		case room := <-placed:
 			current = uuid.Nil
 			if !room {
-				if sender.IsZero() {
+				if !store.Limited(sender) {
 					waiting = nil
 				} else {
 					waiting = slices.DeleteFunc(waiting, func(t store.QueuedTurn) bool { return t.Sender == sender })
@@ -73,11 +72,11 @@ func (d *Driver) dispatching(ctx context.Context) {
 // dispatched elsewhere while another sandbox is being prepared.
 func (d *Driver) dispatchAwake(ctx context.Context, current uuid.UUID) []store.QueuedTurn {
 	d.expire(ctx)
-	var places int
+	var room int
 	if total, err := d.sandboxes.WorkerPlaces(ctx, ""); err == nil {
-		places = d.senderPlaces(total)
+		room = most(total)
 	}
-	next, err := d.store.NextTurns(ctx, nextTurns, places)
+	next, err := d.store.NextTurns(ctx, nextTurns, d.config.MaxActiveSessionsPerSender, room)
 	if err != nil {
 		slog.ErrorContext(ctx, "read queued turns", "error", err)
 		return nil
@@ -85,7 +84,7 @@ func (d *Driver) dispatchAwake(ctx context.Context, current uuid.UUID) []store.Q
 	d.lastDispatch.Store(time.Now().UnixNano())
 	d.forgetSandboxTold(next)
 	waiting := next[:0]
-	full := map[store.Person]bool{}
+	full := map[uuid.UUID]bool{}
 	for _, turn := range next {
 		if ctx.Err() != nil {
 			return nil
@@ -127,6 +126,10 @@ func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim
 		slog.ErrorContext(ctx, "reserve worker place", "turn", turn.TurnID, "error", err)
 		return false
 	}
+	if may, err := d.mayStart(ctx, turn); !may {
+		d.releasePlace(ctx, p)
+		return err == nil
+	}
 	var token *uuid.UUID
 	if p != nil {
 		token = &p.token
@@ -151,6 +154,23 @@ func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim
 		d.follow(ctx, turn.TurnID)
 	}
 	return true
+}
+
+// mayStart reports whether the turn may start, and cancels it if whoever sent it may no
+// longer talk to the agent. If that cannot be told, the turn waits.
+func (d *Driver) mayStart(ctx context.Context, turn store.QueuedTurn) (bool, error) {
+	if d.config.MayStart == nil {
+		return true, nil
+	}
+	may, err := d.config.MayStart(ctx, turn)
+	if err == nil && !may {
+		slog.InfoContext(ctx, "cancel a turn whose sender may no longer talk to the agent", "session", turn.SessionID, "turn", turn.TurnID)
+		_, err = d.Cancel(ctx, turn.TurnID, uuid.Nil)
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "decide whether a turn may start", "turn", turn.TurnID, "error", err)
+	}
+	return may && err == nil, err
 }
 
 // place wakes the queued turn's sandbox on a worker, creating it if the
@@ -285,10 +305,11 @@ func (d *Driver) wakeUp(ctx context.Context, sessionID uuid.UUID, id, uid string
 // with one of them, or its node can hang. Bound the number of attempts per
 // placement retry.
 func (d *Driver) makeRoom(ctx context.Context) bool {
-	return d.makeRoomFor(ctx, store.Person{})
+	return d.makeRoomFor(ctx, uuid.Nil)
 }
 
-func (d *Driver) makeRoomFor(ctx context.Context, sender store.Person) bool {
+// makeRoomFor makes room with a sandbox of the sender, or of anyone for uuid.Nil.
+func (d *Driver) makeRoomFor(ctx context.Context, sender uuid.UUID) bool {
 	const candidates = 8
 	idle, err := d.store.ReclaimableSandboxes(ctx, candidates, sender)
 	if err != nil {

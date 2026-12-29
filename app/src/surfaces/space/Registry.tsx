@@ -25,7 +25,6 @@ import styles from "./Registry.module.css";
 export function Registry<Item extends { name: string; declared?: boolean }>({
   title,
   none,
-  about,
   finding,
   items,
   known,
@@ -37,7 +36,6 @@ export function Registry<Item extends { name: string; declared?: boolean }>({
 }: {
   title: string;
   none: string;
-  about: string;
   finding: string;
   items: Item[];
   known: (item: Item) => (string | undefined)[];
@@ -86,7 +84,6 @@ export function Registry<Item extends { name: string; declared?: boolean }>({
       count={items.length}
       shown={shown.length}
       none={none}
-      about={about}
       kind={providers ? "provider" : "server"}
       adds={adds}
       by={by}
@@ -96,12 +93,7 @@ export function Registry<Item extends { name: string; declared?: boolean }>({
       }}
       filters={
         <>
-          <Find
-            label={finding}
-            placeholder={`Name, ${providers ? "model" : "tool"} or agent`}
-            value={sought}
-            onChange={setSought}
-          />
+          <Find label={finding} value={sought} onChange={setSought} />
           <Segmented
             plain
             label="Filter connections"
@@ -184,7 +176,7 @@ export function Registry<Item extends { name: string; declared?: boolean }>({
                 </span>
                 <span role="cell">
                   {local ? (
-                    <span className={styles.state}>Runs in the sandbox</span>
+                    <span className={styles.state}>In the sandbox</span>
                   ) : check ? (
                     <Answers check={check} listed={listed} />
                   ) : (

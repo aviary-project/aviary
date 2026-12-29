@@ -166,7 +166,7 @@ test("tells what happens in a session: the turns that are queued, how its sandbo
     type: "background",
     background: { work: [], approvals: [] },
   });
-  const by = { issuer: "idp", subject: "jiwoo", name: "Jiwoo Han" };
+  const by = { id: "jiwoo", kind: "person", name: "Jiwoo Han" } as const;
   const turn = say(session.id, "And in Rust?", by);
   const told: SessionEvent[] = [];
   for await (const event of events) {

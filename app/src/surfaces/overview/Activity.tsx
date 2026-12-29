@@ -67,10 +67,10 @@ export function Activity({
           {filtered.isPending
             ? "Loading…"
             : filtered.isError
-              ? "Activity unavailable."
+              ? "Could not load the activity"
               : filter === "all"
-                ? "Nothing has happened yet."
-                : "Nothing like that lately."}
+                ? "Nothing yet"
+                : "Nothing lately"}
           {filtered.isError && (
             <button
               type="button"
@@ -123,7 +123,7 @@ export function Activity({
                   ? "Try again"
                   : filtered.isFetchingNextPage
                     ? "Loading…"
-                    : "Show more activity"}
+                    : "Show more"}
               </button>
             </li>
           )}
@@ -175,14 +175,14 @@ function Event({
   const says =
     state === "idle"
       ? "Answered"
-      : state === "waits" && session.owner?.name
+      : state === "waits"
         ? `Waits for ${session.owner.name}`
         : state === "ended" && session.end_reason === "expired"
           ? "Expired"
           : stateLabels[state];
   return (
     <li>
-      <Mark name={agent} busy={state === "running"} />
+      <Mark name={session.agent} busy={state === "running"} />
       <span className={styles.what}>
         <Link
           to="/s/$space/chat/$session"

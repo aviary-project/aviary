@@ -6,9 +6,9 @@ description: The Kubernetes resources that declare a space and what it holds, wi
 The resources of `aviary.io/v1alpha1` in a namespace with a `Space` declare
 the space of the namespace's name and what it holds: see
 [Declaring a space](../operate/spaces.md#declaring-a-space). A resource
-declares what has its name. The fields mean what those of the
-[API](./api/registry.md) do, with the same limits, and those that are not
-marked as optional are required.
+declares what has its name, but for a Member, which names whom it declares.
+The fields mean what those of the [API](./api/registry.md) do, with the same
+limits, and those that are not marked as optional are required.
 
 `kubectl get aviary` lists the resources of all kinds.
 
@@ -18,24 +18,24 @@ marked as optional are required.
 metadata:
   name: space # always
 spec:
-  editable: [AccessRule, Agent] # optional
+  editable: [Member, Agent, Key] # optional
 ```
 
 `editable` names the kinds below that people may also
-[change by hand](../operate/spaces.md#changes-by-hand): none of them if it is
-`[]`, and all if it is left out.
+[change by hand](../operate/spaces.md#changes-by-hand), and `Key` for the space's
+[keys](../operate/sign-in.md#keys-of-a-space): none of them if it is `[]`, and all
+if it is left out.
 
 `status.atespace` is the atespace of the space's sandboxes.
 
-## AccessRule
+## Member
 
-Declares an [access rule](./api/registry.md#access-rules).
+Declares a [member](./api/registry.md#members), who is a user or a group.
 
 ```yaml
 spec:
-  role: Editor # or Member
-  claim: groups
-  values: [team-a-leads]
+  role: Owner # or Editor or User
+  group: team-a-leads # or user: ada.kim
 ```
 
 ## SecretStore
@@ -122,7 +122,7 @@ A key, a token or a header's value has one of these:
 
 | Field | The value is |
 | --- | --- |
-| `value` | This text, which whoever can read the resource sees. The space's members see it too, unless it is a token. |
+| `value` | This text, which whoever can read the resource sees. The space's editors see it too, unless it is a token. |
 | `secretRef: {name, key}` | Under the key of a Secret in the namespace, which [the Supervisors must be allowed to read](../operate/spaces.md#secrets). |
 | `storeRef: {name, key}` | Under the key of one of the space's secret stores. |
 
@@ -141,4 +141,5 @@ the reason, and a message that says more:
 A Space also has the condition `ContentReady`, whose message names the
 namespace's resources that are not ready, for the reason
 `DependencyNotReady`, or what no resource declares of the kinds that are not
-`editable`, for the reason `Undeclared`.
+`editable`, for the reason `Undeclared`. It does not name keys, which no resource
+can declare.

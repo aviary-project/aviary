@@ -33,6 +33,7 @@ type Metrics struct {
 	crashed  *prometheus.CounterVec
 	open     prometheus.Gauge
 	busy     prometheus.Counter
+	unknown  *prometheus.CounterVec
 	held     prometheus.Counter
 }
 
@@ -44,6 +45,15 @@ const (
 	SenderQueueFull    = "sender_queue_full"
 	DelegationLimit    = "delegation_limit"
 	DelegationDeadlock = "delegation_deadlock"
+)
+
+// Reasons for Unauthenticated.
+const (
+	NoCredential = "missing"
+	WrongToken   = "token"
+	WrongKey     = "key"
+	AppKey       = "app_key"
+	WrongSandbox = "sandbox_token"
 )
 
 var (
@@ -125,18 +135,25 @@ func New(harnesses []string) *Metrics {
 			Name: "aviary_requests_refused_total",
 			Help: "Number of requests that this Supervisor refused with request_busy.",
 		}),
+		unknown: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "aviary_auth_refused_total",
+			Help: "Number of requests that this Supervisor refused for want of a credential that it takes, by reason.",
+		}, []string{"reason"}),
 		held: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "aviary_output_held_seconds_total",
 			Help: "Time for which turns and background work that this Supervisor follows had more output than their pace lets through.",
 		}),
 	}
 	m.registry.MustRegister(
-		m.queue, m.followed, m.ended, m.waited, m.startup, m.ran, m.events, m.bytes, m.tokens, m.refused, m.approved, m.crashed, m.open, m.busy, m.held,
+		m.queue, m.followed, m.ended, m.waited, m.startup, m.ran, m.events, m.bytes, m.tokens, m.refused, m.approved, m.crashed, m.open, m.busy, m.unknown, m.held,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
 	for _, reason := range refusals {
 		m.refused.WithLabelValues(reason)
+	}
+	for _, reason := range []string{NoCredential, WrongToken, WrongKey, AppKey, WrongSandbox} {
+		m.unknown.WithLabelValues(reason)
 	}
 	for _, reason := range []string{store.FailureOutOfMemory, otherCrash} {
 		m.crashed.WithLabelValues(reason)
@@ -265,6 +282,11 @@ func (m *Metrics) DatabaseWait(waited func() time.Duration) {
 // Busy counts a request that found no place.
 func (m *Metrics) Busy() {
 	m.busy.Inc()
+}
+
+// Unauthenticated counts a request without a credential that the API takes.
+func (m *Metrics) Unauthenticated(reason string) {
+	m.unknown.WithLabelValues(reason).Inc()
 }
 
 // HeldBack adds a time for which the pace of a stream held back output.

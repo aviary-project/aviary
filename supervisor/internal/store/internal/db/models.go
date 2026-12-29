@@ -5,20 +5,54 @@
 package db
 
 import (
+	"database/sql/driver"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 )
 
-type AccessRule struct {
-	SpaceID     uuid.UUID
-	Name        string
-	Role        string
-	Claim       string
-	ClaimValues []string
-	Declared    bool
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+type SpaceRole string
+
+const (
+	SpaceRoleUser   SpaceRole = "user"
+	SpaceRoleEditor SpaceRole = "editor"
+	SpaceRoleOwner  SpaceRole = "owner"
+)
+
+func (e *SpaceRole) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = SpaceRole(s)
+	case string:
+		*e = SpaceRole(s)
+	default:
+		return fmt.Errorf("unsupported scan type for SpaceRole: %T", src)
+	}
+	return nil
+}
+
+type NullSpaceRole struct {
+	SpaceRole SpaceRole
+	Valid     bool // Valid is true if SpaceRole is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullSpaceRole) Scan(value interface{}) error {
+	if value == nil {
+		ns.SpaceRole, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.SpaceRole.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullSpaceRole) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.SpaceRole), nil
 }
 
 type Agent struct {
@@ -44,16 +78,29 @@ type Agent struct {
 }
 
 type File struct {
-	ID              uuid.UUID
-	AgentID         uuid.UUID
-	TurnID          *uuid.UUID
-	UploaderIssuer  *string
-	UploaderSubject *string
-	Name            string
-	MediaType       string
-	Size            int64
-	CreatedAt       time.Time
-	UploadUntil     *time.Time
+	ID          uuid.UUID
+	AgentID     uuid.UUID
+	TurnID      *uuid.UUID
+	UploaderID  uuid.UUID
+	Name        string
+	MediaType   string
+	Size        int64
+	CreatedAt   time.Time
+	UploadUntil *time.Time
+}
+
+type Key struct {
+	PrincipalID       uuid.UUID
+	SpaceID           uuid.UUID
+	Name              string
+	Role              SpaceRole
+	Agents            []string
+	MaxActiveSessions *int32
+	CreatedBy         *uuid.UUID
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	RevokedAt         *time.Time
+	EmptiedAt         *time.Time
 }
 
 type McpServer struct {
@@ -69,6 +116,37 @@ type McpServer struct {
 	Declared  bool
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+type Member struct {
+	SpaceID     uuid.UUID
+	Name        string
+	Role        SpaceRole
+	PrincipalID *uuid.UUID
+	Resource    *string
+	AddedBy     *uuid.UUID
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type PersonalToken struct {
+	ID        uuid.UUID
+	PersonID  uuid.UUID
+	Name      string
+	Hash      []byte
+	Begins    string
+	Role      SpaceRole
+	Admin     bool
+	CreatedAt time.Time
+	ExpiresAt *time.Time
+	UsedAt    *time.Time
+	RevokedAt *time.Time
+}
+
+type Principal struct {
+	ID   uuid.UUID
+	Kind string
+	Name string
 }
 
 type Provider struct {
@@ -101,8 +179,7 @@ type Session struct {
 	ParentID               *uuid.UUID
 	RootID                 *uuid.UUID
 	Depth                  int32
-	OwnerIssuer            *string
-	OwnerSubject           *string
+	OwnerID                uuid.UUID
 	Title                  string
 	CreatedAt              time.Time
 	ActiveAt               time.Time
@@ -143,66 +220,52 @@ type Space struct {
 	EmptiedAt *time.Time
 }
 
-type SpaceAccess struct {
-	ID        uuid.UUID
-	Name      string
-	Atespace  string
-	Declared  bool
-	Editable  []string
-	CreatedAt time.Time
-	DeletedAt *time.Time
-	EmptiedAt *time.Time
-	Access    []byte
-}
-
 type Turn struct {
-	ID                 uuid.UUID
-	SessionID          uuid.UUID
-	Seq                int32
-	ParentTurnID       *uuid.UUID
-	RootTurnID         *uuid.UUID
-	Depth              int32
-	SenderIssuer       *string
-	SenderSubject      *string
-	State              string
-	StatusChangedAt    time.Time
-	CreatedAt          time.Time
-	DispatchedAt       *time.Time
-	DispatchedAwake    *bool
-	StartedAt          *time.Time
-	EndedAt            *time.Time
-	WaitingSince       *time.Time
-	Waited             float64
-	ExecutionID        *uuid.UUID
-	CancelRequestedAt  *time.Time
-	CancelledByIssuer  *string
-	CancelledBySubject *string
-	LimitReason        *string
-	LimitMessage       *string
-	ControlDeadline    *time.Time
-	StopControlSeq     *int64
-	WriterID           *uuid.UUID
-	RecordRevision     int64
-	RecordDigest       []byte
-	RecordIncomplete   bool
-	RecordedSeq        int64
-	LastOutputSeq      int64
-	GeneratedBytes     int64
-	ReplayThrough      int64
-	ReplayFinished     bool
-	StopReason         *string
-	FailureReason      *string
-	FailureMessage     *string
-	FailureData        []byte
-	OutcomeUnknown     bool
-	ForgottenAt        *time.Time
-	ForgottenAfter     *string
-	TotalTokens        *int64
-	InputTokens        *int64
-	OutputTokens       *int64
-	ThoughtTokens      *int64
-	CachedReadTokens   *int64
-	CachedWriteTokens  *int64
+	ID                uuid.UUID
+	SessionID         uuid.UUID
+	Seq               int32
+	ParentTurnID      *uuid.UUID
+	RootTurnID        *uuid.UUID
+	Depth             int32
+	SenderID          uuid.UUID
+	State             string
+	StatusChangedAt   time.Time
+	CreatedAt         time.Time
+	DispatchedAt      *time.Time
+	DispatchedAwake   *bool
+	StartedAt         *time.Time
+	EndedAt           *time.Time
+	WaitingSince      *time.Time
+	Waited            float64
+	ExecutionID       *uuid.UUID
+	CancelRequestedAt *time.Time
+	CancelledBy       *uuid.UUID
+	LimitReason       *string
+	LimitMessage      *string
+	ControlDeadline   *time.Time
+	StopControlSeq    *int64
+	WriterID          *uuid.UUID
+	RecordRevision    int64
+	RecordDigest      []byte
+	RecordIncomplete  bool
+	RecordedSeq       int64
+	LastOutputSeq     int64
+	GeneratedBytes    int64
+	ReplayThrough     int64
+	ReplayFinished    bool
+	StopReason        *string
+	FailureReason     *string
+	FailureMessage    *string
+	FailureData       []byte
+	OutcomeUnknown    bool
+	ForgottenAt       *time.Time
+	ForgottenAfter    *string
+	TotalTokens       *int64
+	InputTokens       *int64
+	OutputTokens      *int64
+	ThoughtTokens     *int64
+	CachedReadTokens  *int64
+	CachedWriteTokens *int64
 }
 
 type TurnRequest struct {

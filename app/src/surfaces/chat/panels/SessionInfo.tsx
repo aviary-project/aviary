@@ -34,7 +34,7 @@ export function SessionInfo() {
   const session = useSuspenseQuery(sessionQuery(api, id)).data;
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   const agent = agents.find((other) => other.name === session.agent);
-  const { usage, owner, last_turn: last } = session;
+  const { usage, last_turn: last } = session;
   const servers = session.mcp_servers ?? [];
   const context = useContext(id);
   const readying = useReadying(id);
@@ -75,16 +75,6 @@ export function SessionInfo() {
                   resources={resources}
                   running={last !== undefined && !last.ended_at}
                 />
-              )}
-            {!readying && session.sandbox === "asleep" && (
-              <p className={styles.note}>The next request wakes the sandbox.</p>
-            )}
-            {!readying &&
-              !session.ended_at &&
-              (!session.sandbox || session.sandbox === "lost") && (
-                <p className={styles.note}>
-                  The next request starts a new sandbox.
-                </p>
               )}
           </Section>
           {(usage || context) && (
@@ -144,12 +134,8 @@ export function SessionInfo() {
             }
           >
             <dl className={styles.facts}>
-              {owner && (
-                <>
-                  <dt>Owner</dt>
-                  <dd>{owner.name ?? owner.subject}</dd>
-                </>
-              )}
+              <dt>Owner</dt>
+              <dd>{session.owner.name}</dd>
               {caller && (
                 <>
                   <dt>Called by</dt>

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -40,6 +41,8 @@ const (
 	// before the command's status, as when the sandbox or the router between
 	// goes away.
 	execLost = "the connection to the sandbox was lost"
+	// execRefused is why it closes once whoever opened it could do so no longer.
+	execRefused = "you may no longer run commands in this session"
 )
 
 var (
@@ -59,7 +62,7 @@ var (
 // and stdin ask, over the WebSocket that the request opens. Who may send the
 // session a message may run commands in it.
 func (a *api) exec(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.ownedSession(r, memberRole)
+	session, err := a.ownedSession(r, talk)
 	if err != nil {
 		return err
 	}
@@ -103,13 +106,11 @@ func (a *api) exec(w http.ResponseWriter, r *http.Request) error {
 
 	began := time.Now()
 	attributes := []any{"session", session.ID, "command", asked["command"], "tty", asked.Get("tty") == "true"}
+	attributes = append(attributes, callerOf(ctx).named()...)
 	// Each request of the command is logged with its session, agent, space
-	// and sandbox, and the person who runs the command.
+	// and sandbox, and who runs the command.
 	whose := []any{"session", session.ID, "agent", origin.Agent, "space", origin.Space, "sandbox", origin.Sandbox}
-	if person := callerOf(ctx).person; person != nil {
-		attributes = append(attributes, "user", person.Subject, "issuer", person.Issuer)
-		whose = append(whose, "user", person.Subject, "issuer", person.Issuer)
-	}
+	whose = append(whose, callerOf(ctx).named()...)
 	slog.InfoContext(ctx, "command opened in a sandbox", attributes...)
 	running, stop := a.untilStopping(ctx)
 	defer stop()
@@ -182,7 +183,9 @@ func logRequest(ctx context.Context, whose []any, data []byte) {
 func relay(ctx context.Context, client, runner *websocket.Conn, idle time.Duration, record func([]byte)) relayed {
 	var workers sync.WaitGroup
 	defer workers.Wait()
-	ctx, cancel := context.WithCancel(ctx)
+	// A WebSocket is gone at once as the context of a read of it is done. The client
+	// is still to be told why.
+	passing, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
 	var sent, received, last atomic.Int64
 	last.Store(time.Now().UnixNano())
@@ -193,7 +196,7 @@ func relay(ctx context.Context, client, runner *websocket.Conn, idle time.Durati
 	ended := make(chan string, 3)
 	pass := func(from, to *websocket.Conn, count *atomic.Int64, gone func() string) {
 		for {
-			kind, data, err := from.Read(ctx)
+			kind, data, err := from.Read(passing)
 			if err != nil {
 				ended <- gone()
 				return
@@ -207,7 +210,7 @@ func relay(ctx context.Context, client, runner *websocket.Conn, idle time.Durati
 			if from == runner && len(data) > 0 && data[0] == execStatus {
 				told.Store(true)
 			}
-			if err := to.Write(ctx, kind, data); err != nil {
+			if err := to.Write(passing, kind, data); err != nil {
 				ended <- gone()
 				return
 			}
@@ -230,15 +233,15 @@ func relay(ctx context.Context, client, runner *websocket.Conn, idle time.Durati
 		for {
 			select {
 			case <-pinged.C:
-				if !answers(ctx, client) {
+				if !answers(passing, client) {
 					ended <- "the client did not answer a ping"
 					return
 				}
-				if !answers(ctx, runner) {
+				if !answers(passing, runner) {
 					ended <- execLost
 					return
 				}
-			case <-ctx.Done():
+			case <-passing.Done():
 				return
 			}
 		}
@@ -267,8 +270,12 @@ func relay(ctx context.Context, client, runner *websocket.Conn, idle time.Durati
 				return relayed{sent.Load(), received.Load(), why}
 			}
 		case <-ctx.Done():
-			why := "the Supervisor is stopping"
-			client.Close(websocket.StatusGoingAway, why)
+			status, why := websocket.StatusGoingAway, "the Supervisor is stopping"
+			var refused *apiError
+			if errors.As(context.Cause(ctx), &refused) {
+				status, why = websocket.StatusPolicyViolation, execRefused
+			}
+			client.Close(status, why)
 			runner.Close(websocket.StatusGoingAway, "")
 			return relayed{sent.Load(), received.Load(), why}
 		}

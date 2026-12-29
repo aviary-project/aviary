@@ -198,6 +198,46 @@ func (c *Client) DeleteSpace(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodDelete, "/v1/spaces/"+url.PathEscape(name), nil, nil)
 }
 
+// AuditQuery asks for the newest entries of the audit log.
+type AuditQuery struct {
+	// Space is the space of the entries, or empty for all.
+	Space string
+	// Kinds, Name and Search narrow the entries, unless they are empty: to kinds of
+	// what they tell about, to its name, and to those with the text in a name.
+	Kinds        []string
+	Name, Search string
+	// Limit is the most entries to return.
+	Limit int
+}
+
+// Audit collects the entries that the query asks for across the pages.
+func (c *Client) Audit(ctx context.Context, q AuditQuery) (v1.Audit, error) {
+	path := "/v1/audit"
+	if q.Space != "" {
+		path = "/v1/spaces/" + url.PathEscape(q.Space) + "/audit"
+	}
+	query := url.Values{"kind": q.Kinds}
+	if q.Name != "" {
+		query.Set("name", q.Name)
+	}
+	if q.Search != "" {
+		query.Set("q", q.Search)
+	}
+	listed := v1.Audit{Entries: []v1.AuditEntry{}, More: true}
+	for listed.More && len(listed.Entries) < q.Limit {
+		query.Set("limit", strconv.Itoa(min(q.Limit-len(listed.Entries), 100)))
+		var page v1.Audit
+		if err := c.do(ctx, http.MethodGet, path+"?"+query.Encode(), nil, &page); err != nil {
+			return v1.Audit{}, err
+		}
+		listed.Entries, listed.More = append(listed.Entries, page.Entries...), page.More
+		if page.More {
+			query.Set("before", page.Entries[len(page.Entries)-1].ID)
+		}
+	}
+	return listed, nil
+}
+
 // KeyRef reads what names a key of a secret store, as STORE/KEY.
 func KeyRef(text string) (*v1.KeyRef, error) {
 	name, key, found := strings.Cut(strings.TrimSpace(text), "/")
@@ -217,7 +257,7 @@ type SessionQuery struct {
 	// Space is the space whose agents' sessions to list, or only those of Agent
 	// if it is not empty.
 	Space, Agent string
-	// Mine lists only the caller's own sessions, where callers sign in.
+	// Mine lists only the caller's own sessions.
 	Mine bool
 	// Active lists the sessions that were active last first, rather than
 	// those that began last.
@@ -263,6 +303,18 @@ func (c *Client) ListSessions(ctx context.Context, q SessionQuery) ([]v1.Session
 	}
 	var listed v1.Sessions
 	return listed.Sessions, c.do(ctx, http.MethodGet, path, nil, &listed)
+}
+
+// OpenSessions counts the sessions of each agent of the space, by its name, that have
+// not ended, of those that the caller sees.
+func (c *Client) OpenSessions(ctx context.Context, space string) (map[string]int64, error) {
+	var stats v1.SessionStats
+	err := c.do(ctx, http.MethodGet, "/v1/spaces/"+url.PathEscape(space)+"/sessions/stats", nil, &stats)
+	open := make(map[string]int64, len(stats.Agents))
+	for _, agent := range stats.Agents {
+		open[agent.Agent] = agent.Open
+	}
+	return open, err
 }
 
 func (c *Client) Session(ctx context.Context, id string) (v1.Session, error) {

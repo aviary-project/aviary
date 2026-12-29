@@ -176,9 +176,11 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_EVENTS_RETENTION_SECONDS":       "3600",
 			"AVIARY_API_URL":                        "",
 			"AVIARY_AUTH_ISSUERS":                   "[]",
-			"AVIARY_AUTH_ADMINS":                    "[]",
+			"AVIARY_AUTH_ADMINS":                    `{"groups":[],"users":[]}`,
+			"AVIARY_AUTH_SIGN_IN_SECONDS":           "2592000",
+			"AVIARY_AUTH_PERSONAL_TOKENS":           "true",
 			"AVIARY_SPACES_EDITABLE":                "true",
-			"AVIARY_AUTH_NAME_CLAIM":                "preferred_username",
+			"AVIARY_AUDIT_RETENTION_SECONDS":        "31536000",
 			"AVIARY_AUTH_USER_TOKEN_HOSTS":          "[]",
 			"AVIARY_AUTH_CLI":                       `{"clientId":"","issuer":"","scopes":["openid","offline_access"]}`,
 			"AVIARY_HARNESSES":                      "{}",
@@ -210,14 +212,17 @@ func TestSupervisorSettings(t *testing.T) {
 		{values: "set", want: map[string]string{
 			"AVIARY_EVENTS_RETENTION_SECONDS": "1",
 			"AVIARY_API_URL":                  "https://api.aviary.example.com",
-			"AVIARY_AUTH_ISSUERS":             `[{"audiences":["aviary"],"url":"https://idp.example.com/realms/company"},{"url":"https://other.example.com"}]`,
-			"AVIARY_AUTH_ADMINS":              `[{"claim":"groups","values":["aviary-admins"]}]`,
-			"AVIARY_SPACES_EDITABLE":          "false",
-			"AVIARY_ENCRYPTION_KEYS":          "/var/run/aviary/encryption",
-			"AVIARY_AUTH_USER_TOKEN_HOSTS":    `["https://ai-gateway.example.com"]`,
-			"AVIARY_AUTH_CLI":                 `{"clientId":"aviary-cli","issuer":"https://idp.example.com/realms/company","scopes":["openid","offline_access"]}`,
-			"AVIARY_AUTH_NAME_CLAIM":          "email",
-			"AVIARY_ENCRYPTION_KEY":           "k2",
+			"AVIARY_AUTH_ISSUERS": `[{"audiences":["aviary"],"url":"https://idp.example.com/realms/company"},` +
+				`{"claims":{"username":"email"},"name":"Partner","prefix":"partner:","replaces":"https://old.example.com","url":"https://partner.example.com"}]`,
+			"AVIARY_AUTH_ADMINS":             `{"groups":["aviary-admins"],"users":[]}`,
+			"AVIARY_AUTH_SIGN_IN_SECONDS":    "604800",
+			"AVIARY_AUTH_PERSONAL_TOKENS":    "false",
+			"AVIARY_SPACES_EDITABLE":         "false",
+			"AVIARY_AUDIT_RETENTION_SECONDS": "0",
+			"AVIARY_ENCRYPTION_KEYS":         "/var/run/aviary/encryption",
+			"AVIARY_AUTH_USER_TOKEN_HOSTS":   `["https://ai-gateway.example.com"]`,
+			"AVIARY_AUTH_CLI":                `{"clientId":"aviary-cli","issuer":"https://idp.example.com/realms/company","scopes":["openid","offline_access"]}`,
+			"AVIARY_ENCRYPTION_KEY":          "k2",
 			// A harness without resources has the sandboxes', and one with
 			// some has the rest of the sandboxes'.
 			"AVIARY_HARNESSES": `{"codex":{"image":"registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333",` +
@@ -287,6 +292,42 @@ func TestSupervisorSettings(t *testing.T) {
 	if at(pool, "spec", "replicas") != 5 || at(pool, "metadata", "labels", "aviary.io/pool") != "aviary-system" ||
 		at(pool, "spec", "template", "resources", "limits", "memory") != "64Gi" {
 		t.Errorf("worker pool = %v", pool)
+	}
+}
+
+// The Supervisors read the master keys of the Secret that the values name, or else of
+// the one that a Job creates in the release's namespace. The Job can do nothing else.
+func TestMasterKey(t *testing.T) {
+	for values, secret := range map[string]string{"default": "aviary-master-key", "set": "master-keys"} {
+		objects := chart(t, values)
+		supervisor := find(objects, "Deployment", "aviary-supervisor")
+		volume := named(at(supervisor, "spec", "template", "spec", "volumes"), "master-keys")
+		mount := named(at(container(supervisor, "supervisor"), "volumeMounts"), "master-keys")
+		if at(volume, "secret", "secretName") != secret || at(mount, "readOnly") != true ||
+			at(mount, "mountPath") != variables(container(supervisor, "supervisor"))["AVIARY_MASTER_KEYS"] {
+			t.Errorf("%s: the master keys = %v at %v, want the Secret %s", values, volume, mount, secret)
+		}
+		var job map[string]any
+		for _, object := range objects {
+			if name, _ := at(object, "metadata", "name").(string); object["kind"] == "Job" && strings.HasPrefix(name, "aviary-master-key-") {
+				job = object
+			}
+		}
+		if values == "set" {
+			if job != nil || find(objects, "Role", "aviary-master-key") != nil {
+				t.Error("the chart makes a master key although the values name a Secret of them")
+			}
+			continue
+		}
+		creates := container(job, "master-key")
+		if !slices.Equal(args(creates), []string{"master-key"}) || at(creates, "image") != at(container(supervisor, "supervisor"), "image") ||
+			at(job, "spec", "template", "spec", "serviceAccountName") != "aviary-master-key" {
+			t.Errorf("the Job of the master key = %v", job)
+		}
+		rules := at(find(objects, "Role", "aviary-master-key", release), "rules")
+		if !reflect.DeepEqual(rules, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"create"}}}) {
+			t.Errorf("the Job of the master key may %v, want only to create Secrets", rules)
+		}
 	}
 }
 
@@ -613,19 +654,21 @@ func TestSubstrate(t *testing.T) {
 }
 
 // The chart defines the resources that declare spaces and what is in them. The
-// definitions outlive the release, and rule the names. The Supervisors may read
+// definitions outlive the release, and rule the names of all but the Members, which
+// say whom they declare. The Supervisors may read
 // the resources of every namespace, hold the Spaces and the Agents until what they
 // declare is deleted, and report the status of each, and nothing else in the cluster. The
 // Secrets of a namespace are theirs to read only once the role for that is bound
 // there.
 func TestSpaces(t *testing.T) {
 	objects := chart(t, "default")
-	declaring := []any{"spaces", "accessrules", "secretstores", "modelproviders", "mcpservers", "agents"}
+	declaring := []any{"spaces", "members", "secretstores", "modelproviders", "mcpservers", "agents"}
 	var statuses []any
 	for _, resource := range declaring {
 		definition := find(objects, "CustomResourceDefinition", fmt.Sprint(resource, ".aviary.io"))
+		names := at(definition, "spec", "versions", 0, "schema", "openAPIV3Schema", "x-kubernetes-validations", 0, "rule")
 		if at(definition, "metadata", "annotations", "helm.sh/resource-policy") != "keep" || at(definition, "spec", "scope") != "Namespaced" ||
-			at(definition, "spec", "versions", 0, "schema", "openAPIV3Schema", "x-kubernetes-validations", 0, "rule") == nil {
+			(names == nil) != (resource == "members") {
 			t.Errorf("the definition of %s = %v, want a namespaced one that the release keeps, with a rule for its name", resource, definition)
 		}
 		// Whoever waits for a new resource waits until a Supervisor has seen it.

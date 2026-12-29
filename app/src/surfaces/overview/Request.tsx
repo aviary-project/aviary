@@ -20,13 +20,11 @@ export function Request({
   const { answer } = useWorkActions(session.id);
   const { isPending, isError, turn, request, approval, work } =
     useRequest(session);
-  if (isPending) return <p className={styles.wait}>Loading request…</p>;
+  if (isPending) return <p className={styles.wait}>Loading…</p>;
   if (!request && !approval) {
     return (
       <p className={styles.wait}>
-        {isError
-          ? "Could not load the request."
-          : "It asks with a form in the conversation."}
+        {isError ? "Could not load the request" : "Asks with a form"}
         <Link
           to="/s/$space/chat/$session"
           params={{ space, session: session.id }}

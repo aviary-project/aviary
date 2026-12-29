@@ -64,7 +64,7 @@ func TestDispatchDuringPlacement(t *testing.T) {
 
 	// New arrivals and the next turn of the awake session must be
 	// reconsidered while the first creation is still blocked.
-	if _, err := d.Cancel(t.Context(), cancelled.ID, store.Person{}, ""); err != nil {
+	if _, err := d.Cancel(t.Context(), cancelled.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	later := i.send(d, i.session(store.Agent{}), "also needs a worker")
@@ -381,6 +381,67 @@ func TestDispatchWaitsForAnotherWake(t *testing.T) {
 	if i.turn(first.ID).State != store.TurnQueued {
 		t.Fatal("dispatched a turn without room")
 	}
+}
+
+// Whether a turn may start is asked as it is about to. One that may not is cancelled, and one
+// of which that cannot be told waits. Neither keeps a place from anyone.
+func TestDispatchAsksWhoMayStart(t *testing.T) {
+	t.Parallel()
+	var away atomic.Bool
+	var asked atomic.Int32
+	var ada, cal store.Principal
+	i := install(t, func(c *Config) {
+		c.MayStart = func(_ context.Context, turn store.QueuedTurn) (bool, error) {
+			if turn.Agent == uuid.Nil || turn.Space == uuid.Nil || turn.SentAt.IsZero() {
+				t.Errorf("the turn does not tell what decides: %+v", turn)
+			}
+			if turn.Sender == ada.ID && away.Load() {
+				asked.Add(1)
+				return false, errors.New("the database is away")
+			}
+			return turn.Sender != cal.ID, nil
+		}
+	})
+	away.Store(true)
+	ada, cal = i.principal("ada"), i.principal("cal")
+	d := i.driverWithLog(i.log)
+	says := func(who store.Principal) store.Turn {
+		session := i.session(store.Agent{})
+		session.Owner = who.ID
+		return i.send(d, session, "hello")
+	}
+	runs := func(turn store.Turn) {
+		t.Helper()
+		given := i.service.TurnWith(t, turn.ID.String())
+		given.Tell("started", started)
+		given.Tell("finished", finished)
+		if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+			t.Errorf("a turn that may start ended as %s", ended.State)
+		}
+	}
+	waits, refused, goes := says(ada), says(cal), says(i.principal("bob"))
+	i.start(d)
+	runs(goes)
+	if ended := i.ended(refused.ID); ended.State != store.TurnCancelled || ended.CancelledBy != uuid.Nil || ended.StartedAt != nil {
+		t.Errorf("a turn that may not start = %+v, want it cancelled by nobody", ended)
+	}
+	i.eventually("ada's turn was tried, and gave its place back", func() bool {
+		var held int
+		for _, who := range []store.Principal{ada, cal} {
+			places, err := i.store.PlaceHolders(ctx, who.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held += len(places)
+		}
+		return asked.Load() > 0 && held == 0
+	})
+	if state := i.turn(waits.ID).State; state != store.TurnQueued {
+		t.Errorf("a turn of which nobody can tell is %s, want it queued", state)
+	}
+	away.Store(false)
+	d.Wake()
+	runs(waits)
 }
 
 func TestDispatchRecordsQueueTime(t *testing.T) {

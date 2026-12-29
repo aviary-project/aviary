@@ -3,11 +3,11 @@ import { createContext, useContext, useState } from "react";
 import { useSpace, useSpaces } from "./queries.ts";
 
 // A part of the app: the conversations of a space, the pages that manage the
-// space, or the settings of the app.
+// space, or those of no space: the settings of the app and the installation.
 type Area = "chat" | "console" | "settings";
 
 function areaOf(pathname: string): Area {
-  if (pathname.startsWith("/settings")) return "settings";
+  if (/^\/(settings|installation)/.test(pathname)) return "settings";
   return /^\/s\/[^/]+\/(?!chat(\/|$)).+/.test(pathname) ? "console" : "chat";
 }
 
@@ -19,9 +19,11 @@ export function useArea(): Area {
 
 // The places that a space has, one of which an address is at. What the
 // agents connect to is one place, however many pages it has. The settings of the
-// space, and who its members are, are at none of them.
+// space, with its members, its keys and its audit log, are at none of them.
 export type Place =
   "chat" | "overview" | "agents" | "sessions" | "connections" | undefined;
+
+const settings = ["members", "keys", "audit"];
 
 export function placeOf(pathname: string): Place {
   const [, place, page] =
@@ -29,7 +31,7 @@ export function placeOf(pathname: string): Place {
       pathname,
     ) ?? [];
   if (place !== "manage") return place as Place;
-  return page && page !== "members" ? "connections" : undefined;
+  return page && !settings.includes(page) ? "connections" : undefined;
 }
 
 export function usePlace(): Place {

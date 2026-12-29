@@ -46,11 +46,11 @@ func TestSessionsNeedingAnAnswer(t *testing.T) {
 	next := tell(t, remote, saying(first.ContextID, "then check"))
 	storetest.Exec(t, s.database, `
 		with newer as (
-			insert into sessions (id, agent_id)
-			select gen_random_uuid(), $1 from generate_series(1, 499) returning id
+			insert into sessions (id, agent_id, owner_id)
+			select gen_random_uuid(), $1, $2 from generate_series(1, 499) returning id
 		)
-		insert into turns (id, session_id, seq, state, ended_at)
-		select gen_random_uuid(), id, 1, 'completed', now() from newer`, s.idOf(agent))
+		insert into turns (id, session_id, seq, state, sender_id, ended_at)
+		select gen_random_uuid(), id, 1, 'completed', $2, now() from newer`, s.idOf(agent), store.Admin.ID)
 	var stats v1.SessionStats
 	if status := s.request("GET", "/v1/spaces/default/sessions/stats?mine=true", "", &stats); status != http.StatusOK ||
 		stats.Total.Open != 500 || stats.Total.Idle != 499 || stats.Total.Waiting != 1 ||
@@ -189,11 +189,11 @@ func TestRecentSessionsPerAgent(t *testing.T) {
 		s.refused(http.StatusBadRequest, "GET", path+q, "")
 	}
 	storetest.Exec(t, s.database, `
-	    insert into sessions(id,agent_id,active_at,title,ended_at)
-	    select gen_random_uuid(),$1,now()-n*interval '1 second', n::text,null from generate_series(1,100) n`, busy)
+	    insert into sessions(id,agent_id,owner_id,active_at,title,ended_at)
+	    select gen_random_uuid(),$1,$2,now()-n*interval '1 second', n::text,null from generate_series(1,100) n`, busy, store.Admin.ID)
 	storetest.Exec(t, s.database, `
-	    insert into sessions(id,agent_id,active_at,title,ended_at)
-	    values (gen_random_uuid(),$1,now()-interval '1 day','archived',now())`, quiet)
+	    insert into sessions(id,agent_id,owner_id,active_at,title,ended_at)
+	    values (gen_random_uuid(),$1,$2,now()-interval '1 day','archived',now())`, quiet, store.Admin.ID)
 	read := func(query string) []v1.SessionSummary {
 		t.Helper()
 		var result v1.RecentSessions
@@ -245,16 +245,16 @@ func TestSessionStats(t *testing.T) {
 	start := time.Date(2025, 3, 4, 0, 0, 0, 0, time.UTC)
 	id, idle, archived := uuid.New(), uuid.New(), uuid.New()
 	storetest.Exec(t, s.database, `
-		insert into sessions (id, agent_id, created_at, active_at, ended_at) values
-		($1, $4, $6::timestamptz - interval '1 day', $6 + interval '1 day', null),
-		($2, $4, $6 + interval '3 hours', $6 + interval '3 hours', null),
-		($3, $5, $6, $6, $6 + interval '5 hours')`, id, idle, archived, first, second, start)
+		insert into sessions (id, agent_id, owner_id, created_at, active_at, ended_at) values
+		($1, $4, $7, $6::timestamptz - interval '1 day', $6 + interval '1 day', null),
+		($2, $4, $7, $6 + interval '3 hours', $6 + interval '3 hours', null),
+		($3, $5, $7, $6, $6, $6 + interval '5 hours')`, id, idle, archived, first, second, start, store.Admin.ID)
 	storetest.Exec(t, s.database, `
-		insert into turns(id, session_id, seq, state, created_at, ended_at, total_tokens, input_tokens, output_tokens)
-		select gen_random_uuid(), session, seq, state, $3::timestamptz + n * interval '1 hour', $3 + n * interval '1 hour', tokens, tokens, 0
+		insert into turns(id, session_id, seq, state, sender_id, created_at, ended_at, total_tokens, input_tokens, output_tokens)
+		select gen_random_uuid(), session, seq, state, $4, $3::timestamptz + n * interval '1 hour', $3 + n * interval '1 hour', tokens, tokens, 0
 		from (values ($1::uuid,1,'completed',-1,100), ($1,2,'completed',0,5), ($1,3,'failed',1,null),
 		             ($1,4,'completed',2,7), ($1,5,'completed',24,200),
-		             ($2::uuid,1,'completed',0,0)) as given(session,seq,state,n,tokens)`, id, archived, start)
+		             ($2::uuid,1,'completed',0,0)) as given(session,seq,state,n,tokens)`, id, archived, start, store.Admin.ID)
 	const window = "?since=2025-03-04T00:00:00Z&until=2025-03-05T00:00:00Z"
 	stats := read(window)
 	p := stats.Total.Period
@@ -444,16 +444,6 @@ func TestSessions(t *testing.T) {
 		}
 	}
 	s.refused(http.StatusBadRequest, "GET", "/v1"+agent+"/sessions?ended=maybe", "")
-
-	// The agent counts the sessions that have not ended.
-	var counted v1.Agent
-	if s.request("GET", "/v1"+agent, "", &counted); counted.OpenSessions != 2 {
-		t.Errorf("the open sessions of the agent = %d, want 2", counted.OpenSessions)
-	}
-	var listed v1.Agents
-	if s.request("GET", "/v1/spaces/default/agents", "", &listed); len(listed.Agents) != 1 || listed.Agents[0].OpenSessions != 2 {
-		t.Errorf("the agents listed = %+v, want the agent with 2 open sessions", listed.Agents)
-	}
 }
 
 // The record of a session that has ended is deleted: the session, its turns
@@ -665,14 +655,10 @@ func TestTurnsOfASession(t *testing.T) {
 	used := v1.Usage{TotalTokens: 18, InputTokens: 11, OutputTokens: 7, CachedReadTokens: new(int64(4))}
 	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "usage": used})
 	eventually(t, "the first task completes", func() bool { return task(t, remote, first.ID).Status.State == a2a.TaskStateCompleted })
-	// The session and its agent sum up the usage of the turns that ended.
+	// The session sums up the usage of the turns that ended.
 	var session v1.Session
-	var registered v1.Agent
 	if s.request("GET", "/v1/sessions/"+first.ContextID, "", &session); !reflect.DeepEqual(session.Usage, used) {
 		t.Errorf("the session's usage = %+v, want %+v", session.Usage, used)
-	}
-	if s.request("GET", "/v1"+agent, "", &registered); !reflect.DeepEqual(registered.Usage, used) {
-		t.Errorf("the agent's usage = %+v, want %+v", registered.Usage, used)
 	}
 	second := tell(t, remote, saying(first.ContextID, "again"))
 	running := s.service.TurnWith(t, string(second.ID))
@@ -975,12 +961,12 @@ func TestLargeHistoryPages(t *testing.T) {
 	s := install(t).supervisor()
 	agent, session := s.agent(), uuid.New()
 	s.stop()
-	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, s.idOf(agent))
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id, owner_id) values ($1, $2, $3)", session, s.idOf(agent), store.Admin.ID)
 	const large = 11 << 20
 	for seq := 1; seq <= 3; seq++ {
 		id, writer := uuid.New(), uuid.New()
-		storetest.Exec(t, s.database, `insert into turns (id,session_id,seq,state,execution_id,writer_id)
-            values ($1,$2,$3,'running',gen_random_uuid(),$4)`, id, session, seq, writer)
+		storetest.Exec(t, s.database, `insert into turns (id,session_id,seq,state,sender_id,execution_id,writer_id)
+            values ($1,$2,$3,'running',$5,gen_random_uuid(),$4)`, id, session, seq, writer, store.Admin.ID)
 		saved, _, err := s.store.RestoreTurn(t.Context(), id)
 		if err != nil {
 			t.Fatal(err)
@@ -1055,9 +1041,9 @@ func TestCardLastMessage(t *testing.T) {
 	s := install(t).supervisor()
 	agent, session, id, writer := s.idOf(s.agent()), uuid.New(), uuid.New(), uuid.New()
 	s.stop()
-	storetest.Exec(t, s.database, "insert into sessions (id,agent_id) values ($1,$2)", session, agent)
-	storetest.Exec(t, s.database, `insert into turns(id,session_id,seq,state,execution_id,writer_id)
-		values($1,$2,1,'running',gen_random_uuid(),$3)`, id, session, writer)
+	storetest.Exec(t, s.database, "insert into sessions (id,agent_id,owner_id) values ($1,$2,$3)", session, agent, store.Admin.ID)
+	storetest.Exec(t, s.database, `insert into turns(id,session_id,seq,state,sender_id,execution_id,writer_id)
+		values($1,$2,1,'running',$4,gen_random_uuid(),$3)`, id, session, writer, store.Admin.ID)
 	turn, record, err := s.store.RestoreTurn(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)

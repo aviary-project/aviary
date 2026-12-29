@@ -13,7 +13,7 @@ import (
 )
 
 func (o *options) remote(ctx context.Context, api *client.Client, space, agent string) (*chat.Agent, error) {
-	return chat.NewAgent(ctx, api.Address()+"/a2a"+client.AgentPath(space, agent), o.transport())
+	return chat.NewAgent(ctx, api.Address()+"/a2a"+client.AgentPath(space, agent), o.sender)
 }
 
 func chatCommand(o *options) *cobra.Command {

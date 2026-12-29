@@ -108,11 +108,11 @@ func TestRecord(t *testing.T) {
 			name: "the message and the sender of the answer that stands go with its request",
 			events: []event{
 				{ApprovalRequested, `{"id": "1", "tool_call": {"id": "t1"}, "options": [{"id": "once", "kind": "allow_once", "name": "Once"}]}`},
-				{"1", Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"a-1","parts":[{"text":"once"}]}`), By: &Person{Issuer: "https://idp.example.com", Subject: "ada", Name: "Ada"}}},
+				{"1", Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"a-1","parts":[{"text":"once"}]}`), By: &v1.Principal{ID: "ada", Kind: v1.KindPerson, Name: "Ada"}}},
 				{ApprovalResolved, `{"id": "1", "outcome": "selected", "option_id": "once"}`},
 			},
 			items: []string{
-				`{"answer":{"messageId":"a-1","parts":[{"text":"once"}]},"answered_by":{"issuer":"https://idp.example.com","subject":"ada","name":"Ada"},"id":"1","option_id":"once","options":[{"id":"once","kind":"allow_once","name":"Once"}],"outcome":"selected","tool_call":{"id":"t1"},"type":"approval"}`,
+				`{"answer":{"messageId":"a-1","parts":[{"text":"once"}]},"answered_by":{"id":"ada","kind":"person","name":"Ada"},"id":"1","option_id":"once","options":[{"id":"once","kind":"allow_once","name":"Once"}],"outcome":"selected","tool_call":{"id":"t1"},"type":"approval"}`,
 			},
 		},
 		{
@@ -201,13 +201,13 @@ func TestRecord(t *testing.T) {
 			events: []event{
 				{SurfaceUpdate, `{"id": "mail", "message": {"version": "1.0", "createSurface": {"surfaceId": "mail"}}}`},
 				{SurfaceWaiting, `{"id": "mail", "request": "1"}`},
-				{"1", Answer{Reply: json.RawMessage(`{"text":"Send","action":{"name":"send"},"data":{"body":"Hi"}}`), Message: json.RawMessage(`{"messageId":"m1"}`), By: &Person{Issuer: "i", Subject: "s"}}},
+				{"1", Answer{Reply: json.RawMessage(`{"text":"Send","action":{"name":"send"},"data":{"body":"Hi"}}`), Message: json.RawMessage(`{"messageId":"m1"}`), By: &v1.Principal{ID: "s", Kind: v1.KindPerson, Name: "Ada"}}},
 				{SurfaceAnswered, `{"id": "mail", "request": "1", "text": "Send", "action": {"name": "send"}, "data": {"body": "Hi"}}`},
 				{messageDelta, `{"text": "Sent."}`},
 			},
 			items: []string{
 				`{"asked":true,"id":"mail","messages":[{"version":"1.0","createSurface":{"surfaceId":"mail"}},{"updateDataModel":{"path":"/","surfaceId":"mail","value":{"body":"Hi"}},"version":"1.0"}],"type":"surface"}`,
-				`{"action":{"name":"send"},"answer":{"messageId":"m1"},"answered_by":{"issuer":"i","subject":"s"},"request":"1","surface":"mail","text":"Send","type":"answer"}`,
+				`{"action":{"name":"send"},"answer":{"messageId":"m1"},"answered_by":{"id":"s","kind":"person","name":"Ada"},"request":"1","surface":"mail","text":"Send","type":"answer"}`,
 				`{"text":"Sent.","type":"message"}`,
 			},
 		},
@@ -260,7 +260,7 @@ func TestRecord(t *testing.T) {
 				{SurfaceUpdate, `{"id":"mail","message":{"version":"1.0"}}`},
 				{ApprovalRequested, `{"id":"1","options":[]}`},
 				{SurfaceWaiting, `{"id":"mail","request":"2"}`},
-				{"2", Answer{Reply: json.RawMessage(`{"text":"Send","data":{"n":1}}`), Message: json.RawMessage(`{"messageId":"m"}`), By: &Person{Issuer: "i", Subject: "s"}}},
+				{"2", Answer{Reply: json.RawMessage(`{"text":"Send","data":{"n":1}}`), Message: json.RawMessage(`{"messageId":"m"}`), By: &v1.Principal{ID: "s", Kind: v1.KindPerson, Name: "Ada"}}},
 				{SurfaceAnswered, `{"id":"mail","request":"2","text":"Send","data":{"n":1}}`},
 				{SurfaceWaiting, `{"id":"mail","request":"3"}`},
 				{SurfaceCancelled, `{"id":"mail","request":"3"}`},
@@ -269,7 +269,7 @@ func TestRecord(t *testing.T) {
 			items: []string{
 				`{"asked":true,"id":"mail","messages":[{"version":"1.0"},{"updateDataModel":{"path":"/","surfaceId":"mail","value":{"n":1}},"version":"1.0"}],"type":"surface"}`,
 				`{"id":"1","options":[],"outcome":"cancelled","type":"approval"}`,
-				`{"answer":{"messageId":"m"},"answered_by":{"issuer":"i","subject":"s"},"request":"2","surface":"mail","text":"Send","type":"answer"}`,
+				`{"answer":{"messageId":"m"},"answered_by":{"id":"s","kind":"person","name":"Ada"},"request":"2","surface":"mail","text":"Send","type":"answer"}`,
 			},
 		},
 		{
@@ -848,7 +848,7 @@ func TestLongValuesOfTheSupervisor(t *testing.T) {
 	step(add(3, SurfaceWaiting, `{"id":"s","request":"1"}`))
 	action := `"action":{"name":"send","context":{"note":"` + long + `"}}`
 	reply := json.RawMessage(`{"text":"` + long + `",` + action + `,"data":{"note":"` + long + `"}}`)
-	answer := Answer{Reply: reply, Message: json.RawMessage(`{"messageId":"m","text":"` + long + `"}`), By: &Person{Issuer: "i", Subject: "s"}}
+	answer := Answer{Reply: reply, Message: json.RawMessage(`{"messageId":"m","text":"` + long + `"}`), By: &v1.Principal{ID: "s", Kind: v1.KindPerson, Name: "Ada"}}
 	step(func(r *Record) error { return r.Accept("1", answer) })
 	step(add(4, SurfaceAnswered, `{"id":"s","request":"1","text":"`+long+`",`+action+`,"data":{"note":"`+long+`"}}`))
 	step(add(5, ApprovalRequested, `{"id":"2","options":[{"id":"once"}]}`))

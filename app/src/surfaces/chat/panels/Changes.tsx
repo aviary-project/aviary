@@ -122,7 +122,7 @@ function Review({ id }: { id: string }) {
       onClick={() => void turns.fetchNextPage()}
     >
       {turns.isFetchingNextPage
-        ? "Loading earlier turns…"
+        ? "Loading…"
         : turns.isFetchNextPageError
           ? "Couldn’t load earlier turns · Retry"
           : "Load earlier turns"}
@@ -181,14 +181,9 @@ function Review({ id }: { id: string }) {
             ) : selected ? (
               <strong>No changes in turn #{selected.seq}</strong>
             ) : (
-              <>
-                <strong>No changes</strong>
-                <p>
-                  {turns.hasNextPage
-                    ? "No file edits in the loaded turns."
-                    : "File edits reported by the agent’s tools will appear here."}
-                </p>
-              </>
+              <strong>
+                {turns.hasNextPage ? "No changes so far" : "No changes"}
+              </strong>
             )}
             {selected || checking ? history : earlier}
           </div>
@@ -232,11 +227,7 @@ function History({
       <Popover.Trigger
         className={styles.scope}
         aria-label="Choose a turn to review"
-        title={
-          pinned
-            ? "Reviewing this turn"
-            : "Following the latest turn with changes"
-        }
+        title={pinned ? "This turn" : "Latest changes"}
       >
         {pinned && <Icon glyph={Pin} size={13} />}
         Turn #{current.seq}
@@ -427,7 +418,7 @@ function Files({
                 <input
                   type="search"
                   aria-label="Filter files"
-                  placeholder="Filter files by path"
+                  placeholder="Search"
                   value={query}
                   onChange={(e) => {
                     setReached(undefined);

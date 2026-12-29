@@ -59,8 +59,8 @@ func TestStorageRequestAndAdmission(t *testing.T) {
 			limits := store.StorageLimits{ActionsPerMinute: 4, BytesPerMinute: 1 << 20}
 			st.Store = st.WithStorageLimits(limits)
 			other.Store = other.WithStorageLimits(limits)
-			person := store.Person{Issuer: "issuer", Subject: "ada"}
-			session, turn, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 500, nil, person, "")
+			person := st.person("ada")
+			session, turn, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 500, nil, person)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -73,7 +73,7 @@ func TestStorageRequestAndAdmission(t *testing.T) {
 			saved := st.record(turn.ID)
 			change := func(live context.Context) error {
 				if op == "answer" {
-					accepted, _, err := st.AnswerTurnRequest(live, turn.ID, "1", namedChoice("once"))
+					accepted, _, err := st.AnswerTurnRequest(live, turn.ID, "1", st.namedChoice("once"))
 					if err == nil && accepted != "1" {
 						return fmt.Errorf("answered %s", accepted)
 					}
@@ -101,7 +101,7 @@ func TestStorageRequestAndAdmission(t *testing.T) {
 			}
 			next := uuid.New()
 			st.storageRace(change, func(live context.Context) error {
-				_, _, err := other.CreateTurn(live, next, session.ID, json.RawMessage(`{"text":"next"}`), person, "", 500)
+				_, _, err := other.CreateTurn(live, next, session.ID, json.RawMessage(`{"text":"next"}`), person, 500)
 				return err
 			})
 			if x := st.turn(next); x.Seq != 2 || x.State != store.TurnQueued {
@@ -113,7 +113,7 @@ func TestStorageRequestAndAdmission(t *testing.T) {
 			if op == "answer" {
 				const usage = "select actions, written, records from storage_accounts"
 				before := rows(t, st.database, usage)
-				if accepted, wait, err := other.AnswerTurnRequest(ctx, turn.ID, "1", namedChoice("once")); err != nil || accepted != "1" || wait != 0 {
+				if accepted, wait, err := other.AnswerTurnRequest(ctx, turn.ID, "1", st.namedChoice("once")); err != nil || accepted != "1" || wait != 0 {
 					t.Fatalf("answer retry = %q %v %v", accepted, wait, err)
 				}
 				if after := rows(t, st.database, usage); !slices.Equal(before, after) {
@@ -131,20 +131,20 @@ func TestStorageDeleteAndChildWrite(t *testing.T) {
 			t.Parallel()
 			st := open(t)
 			other := st.another()
-			owner := store.Person{Issuer: "issuer", Subject: "ada"}
+			owner := st.person("ada")
 			agent := st.agentOf("opencode")
-			source, head, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 500, nil, owner, "")
+			source, head, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 500, nil, owner)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := st.CancelTurn(ctx, head.ID, owner, ""); err != nil {
+			if _, _, err := st.CancelTurn(ctx, head.ID, owner); err != nil {
 				t.Fatal(err)
 			}
-			child, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 500, &source, owner, "")
+			child, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 500, &source, owner)
 			if err != nil || child.Parent != source.ID || child.Root != source.ID {
 				t.Fatal(child, err)
 			}
-			if _, _, err := st.CancelTurn(ctx, turn.ID, owner, ""); err != nil {
+			if _, _, err := st.CancelTurn(ctx, turn.ID, owner); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := st.EndSession(ctx, source.ID, ""); err != nil {
@@ -152,7 +152,7 @@ func TestStorageDeleteAndChildWrite(t *testing.T) {
 			}
 			next := uuid.New()
 			write := func(live context.Context) error {
-				_, _, err := other.CreateTurn(live, next, child.ID, nil, owner, "", 500)
+				_, _, err := other.CreateTurn(live, next, child.ID, nil, owner, 500)
 				return err
 			}
 			if op == "finish" {

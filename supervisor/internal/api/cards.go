@@ -68,13 +68,7 @@ func (a *api) turnPage(w http.ResponseWriter, r *http.Request, session uuid.UUID
 		if c.ParentSession != uuid.Nil {
 			t.ParentSession = c.ParentSession.String()
 		}
-		names := map[store.Person]string{c.CancelledBy: c.CancellerName, c.Sender: c.SenderName}
-		if t.Sender, err = a.personShown(ctx, c.Sender, names); err != nil {
-			return err
-		}
-		if t.CancelledBy, err = a.cancellerShown(ctx, c.Turn, names); err != nil {
-			return err
-		}
+		t.Sender, t.CancelledBy = c.From.Shown(), c.Canceller.Shown()
 		if len(c.Waiting) > 0 {
 			t.WaitingItem = c.Waiting[0].ItemSeq
 		}
@@ -159,7 +153,7 @@ func (a *api) moreItems(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	done, err := a.responses.pages.Acquire(ctx, personOf(ctx), 256<<10, 0)
+	done, err := a.responses.pages.Acquire(ctx, shareOf(ctx), 256<<10, 0)
 	if err != nil {
 		return err
 	}

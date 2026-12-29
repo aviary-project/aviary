@@ -9,7 +9,13 @@ import {
   retainSearchParams,
   type RouterHistory,
 } from "@tanstack/react-router";
-import { type Api, ApiError, type Kind } from "./client/api.ts";
+import {
+  type Api,
+  ApiError,
+  type Kind,
+  type Me,
+  type Space,
+} from "./client/api.ts";
 import type { SignIn } from "./client/signin.ts";
 import type { Talk } from "./client/talk.ts";
 import { Notice } from "./shell/Notice.tsx";
@@ -21,12 +27,18 @@ import {
   NoSuchPage,
   NoSuchSpace,
   NotOpened,
-  NotSignedIn,
   SigningIn,
   Waiting,
 } from "./shell/notices.tsx";
 import { meQuery, spacesQuery } from "./shell/queries.ts";
-import { changes, editsIn } from "./shell/roles.ts";
+import {
+  changes,
+  editsIn,
+  hasAccount,
+  makesTokens,
+  ownsIn,
+} from "./shell/roles.ts";
+import { SignInPage } from "./shell/SignInPage.tsx";
 import { Window } from "./shell/Window.tsx";
 import {
   Agents,
@@ -47,18 +59,22 @@ import { NewChat } from "./surfaces/chat/NewChat.tsx";
 import { SessionPanels } from "./surfaces/chat/panels/SessionPanels.tsx";
 import type { Terminals } from "./surfaces/chat/panels/terminals.ts";
 import { sessionQuery, turnsQuery } from "./surfaces/chat/queries.ts";
+import { auditSearch } from "./surfaces/audit/search.ts";
 import { sessionsSearch } from "./surfaces/sessions/search.ts";
 import { daysSearch } from "./surfaces/usage/period.ts";
 import type { Days } from "./ui/Calendar.tsx";
 import {
+  keyQuery,
+  keysQuery,
   providerQuery,
   providersQuery,
-  ruleQuery,
-  rulesQuery,
+  memberQuery,
+  membersQuery,
   serverQuery,
   serversQuery,
   storeQuery,
   storesQuery,
+  tokensQuery,
 } from "./surfaces/space/queries.ts";
 
 // What every route has: the server's API, what was read of it, the
@@ -93,11 +109,7 @@ const failed =
   ({ error }: { error: unknown }) => <Failure title={title} error={error} />;
 
 // What a route shows when the address names something that is not there.
-const none = (title: string) => () => (
-  <Notice title={title}>
-    <p>It may have been deleted.</p>
-  </Notice>
-);
+const none = (title: string) => () => <Notice title={title} />;
 
 // Where an identity provider sends a person back to. It completes their
 // sign-in, and goes on to where they were going.
@@ -109,12 +121,24 @@ const callback = createRoute({
     throw redirect({ href: back, replace: true });
   },
   pendingComponent: SigningIn,
-  errorComponent: NotSignedIn,
+  errorComponent: ({ error }) => <NotOpened error={error} to="/" />,
 });
 
-// The window, which opens for whoever may call the server: where callers
-// sign in, the person signs in first. Its frame draws once it knows who the
-// caller is and which spaces they see.
+// Where to sign in with a key though the installation has an identity provider, to
+// which the window leads at once.
+const signingIn = createRoute({
+  getParentRoute: () => root,
+  path: "/sign-in",
+  loader: async ({ context: { signIn } }) => {
+    await signIn.auth();
+  },
+  component: () => <SignInPage to="/" />,
+  pendingComponent: Connecting,
+  errorComponent: NotOpened,
+});
+
+// The window, which opens for whoever signed in. Its frame draws once it knows who
+// the caller is and which spaces they see.
 const frame = createRoute({
   getParentRoute: () => root,
   id: "window",
@@ -183,7 +207,7 @@ const agents = createRoute({
   loader: ({ context: { api, queryClient }, params }) =>
     queryClient.ensureQueryData(agentsQuery(api, params.space)),
   component: Agents,
-  pendingComponent: () => <Waiting title="Loading the agents" />,
+  pendingComponent: Waiting,
   errorComponent: AgentsFailed,
 });
 
@@ -198,7 +222,7 @@ const overviewOf = createRoute({
     () => import("./surfaces/overview/Overview.tsx"),
     "Overview",
   ),
-  pendingComponent: () => <Waiting title="Loading the overview" />,
+  pendingComponent: Waiting,
   errorComponent: failed("Could not load the overview"),
 });
 
@@ -213,7 +237,7 @@ const sessions = createRoute({
     () => import("./surfaces/sessions/Sessions.tsx"),
     "Sessions",
   ),
-  pendingComponent: () => <Waiting title="Loading the sessions" />,
+  pendingComponent: Waiting,
   errorComponent: failed("Could not load the sessions"),
 });
 
@@ -221,12 +245,12 @@ const sessions = createRoute({
 // agent's is, its MCP servers, and the harnesses. Who does not register agents, or
 // change the one, is led to the agents.
 async function forAgent(
-  queryClient: QueryClient,
-  api: Api,
+  context: Context,
   space: string,
   agent?: { declared?: boolean },
 ): Promise<void> {
-  await editing(queryClient, api, space, "agents", agent);
+  const { api, queryClient } = context;
+  await editing(context, space, "agents", agent);
   await Promise.all([
     queryClient.ensureQueryData(providersQuery(api, space)),
     queryClient.ensureQueryData(serversQuery(api, space)),
@@ -239,8 +263,7 @@ async function forAgent(
 const newAgent = createRoute({
   getParentRoute: () => agents,
   path: "-/new",
-  loader: ({ context: { api, queryClient }, params }) =>
-    forAgent(queryClient, api, params.space),
+  loader: ({ context, params }) => forAgent(context, params.space),
   component: lazyRouteComponent(
     () => import("./surfaces/agents/AgentForm.tsx"),
     "NewAgent",
@@ -265,7 +288,8 @@ const agent = createRoute({
 const editAgent = createRoute({
   getParentRoute: () => agents,
   path: "$agent/edit",
-  loader: async ({ context: { api, queryClient }, params }) => {
+  loader: async ({ context, params }) => {
+    const { api, queryClient } = context;
     // As it is now, whatever its page read when that opened.
     const { value } = await found(
       queryClient.fetchQuery({
@@ -273,7 +297,7 @@ const editAgent = createRoute({
         staleTime: 0,
       }),
     );
-    await forAgent(queryClient, api, params.space, value);
+    await forAgent(context, params.space, value);
   },
   component: lazyRouteComponent(
     () => import("./surfaces/agents/AgentForm.tsx"),
@@ -291,60 +315,146 @@ const overview = createRoute({
   getParentRoute: () => manage,
   path: "/",
   component: lazyRouteComponent(
-    () => import("./surfaces/space/Overview.tsx"),
-    "Overview",
+    () => import("./surfaces/space/General.tsx"),
+    "General",
   ),
-  pendingComponent: () => <Waiting title="Loading the space" />,
+  pendingComponent: Waiting,
   errorComponent: failed("Could not load the space"),
 });
 
-// Who uses the space where callers sign in, which its editors read.
+// Whether the caller may do that in the space of the name.
+async function mayIn(
+  { api, queryClient }: Context,
+  space: string,
+  may: (me: Me, space: Space) => boolean,
+) {
+  const [me, { spaces }] = await Promise.all([
+    queryClient.ensureQueryData(meQuery(api)),
+    queryClient.ensureQueryData(spacesQuery(api)),
+  ]);
+  const found = spaces.find(({ name }) => name === space);
+  return !!found && may(me, found);
+}
+
+// What the agents of a space connect to is for its editors. Others are led to what the
+// space is.
+async function connecting({
+  context,
+  params,
+}: {
+  context: Context;
+  params: { space: string };
+}) {
+  if (!(await mayIn(context, params.space, editsIn))) {
+    throw redirect({ to: "/s/$space/manage", params, replace: true });
+  }
+}
+
+// Who uses the space where people sign in, which its owners read.
 const members = createRoute({
   getParentRoute: () => manage,
   path: "members",
-  loader: async ({ context: { api, queryClient }, params }) => {
-    const [me, { spaces }] = await Promise.all([
-      queryClient.ensureQueryData(meQuery(api)),
-      queryClient.ensureQueryData(spacesQuery(api)),
-    ]);
-    const of = spaces.find(({ name }) => name === params.space);
-    if (me.kind !== "person" || !of || !editsIn(me, of)) {
+  beforeLoad: async ({ context, params }) => {
+    if (
+      !context.signIn.provider ||
+      !(await mayIn(context, params.space, ownsIn))
+    ) {
       throw redirect({ to: "/s/$space/manage", params, replace: true });
     }
-    await queryClient.ensureQueryData(rulesQuery(api, params.space));
   },
+  loader: async ({ context: { api, queryClient }, params }) => {
+    await queryClient.ensureQueryData(membersQuery(api, params.space));
+  },
+  // What the page is narrowed to, and in which order it is, is of one space.
+  remountDeps: ({ params }) => params.space,
   component: lazyRouteComponent(
     () => import("./surfaces/space/Members.tsx"),
     "Members",
   ),
-  pendingComponent: () => <Waiting title="Loading the members" />,
+  pendingComponent: Waiting,
   errorComponent: failed("Could not load the members"),
 });
 
-const newRule = createRoute({
+const member = createRoute({
   getParentRoute: () => members,
-  path: "-/new",
+  path: "$kind/$member",
   loader: ({ context: { api, queryClient }, params }) =>
-    editing(queryClient, api, params.space, "access_rules"),
+    found(
+      queryClient.ensureQueryData(
+        memberQuery(api, params.space, `${params.kind}/${params.member}`),
+      ),
+    ),
+  remountDeps: ({ params }) => params,
   component: lazyRouteComponent(
-    () => import("./surfaces/space/Members.tsx"),
-    "NewAccessRule",
+    () => import("./surfaces/space/OneMember.tsx"),
+    "OneMember",
+  ),
+  notFoundComponent: none("No such member"),
+  errorComponent: failed("Could not load the member"),
+});
+
+// The keys of the space, which its owners make: the list of them, and in its place the
+// one of the address, or a new one.
+const keys = createRoute({
+  getParentRoute: () => manage,
+  path: "keys",
+  beforeLoad: async ({ context, params }) => {
+    if (!(await mayIn(context, params.space, ownsIn)))
+      throw redirect({ to: "/s/$space/manage", params, replace: true });
+  },
+  loader: ({ context: { api, queryClient }, params }) =>
+    Promise.all([
+      queryClient.ensureQueryData(keysQuery(api, params.space)),
+      queryClient.ensureQueryData(agentsQuery(api, params.space)),
+    ]),
+  remountDeps: ({ params }) => params.space,
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/Keys.tsx"),
+    "Keys",
+  ),
+  pendingComponent: Waiting,
+  errorComponent: failed("Could not load the keys"),
+});
+
+const newKey = createRoute({
+  getParentRoute: () => keys,
+  path: "-/new",
+  loader: ({ context, params }) => editing(context, params.space, "keys"),
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/KeyForm.tsx"),
+    "NewKey",
   ),
 });
 
-const rule = createRoute({
-  getParentRoute: () => members,
-  path: "$rule",
-  loader: ({ context: { api, queryClient }, params }) =>
-    found(
-      queryClient.ensureQueryData(ruleQuery(api, params.space, params.rule)),
-    ),
+const key = createRoute({
+  getParentRoute: () => keys,
+  path: "$key",
+  loader: async ({ context, params }) => {
+    await editing(context, params.space, "keys");
+    const { api, queryClient } = context;
+    await found(
+      queryClient.ensureQueryData(keyQuery(api, params.space, params.key)),
+    );
+  },
   component: lazyRouteComponent(
-    () => import("./surfaces/space/Members.tsx"),
-    "OneAccessRule",
+    () => import("./surfaces/space/KeyForm.tsx"),
+    "EditKey",
   ),
-  notFoundComponent: none("No such access rule"),
-  errorComponent: failed("Could not load the access rule"),
+  notFoundComponent: none("No such key"),
+  errorComponent: failed("Could not load the key"),
+});
+
+// Who changed what in the space, as the address narrows it, for its owners and editors.
+const audit = createRoute({
+  getParentRoute: () => manage,
+  path: "audit",
+  validateSearch: auditSearch,
+  beforeLoad: connecting,
+  remountDeps: ({ params, search }) => ({ params, search }),
+  component: lazyRouteComponent(
+    () => import("./surfaces/audit/SpaceAudit.tsx"),
+    "SpaceAudit",
+  ),
 });
 
 // The space's secret stores, with what names their keys: the list of them, and
@@ -352,6 +462,7 @@ const rule = createRoute({
 const secretStores = createRoute({
   getParentRoute: () => manage,
   path: "secret-stores",
+  beforeLoad: connecting,
   loader: ({ context: { api, queryClient }, params }) =>
     Promise.all([
       queryClient.ensureQueryData(storesQuery(api, params.space)),
@@ -362,15 +473,15 @@ const secretStores = createRoute({
     () => import("./surfaces/space/SecretStores.tsx"),
     "SecretStores",
   ),
-  pendingComponent: () => <Waiting title="Loading the secret stores" />,
+  pendingComponent: Waiting,
   errorComponent: failed("Could not load the secret stores"),
 });
 
 const newSecretStore = createRoute({
   getParentRoute: () => secretStores,
   path: "-/new",
-  loader: ({ context: { api, queryClient }, params }) =>
-    editing(queryClient, api, params.space, "secret_stores"),
+  loader: ({ context, params }) =>
+    editing(context, params.space, "secret_stores"),
   component: lazyRouteComponent(
     () => import("./surfaces/space/SecretStores.tsx"),
     "NewSecretStore",
@@ -397,6 +508,7 @@ const secretStore = createRoute({
 const providers = createRoute({
   getParentRoute: () => manage,
   path: "providers",
+  beforeLoad: connecting,
   loader: ({ context: { api, queryClient }, params }) =>
     Promise.all([
       queryClient.ensureQueryData(storesQuery(api, params.space)),
@@ -407,15 +519,15 @@ const providers = createRoute({
     () => import("./surfaces/space/Providers.tsx"),
     "Providers",
   ),
-  pendingComponent: () => <Waiting title="Loading the model providers" />,
+  pendingComponent: Waiting,
   errorComponent: failed("Could not load the model providers"),
 });
 
 const newProvider = createRoute({
   getParentRoute: () => providers,
   path: "-/new",
-  loader: ({ context: { api, queryClient }, params }) =>
-    editing(queryClient, api, params.space, "model_providers"),
+  loader: ({ context, params }) =>
+    editing(context, params.space, "model_providers"),
   component: lazyRouteComponent(
     () => import("./surfaces/space/Providers.tsx"),
     "NewProvider",
@@ -443,6 +555,7 @@ const provider = createRoute({
 const mcpServers = createRoute({
   getParentRoute: () => manage,
   path: "mcp-servers",
+  beforeLoad: connecting,
   loader: ({ context: { api, queryClient }, params }) =>
     Promise.all([
       queryClient.ensureQueryData(storesQuery(api, params.space)),
@@ -453,15 +566,15 @@ const mcpServers = createRoute({
     () => import("./surfaces/space/McpServers.tsx"),
     "McpServers",
   ),
-  pendingComponent: () => <Waiting title="Loading the MCP servers" />,
+  pendingComponent: Waiting,
   errorComponent: failed("Could not load the MCP servers"),
 });
 
 const newMcpServer = createRoute({
   getParentRoute: () => mcpServers,
   path: "-/new",
-  loader: ({ context: { api, queryClient }, params }) =>
-    editing(queryClient, api, params.space, "mcp_servers"),
+  loader: ({ context, params }) =>
+    editing(context, params.space, "mcp_servers"),
   component: lazyRouteComponent(
     () => import("./surfaces/space/McpServers.tsx"),
     "NewMcpServer",
@@ -487,29 +600,24 @@ const mcpServer = createRoute({
 
 // Where each kind of what a space has is listed.
 const listed = {
-  access_rules: "/s/$space/manage/members",
+  members: "/s/$space/manage/members",
   secret_stores: "/s/$space/manage/secret-stores",
   model_providers: "/s/$space/manage/providers",
   mcp_servers: "/s/$space/manage/mcp-servers",
   agents: "/s/$space/agents",
+  keys: "/s/$space/manage/keys",
 } as const satisfies Record<Kind, string>;
 
 // Only a space's editors, and administrators, register what it has, unless only
 // resources do, and change the one, unless a resource declares it: the others are
 // led to the list of the kind.
 async function editing(
-  queryClient: QueryClient,
-  api: Api,
+  context: Context,
   space: string,
   kind: Kind,
   one?: { declared?: boolean },
 ) {
-  const [me, { spaces }] = await Promise.all([
-    queryClient.ensureQueryData(meQuery(api)),
-    queryClient.ensureQueryData(spacesQuery(api)),
-  ]);
-  const found = spaces.find((other) => other.name === space);
-  if (!found || !changes(me, found, kind, one)) {
+  if (!(await mayIn(context, space, (me, of) => changes(me, of, kind, one)))) {
     throw redirect({ to: listed[kind], params: { space }, replace: true });
   }
 }
@@ -517,16 +625,14 @@ async function editing(
 // The conversations with the space's agents.
 const chat = createRoute({ getParentRoute: () => space, path: "chat" });
 
-// Their address leads to the newest session that has not ended and no agent
-// opened, of the person's own where callers sign in, or to a new chat if
-// there is none.
+// Their address leads to the newest session of the person's own that has not ended
+// and no agent opened, or to a new chat if there is none.
 const chatIndex = createRoute({
   getParentRoute: () => chat,
   path: "/",
-  loader: async ({ context: { api, queryClient }, params }) => {
-    const me = await queryClient.ensureQueryData(meQuery(api));
+  loader: async ({ context: { api }, params }) => {
     const [newest] = await api.sessions(params.space, {
-      mine: me.kind === "person",
+      mine: true,
       ended: false,
       called: false,
     });
@@ -548,23 +654,18 @@ const newChat = createRoute({
   component: NewChat,
 });
 
-// Reads the session with its newest turns, and the agents of the space,
-// which has no such session unless one of them is the session's agent.
+// Reads the session with its newest turns, and the agents of the space, which has no
+// such session if that is another's. Its agent can be deleted.
 async function readSession(
   { api, queryClient }: Context,
   space: string,
   id: string,
 ) {
-  const [session, agents] = await Promise.all([
+  const [session] = await Promise.all([
     found(queryClient.ensureQueryData(sessionQuery(api, id))),
     queryClient.ensureQueryData(agentsQuery(api, space)),
   ]);
-  if (
-    session.space !== space ||
-    !agents.some((agent) => agent.name === session.agent)
-  ) {
-    throw notFound();
-  }
+  if (session.space !== space) throw notFound();
   await queryClient.ensureInfiniteQueryData(turnsQuery(api, id));
 }
 
@@ -575,7 +676,7 @@ const conversation = createRoute({
   loader: ({ context, params }) =>
     readSession(context, params.space, params.session),
   component: SessionPanels,
-  pendingComponent: () => <Waiting title="Loading the conversation" />,
+  pendingComponent: Waiting,
   notFoundComponent: NoSuchSession,
   errorComponent: ConversationFailed,
 });
@@ -604,19 +705,101 @@ const appearance = createRoute({
   ),
 });
 
-// Where callers do not sign in, there is no account.
 const account = createRoute({
   getParentRoute: () => settings,
   path: "account",
-  loader: async ({ context: { api, queryClient } }) => {
+  loader: async ({ context: { api, queryClient, signIn } }) => {
     const me = await queryClient.ensureQueryData(meQuery(api));
-    if (me.kind !== "person") {
+    if (!hasAccount(me, signIn)) {
       throw redirect({ to: "/settings/appearance", replace: true });
     }
   },
   component: lazyRouteComponent(
     () => import("./surfaces/settings/Account.tsx"),
     "Account",
+  ),
+});
+
+// The personal tokens of whoever signed in with an identity provider.
+const tokens = createRoute({
+  getParentRoute: () => settings,
+  path: "tokens",
+  beforeLoad: async ({ context: { api, queryClient } }) => {
+    const me = await queryClient.ensureQueryData(meQuery(api));
+    if (!makesTokens(me))
+      throw redirect({ to: "/settings/appearance", replace: true });
+  },
+  loader: async ({ context: { api, queryClient } }) => {
+    await queryClient.ensureQueryData(tokensQuery(api));
+  },
+  pendingComponent: Waiting,
+  errorComponent: failed("Could not load the tokens"),
+});
+
+const tokensIndex = createRoute({
+  getParentRoute: () => tokens,
+  path: "/",
+  component: lazyRouteComponent(
+    () => import("./surfaces/settings/Tokens.tsx"),
+    "Tokens",
+  ),
+});
+
+const newToken = createRoute({
+  getParentRoute: () => tokens,
+  path: "new",
+  loader: async ({ context: { api, queryClient } }) => {
+    const { unavailable } = await queryClient.ensureQueryData(tokensQuery(api));
+    if (unavailable) throw redirect({ to: "/settings/tokens", replace: true });
+  },
+  component: lazyRouteComponent(
+    () => import("./surfaces/settings/NewToken.tsx"),
+    "NewToken",
+  ),
+});
+
+// What administrators see of all spaces and of everyone.
+const installation = createRoute({
+  getParentRoute: () => frame,
+  path: "/installation",
+  beforeLoad: async ({ context: { api, queryClient } }) => {
+    const me = await queryClient.ensureQueryData(meQuery(api));
+    if (!me.admin) throw redirect({ to: "/", replace: true });
+  },
+});
+
+const installationIndex = createRoute({
+  getParentRoute: () => installation,
+  path: "/",
+  beforeLoad: () => {
+    throw redirect({ to: "/installation/keys", replace: true });
+  },
+});
+
+const allKeys = createRoute({
+  getParentRoute: () => installation,
+  path: "keys",
+  component: lazyRouteComponent(
+    () => import("./surfaces/installation/Installation.tsx"),
+    "AllKeys",
+  ),
+});
+
+const allTokens = createRoute({
+  getParentRoute: () => installation,
+  path: "tokens",
+  component: lazyRouteComponent(
+    () => import("./surfaces/installation/Installation.tsx"),
+    "AllTokens",
+  ),
+});
+
+const allChanges = createRoute({
+  getParentRoute: () => installation,
+  path: "audit",
+  component: lazyRouteComponent(
+    () => import("./surfaces/installation/Installation.tsx"),
+    "AllChanges",
   ),
 });
 
@@ -629,6 +812,7 @@ const elsewhere = createRoute({
 
 const routeTree = root.addChildren([
   callback,
+  signingIn,
   frame.addChildren([
     index,
     space.addChildren([
@@ -638,14 +822,27 @@ const routeTree = root.addChildren([
       sessions,
       manage.addChildren([
         overview,
-        members.addChildren([newRule, rule]),
+        members.addChildren([member]),
+        keys.addChildren([newKey, key]),
+        audit,
         secretStores.addChildren([newSecretStore, secretStore]),
         providers.addChildren([newProvider, provider]),
         mcpServers.addChildren([newMcpServer, mcpServer]),
       ]),
       chat.addChildren([chatIndex, newChat, conversation]),
     ]),
-    settings.addChildren([settingsIndex, appearance, account]),
+    settings.addChildren([
+      settingsIndex,
+      appearance,
+      account,
+      tokens.addChildren([tokensIndex, newToken]),
+    ]),
+    installation.addChildren([
+      installationIndex,
+      allKeys,
+      allTokens,
+      allChanges,
+    ]),
     elsewhere,
   ]),
 ]);

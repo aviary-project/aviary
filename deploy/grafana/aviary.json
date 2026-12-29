@@ -1582,7 +1582,7 @@
     {
       "type": "timeseries",
       "title": "Refused requests",
-      "description": "Requests refused per minute because too many came at once.",
+      "description": "Requests refused per minute. request_busy means that too many came at once. unauthenticated means that a request had no credential that the API takes, by reason.",
       "id": 113,
       "gridPos": {"h": 8, "w": 6, "x": 6, "y": 101},
       "interval": "1m",
@@ -1591,8 +1591,14 @@
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
           "expr": "sum(rate(aviary_requests_refused_total{namespace=\"$namespace\"}[$__rate_interval])) * 60",
-          "legendFormat": "refused",
+          "legendFormat": "request_busy",
           "refId": "A"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (reason) (rate(aviary_auth_refused_total{namespace=\"$namespace\"}[$__rate_interval])) * 60",
+          "legendFormat": "unauthenticated: {{reason}}",
+          "refId": "B"
         }
       ],
       "fieldConfig": {
@@ -1604,7 +1610,7 @@
         },
         "overrides": [
           {
-            "matcher": {"id": "byName", "options": "refused"},
+            "matcher": {"id": "byName", "options": "request_busy"},
             "properties": [
               {"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}
             ]

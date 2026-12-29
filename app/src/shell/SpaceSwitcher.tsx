@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Plus,
   Search,
+  Server,
   SlidersHorizontal,
 } from "lucide-react";
 import { useState } from "react";
@@ -12,20 +13,21 @@ import type { Space } from "../client/api.ts";
 import { Icon } from "../ui/Icon.tsx";
 import menu from "../ui/menu.module.css";
 import { sectionOf } from "./places.ts";
-import { useMakesSpaces, useSpace, useSpaces } from "./queries.ts";
+import { useMakesSpaces, useMe, useSpace, useSpaces } from "./queries.ts";
 import { NewSpace } from "../surfaces/space/NewSpace.tsx";
 import { roleName } from "./roles.ts";
 import styles from "./SpaceSwitcher.module.css";
 
 // Names the space that the window shows, and goes to another: to its chat,
 // or from a page of the space to the same page of the other's. It leads to
-// what the space is, too, and an administrator to a new one. Without a space it
-// names the app. A large one is the title of what is under it.
+// what the space is, too, and an administrator to a new one and to what is above all of
+// them. Without a space it names the app. A large one is the title of what is under it.
 export function SpaceSwitcher({ large = false }: { large?: boolean }) {
   const spaces = useSpaces();
   const space = useSpace();
   const router = useRouter();
   const makes = useMakesSpaces();
+  const { admin } = useMe();
   const [open, setOpen] = useState(false);
   const [making, setMaking] = useState(false);
   const name = space?.name ?? "Aviary";
@@ -83,7 +85,7 @@ export function SpaceSwitcher({ large = false }: { large?: boolean }) {
                 </Combobox.Item>
               )}
             </Combobox.List>
-            {(space || makes) && (
+            {(space || admin) && (
               <div className={menu.foot}>
                 {space && (
                   <Link
@@ -108,6 +110,16 @@ export function SpaceSwitcher({ large = false }: { large?: boolean }) {
                     <Icon glyph={Plus} />
                     New space
                   </button>
+                )}
+                {admin && (
+                  <Link
+                    to="/installation"
+                    className={`${menu.item} ${styles.about}`}
+                    onClick={() => setOpen(false)}
+                  >
+                    <Icon glyph={Server} />
+                    Installation
+                  </Link>
                 )}
               </div>
             )}

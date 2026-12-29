@@ -19,10 +19,10 @@ import { useNarrow } from "../../shell/narrow.ts";
 import { SpaceSwitcher } from "../../shell/SpaceSwitcher.tsx";
 import {
   actsIn,
-  addedBy,
   changedBy,
   changes,
   editsIn,
+  readsIn,
 } from "../../shell/roles.ts";
 import {
   useApi,
@@ -72,22 +72,23 @@ export function NewChat() {
   const api = useApi();
   const me = useMe();
   const found = useSpace();
-  const signedIn = me.kind === "person";
   const [settings] = useSettings();
-  const mine = signedIn && settings.sessions === "mine";
+  const mine = !readsIn(me, found) || settings.sessions === "mine";
   const agents = useSuspenseQuery(agentsQuery(api, space)).data.toSorted(
     byName,
   );
   // Changing the sidebar scope should not retarget or unmount a draft.
   const newest = useInfiniteQuery(
-    sessionsQuery(api, space, signedIn, [], "open", { called: false }),
+    sessionsQuery(api, space, true, [], "open", { called: false }),
   );
   const asked = useRouterState({
     select: (state) => state.location.state.agent,
   });
+  const by =
+    found && editsIn(me, found) ? changedBy(found, "agents") : undefined;
   if (agents.length === 0)
     return (
-      <Notice title="No agents" empty>
+      <Notice title="No agents yet" empty>
         <Back />
         {found && changes(me, found, "agents") ? (
           <Link
@@ -95,19 +96,15 @@ export function NewChat() {
             params={{ space }}
             {...looks("primary")}
           >
-            Create the first agent
+            New agent
           </Link>
         ) : (
-          <p>
-            {found && editsIn(me, found)
-              ? addedBy(changedBy(found, "agents"))
-              : "Ask a space editor to register an agent, or switch to a space that already has one."}
-          </p>
+          by && <p>Managed by {by}</p>
         )}
       </Notice>
     );
 
-  if (!asked && newest.isPending) return <Notice title="Loading agents" />;
+  if (!asked && newest.isPending) return <Notice title="Loading" />;
   return (
     <Start
       key={JSON.stringify([space, asked])}
@@ -177,11 +174,9 @@ function Start({
     return (
       <Notice title="Agent unavailable">
         <Back />
-        Choose a different agent from{" "}
         <Link to="/s/$space/agents" params={{ space }}>
-          Agents
+          Choose another
         </Link>
-        .
       </Notice>
     );
   const choose = (next: Agent) => {
@@ -266,7 +261,7 @@ function Start({
           draft={draft}
           recipient={chosen}
           agent={displayName(agent)}
-          hint="Describe a task, paste an error or drop a file"
+          hint="Describe a task"
           rows={3}
           onSend={send}
           onAttachedChange={setAttached}
@@ -278,16 +273,14 @@ function Start({
         <Confirm
           open={!!pending}
           onClose={() => request(undefined)}
-          title="Switch agents and remove attachments?"
-          action="Switch agent"
-          failed="Could not switch agents"
+          title="Switch agent?"
+          action="Switch"
+          failed="Not switched"
           onConfirm={async () => {
             if (pending) turnTo(pending);
           }}
         >
-          Files are uploaded for {displayName(agent)}. Your text will stay, but
-          you'll need to attach the files again for{" "}
-          {pending && displayName(pending)}.
+          Attached files are removed.
         </Confirm>
       </div>
     </section>
@@ -385,9 +378,7 @@ function Recent({
           >
             <span className={styles.title}>
               {session.title}
-              {!mine && session.owner?.name && (
-                <small>{session.owner.name}</small>
-              )}
+              {!mine && <small>{session.owner.name}</small>}
             </span>
             <StatusLabel state={stateOf(session, actsIn(me, session))} />
             <time dateTime={session.active_at}>

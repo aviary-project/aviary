@@ -27,8 +27,8 @@ type File struct {
 	Name      string
 	MediaType string
 	Size      int64
-	// Uploader uploaded the file, where callers sign in.
-	Uploader  Person
+	// Uploader is the principal that uploaded the file.
+	Uploader  uuid.UUID
 	CreatedAt time.Time
 	// TurnID is the turn whose message named the file first, and SessionID
 	// its session, or nil if no message named the file yet.
@@ -47,9 +47,8 @@ func (s *Store) CreateUpload(ctx context.Context, file File, lease time.Duration
 		ID: file.ID, AgentID: file.AgentID, Name: file.Name, MediaType: file.MediaType, Size: file.Size,
 		Metadata: int64(fileOverhead + len(file.Name) + len(file.MediaType)), Seconds: lease.Seconds(),
 		MaxRecords: s.storage.RecordBytes, MaxFiles: s.storage.FileBytes,
-		ActionRate: s.storage.ActionsPerMinute, ByteRate: s.storage.BytesPerMinute,
+		ActionRate: s.storage.ActionsPerMinute, ByteRate: s.storage.BytesPerMinute, UploaderID: file.Uploader,
 	}
-	params.UploaderIssuer, params.UploaderSubject = file.Uploader.nullable()
 	return storageResult(s.queries.CreateFile(ctx, params))
 }
 
@@ -71,10 +70,7 @@ func (s *Store) Files(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]File,
 		file := File{
 			ID: row.File.ID, AgentID: row.File.AgentID, SpaceID: row.SpaceID, Name: row.File.Name,
 			MediaType: row.File.MediaType, Size: row.File.Size, CreatedAt: row.File.CreatedAt,
-			TurnID: row.File.TurnID, SessionID: row.SessionID,
-		}
-		if row.File.UploaderIssuer != nil && row.File.UploaderSubject != nil {
-			file.Uploader = Person{Issuer: *row.File.UploaderIssuer, Subject: *row.File.UploaderSubject}
+			TurnID: row.File.TurnID, SessionID: row.SessionID, Uploader: row.File.UploaderID,
 		}
 		files[file.ID] = file
 	}

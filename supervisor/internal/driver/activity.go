@@ -418,7 +418,7 @@ func (d *Driver) deliverActivity(ctx context.Context, runner *sandbox.Runner, w 
 	return nil
 }
 
-func (d *Driver) CancelWork(ctx context.Context, id store.ActivityID, by store.Person, operator bool) error {
+func (d *Driver) CancelWork(ctx context.Context, id store.ActivityID, by uuid.UUID, operator bool) error {
 	if err := d.store.CancelWork(ctx, id, by, operator, d.config.CancelGrace); err != nil {
 		return err
 	}
@@ -426,7 +426,7 @@ func (d *Driver) CancelWork(ctx context.Context, id store.ActivityID, by store.P
 	return nil
 }
 
-func (d *Driver) AnswerActivity(ctx context.Context, id store.ActivityID, by store.Person, option string) error {
+func (d *Driver) AnswerActivity(ctx context.Context, id store.ActivityID, by uuid.UUID, option string) error {
 	if err := d.store.AnswerActivity(ctx, id, by, option, d.config.CancelGrace); err != nil {
 		return err
 	}

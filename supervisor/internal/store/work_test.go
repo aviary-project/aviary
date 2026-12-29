@@ -18,7 +18,7 @@ import (
 
 // asked returns a session whose first turn has ended, with a running command
 // (event 1) and a subagent (event 2) that asks its owner twice (3 and 4).
-func (s supervisor) asked(owner store.Person) (uuid.UUID, store.Receiver, store.FollowedTurn) {
+func (s supervisor) asked(owner uuid.UUID) (uuid.UUID, store.Receiver, store.FollowedTurn) {
 	s.t.Helper()
 	session := s.sessionAs(owner)
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
@@ -38,7 +38,7 @@ func (s supervisor) asked(owner store.Person) (uuid.UUID, store.Receiver, store.
 func TestWork(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	alice := store.Person{Issuer: "local", Subject: "alice"}
+	alice := s.person("alice")
 	quiet := s.sessionAs(alice)
 	if tracks, err := s.TracksWork(ctx, quiet); err != nil || tracks != nil {
 		t.Fatal("told of a harness that has not started", tracks, err)
@@ -179,7 +179,7 @@ func TestWorkEvents(t *testing.T) {
 func TestWorkNotices(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	alice := store.Person{Issuer: "local", Subject: "alice"}
+	alice := s.person("alice")
 	changes, _ := s.watchChanges()
 	session, r, turn := s.asked(alice)
 	all, err := s.OpenWork(ctx, session)
@@ -240,8 +240,8 @@ func TestWorkNotices(t *testing.T) {
 func TestWorkCancelAgain(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	alice := store.Person{Issuer: "local", Subject: "alice"}
-	operator := store.Person{Issuer: "local", Subject: "operator"}
+	alice := s.person("alice")
+	operator := s.person("operator")
 	session, r, turn := s.asked(alice)
 	all, err := s.OpenWork(ctx, session)
 	if err != nil {
@@ -251,7 +251,7 @@ func TestWorkCancelAgain(t *testing.T) {
 	if err := s.CancelWork(ctx, child.ActivityID, alice, false, time.Minute); !errors.Is(err, store.ErrCancelUnsupported) {
 		t.Fatal(err)
 	}
-	cancel := func(by store.Person, want store.Person, commands int) {
+	cancel := func(by, want uuid.UUID, commands int) {
 		t.Helper()
 		if err := s.CancelWork(ctx, command.ActivityID, by, by == operator, time.Minute); err != nil {
 			t.Fatal(err)
@@ -286,7 +286,7 @@ func TestWorkCancelAgain(t *testing.T) {
 func TestApprovalAnswerAgain(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	alice := store.Person{Issuer: "local", Subject: "alice"}
+	alice := s.person("alice")
 	session, r, _ := s.asked(alice)
 	approvals, err := s.OpenApprovals(ctx, session)
 	if err != nil {
@@ -337,7 +337,7 @@ func TestApprovalAnswerAgain(t *testing.T) {
 func TestApprovalStatus(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	alice := store.Person{Issuer: "local", Subject: "alice"}
+	alice := s.person("alice")
 	session, r, turn := s.asked(alice)
 	status := func(want string) {
 		t.Helper()
@@ -346,7 +346,7 @@ func TestApprovalStatus(t *testing.T) {
 		}
 	}
 	status("waiting")
-	recent, err := s.RecentSessions(ctx, []uuid.UUID{turn.AgentID}, store.StatsScope{Caller: alice}, 1)
+	recent, err := s.RecentSessions(ctx, store.Viewer{Owner: alice}, []uuid.UUID{turn.AgentID}, store.StatsScope{}, 1)
 	if err != nil || len(recent) != 1 || !recent[0].NeedsResponse {
 		t.Fatal(recent, err)
 	}
@@ -398,7 +398,7 @@ func TestApprovalStatus(t *testing.T) {
 func TestWorkReads(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	alice := store.Person{Issuer: "local", Subject: "alice"}
+	alice := s.person("alice")
 	session, r, turn := s.asked(alice)
 	storetest.Exec(t, s.database, `insert into session_work (session_id, stream_id, start_seq, id, turn_id, origin_id, terminal_session, terminal_id, cancellable, state, ended_at)
 		select $1, $2, n, ('00000000-0000-7000-8000-' || lpad(n::text, 12, '0'))::uuid, $3, $3, 'parent', n::text, false, 'idle', now() from generate_series(10, 3000) n`,
@@ -447,7 +447,7 @@ func TestWorkReads(t *testing.T) {
 func TestLostApprovalLocksStatusFirst(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	alice := store.Person{Issuer: "local", Subject: "alice"}
+	alice := s.person("alice")
 	session, r, _ := s.asked(alice)
 	held := s.hold("select from session_status where session_id = $1 for update", session)
 	done := make(chan error, 1)
@@ -461,7 +461,7 @@ func TestLostApprovalLocksStatusFirst(t *testing.T) {
 			t.Fatal("the loss does not wait for the status")
 		}
 	}
-	if tag, err := held.Exec(ctx, "select from storage_accounts where subject = 'alice' for update nowait"); err != nil || tag.RowsAffected() != 1 {
+	if tag, err := held.Exec(ctx, "select from storage_accounts where principal_id = $1 for update nowait", alice); err != nil || tag.RowsAffected() != 1 {
 		t.Error("the loss holds the storage account", tag, err)
 	}
 	if err := held.Commit(ctx); err != nil {

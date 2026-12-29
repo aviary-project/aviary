@@ -204,7 +204,8 @@ const FollowUp = memo(function FollowUp({
           </p>
         ) : work.stop_reason === "cancelled" ? (
           <p className={turnStyles.state}>
-            Stopped{by && !isMe(me, by) && ` by ${by.name ?? by.subject}`}
+            Stopped
+            {by && !isMe(me, by) && ` by ${by.name}`}
           </p>
         ) : work.state === "unknown" ? (
           <p className={turnStyles.state}>{unsure(work)}</p>

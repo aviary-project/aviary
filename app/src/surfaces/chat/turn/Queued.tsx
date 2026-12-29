@@ -2,12 +2,16 @@ import { skipToken, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ArrowUpRight } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import type { ActiveSession, Queued as Why } from "../../../client/api.ts";
+import {
+  type ActiveSession,
+  displayName,
+  type Queued as Why,
+} from "../../../client/api.ts";
 import { useApi } from "../../../shell/queries.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Mark } from "../../../ui/Mark.tsx";
-import { useAgentsName } from "../../agents/queries.ts";
+import { useAgentOf } from "../../agents/queries.ts";
 import lines from "./Called.module.css";
 import styles from "./Queued.module.css";
 import turns from "./TurnView.module.css";
@@ -64,12 +68,12 @@ export function Queued({
 }
 
 function until(why?: Why): string {
-  if (why?.waits_for === "worker") return "Queued until a worker has room";
+  if (why?.waits_for === "worker") return "Queued for a worker";
   if (why?.waits_for !== "sender") return "Queued";
-  if (!why.sessions) return "Queued behind other sessions of its sender";
+  if (!why.sessions) return "Queued behind the sender’s other sessions";
   return why.sessions.length === 1
-    ? "Queued until your other session is done"
-    : `Queued until one of your ${why.sessions.length} sessions at work is done`;
+    ? "Queued behind your other session"
+    : `Queued behind your ${why.sessions.length} other sessions`;
 }
 
 const does = {
@@ -82,7 +86,8 @@ const does = {
 // once the person stops it. Many can be of one agent, so its title comes
 // first.
 function AtWork({ session }: { session: ActiveSession }) {
-  const name = useAgentsName(session);
+  const agent = useAgentOf(session);
+  const name = agent ? displayName(agent) : session.agent;
   return (
     <Link
       className={lines.line}
@@ -90,7 +95,7 @@ function AtWork({ session }: { session: ActiveSession }) {
       params={{ space: session.space, session: session.id }}
       title={`Go to the session with ${name}`}
     >
-      <Mark name={session.agent} />
+      <Mark name={session.agent} look={agent?.look} />
       <b>{session.title}</b>
       <span className={lines.what}>{name}</span>
       <span className={lines.state}>

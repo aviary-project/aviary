@@ -24,12 +24,12 @@ func (s *supervisor) editable(space string) []string {
 }
 
 // all are all of the kinds, as the API lists them.
-var all = []string{"access_rules", "secret_stores", "model_providers", "mcp_servers", "agents"}
+var all = []string{"members", "secret_stores", "model_providers", "mcp_servers", "agents", "keys"}
 
 // A Space says which kinds of what its space holds can also be changed by hand. The
 // others are changed only by resources: also nothing that a request gives is
 // checked, but what is there is. What was made by hand before stays, and the Space
-// names it.
+// names what a resource could declare of it.
 func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 	t.Parallel()
 	i, client := declaring(t)
@@ -40,10 +40,16 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 		t.Errorf("a Space that says nothing has %v changed by hand, want all", got)
 	}
 	agent := s.agent(`"space": "team-a"`)
+	var bot v1.Key
+	for _, name := range []string{"ci", "bot"} {
+		if status := s.request("PUT", "/v1/spaces/team-a/keys/"+name, `{"role": "user"}`, &bot); status != http.StatusCreated {
+			t.Fatalf("make the key %s: status %d", name, status)
+		}
+	}
 	const in, models = "/v1/spaces/team-a/", `{"url": "https://models.example.com/v1"}`
 
-	declare(t, client, "team-a", map[string]any{"editable": []any{"Agent", "AccessRule"}})
-	eventually(t, "the Space has two kinds changed by hand", func() bool { return slices.Equal(s.editable("team-a"), []string{"access_rules", "agents"}) })
+	declare(t, client, "team-a", map[string]any{"editable": []any{"Agent", "Member"}})
+	eventually(t, "the Space has two kinds changed by hand", func() bool { return slices.Equal(s.editable("team-a"), []string{"members", "agents"}) })
 	for _, test := range []struct{ method, path, body string }{
 		{"PUT", in + "model-providers/others", models},
 		{"PUT", in + "model-providers/models", models},
@@ -52,6 +58,9 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 		{"PUT", in + "mcp-servers/web", `{"transport": "stdio", "command": "uvx"}`},
 		{"POST", in + "mcp-servers/check", `{"transport": "http", "url": "https://tools.example.com/mcp"}`},
 		{"PUT", in + "secret-stores/vault", `{"vault": {"address": "https://vault.example.com", "path": "a", "token": {"value": "a"}}}`},
+		{"PUT", in + "keys/more", `{"role": "user"}`},
+		{"PUT", in + "keys/bot", `{"role": "editor"}`},
+		{"POST", in + "keys/bot/rotate", `{}`},
 	} {
 		if code := s.refused(http.StatusConflict, test.method, test.path, test.body); code != "declared" {
 			t.Errorf("%s %s: %s, want declared", test.method, test.path, code)
@@ -59,10 +68,12 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 	}
 	for _, test := range []struct{ method, path, body string }{
 		{"PUT", "/v1" + agent, `{"harness": "opencode", "provider": "models", "model": "another"}`},
-		{"PUT", in + "access-rules/leads", rule("editor", "leads")},
+		{"PUT", in + "members/groups/leads", asRole("editor")},
 		{"POST", in + "model-providers/models/check", ""},
+		// No resource declares a key, and one can always be revoked.
+		{"DELETE", in + "keys/ci", ""},
 	} {
-		if status := s.request(test.method, test.path, test.body, nil); status != http.StatusOK && status != http.StatusCreated {
+		if status := s.request(test.method, test.path, test.body, nil); status != http.StatusOK && status != http.StatusCreated && status != http.StatusNoContent {
 			t.Errorf("%s %s: status %d, want it done", test.method, test.path, status)
 		}
 	}
@@ -72,6 +83,9 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 	})
 	apply(t, client, spaces.ModelProviders, "team-a", "models", map[string]any{"url": "https://models.example.com/v1"})
 	eventually(t, "a resource has taken it over", func() bool { status, _ := condition(t, client, "team-a", "ContentReady"); return status == "True" })
+	if status, _ := s.requestAs(bot.Secret, "GET", "/v1/me", "", nil); status != http.StatusOK {
+		t.Errorf("call with a key that is locked: status %d, want 200", status)
+	}
 
 	declare(t, client, "team-a", map[string]any{"editable": []any{}})
 	eventually(t, "nothing is changed by hand", func() bool { got := s.editable("team-a"); return got != nil && len(got) == 0 })

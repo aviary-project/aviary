@@ -22,11 +22,26 @@ export const storesQuery = (api: Api, space: string) =>
     queryFn: ({ signal }) => api.secretStores(space).list(signal),
   });
 
-// The rules that give callers their roles in a space, which its editors read.
-export const rulesQuery = (api: Api, space: string) =>
+// The members of a space, whom its owners read, with the people with each role.
+export const membersQuery = (api: Api, space: string) =>
   queryOptions({
-    queryKey: ["access-rules", space],
-    queryFn: ({ signal }) => api.accessRules(space).list(signal),
+    queryKey: ["members", space],
+    queryFn: ({ signal }) => api.members(space).list(signal),
+  });
+
+// The keys of a space, which its owners read, and how many sessions of one can be at work
+// at once that does not say so itself.
+export const keysQuery = (api: Api, space: string) =>
+  queryOptions({
+    queryKey: ["keys", space],
+    queryFn: ({ signal }) => api.keys(space).list(signal),
+  });
+
+// The personal tokens of the caller.
+export const tokensQuery = (api: Api) =>
+  queryOptions({
+    queryKey: ["tokens"],
+    queryFn: ({ signal }) => api.tokens(signal),
   });
 
 // What a check of a secret store finds, which the space's editors ask for. It
@@ -58,8 +73,7 @@ export const serverQuery = (api: Api, space: string, name: string) =>
     gcTime: 0,
   });
 
-// A secret store and an access rule as they are when a form of them opens,
-// likewise.
+// A secret store as it is when a form of it opens, likewise.
 export const storeQuery = (api: Api, space: string, name: string) =>
   queryOptions({
     queryKey: ["secret-store", space, name],
@@ -68,22 +82,51 @@ export const storeQuery = (api: Api, space: string, name: string) =>
     gcTime: 0,
   });
 
-export const ruleQuery = (api: Api, space: string, name: string) =>
+// A key as it is when a form of it opens, likewise.
+export const keyQuery = (api: Api, space: string, name: string) =>
   queryOptions({
-    queryKey: ["access-rule", space, name],
-    queryFn: ({ signal }) => api.accessRules(space).read(name, signal),
+    queryKey: ["key", space, name],
+    queryFn: ({ signal }) => api.keys(space).read(name, signal),
     staleTime: Infinity,
+    gcTime: 0,
+  });
+
+// One member, with more of the people of a group than the list has. What reads the
+// list anew reads this one anew too.
+export const memberQuery = (api: Api, space: string, name: string) =>
+  queryOptions({
+    queryKey: ["members", space, name],
+    queryFn: ({ signal }) => api.members(space).read(name, signal),
+  });
+
+// The role that someone keeps by another member as the one of the name goes, if any. It is
+// read for the question whether that goes, and not anew once it is gone.
+export const keptRoleQuery = (api: Api, space: string, name: string) =>
+  queryOptions({
+    queryKey: ["kept-role", space, name],
+    queryFn: async ({ signal }) =>
+      (await api.members(space).read(name, signal)).value.also ?? null,
+    gcTime: 0,
+  });
+
+// Whom a space can have for members, by a part of their names.
+export const candidatesQuery = (api: Api, space: string, sought: string) =>
+  queryOptions({
+    queryKey: ["candidates", space, sought],
+    queryFn: ({ signal }) => api.members(space).find(sought, signal),
     gcTime: 0,
   });
 
 // What those who only read something see of it: as the list has it, which
 // follows its changes, or as it was read alone until the list has it. There
-// is none once the list, read since, has it no longer.
-export function latest<Kept extends { name: string }>(
+// is none once the list, read since, has it no longer. nameOf tells their names.
+export function latest<Kept>(
   list: { data: Kept[]; dataUpdatedAt: number },
   one: { data: Versioned<Kept>; dataUpdatedAt: number },
+  nameOf = (kept: Kept) => (kept as { name: string }).name,
 ): Kept | undefined {
-  const listed = list.data.find(({ name }) => name === one.data.value.name);
+  const name = nameOf(one.data.value);
+  const listed = list.data.find((kept) => nameOf(kept) === name);
   if (listed) return listed;
   return list.dataUpdatedAt > one.dataUpdatedAt ? undefined : one.data.value;
 }

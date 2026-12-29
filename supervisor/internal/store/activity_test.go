@@ -99,8 +99,8 @@ func (s supervisor) saveActivity(r store.Receiver, events ...store.ActivityEvent
 func TestSessionActivity(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	alice := store.Person{Issuer: "local", Subject: "alice"}
-	bob := store.Person{Issuer: "local", Subject: "bob"}
+	alice := s.person("alice")
+	bob := s.person("bob")
 	session := s.sessionAs(alice)
 	storetest.Put(t, s.Store, store.LockedSpace.PutMcpServer, store.McpServer{Space: s.space, Name: "docs", Transport: store.TransportHTTP, URL: "https://docs.example.com"})
 	if err := s.SetSessionMcpServer(ctx, session, "docs", true); err != nil {
@@ -182,7 +182,7 @@ func TestSessionActivity(t *testing.T) {
 	if origin, _, err := s.SandboxOrigin(ctx, session); err != nil || origin.Owner != alice || origin.TurnID != uuid.Nil {
 		t.Fatal(origin, err)
 	}
-	if _, _, _, err := s.Submit(ctx, uuid.New(), store.Submission{AgentID: first.AgentID, Sender: alice, Delegation: first.Delegate()}, store.Limits{}); !errors.Is(err, store.ErrDelegation) {
+	if _, _, _, err := s.Submit(ctx, uuid.New(), store.Submission{AgentID: first.AgentID, Sender: store.Principal{ID: alice}, Delegation: first.Delegate()}, store.Limits{}); !errors.Is(err, store.ErrDelegation) {
 		t.Fatalf("accepted ambiguous parent: %v", err)
 	}
 
@@ -219,7 +219,7 @@ func TestSessionActivity(t *testing.T) {
 		t.Fatal(len(events), err)
 	}
 	// The sender pays for what the work told.
-	if got := rows(t, s.database, `select (select records from storage_accounts where subject = 'alice') >= sum(octet_length(name) + octet_length(body)) from session_events`); got[0] != "true" {
+	if got := rows(t, s.database, `select (select records from storage_accounts where principal_id = $1) >= sum(octet_length(name) + octet_length(body)) from session_events`, alice); got[0] != "true" {
 		t.Fatal("the work is not charged")
 	}
 	if err := s.finishActivity(second, next.SessionPosition); err != nil {
@@ -232,7 +232,7 @@ func TestSessionActivity(t *testing.T) {
 	if _, _, err := s.RunningProvider(ctx, session); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal(err)
 	}
-	if got := rows(t, s.database, "select stop_reason=\x27cancelled\x27 and cancel_subject=\x27bob\x27 from session_work"); got[0] != "true" {
+	if got := rows(t, s.database, "select stop_reason = 'cancelled' and cancelled_by = $1 from session_work", bob); got[0] != "true" {
 		t.Fatal(got)
 	}
 }
@@ -248,7 +248,7 @@ func TestLostActivity(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := store.ActivityID{Session: session, Stream: pos.ID, Seq: 1}
-	if err := s.CancelWork(ctx, id, store.Person{}, false, time.Second); !errors.Is(err, store.ErrCancelUnsupported) {
+	if err := s.CancelWork(ctx, id, store.Admin.ID, false, time.Second); !errors.Is(err, store.ErrCancelUnsupported) {
 		t.Fatal(err)
 	}
 	until := time.Now().Add(time.Second)
@@ -301,10 +301,10 @@ func TestSessionActivityTermination(t *testing.T) {
 			if room, err := s.HasWorkerRoom(ctx, turn.Sender, session, 1); err != nil || !room {
 				t.Fatal(room, err)
 			}
-			child := store.Submission{AgentID: turn.AgentID, Delegation: turn.Delegate()}
+			child := store.Submission{AgentID: turn.AgentID, Sender: store.Admin, Delegation: turn.Delegate()}
 			if _, queued, _, err := s.Submit(ctx, uuid.New(), child, store.Limits{}); err != nil {
 				t.Fatal(err)
-			} else if _, _, err = s.CancelTurn(ctx, queued.ID, store.Person{}, ""); err != nil {
+			} else if _, _, err = s.CancelTurn(ctx, queued.ID, uuid.Nil); err != nil {
 				t.Fatal(err)
 			}
 			switch how {
@@ -378,14 +378,14 @@ func TestActivityWithUnknownParent(t *testing.T) {
 func TestTheEndOfAChangedTurnDoesNotWaitForItsSession(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	session := s.sessionAs(store.Person{Issuer: "local", Subject: "alice"})
+	session := s.sessionAs(s.person("alice"))
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	turn := s.startActivity(session, pos)
 	pos.Through = 1
 	if err := s.finishActivity(turn, pos); !errors.Is(err, store.ErrSessionBehind) {
 		t.Fatalf("finish before the session's event: %v, want ErrSessionBehind", err)
 	}
-	if _, _, err := s.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+	if _, _, err := s.CancelTurn(ctx, turn.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.finishActivity(turn, pos); !errors.Is(err, store.ErrChanged) {
@@ -698,11 +698,9 @@ func TestFollowUpUsage(t *testing.T) {
 	r := s.claimActivity(session)
 	used := func(want string) {
 		t.Helper()
-		for _, table := range []string{"sessions", "agent_usage"} {
-			got := rows(t, s.database, "select concat_ws('/', total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens) from "+table)
-			if strings.Join(got, " ") != want {
-				t.Fatalf("%s = %v, want %s", table, got, want)
-			}
+		got := rows(t, s.database, "select concat_ws('/', total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens) from sessions")
+		if strings.Join(got, " ") != want {
+			t.Fatalf("the usage of the session = %v, want %s", got, want)
 		}
 	}
 	if _, err := s.FinishTurnRecord(ctx, s.writer, turn.Checkpoint, &store.TurnProgress{Through: 2, LastOutput: 1, GeneratedBytes: 200, SessionStream: &pos},
@@ -722,7 +720,7 @@ func TestFollowUpUsage(t *testing.T) {
 
 	// So do the statistics of the time, where a follow-up is no request.
 	hourAgo := time.Now().Add(-time.Hour)
-	stats, err := s.SessionStats(ctx, []uuid.UUID{turn.AgentID}, store.StatsScope{Since: &hourAgo})
+	stats, err := s.SessionStats(ctx, everyone, []uuid.UUID{turn.AgentID}, store.StatsScope{Since: &hourAgo})
 	if err != nil || len(stats.Agents) != 1 {
 		t.Fatal(stats, err)
 	}
@@ -780,7 +778,7 @@ func TestChildPatches(t *testing.T) {
 func TestPromptPreservesFollowUpWindow(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	alice := store.Person{Issuer: "local", Subject: "alice"}
+	alice := s.person("alice")
 	session := s.sessionAs(alice)
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	first := s.startActivity(session, pos)
@@ -893,7 +891,7 @@ func TestRetireSleepingReceiver(t *testing.T) {
 func TestUnconfirmedSessionPrefix(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	alice := store.Person{Issuer: "local", Subject: "alice"}
+	alice := s.person("alice")
 	session := s.sessionAs(alice)
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New(), Through: 1}
 	turn := s.startActivity(session, pos)
@@ -927,7 +925,7 @@ func TestUnconfirmedSessionPrefix(t *testing.T) {
 func TestTerminalActivity(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	owner := store.Person{Issuer: "local", Subject: "alice"}
+	owner := s.person("alice")
 	session := s.sessionAs(owner)
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	turn := s.startActivity(session, pos)
@@ -999,7 +997,7 @@ func TestTerminalActivity(t *testing.T) {
 func TestParentFollowUpWhileQuiet(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	alice := store.Person{Issuer: "local", Subject: "alice"}
+	alice := s.person("alice")
 	session := s.sessionAs(alice)
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	first := s.startActivity(session, pos)
@@ -1078,7 +1076,7 @@ func TestParentFollowUpWhileQuiet(t *testing.T) {
 func TestModelRetryBesideTerminal(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	session := s.sessionAs(store.Person{Issuer: "local", Subject: "alice"})
+	session := s.sessionAs(s.person("alice"))
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	turn := s.startActivity(session, pos)
 	r := s.saveActivity(s.claimActivity(session),
@@ -1104,7 +1102,7 @@ func TestModelRetryBesideTerminal(t *testing.T) {
 func TestParentModelWaitExpires(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	session := s.sessionAs(store.Person{Issuer: "local", Subject: "alice"})
+	session := s.sessionAs(s.person("alice"))
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	first := s.startActivity(session, pos)
 	r := s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, first.ID, "terminal.update", `{"terminalId":"job"}`))
@@ -1139,7 +1137,7 @@ func TestParentModelWaitExpires(t *testing.T) {
 func TestParentFollowUpWithdrawal(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	alice := store.Person{Issuer: "local", Subject: "alice"}
+	alice := s.person("alice")
 	session := s.sessionAs(alice)
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	first := s.startActivity(session, pos)

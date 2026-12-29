@@ -6,6 +6,7 @@ import {
   useRouter,
 } from "@tanstack/react-router";
 import { useState } from "react";
+import { ApiError } from "../client/api.ts";
 import { SignedOut, SignInError } from "../client/signin.ts";
 import { Button } from "../ui/Button.tsx";
 import { looks } from "../ui/looks.ts";
@@ -14,12 +15,12 @@ import { Wordmark } from "../ui/Logo.tsx";
 import { Mark } from "../ui/Mark.tsx";
 import { Notice } from "./Notice.tsx";
 import notice from "./Notice.module.css";
+import { SignInPage } from "./SignInPage.tsx";
 import { NewSpace } from "../surfaces/space/NewSpace.tsx";
 import {
   OpenSpace,
   useMakesSpaces,
   useMe,
-  useSignIn,
   useSpace,
   useSpaces,
 } from "./queries.ts";
@@ -29,12 +30,12 @@ import frame from "./Window.module.css";
 
 // What a sheet says while the window waits for what it is about to show:
 // the name of what it waits for.
-export function Waiting({ title = "Loading" }: { title?: string }) {
+export function Waiting() {
   return (
     <Notice>
       <p className={notice.waiting} role="status">
         <Mark busy size={18} />
-        {title}
+        Loading
       </p>
     </Notice>
   );
@@ -53,7 +54,7 @@ function Opening({ title }: { title: string }) {
 
 // The window waits for the server, before it knows whom it opens for.
 export function Connecting() {
-  return <Opening title="Connecting to the server" />;
+  return <Opening title="Connecting" />;
 }
 
 // The window waits for the server to take the sign-in of the person whom
@@ -73,53 +74,23 @@ export function Failure({ title, error }: { title: string; error: unknown }) {
   );
 }
 
-// The window did not open: the person signed out, could not sign in, or
-// the server was not reached.
-export function NotOpened({ error }: ErrorComponentProps) {
-  const signIn = useSignIn();
-  // Why the person could not go to the identity provider to sign in again.
-  const [stopped, setStopped] = useState<unknown>();
-  const failed = stopped ?? error;
+// The window did not open: whoever opens it has not signed in, or could not, or the
+// server was not reached. After a sign-in they go on where they are, or to the
+// address to.
+export function NotOpened({
+  error,
+  to,
+}: Pick<ErrorComponentProps, "error"> & { to?: "/" }) {
+  if (error instanceof SignedOut) return <SignInPage to="/" again />;
+  if (error instanceof SignInError) return <SignInPage why={error} to={to} />;
+  // The server takes no requests without a credential, and names no provider.
+  if (error instanceof ApiError && error.status === 401) return <SignInPage />;
   return (
     <div className={frame.window}>
       <span className={notice.name}>
         <Wordmark height={30} />
       </span>
-      {failed instanceof SignedOut ? (
-        <Notice title="Signed out" empty>
-          <Button
-            tone="primary"
-            onClick={() => signIn.begin("/", true).catch(setStopped)}
-          >
-            Sign in
-          </Button>
-        </Notice>
-      ) : (
-        <Failure
-          title={
-            failed instanceof SignInError
-              ? "Could not sign in"
-              : "Could not reach the server"
-          }
-          error={failed}
-        />
-      )}
-    </div>
-  );
-}
-
-// The identity provider sent the person back, but not signed in.
-export function NotSignedIn({ error }: ErrorComponentProps) {
-  const router = useRouter();
-  return (
-    <div className={frame.window}>
-      <span className={notice.name}>
-        <Wordmark height={30} />
-      </span>
-      <Notice title="Could not sign in">
-        <p>{said(error)}</p>
-        <Button onClick={() => router.navigate({ to: "/" })}>Try again</Button>
-      </Notice>
+      <Failure title="Could not reach the server" error={error} />
     </div>
   );
 }
@@ -140,16 +111,15 @@ export function NoSpaces() {
     <Notice title="No spaces" empty>
       {makes ? (
         <>
-          <p>Agents live in spaces. Create the first one.</p>
           <Button tone="primary" onClick={() => setMaking(true)}>
             New space
           </Button>
           <NewSpace open={making} onClose={setMaking} />
         </>
       ) : admin ? (
-        <p>Declare the first one with a Space resource.</p>
+        <p>Managed by Space resources</p>
       ) : (
-        <p>You have no role in a space on this server.</p>
+        <p>Ask an administrator for access.</p>
       )}
     </Notice>
   );
@@ -171,7 +141,6 @@ export function InSpace() {
 export function NoSuchSpace() {
   return (
     <Notice title="No such space" empty>
-      <p>It does not exist, or you have no role in it.</p>
       <Link to="/" {...looks()}>
         Go to your space
       </Link>
@@ -182,7 +151,6 @@ export function NoSuchSpace() {
 export function NoSuchPage() {
   return (
     <Notice title="Page not found" empty>
-      <p>Nothing is at this address.</p>
       <Link to="/" {...looks()}>
         Go to your space
       </Link>

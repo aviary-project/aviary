@@ -100,10 +100,6 @@ func TestFinishTurnRecord(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(session.Usage, want) {
 			t.Fatalf("session usage: %+v %v", session.Usage, err)
 		}
-		agent, err := st.AgentUsage(ctx, turn.AgentID)
-		if err != nil || !reflect.DeepEqual(agent, want) {
-			t.Fatalf("agent usage: %+v %v", agent, err)
-		}
 	}
 	other := st.another()
 	behind := st.queue(turn.SessionID)
@@ -115,7 +111,7 @@ func TestFinishTurnRecord(t *testing.T) {
 	if got := other.record(turn.ID); !reflect.DeepEqual(got, before) {
 		t.Fatalf("partial end: %+v", got)
 	}
-	if next, err := other.NextTurns(ctx, 1, 0); err != nil || len(next) != 0 {
+	if next, err := other.NextTurns(ctx, 1, 0, 0); err != nil || len(next) != 0 {
 		t.Fatalf("early dispatch: %v %v", next, err)
 	}
 	checkUsage(store.Usage{})
@@ -232,7 +228,7 @@ func TestFinishTurnRecordAfterStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.CancelTurn(ctx, id, store.Person{}, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, id, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	outcome := store.Outcome{Unknown: true}
@@ -300,7 +296,7 @@ func TestTurnRecordWriterHandoff(t *testing.T) {
 	if _, _, err := other.StartTurnRecord(ctx, other.writer, next, start, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, turn.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	failure := store.Failure{Reason: store.FailureSandboxLost, Message: "lost the actor"}

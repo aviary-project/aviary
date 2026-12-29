@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/sandboxtest"
@@ -25,16 +27,16 @@ func (s afterSandboxRead) Sandbox(ctx context.Context, name string) (sandbox.San
 
 func runningSandbox(t *testing.T) (*installation, *Driver, store.Session) {
 	t.Helper()
-	return runningSandboxAs(t, store.Person{})
+	return runningSandboxAs(t, "")
 }
 
 // runningSandboxAs returns a driver whose loops do not run. As nothing renews
 // the leases of its turns, they are as long as in production.
-func runningSandboxAs(t *testing.T, owner store.Person) (*installation, *Driver, store.Session) {
+func runningSandboxAs(t *testing.T, owner string) (*installation, *Driver, store.Session) {
 	t.Helper()
 	i := install(t, func(c *Config) { c.Sweep = Sweep })
 	d := i.driverWithLog(i.log)
-	session := i.idleAs(owner)
+	session := i.idleAs(i.principal(owner).ID)
 	name, _, err := d.create(ctx, session.ID, atespace, "opencode", sandbox.Egress{})
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +63,7 @@ func TestWorkspaceOrdersSandboxChanges(t *testing.T) {
 			}
 			wake := func(driver *Driver) {
 				t.Helper()
-				ws, err := driver.Workspace(ctx, session.ID, store.Person{})
+				ws, err := driver.Workspace(ctx, session.ID, store.Admin.ID)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -98,7 +100,7 @@ func TestWorkspacePreventsStaleIdleSleep(t *testing.T) {
 		t.Fatalf("idle: %v, %v", idle, err)
 	}
 	other := i.driverWithLog(i.log)
-	ws, err := other.Workspace(ctx, session.ID, store.Person{})
+	ws, err := other.Workspace(ctx, session.ID, store.Admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +162,7 @@ func TestSandboxStaleMaintenance(t *testing.T) {
 	if err := d.revert(ctx, session.ID, crashed); err != nil {
 		t.Fatal(err)
 	}
-	ws, err := d.Workspace(ctx, session.ID, store.Person{})
+	ws, err := d.Workspace(ctx, session.ID, store.Admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +194,7 @@ func TestWorkspaceAfterFailedSandboxSleep(t *testing.T) {
 	if err := d.suspend(ctx, session.ID, session.Sandbox, session.SandboxUID); !errors.Is(err, sandbox.ErrOperating) {
 		t.Fatalf("failed suspension: %v", err)
 	}
-	ws, err := d.Workspace(ctx, session.ID, store.Person{})
+	ws, err := d.Workspace(ctx, session.ID, store.Admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +215,7 @@ func TestSandboxMaintenanceLeavesUnfinishedTurnToItsWriter(t *testing.T) {
 				t.Fatal(err)
 			}
 			second := i.send(d, &session, "queued")
-			if turn, err := d.Cancel(ctx, second.ID, store.Person{}, ""); err != nil || turn.EndedAt == nil {
+			if turn, err := d.Cancel(ctx, second.ID, uuid.Nil); err != nil || turn.EndedAt == nil {
 				t.Fatalf("cancel queued turn = %+v, %v", turn, err)
 			}
 			if state == sandbox.Crashed {

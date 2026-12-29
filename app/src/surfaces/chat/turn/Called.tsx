@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ArrowUpRight, Bot, ChevronRight } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import type { Call, Work } from "../../../client/api.ts";
+import { type Call, displayName, type Work } from "../../../client/api.ts";
 import { useApi, useMe } from "../../../shell/queries.ts";
 import { actsIn } from "../../../shell/roles.ts";
 import { Dot } from "../../../ui/Dot.tsx";
@@ -10,7 +10,7 @@ import { Icon } from "../../../ui/Icon.tsx";
 import { Mark } from "../../../ui/Mark.tsx";
 import { useNow } from "../../../ui/now.ts";
 import { lasted } from "../../../ui/when.ts";
-import { useAgentsName } from "../../agents/queries.ts";
+import { useAgentOf } from "../../agents/queries.ts";
 import { nameOf, unsure } from "../background.ts";
 import { askedQuery, stateOfCall } from "../called.ts";
 import styles from "./Called.module.css";
@@ -137,7 +137,8 @@ function Asked({ call }: { call: Call }) {
   const api = useApi();
   const me = useMe();
   const { turn, session } = call;
-  const name = useAgentsName(session);
+  const agent = useAgentOf(session);
+  const name = agent ? displayName(agent) : session.agent;
   const asked = useQuery(askedQuery(api, session.id, turn.id)).data;
   const state = stateOfCall(call, actsIn(me, session));
   return (
@@ -147,7 +148,7 @@ function Asked({ call }: { call: Call }) {
       params={{ space: session.space, session: session.id }}
       title={`Go to the session with ${name}`}
     >
-      <Mark name={session.agent} />
+      <Mark name={session.agent} look={agent?.look} />
       <b>{name}</b>
       <span className={styles.what}>{asked || session.title}</span>
       {state === "needs" ? (

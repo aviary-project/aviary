@@ -19,11 +19,7 @@ export function Examples({
   const lines =
     value.length < most && value.at(-1) !== "" ? [...value, ""] : value;
   return (
-    <Field
-      name="Examples"
-      group
-      note="A new chat offers them to begin with, and A2A clients find them on the agent card"
-    >
+    <Field name="Example prompts" group>
       <ul className={styles.examples}>
         {lines.map((example, at) => (
           // Lines have nothing of their own but their place.
@@ -31,7 +27,7 @@ export function Examples({
             <TextInput
               aria-label={`Example ${at + 1}`}
               placeholder={
-                at === 0 ? "e.g. Review the open pull request" : "Another"
+                at === 0 ? "Review the open pull request" : "Another"
               }
               maxLength={longest}
               value={example}

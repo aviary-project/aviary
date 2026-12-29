@@ -16,29 +16,52 @@ supervisor:
   # storage without a key: for example, an IRSA role.
   serviceAccountAnnotations: {}
 
-# How the people and services that call the API sign in. Without issuers,
-# callers do not sign in, and anyone who reaches the API may do everything.
+# Who may call the API: whoever has a master key, as the administrator, the people
+# and services that sign in with an identity provider, and the keys of spaces.
 auth:
+  masterKey:
+    # A Secret in the release's namespace, each of whose entries is a master key of
+    # at least 32 letters, digits and characters of -_~+/. Requests carry one as
+    # their bearer token. Empty: the Secret aviary-master-key, which the chart makes
+    # with a random key unless it exists.
+    secret: ""
   # The identity providers whose tokens the API takes as bearer tokens. url
   # is the issuer's, which its tokens name and under which it publishes its
-  # discovery document. audiences, if set, are those of which a token must
-  # name one. Without them, the API takes a token that the issuer gave for
-  # any application. caBundle, if set, holds the certificates in PEM that
-  # sign the issuer's, in place of the public authorities. For example:
-  #   - url: https://idp.example.com/realms/company
+  # discovery document. name is what clients call the provider, or else its
+  # host. audiences, if set, are those of which a token must name one. Without
+  # them, the API takes a token that the issuer gave for any application.
+  # caBundle, if set, holds the certificates in PEM that sign the issuer's, in
+  # place of the public authorities. claims names the claims of a token that
+  # hold the user name, the name that clients show and the groups, which are
+  # preferred_username, name and groups unless it says otherwise. Use a dotted
+  # path for nested claims such as realm_access.roles.
+  #
+  # Of several providers, all but one need a prefix, with which the names of
+  # their users and groups begin in this installation, so that nobody is taken
+  # for a user of another provider. None can begin with that of another.
+  # replaces, if set, is the url of the provider in whose place this one is.
+  # Whoever comes from this one is then whoever had the user name there last.
+  # For example:
+  #   - name: Example
+  #     url: https://idp.example.com/realms/company
   #     audiences: [aviary]
+  #   - url: https://partner.example.com
+  #     claims: {username: email}
+  #     prefix: "partner:"
   issuers: []
   # Administrators can edit every space and stop or delete other users'
-  # sessions. A rule matches when the token's claim contains one of its
-  # values. Use a dotted path for nested claims such as realm_access.roles.
-  #   - claim: groups
-  #     values: [aviary-admins]
-  admins: []
-  # The claim of a token that holds its caller's name, named as the claim
-  # of a rule. Each sender's name is kept as their latest message's token
-  # has it, and shown with their turns, so that others in a session see who
-  # sent them.
-  nameClaim: preferred_username
+  # sessions. They are named as the members of a space are, by their user
+  # names or by groups.
+  admins:
+    users: []
+    groups: []
+  # Days after someone signed in last for which their agents still call other
+  # agents as them. Whoever uses the app or the CLI signs in again all the while.
+  signInDays: 30
+  # Whether people can make personal tokens, with which their scripts and tools
+  # call the API as them, for as long as they sign in now and then as above. They
+  # can only where their issuer has audiences.
+  personalTokens: true
   # The hosts of the model providers and MCP servers that may take the token
   # of a turn's sender in place of a key of their own, as URLs whose paths
   # are ignored, as egress.allowedHosts has them. The egress gateway puts the
@@ -65,6 +88,12 @@ auth:
 # create and delete spaces by hand, and people change what those hold.
 spaces:
   editable: true
+
+# The audit log, which tells who changed a space or what it holds, or stopped,
+# ended or deleted the session of another.
+audit:
+  # Days for which the database keeps an entry. 0 keeps them for good.
+  retentionDays: 365
 
 # The keys with which the Supervisors encrypt the secrets that the API takes,
 # such as a model provider's key given as a secret, before they store them.
@@ -160,18 +189,19 @@ workers:
     limits: {cpu: "8", memory: 16Gi}
 
 limits:
-  # Sessions that the workers hold for one signed-in sender at once: those
+  # Sessions that the workers hold for one sender at once, who is a person who
+  # signed in or a key of a space that does not say how many itself: those
   # with a running turn, background work or an open terminal. Later turns
   # wait in the queue. The sender also leaves the last place on the workers
   # to others. 0 disables both, as for an application that sends the
   # messages of all its users with one service token.
   maxActiveSessionsPerSender: 10
-  # Queued turns across all Supervisors, and of one signed-in sender, who
+  # Queued turns across all Supervisors, and of one such sender, who
   # also leaves one place per 64 (rounded up) of the shared queue to others.
   # 0 disables that limit alone, and for a sender the places left too.
   maxQueuedTurns: 500
   maxQueuedTurnsPerSender: 100
-  # Per sender across Supervisors. Without sign-in, callers share one
+  # Per sender across Supervisors. Callers with a master key share one
   # allowance. Set any limit to 0 to disable that check.
   # New turns and uploads, and the bytes of their messages and files. Both
   # refill continuously.

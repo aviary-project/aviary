@@ -105,7 +105,7 @@ function Known({
       <dd>{dayAndTime(at)}</dd>
       {by && (
         <>
-          <dt>Changed by</dt>
+          <dt>Managed by</dt>
           <dd>{by}</dd>
         </>
       )}
@@ -117,7 +117,7 @@ function Known({
 // how it is kept. auth is how the endpoint knows its callers, if not by a
 // key.
 export function Kept({ value, auth }: { value?: Value; auth?: string }) {
-  if (auth === "user_token") return "The sender's own token";
+  if (auth === "user_token") return "Sender’s token";
   if (!value) return "None";
   if ("value" in value) return <code>{value.value}</code>;
   if ("secret" in value) return "Stored secret";

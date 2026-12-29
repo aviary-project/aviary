@@ -1,32 +1,36 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import type { Principal } from "../../client/api.ts";
+import { again } from "../../client/events.ts";
 import { pacing, say } from "../../example/a2a.ts";
 import { changed, happened } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
-import { agents, me } from "../../example/installation.ts";
+import { agents, me, spaces } from "../../example/installation.ts";
 import { accessToken } from "../../example/provider.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
 import {
   device,
   filters,
+  hold,
   listWhich,
   listWhose,
   open,
-  openToAnyone,
   sidebar,
 } from "../../testing.tsx";
 
-const jiwoo = {
-  issuer: "https://idp.example.invalid",
-  subject: "0e7a4c12-5b9d-4f60-8a31-000000000000",
+const jiwoo: Principal = {
+  id: "0e7a4c12-5b9d-4f60-8a31-000000000000",
+  kind: "person",
   name: "Jiwoo Han",
 };
 
 const fizz = sessions.find((other) => other.title === "Fizz buzz in Go")!;
 
 const paper = "Summarize the retrieval paper";
+
+const platform = () => spaces.find(({ name }) => name === "platform")!;
 
 // The example installation, the titles that the app gave sessions there, and
 // the sessions whose events it follows.
@@ -185,6 +189,65 @@ test("lists the person's own sessions, or everyone's, a page at a time", async (
   close();
   open("/s/platform/chat/new", { on });
   expect(await screen.findByText(/rate limiter/)).toBeTruthy();
+});
+
+test("has only their own sessions for whoever does not read those of everyone", async () => {
+  const user = userEvent.setup();
+  platform().role = "user";
+  // The person looked at those of everyone before.
+  const on = device();
+  on.settings.write("aviary.settings", '{"sessions":"all"}');
+  const { history } = open("/s/platform/chat/new", { on });
+  await screen.findByRole("region", { name: "Needs you" });
+  expect(screen.queryByText(/rate limiter/)).toBeNull();
+  const open_ = await filters(user);
+  expect(open_.queryByRole("radio", { name: "All" })).toBeNull();
+  expect(open_.getByRole("radio", { name: "Open" })).toBeTruthy();
+  await user.keyboard("{Escape}");
+
+  history.push("/s/platform/sessions");
+  const page = await screen.findByRole("region", { name: "Sessions" });
+  await within(page).findByText("Summarize last week's incident reports");
+  expect(within(page).queryByText(/rate limiter/)).toBeNull();
+  expect(within(page).queryByRole("radio", { name: "Everyone" })).toBeNull();
+  // That of another is none to them.
+  const other = sessions.find(({ title }) => /rate limiter/.test(title ?? ""))!;
+  history.push(`/s/platform/chat/${other.id}`);
+  expect(await screen.findByText("No such session")).toBeTruthy();
+});
+
+test("leaves the session of another once the person reads it no more", async () => {
+  const other = sessions.find(({ title }) => /rate limiter/.test(title ?? ""))!;
+  const { ms } = again;
+  again.ms = 1;
+  const ends = hold();
+  let opened = 0;
+  // The server ends the stream without a word, and refuses the next.
+  const send: Fetch = async (input, init) =>
+    String(input).endsWith(`/sessions/${other.id}/events`) && opened++ === 0
+      ? new Response(
+          new ReadableStream({
+            start: (stream) => void ends.pending.then(() => stream.close()),
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      : exampleFetch(input, init);
+  try {
+    open(`/s/platform/chat/${other.id}`, { send });
+    await screen.findByRole("region", { name: other.title! });
+    const failure = vi.fn();
+    const watcher = new MutationObserver(() => {
+      if (screen.queryByText("Could not load the session")) failure();
+    });
+    watcher.observe(document.body, { childList: true, subtree: true });
+    platform().role = "user";
+    ends.release();
+    expect(await screen.findByText("No such session")).toBeTruthy();
+    watcher.disconnect();
+    expect(failure).not.toHaveBeenCalled();
+  } finally {
+    again.ms = ms;
+  }
 });
 
 test("keeps the sessions that the person pins at the top, whatever else the list has", async () => {
@@ -428,15 +491,6 @@ test("lists the sessions of the agents that the person chooses, which the device
   expect(sidebar().queryByRole("button", clear)).toBeNull();
 });
 
-test("lists everyone's sessions where callers do not sign in", async () => {
-  const user = userEvent.setup();
-  open("/s/platform/chat/new", { send: openToAnyone });
-  expect(await screen.findByText(/rate limiter/)).toBeTruthy();
-  const open_ = await filters(user);
-  expect(open_.getByRole("radio", { name: "Open" })).toBeTruthy();
-  expect(open_.queryByRole("radio", { name: "Mine" })).toBeNull();
-});
-
 test("goes to the newest session of the person's own", async () => {
   const user = userEvent.setup();
   const { history } = open("/s/platform/chat/new");
@@ -504,7 +558,7 @@ test("says that the space has no sessions, or no such session", async () => {
   // A space without sessions opens at a new chat, and this one has no
   // agent to begin one with.
   const { history } = open("/s/growth");
-  expect(await screen.findByText("No agents")).toBeTruthy();
+  expect(await screen.findByText("No agents yet")).toBeTruthy();
   expect(await screen.findByText("No sessions")).toBeTruthy();
   expect(history.location.pathname).toBe("/s/growth/chat/new");
   cleanup();
@@ -518,6 +572,23 @@ test("says that the space has no sessions, or no such session", async () => {
   cleanup();
   open(`/s/platform/chat/${session}`);
   expect(await screen.findByText("No such session")).toBeTruthy();
+});
+
+test("opens the session of an agent that is deleted", async () => {
+  const session = sessions.find(({ title }) => /rate limiter/.test(title))!;
+  agents.splice(
+    agents.findIndex(
+      ({ space, name }) => space === "platform" && name === session.agent,
+    ),
+    1,
+  );
+  Object.assign(session, {
+    ended_at: new Date().toISOString(),
+    end_reason: "agent_deleted",
+  });
+  open(`/s/platform/chat/${session.id}`);
+  const shown = await screen.findByRole("region", { name: session.title });
+  expect(await within(shown).findByText(/^Ended /)).toBeTruthy();
 });
 
 test("begins a new chat with an agent, and names the session after the message", async () => {
@@ -817,7 +888,7 @@ test("ends a session whose turn could not be confirmed to stop", async () => {
   turns.set(session.id, [{ ...saved[0]!, execution: "quarantined" }]);
   open(`/s/payments/chat/${session.id}`);
   const shown = await screen.findByRole("region", { name: title });
-  await within(shown).findByText(/You can end the session instead/);
+  await within(shown).findByText(/^New messages wait/);
   await user.click(within(shown).getByRole("button", { name: "Session menu" }));
   await user.click(
     await screen.findByRole("menuitem", { name: "End session" }),
@@ -825,8 +896,8 @@ test("ends a session whose turn could not be confirmed to stop", async () => {
   await user.click(await screen.findByRole("button", { name: "End session" }));
   await within(shown).findByText(/^Ended/);
   // The turn ends with the sandbox, which can take longer.
-  expect(within(shown).getByText(/Session quarantined/)).toBeTruthy();
-  expect(within(shown).queryByText(/You can end the session/)).toBeNull();
+  expect(within(shown).getByText("It may still be running")).toBeTruthy();
+  expect(within(shown).queryByText(/^New messages wait/)).toBeNull();
 });
 
 // The example installation, as one that takes a while to answer requests
@@ -944,9 +1015,7 @@ test("ends a session from its line in the list, unless a turn of it goes on", as
   const asked = await screen.findByRole("alertdialog", {
     name: `End “${title}”?`,
   });
-  expect(
-    within(asked).getByText(/deletes its sandbox and workspace files/),
-  ).toBeTruthy();
+  expect(within(asked).getByText(/^Its files are deleted/)).toBeTruthy();
   await user.click(within(asked).getByRole("button", { name: "End session" }));
   // It leaves the list for the sessions that have ended.
   await waitFor(() => expect(sidebar().queryByText(title)).toBeNull());
@@ -960,7 +1029,7 @@ test("ends a session from its line in the list, unless a turn of it goes on", as
   // A session whose turn goes on has no action to end it.
   const busy = sessions.find(
     (session) =>
-      session.owner?.subject === me.subject &&
+      session.owner.id === me.id &&
       !session.ended_at &&
       session.last_turn !== undefined &&
       !session.last_turn.ended_at &&
@@ -1043,7 +1112,7 @@ test("opens the full Needs you search and counts only requests outside the sideb
     ).toBeTruthy();
     expect(picker.getAllByRole("option")).toHaveLength(50);
     expect(picker.getByText("51 sessions")).toBeTruthy();
-    await user.click(picker.getByRole("button", { name: "Show more results" }));
+    await user.click(picker.getByRole("button", { name: "Show more" }));
     expect(await picker.findByText(second.title!)).toBeTruthy();
     expect(picker.getByText("51 sessions")).toBeTruthy();
     await user.keyboard("{Escape}");
@@ -1065,9 +1134,7 @@ test("does not offer an empty second page when the count matches a full page", a
       await screen.findByRole("dialog", { name: "Find a session" }),
     );
     expect(await picker.findByText("50 sessions")).toBeTruthy();
-    expect(
-      picker.queryByRole("button", { name: "Show more results" }),
-    ).toBeNull();
+    expect(picker.queryByRole("button", { name: "Show more" })).toBeNull();
   } finally {
     page.close();
   }
@@ -1091,7 +1158,7 @@ test("keeps search and pagination without guessing a total when statistics fail"
       await screen.findByRole("dialog", { name: "Find a session" }),
     );
     expect(picker.queryByText(/50\+? sessions/)).toBeNull();
-    await user.click(picker.getByRole("button", { name: "Show more results" }));
+    await user.click(picker.getByRole("button", { name: "Show more" }));
     expect(await picker.findByText("51 sessions")).toBeTruthy();
     await user.keyboard("{Escape}");
     expect(await group.findByRole("button", { name: "View all" })).toBeTruthy();
@@ -1214,7 +1281,7 @@ test("searches all history by owner, then scopes the search to ended or open ses
     await screen.findByRole("dialog", { name: "Find a session" }),
   );
   await user.click(picker.getByRole("radio", { name: "All" }));
-  await picker.findByRole("button", { name: "Show more results" });
+  await picker.findByRole("button", { name: "Show more" });
   const field = picker.getByRole("combobox");
   await user.type(field, "ci-bot");
   expect(
@@ -1225,9 +1292,7 @@ test("searches all history by owner, then scopes the search to ended or open ses
   );
   await user.click(await screen.findByRole("menuitem", { name: "Open" }));
   await waitFor(() => expect(picker.getAllByRole("option")).toHaveLength(40));
-  expect(
-    picker.queryByRole("button", { name: "Show more results" }),
-  ).toBeNull();
+  expect(picker.queryByRole("button", { name: "Show more" })).toBeNull();
   await user.click(picker.getByRole("button", { name: "Ended" }));
   expect(
     await picker.findByRole("option", { name: /Nightly regression/ }),
@@ -1302,7 +1367,7 @@ test("keeps the chosen agent with the draft and asks before dropping its uploads
   await user.click(await screen.findByRole("button", { name: "Cancel" }));
   expect(chat.getByRole("button", { name: "Remove notes.txt" })).toBeTruthy();
   await choose();
-  await user.click(await screen.findByRole("button", { name: "Switch agent" }));
+  await user.click(await screen.findByRole("button", { name: "Switch" }));
   await chat.findByRole("textbox", { name: "Message reviewer" });
   expect(chat.queryByRole("button", { name: "Remove notes.txt" })).toBeNull();
   page.close();

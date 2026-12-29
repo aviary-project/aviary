@@ -53,7 +53,7 @@ func (d *Driver) MaxFileBytes() int64 {
 
 // CreateFile records an upload before any bytes go to object storage.
 // This lets prune remove the file even if the transfer breaks off.
-func (d *Driver) CreateFile(ctx context.Context, agent store.Agent, name, mediaType string, size int64, uploader store.Person) (store.File, error) {
+func (d *Driver) CreateFile(ctx context.Context, agent store.Agent, name, mediaType string, size int64, uploader uuid.UUID) (store.File, error) {
 	switch {
 	case size < 0:
 		return store.File{}, ErrLengthRequired

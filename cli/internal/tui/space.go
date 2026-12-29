@@ -43,8 +43,11 @@ type spaceScreen struct {
 	watched bool
 }
 
-// held is what a space holds, as far as the caller may see it.
+// held is what a space holds, as far as the caller may see it: agentsAlone is set if
+// that is not what its agents connect to.
 type held struct {
+	agentsAlone bool
+
 	stores    []v1.SecretStore
 	providers []v1.Provider
 	servers   []v1.McpServer
@@ -164,19 +167,19 @@ func (s *spaceScreen) load() tea.Cmd {
 			}
 			space = *loaded.space
 		}
-		loaded.held, loaded.err = holdings(e, space)
+		loaded.held, loaded.err = holdings(e, me, space)
 		return toMsg{s, loaded}
 	}
 }
 
-// holdings returns what the space holds.
-func holdings(e *env, space v1.Space) (held, error) {
-	var h held
+// holdings returns what the space holds that the caller may see.
+func holdings(e *env, me v1.Me, space v1.Space) (held, error) {
+	h := held{agentsAlone: !edits(me, space)}
 	var err error
-	if h.stores, err = e.api.SecretStores(space.Name).List(e.ctx); err != nil {
+	if h.agents, err = e.api.Agents(space.Name).List(e.ctx); err != nil || h.agentsAlone {
 		return h, err
 	}
-	if h.agents, err = e.api.Agents(space.Name).List(e.ctx); err != nil {
+	if h.stores, err = e.api.SecretStores(space.Name).List(e.ctx); err != nil {
 		return h, err
 	}
 	if h.providers, err = e.api.Providers(space.Name).List(e.ctx); err != nil {
@@ -195,6 +198,9 @@ type storesLoaded struct {
 // loadStores reads the secret stores of the space for the screen. An event that
 // the space changed can be for them, and does not have them.
 func loadStores(to screen, e *env, space v1.Space) tea.Cmd {
+	if !edits(e.me, space) {
+		return nil
+	}
 	return func() tea.Msg {
 		stores, err := e.api.SecretStores(space.Name).List(e.ctx)
 		return toMsg{to, storesLoaded{stores, err}}
@@ -289,18 +295,11 @@ func (s *spaceScreen) update(msg tea.Msg) tea.Cmd {
 				return s.openRecent()
 			}
 			return s.open(s.menu.cursor)
-		case "a":
-			return s.open(0)
-		case "p":
-			return s.open(1)
-		case "m":
-			return s.open(2)
-		case "s":
-			return s.open(3)
-		case "l":
-			return s.open(4)
 		case "r":
 			return s.load()
+		}
+		if at := slices.IndexFunc(s.menuEntries(), func(e menuEntry) bool { return e.key == name }); at >= 0 {
+			return s.open(at)
 		}
 	}
 	return nil
@@ -434,42 +433,44 @@ func without[T any](items []T, gone string, name func(T) string) []T {
 	return slices.DeleteFunc(slices.Clone(items), func(each T) bool { return name(each) == gone })
 }
 
-// open opens the view of the menu's entry.
-func (s *spaceScreen) open(entry int) tea.Cmd {
-	s.menu.cursor = entry
-	switch entry {
-	case 0:
-		return push(newAgents(s.env, s.space))
-	case 1:
-		return push(newProviders(s.env, s.space))
-	case 2:
-		return push(newServers(s.env, s.space))
-	case 4:
-		return push(newSpaceSessions(s.env, s.space, s.held.agents))
-	}
-	return push(newSecretStores(s.env, s.space))
+// menuEntry is an entry of the space's menu: the key that opens it, what it lists, a
+// word of that, and its screen.
+type menuEntry struct {
+	key, name, brief string
+	screen           func() screen
 }
 
-// entries returns the rows of the menu: each view, with what it holds.
-func (s *spaceScreen) entries() []string {
-	names := func(count int, name func(int) string) string {
-		var shown []string
-		for i := 0; i < count && i < 4; i++ {
-			shown = append(shown, name(i))
+// menuEntries returns the entries of the menu that the caller may open.
+func (s *spaceScreen) menuEntries() []menuEntry {
+	of := func(names []string) string {
+		count := pad(strconv.Itoa(len(names)), 5)
+		if len(names) > 4 {
+			names = append(slices.Clone(names[:4]), "…")
 		}
-		if count > 4 {
-			shown = append(shown, "…")
-		}
-		return mutedStyle.Render(strings.Join(shown, ", "))
+		return count + mutedStyle.Render(strings.Join(names, ", "))
 	}
 	h := s.held
-	return []string{
-		pad("Agents", 18) + pad(strconv.Itoa(len(h.agents)), 5) + names(len(h.agents), func(i int) string { return called(h.agents[i]) }),
-		pad("Model providers", 18) + pad(strconv.Itoa(len(h.providers)), 5) + names(len(h.providers), func(i int) string { return h.providers[i].Name }),
-		pad("MCP servers", 18) + pad(strconv.Itoa(len(h.servers)), 5) + names(len(h.servers), func(i int) string { return h.servers[i].Name }),
-		pad("Secret stores", 18) + pad(strconv.Itoa(len(h.stores)), 5) + names(len(h.stores), func(i int) string { return h.stores[i].Name }),
-		pad("Sessions", 18) + mutedStyle.Render("every agent's, the last active first"),
+	entries := []menuEntry{{"a", "Agents", of(namesOf(h.agents, called)), func() screen { return newAgents(s.env, s.space) }}}
+	if !h.agentsAlone {
+		entries = append(entries,
+			menuEntry{"p", "Model providers", of(namesOf(h.providers, providerName)), func() screen { return newProviders(s.env, s.space) }},
+			menuEntry{"m", "MCP servers", of(namesOf(h.servers, serverName)), func() screen { return newServers(s.env, s.space) }},
+			menuEntry{"s", "Secret stores", of(namesOf(h.stores, func(from v1.SecretStore) string { return from.Name })), func() screen { return newSecretStores(s.env, s.space) }})
 	}
+	return append(entries, menuEntry{
+		"l", "Sessions", mutedStyle.Render(sessionsOf(s.env.me, s.space, false) + "the last active first"), func() screen { return newSpaceSessions(s.env, s.space, h.agents) },
+	})
+}
+
+// open opens the menu's entry.
+func (s *spaceScreen) open(entry int) tea.Cmd {
+	s.menu.cursor = entry
+	return push(s.menuEntries()[entry].screen())
+}
+
+// entries returns the rows of the menu.
+func (s *spaceScreen) entries() []string {
+	return namesOf(s.menuEntries(), func(e menuEntry) string { return pad(e.name, 18) + e.brief })
 }
 
 func (s *spaceScreen) view(width, height int) string {
@@ -486,7 +487,7 @@ func (s *spaceScreen) view(width, height int) string {
 	s.menu.blur, s.recent.blur = s.inRecent, !s.inRecent
 	lines := []string{
 		" " + titleStyle.Render(s.space.Name) + mutedStyle.Render("  ·  your role: ") + role, "",
-		s.menu.view(width-1, 5), "",
+		s.menu.view(width-1, len(s.menu.rows)), "",
 	}
 	if len(s.recent.rows) > 0 {
 		lines = append(lines, " "+headingStyle.Render("Recent sessions"), s.recent.view(width-1, height-len(lines)-2), "")
@@ -495,11 +496,16 @@ func (s *spaceScreen) view(width, height int) string {
 }
 
 func (s *spaceScreen) hints() []hint {
-	return []hint{{"↑↓", "move"}, {"enter", "open"}, {"a p m s l", "agents, providers, MCP, secrets, sessions"}, {"r", "reload"}}
+	keys := hint{"a p m s l", "agents, providers, MCP, secrets, sessions"}
+	if s.held.agentsAlone {
+		keys = hint{"a l", "agents, sessions"}
+	}
+	return []hint{{"↑↓", "move"}, {"enter", "open"}, keys, {"r", "reload"}}
 }
 
 func (s *spaceScreen) help() []helpSection {
 	return helpOf("Space", []hint{
-		{"enter", "open the view or the recent session under the cursor"}, {"↓ from the last view", "recent sessions, ↑ back"}, {"a", "agents"}, {"p", "model providers"}, {"m", "MCP servers"}, {"s", "secret stores"}, {"l", "all the sessions"}, {"r", "reload"},
+		{"enter", "open the view or the recent session under the cursor"}, {"↓ from the last view", "recent sessions, ↑ back"}, {"a", "agents"}, {"l", "the sessions"},
+		{"p m s", "model providers, MCP servers and secret stores, for the space's editors"}, {"r", "reload"},
 	}, true)
 }

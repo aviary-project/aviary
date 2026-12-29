@@ -14,12 +14,17 @@ function answering(respond: (request: Request) => Response) {
   return { send, requests };
 }
 
+const caller = {
+  id: "00000000-0000-0000-0000-000000000001",
+  kind: "admin",
+  name: "Administrator",
+  admin: true,
+} as const;
+
 test("asks the API at its address", async () => {
-  const { send, requests } = answering(() =>
-    Response.json({ kind: "anyone", admin: true }),
-  );
+  const { send, requests } = answering(() => Response.json(caller));
   const me = await new Api("https://aviary.example.com", send).me();
-  expect(me).toEqual({ kind: "anyone", admin: true });
+  expect(me).toEqual(caller);
   expect(requests.map((request) => request.url)).toEqual([
     "https://aviary.example.com/v1/me",
   ]);
@@ -46,9 +51,33 @@ test("tells the tokens that were new to the model, of one or of many together", 
   expect(together([usage, { input_tokens: 5 }])).toBeUndefined();
 });
 
+test("asks what a secret is of by how it begins, whatever it was copied with", async () => {
+  const { send, requests } = answering(() => Response.json({}));
+  const api = new Api("http://api.test", send);
+  for (const begins of ["avk_7Qx2", "avp_f0Ua", "avm_a1B2"]) {
+    const secret = begins + "Secret".repeat(7);
+    for (const pasted of [
+      secret,
+      ` ${secret}\n`,
+      `Bearer ${secret}`,
+      `"${secret}"`,
+      `AVIARY_TOKEN=${secret}`,
+    ]) {
+      requests.length = 0;
+      await api.allKeys(pasted);
+      await api.allTokens(pasted);
+      await api.audit("payments", { sought: pasted });
+      expect(
+        requests.map(({ url }) => new URL(url).searchParams.get("q")),
+      ).toEqual([begins, begins, begins]);
+      expect(requests.map(({ url }) => url).join()).not.toContain("Secret");
+    }
+  }
+});
+
 test("lists the spaces", async () => {
   const spaces = [
-    { name: "default", created_at: "2026-12-01T09:00:00Z", role: "member" },
+    { name: "default", created_at: "2026-12-01T09:00:00Z", role: "user" },
     { name: "team-a", created_at: "2026-12-01T09:00:00Z", role: "editor" },
   ];
   const { send } = answering(() => Response.json({ spaces }));
@@ -84,6 +113,7 @@ test("lists the sessions of a space a page at a time", async () => {
       title: "Clean the build.",
       created_at: "2026-12-01T09:00:01Z",
       active_at: "2026-12-01T09:00:12.48Z",
+      owner: caller,
     },
   ];
   const { send, requests } = answering(() => Response.json({ sessions }));
@@ -112,6 +142,7 @@ test("passes literal search text, repeated statuses and the response filter befo
     agent: "review",
     title: "Review the queue",
     created_at: "2026-12-15T10:00:00Z",
+    owner: caller,
   };
   await api.sessions("team a", {
     before,

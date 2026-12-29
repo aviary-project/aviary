@@ -42,15 +42,14 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `DELETE /v1/sessions/{session}` | Ends the session and returns it. This stops all background work and deletes the session's sandbox, at once or as soon as the sandbox can be deleted. `409 session_busy` means a turn is still in progress. A [quarantined](../../operate/troubleshooting.md#a-session-is-quarantined) turn is no obstacle: it ends with the sandbox. |
 | `DELETE /v1/sessions/{session}/record` | Deletes the record of an ended session. At `204 No Content` the session, its turns and files are inaccessible through the API. [Storage cleanup](../../operate/storage.md#when-sessions-end) can finish later. A session that has not ended returns `409 session_not_ended`. |
 
-Where callers sign in, a session is its owner's, whose token sent its first
-message, and each turn runs as its sender. The editors and members of the
-agent's space read every session: see
-[Sessions](../../operate/sign-in.md#sessions).
+A session is its owner's, who sent its first message, and each turn runs as its
+sender. Lists and statistics have only the sessions that the caller
+[may read](../../operate/sign-in.md#sessions).
 
 The lists take the query parameters `limit`, from 1 to 100, 20 by default,
 and `before`, the ID of a session: the page lists the sessions older than
 that one. To read the next page, pass the ID of the last session of this
-one. Where callers sign in, `mine=true` lists only the caller's own.
+one. `mine=true` lists only the caller's own.
 `ended=false` lists only the sessions that have not ended, and `ended=true`
 only those that have. `called=false` lists only the sessions that clients
 opened, and `called=true` only those that agents opened over A2A, even if the
@@ -64,7 +63,7 @@ Both lists apply these filters together before taking a page.
 | --- | --- |
 | `q` | The title, the agent's name or display name, or the owner's name contains the text, or the session ID ends with it. A full ID works too. The search ignores case and surrounding whitespace, treats `%` and `_` literally and leaves messages and tool output out of the search. |
 | `status` | Open sessions with this status. Repeat the parameter to include any of the named statuses. With `ended=true` the list is empty. |
-| `needs_response=true` | Open sessions waiting for an answer that the caller can give. |
+| `needs_response=true` | Open sessions of the caller that wait for an answer. |
 
 A session is `waiting` while a turn or its background work waits for an
 answer, even if another message has since joined the queue. Otherwise the
@@ -109,7 +108,7 @@ agents, which the other lists leave out.
   "title": "Review the release notes",
   "created_at": "2026-12-01T09:00:01Z",
   "active_at": "2026-12-01T09:00:01Z",
-  "owner": {"issuer": "https://idp.example.com/realms/company", "subject": "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13", "name": "ada"},
+  "owner": {"id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714", "kind": "person", "name": "ada"},
   "sandbox": "asleep",
   "last_turn": {
     "id": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70",
@@ -127,10 +126,10 @@ agents, which the other lists leave out.
 | --- | --- |
 | `space`, `agent` | The names of the session's agent and of its space. Another agent can have the name of a deleted one, whose sessions have ended. |
 | `title` | The title that a client gave the session. Until one does, it comes from the session's first message: the first line of its text that is not blank, or else the name of its first file, or else its first part as JSON, cut to 200 characters. The title that the harness gives the conversation comes in a [`title` event](#events). |
-| `owner` | Where callers [sign in](../../operate/sign-in.md#sessions), who opened the session: the `issuer` of its token, its `subject` there, and its `name`, as a turn's [`sender`](#turns) has them. |
+| `owner` | Who opened the session: the `id`, `kind` and `name` that [`GET /v1/me`](./overview.md#who-calls) tells that caller. |
 | `active_at` | When the session last received a message. |
 | `ended_at` | When the session ended, if it has. |
-| `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, and `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are. Empty for a session that a client ended. |
+| `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are, and `key_revoked` for one of a [key](../../operate/sign-in.md#keys-of-a-space) that was revoked. Empty for a session that a client ended. |
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
 | `last_turn` | The session's newest [turn](#turns), without `sender`, `parent_session`, `message`, `items`, failure data or what the agent forgot. Read the turn for the full failure message. |
@@ -182,7 +181,7 @@ page limit.
 ```
 
 Each open session counts toward one status. Of those in `waiting`,
-`needs_response` counts the ones the caller can answer. A client can use
+`needs_response` counts the caller's own. A client can use
 this number with the `needs_response=true` list without reading every page.
 `last_active_at` is the latest activity across open and archived sessions
 and is absent for an empty selection.
@@ -226,7 +225,7 @@ example, at midnight, or for weeks at that of Monday. For example,
 
 The first bucket starts with the period, whenever that is. A period can have
 up to 1000 of them. Their requests and usage add up to the `period` of the
-total. To see one agent's, pass its ID as `agent`. A request counts in the
+total. To see one agent's, pass its name as `agent`. A request counts in the
 bucket in which it came, even if it fails or reports its usage later.
 
 Deleting a session's record removes its turns from these counts.
@@ -242,8 +241,8 @@ server's headers into no request once the server is off. A server that the
 session did not turn on or off follows the agent as the agent's servers
 change.
 
-With sign-in enabled, changing servers requires both session ownership
-and edit access to the agent's space. Other readers can see which servers
+Changing servers requires both session ownership and edit access to the
+agent's space. Other readers can see which servers
 are on. Attempts to change them return `403 forbidden`. A name that no server
 of the agent's space has returns `404 not_found`. An ended session returns
 `409 session_ended`.
@@ -295,8 +294,8 @@ its [long values](#long-values) is. For live output, subscribe to the task.
 | `failure` | The cause of failure or the decision to stop. A `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, a `message`, and the `data` that the harness gave with its error, if it gave any. |
 | `usage` | The token usage that the harness reported: `total_tokens`, `input_tokens`, `output_tokens`, and `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if it gave them. Harnesses count differently. `total_tokens` is the harness's sum of all kinds, since some harnesses count cached tokens in `input_tokens` and others apart from it. |
 | `parent_turn`, `parent_session` | For a message that an agent sent over A2A, the turn from which it [called](#calls) and that turn's session. `parent_session` is absent once that session's record is deleted. |
-| `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, as the claim that `auth.nameClaim` names had it in the sender's latest message, if it had one. |
-| `cancelled_by` | Where callers sign in, who cancelled a `cancelled` turn, as `sender` has it. A turn that stopped because its space was deleted has none. |
+| `sender` | Who sent the turn's message, in the form of a session's `owner`. |
+| `cancelled_by` | Who cancelled a `cancelled` turn, in the same form. A turn that Aviary cancelled has none, such as when its space is deleted or its sender loses access. |
 | `message` | The A2A message that began the turn, or only its beginning if `excerpts` lists `/message`. |
 | `items` | What the agent said and did in the turn, in the order in which each began, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) describes them: what it said and thought, its tool calls, its plan and the approval requests of its harness, with who answered each. |
 | `sources` | How much of each message and thought is saved, as [long values](#long-values) at `/text`. Live text can go on after the `end`. |
@@ -519,8 +518,8 @@ session's calls are those turns, newest first:
 | `session` | The session of that turn. |
 
 `limit` is from 1 to 100, 20 by default. To read the next page, pass the ID
-of the last `turn` as `before`. Calls to deleted agents, and to agents of
-spaces that the caller cannot read, are left out. An agent that calls the same
+of the last `turn` as `before`. Calls to deleted agents, and those whose
+session the caller may not read, are left out. An agent that calls the same
 session again adds another call.
 
 ## Background work
@@ -660,8 +659,8 @@ Other events have the data of the harness's ACP message:
 
 `POST …/work/{work}/cancel` asks the harness to stop one piece of work.
 Turns and other work go on. The response has the request in `cancel`: when
-it came (`at`), who sent it where callers sign in (`by`), and until when the
-harness has to end the work (`confirm_by`).
+it came (`at`), who sent it (`by`), and until when the harness has to end
+the work (`confirm_by`).
 
 The work has stopped once it has an `ended_at`. If it goes on after
 `confirm_by`, send the request again. `409 cancel_unsupported` means that
@@ -670,8 +669,9 @@ written when a turn starts stops only with that turn.
 
 ### Approvals of background work
 
-A subagent can ask for permission outside of a turn. The session's owner
-answers with `POST …/approvals/{approval}`.
+A subagent can ask for permission outside of a turn. Who may
+[answer](./overview.md#who-may-call-what) does so with
+`POST …/approvals/{approval}`.
 
 | Field | |
 | --- | --- |
@@ -679,7 +679,7 @@ answers with `POST …/approvals/{approval}`.
 | `asked_at` | When the request came. |
 | `tool_call`, `options` | What the subagent is about to do and the possible answers, as an [`approval.requested`](../extensions/activity/v1.md#the-events-of-a-stream) event has them. |
 | `bodies` | The [long values](#long-values) of the `tool_call`, with `at` from the request. Read them at `GET …/approvals/{approval}/bodies/{body}?end={end}` before you show the request. |
-| `option_id`, `answered_at` | The owner's answer and when it came. |
+| `option_id`, `answered_at`, `answered_by` | The answer, when it came, and who gave it. |
 | `confirm_by` | Until when the harness has to take the answer. After that, the same answer can be sent again. |
 | `outcome` | How a closed request ended: `selected` if the harness took the answer, `cancelled` if it withdrew the request or the work was stopped, or `unknown` if the request was lost with the harness or its sandbox. |
 
@@ -720,7 +720,7 @@ data: {"work": [], "approvals": [], "tracked": true}
 
 id: 1733400000000-0
 event: task
-data: {"task": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "seq": 2, "sender": {"issuer": "https://idp.example.com/realms/company", "subject": "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13", "name": "ada"}}
+data: {"task": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "seq": 2, "sender": {"id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714", "kind": "person", "name": "ada"}}
 
 id: 1733400001000-0
 event: sandbox
@@ -763,7 +763,7 @@ A `task` event has:
 | --- | --- |
 | `task` | The ID of the turn's task. |
 | `seq` | The turn's number in the session. The turns run in this order, which the events can miss when messages come at nearly the same time. |
-| `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, from the claim that `auth.nameClaim` names, if the token has one. |
+| `sender` | Who sent the turn's message, in the form of a session's `owner`. |
 
 A `context` event tells how full the context of the session's harness is,
 as the harness tells it while a turn runs: the tokens in the context,
@@ -804,8 +804,8 @@ and read the session's [turns](#turns) again.
 
 The stream sends comments during quiet periods. Reconnect when it closes.
 It closes after about five minutes to recheck the caller's token, or
-sooner if the client falls behind, the Supervisor misses changes or it
-shuts down.
+sooner if the caller may read the session no more, the client falls behind,
+the Supervisor misses changes or it shuts down.
 
 ## Workspace
 

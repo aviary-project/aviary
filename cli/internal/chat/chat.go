@@ -137,6 +137,14 @@ func (c *Conversation) Say(ctx context.Context, text string) error {
 	}
 }
 
+// NameOf returns the name of the principal, or nothing for no one.
+func NameOf(principal *v1.Principal) string {
+	if principal == nil {
+		return ""
+	}
+	return principal.Name
+}
+
 // Recall shows the turns, oldest first, as the conversation shows a turn:
 // the message as its sender sent it, what the agent said and did, and how
 // the turn ended, and says if the agent no longer remembers a turn. The
@@ -152,12 +160,8 @@ func (c *Conversation) recall(recalled v1.Turn) {
 	var message a2a.Message
 	// The message is as its sender sent it, over A2A.
 	_ = json.Unmarshal(recalled.Message, &message)
-	sender := ""
-	if recalled.Sender != nil {
-		sender = recalled.Sender.Name
-	}
 	c.endLine()
-	fmt.Fprintf(c.Notes, "%s> %s\n", sender, textOf(&message))
+	fmt.Fprintf(c.Notes, "%s> %s\n", NameOf(recalled.Sender), textOf(&message))
 	t := &turn{conversation: c}
 	for _, encoded := range recalled.Items {
 		var item struct {

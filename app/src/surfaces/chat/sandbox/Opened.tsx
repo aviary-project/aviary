@@ -220,7 +220,7 @@ export function Opened({
       </div>
       {stale && (
         <p className={styles.notice} role="alert">
-          <span>The file changed while you were editing</span>
+          <span>Changed while you were editing</span>
           <button
             type="button"
             disabled={saving}
@@ -263,11 +263,9 @@ export function Opened({
             </p>
           )
         ) : seen.data.bytes === undefined ? (
-          <p className={styles.none}>
-            Not shown: the file is larger than {bytes(largest)}
-          </p>
+          <p className={styles.none}>Larger than {bytes(largest)}</p>
         ) : broken === (sketched ?? seen.data.bytes) ? (
-          <p className={styles.none}>Not shown: the file cannot be drawn</p>
+          <p className={styles.none}>Can’t be shown</p>
         ) : (
           <div
             className={styles.shown}
@@ -302,7 +300,7 @@ export function Opened({
           </p>
         )
       ) : got.text === undefined ? (
-        <p className={styles.none}>Not shown: the file is not text</p>
+        <p className={styles.none}>Not a text file</p>
       ) : (
         <>
           {source ? (

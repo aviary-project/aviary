@@ -23,8 +23,8 @@ import {
 } from "react";
 import { type Work, type WorkApproval, workOf } from "../../../client/api.ts";
 import { Panel } from "../../../shell/Panel.tsx";
-import { useApi, useMe } from "../../../shell/queries.ts";
-import { actsIn, isMe, manages } from "../../../shell/roles.ts";
+import { useApi, useMe, useSpace } from "../../../shell/queries.ts";
+import { answersIn, isMe, manages } from "../../../shell/roles.ts";
 import { useArrangement } from "../../../shell/workspace/arrangement.ts";
 import { CopyButton } from "../../../ui/CopyButton.tsx";
 import { Find } from "../../../ui/Find.tsx";
@@ -74,8 +74,8 @@ function SessionBackground({ id }: { id: string }) {
   const read = useInfiniteQuery(endedQuery(api, id));
   const pages = read.data?.pages ?? [];
   const all = once([...told, ...pages.flatMap((page) => page.work)]);
-  const stops = useStops(id, manages(me, session));
-  const mine = actsIn(me, session);
+  const space = useSpace();
+  const stops = useStops(id, manages(me, space, session));
   const { answer } = useWorkActions(id);
   const purposeOf = usePurposes(id);
 
@@ -176,7 +176,6 @@ function SessionBackground({ id }: { id: string }) {
                   <div className={styles.find}>
                     <Find
                       label="Find background work"
-                      placeholder="Command, subagent or #turn"
                       value={words}
                       onChange={(words) => {
                         seek(words);
@@ -253,7 +252,7 @@ function SessionBackground({ id }: { id: string }) {
                 approvals={approvals.filter((one) => one.work_id === shown.id)}
                 stops={stops}
                 onBack={wide ? undefined : back}
-                onAnswer={mine ? answer : undefined}
+                onAnswer={answersIn(me, space, session) ? answer : undefined}
               />
             )}
           </>
@@ -299,15 +298,9 @@ function Nothing({
           </button>
         </>
       ) : tracked === false ? (
-        <>
-          <strong>Not reported</strong>
-          <p>The agent’s harness does not report its background work.</p>
-        </>
+        <strong>Not reported by this agent</strong>
       ) : (
-        <>
-          <strong>No background work</strong>
-          <p>Commands and subagents that outlast a reply appear here.</p>
-        </>
+        <strong>No background work</strong>
       )}
     </div>
   );
@@ -568,9 +561,7 @@ function Detail({
         )}
         <Requested work={work} />
         {stops.may && !work.ended_at && !work.cancellable && (
-          <p className={styles.more}>
-            The agent’s harness cannot stop this separately.
-          </p>
+          <p className={styles.more}>Can’t be stopped on its own</p>
         )}
         <Refused work={work} stops={stops} />
       </header>
@@ -635,7 +626,7 @@ function Requested({ work }: { work: Work }) {
   return (
     <p className={styles.more}>
       Stop requested
-      {by && !isMe(me, by) && ` by ${by.name ?? by.subject}`} at {when(at)}
+      {by && !isMe(me, by) && ` by ${by.name}`} at {when(at)}
     </p>
   );
 }

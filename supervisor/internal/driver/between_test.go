@@ -61,7 +61,7 @@ func (i *installation) leftWaking(d *Driver, session *store.Session, name string
 	asks, leave := context.WithCancel(ctx)
 	left := make(chan error, 1)
 	go func() {
-		_, err := d.Workspace(asks, session.ID, store.Person{})
+		_, err := d.Workspace(asks, session.ID, store.Admin.ID)
 		left <- err
 	}()
 	i.becomes(name, sandbox.Waking)
@@ -223,7 +223,7 @@ func TestFinishingAWakeUpHoldsNothingUp(t *testing.T) {
 	s := neverAwake{driver.sandboxes, name, make(chan struct{}, 1)}
 	driver.sandboxes = s
 	// In use, so that only an evacuation puts it to sleep.
-	workspace, err := driver.Workspace(ctx, inUse.ID, store.Person{})
+	workspace, err := driver.Workspace(ctx, inUse.ID, store.Admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

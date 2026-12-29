@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store/internal/db"
 	"aviary/supervisor/internal/turnrecord"
 )
@@ -211,7 +212,7 @@ func saveRequest(ctx context.Context, q *db.Queries, next TurnCheckpoint, reques
 
 // AnsweredRequest returns the request this message already answered, or
 // an empty ID. A reused message ID with a different sender or body conflicts.
-func (s *Store) AnsweredRequest(ctx context.Context, turnID uuid.UUID, message json.RawMessage, by *turnrecord.Person) (string, error) {
+func (s *Store) AnsweredRequest(ctx context.Context, turnID uuid.UUID, message json.RawMessage, by *v1.Principal) (string, error) {
 	messageID, hash, err := turnrecord.AnswerIdentity(message, by)
 	if err != nil {
 		return "", err
@@ -236,8 +237,23 @@ func answeredRequest(ctx context.Context, q *db.Queries, turnID uuid.UUID, messa
 // AnswerTurnRequest accepts a validated answer for exactly requestID.
 // A retry returns the ID it originally answered, even if the caller has
 // since selected another request. Only the acceptance that ends a wait
-// returns its duration. A conflicting answer returns ErrChanged.
+// returns its duration. A conflicting answer returns ErrChanged, and one that is not
+// the session owner's ErrNotOwner, unless that is a key: another may answer for it,
+// which the audit log tells.
 func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, requestID string, answer turnrecord.Answer) (string, time.Duration, error) {
+	var answered string
+	var waited time.Duration
+	err := s.audited(ctx, func(tx pgx.Tx, trail *trail) (err error) {
+		answered, waited, err = answerTurnRequest(ctx, tx, trail, turnID, requestID, answer)
+		return err
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	return answered, waited, nil
+}
+
+func answerTurnRequest(ctx context.Context, tx pgx.Tx, trail *trail, turnID uuid.UUID, requestID string, answer turnrecord.Answer) (string, time.Duration, error) {
 	messageID, hash, err := turnrecord.AnswerIdentity(answer.Message, answer.By)
 	if err != nil {
 		return "", 0, err
@@ -249,24 +265,17 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 		TurnID: turnID, RequestID: requestID, MessageID: messageID, AnswerHash: hash,
 		OptionID: answer.OptionID, Reply: answer.Reply, Message: answer.Message,
 	}
-	var author Person
-	if by := answer.By; by != nil {
-		author = Person{Issuer: by.Issuer, Subject: by.Subject}
+	if answer.By != nil {
 		params.AnsweredBy, _ = json.Marshal(answer.By)
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return "", 0, err
-	}
-	defer tx.Rollback(ctx)
-	q := s.queries.WithTx(tx)
+	q := trail.queries
 	locked, err := q.LockTurnForAnswer(ctx, turnID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", 0, ErrChanged
 	} else if err != nil {
 		return "", 0, err
 	}
-	if author != storedPerson(locked.OwnerIssuer, locked.OwnerSubject) {
+	if answer.By == nil || answer.By.ID != locked.OwnerID.String() && locked.OwnerKind != v1.KindKey {
 		return "", 0, ErrNotOwner
 	}
 	accepted, err := q.AcceptTurnAnswer(ctx, params)
@@ -306,11 +315,8 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 		}
 	}
 	waited, err := updateWait(ctx, q, turnID, requestID)
-	if err != nil {
-		return "", 0, err
+	if err == nil {
+		err = trail.did(ctx, v1.AuditAnswer, locked.SessionID)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", 0, err
-	}
-	return requestID, waited, nil
+	return requestID, waited, err
 }

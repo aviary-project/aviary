@@ -24,10 +24,12 @@ seconds or bytes is a whole number.
 
 | Value | Default | |
 | --- | --- | --- |
-| `auth.issuers` | `[]` | The identity providers whose tokens the API takes, each with its issuer's `url`, and optionally `audiences`, of which a token must name one, and `caBundle`, the certificates in PEM that sign the issuer's. Empty: callers do not sign in, and anyone who reaches the API may do everything. See [Sign-in](../operate/sign-in.md). |
-| `auth.admins` | `[]` | Rules that grant the [administrator role](../operate/sign-in.md#roles). A rule matches when the token's `claim` contains one of its `values`. |
-| `auth.nameClaim` | `preferred_username` | The claim that holds a caller's name, which is shown with the turns that they send. |
+| `auth.masterKey.secret` | `""` | A Secret in the release's namespace whose entries are the [master keys](../operate/sign-in.md#master-keys), each at least 32 letters, digits and characters of `-_~+/`. Empty: the Secret `aviary-master-key`, which the chart creates with a random key unless it exists. |
+| `auth.issuers` | `[]` | The [identity providers](../operate/sign-in.md#identity-providers) whose tokens the API takes. Empty: the API takes only keys. |
+| `auth.admins.users`, `auth.admins.groups` | `[]` | The user names and the groups of the [administrators](../operate/sign-in.md#roles), each with the `prefix` of its provider. |
+| `auth.signInDays` | `30` | The days after someone last signed in for which their agents call other agents [as them](../operate/sign-in.md#clients), and their [personal tokens](../operate/sign-in.md#personal-tokens) and open terminals work. |
 | `auth.userTokenHosts` | `[]` | The hosts of the model providers and MCP servers that may take the token of a turn's sender, as URLs whose paths are ignored, as `egress.allowedHosts` has them. See [Users' tokens](../operate/sign-in.md#users-tokens). |
+| `auth.personalTokens` | `true` | Whether people make and use [personal tokens](../operate/sign-in.md#personal-tokens). |
 | `auth.cli.issuer`, `auth.cli.clientId` | `""` | The public client with which `aviary login` signs people in: the `url` of one of `auth.issuers`, and the client's ID there. Empty: `aviary login` is refused. See [The aviary command](../operate/sign-in.md#the-aviary-command). |
 | `auth.cli.scopes` | `[openid, offline_access]` | The scopes that `aviary login` asks for. |
 
@@ -35,7 +37,13 @@ seconds or bytes is a whole number.
 
 | Value | Default | |
 | --- | --- | --- |
-| `spaces.editable` | `true` | Whether administrators, or anyone where callers do not sign in, create and delete [spaces](../operate/spaces.md) by hand. `false`: only Space resources do, and nobody changes by hand what an undeclared space holds. |
+| `spaces.editable` | `true` | Whether administrators create and delete [spaces](../operate/spaces.md) by hand. `false`: only Space resources do, and nobody changes by hand what an undeclared space holds. |
+
+## Audit log
+
+| Value | Default | |
+| --- | --- | --- |
+| `audit.retentionDays` | `365` | Days for which the database keeps an entry of the [audit log](../operate/observability.md#the-audit-log). `0` keeps them for good. |
 
 ## Encryption
 
@@ -78,9 +86,9 @@ Each sender can use a [part of it](#per-sender-limits).
 
 | Value | Default | |
 | --- | --- | --- |
-| `limits.maxActiveSessionsPerSender` | `10` | Sessions of one signed-in sender that can be [at work](#per-sender-limits) at once. `0`: no limit. |
+| `limits.maxActiveSessionsPerSender` | `10` | Sessions of [one sender](#per-sender-limits) that can be at work at once, unless it is a key that [says how many](./api/registry.md#keys). `0`: no limit. |
 | `limits.maxQueuedTurns` | `500` | Queued turns across all Supervisors. `0`: no limit. |
-| `limits.maxQueuedTurnsPerSender` | `100` | Queued turns of [one signed-in sender](#per-sender-limits). `0`: no limit. |
+| `limits.maxQueuedTurnsPerSender` | `100` | Queued turns of [one sender](#per-sender-limits). `0`: no limit. |
 | `limits.maxQueueWaitSeconds` | `3600` | Seconds a turn may wait in the queue before it expires, from its message or from when the turns before it in its session ended. `0`: no limit. |
 | `limits.maxStartupSeconds` | `120` | Seconds a turn may take, after it leaves the queue, to reach its harness, including waking its sandbox and pulling the harness image. Waking the sandbox later, such as for an approval, may take as long, and at least 30 seconds. `0`: no limit. |
 | `limits.maxTurnSeconds` | `0` | Seconds from dispatch, including startup and excluding time waiting for a person. Overlapping waits count once. The turn is then [stopped](./api/sessions.md#how-a-turn-stops) and fails with `timed_out`. `0`: no limit. |
@@ -115,9 +123,10 @@ such as other waiting turns. Aviary rejects such a call with
 
 ### Per-sender limits
 
-Where callers [sign in](../operate/sign-in.md), Aviary tells senders apart
-by token issuer and subject, and counts across Supervisors, agents and
-spaces. [Calls between agents](../operate/sign-in.md#clients) count toward
+These limits are for callers who [sign in](../operate/sign-in.md) and for the
+[keys of spaces](../operate/sign-in.md#keys-of-a-space), and not for master keys.
+Aviary tells senders apart by token issuer and subject, or by key, and counts
+across Supervisors, agents and spaces. [Calls between agents](../operate/sign-in.md#clients) count toward
 the original sender. Turns that find the sender's places taken wait in the
 queue.
 
@@ -137,7 +146,7 @@ worker. A free place may still be too small for a particular harness.
 ### Storage per sender
 
 These limits count like the [other per-sender limits](#per-sender-limits),
-except that without sign-in all callers share one allowance. `0` disables a
+except that all callers with a master key share one allowance. `0` disables a
 limit.
 
 | Value | Default | What counts |

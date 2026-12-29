@@ -67,14 +67,14 @@ func TestQueueIsolation(t *testing.T) {
 			st := open(t)
 			other := st.another()
 			agent := st.agentOf("opencode")
-			sender := store.Person{Issuer: "issuer", Subject: "alice"}
+			sender := st.person("alice")
 			session := st.ownedSession(agent.ID, sender)
 			before, err := st.Session(ctx, session)
 			if err != nil {
 				t.Fatal(err)
 			}
 			file, id := uuid.New(), uuid.New()
-			if err := st.CreateFile(ctx, store.File{ID: file, AgentID: agent.ID, Name: "a", MediaType: "text/plain", Size: 1}); err != nil {
+			if err := st.CreateFile(ctx, store.File{ID: file, AgentID: agent.ID, Uploader: sender, Name: "a", MediaType: "text/plain", Size: 1}); err != nil {
 				t.Fatal(err)
 			}
 			free := agent
@@ -94,10 +94,10 @@ func TestQueueIsolation(t *testing.T) {
 			message := []byte(`{"role":"user"}`)
 			_, blocked := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
 				if lock == "agent" {
-					_, _, _, err := st.CreateSession(t.Context(), agent.ID, id, message, limit, nil, sender, "Refused", file)
+					_, _, _, err := st.CreateSession(t.Context(), agent.ID, id, message, limit, nil, sender, file)
 					return err
 				}
-				_, _, err := st.CreateTurn(t.Context(), id, session, message, sender, "Refused", limit, file)
+				_, _, err := st.CreateTurn(t.Context(), id, session, message, sender, limit, file)
 				return err
 			})
 
@@ -105,15 +105,15 @@ func TestQueueIsolation(t *testing.T) {
 			// while the first transaction waits on its own resources.
 			live, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			opened, _, n, err := other.CreateSession(live, free.ID, uuid.New(), message, limit, nil, sender, "Alice")
+			opened, _, n, err := other.CreateSession(live, free.ID, uuid.New(), message, limit, nil, sender)
 			if err != nil || n != 1 {
 				t.Fatalf("independent first turn: queued %d, %v", n, err)
 			}
-			if _, n, err := other.CreateTurn(live, uuid.New(), opened.ID, message, sender, "Alice", limit); err != nil || n != 2 {
+			if _, n, err := other.CreateTurn(live, uuid.New(), opened.ID, message, sender, limit); err != nil || n != 2 {
 				t.Fatalf("independent next turn: queued %d, %v", n, err)
 			}
-			bob := store.Person{Issuer: sender.Issuer, Subject: "bob"}
-			if _, _, n, err := other.CreateSession(live, free.ID, uuid.New(), message, limit, nil, bob, "Bob"); err != nil || n != limit {
+			bob := st.person("bob")
+			if _, _, n, err := other.CreateSession(live, free.ID, uuid.New(), message, limit, nil, bob); err != nil || n != limit {
 				t.Fatalf("last place: queued %d, %v", n, err)
 			}
 			if err := tx.Rollback(ctx); err != nil {
@@ -128,15 +128,12 @@ func TestQueueIsolation(t *testing.T) {
 			if f, err := st.File(ctx, file); err != nil || f.TurnID != nil {
 				t.Fatalf("file after refusal: %+v, %v", f, err)
 			}
-			if name, err := st.Name(ctx, sender); err != nil || name != "Alice" {
-				t.Fatalf("name after refusal: %q, %v", name, err)
-			}
-			sessions, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, store.Listing{Limit: 2, Statuses: []string{"idle"}})
+			sessions, err := st.Sessions(ctx, everyone, []uuid.UUID{agent.ID}, store.Listing{Limit: 2, Statuses: []string{"idle"}})
 			if err != nil || len(sessions) != 1 || sessions[0].ID != session || !sessions[0].ActiveAt.Equal(before.ActiveAt) {
 				t.Fatalf("session after refusal: %+v, %v", sessions, err)
 			}
 			st.dispatch()
-			if turn, n, err := st.CreateTurn(ctx, id, session, message, sender, "Alice", limit, file); err != nil || n != limit || turn.Seq != 2 {
+			if turn, n, err := st.CreateTurn(ctx, id, session, message, sender, limit, file); err != nil || n != limit || turn.Seq != 2 {
 				t.Fatalf("reusing the file and turn ID: %+v, queued %d, %v", turn, n, err)
 			}
 		})
@@ -149,7 +146,7 @@ func TestQueueLimitAfterWaiting(t *testing.T) {
 	session, other := st.session(), st.session()
 	tx := st.hold("select pg_advisory_xact_lock(hashtextextended('aviary:queue:' || current_schema(), 0))")
 	_, blocked := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
-		_, _, err := st.CreateTurn(t.Context(), uuid.New(), session, nil, store.Person{}, "", 1)
+		_, _, err := st.CreateTurn(t.Context(), uuid.New(), session, nil, store.Admin.ID, 1)
 		return err
 	})
 
@@ -157,7 +154,7 @@ func TestQueueLimitAfterWaiting(t *testing.T) {
 	// must see its commit even though it already inserted its own turn.
 	live, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if _, n, err := st.CreateTurn(live, uuid.New(), other, nil, store.Person{}, "", 0); err != nil || n != 1 {
+	if _, n, err := st.CreateTurn(live, uuid.New(), other, nil, store.Admin.ID, 0); err != nil || n != 1 {
 		t.Fatalf("unlimited: queued %d, %v", n, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -173,18 +170,18 @@ func TestQueueLimitAfterWaiting(t *testing.T) {
 func TestDelegationAfterWaiting(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	alice := store.Person{Issuer: "issuer", Subject: "alice"}
-	caller, other := st.running(st.sessionAs(alice)), st.running(st.sessionAs(store.Person{Issuer: "issuer", Subject: "bob"}))
+	alice := st.person("alice")
+	caller, other := st.running(st.sessionAs(alice)), st.running(st.sessionAs(st.person("bob")))
 	tx := st.hold("select pg_advisory_xact_lock(hashtextextended('aviary:queue:' || current_schema(), 0))")
 	_, blocked := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
 		_, _, _, err := st.Submit(t.Context(), uuid.New(), store.Submission{
-			AgentID: caller.AgentID, Sender: alice, Delegation: caller.Delegate(), Waiter: caller.SessionID,
+			AgentID: caller.AgentID, Sender: store.Principal{ID: alice}, Delegation: caller.Delegate(), Waiter: caller.SessionID,
 		}, store.Limits{Places: 2, PlacesPerSender: 2})
 		return err
 	})
 	// Bob's turn, in the other place, begins one that it can be waiting for.
-	if _, err := tx.Exec(ctx, `insert into turns(id, session_id, seq, state, sender_issuer, sender_subject, parent_turn_id, root_turn_id, depth)
-		select gen_random_uuid(), session_id, seq + 1, 'queued', sender_issuer, sender_subject, id, id, 1 from turns where id = $1`, other.ID); err != nil {
+	if _, err := tx.Exec(ctx, `insert into turns(id, session_id, seq, state, sender_id, parent_turn_id, root_turn_id, depth)
+		select gen_random_uuid(), session_id, seq + 1, 'queued', sender_id, id, id, 1 from turns where id = $1`, other.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -207,7 +204,7 @@ func TestQueueWithOneConnection(t *testing.T) {
 	st := storetest.Open(t, address.String())
 	live, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if _, _, _, err := st.CreateSession(live, uuid.New(), uuid.New(), nil, 1, nil, store.Person{}, ""); !errors.Is(err, store.ErrNotFound) {
+	if _, _, _, err := st.CreateSession(live, uuid.New(), uuid.New(), nil, 1, nil, store.Admin.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("missing agent: %v", err)
 	}
 }
@@ -222,7 +219,7 @@ func TestConcurrentQueueLimit(t *testing.T) {
 		numbers := make([]int, len(others))
 		ids := make([]uuid.UUID, len(others))
 		atOnce(len(others), func(i int) {
-			turn, _, err := others[i].CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", limit)
+			turn, _, err := others[i].CreateTurn(ctx, uuid.New(), session, nil, store.Admin.ID, limit)
 			if err != nil && !errors.Is(err, store.ErrQueueFull) {
 				t.Error(err)
 			}
@@ -234,7 +231,7 @@ func TestConcurrentQueueLimit(t *testing.T) {
 		}
 		for _, id := range ids {
 			if id != uuid.Nil {
-				if _, _, err := st.CancelTurn(ctx, id, store.Person{}, ""); err != nil {
+				if _, _, err := st.CancelTurn(ctx, id, uuid.Nil); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -256,7 +253,7 @@ func TestDelegationDuringParentEnd(t *testing.T) {
 		_, err := st.FinishTurnRecord(t.Context(), st.writer, parent.Checkpoint, nil, store.Outcome{StopReason: "end_turn"})
 		return err
 	})
-	in := store.Submission{AgentID: agent.ID, Delegation: parent.Delegate()}
+	in := store.Submission{AgentID: agent.ID, Sender: store.Admin, Delegation: parent.Delegate()}
 	_, submitted := blockedBy(t, tx, ending, func() error {
 		_, _, _, err := other.Submit(t.Context(), uuid.New(), in, store.Limits{})
 		return err
@@ -291,7 +288,7 @@ func TestQueueDuringUsageUpdate(t *testing.T) {
 	})
 	id := uuid.New()
 	_, submitted := blockedBy(t, tx, ending, func() error {
-		_, _, err := other.CreateTurn(t.Context(), id, session, nil, store.Person{}, "", 1)
+		_, _, err := other.CreateTurn(t.Context(), id, session, nil, store.Admin.ID, 1)
 		return err
 	})
 	if err := tx.Rollback(ctx); err != nil {
@@ -316,7 +313,7 @@ func TestConcurrentFileClaims(t *testing.T) {
 	file := func() uuid.UUID {
 		t.Helper()
 		id := uuid.New()
-		if err := st.CreateFile(ctx, store.File{ID: id, AgentID: agent.ID, Name: "a", MediaType: "text/plain", Size: 1}); err != nil {
+		if err := st.CreateFile(ctx, store.File{ID: id, AgentID: agent.ID, Uploader: store.Admin.ID, Name: "a", MediaType: "text/plain", Size: 1}); err != nil {
 			t.Fatal(err)
 		}
 		return id
@@ -327,9 +324,9 @@ func TestConcurrentFileClaims(t *testing.T) {
 		var opened, added error
 		atOnce(2, func(i int) {
 			if i == 0 {
-				_, _, _, opened = st.CreateSession(ctx, agent.ID, first, nil, 500, nil, store.Person{}, "", a, b)
+				_, _, _, opened = st.CreateSession(ctx, agent.ID, first, nil, 500, nil, store.Admin.ID, a, b)
 			} else {
-				_, _, added = other.CreateTurn(ctx, second, session, nil, store.Person{}, "", 500, c, b, a)
+				_, _, added = other.CreateTurn(ctx, second, session, nil, store.Admin.ID, 500, c, b, a)
 			}
 		})
 		winner := first
@@ -368,7 +365,7 @@ func TestQueueAdmissionBeforeSandboxSleep(t *testing.T) {
 	// Hold the session as CreateTurn does, with the queue change not
 	// yet visible to the Supervisor that tries to reserve sleep.
 	tx := st.hold("update sessions set active_at = now() where id = $1", id)
-	if _, err := tx.Exec(ctx, "insert into turns(id, session_id, seq, state) values ($1, $2, 2, 'queued')", uuid.New(), id); err != nil {
+	if _, err := tx.Exec(ctx, "insert into turns(id, session_id, seq, state, sender_id) values ($1, $2, 2, 'queued', $3)", uuid.New(), id, session.Owner); err != nil {
 		t.Fatal(err)
 	}
 	other := st.another()
@@ -393,13 +390,13 @@ func TestConcurrentSenderLimit(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	sender := store.Person{Issuer: "one", Subject: "alice"}
+	sender := st.person("alice")
 	others := st.supervisors(6)
-	one := func(sender store.Person, limits store.Limits) store.Turn {
+	one := func(sender uuid.UUID, limits store.Limits) store.Turn {
 		t.Helper()
 		admitted := make(chan store.Turn, len(others))
 		atOnce(len(others), func(i int) {
-			_, turn, _, err := others[i].Submit(ctx, uuid.New(), store.Submission{AgentID: agent.ID, Sender: sender}, limits)
+			_, turn, _, err := others[i].Submit(ctx, uuid.New(), store.Submission{AgentID: agent.ID, Sender: store.Principal{ID: sender}}, limits)
 			if err == nil {
 				admitted <- turn
 			} else if !errors.Is(err, store.ErrSenderQueueFull) {
@@ -412,8 +409,8 @@ func TestConcurrentSenderLimit(t *testing.T) {
 		return <-admitted
 	}
 	// The sender's own limit holds without one for the queue.
-	alone := one(store.Person{Issuer: "one", Subject: "bob"}, store.Limits{QueuedPerSender: 1})
-	if _, _, err := st.CancelTurn(ctx, alone.ID, alone.Sender, ""); err != nil {
+	alone := one(st.person("bob"), store.Limits{QueuedPerSender: 1})
+	if _, _, err := st.CancelTurn(ctx, alone.ID, alone.Sender); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.EndSession(ctx, alone.SessionID, ""); err != nil {
@@ -424,22 +421,20 @@ func TestConcurrentSenderLimit(t *testing.T) {
 	}
 	const limit = 2
 	first := one(sender, store.Limits{Queued: limit, QueuedPerSender: 100})
-	sessions, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, store.Listing{Limit: 10})
+	sessions, err := st.Sessions(ctx, everyone, []uuid.UUID{agent.ID}, store.Listing{Limit: 10})
 	if err != nil || len(sessions) != 1 || sessions[0].ID != first.SessionID {
 		t.Fatalf("sessions after refusals: %+v, %v", sessions, err)
 	}
-	// A matching subject at another issuer is a different sender.
-	second := store.Person{Issuer: "two", Subject: sender.Subject}
-	if _, _, n, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, limit, nil, second, ""); err != nil || n != limit {
+	if _, _, n, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, limit, nil, st.person("carol")); err != nil || n != limit {
 		t.Fatalf("last place: queued %d, %v", n, err)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), first.SessionID, nil, sender, "", limit); !errors.Is(err, store.ErrQueueFull) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), first.SessionID, nil, sender, limit); !errors.Is(err, store.ErrQueueFull) {
 		t.Fatalf("both limits exceeded: %v", err)
 	}
-	if _, _, err := st.CancelTurn(ctx, first.ID, sender, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, first.ID, sender); err != nil {
 		t.Fatal(err)
 	}
-	if turn, n, err := st.CreateTurn(ctx, uuid.New(), first.SessionID, nil, sender, "", limit); err != nil || n != limit || turn.Seq != 2 {
+	if turn, n, err := st.CreateTurn(ctx, uuid.New(), first.SessionID, nil, sender, limit); err != nil || n != limit || turn.Seq != 2 {
 		t.Fatalf("after cancellation: %+v, queued %d, %v", turn, n, err)
 	}
 }
@@ -447,8 +442,8 @@ func TestConcurrentSenderLimit(t *testing.T) {
 func TestSenderLimitRollback(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	sender := store.Person{Issuer: "issuer", Subject: "alice"}
-	_, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 0, nil, sender, "Alice")
+	sender := st.person("alice")
+	_, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 0, nil, sender)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,11 +454,11 @@ func TestSenderLimitRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, file := uuid.New(), uuid.New()
-	if err := st.CreateFile(ctx, store.File{ID: file, AgentID: agent.ID, Name: "a", MediaType: "text/plain", Size: 1}); err != nil {
+	if err := st.CreateFile(ctx, store.File{ID: file, AgentID: agent.ID, Uploader: sender, Name: "a", MediaType: "text/plain", Size: 1}); err != nil {
 		t.Fatal(err)
 	}
 	add := func() (store.Turn, int, error) {
-		_, turn, queued, err := st.Submit(ctx, id, store.Submission{SessionID: session, Sender: sender, Name: "New name", Files: []uuid.UUID{file}},
+		_, turn, queued, err := st.Submit(ctx, id, store.Submission{SessionID: session, Sender: store.Principal{ID: sender}, Files: []uuid.UUID{file}},
 			store.Limits{Queued: 2, QueuedPerSender: 2})
 		return turn, queued, err
 	}
@@ -472,9 +467,6 @@ func TestSenderLimitRollback(t *testing.T) {
 	}
 	if got, err := st.Session(ctx, session); err != nil || !got.ActiveAt.Equal(before.ActiveAt) {
 		t.Fatalf("session after refusal: %+v, %v", got, err)
-	}
-	if name, err := st.Name(ctx, sender); err != nil || name != "Alice" {
-		t.Fatalf("name after refusal: %q, %v", name, err)
 	}
 	if f, err := st.File(ctx, file); err != nil || f.TurnID != nil {
 		t.Fatalf("file after refusal: %+v, %v", f, err)
@@ -490,26 +482,29 @@ func TestSenderLimitRollback(t *testing.T) {
 
 func TestSenderQueueSizes(t *testing.T) {
 	t.Parallel()
-	alice := store.Person{Issuer: "issuer", Subject: "alice"}
 	for _, tc := range []struct {
 		name       string
-		sender     store.Person
+		limited    bool
 		queue, own int
 		accepted   int
 		refusal    error
 	}{
-		{"unlimited", alice, 0, 0, 3, nil},
-		{"one place", alice, 1, 100, 1, store.ErrQueueFull},
-		{"anonymous", store.Person{}, 3, 1, 3, store.ErrQueueFull},
-		{"one reserved", alice, 64, 100, 63, store.ErrSenderQueueFull},
-		{"two reserved", alice, 65, 100, 63, store.ErrSenderQueueFull},
-		{"own limit", alice, 64, 2, 2, store.ErrSenderQueueFull},
-		{"own limit alone", alice, 0, 2, 2, store.ErrSenderQueueFull},
-		{"no own limit", alice, 3, 0, 3, store.ErrQueueFull},
+		{"unlimited", true, 0, 0, 3, nil},
+		{"one place", true, 1, 100, 1, store.ErrQueueFull},
+		{"no sign-in", false, 3, 1, 3, store.ErrQueueFull},
+		{"one reserved", true, 64, 100, 63, store.ErrSenderQueueFull},
+		{"two reserved", true, 65, 100, 63, store.ErrSenderQueueFull},
+		{"own limit", true, 64, 2, 2, store.ErrSenderQueueFull},
+		{"own limit alone", true, 0, 2, 2, store.ErrSenderQueueFull},
+		{"no own limit", true, 3, 0, 3, store.ErrQueueFull},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := open(t)
-			in := store.Submission{SessionID: st.sessionAs(tc.sender), Sender: tc.sender}
+			sender := store.Admin
+			if tc.limited {
+				sender = storetest.Person(t, st.Store, "alice")
+			}
+			in := store.Submission{SessionID: st.sessionAs(sender.ID), Sender: sender}
 			limits := store.Limits{Queued: tc.queue, QueuedPerSender: tc.own}
 			for j := range tc.accepted {
 				if _, _, n, err := st.Submit(ctx, uuid.New(), in, limits); err != nil || n != j+1 {

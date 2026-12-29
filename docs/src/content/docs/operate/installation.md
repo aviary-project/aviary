@@ -230,10 +230,12 @@ the public registries, see [Mirrors](./mirrors.md).
 ## Reaching the API
 
 The chart exposes the API as the Service `aviary-supervisor` on port 80, and
-adds no Ingress. **Without [sign-in](./sign-in.md), the API authenticates
-no one**: whoever reaches it can register, change and delete agents, and
-talk to them. The `aviary` command reaches it through
-`kubectl port-forward`. Before you open it to others, have callers sign in,
-or put something in front of it that authenticates them, such as an API
-gateway. Set `supervisor.url` to the address at which clients reach it,
-which the agents' cards name.
+adds no Ingress. The `aviary` command reaches it through
+`kubectl port-forward`.
+
+Every request needs a credential. The chart creates a
+[master key](./sign-in.md#master-keys), with which you may do everything. Before
+you open the API to others, have them [sign in](./sign-in.md) with your identity
+provider, or put something in front of it that authenticates them, such as an
+API gateway that adds the key. Set `supervisor.url` to the address at which
+clients reach the API, which the agents' cards name.

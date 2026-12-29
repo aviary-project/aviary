@@ -17,7 +17,7 @@ var ErrBusy = errors.New("capacity unavailable")
 const Forever time.Duration = math.MaxInt64
 
 // A Limit charges a cost against both the shared budget and the caller's
-// share. A zero key denotes an installation without caller identities.
+// share. A zero key denotes callers without a share of their own.
 type Limit[K comparable] struct {
 	total, share, waiting int64
 	mu                    sync.Mutex

@@ -23,7 +23,7 @@ import (
 func acceptOption(t *testing.T, i *installation, r *run, request string) {
 	t.Helper()
 	message, _ := json.Marshal(map[string]string{"messageId": "answer-" + request})
-	answer := turnrecord.Answer{OptionID: "once", Message: message}
+	answer := turnrecord.Answer{OptionID: "once", Message: message, By: store.Admin.Shown()}
 	if got, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, request, answer); err != nil || got != request {
 		t.Fatalf("answer %s = %s, %v", request, got, err)
 	}
@@ -453,7 +453,7 @@ func TestRecordReplayAnswerFences(t *testing.T) {
 			var err error
 			switch why {
 			case "cancel":
-				_, _, err = i.store.CancelTurn(ctx, r.turn.ID, store.Person{}, "")
+				_, _, err = i.store.CancelTurn(ctx, r.turn.ID, uuid.Nil)
 			case "writer":
 				_, err = i.store.ClaimTurnWriter(ctx, cp, uuid.New())
 			case "stop":
@@ -624,7 +624,7 @@ func sleepingHandoff(t *testing.T, keep bool) {
 		t.Fatal("woke without an answer", err)
 	}
 	c.parked = true
-	reply := turnrecord.Answer{Reply: json.RawMessage(`{"text":"yes"}`), Message: json.RawMessage(`{"messageId":"surface-message"}`)}
+	reply := turnrecord.Answer{Reply: json.RawMessage(`{"text":"yes"}`), Message: json.RawMessage(`{"messageId":"surface-message"}`), By: store.Admin.Shown()}
 	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "2", reply); err != nil {
 		t.Fatal(err)
 	}
@@ -958,7 +958,7 @@ func TestRecordedInputGuards(t *testing.T) {
 			var want error
 			switch why {
 			case "cancel":
-				if _, _, err := i.store.CancelTurn(ctx, r.turn.ID, store.Person{}, ""); err != nil {
+				if _, _, err := i.store.CancelTurn(ctx, r.turn.ID, uuid.Nil); err != nil {
 					t.Fatal(err)
 				}
 			case "quarantine":

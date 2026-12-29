@@ -5,7 +5,8 @@ import styles from "./Confirm.module.css";
 import type { Tone } from "./looks.ts";
 
 // Asks whether the person means what cannot be taken back: title asks,
-// children say what it does, and action names the button that does it. It
+// children say what goes with it, if the title does not, and action names the button
+// that does it. It
 // closes once that is done, and says why if it was not, after failed. field is
 // what the person fills in first, until which it is not ready, and tone that of
 // the button where it does nothing dangerous.
@@ -30,7 +31,7 @@ export function Confirm({
   field?: ReactNode;
   ready?: boolean;
   tone?: Tone;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   const [doing, setDoing] = useState(false);
   const [refused, setRefused] = useState<string>();
@@ -61,9 +62,11 @@ export function Confirm({
           <AlertDialog.Title className={styles.title}>
             {title}
           </AlertDialog.Title>
-          <AlertDialog.Description className={styles.says}>
-            {children}
-          </AlertDialog.Description>
+          {children && (
+            <AlertDialog.Description className={styles.says}>
+              {children}
+            </AlertDialog.Description>
+          )}
           <form
             onSubmit={(event) => {
               event.preventDefault();

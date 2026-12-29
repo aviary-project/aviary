@@ -1,4 +1,5 @@
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "@tanstack/react-router";
 import { useEffect } from "react";
 import {
   agentPath,
@@ -19,7 +20,12 @@ import {
   keepBackground,
   keepWork,
 } from "./background.ts";
-import { keepSession, sessionQuery, turnsQuery } from "./queries.ts";
+import {
+  dropSession,
+  keepSession,
+  sessionQuery,
+  turnsQuery,
+} from "./queries.ts";
 
 // A sandbox that is readied for a turn: it starts, or it wakes.
 export interface Readying {
@@ -45,6 +51,7 @@ export function useSessionEvents(space: string, session: Session) {
   const queryClient = useQueryClient();
   const me = useMe();
   const talk = useTalk();
+  const router = useRouter();
   const { id } = session;
   const agent = agentPath(session);
   const over = session.ended_at !== undefined;
@@ -125,9 +132,14 @@ export function useSessionEvents(space: string, session: Session) {
         }
       },
       signal: aborter.signal,
+    }).then(() => {
+      if (aborter.signal.aborted) return;
+      // The server refuses the stream once the person does not see the session.
+      dropSession(queryClient, id);
+      void router.invalidate();
     });
     return () => aborter.abort();
-  }, [api, queryClient, me, talk, space, id, agent, over]);
+  }, [api, queryClient, me, talk, router, space, id, agent, over]);
 }
 
 // How full the context of the session's harness is, once the server has

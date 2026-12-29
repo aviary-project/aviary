@@ -21,14 +21,14 @@ metadata:
     {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
 rules:
   - apiGroups: [aviary.io]
-    resources: [spaces, accessrules, secretstores, modelproviders, mcpservers, agents]
+    resources: [spaces, members, secretstores, modelproviders, mcpservers, agents]
     verbs: [get, list, watch]
   # The finalizers of the Spaces and the Agents.
   - apiGroups: [aviary.io]
     resources: [spaces, agents]
     verbs: [patch]
   - apiGroups: [aviary.io]
-    resources: [spaces/status, accessrules/status, secretstores/status, modelproviders/status, mcpservers/status, agents/status]
+    resources: [spaces/status, members/status, secretstores/status, modelproviders/status, mcpservers/status, agents/status]
     verbs: [patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -117,18 +117,24 @@ spec:
             {{- include "aviary.filesEnv" . | nindent 12 }}
             - name: AVIARY_API_URL
               value: {{ .Values.supervisor.url | quote }}
+            - name: AVIARY_MASTER_KEYS
+              value: /var/run/aviary/master-keys
             - name: AVIARY_AUTH_ISSUERS
               value: {{ .Values.auth.issuers | toJson | quote }}
             - name: AVIARY_AUTH_ADMINS
               value: {{ .Values.auth.admins | toJson | quote }}
-            - name: AVIARY_AUTH_NAME_CLAIM
-              value: {{ .Values.auth.nameClaim | quote }}
+            - name: AVIARY_AUTH_SIGN_IN_SECONDS
+              value: {{ mul .Values.auth.signInDays 86400 | quote }}
+            - name: AVIARY_AUTH_PERSONAL_TOKENS
+              value: {{ .Values.auth.personalTokens | quote }}
             - name: AVIARY_AUTH_USER_TOKEN_HOSTS
               value: {{ .Values.auth.userTokenHosts | toJson | quote }}
             - name: AVIARY_AUTH_CLI
               value: {{ .Values.auth.cli | toJson | quote }}
             - name: AVIARY_SPACES_EDITABLE
               value: {{ .Values.spaces.editable | quote }}
+            - name: AVIARY_AUDIT_RETENTION_SECONDS
+              value: {{ mul .Values.audit.retentionDays 86400 | quote }}
             {{- with .Values.encryption }}
             {{- if .secret }}
             - name: AVIARY_ENCRYPTION_KEYS
@@ -255,6 +261,9 @@ spec:
             - name: podidentity
               mountPath: /var/run/substrate/podidentity
               readOnly: true
+            - name: master-keys
+              mountPath: /var/run/aviary/master-keys
+              readOnly: true
             {{- if .Values.encryption.secret }}
             - name: encryption
               mountPath: /var/run/aviary/encryption
@@ -300,6 +309,11 @@ spec:
                     matchLabels:
                       podcert.ate.dev/canarying: live
                   path: trust-bundle.pem
+        # The master keys, which the kubelet updates when the Secret changes. The
+        # pod waits until the Secret is there.
+        - name: master-keys
+          secret:
+            secretName: {{ include "aviary.masterKeySecret" . }}
         {{- if .Values.encryption.secret }}
         # The encryption keys, which the kubelet updates when the Secret
         # changes.
@@ -343,8 +357,7 @@ spec:
       targetPort: gateway
 ---
 # Only Substrate's egress gateway can reach the gateway port. The API
-# and metrics ports accept traffic from any source. Without auth.issuers,
-# anyone who can reach the API has administrator access.
+# and metrics ports accept traffic from any source.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

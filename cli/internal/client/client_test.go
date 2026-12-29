@@ -121,7 +121,7 @@ func TestSessionEvents(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Write([]byte("event: session\ndata: {\"id\": \"s1\", \"sandbox\": \"asleep\"}\n\n" +
 			": keep-alive\n\nid: 1-0\nevent: task\ndata: {\"task\": \"t1\", \"seq\": 1}\n\n" +
-			": keep-alive\n\nid: 2-0\nevent: task\ndata: {\"task\": \"t2\", \"seq\": 2, \"sender\": {\"issuer\": \"i\", \"subject\": \"mia\", \"name\": \"Mia\"}}\n\n" +
+			": keep-alive\n\nid: 2-0\nevent: task\ndata: {\"task\": \"t2\", \"seq\": 2, \"sender\": {\"id\": \"mia\", \"kind\": \"person\", \"name\": \"Mia\"}}\n\n" +
 			"id: 3-0\nevent: other\ndata: {}\n\nid: 4-0\nevent: context\ndata: {\"used\": 18342, \"size\": 258400}\n\n" +
 			"id: 5-0\nevent: sandbox\ndata: {\"task\": \"t3\", \"state\": \"waking\"}\n\n"))
 	}))
@@ -145,7 +145,7 @@ func TestSessionEvents(t *testing.T) {
 		t.Errorf("the first event = %+v after %q, %v", first, stream.Last(), err)
 	}
 	second, err := stream.Next()
-	if err != nil || second.Task == nil || second.Task.Task != "t2" || second.Task.Sender == nil || second.Task.Sender.Name != "Mia" ||
+	if err != nil || second.Task == nil || second.Task.Task != "t2" || second.Task.Sender.Name != "Mia" ||
 		stream.Last() != "2-0" {
 		t.Errorf("the second event = %+v after %q, %v", second, stream.Last(), err)
 	}

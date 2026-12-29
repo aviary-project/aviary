@@ -5,6 +5,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/uuid"
+
 	"aviary/supervisor/internal/auth"
 )
 
@@ -18,11 +20,11 @@ func TestKeptTokens(t *testing.T) {
 		// The minutes count from the beginning.
 		token := func(who string, issued, expires int) auth.Caller {
 			at := func(minutes int) time.Time { return began.Add(time.Duration(minutes) * time.Minute) }
-			return auth.Caller{Issuer: "test", Subject: who, Issued: at(issued), Expiry: at(expires)}
+			return auth.Caller{Subject: who, Issued: at(issued), Expiry: at(expires)}
 		}
 		check := func(when string, want bool, token auth.Caller) {
 			t.Helper()
-			if got := kept.replaces(token); got != want {
+			if got := kept.replaces(uuid.NewSHA1(uuid.Nil, []byte(token.Subject)), token); got != want {
 				t.Errorf("%s: keeps it = %t, want %t", when, got, want)
 			}
 		}
@@ -31,9 +33,6 @@ func TestKeptTokens(t *testing.T) {
 		check("a newer one that ends sooner", true, token("alice", -3, 5))
 		check("the one before, which lasts longer", false, token("alice", -5, 60))
 		check("a token of another person", true, token("bob", -9, 5))
-		namesake := token("alice", -9, 5)
-		namesake.Issuer = "another"
-		check("a token of a namesake at another issuer", true, namesake)
 		time.Sleep(keptFor - time.Second)
 		check("the same token", false, token("alice", -3, 5))
 		time.Sleep(time.Second)
@@ -53,14 +52,14 @@ func TestKeptTokens(t *testing.T) {
 func TestKeptTokensWithoutTheirTimes(t *testing.T) {
 	t.Parallel()
 	var kept keptTokens
-	first := auth.Caller{Issuer: "test", Subject: "alice", Expiry: time.Now().Add(time.Hour)}
+	first := auth.Caller{Expiry: time.Now().Add(time.Hour)}
 	second, telling := first, first
 	second.Expiry, telling.Issued = second.Expiry.Add(-time.Minute), time.Now()
 	for n, step := range []struct {
 		token auth.Caller
 		want  bool
 	}{{first, true}, {first, false}, {second, true}, {second, false}, {first, true}, {telling, true}, {first, true}} {
-		if got := kept.replaces(step.token); got != step.want {
+		if got := kept.replaces(alice.ID, step.token); got != step.want {
 			t.Errorf("request %d: keeps its token = %t, want %t", n+1, got, step.want)
 		}
 	}

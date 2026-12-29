@@ -44,7 +44,7 @@ func serveChecks[T, S any](mux *http.ServeMux, a *api, kind held[T, S], nameOf f
 	check func(a *api, r *http.Request, space store.Space, one T) (v1.Check, error)) {
 	at := "POST /v1/spaces/{space}/" + kind.at
 	mux.Handle(at+"/check", handler(func(w http.ResponseWriter, r *http.Request) error {
-		space, err := a.spaceAs(r, editorRole)
+		space, err := a.spaceAs(r, build)
 		if err == nil {
 			err = kind.locked(a, space)
 		}
@@ -71,7 +71,7 @@ func serveChecks[T, S any](mux *http.ServeMux, a *api, kind held[T, S], nameOf f
 		return nil
 	}))
 	mux.Handle(at+"/{name}/check", handler(func(w http.ResponseWriter, r *http.Request) error {
-		space, err := a.spaceAs(r, editorRole)
+		space, err := a.spaceAs(r, build)
 		if err != nil {
 			return err
 		}
@@ -107,7 +107,7 @@ func (a *api) reachProvider(r *http.Request, space store.Space, provider store.P
 	if provider.Auth == store.AuthUserToken {
 		var found bool
 		if key, found = a.callersToken(r, provider.URL); !found {
-			return v1.Check{Reason: "the provider takes the token of the person who asks, and the request carries none that it may get"}, nil
+			return v1.Check{Reason: "the provider takes the token of the person who asks: the request carries none that it may get, as one with a key does not"}, nil
 		}
 	}
 	if key != "" {
@@ -199,7 +199,7 @@ func (a *api) reachMcpServer(r *http.Request, space store.Space, server store.Mc
 	if server.Auth == store.AuthUserToken {
 		token, found := a.callersToken(r, server.URL)
 		if !found {
-			return v1.Check{Reason: "the server takes the token of the person who asks, and the request carries none that it may get"}, nil
+			return v1.Check{Reason: "the server takes the token of the person who asks: the request carries none that it may get, as one with a key does not"}, nil
 		}
 		headers.Set("Authorization", "Bearer "+token)
 	}
@@ -290,11 +290,12 @@ func refusalOf(refusal []byte) string {
 
 // callersToken returns the bearer token of the request, for an endpoint at
 // the address that takes the users' tokens: only if a person sent the
-// request, and the installation sends the users' tokens to the address.
+// request, and the installation sends the users' tokens to the address. A key
+// goes nowhere else.
 func (a *api) callersToken(r *http.Request, address string) (string, bool) {
-	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if callerOf(r.Context()).person == nil || !bearer || token == "" || a.spaces.Rules.UserTokens(address) != nil {
+	person := callerOf(r.Context()).person
+	if person == nil || person.Token == "" || a.spaces.Rules.UserTokens(address) != nil {
 		return "", false
 	}
-	return token, true
+	return person.Token, true
 }

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -13,12 +14,13 @@ import (
 	v1 "aviary/api/v1"
 )
 
-// TestReliability runs the tests that break something on purpose or wait for
-// long, on the installation of TestAviary. `make e2e-reliability` runs it, and
-// `make e2e` does not.
+// TestReliability runs the tests that put the installation of TestAviary under
+// load, break something on purpose or wait for long. `make e2e-reliability` runs
+// it, and `make e2e` does not.
 func TestReliability(t *testing.T) {
 	ready(t)
 	t.Run("a turn outlives its Supervisor", handoff)
+	t.Run("more sessions have turns than the workers hold", crowd)
 	t.Run("turns", func(t *testing.T) {
 		for _, harness := range harnesses {
 			t.Run(harness+" waits on a surface for longer than on a tool", func(t *testing.T) {
@@ -28,6 +30,10 @@ func TestReliability(t *testing.T) {
 			t.Run(harness+" harness that hangs is ended alone", func(t *testing.T) {
 				t.Parallel()
 				hung(t, harness)
+			})
+			t.Run(harness+" background command prints 50 MB", func(t *testing.T) {
+				t.Parallel()
+				loud(t, harness)
 			})
 		}
 		t.Run("a sandbox that runs out of memory says so", func(t *testing.T) {
@@ -136,6 +142,72 @@ func handoff(t *testing.T) {
 	}
 	if next := c.run("say next"); next.Seq != end.Seq+1 || strings.TrimSpace(next.said()) != "next" {
 		t.Fatalf("unexpected next turn: %+v", next)
+	}
+}
+
+// More sessions than the workers hold have turns at once. The turns wait for
+// room, for which idle sandboxes sleep at once, and each session goes on where it
+// was when its sandbox wakes. Run alone, since it leaves no room to others.
+func crowd(t *testing.T) {
+	// The workers of values.yaml hold 16 sandboxes.
+	const many = 40
+	// OpenCode, the first harness, can fail a turn that begins as many sandboxes
+	// wake.
+	agent := agentOf(t, harnesses[len(harnesses)-1])
+	var sessions []*conversation
+	var said []string
+	var tasks []*a2a.Task
+	for range many {
+		c, say := talk(t, agent), "say "+unique("before")
+		sessions, said, tasks = append(sessions, c), append(said, say), append(tasks, c.send(say))
+	}
+	for i, c := range sessions {
+		if first := c.end(tasks[i].ID); first.State != "completed" {
+			t.Fatalf("the first turn of a session ended as %s %v", first.State, first.Failure)
+		}
+	}
+	var asleep *conversation
+	for _, c := range sessions {
+		if sessionOf(t, c.session).Sandbox == "asleep" {
+			asleep = c
+		}
+	}
+	if asleep == nil {
+		t.Fatalf("the workers hold all %d sessions", many)
+	}
+	for i, c := range sessions {
+		tasks[i] = c.send("recall")
+	}
+	// Whoever looks at the files of a session waits for room too, and is told to
+	// try again if its sandbox finds none.
+	eventually(t, patience, "the files of a session were not listed", func() bool {
+		status, _, answer := asked(t, "GET", asleep.session, "", nil)
+		if status != http.StatusOK && status != http.StatusServiceUnavailable {
+			t.Fatalf("list the files of a session: %d %s", status, answer)
+		}
+		return status == http.StatusOK
+	})
+	for i, c := range sessions {
+		if second := c.end(tasks[i].ID); second.State != "completed" || !strings.Contains(second.said(), said[i]) {
+			t.Errorf("a session recalled %q in a turn that ended as %s %v, want %q", second.said(), second.State, second.Failure, said[i])
+		}
+	}
+}
+
+// What a command prints is followed to its end, however much it is. The agent
+// goes on as soon as the command ends, while the last of that is still on its way,
+// and so does a turn that needs a new harness.
+func loud(t *testing.T, harness string) {
+	agent := agentOf(t, harness)
+	c := talk(t, agent)
+	c.run("say ready")
+	if declared(t, c.session) != "2" {
+		t.Skip("image does not declare that it reports commands")
+	}
+	followCommand(t, c, "yes loud | head -c 50000000; ")
+	instruct(t, agent, "Go on.")
+	if reply := c.run("say third"); strings.TrimSpace(reply.said()) != "third" {
+		t.Fatalf("unexpected reply of a new harness: %+v", reply)
 	}
 }
 

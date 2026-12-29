@@ -8,7 +8,6 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
 
-	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/turnrecord"
 )
@@ -122,7 +121,7 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 	if err != nil {
 		return store.Turn{}, nil, err
 	}
-	by := events.PersonOf(personOf(ctx), h.nameOf(ctx))
+	by := principalOf(ctx).Shown()
 	// Read candidates first so a concurrent retry cannot move on to the
 	// next question between checking the message ID and choosing a target.
 	requests, err := h.store.OpenTurnRequests(ctx, turn.ID)

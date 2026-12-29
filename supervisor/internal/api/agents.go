@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
@@ -17,7 +15,7 @@ import (
 // agents are the agents that are not deleted. Deleting one stops its turns, ends
 // its sessions and deletes their sandboxes.
 var agents = held[store.Agent, v1.Agent]{
-	at: "agents", resource: "Agent", reads: memberRole, names: spaces.CheckHeldName,
+	at: "agents", resource: "Agent", reads: talk, changes: build, names: spaces.CheckHeldName,
 	one: func(from holdings, ctx context.Context, space store.Space, name string) (store.Agent, error) {
 		agent, err := from.AgentNamed(ctx, space.ID, name)
 		if err == nil && agent.DeletedAt != nil {
@@ -29,27 +27,13 @@ var agents = held[store.Agent, v1.Agent]{
 		return from.Agents(ctx, space.ID)
 	},
 	facts: func(agent store.Agent) (time.Time, bool) { return agent.UpdatedAt, agent.Declared },
+	seen:  func(access store.Access, agent store.Agent) bool { return access.Uses(agent.ID) },
 	given: (*api).agentOf, check: spaces.Rules.CheckAgent,
 	put: store.LockedSpace.PutAgent, drop: store.LockedSpace.DeleteAgent,
-	shown: func(a *api, ctx context.Context, space store.Space, all []store.Agent) ([]v1.Agent, error) {
-		ids := each(all, func(agent store.Agent) uuid.UUID { return agent.ID })
-		open, err := a.store.OpenSessions(ctx, ids)
-		return each(all, func(agent store.Agent) v1.Agent {
-			return v1.Agent{
-				Space: space.Name, Name: agent.Name, DisplayName: agent.DisplayName, Description: agent.Description,
-				Harness: agent.Harness, Instructions: agent.Instructions, Provider: agent.Provider, Model: agent.Model,
-				McpServers: agent.McpServers, A2UI: agent.A2UI, Examples: agent.Examples, Look: agent.Look,
-				OpenSessions: open[agent.ID], Declared: agent.Declared && space.Declared,
-				CreatedAt: agent.CreatedAt, UpdatedAt: agent.UpdatedAt,
-			}
-		}), err
+	shown: func(_ *api, _ context.Context, space store.Space, all []store.Agent) ([]v1.Agent, error) {
+		return each(all, func(agent store.Agent) v1.Agent { return agent.Shown(space) }), nil
 	},
-	listed: func(all []v1.Agent) any { return v1.Agents{Agents: all} },
-	alone: func(a *api, ctx context.Context, agent store.Agent, shown *v1.Agent) error {
-		usage, err := a.store.AgentUsage(ctx, agent.ID)
-		shown.Usage = v1.Usage(usage)
-		return err
-	},
+	listed:  func(all []v1.Agent) any { return v1.Agents{Agents: all} },
 	dropped: func(a *api, ctx context.Context, agent store.Agent) { a.driver.EmptyAgent(ctx, agent.ID) },
 }
 
@@ -74,13 +58,17 @@ func (a *api) agentOf(request v1.Agent, space store.Space, name string, had *sto
 // called returns what clients call the agent.
 func called(agent store.Agent) string { return cmp.Or(agent.DisplayName, agent.Name) }
 
-// agent returns the agent that the path names, if the caller has the role in its
-// space. If there is none now, it returns the one of the name that was deleted
-// last.
-func (a *api) agent(r *http.Request, need role) (store.Agent, error) {
-	space, err := a.spaceAs(r, need)
+// agent returns the agent that the path names, if the caller may talk to it, and what
+// its space gives the caller. If there is none now, it returns the one of the name that
+// was deleted last.
+func (a *api) agent(r *http.Request) (store.Agent, store.Access, error) {
+	space, access, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), talk)
 	if err != nil {
-		return store.Agent{}, err
+		return store.Agent{}, access, err
 	}
-	return a.store.AgentNamed(r.Context(), space.ID, r.PathValue("agent"))
+	agent, err := a.store.AgentNamed(r.Context(), space.ID, r.PathValue("agent"))
+	if err == nil && !access.Uses(agent.ID) {
+		err = store.ErrNotFound
+	}
+	return agent, access, err
 }

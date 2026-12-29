@@ -279,7 +279,7 @@ func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 	for _, binding := range []a2a.TransportProtocol{a2a.TransportProtocolHTTPJSON, a2a.TransportProtocolJSONRPC} {
 		client := b.remoteVia(child, binding, fromSandbox{actor, httpClient.Transport})
 		waits(t, client, saying("", "blocking"), func(result *a2a.Task, err error) {
-			pending, readErr := b.store.NextTurns(t.Context(), 10, 0)
+			pending, readErr := b.store.NextTurns(t.Context(), 10, 0, 0)
 			if !errors.Is(err, a2a.ErrServerError) || codeOf(err) != "delegation_deadlock" || !strings.Contains(err.Error(), "returnImmediately") ||
 				result != nil || readErr != nil || len(pending) != 0 {
 				t.Fatalf("blocking delegation: result %v, error %v, pending %+v, read %v", result, err, pending, readErr)
@@ -300,7 +300,7 @@ func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 	// the other user's place. It runs when the parent returns its own.
 	sent := saying("", "asynchronous")
 	queued := tell(t, remote, sent)
-	if accepted := checkDelegation(t, a, queued, head, head); accepted.ExecutionID != uuid.Nil || accepted.Sender.Subject != "alice" {
+	if accepted := checkDelegation(t, a, queued, head, head); accepted.ExecutionID != uuid.Nil || accepted.Sender.String() != a.whoIs(alice).ID {
 		t.Fatal("wrong queued child", accepted)
 	}
 	// Losing the initial response and changing the wait mode must not
@@ -317,8 +317,8 @@ func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 		t.Fatal("reserved place went to", probe.ID)
 	}
 	probe.Tell("started", started)
-	pending, err := a.store.NextTurns(t.Context(), 10, 0)
-	if err != nil || len(pending) != 1 || pending[0].TurnID.String() != string(queued.ID) || pending[0].Sender.Subject != "alice" {
+	pending, err := a.store.NextTurns(t.Context(), 10, 0, 0)
+	if err != nil || len(pending) != 1 || pending[0].TurnID.String() != string(queued.ID) || pending[0].Sender.String() != a.whoIs(alice).ID {
 		t.Fatalf("pending %+v, %v", pending, err)
 	}
 	running.Tell("finished", finished)
@@ -568,7 +568,7 @@ func overlappingDelegation(t *testing.T, queued bool) {
 	if !queued {
 		return
 	}
-	pending, err := s.store.NextTurns(t.Context(), 10, 0)
+	pending, err := s.store.NextTurns(t.Context(), 10, 0, 0)
 	if err != nil || len(pending) != 1 || pending[0].TurnID.String() != string(child.ID) {
 		t.Fatal("expected just the original child", pending, err)
 	}

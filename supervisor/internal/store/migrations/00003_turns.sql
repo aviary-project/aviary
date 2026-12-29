@@ -11,8 +11,8 @@ create table turns (
     root_turn_id uuid,
     -- How many calls led from the root to this turn.
     depth integer not null default 0,
-    sender_issuer text,
-    sender_subject text,
+    -- The session's owner.
+    sender_id uuid not null,
 
     state text not null,
     -- A2A paginates by the latest visible transition at millisecond precision.
@@ -30,8 +30,7 @@ create table turns (
 
     execution_id uuid,
     cancel_requested_at timestamptz,
-    cancelled_by_issuer text,
-    cancelled_by_subject text,
+    cancelled_by uuid,
     -- A limit that the turn reached asks it to stop, as a person can. The
     -- turn then fails with the limit, unless it completes first.
     limit_reason text,
@@ -118,7 +117,7 @@ create index turns_created_at on turns (created_at);
 create index turns_task_status on turns (session_id, status_changed_at, seq);
 -- Lists what a turn began, and counts what has not ended of a request.
 create index turns_delegated on turns (root_turn_id, ended_at) where root_turn_id is not null;
-create index turns_last_dispatch on turns (sender_issuer, sender_subject, dispatched_awake, dispatched_at desc)
+create index turns_last_dispatch on turns (sender_id, dispatched_awake, dispatched_at desc)
     where dispatched_awake is not null;
 
 -- +goose Down

@@ -1,10 +1,10 @@
 import type * as OAuth from "oauth4webapi";
 import type { Fetch, Platform, Socket } from "../platform/platform.ts";
-import { Api, type Auth } from "./api.ts";
+import { Api, ApiError, type Auth } from "./api.ts";
 
-// Signs a person in to the server with an OpenID Connect identity provider:
-// the authorization code flow with PKCE, as a public client. The server's
-// GET /v1/auth tells whether callers sign in, and with which provider.
+// Signs whoever opens the app in to the server: with an OpenID Connect identity
+// provider, by the authorization code flow with PKCE as a public client, or with a
+// key. The server's GET /v1/auth tells the provider, if the installation has one.
 
 // The person signed out, and did not sign in again.
 export class SignedOut extends Error {
@@ -51,7 +51,7 @@ interface Begun {
 }
 
 // The OpenID Connect library. The app reads it when a sign-in needs it, and
-// does without it where callers do not sign in.
+// does without it where there is no identity provider.
 type Library = typeof OAuth;
 const library = (): Promise<Library> => import("oauth4webapi");
 
@@ -69,13 +69,22 @@ interface Provider {
   };
 }
 
+// The provider with which the app signs people in: that of the client which the
+// server names for command-line tools, or the first that it takes tokens of.
+const issuerOf = ({ issuers, cli }: Auth) =>
+  issuers.find(({ url }) => url === cli?.issuer) ?? issuers[0];
+
 // The names under which the platform holds a sign-in.
+const KEY = "aviary.key";
 const TOKENS = "aviary.tokens";
 const BEGUN = "aviary.signin";
 const SIGNED_OUT = "aviary.signed-out";
 const REFUSED = "aviary.refused";
 
 export class SignIn {
+  // What the installation calls the identity provider with which people sign in, once
+  // the server told, if there is one.
+  provider?: string;
   readonly #platform: Platform;
   readonly #lost: () => void;
   #asked?: Promise<Auth>;
@@ -87,27 +96,36 @@ export class SignIn {
   #attending?: ReturnType<typeof setTimeout>;
   #asking = false;
 
-  // lost is called when the server refuses the person's token and it cannot
-  // be renewed: the person is then no longer signed in.
+  // lost is called when the server refuses the key, or the person's token and it
+  // cannot be renewed: no one is then signed in any more.
   constructor(platform: Platform, lost: () => void) {
     this.#platform = platform;
     this.#lost = lost;
+    // A window that opens takes the key that the browser keeps, but one in which
+    // someone signed in or out does not: it would go on as someone else.
+    const { secrets, settings } = platform;
+    if (![KEY, TOKENS, BEGUN, SIGNED_OUT].some((name) => secrets.read(name))) {
+      secrets.write(KEY, settings.read(KEY));
+    }
   }
 
-  // Whether a person is signed in.
+  // Whether someone signed in here, with the identity provider or a key.
   get signedIn(): boolean {
-    return this.#tokens() !== null;
+    return this.#key() !== null || this.#tokens() !== null;
   }
 
-  // Resolves once requests reach the server as the caller: at once where
-  // callers do not sign in, or where the person has signed in. Otherwise the
-  // person signs in at the identity provider, to come back to the address
-  // back in the app: the app leaves for the provider's page, and this does
-  // not resolve. After a person signed out it rejects with SignedOut, until
-  // begin has them sign in again.
+  // Resolves once requests go to the server as whoever signed in. If no one did, the
+  // person signs in at the identity provider, to come back to the address back in
+  // the app: the app leaves for the provider's page, and this does not resolve.
+  // Where there is no provider it resolves too, and the server tells whether it
+  // takes requests as they come: the app's own server can add a key to them. After
+  // someone signed out it rejects with SignedOut, and after the server refused what
+  // they signed in with, with a SignInError, until they sign in again.
   async ready(back: string): Promise<void> {
-    const auth = await this.#ask();
-    if (auth.issuers.length === 0) return;
+    await this.auth();
+    if (this.#key() !== null) return;
+    // Of a provider that the installation had.
+    if (!this.provider) this.#platform.secrets.write(TOKENS, null);
     const tokens = this.#tokens();
     if (tokens && !expired(tokens)) {
       // A window that was loaded again has the token from before.
@@ -116,14 +134,29 @@ export class SignIn {
     }
     if (tokens && (await this.#renew())) return;
     const secrets = this.#platform.secrets;
-    if (secrets.read(REFUSED)) {
-      secrets.write(REFUSED, null);
-      throw new SignInError(
-        "The server did not take the token of the identity provider.",
-      );
-    }
+    const refused = secrets.read(REFUSED);
+    if (refused) throw new SignInError(refused);
     if (secrets.read(SIGNED_OUT)) throw new SignedOut();
-    return this.begin(back);
+    if (this.provider) return this.begin(back);
+  }
+
+  // Signs in with the key, if the server takes it: for as long as the window, or
+  // with stay for those too that the browser opens later.
+  async withKey(key: string, stay: boolean): Promise<void> {
+    const refused = new SignInError("This key is not valid");
+    // What no header can carry is no key.
+    if (!/^[\x21-\x7e]+$/.test(key)) throw refused;
+    try {
+      await new Api(this.#platform.server, (input, init) =>
+        this.#send(input, init, key),
+      ).me();
+    } catch (error) {
+      throw error instanceof ApiError && error.status === 401 ? refused : error;
+    }
+    const { secrets, settings } = this.#platform;
+    for (const name of [TOKENS, REFUSED, SIGNED_OUT]) secrets.write(name, null);
+    secrets.write(KEY, key);
+    settings.write(KEY, stay ? key : null);
   }
 
   // Has the person sign in at the identity provider, again even if the
@@ -153,6 +186,7 @@ export class SignIn {
     if (again) url.searchParams.set("prompt", "login");
     const secrets = this.#platform.secrets;
     secrets.write(BEGUN, JSON.stringify(begun));
+    secrets.write(REFUSED, null);
     secrets.write(SIGNED_OUT, null);
     this.#platform.leave(url);
     return new Promise<never>(() => {});
@@ -169,6 +203,8 @@ export class SignIn {
   }
 
   async #finish(returned: URLSearchParams): Promise<string> {
+    // Also what to sign in with after this fails depends on it.
+    await this.auth();
     const secrets = this.#platform.secrets;
     const begun = parse<Begun>(secrets.read(BEGUN));
     if (typeof begun?.state !== "string") {
@@ -197,29 +233,44 @@ export class SignIn {
     return /^\/(?!\/)/.test(begun.back) ? begun.back : "/";
   }
 
-  // Forgets the sign-in.
+  // Forgets the sign-in, and the key that the browser keeps for its windows.
   signOut() {
-    this.#platform.secrets.write(TOKENS, null);
-    this.#platform.secrets.write(SIGNED_OUT, "1");
+    const { secrets, settings } = this.#platform;
+    for (const name of [KEY, TOKENS, REFUSED]) secrets.write(name, null);
+    settings.write(KEY, null);
+    secrets.write(SIGNED_OUT, "1");
   }
 
-  // Sends a request to the server as the person who signed in: with their
-  // token, which it renews when it expired or the server refuses it. Where
-  // no one is signed in it sends the request as it is.
+  // Sends a request to the server as whoever signed in: with the key, or with the
+  // person's token, which it renews when it expired or the server refuses it. If no
+  // one is signed in it sends the request as it is.
   readonly fetch: Fetch = async (input, init) => {
+    const { secrets, settings } = this.#platform;
+    const key = this.#key();
+    if (key !== null) {
+      const response = await this.#send(input, init, key);
+      if (response.status === 401 && this.#key() === key) {
+        secrets.write(KEY, null);
+        if (settings.read(KEY) === key) settings.write(KEY, null);
+        secrets.write(REFUSED, "Your key is no longer valid");
+        this.#lost();
+      }
+      return response;
+    }
     let tokens = await this.#fresh();
     if (!tokens) return this.#reach(input, init);
-    let response = await this.#send(input, init, tokens);
+    let response = await this.#send(input, init, tokens.access);
     if (response.status === 401 && (await this.#renew())) {
       tokens = this.#tokens() ?? tokens;
-      response = await this.#send(input, init, tokens);
+      response = await this.#send(input, init, tokens.access);
     }
-    const secrets = this.#platform.secrets;
     if (response.status === 401) {
       // A token that the server never took would be refused again after
-      // another sign-in: ready says so in place of signing in again.
+      // another sign-in: ready says so until the person signs in again.
       secrets.write(TOKENS, null);
-      if (!tokens.taken) secrets.write(REFUSED, "1");
+      if (!tokens.taken) {
+        secrets.write(REFUSED, "The server refused the sign-in");
+      }
       this.#lost();
     } else if (!tokens.taken) {
       // Those of now: they can have been renewed meanwhile, or forgotten.
@@ -233,30 +284,28 @@ export class SignIn {
     return response;
   };
 
-  // Opens a socket to the server as the person who signed in. A socket
-  // has no header for their token, so the token is among the protocols
-  // that the socket offers, as Kubernetes' clients offer theirs. Where no
-  // one is signed in the socket offers only the protocols.
+  // Opens a socket to the server as whoever signed in. A socket has no header
+  // for the key or the token, which is so among the protocols that the socket
+  // offers, as Kubernetes' clients offer theirs. If no one is signed in the socket
+  // offers only the protocols.
   readonly socket = async (
     address: string,
     protocols: string[],
   ): Promise<Socket> => {
-    const tokens = await this.#fresh();
+    const bearer = this.#key() ?? (await this.#fresh())?.access;
     return this.#platform.socket(
       address,
-      tokens
-        ? [...protocols, bearerProtocol + base64url(tokens.access)]
-        : protocols,
+      bearer ? [...protocols, bearerProtocol + base64url(bearer)] : protocols,
     );
   };
 
   #send(
     input: RequestInfo | URL,
     init: RequestInit | undefined,
-    tokens: Tokens,
+    bearer: string,
   ) {
     const headers = new Headers(init?.headers);
-    headers.set("authorization", `Bearer ${tokens.access}`);
+    headers.set("authorization", `Bearer ${bearer}`);
     return this.#reach(input, { ...init, headers });
   }
 
@@ -297,7 +346,7 @@ export class SignIn {
   }
 
   async #renewForWork() {
-    if (!this.signedIn) return;
+    if (!this.#tokens()) return;
     const server = new Api(this.#platform.server, this.fetch);
     this.#asking = true;
     try {
@@ -316,6 +365,10 @@ export class SignIn {
     } finally {
       this.#asking = false;
     }
+  }
+
+  #key(): string | null {
+    return this.#platform.secrets.read(KEY);
   }
 
   #tokens(): Tokens | null {
@@ -342,10 +395,14 @@ export class SignIn {
     if (!this.#asking) this.#attend();
   }
 
-  // How callers sign in, as the server tells. A failure is asked again.
-  #ask(): Promise<Auth> {
+  // How people sign in, as the server tells. A failure is asked again.
+  auth(): Promise<Auth> {
     return (this.#asked ??= new Api(this.#platform.server, this.#reach)
       .auth()
+      .then((auth) => {
+        this.provider = issuerOf(auth)?.name;
+        return auth;
+      })
       .catch((error: unknown) => {
         this.#asked = undefined;
         throw error;
@@ -359,14 +416,13 @@ export class SignIn {
     }));
   }
 
-  // The provider is that of the client which the server names for
-  // command-line tools, or the first that it takes tokens of. The app asks
-  // for the scopes of that client, but not for a token that outlives the
-  // person's session with the provider, unless the platform names it so.
+  // The app asks for the scopes of the client which the server names for
+  // command-line tools, but not for a token that outlives the person's session
+  // with the provider, unless the platform names it so.
   async #discover(): Promise<Provider> {
-    const auth = await this.#ask();
+    const auth = await this.auth();
     const named = await this.#platform.client();
-    const issuer = auth.cli?.issuer ?? auth.issuers[0];
+    const issuer = issuerOf(auth)?.url;
     const id = named.client_id ?? auth.cli?.client_id;
     if (!issuer || !id) {
       throw new SignInError("The server names no client to sign in with.");
@@ -423,7 +479,7 @@ export class SignIn {
         // The person can have signed out meanwhile.
         const now = this.#tokens();
         if (now?.access === tokens.access) this.#keep(granted, now);
-        return this.signedIn;
+        return this.#tokens() !== null;
       } catch (error) {
         // The provider not being reached, or being too busy, leaves the
         // sign-in as it is.

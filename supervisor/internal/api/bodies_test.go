@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
-	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/events/memory"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/store"
@@ -101,7 +100,7 @@ func TestBodyTransfer(t *testing.T) {
 	if err := h.readTurnBody(w, bodyRequest(ctx, turn, ref.ID, 2*ref.End, "")); !errors.Is(err, errBodyGone) || w.Body.Len() > 0 {
 		t.Fatal("read past the end", err, w.Body.Len())
 	}
-	other, _, _, err := st.CreateSession(ctx, agentOf(ctx).ID, uuid.New(), nil, 0, nil, store.Person{}, "")
+	other, _, _, err := st.CreateSession(ctx, agentOf(ctx).ID, uuid.New(), nil, 0, nil, store.Admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,11 +121,11 @@ func TestBodyTransfer(t *testing.T) {
 				if v := recover(); v != http.ErrAbortHandler || response.Body.Len() != read {
 					t.Fatalf("transfer after %s: %v, %d bytes", kind, v, response.Body.Len())
 				}
-				h.callers.People = nil
+				callerOf(ctx).admin = true
 			}()
 			err := h.readTurnBody(firstBatch{response, func() {
 				if kind == "revoke" {
-					h.callers.People = &auth.People{}
+					callerOf(ctx).admin = false
 				} else {
 					cancel()
 				}

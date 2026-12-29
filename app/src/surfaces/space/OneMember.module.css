@@ -1,0 +1,51 @@
+/* The role, whose name is in line with what is above and below it, over what it means. */
+.role {
+  display: grid;
+  justify-items: start;
+
+  & > button {
+    margin: -5px 0 -3px -9px;
+    color: var(--ink-1);
+  }
+
+  & > small {
+    color: var(--ink-3);
+    font: inherit;
+  }
+
+  & > small[role="alert"] {
+    color: var(--red-ink);
+  }
+}
+
+.people {
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+  font: var(--text-row);
+
+  & h3 {
+    margin: 0 0 8px;
+    font: var(--text-row);
+    font-weight: 600;
+  }
+
+  & ul {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  & li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 36px;
+    overflow-wrap: anywhere;
+  }
+
+  & p {
+    margin: 8px 0 0;
+    color: var(--ink-3);
+  }
+}

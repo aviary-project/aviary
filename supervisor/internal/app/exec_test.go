@@ -23,7 +23,7 @@ const execProtocol = "v5.channel.k8s.io"
 func (s *supervisor) opened(session, query string) (*websocket.Conn, error) {
 	s.t.Helper()
 	conn, answer, err := websocket.Dial(context.Background(), s.api+"/v1/sessions/"+session+"/exec?"+query,
-		&websocket.DialOptions{Subprotocols: []string{execProtocol}})
+		&websocket.DialOptions{HTTPClient: httpClient, Subprotocols: []string{execProtocol}})
 	if answer != nil && answer.Body != nil {
 		answer.Body.Close()
 	}
@@ -226,11 +226,12 @@ func TestRefusedCommands(t *testing.T) {
 func TestCommandsWhereCallersSignIn(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	i.allow("default", store.RoleMember, "team-a")
+	i.allow("default", store.RoleUser, "team-a")
+	i.allow("default", store.RoleEditor, "team-a-leads")
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
-	reader := issuer.TokenWith(t, map[string]any{"sub": "max", "groups": []string{"team-a"}})
+	reader := issuer.TokenWith(t, map[string]any{"sub": "max", "groups": []string{"team-a-leads"}})
 	s.createAs(admin, "model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
 	agent := s.createAs(admin, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
 	owning := s.remoteAs(agent, owner)
@@ -278,7 +279,7 @@ func TestCommandsWhereCallersSignIn(t *testing.T) {
 		t.Errorf("an administrator's command: status %d", status)
 	}
 	if status := echoes(nil, offering(reader)); status != http.StatusForbidden {
-		t.Errorf("the command of another member of the space: status %d, want 403", status)
+		t.Errorf("the command of someone who reads the session: status %d, want 403", status)
 	}
 	if status := echoes(nil); status != http.StatusUnauthorized {
 		t.Errorf("a command without a token: status %d, want 401", status)
@@ -293,7 +294,7 @@ func TestCommandsWhereCallersSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.Header.Set("Sec-WebSocket-Protocol", offering(owner))
-	answer, err := httpClient.Do(request)
+	answer, err := (bearing{token: nobody}).RoundTrip(request)
 	if err != nil {
 		t.Fatal(err)
 	}

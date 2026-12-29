@@ -87,6 +87,9 @@ type Config struct {
 	// Retention is how long a session is kept after it opens or receives
 	// a message. Zero disables expiration.
 	Retention time.Duration
+	// AuditRetention is how long the entries of the audit log are kept. Zero
+	// keeps them for good.
+	AuditRetention time.Duration
 	// MaxStartup limits the time from dispatch until the harness is ready for
 	// the message, which includes waking the sandbox on its worker. Zero means
 	// no limit.
@@ -104,13 +107,17 @@ type Config struct {
 	// MaxQueueWait limits the time a turn may be queued before it expires.
 	// Zero means no limit.
 	MaxQueueWait time.Duration
+	// MayStart, unless it is nil, tells whether whoever sent a queued turn may still talk to
+	// its agent as the turn is about to start, which is cancelled otherwise.
+	MayStart func(ctx context.Context, turn store.QueuedTurn) (bool, error)
 	// MaxQueuedTurns limits the number of queued turns, and
-	// MaxQueuedTurnsPerSender those of one signed-in sender, who then also
+	// MaxQueuedTurnsPerSender those of one limited sender, who then also
 	// leaves a part of the queue to others. Zero means no limit.
 	MaxQueuedTurns, MaxQueuedTurnsPerSender int
 	// MaxActiveSessionsPerSender limits the sandboxes that the work of one
-	// signed-in sender keeps on the workers at once. The sender then also
-	// leaves the last place to others. Zero means no limit.
+	// limited sender keeps on the workers at once, unless the sender is a key
+	// with a limit of its own. The sender then also leaves the last place to
+	// others. Zero means no limit.
 	MaxActiveSessionsPerSender int
 	// Storage limits new work by creation rate and retained bytes per sender.
 	Storage store.StorageLimits
@@ -224,6 +231,10 @@ func (d *Driver) Wake() {
 // SandboxAPI is the address covered by the sandbox gateway's credentials.
 func (d *Driver) SandboxAPI() string { return d.config.SandboxAPI }
 
+// MaxActiveSessions returns how many sessions of a sender who has no limit of their
+// own can be at work at once, or zero for any number.
+func (d *Driver) MaxActiveSessions() int { return d.config.MaxActiveSessionsPerSender }
+
 // MaxAgentDepth returns how many agents a chain of agents may hold below the
 // session that a client opened.
 func (d *Driver) MaxAgentDepth() int {
@@ -238,7 +249,7 @@ func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, e
 	}
 	limits := store.Limits{Queued: d.config.MaxQueuedTurns, QueuedPerSender: d.config.MaxQueuedTurnsPerSender}
 	if in.Waiter != uuid.Nil {
-		if limits.Places, limits.PlacesPerSender, err = d.places(ctx, in.Sender, ""); err != nil {
+		if limits.Places, limits.PlacesPerSender, err = d.places(ctx, in.Sender.ID, ""); err != nil {
 			return store.Turn{}, err
 		}
 	}
@@ -247,10 +258,7 @@ func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, e
 		return store.Turn{}, err
 	}
 	d.metrics.Accepted(queued)
-	told := events.SessionTold{Turn: id, Seq: turn.Seq, SenderName: in.Name}
-	if !turn.Sender.IsZero() {
-		told.Sender = &turn.Sender
-	}
+	told := events.SessionTold{Turn: id, Seq: turn.Seq, Sender: *in.Sender.Shown()}
 	// The turn runs without it: a client that follows the session misses it.
 	if err := d.events.TellSession(ctx, turn.SessionID, told); err != nil {
 		slog.ErrorContext(ctx, "tell the session of a turn", "session", turn.SessionID, "turn", id, "error", err)
@@ -277,12 +285,11 @@ func (d *Driver) Refused(err error) {
 	}
 }
 
-// Cancel asks the turn to stop at the request of by, who is named name, or
-// at no one's: a queued turn ends at once, and a dispatched one when its
-// harness has stopped. It returns the turn, and the errors of
-// store.CancelTurn.
-func (d *Driver) Cancel(ctx context.Context, id uuid.UUID, by store.Person, name string) (store.Turn, error) {
-	turn, changed, err := d.store.CancelTurn(ctx, id, by, name)
+// Cancel asks the turn to stop at the request of by, or at no one's if it is
+// uuid.Nil: a queued turn ends at once, and a dispatched one when its harness
+// has stopped. It returns the turn, and the errors of store.CancelTurn.
+func (d *Driver) Cancel(ctx context.Context, id, by uuid.UUID) (store.Turn, error) {
+	turn, changed, err := d.store.CancelTurn(ctx, id, by)
 	if err != nil || !changed {
 		return turn, err
 	}
@@ -332,19 +339,46 @@ func (d *Driver) EmptyAgents(ctx context.Context) {
 // EmptyAgent stops the turns of the deleted agent, and ends its sessions. Those
 // whose turns are still stopping end once EmptyAgents looks again.
 func (d *Driver) EmptyAgent(ctx context.Context, id uuid.UUID) {
-	turns, err := d.store.UnfinishedTurnsOfAgent(ctx, id)
+	d.empty(ctx, "deleted agent", id, d.store.UnfinishedTurnsOfAgent, d.store.EmptyAgent)
+}
+
+// EmptyKeys stops the turns of the revoked keys, and ends their sessions.
+func (d *Driver) EmptyKeys(ctx context.Context) {
+	keys, err := d.store.RevokedKeys(ctx)
 	if err != nil {
-		slog.ErrorContext(ctx, "list the turns of a deleted agent", "agent", id, "error", err)
+		slog.ErrorContext(ctx, "list revoked keys", "error", err)
+		return
+	}
+	for _, id := range keys {
+		if ctx.Err() != nil {
+			return
+		}
+		d.EmptyKey(ctx, id)
+	}
+}
+
+// EmptyKey stops the turns of the revoked key, and ends its sessions, as EmptyAgent does.
+func (d *Driver) EmptyKey(ctx context.Context, id uuid.UUID) {
+	d.empty(ctx, "revoked key", id, d.store.UnfinishedTurnsOfKey, d.store.EmptyKey)
+}
+
+// empty stops the unfinished turns of what is gone, and ends the sessions in which none
+// is left.
+func (d *Driver) empty(ctx context.Context, what string, id uuid.UUID, unfinished func(context.Context, uuid.UUID) ([]uuid.UUID, error),
+	end func(context.Context, uuid.UUID) ([]store.Session, error)) {
+	turns, err := unfinished(ctx, id)
+	if err != nil {
+		slog.ErrorContext(ctx, "list the turns of a "+what, "id", id, "error", err)
 		return
 	}
 	for _, turn := range turns {
-		if _, err := d.Cancel(ctx, turn, store.Person{}, ""); err != nil && !errors.Is(err, store.ErrNotFound) {
-			slog.ErrorContext(ctx, "stop a turn of a deleted agent", "agent", id, "turn", turn, "error", err)
+		if _, err := d.Cancel(ctx, turn, uuid.Nil); err != nil && !errors.Is(err, store.ErrNotFound) {
+			slog.ErrorContext(ctx, "stop a turn of a "+what, "id", id, "turn", turn, "error", err)
 		}
 	}
-	ended, err := d.store.EmptyAgent(ctx, id)
+	ended, err := end(ctx, id)
 	if err != nil {
-		slog.ErrorContext(ctx, "end the sessions of a deleted agent", "agent", id, "error", err)
+		slog.ErrorContext(ctx, "end the sessions of a "+what, "id", id, "error", err)
 		return
 	}
 	for _, session := range ended {
@@ -410,6 +444,7 @@ func (d *Driver) Run(ctx context.Context) {
 	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, d.maintain) })
 	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, func(ctx context.Context) { d.cleanSessions(ctx, nil) }) })
 	loops.Go(func() { every(ctx, d.config.Sweep, d.EmptyAgents) })
+	loops.Go(func() { every(ctx, d.config.Sweep, d.EmptyKeys) })
 	loops.Go(func() {
 		d.sweep(ctx)
 		every(ctx, d.config.Sweep, d.sweep)
@@ -459,6 +494,11 @@ func (d *Driver) maintain(ctx context.Context) {
 	}
 	d.look(ctx)
 	d.prune(ctx)
+	if d.config.AuditRetention > 0 {
+		if err := d.store.ForgetAudit(ctx, d.config.AuditRetention); err != nil {
+			slog.ErrorContext(ctx, "delete old entries of the audit log", "error", err)
+		}
+	}
 }
 
 // sweep takes over dispatched turns that nobody follows and repeats
@@ -537,17 +577,17 @@ func (d *Driver) ended(ctx context.Context, turn store.Turn, writer uuid.UUID) {
 	d.metrics.Ended(harness, turn)
 }
 
-// cancellerOf returns the name of who cancelled the turn, if the turn ended
-// cancelled at someone's request and the store has their name.
-func (d *Driver) cancellerOf(ctx context.Context, turn store.Turn) string {
-	if turn.State != store.TurnCancelled || turn.CancelledBy.IsZero() {
-		return ""
+// cancellerOf returns who cancelled the turn, if the turn ended cancelled at
+// someone's request.
+func (d *Driver) cancellerOf(ctx context.Context, turn store.Turn) store.Principal {
+	if turn.State != store.TurnCancelled {
+		return store.Principal{}
 	}
-	name, err := d.store.Name(ctx, turn.CancelledBy)
+	found, err := d.store.Principals(ctx, turn.CancelledBy)
 	if err != nil {
-		slog.ErrorContext(ctx, "read the name of who cancelled a turn", "turn", turn.ID, "error", err)
+		slog.ErrorContext(ctx, "read who cancelled a turn", "turn", turn.ID, "error", err)
 	}
-	return name
+	return found[turn.CancelledBy]
 }
 
 // poke signals told without blocking. A pending signal covers this one.

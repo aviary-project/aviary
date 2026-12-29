@@ -40,7 +40,7 @@ var secrets = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 
 // followed are the resources that Supervisors follow, with their kinds.
 var followed = map[schema.GroupVersionResource]string{
-	spaces.Resource: "Space", spaces.AccessRules: "AccessRule", spaces.SecretStores: "SecretStore",
+	spaces.Resource: "Space", spaces.Members: "Member", spaces.SecretStores: "SecretStore",
 	spaces.ModelProviders: "ModelProvider", spaces.McpServers: "MCPServer", spaces.Agents: "Agent",
 }
 

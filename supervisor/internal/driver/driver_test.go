@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/events/eventstest"
 	memorylog "aviary/supervisor/internal/events/memory"
@@ -127,24 +128,33 @@ func (i *installation) session(agent store.Agent) *store.Session {
 	storetest.Put(i.t, i.store, store.LockedSpace.PutProvider, store.Provider{Space: i.space, Name: "models", URL: "https://models.example.com/v1/"})
 	agent.Space, agent.Name, agent.Harness, agent.Provider, agent.Model = i.space, "agent-"+strings.ToLower(rand.Text()), "opencode", "models", "a-model"
 	made := storetest.Put(i.t, i.store, store.LockedSpace.PutAgent, agent)
-	return &store.Session{AgentID: made.ID}
+	return &store.Session{AgentID: made.ID, Owner: store.Admin.ID}
+}
+
+// principal returns the person of the name, or else store.Admin.
+func (i *installation) principal(name string) store.Principal {
+	i.t.Helper()
+	if name == "" {
+		return store.Admin
+	}
+	return storetest.Person(i.t, i.store, name)
 }
 
 // idle returns a session of a new agent that has begun and has no unfinished
 // turn: its first message was cancelled in the queue.
 func (i *installation) idle() *store.Session {
 	i.t.Helper()
-	return i.idleAs(store.Person{})
+	return i.idleAs(store.Admin.ID)
 }
 
-func (i *installation) idleAs(owner store.Person) *store.Session {
+func (i *installation) idleAs(owner uuid.UUID) *store.Session {
 	i.t.Helper()
 	session := i.session(store.Agent{})
-	begun, turn, _, err := i.store.CreateSession(ctx, session.AgentID, uuid.New(), nil, 0, nil, owner, "")
+	begun, turn, _, err := i.store.CreateSession(ctx, session.AgentID, uuid.New(), nil, 0, nil, owner)
 	if err != nil {
 		i.t.Fatal(err)
 	}
-	if _, _, err := i.store.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+	if _, _, err := i.store.CancelTurn(ctx, turn.ID, uuid.Nil); err != nil {
 		i.t.Fatal(err)
 	}
 	return &begun
@@ -169,7 +179,7 @@ func sent(text string) json.RawMessage {
 // of a session that has not begun.
 func (i *installation) send(driver *Driver, session *store.Session, text string) store.Turn {
 	i.t.Helper()
-	turn, err := driver.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent(text), Sender: session.Owner})
+	turn, err := driver.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent(text), Sender: store.Principal{ID: session.Owner}})
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -639,7 +649,7 @@ func TestATurnWithAnEventTooLargeIsGivenUp(t *testing.T) {
 // cancel cancels the turn as the API does, with or without announcing it.
 func (i *installation) cancel(turn uuid.UUID, announce bool) {
 	i.t.Helper()
-	if _, _, err := i.store.CancelTurn(ctx, turn, store.Person{}, ""); err != nil {
+	if _, _, err := i.store.CancelTurn(ctx, turn, uuid.Nil); err != nil {
 		i.t.Fatal(err)
 	}
 	if announce {
@@ -1404,10 +1414,10 @@ func (i *installation) claim(d *Driver, id uuid.UUID) *run {
 // follow lets a test interleave runner events and reads of the same turn.
 func (i *installation) follow(log events.Log) (*Driver, *run) {
 	i.t.Helper()
-	return i.followAs(log, store.Person{})
+	return i.followAs(log, store.Admin.ID)
 }
 
-func (i *installation) followAs(log events.Log, owner store.Person) (*Driver, *run) {
+func (i *installation) followAs(log events.Log, owner uuid.UUID) (*Driver, *run) {
 	i.t.Helper()
 	d := New(i.config, i.service, i.store, events.New(log, time.Hour), metrics.New(nil))
 	session := i.session(store.Agent{})
@@ -1422,10 +1432,7 @@ func (i *installation) followAs(log events.Log, owner store.Person) (*Driver, *r
 func (i *installation) answer(id uuid.UUID, request string, reply json.RawMessage) {
 	i.t.Helper()
 	message, _ := json.Marshal(map[string]string{"messageId": uuid.NewString()})
-	answer := turnrecord.Answer{Reply: reply, Message: message}
-	if sender := i.turn(id).Sender; !sender.IsZero() {
-		answer.By = &turnrecord.Person{Issuer: sender.Issuer, Subject: sender.Subject}
-	}
+	answer := turnrecord.Answer{Reply: reply, Message: message, By: &v1.Principal{ID: i.turn(id).Sender.String()}}
 	if reply == nil {
 		answer.OptionID = "once"
 	}
@@ -1587,7 +1594,7 @@ func TestRetentionAfterANewMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := i.send(driver, &session, "go on")
-	if _, err := driver.Cancel(ctx, next.ID, store.Person{}, ""); err != nil {
+	if _, err := driver.Cancel(ctx, next.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	driver.compare(ctx, listed)
@@ -1636,7 +1643,7 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	if reason := i.sessionOf(session.ID).EndReason; reason != store.EndExpired {
 		t.Errorf("end reason of the session = %q, want expired", reason)
 	}
-	if _, err := driver.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent("once more"), Sender: store.Person{}}); !errors.Is(err, store.ErrSessionEnded) {
+	if _, err := driver.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent("once more"), Sender: store.Admin}); !errors.Is(err, store.ErrSessionEnded) {
 		t.Errorf("Accept on an ended session = %v, want ErrSessionEnded", err)
 	}
 	if len(i.service.Given()) != 2 {
@@ -1857,7 +1864,7 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 	agent := storetest.Put(t, i.store, store.LockedSpace.PutAgent, store.Agent{
 		Space: i.space, Name: "agent", Harness: "opencode", Provider: "gateway", Model: "a-model", McpServers: servers,
 	})
-	i.send(driver, &store.Session{AgentID: agent.ID}, "hello")
+	i.send(driver, &store.Session{AgentID: agent.ID, Owner: store.Admin.ID}, "hello")
 	given := i.service.Turn(t)
 	var named []string
 	for _, server := range given.McpServers {
@@ -2396,14 +2403,14 @@ func TestCancel(t *testing.T) {
 	given.Tell("started", started)
 	queued := i.send(driver, i.session(store.Agent{}), "second")
 
-	cancelled, err := driver.Cancel(ctx, queued.ID, store.Person{}, "")
+	cancelled, err := driver.Cancel(ctx, queued.ID, uuid.Nil)
 	if err != nil || cancelled.State != store.TurnCancelled || cancelled.EndedAt == nil {
 		t.Errorf("Cancel of a queued turn = %+v, %v", cancelled, err)
 	}
 	if told := i.told(queued.ID); len(told) != 0 || i.turn(queued.ID).State != store.TurnCancelled {
 		t.Errorf("events of the cancelled turn = %v", told)
 	}
-	asked, err := driver.Cancel(ctx, running.ID, store.Person{}, "")
+	asked, err := driver.Cancel(ctx, running.ID, uuid.Nil)
 	if err != nil || asked.State != store.TurnRunning || asked.CancelRequestedAt == nil {
 		t.Errorf("Cancel of a running turn = %+v, %v", asked, err)
 	}
@@ -2413,10 +2420,10 @@ func TestCancel(t *testing.T) {
 		t.Errorf("ended turn = %+v", ended)
 	}
 	// Cancelling a turn that has ended changes nothing.
-	if again, err := driver.Cancel(ctx, running.ID, store.Person{}, ""); err != nil || again.State != store.TurnCancelled {
+	if again, err := driver.Cancel(ctx, running.ID, uuid.Nil); err != nil || again.State != store.TurnCancelled {
 		t.Errorf("Cancel of an ended turn = %+v, %v", again, err)
 	}
-	if _, err := driver.Cancel(ctx, uuid.New(), store.Person{}, ""); !errors.Is(err, store.ErrNotFound) {
+	if _, err := driver.Cancel(ctx, uuid.New(), uuid.Nil); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("Cancel of no turn: %v, want ErrNotFound", err)
 	}
 }

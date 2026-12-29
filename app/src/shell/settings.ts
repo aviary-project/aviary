@@ -20,8 +20,7 @@ export interface Settings {
   font: "pretendard" | "system";
   // How large the text is.
   size: "small" | "medium" | "large";
-  // Whose sessions the list has, where callers sign in: the person's own,
-  // or everyone's.
+  // Whose sessions the list has: the person's own, or everyone's.
   sessions: "mine" | "all";
   // Whether the list has the sessions that agents opened. Those that wait for
   // the person are there in any case.

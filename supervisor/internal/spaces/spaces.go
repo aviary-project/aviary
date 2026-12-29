@@ -86,13 +86,12 @@ func (r *Registry) Create(ctx context.Context, name string) (store.Space, bool, 
 	var space store.Space
 	var created bool
 	err := r.store.LockSpace(ctx, name, func(ctx context.Context, locked store.LockedSpace) (err error) {
-		space, created, err = create(ctx, locked, name, false)
+		space, created, err = create(ctx, locked, name, false, nil)
 		return err
 	})
 	if err != nil || !created {
 		return space, false, err
 	}
-	slog.InfoContext(ctx, "space created", "space", name, "atespace", space.Atespace)
 	if err := r.atespaces.CreateAtespace(ctx, space.Atespace); err != nil {
 		// The next look creates it.
 		slog.WarnContext(ctx, "create the atespace of a space", "space", name, "error", err)
@@ -115,7 +114,6 @@ func (r *Registry) Delete(ctx context.Context, name string) error {
 		return locked.Delete(ctx, space.ID)
 	})
 	if err == nil {
-		slog.InfoContext(ctx, "space deleted", "space", name)
 		r.wake()
 	}
 	return err
@@ -128,7 +126,7 @@ func named(name string) bool {
 
 // create returns the space of the locked name, and creates it unless there is
 // one.
-func create(ctx context.Context, locked store.LockedSpace, name string, declared bool) (store.Space, bool, error) {
+func create(ctx context.Context, locked store.LockedSpace, name string, declared bool, editable []string) (store.Space, bool, error) {
 	space, err := locked.Space(ctx)
 	if !errors.Is(err, store.ErrNotFound) {
 		return space, false, err
@@ -136,7 +134,7 @@ func create(ctx context.Context, locked store.LockedSpace, name string, declared
 	// A space's atespace is never used again, since a request that Substrate
 	// authorized for an atespace that was deleted could act on a new one of the
 	// same name.
-	space, err = locked.Create(ctx, name+"-"+suffix(), declared)
+	space, err = locked.Create(ctx, name+"-"+suffix(), declared, editable)
 	return space, err == nil, err
 }
 

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -11,16 +12,21 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+
+	v1 "aviary/api/v1"
 )
 
 // Issuer is an identity provider whose tokens people and services call the
 // API with.
 type Issuer struct {
+	// Name is what clients call the provider: its host if it is empty.
+	Name string `json:"name,omitempty"`
 	// URL is where the issuer publishes its discovery document, and names
 	// the issuer in its tokens.
 	URL string `json:"url"`
@@ -30,24 +36,38 @@ type Issuer struct {
 	// CABundle, if not empty, holds the certificates in PEM that sign the
 	// issuer's, in place of the public authorities.
 	CABundle string `json:"caBundle,omitempty"`
+	Claims   Claims `json:"claims,omitzero"`
+	// Prefix begins the names of the provider's users and groups here, so that they
+	// are not taken for those of another.
+	Prefix string `json:"prefix,omitempty"`
+	// Replaces, if not empty, is the URL of the issuer in whose place this one is.
+	// Who comes from this one is whoever had their user name at that one.
+	Replaces string `json:"replaces,omitempty"`
 }
 
-// Rule matches a caller whose token has the claim with one of the values. The
-// claim is named as in the token, or by its dotted path if it is nested, such
-// as realm_access.roles, and is a string or a list of strings.
-type Rule struct {
-	Claim  string   `json:"claim"`
-	Values []string `json:"values"`
+// Claims are the claims of an issuer's tokens that tell a person's user name, the
+// name that clients show, and the person's groups. Each is named as in the token,
+// or by its dotted path if it is nested, such as realm_access.roles. An empty one
+// is preferred_username, name or groups.
+type Claims struct {
+	Username string `json:"username,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Groups   string `json:"groups,omitempty"`
 }
 
 // Caller is a person or a service that calls the API with a token of one of
-// the installation's issuers: Token, from Issued, which is zero if the token
-// does not tell, until Expiry.
+// the installation's issuers.
 type Caller struct {
 	Issuer, Subject string
-	Token           string
-	Issued, Expiry  time.Time
-	claims          map[string]any
+	// Username and Groups are the caller's user name, in lowercase, and groups at the
+	// provider, and Name is what clients show. A caller without a user name has the
+	// subject for one.
+	Username, Name string
+	Groups         []string
+	// Token is from Issued, which is zero if it does not tell, until Expiry.
+	Token          string
+	Issued, Expiry time.Time
+	provider       Issuer
 }
 
 // IssuedBefore reports whether the caller's token was issued before the
@@ -56,31 +76,54 @@ func (c Caller) IssuedBefore(other Caller) bool {
 	return !c.Issued.IsZero() && c.Issued.Before(other.Issued)
 }
 
-// Matches reports whether one of the rules matches the caller.
-func (c Caller) Matches(rules []Rule) bool {
-	for _, rule := range rules {
-		for _, value := range c.strings(rule.Claim) {
-			if slices.Contains(rule.Values, value) {
-				return true
-			}
+// ForAudience reports whether the caller's token names an audience that the installation
+// asks for, and not just any application of the provider.
+func (c Caller) ForAudience() bool { return len(c.provider.Audiences) > 0 }
+
+// User returns the caller's user name with the prefix of the provider, in lowercase.
+func (c Caller) User() string { return strings.ToLower(c.provider.Prefix) + c.Username }
+
+// Names returns the names of the members that are the caller: its user name after
+// v1.Users, and each of its groups after v1.Groups.
+func (c Caller) Names() []string {
+	names := make([]string, 0, 1+len(c.Groups))
+	names = append(names, v1.Users+c.User())
+	for _, group := range c.Groups {
+		names = append(names, v1.Groups+c.provider.Prefix+group)
+	}
+	return names
+}
+
+// Replaces returns the URL of the issuer in whose place the caller's is, or "".
+func (c Caller) Replaces() string { return c.provider.Replaces }
+
+// read has the caller be the one that the claims of its token tell.
+func (c *Caller) read(claims map[string]any) error {
+	of := c.provider.Claims
+	username := cmp.Or(of.Username, "preferred_username")
+	if username == "email" {
+		// Anyone may claim an address that no one has verified.
+		if verified := valuesOf(claims, "email_verified"); len(verified) > 0 && verified[0] != "true" {
+			return errors.New("the token's email is not verified")
 		}
 	}
-	return false
-}
-
-// Name returns the caller's name as the claim tells it, named as a rule
-// names one, or "" if the claim holds no string.
-func (c Caller) Name(claim string) string {
-	if values := c.strings(claim); len(values) > 0 {
-		return values[0]
+	first := func(claim string) string {
+		if values := valuesOf(claims, claim); len(values) > 0 {
+			return strings.TrimSpace(values[0])
+		}
+		return ""
 	}
-	return ""
+	given := cmp.Or(first(username), c.Subject)
+	c.Username, c.Name = strings.ToLower(given), cmp.Or(first(cmp.Or(of.Name, "name")), given)
+	c.Groups = slices.DeleteFunc(valuesOf(claims, cmp.Or(of.Groups, "groups")), func(group string) bool { return group == "" })
+	return nil
 }
 
-// strings returns the values of the claim that are strings.
-func (c Caller) strings(name string) []string {
-	var value any = c.claims
-	if found, ok := c.claims[name]; ok {
+// valuesOf returns the values of the claim that are texts, without the characters
+// that no text in the database can have, or whether it is true.
+func valuesOf(claims map[string]any, name string) []string {
+	var value any = claims
+	if found, ok := claims[name]; ok {
 		value = found
 	} else {
 		for _, step := range strings.Split(name, ".") {
@@ -89,13 +132,15 @@ func (c Caller) strings(name string) []string {
 		}
 	}
 	switch value := value.(type) {
+	case bool:
+		return []string{strconv.FormatBool(value)}
 	case string:
-		return []string{value}
+		return []string{strings.ReplaceAll(value, "\x00", "")}
 	case []any:
 		var all []string
 		for _, one := range value {
 			if one, ok := one.(string); ok {
-				all = append(all, one)
+				all = append(all, strings.ReplaceAll(one, "\x00", ""))
 			}
 		}
 		return all
@@ -127,9 +172,17 @@ func NewPeople(issuers []Issuer) (*People, error) {
 		if err != nil || (at.Scheme != "https" && at.Scheme != "http") || at.Host == "" || at.RawQuery != "" || at.Fragment != "" {
 			return nil, fmt.Errorf("issuer %q is not an http or https URL", given.URL)
 		}
-		if _, taken := p.issuers[given.URL]; taken {
-			return nil, fmt.Errorf("issuer %s is given twice", given.URL)
+		for _, other := range p.issuers {
+			theirs, its := strings.ToLower(other.Prefix), strings.ToLower(given.Prefix)
+			switch {
+			case other.URL == given.URL:
+				return nil, fmt.Errorf("issuer %s is given twice", given.URL)
+			case theirs == its, theirs != "" && its != "" && (strings.HasPrefix(theirs, its) || strings.HasPrefix(its, theirs)):
+				// One could name its users and groups as the other does.
+				return nil, fmt.Errorf("the issuers %s and %s need prefixes of their own, of which none begins the other: only one can do without", other.URL, given.URL)
+			}
 		}
+		given.Name = cmp.Or(given.Name, at.Host)
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		if given.CABundle != "" {
 			roots := x509.NewCertPool()
@@ -183,7 +236,32 @@ func (p *People) Caller(ctx context.Context, token string) (Caller, error) {
 	if verified.Subject == "" {
 		return Caller{}, errors.New("the token has no subject")
 	}
-	return Caller{Issuer: verified.Issuer, Subject: verified.Subject, Token: token, Issued: verified.IssuedAt, Expiry: verified.Expiry, claims: claims}, nil
+	caller := Caller{Issuer: verified.Issuer, Subject: verified.Subject, Token: token, Issued: verified.IssuedAt, Expiry: verified.Expiry, provider: is.Issuer}
+	return caller, caller.read(claims)
+}
+
+// At returns the caller, who signed in earlier with one of the issuers, with the names
+// that the issuer's users and groups have here by now.
+func (p *People) At(caller Caller) Caller {
+	if is, found := p.issuers[caller.Issuer]; found {
+		caller.provider = is.Issuer
+	}
+	return caller
+}
+
+// Known is a user name as an issuer has it.
+type Known struct{ Issuer, Name string }
+
+// Known returns what a user name of this installation, in lowercase, can be at the
+// issuers.
+func (p *People) Known(name string) []Known {
+	var known []Known
+	for _, is := range p.issuers {
+		if there, found := strings.CutPrefix(name, strings.ToLower(is.Prefix)); found && there != "" {
+			known = append(known, Known{is.URL, there})
+		}
+	}
+	return known
 }
 
 // verifierFor returns the issuer's verifier, which it makes from the issuer's

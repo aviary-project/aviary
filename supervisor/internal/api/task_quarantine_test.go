@@ -107,7 +107,7 @@ func TestTaskQuarantineCommit(t *testing.T) {
 				case <-time.After(time.Millisecond):
 				}
 			}
-			_, other, _, err := st.CreateSession(ctx, agentOf(ctx).ID, uuid.New(), nil, 0, nil, store.Person{}, "")
+			_, other, _, err := st.CreateSession(ctx, agentOf(ctx).ID, uuid.New(), nil, 0, nil, store.Admin.ID)
 			if err != nil || !other.StatusChangedAt.After(*before.Status.Timestamp) || !other.StatusChangedAt.Before(deadline) {
 				t.Fatal(other, err)
 			}
@@ -256,7 +256,7 @@ func TestTaskQuarantineTime(t *testing.T) {
 			}
 			// Place a second task strictly between stopping and quarantine.
 			<-time.After(time.Until(cutoff))
-			queued, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Person{}, "", 0)
+			queued, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Admin.ID, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -268,7 +268,7 @@ func TestTaskQuarantineTime(t *testing.T) {
 			} else {
 				// The deadline passes after selection, before the bodies are read.
 				page, err := st.History(ctx, turn.SessionID, store.HistoryQuery{
-					Tasks: &store.TaskList{AgentID: agentOf(ctx).ID, States: []string{store.TurnRunning}},
+					Tasks: &store.TaskList{Viewer: store.Viewer{Everyone: true}, AgentID: agentOf(ctx).ID, States: []string{store.TurnRunning}},
 					Limit: 1, Admit: func(int) error {
 						if !time.Now().Before(until) {
 							t.Fatal("deadline already passed before selection")

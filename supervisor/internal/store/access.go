@@ -52,8 +52,7 @@ type access struct {
 
 // source is whose requests share the places evenly.
 type source struct {
-	person  Person
-	sandbox uuid.UUID
+	principal, sandbox uuid.UUID
 }
 
 func newAccess(n int64) access {
@@ -65,8 +64,8 @@ func newAccess(n int64) access {
 	}
 }
 
-// A sandbox can ask for any number of things at once. Beyond this it is
-// refused with capacity.ErrBusy.
+// A sandbox can ask for any number of things at once, and so can those who are not
+// known yet. Beyond this they are refused with capacity.ErrBusy.
 const (
 	accessLine = 1024
 	accessWait = 2 * time.Second
@@ -81,19 +80,30 @@ type request struct {
 	reserve bool
 }
 
-// ByPerson returns a context for a request of the person. What it does in the
-// database waits for its turn and is not refused: the API limits how many
-// requests there are. since tells from when on the request is in line. If
-// that were each time that it uses the database, what needs one use, such as
-// a stream that looks for changes, would crowd out what needs ten.
-func ByPerson(ctx context.Context, who Person, since func() time.Time) context.Context {
-	return context.WithValue(ctx, requestKey{}, request{source: source{person: who}, since: since})
+// ByPrincipal returns a context for a request of the principal, or of uuid.Nil
+// for one that has no share of its own. What it does in the database waits for
+// its turn and is not refused: the API limits how many requests there are.
+// since tells from when on the request is in line. If that were each time that
+// it uses the database, what needs one use, such as a stream that looks for
+// changes, would crowd out what needs ten.
+func ByPrincipal(ctx context.Context, principal uuid.UUID, since func() time.Time) context.Context {
+	return context.WithValue(ctx, requestKey{}, request{source: source{principal: principal}, since: since})
 }
 
 // BySandbox returns a context for a request of the session's sandbox, before
 // the running turn's sender is known.
 func BySandbox(ctx context.Context, session uuid.UUID) context.Context {
 	return context.WithValue(ctx, requestKey{}, request{source: source{sandbox: session}, since: time.Now})
+}
+
+// unknown is as whose request the database is asked who has a key.
+var unknown = source{principal: uuid.Max}
+
+// ByUnknown returns a context for a request whose caller is still to be looked up by what
+// it calls with, which can be anything. All of them share as one caller does, so that they
+// do not keep the others from the database, and can be refused.
+func ByUnknown(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requestKey{}, request{source: unknown, since: time.Now})
 }
 
 // WithReserve lets the request use the place that others leave free. Only
@@ -121,7 +131,7 @@ func (a access) enter(ctx context.Context) (func(), error) {
 		return func() {}, nil
 	}
 	wait := capacity.Forever
-	if by.sandbox != uuid.Nil {
+	if by.sandbox != uuid.Nil || by.source == unknown {
 		wait = accessWait
 	}
 	since, ordinary := by.since(), func() {}

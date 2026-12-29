@@ -9,7 +9,7 @@ import { again } from "./events.ts";
 import { view } from "./sight.ts";
 import { Talk } from "./talk.ts";
 import { after, ended } from "./turn.ts";
-import { agentPath, type Turn } from "./api.ts";
+import { agentPath, type Principal, type Turn } from "./api.ts";
 
 const server = "http://example.invalid";
 
@@ -24,9 +24,9 @@ const send: typeof fetch = (input, init) => {
 const session = sessions.find((other) => other.title === "Fizz buzz in Go")!;
 
 // Someone else who sends to the session, from another client.
-const other = {
-  issuer: "https://idp.example.invalid",
-  subject: "0e7a4c12-5b9d-4f60-8a31-000000000000",
+const other: Principal = {
+  id: "0e7a4c12-5b9d-4f60-8a31-000000000000",
+  kind: "person",
   name: "Jiwoo Han",
 };
 
@@ -172,7 +172,7 @@ test("a turn is what its events have told so far", () => {
   // What the app does not know leaves the turn as it is.
   expect(after(turn, { type: "turn.weighed", data: {} }, "t")).toBe(turn);
   // Who stopped a turn.
-  const by = { issuer: "idp", subject: "jiwoo", name: "Jiwoo Han" };
+  const by = { id: "jiwoo", kind: "person", name: "Jiwoo Han" } as const;
   expect(
     after(turn, { type: "turn.cancelled", data: { by } }, "t"),
   ).toMatchObject({ state: "cancelled", cancelled_by: by });
@@ -801,7 +801,10 @@ test.each(["HTTP", "stream", "running", "queue", "lost", "empty", "read"])(
       expect(asked).toEqual(["message:stream"]);
     } else {
       if (failure === "read")
-        await expect(stream.next()).rejects.toThrow(task.id);
+        await expect(stream.next()).rejects.toMatchObject({
+          message: expect.stringMatching(/check/i),
+          cause: { taskId: task.id },
+        });
       else
         expect(await stream.next()).toMatchObject({
           value: {

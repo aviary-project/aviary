@@ -131,7 +131,7 @@ export function TurnIndex({
               <input
                 ref={field}
                 type="search"
-                placeholder="Search requests, replies or #12"
+                placeholder="Search or #12"
                 aria-label="Find a request, reply or turn number"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
@@ -150,11 +150,7 @@ export function TurnIndex({
                 <span>
                   {results.length} {results.length === 1 ? "turn" : "turns"}
                 </span>
-                {previews
-                  ? "Loaded messages and previews only"
-                  : more
-                    ? "Loaded messages only"
-                    : "Requests and replies"}
+                {(previews || more) && "Loaded so far"}
               </p>
             )}
             <div
@@ -217,11 +213,9 @@ export function TurnIndex({
               })}
               {!results.length && (
                 <p className={styles.empty}>
-                  {previews && !byNumber
-                    ? "No matches in loaded messages and previews"
-                    : more
-                      ? "No matches in loaded turns"
-                      : "No matching turns"}
+                  {(previews && !byNumber) || more
+                    ? "No matches so far"
+                    : "No matches"}
                 </p>
               )}
               {more && (
@@ -238,7 +232,7 @@ export function TurnIndex({
                   }}
                 >
                   {loading
-                    ? "Loading earlier turns…"
+                    ? "Loading…"
                     : failed
                       ? "Couldn’t load earlier turns · Retry"
                       : "Load earlier turns"}

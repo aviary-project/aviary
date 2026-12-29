@@ -8,21 +8,19 @@ metadata:
 spec: {}
 ---
 apiVersion: aviary.io/v1alpha1
-kind: AccessRule
+kind: Member
 metadata:
-  name: editors
+  name: platform-users
   namespace: default
 spec:
   role: Editor
-  claim: groups
-  values: [platform-users]
+  group: platform-users
 ---
 apiVersion: aviary.io/v1alpha1
-kind: AccessRule
+kind: Member
 metadata:
-  name: members
+  name: team-a
   namespace: default
 spec:
-  role: Member
-  claim: groups
-  values: [team-a]
+  role: User
+  group: team-a

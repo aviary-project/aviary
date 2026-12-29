@@ -14,8 +14,8 @@ its own. An installation begins without a space.
 aviary spaces create team-a
 ```
 
-Where callers [sign in](./sign-in.md#roles), only administrators create
-spaces, and then say [who uses them](#who-uses-a-space).
+Only [administrators](./sign-in.md#roles) create spaces, and then say
+[who uses them](#who-uses-a-space).
 
 ## Declaring a space
 
@@ -88,7 +88,7 @@ what has its name, an agent with its conversations unless its harness is
 another.
 
 Kubernetes RBAC decides who may declare what, not Aviary: a platform team can
-keep Spaces and AccessRules to itself, and let a team declare the rest in its
+keep Spaces and Members to itself, and let a team declare the rest in its
 own namespace. Whoever may create a Space in a namespace can take over the
 space of the namespace's name, if one was created by hand, with its
 conversations, so give that only to the installation's administrators.
@@ -101,7 +101,7 @@ stores, providers and MCP servers:
 
 ```yaml
 spec:
-  editable: [Agent]
+  editable: [Agent, Key]
 ```
 
 `editable: []` leaves nothing to change by hand. Without the field, or with
@@ -109,6 +109,10 @@ nothing after its colon, people may change all.
 
 What was registered by hand before stays in use. `ContentReady` names it until
 a resource declares it, or until you make its kind editable and delete it.
+
+No resource declares a [key](./sign-in.md#keys-of-a-space), so leaving out `Key`
+locks the space's keys. Those that it has go on working, and its owners can still
+revoke them, but nobody makes, changes or rotates one.
 
 To have only resources change a whole installation, put `editable: []` in every
 Space and set `spaces.editable` to `false`. Nobody then creates or deletes a
@@ -143,32 +147,41 @@ Secret that changes takes effect within 30 seconds.
 
 ## Who uses a space
 
-Where callers [sign in](./sign-in.md#roles), a space's access rules name its
-editors and members by the claims of their tokens. Administrators name the
-editors, and those the members:
+A space's members are the users and groups who
+[sign in](./sign-in.md#roles), each with a role in the space. Administrators
+give a new space its first owner, and its owners decide on the others:
 
 ```bash
-aviary --space team-a access-rules create leads --role editor --claim groups --value team-a-leads
-aviary --space team-a access-rules create team --role member --claim groups --value team-a
+aviary --space team-a members create groups/team-a-leads --role owner
+aviary --space team-a members create groups/team-a --role user
+aviary --space team-a members create users/ada.kim --role editor
 ```
 
-`AccessRule` resources declare the rules of a declared space, in its
-namespace:
+A user added this way is one person. If the identity provider later gives the
+user name to someone else, they do not get the role. Only an administrator
+removes the last owner of a space.
+
+Changes apply to the next request. Open streams and terminals end within a
+minute. A turn that is running goes on, and a message that waits is cancelled when
+its turn comes. If someone leaves a group at the identity provider, Aviary learns
+it from their next token.
+
+`Member` resources declare the members of a declared space, in its namespace:
 
 ```yaml
 apiVersion: aviary.io/v1alpha1
-kind: AccessRule
+kind: Member
 metadata:
   name: leads
   namespace: team-a
 spec:
-  role: Editor
-  claim: groups
-  values: [team-a-leads]
+  role: Owner
+  group: team-a-leads
 ```
 
-Changes apply to the next request. Whoever can create an AccessRule in the
-namespace of a declared space can make themselves its editor.
+A user whom a resource names is whoever has the user name at the time.
+Whoever can create a Member in the namespace of a declared space can make
+themselves its owner.
 
 ## Secret stores
 
@@ -210,7 +223,8 @@ MCP servers that it uses, and its turns look them up in its space.
 `aviary spaces delete` deletes a space, and deleting its Space or its
 namespace deletes a declared one. Everything in it goes: the Supervisors
 cancel the running turns, end the sessions and delete their sandboxes,
-delete the agents, providers and MCP servers, and then delete the atespace.
+delete the agents, providers and MCP servers, revoke the keys, and then delete
+the atespace.
 This cannot be undone.
 
 In a new cluster that continues with the database of another, the spaces

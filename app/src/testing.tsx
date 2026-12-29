@@ -3,6 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import { App } from "./App.tsx";
+import type { Me } from "./client/api.ts";
 import { exampleFetch } from "./example/fetch.ts";
 import { accessToken, approve } from "./example/provider.ts";
 import { exampleShell } from "./example/shell.ts";
@@ -128,14 +129,35 @@ export const cells = (row: HTMLElement) =>
     .getAllByRole("cell")
     .map((cell) => cell.textContent);
 
-// The example installation, as one whose callers do not sign in.
-export const openToAnyone: Fetch = async (input, init) => {
-  const { pathname } = new URL(String(input));
-  if (pathname === "/v1/auth") return Response.json({ issuers: [] });
-  if (pathname === "/v1/me") {
-    return Response.json({ kind: "anyone", admin: true });
-  }
-  const headers = new Headers(init?.headers);
-  headers.set("authorization", `Bearer ${accessToken}`);
-  return exampleFetch(input, { ...init, headers });
+// Who calls with a master key.
+export const admin: Me = {
+  id: "00000000-0000-0000-0000-000000000001",
+  kind: "admin",
+  name: "Administrator",
+  admin: true,
 };
+
+export const masterKey = "avm_the-example-installation";
+
+// The example installation, as one that takes the master key too. Without an
+// identity provider it takes nothing else, but the app's server can have the key,
+// and adds it to requests that come without a credential.
+export const keyed =
+  ({ provider = false, added = false } = {}): Fetch =>
+  async (input, init) => {
+    const { pathname } = new URL(String(input), "http://example.invalid");
+    if (pathname === "/v1/auth" && !provider) {
+      return Response.json({ issuers: [] });
+    }
+    const headers = new Headers(init?.headers);
+    const given = headers.get("authorization");
+    if (given !== `Bearer ${masterKey}` && !(added && given === null)) {
+      if (provider) return exampleFetch(input, init);
+      headers.delete("authorization");
+      return exampleFetch(input, { ...init, headers });
+    }
+    if (pathname === "/v1/me") return Response.json(admin);
+    headers.set("authorization", `Bearer ${accessToken}`);
+    return exampleFetch(input, { ...init, headers });
+  };
+export const openToAnyone = keyed({ added: true });

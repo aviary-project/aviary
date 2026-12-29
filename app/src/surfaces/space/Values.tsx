@@ -21,16 +21,16 @@ const keyKinds: { value: Kind; name: string }[] = [
   { value: "none", name: "No key" },
   { value: "plain", name: "Plain text" },
   { value: "secret", name: "Secret" },
-  { value: "stored", name: "Keep the stored secret" },
+  { value: "stored", name: "Stored secret" },
   { value: "key", name: "Secret store" },
-  { value: "sender", name: "The sender's own token" },
+  { value: "sender", name: "Sender’s token" },
 ];
 
 // Those of the token of a secret store, which is in none.
 const tokenKinds: { value: Kind; name: string }[] = [
   { value: "secret", name: "Secret" },
   { value: "plain", name: "Plain text" },
-  { value: "stored", name: "Keep the stored token" },
+  { value: "stored", name: "Stored token" },
 ];
 
 const headerKinds: { value: Kind; name: string }[] = [
@@ -104,20 +104,12 @@ function Text({
       // A secret is not shown as it is written, nor kept by the browser.
       type={value.kind === "secret" ? "password" : "text"}
       autoComplete={value.kind === "secret" ? "new-password" : "off"}
-      placeholder={value.kind === "key" ? "Its key in the store" : "Value"}
+      placeholder={value.kind === "key" ? "Key" : "Value"}
       value={value.text}
       onChange={({ currentTarget }) => onChange(currentTarget.value)}
     />
   );
 }
-
-// What there is to know of a key that is kept in the way.
-const notes: Partial<Record<Kind, string>> = {
-  plain: "Everyone in the space can read it.",
-  secret:
-    "Encrypted, and never shown again. It joins requests on their way out, so no sandbox holds it.",
-  sender: "Requests carry the token of whoever sent the message.",
-};
 
 // The key of an endpoint: how it is kept, and its value or the name of
 // its key in a secret store. was is how the key was kept, moved whether the
@@ -147,8 +139,8 @@ export function KeyField({
       wrong={wrong}
       note={
         value.kind === "stored" && moved
-          ? "A secret stays with its URL. Give it again for the new one."
-          : notes[value.kind]
+          ? "Enter it again for the new URL"
+          : value.kind === "plain" && "Visible to editors"
       }
     >
       <div className={written ? styles.key : undefined}>
@@ -194,13 +186,7 @@ export function TokenField({
       name="Token"
       group
       wrong={wrong}
-      note={
-        value.kind === "stored" && moved
-          ? "A token stays with its secret. Give it again for the new one."
-          : value.kind === "plain"
-            ? "Kept as it is, and never shown again."
-            : "It reads the secret, and no more if it can. It is never shown again."
-      }
+      note={value.kind === "stored" && moved && "Enter it again"}
     >
       <div className={styles.key}>
         <How
@@ -241,15 +227,7 @@ export function Headers({
   const change = (at: number, changed: FilledHeader) =>
     onChange(headers.map((header, index) => (index === at ? changed : header)));
   return (
-    <Field
-      name="Headers"
-      group
-      note={
-        headers.length === 0
-          ? "Every request carries them, such as a tenant or a version."
-          : undefined
-      }
-    >
+    <Field name="Headers" group>
       {headers.length > 0 && (
         <ul className={styles.headers}>
           {headers.map((header, at) => {

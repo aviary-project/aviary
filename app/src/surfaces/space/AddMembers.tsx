@@ -1,0 +1,272 @@
+import { Combobox } from "@base-ui/react/combobox";
+import { Dialog } from "@base-ui/react/dialog";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, Link2, X } from "lucide-react";
+import { type RefObject, useRef, useState } from "react";
+import {
+  ApiError,
+  type Candidate,
+  type Member,
+  memberName,
+  type Role,
+  roles,
+} from "../../client/api.ts";
+import { useApi } from "../../shell/queries.ts";
+import { roleName } from "../../shell/roles.ts";
+import { Button } from "../../ui/Button.tsx";
+import { useCopy } from "../../ui/copy.ts";
+import { Icon } from "../../ui/Icon.tsx";
+import menu from "../../ui/menu.module.css";
+import { said } from "../../ui/said.ts";
+import { useSettled } from "../../ui/settled.ts";
+import table from "../../ui/Table.module.css";
+import { useWritten } from "../../ui/written.ts";
+import styles from "./AddMembers.module.css";
+import { Face } from "./Face.tsx";
+import { called, givenBy, peopleOf } from "./members.ts";
+import { candidatesQuery } from "./queries.ts";
+import { Roles } from "./Roles.tsx";
+
+// Adds people and groups to the space, several at once with one role. members has it
+// already.
+export function AddMembers({
+  space,
+  members,
+  open,
+  onClose,
+}: {
+  space: string;
+  members: Member[];
+  open: boolean;
+  onClose: () => void;
+}) {
+  const field = useRef<HTMLInputElement>(null);
+  return (
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => !next && onClose()}
+      disablePointerDismissal
+    >
+      <Dialog.Portal>
+        <Dialog.Backdrop className={styles.backdrop} />
+        <Dialog.Popup className={styles.dialog} initialFocus={field}>
+          <Dialog.Title className={styles.title}>Add members</Dialog.Title>
+          <Adding
+            space={space}
+            members={members}
+            field={field}
+            onClose={onClose}
+          />
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+function Adding({
+  space,
+  members,
+  field,
+  onClose,
+}: {
+  space: string;
+  members: Member[];
+  field: RefObject<HTMLInputElement | null>;
+  onClose: () => void;
+}) {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const [picked, setPicked] = useState<Candidate[]>([]);
+  const { written, write, root, input } = useWritten();
+  const [role, setRole] = useState<Role>("user");
+  const [adding, setAdding] = useState(false);
+  const [refused, setRefused] = useState<string>();
+  const [copied, copy] = useCopy();
+
+  const sought = written.trim();
+  const settled = useSettled(sought, 180);
+  const found = useQuery({
+    ...candidatesQuery(api, space, settled),
+    enabled: settled === sought,
+  });
+  // What was found for another text is not there to be picked.
+  const searching = settled !== sought || found.isPending;
+  const offered = searching
+    ? []
+    : [...(found.data ?? []), ...byItsName(sought, found.data)].filter(
+        (one) => !picked.some((other) => memberName(other) === memberName(one)),
+      );
+
+  const add = async () => {
+    setAdding(true);
+    setRefused(undefined);
+    const kept = api.members(space);
+    const left: Candidate[] = [];
+    let why = "";
+    for (const one of picked) {
+      const { user, group, person } = one;
+      try {
+        await kept.register({ user, group, person, role });
+      } catch (error) {
+        left.push(one);
+        why ||=
+          error instanceof ApiError && error.code === "exists"
+            ? `${called(one)} is already a member`
+            : `Could not add ${called(one)}: ${said(error)}`;
+      }
+    }
+    await queryClient.invalidateQueries({ queryKey: ["members", space] });
+    setAdding(false);
+    if (left.length === 0) return onClose();
+    setPicked(left);
+    setRefused(why);
+  };
+  return (
+    <>
+      <Combobox.Root
+        multiple
+        autoHighlight
+        items={offered}
+        filter={null}
+        value={picked}
+        onValueChange={(next: Candidate[]) => {
+          setPicked(next);
+          write("");
+          setRefused(undefined);
+        }}
+        {...root}
+        itemToStringLabel={called}
+        itemToStringValue={memberName}
+        isItemEqualToValue={(one: Candidate, other: Candidate) =>
+          memberName(one) === memberName(other)
+        }
+      >
+        <Combobox.InputGroup className={styles.field}>
+          <Combobox.Chips className={styles.chips}>
+            {picked.map((one) => (
+              <Combobox.Chip
+                key={memberName(one)}
+                className={styles.chip}
+                aria-label={called(one)}
+              >
+                <Face who={one} />
+                <span>{called(one)}</span>
+                <Combobox.ChipRemove aria-label={`Remove ${called(one)}`}>
+                  <Icon glyph={X} size={13} />
+                </Combobox.ChipRemove>
+              </Combobox.Chip>
+            ))}
+            <Combobox.Input
+              {...input}
+              ref={field}
+              aria-label="Find people and groups"
+              placeholder={picked.length === 0 ? "People or groups" : undefined}
+            />
+          </Combobox.Chips>
+        </Combobox.InputGroup>
+        <Combobox.Portal>
+          <Combobox.Positioner
+            className={styles.over}
+            align="start"
+            sideOffset={6}
+          >
+            <Combobox.Popup
+              className={`${menu.popup} ${styles.popup}`}
+              aria-busy={searching}
+            >
+              <Combobox.Status className={styles.status}>
+                {searching
+                  ? "Searching"
+                  : found.isError
+                    ? `Could not search: ${said(found.error)}`
+                    : offered.length === 0 && "No results"}
+              </Combobox.Status>
+              <Combobox.List className={styles.list}>
+                {(one: Candidate) => {
+                  const had = members.find(
+                    (other) => memberName(other) === memberName(one),
+                  );
+                  return (
+                    <Combobox.Item
+                      key={memberName(one)}
+                      value={one}
+                      disabled={!!had}
+                      className={styles.item}
+                    >
+                      <Face large who={one} />
+                      <span className={table.lines}>
+                        <span>{known(one) ? called(one) : byName(one)}</span>
+                        {known(one) && <small>{aboutOf(one, had)}</small>}
+                      </span>
+                      {had ? (
+                        <em>{roleName(had.role)}</em>
+                      ) : (
+                        one.role && (
+                          <em>{givenBy({ role: one.role, by: one.by! })}</em>
+                        )
+                      )}
+                    </Combobox.Item>
+                  );
+                }}
+              </Combobox.List>
+            </Combobox.Popup>
+          </Combobox.Positioner>
+        </Combobox.Portal>
+      </Combobox.Root>
+      <div>
+        <Roles value={role} choices={roles} onChange={setRole} />
+      </div>
+      {refused && (
+        <p className={styles.refused} role="alert">
+          {refused}
+        </p>
+      )}
+      <div className={styles.foot}>
+        <button
+          type="button"
+          onClick={() =>
+            copy(`${window.location.origin}/s/${encodeURIComponent(space)}`)
+          }
+        >
+          <Icon glyph={copied ? Check : Link2} size={15} />
+          {copied ? "Copied" : "Copy link"}
+        </button>
+        <Dialog.Close render={<Button />}>Cancel</Dialog.Close>
+        <Button
+          tone="primary"
+          disabled={adding || picked.length === 0}
+          onClick={() => void add()}
+        >
+          Add
+        </Button>
+      </div>
+    </>
+  );
+}
+
+// The user and the group of the name that the person wrote, unless they were found.
+// What has a space in it is the name of a person, and no user name.
+function byItsName(name: string, found: Candidate[] = []): Candidate[] {
+  const user = name.toLowerCase();
+  const offered: Candidate[] = [];
+  if (user && !/\s/.test(user) && !found.some((one) => one.user === user))
+    offered.push({ user });
+  if (name && !found.some((one) => one.group === name))
+    offered.push({ group: name });
+  return offered;
+}
+
+// Whether someone has signed in as the user or of the group.
+const known = ({ person, people }: Candidate) =>
+  person !== undefined || people !== undefined;
+
+const byName = (one: Candidate) =>
+  `Add ${one.group ? "group" : "user"} “${called(one)}”`;
+
+function aboutOf(one: Candidate, had?: Member): string {
+  if (one.group) return peopleOf(one.people!);
+  // The provider has given the user name to someone else since.
+  return had?.person && had.person.id !== one.person!.id
+    ? `${one.user} · here ${had.person.name}`
+    : one.user!;
+}

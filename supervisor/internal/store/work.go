@@ -49,7 +49,7 @@ type Work struct {
 	EndedAt   *time.Time
 	// CancelledBy asked last to stop the work, at CancelAt. The harness has
 	// until ConfirmBy to end it.
-	CancelledBy         Person
+	CancelledBy         uuid.UUID
 	CancelAt, ConfirmBy *time.Time
 }
 
@@ -57,7 +57,7 @@ const selectWork = `select w.session_id, w.stream_id, w.start_seq, w.id,
 	case when w.parent is not null then 'response' when w.child is not null then 'subagent' else 'terminal' end,
 	left(coalesce(w.title, ''), 300), left(coalesce(w.description, ''), 300), coalesce(w.child, ''), coalesce(w.terminal_id, ''),
 	coalesce(t.id, '00000000-0000-0000-0000-000000000000'), coalesce(t.seq, 0), w.state, coalesce(w.stop_reason, ''),
-	w.cancellable, w.started_at, w.ended_at, coalesce(w.cancel_issuer, ''), coalesce(w.cancel_subject, ''), w.cancel_at, w.confirm_by,
+	w.cancellable, w.started_at, w.ended_at, coalesce(w.cancelled_by, '00000000-0000-0000-0000-000000000000'), w.cancel_at, w.confirm_by,
 	case when w.parent is not null then coalesce((select bool_and(e.origin_id = w.origin_id) from session_work e
 		where e.session_id = w.session_id and e.parent is null and e.ended_at <= w.started_at
 		and e.ended_at > greatest(w.started_at - interval '1 minute', (select p.started_at from session_work p
@@ -73,7 +73,7 @@ func scanWork(row pgx.CollectableRow) (Work, error) {
 	var total *int64
 	var used Usage
 	err := row.Scan(&w.Session, &w.Stream, &w.Seq, &w.ID, &w.Kind, &w.Title, &w.Description, &w.Child, &w.Terminal, &w.Turn, &w.TurnSeq,
-		&w.State, &w.StopReason, &w.Cancellable, &w.StartedAt, &w.EndedAt, &w.CancelledBy.Issuer, &w.CancelledBy.Subject, &w.CancelAt, &w.ConfirmBy,
+		&w.State, &w.StopReason, &w.Cancellable, &w.StartedAt, &w.EndedAt, &w.CancelledBy, &w.CancelAt, &w.ConfirmBy,
 		&w.Continues, &total, &used.InputTokens, &used.OutputTokens, &used.ThoughtTokens, &used.CachedReadTokens, &used.CachedWriteTokens)
 	if total != nil {
 		used.TotalTokens, w.Usage = *total, &used
@@ -208,9 +208,11 @@ type WorkApproval struct {
 	// given without.
 	Request json.RawMessage
 	Bodies  []v1.Body
-	// Option is the owner's answer. The harness has until ConfirmBy to take it.
+	// Option is the answer, which AnsweredBy gave. The harness has until ConfirmBy to
+	// take it.
 	Option                string
 	AnsweredAt, ConfirmBy *time.Time
+	AnsweredBy            Principal
 	// Outcome is "selected" or "cancelled" once the request is closed, or
 	// "unknown" if it was lost with its sandbox.
 	Outcome string
@@ -219,8 +221,10 @@ type WorkApproval struct {
 func (s *Store) approvals(ctx context.Context, which string, arguments ...any) ([]WorkApproval, error) {
 	rows, err := s.pool.Query(ctx, `select q.session_id, q.stream_id, q.request_seq, q.id,
 		coalesce(w.id, '00000000-0000-0000-0000-000000000000'), e.received_at, e.body, e.bodies,
-		coalesce(q.option_id, ''), q.answered_at, q.confirm_by, coalesce(q.outcome, '')
+		coalesce(q.option_id, ''), q.answered_at, q.confirm_by, coalesce(q.outcome, ''),
+		coalesce(answerer.id, '00000000-0000-0000-0000-000000000000'), coalesce(answerer.kind, ''), coalesce(answerer.name, '')
 		from session_questions q
+		left join principals answerer on answerer.id = q.answered_by
 		join session_events e on e.session_id = q.session_id and e.stream_id = q.stream_id and e.seq = q.request_seq
 		left join session_work w on w.session_id = q.session_id and w.stream_id = q.stream_id and w.start_seq = q.work
 		where q.session_id = $1 and `+which, arguments...)
@@ -231,7 +235,7 @@ func (s *Store) approvals(ctx context.Context, which string, arguments ...any) (
 		var a WorkApproval
 		var body []byte
 		if err := row.Scan(&a.Session, &a.Stream, &a.Seq, &a.ID, &a.Work, &a.AskedAt, &body, &a.Bodies,
-			&a.Option, &a.AnsweredAt, &a.ConfirmBy, &a.Outcome); err != nil {
+			&a.Option, &a.AnsweredAt, &a.ConfirmBy, &a.Outcome, &a.AnsweredBy.ID, &a.AnsweredBy.Kind, &a.AnsweredBy.Name); err != nil {
 			return a, err
 		}
 		var err error

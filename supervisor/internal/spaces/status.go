@@ -148,7 +148,7 @@ func (r *Reconciler) tell(ctx context.Context, name string) error {
 }
 
 // undeclared returns what the space holds of the kinds that only resources change,
-// and that none declares.
+// and that none declares. Its keys are not among that, since none could.
 func (o outcome) undeclared() []string {
 	var undeclared []string
 	for _, kind := range kinds {

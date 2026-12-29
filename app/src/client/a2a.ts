@@ -236,19 +236,17 @@ export class A2A {
         (error instanceof SendError && error.refused)
       )
         throw error;
-      const id = error instanceof SendError && error.taskId;
-      if (!id)
+      const id = error instanceof SendError ? error.taskId : undefined;
+      const result =
+        id &&
+        (await this.#get(agent, id, signal, sentMessage).catch(
+          () => undefined,
+        ));
+      if (!id || !result || (session && result.session !== session))
         throw new Error(
-          `The message may have been accepted. Check ${session ? "this session" : "your sessions"} before sending again.`,
+          "It may have been sent. Check before you send it again.",
           { cause: error },
         );
-      const result = await this.#get(agent, id, signal, sentMessage).catch(
-        () => undefined,
-      );
-      if (!result || (session && result.session !== session))
-        throw new Error(`Check task ${id} before sending again.`, {
-          cause: error,
-        });
       yield result;
       if (!ended(result.turn) && !result.turn.waiting)
         yield* this.follow(agent, id, signal);

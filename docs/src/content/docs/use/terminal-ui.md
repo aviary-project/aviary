@@ -41,15 +41,16 @@ JSON file, as `aviary agents create -f` takes it.
 ## Talk to an agent
 
 `enter` on an agent lists its sessions. `n` begins a session, and `enter`
-on a session continues it. Where you sign in, you can read every session of the
-agent, and `m` lists only yours. Only the owner can send messages, answer
-requests and change the title.
+on a session continues it. If you [may read](../operate/sign-in.md#sessions)
+everyone's sessions, `m` lists only yours. Only the owner can send messages,
+answer requests and change the title.
 
 `enter` sends a message, and `shift+enter` or `ctrl+j` begins a new line.
 Messages sent during a turn wait in the queue. `ctrl+x` cancels the running
-turn or the latest queued message. Administrators can also cancel turns
-and end sessions owned by others. `esc` leaves the conversation while
-the turn continues.
+turn or the latest queued message. The owners of a space can also cancel turns
+and end sessions of others, and answer requests in the sessions of
+[keys](../operate/sign-in.md#keys-of-a-space). `esc` leaves the conversation
+while the turn continues.
 
 When a turn shows a preview, press `ctrl+r` to open its details. Use `tab`
 to choose a value or the next page of items. Press `enter` to read or

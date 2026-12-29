@@ -174,7 +174,7 @@ func TestATurnStartsAfterItsAgentChangesInBetween(t *testing.T) {
 		var command struct{ Prepare json.RawMessage }
 		if json.Unmarshal(body, &command) == nil && command.Prepare != nil && prepares.Add(1) == 1 {
 			target.ServeHTTP(httptest.NewRecorder(), req)
-			if err := i.store.LockSpace(ctx, "", func(ctx context.Context, locked store.LockedSpace) error {
+			if err := i.store.LockSpace(storetest.ByAdmin(), "", func(ctx context.Context, locked store.LockedSpace) error {
 				agent.Instructions = "Answer in one word."
 				_, err := locked.PutAgent(ctx, agent)
 				return err
@@ -489,7 +489,7 @@ func TestReplacementCannotReceiveGrantedCommands(t *testing.T) {
 	if err != nil || !probed.Quarantined || probed.Checkpoint != blocked.Checkpoint || i.service.UID(g.Sandbox) != replacement || replacement == "" {
 		t.Fatalf("probe after conditional delete: %+v %v", probed, err)
 	}
-	next, err := i.store.NextTurns(ctx, 1, 0)
+	next, err := i.store.NextTurns(ctx, 1, 0, 0)
 	if err != nil || len(next) != 0 || len(i.service.Given()) != 0 {
 		t.Fatalf("next: %v, %v", next, err)
 	}

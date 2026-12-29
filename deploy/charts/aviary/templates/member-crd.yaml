@@ -1,0 +1,75 @@
+# Member declares who uses the space of its namespace where callers sign in: a
+# person or a service by their user name, or a group. A User talks to the space's
+# agents, an Editor also changes what the space holds and reads everyone's sessions,
+# and an Owner also decides who its members are. The CRD outlives the release, as
+# that of Space does.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: members.aviary.io
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+spec:
+  group: aviary.io
+  scope: Namespaced
+  names:
+    kind: Member
+    listKind: MemberList
+    plural: members
+    singular: member
+    categories: [aviary]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Role
+          type: string
+          jsonPath: .spec.role
+        - name: User
+          type: string
+          jsonPath: .spec.user
+        - name: Group
+          type: string
+          jsonPath: .spec.group
+        - name: Ready
+          type: string
+          jsonPath: .status.conditions[?(@.type=="Ready")].status
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [role]
+              x-kubernetes-validations:
+                - rule: has(self.user) != has(self.group)
+                  message: a member is either a user or a group
+              properties:
+                role:
+                  type: string
+                  enum: [User, Editor, Owner]
+                user:
+                  description: >-
+                    The user name of a person or a service, after the prefix of their identity
+                    provider if it has one.
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                group:
+                  description: >-
+                    A group of the callers' tokens, after the prefix of their identity
+                    provider if it has one.
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+            status:
+              {{- include "aviary.status" . | nindent 14 }}

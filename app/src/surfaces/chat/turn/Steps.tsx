@@ -21,7 +21,8 @@ import type {
   Item,
   ToolCall,
 } from "../../../client/api.ts";
-import { useApi } from "../../../shell/queries.ts";
+import { useApi, useMe } from "../../../shell/queries.ts";
+import { isMe } from "../../../shell/roles.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useNow } from "../../../ui/now.ts";
@@ -581,13 +582,14 @@ function StepMark({
 }
 
 // A request for a person's leave that has its outcome, in a line: what
-// was asked, and what was answered, by whom if the server tells.
+// was asked, and what was answered, by whom if it was someone else.
 export function Asked({ request }: { request: Approval }) {
+  const me = useMe();
   const chosen = request.options?.find(
     (option) => option.id === request.option_id,
   );
   const allowed = chosen?.kind?.startsWith("allow");
-  const by = request.answered_by?.name;
+  const by = request.answered_by;
   return (
     <div className={styles.step}>
       <span
@@ -605,7 +607,7 @@ export function Asked({ request }: { request: Approval }) {
         {request.outcome === "cancelled"
           ? "Not answered"
           : (chosen?.name ?? request.option_id)}
-        {by && ` · ${by}`}
+        {by && !isMe(me, by) && ` · ${by.name}`}
       </span>
     </div>
   );

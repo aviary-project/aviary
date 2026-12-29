@@ -6,6 +6,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { finds } from "../../ui/lists.ts";
 import { Mark } from "../../ui/Mark.tsx";
 import menu from "../../ui/menu.module.css";
+import { useWritten } from "../../ui/written.ts";
 import styles from "./AgentPicker.module.css";
 
 // Names the agent of a new chat and chooses another among the
@@ -20,6 +21,7 @@ export function AgentPicker({
   onChange: (agent: Agent) => void;
 }) {
   const [{ favorites }] = useSettings();
+  const { root, input } = useWritten();
   const starred = new Set(favorites[agent.space]);
   const ordered = starred.size
     ? agents.toSorted(
@@ -28,6 +30,7 @@ export function AgentPicker({
     : agents;
   return (
     <Combobox.Root
+      {...root}
       autoHighlight
       items={ordered}
       filter={(item, text) =>
@@ -62,6 +65,7 @@ export function AgentPicker({
             <label className={styles.find}>
               <Icon glyph={Search} />
               <Combobox.Input
+                {...input}
                 aria-label="Find an agent by name, description, model or MCP server"
                 placeholder="Find an agent"
               />

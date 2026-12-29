@@ -19,8 +19,8 @@ import {
   type Session,
   type SessionFilters,
 } from "../../client/api.ts";
-import { useApi, useMe } from "../../shell/queries.ts";
-import { actsIn } from "../../shell/roles.ts";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import { actsIn, readsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
@@ -182,10 +182,10 @@ function Results({
 }) {
   const api = useApi();
   const me = useMe();
-  const anyone = me.kind === "anyone";
   const [settings] = useSettings();
+  const reads = readsIn(me, useSpace());
   const [whose, setWhose] = useState(settings.sessions);
-  const signedIn = me.kind === "person";
+  const mine = !reads || whose === "mine";
   const [text, search] = useState("");
   const [chosen, setChosen] = useState(initial?.agents ?? []);
   const [filter, setFilter] = useState<Filter>(initial?.filter ?? "all");
@@ -211,7 +211,7 @@ function Results({
     ...sessionsQuery(
       api,
       space,
-      signedIn && whose === "mine",
+      mine,
       chosen,
       filter === "all" ? "both" : filter === "ended" ? "ended" : "open",
       { q, ...criteria(filter) },
@@ -224,7 +224,7 @@ function Results({
   const total = useResponseCount(
     api,
     space,
-    signedIn && whose === "mine",
+    mine,
     chosen,
     matches.length,
     countRequests,
@@ -258,7 +258,7 @@ function Results({
           aria-label="Search session history"
           onCompositionStart={() => setComposing(true)}
           onCompositionEnd={() => setComposing(false)}
-          placeholder={`Title, agent${anyone ? "" : ", owner"} or session ID`}
+          placeholder="Search sessions"
         />
         {text && (
           <button
@@ -322,7 +322,7 @@ function Results({
             </Menu.Portal>
           </Menu.Root>
         </div>
-        {signedIn && (
+        {reads && (
           <Segmented
             small
             label="Search scope"
@@ -398,7 +398,7 @@ function Results({
                   )}
                   <span>
                     {agent}
-                    {session.owner?.name && ` · ${session.owner.name}`}
+                    {whose === "all" && ` · ${session.owner.name}`}
                     <code> · {session.id.slice(-8)}</code>
                   </span>
                 </span>
@@ -426,12 +426,8 @@ function Results({
       )}
       {!loading && !sessions.isError && !matches.length && (
         <div className={styles.empty}>
-          <strong>
-            {q ? "No matching sessions" : "No sessions in this view"}
-          </strong>
-          {filter !== "all" ||
-          chosen.length > 0 ||
-          (signedIn && whose === "mine") ? (
+          <strong>{q ? "No matching sessions" : "No sessions"}</strong>
+          {filter !== "all" || chosen.length > 0 || (reads && mine) ? (
             <button
               type="button"
               onClick={() => {
@@ -441,12 +437,8 @@ function Results({
                 field.current?.focus();
               }}
             >
-              Search all sessions in {space}
+              Clear filters
             </button>
-          ) : q ? (
-            <span>
-              Try another title, agent{anyone ? "" : ", owner"} or session ID.
-            </span>
           ) : null}
         </div>
       )}
@@ -475,7 +467,7 @@ function Results({
               disabled={sessions.isFetching}
               onClick={() => sessions.fetchNextPage()}
             >
-              {sessions.isFetchingNextPage ? "Loading…" : "Show more results"}
+              {sessions.isFetchingNextPage ? "Loading…" : "Show more"}
             </button>
           )}
         <span>

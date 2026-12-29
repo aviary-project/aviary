@@ -8,6 +8,7 @@ import { me } from "./installation.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { changed } from "./events.ts";
 import { sessions, turns } from "./sessions.ts";
+import { sees } from "./sight.ts";
 
 // What a workspace has at a path: a file with its bytes, or with only how
 // large it is, a directory, or a link with the path that it names.
@@ -301,7 +302,9 @@ export const browse: Handler = async (url, init) => {
     url.pathname,
   );
   if (!asked) return null;
-  const session = sessions.find((other) => other.id === asked[1]);
+  const session = sessions.find(
+    (other) => other.id === asked[1] && sees(other),
+  );
   if (!session) return notFound("no such resource");
   const method = init?.method ?? "GET";
   if (method !== "GET" && !actsIn(me, session)) return forbidden();

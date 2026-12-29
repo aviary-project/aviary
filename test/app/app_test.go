@@ -1,6 +1,6 @@
 // Package app tests the server of the app's image: nginx with the image's
-// configuration, which `make app-test-server` starts once in front of an API
-// and once alone. The tests act as the browser and the API.
+// configuration, which `make app-test-server` starts in front of an API, without a
+// key and with one, and alone. The tests act as the browser and the API.
 package app
 
 import (
@@ -19,9 +19,11 @@ import (
 	"github.com/coder/websocket"
 )
 
-// The servers: one passes API requests on, and one has no API.
+// The servers: one passes API requests on, one adds its key to them, and one has no
+// API.
 const (
 	fronting = "http://fronting:8080"
+	keyed    = "http://keyed:8080"
 	alone    = "http://alone:8080"
 )
 
@@ -41,17 +43,17 @@ type api struct {
 
 // asked is a request that the API got.
 type asked struct {
-	method, host, path, authorization string
+	method, host, path, authorization, app string
 }
 
 func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
-	a.asked = append(a.asked, asked{r.Method, r.Host, r.URL.RequestURI(), r.Header.Get("Authorization")})
+	a.asked = append(a.asked, asked{r.Method, r.Host, r.URL.RequestURI(), r.Header.Get("Authorization"), r.Header.Get("X-Aviary-App")})
 	answer := a.answer
 	a.mu.Unlock()
 	if answer == nil {
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"kind": "anyone", "admin": true}`)
+		io.WriteString(w, `{"id": "00000000-0000-0000-0000-000000000001", "kind": "admin", "name": "Administrator", "admin": true}`)
 		return
 	}
 	answer(w, r)
@@ -90,7 +92,7 @@ func TestMain(m *testing.M) {
 	go http.Serve(listener, behind)
 	// The server in front of the API starts once it can resolve the API.
 	deadline := time.Now().Add(patience)
-	for _, server := range []string{fronting, alone} {
+	for _, server := range []string{fronting, keyed, alone} {
 		for {
 			response, err := http.Get(server + "/healthz")
 			if err == nil {
@@ -119,6 +121,9 @@ func get(t *testing.T, url string, headers ...string) (*http.Response, string) {
 	}
 	for i := 0; i+1 < len(headers); i += 2 {
 		request.Header.Set(headers[i], headers[i+1])
+	}
+	if host := request.Header.Get("Host"); host != "" {
+		request.Host = host
 	}
 	response, err := http.DefaultTransport.RoundTrip(request)
 	if err != nil {
@@ -190,12 +195,60 @@ func TestPassesTheAPIOn(t *testing.T) {
 	get(t, fronting+"/v2/sessions")
 	get(t, fronting+"/v1")
 	want := []asked{
-		{"GET", "fronting:8080", "/v1/sessions?limit=2&mine=true", "Bearer a-token"},
-		{"GET", "fronting:8080", "/a2a/spaces/default/agents/a1/.well-known/agent-card.json", ""},
+		{"GET", "fronting:8080", "/v1/sessions?limit=2&mine=true", "Bearer a-token", ""},
+		{"GET", "fronting:8080", "/a2a/spaces/default/agents/a1/.well-known/agent-card.json", "", ""},
 	}
 	got := behind.got()
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Errorf("the API got %+v, want %+v", got, want)
+	}
+}
+
+// The app's key goes only on a request that has no credential, from whoever opened
+// the app on this computer, and the API is told that the app added it.
+func TestAddsItsKey(t *testing.T) {
+	const offered = "v5.channel.k8s.io, base64url.bearer.authorization.k8s.io.YS10b2tlbg"
+	for name, test := range map[string]struct {
+		headers       []string
+		authorization string
+		added         bool
+	}{
+		"at localhost":                    {headers: []string{"Host", "localhost:8082"}, added: true},
+		"at 127.0.0.1":                    {headers: []string{"Host", "127.0.0.1"}, added: true},
+		"at ::1":                          {headers: []string{"Host", "[::1]:8082"}, added: true},
+		"by a page of the app":            {headers: []string{"Host", "localhost:8082", "Sec-Fetch-Site", "same-origin"}, added: true},
+		"by the address bar":              {headers: []string{"Host", "localhost:8082", "Sec-Fetch-Site", "none"}, added: true},
+		"to open a terminal":              {headers: []string{"Host", "localhost:8082", "Sec-WebSocket-Protocol", "v5.channel.k8s.io"}, added: true},
+		"by who signed in":                {headers: []string{"Host", "localhost:8082", "Authorization", "Bearer a-token"}, authorization: "Bearer a-token"},
+		"by who signed in, as if keyed":   {headers: []string{"Host", "localhost:8082", "Authorization", "Bearer a-token", "X-Aviary-App", "1"}, authorization: "Bearer a-token"},
+		"to open a terminal, signed in":   {headers: []string{"Host", "localhost:8082", "Sec-WebSocket-Protocol", offered}},
+		"at another name":                 {headers: []string{"Host", "aviary.example.com"}},
+		"at a name that begins alike":     {headers: []string{"Host", "localhost.example.com:8082"}},
+		"by a page of another site":       {headers: []string{"Host", "localhost:8082", "Sec-Fetch-Site", "cross-site"}},
+		"by a page of another port":       {headers: []string{"Host", "localhost:8082", "Sec-Fetch-Site", "same-site"}},
+		"through a proxy":                 {headers: []string{"Host", "localhost:8082", "X-Forwarded-For", "203.0.113.7"}},
+		"through a proxy, by RFC 7239":    {headers: []string{"Host", "localhost:8082", "Forwarded", "for=203.0.113.7"}},
+		"by an agent in a sandbox":        {headers: []string{"Host", "localhost:8082", "X-Aviary-Sandbox", "1"}},
+		"at another name, as if keyed":    {headers: []string{"Host", "aviary.example.com", "X-Aviary-App", "1"}},
+		"at an address of this computer":  {headers: []string{"Host", "192.168.0.10:8082"}},
+		"at localhost, with an empty one": {headers: []string{"Host", "localhost:8082", "Authorization", ""}, added: true},
+	} {
+		behind.answers(t, nil)
+		get(t, keyed+"/v1/me", test.headers...)
+		want := asked{"GET", test.headers[1], "/v1/me", test.authorization, ""}
+		if test.added {
+			want.authorization, want.app = "Bearer avm_the-key-of-the-app-in-the-tests-0123", "1"
+		}
+		if got := behind.got(); len(got) != 1 || got[0] != want {
+			t.Errorf("a request %s: the API got %+v, want %+v", name, got, want)
+		}
+	}
+
+	// An app without a key adds nothing.
+	behind.answers(t, nil)
+	get(t, fronting+"/v1/me", "Host", "localhost:8082")
+	if got := behind.got(); len(got) != 1 || got[0] != (asked{"GET", "localhost:8082", "/v1/me", "", ""}) {
+		t.Errorf("the API got %+v through an app without a key", got)
 	}
 }
 

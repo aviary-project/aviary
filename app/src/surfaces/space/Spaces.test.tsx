@@ -6,7 +6,6 @@ import { again } from "../../client/events.ts";
 import { tell } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import {
-  accessRules,
   agents,
   mcpServers,
   me,
@@ -14,6 +13,7 @@ import {
   secretStores,
   spaces,
 } from "../../example/installation.ts";
+import { members } from "../../example/members.ts";
 import type { Fetch } from "../../platform/platform.ts";
 import { hold, open } from "../../testing.tsx";
 
@@ -31,13 +31,13 @@ test("has an administrator create a space and say who uses it, and delete one by
   expect(create).toHaveProperty("disabled", true);
   const name = asked.getByRole("textbox", { name: "Name" });
   await user.type(name, "platform");
-  expect(asked.getByText("There is one of this name already")).toBeTruthy();
+  expect(asked.getByText("Already taken")).toBeTruthy();
   await user.clear(name);
   await user.type(name, "team-a{Enter}");
   const page = await screen.findByRole("region", { name: "Members" });
   expect(history.location.pathname).toBe("/s/team-a/manage/members");
   expect(
-    within(page).getByRole("link", { name: "New access rule" }),
+    within(page).getByRole("button", { name: "Add members" }),
   ).toBeTruthy();
 
   history.push("/s/team-a/manage");
@@ -46,10 +46,10 @@ test("has an administrator create a space and say who uses it, and delete one by
   });
   await user.click(within(settings).getByRole("button", { name: "Delete" }));
   const sure = within(await screen.findByRole("alertdialog"));
-  expect(sure.getByText("Delete the space “team-a”?")).toBeTruthy();
+  expect(sure.getByText("Delete team-a?")).toBeTruthy();
   const remove = sure.getByRole("button", { name: "Delete" });
   const written = sure.getByRole("textbox", {
-    name: "Write team-a to delete it",
+    name: "Type team-a to confirm",
   });
   await user.type(written, "team");
   expect(remove).toHaveProperty("disabled", true);
@@ -79,7 +79,7 @@ test("keeps what the person writes in a form as they create a space", async () =
     "team-a{Enter}",
   );
   const asked = within(
-    await screen.findByRole("alertdialog", { name: "Discard your changes?" }),
+    await screen.findByRole("alertdialog", { name: "Discard changes?" }),
   );
   await user.click(asked.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
@@ -91,29 +91,24 @@ test("keeps what the person writes in a form as they create a space", async () =
 test("tells what ends with a space only as far as it is known", async () => {
   const user = userEvent.setup();
   me.admin = true;
-  const asked = async () => {
+  const asked = async (said: RegExp) => {
     await user.click(await screen.findByRole("button", { name: "Delete" }));
-    return (await screen.findByRole("alertdialog")).textContent;
+    const dialog = await screen.findByRole("alertdialog");
+    expect(await within(dialog).findByText(said)).toBeTruthy();
   };
   const first = open("/s/payments/manage", {
     send: (input, init) =>
-      String(input).endsWith("/agents")
+      String(input).endsWith("/sessions/stats")
         ? Promise.resolve(new Response(null, { status: 500 }))
         : exampleFetch(input, init),
   });
-  expect(await asked()).toContain(
-    "The open sessions of its agents end at once.",
-  );
+  await asked(/^Everything in it will be deleted too\./);
   first.close();
   const second = open("/s/growth/manage");
-  await screen.findAllByRole("link", { name: "0" });
-  expect(await asked()).toContain("It has no agents.");
+  await asked(/^Everything in it will be deleted too\./);
   second.close();
   open("/s/payments/manage");
-  await screen.findAllByRole("link", { name: "6" });
-  expect(await asked()).toMatch(
-    /It has 6 agents with \d+ open sessions, which end at once\./,
-  );
+  await asked(/^6 agents with \d+ open sessions will be deleted too\./);
 });
 
 test("goes to the page without spaces as the last one is deleted", async () => {
@@ -123,7 +118,7 @@ test("goes to the page without spaces as the last one is deleted", async () => {
   open("/s/growth/manage");
   await user.click(await screen.findByRole("button", { name: "Delete" }));
   await user.type(
-    await screen.findByRole("textbox", { name: "Write growth to delete it" }),
+    await screen.findByRole("textbox", { name: "Type growth to confirm" }),
     "growth{Enter}",
   );
   expect(await screen.findByText("No spaces")).toBeTruthy();
@@ -138,7 +133,7 @@ test("leaves the deletion of a space to who may, and to whoever declared it", as
   me.admin = true;
   spaceOf("payments").declared = true;
   open("/s/payments/manage");
-  expect(await screen.findByText("By a Space resource")).toBeTruthy();
+  expect(await screen.findByText("Space resource")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
 });
 
@@ -182,19 +177,24 @@ test.each([
   ["providers/openai", "model_provider", providers, "No such model provider"],
   ["mcp-servers/github", "mcp_server", mcpServers, "No such MCP server"],
   ["secret-stores/vault", "space", secretStores, "No such secret store"],
-  // An editor reads the rule of the editors, and does not change it.
-  ["members/leads", "space", accessRules, "No such access rule"],
+  ["members/groups/payments", "space", members, "No such member"],
 ])(
   "says that %s is gone, and opens no form of it, as whoever may delete it does",
-  async (page, event, held: { space: string; name: string }[], gone) => {
-    const name = page.split("/")[1]!;
+  async (
+    page,
+    event,
+    held: { space: string; name?: string; group?: string }[],
+    gone,
+  ) => {
+    const name = page.split("/").at(-1)!;
     const one = held.find(
-      (other) => other.space === "payments" && other.name === name,
+      (other) =>
+        other.space === "payments" && (other.name ?? other.group) === name,
     )! as { declared?: boolean };
-    if (name !== "leads") one.declared = true;
+    one.declared = true;
     open(`/s/payments/manage/${page}`);
     const view = await screen.findByRole("region", { name });
-    expect(within(view).getByText("Changed by")).toBeTruthy();
+    expect(within(view).getByText("Managed by")).toBeTruthy();
     held.splice(held.indexOf(one as (typeof held)[number]), 1);
     act(() =>
       event === "space"
@@ -212,7 +212,7 @@ test("shows what resources declare, and does not have it changed by hand", async
   const list = await screen.findByRole("region", { name: "Model providers" });
   expect(
     within(list)
-      .getAllByRole("img", { name: "Declared by its ModelProvider resource" })
+      .getAllByRole("img", { name: "ModelProvider resource" })
       .map((mark) => mark.closest('[role="row"]')!),
   ).toEqual([
     within(list).getByRole("link", { name: "company" }).closest('[role="row"]'),
@@ -222,8 +222,8 @@ test("shows what resources declare, and does not have it changed by hand", async
   await user.click(within(list).getByRole("link", { name: "company" }));
   const one = await screen.findByRole("region", { name: "company" });
   expect(
-    within(one).getByText("Changed by").nextElementSibling!.textContent,
-  ).toBe("Its ModelProvider resource");
+    within(one).getByText("Managed by").nextElementSibling!.textContent,
+  ).toBe("ModelProvider resource");
   expect(within(one).getByText("Key").nextElementSibling!.textContent).toBe(
     "Kubernetes Secret · company-models/key",
   );
@@ -235,49 +235,31 @@ test("has only resources change the kinds that a space leaves to them", async ()
   const user = userEvent.setup();
   me.admin = true;
   const space = spaceOf("platform");
-  const left: Kind[] = ["agents", "secret_stores", "access_rules"];
+  const left: Kind[] = ["agents", "secret_stores", "members"];
   space.editable = space.editable.filter((kind) => !left.includes(kind));
   secretStores.splice(0, secretStores.length);
   spaceOf("growth").editable = [];
-  const { history } = open("/s/platform/manage");
-  const settings = await screen.findByRole("region", {
-    name: "Space settings",
-  });
-  const row = (name: string) =>
-    within(settings).getByText(name).closest("div")!.textContent;
-  expect(row("Agents")).toContain("Only Agent resources change them");
-  expect(row("Members")).toContain("Only AccessRule resources change them");
-  expect(row("Model providers")).not.toContain("Only");
-
   // What a page lists is there to read, and one that lists nothing says who adds.
-  history.push("/s/platform/manage/secret-stores");
+  const { history } = open("/s/platform/manage/secret-stores");
   expect(
-    await screen.findByText(
-      "Only SecretStore resources in the space's namespace add them.",
-    ),
+    await screen.findByText("Managed by SecretStore resources"),
   ).toBeTruthy();
-  history.push("/s/platform/manage/members/team");
-  const team = await screen.findByRole("region", { name: "team" });
+  history.push("/s/platform/manage/members/groups/platform-leads");
+  const team = await screen.findByRole("region", { name: "platform-leads" });
   expect(
-    within(team).getByText("Changed by").nextElementSibling!.textContent,
-  ).toBe("Only AccessRule resources");
+    within(team).getByText("Managed by").nextElementSibling!.textContent,
+  ).toBe("Member resources");
+  expect(within(team).queryByRole("combobox")).toBeNull();
+  expect(screen.getByText("Managed by Member resources")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Add members" })).toBeNull();
 
   // Nor is anybody asked to add what only resources do.
   for (const page of ["chat/new", "overview", "agents"]) {
     history.push(`/s/growth/${page}`);
-    expect(
-      await screen.findByText(
-        "Only Agent resources in the space's namespace add them.",
-      ),
-    ).toBeTruthy();
+    expect(await screen.findByText("Managed by Agent resources")).toBeTruthy();
   }
-  history.push("/s/growth/manage");
-  expect(
-    await screen.findByText(/Only resources change what it has/),
-  ).toBeTruthy();
-
   history.push("/s/platform/agents");
-  await screen.findByText("Only Agent resources change them");
+  await screen.findByText("Managed by Agent resources");
   expect(screen.queryByRole("link", { name: "New agent" })).toBeNull();
   await user.click(await screen.findByRole("link", { name: "reviewer" }));
   const agent = await screen.findByRole("region", { name: "reviewer" });
@@ -290,11 +272,6 @@ test("has only resources change the kinds that a space leaves to them", async ()
       expect(history.location.pathname).toBe("/s/platform/agents"),
     );
   }
-  expect(agents.length).toBeGreaterThan(0);
-  history.push("/s/platform/manage/members/-/new");
-  await waitFor(() =>
-    expect(history.location.pathname).toBe("/s/platform/manage/members"),
-  );
 });
 
 test("opens the form of an agent as it is now, although its page was open before", async () => {
@@ -335,7 +312,7 @@ test("follows an agent that a resource takes over while it is open", async () =>
   )!;
   Object.assign(agent, { declared: true, model: "another-model" });
   act(() => tell("payments", "agent", agent));
-  expect(await within(page).findByText("Its Agent resource")).toBeTruthy();
+  expect(await within(page).findByText("Agent resource")).toBeTruthy();
   expect(within(page).getByText(/another-model/)).toBeTruthy();
   expect(within(page).queryByRole("link", { name: "Edit" })).toBeNull();
 });

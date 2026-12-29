@@ -64,20 +64,22 @@
       }
     }
   }
-  @media (max-width: 460px) {
-    gap: 12px;
-    justify-content: space-between;
 
+  @media (max-width: 460px) {
     & a {
       gap: 4px;
       font: var(--text-row);
       font-weight: 500;
     }
+
+    /* Two stay beside each other. */
+    &:has(> :nth-child(3)) {
+      justify-content: space-between;
+      gap: 12px;
+    }
   }
 
   @media (max-width: 380px) {
-    gap: 8px;
-
     & a > span {
       display: none;
     }

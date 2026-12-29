@@ -67,12 +67,6 @@
   }
 }
 
-.note {
-  margin: 0;
-  padding: 2px 0 4px;
-  color: var(--ink-3);
-}
-
 /* Each fact on a line, and under one that has a limit how near it is. */
 .facts {
   display: grid;

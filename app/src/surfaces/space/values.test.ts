@@ -80,12 +80,12 @@ test("says what a value or the name of a header lacks", () => {
   expect(wrongWith({ kind: "key", text: "openai" })).toBeUndefined();
   expect(wrongName("")).toBe("Give a name");
   expect(wrongName("x-team.id_1~")).toBeUndefined();
-  expect(wrongName("x team")).toMatch(/letters, digits/);
+  expect(wrongName("x team")).toMatch(/^Letters, digits/);
 });
 
 test("says in a few words how a key is kept", () => {
   expect(brief(undefined)).toBe("No key");
-  expect(brief(undefined, "user_token")).toBe("Sender's token");
+  expect(brief(undefined, "user_token")).toBe("Sender’s token");
   expect(brief({ store_ref: { name: "vault", key: "openai" } })).toBe(
     "Secret store · vault/openai",
   );
@@ -100,9 +100,9 @@ test("says how a check went, and whether the endpoint is well", () => {
   const says = (check: Check) => outcome(check, "models");
   expect(says({ reached: true, status: 200, models: ["a", "b"] })).toEqual({
     well: true,
-    says: "Reached: 2 models",
+    says: "2 models",
   });
-  expect(says({ reached: true, models: ["a"] }).says).toBe("Reached: 1 model");
+  expect(says({ reached: true, models: ["a"] }).says).toBe("1 model");
   expect(
     says({ reached: false, reason: "the endpoint refused the connection" }),
   ).toEqual({
@@ -123,13 +123,11 @@ test("says how a check went, and whether the endpoint is well", () => {
     }),
   ).toEqual({
     well: false,
-    says: "Reached, but it lists no models: the endpoint did not list its models",
+    says: "No models: the endpoint did not list its models",
     said: "Incorrect API key provided",
   });
-  expect(says({ reached: true, status: 404 }).says).toBe(
-    "Reached, but it lists no models: HTTP 404",
-  );
+  expect(says({ reached: true, status: 404 }).says).toBe("No models: HTTP 404");
   expect(outcome({ reached: true, tools: ["search"] }, "tools").says).toBe(
-    "Reached: 1 tool",
+    "1 tool",
   );
 });

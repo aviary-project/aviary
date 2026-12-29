@@ -2,8 +2,9 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { exampleFetch } from "../../example/fetch.ts";
-import { me } from "../../example/installation.ts";
+import { agents, me } from "../../example/installation.ts";
 import { sessions, turns } from "../../example/sessions.ts";
+import { plumageOf, shown } from "../../ui/plumage.ts";
 import { cells, open, rows, sidebar } from "../../testing.tsx";
 
 // How many sessions of the space are in the state now.
@@ -83,6 +84,22 @@ test("shows what goes on in a space: what needs the person, the agents with thei
     }),
   ).toBeTruthy();
 });
+
+test("draws an agent in the activity as it was picked, whatever people call it", async () => {
+  const agent = agents.find(({ name }) => name === "backend-engineer")!;
+  Object.assign(agent, { display_name: "Backend", look: "jay/1" });
+  open("/s/platform/overview");
+  const activity = within(
+    await screen.findByRole("region", { name: "Activity" }),
+  );
+  await activity.findAllByText(/^(Answered|Needs you)$/);
+  const told = activity
+    .getAllByRole("listitem")
+    .find((entry) => entry.textContent!.includes(" · Backend"));
+  const { species, turned } = plumageOf("jay/1")!;
+  expect(told!.innerHTML).toContain(shown(species.tones[0], turned));
+});
+
 test("keeps the oldest request visible past 499 newer sessions and reads the waiting task behind a queue", async () => {
   const waiting = sessions.find(
     (s) => s.title === "웹훅 발송에 재시도와 백오프 넣기",
@@ -178,9 +195,7 @@ test("keeps the oldest request visible past 499 newer sessions and reads the wai
     ).toContain("2");
     const user = userEvent.setup();
     const activity = within(overview.getByRole("region", { name: "Activity" }));
-    await user.click(
-      activity.getByRole("button", { name: "Show more activity" }),
-    );
+    await user.click(activity.getByRole("button", { name: "Show more" }));
     await waitFor(() => expect(paths).toContain("next-page"));
     await only(
       user,
@@ -212,7 +227,7 @@ test("clears an answered request from both windows and their sidebars", async ()
   // command.
   const session = sessions.find(
     (other) =>
-      other.owner?.subject === me.subject &&
+      other.owner.id === me.id &&
       !other.ended_at &&
       other.last_turn?.state === "completed" &&
       other.space === "platform",
@@ -320,13 +335,13 @@ test("keeps requests and the server total available when activity fails", async 
   });
   const shown = await screen.findByRole("region", { name: "Overview" });
   const page = within(shown);
-  expect(await page.findByText("Activity unavailable.")).toBeTruthy();
+  expect(await page.findByText("Could not load the activity")).toBeTruthy();
   expect(counted(shown, "Open")).toBe("66");
   expect(counted(shown, "Needs you")).toBe("2");
   offline = false;
   await user.click(page.getByRole("button", { name: "Refresh" }));
   await waitFor(() =>
-    expect(page.queryByText("Activity unavailable.")).toBeNull(),
+    expect(page.queryByText("Could not load the activity")).toBeNull(),
   );
 });
 

@@ -112,7 +112,7 @@ func taskOf(id, session string, seq int, state a2a.TaskState, said, sender strin
 	task.History = []*a2a.Message{a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(said))}
 	record := map[string]any{"id": id, "initial_message_id": task.History[0].ID, "session_id": session, "seq": seq, "state": stateOf(state), "items": items}
 	if sender != "" {
-		record["sender"] = map[string]any{"issuer": "https://idp.example.com", "subject": sender, "name": sender}
+		record["sender"] = map[string]any{"id": sender, "kind": "person", "name": sender}
 	}
 	task.Metadata = map[string]any{chat.Activity: record}
 	return task
@@ -214,7 +214,7 @@ func TestFirstTaskNeedsApproval(t *testing.T) {
 	me := installation()["GET /v1/me"].(v1.Me)
 	me.Admin = true
 	s := newChat(&env{ctx: t.Context(), me: me}, v1.Space{}, v1.Agent{}, v1.Session{})
-	task := taskOf("t1", "s1", 1, a2a.TaskStateWorking, "Clean up", me.Subject)
+	task := taskOf("t1", "s1", 1, a2a.TaskStateWorking, "Clean up", me.ID)
 	asks, err := structuredinput.NewRequestEvent(task, permission, permissionCall())
 	if err != nil {
 		t.Fatal(err)
@@ -223,6 +223,30 @@ func TestFirstTaskNeedsApproval(t *testing.T) {
 	s.apply(&stream{}, task)
 	if s.asking == nil || s.asking.turn.id != "t1" {
 		t.Fatal("the owner missed an approval before the first session update")
+	}
+}
+
+// Whoever owns the space answers in place of a key, but not of a person.
+func TestWhoAnswersInASession(t *testing.T) {
+	me := installation()["GET /v1/me"].(v1.Me)
+	person, key := v1.Principal{ID: "carol", Kind: v1.KindPerson, Name: "carol"}, v1.Principal{ID: "bot", Kind: v1.KindKey, Name: "bot"}
+	for _, test := range []struct {
+		owner v1.Principal
+		role  string
+		asked bool
+	}{{key, "owner", true}, {key, "editor", false}, {person, "owner", false}} {
+		me.Admin = false
+		s := newChat(&env{ctx: t.Context(), me: me}, v1.Space{Role: test.role}, v1.Agent{}, v1.Session{ID: "s1", Owner: test.owner})
+		task := taskOf("t1", "s1", 1, a2a.TaskStateWorking, "Clean up", test.owner.ID)
+		asks, err := structuredinput.NewRequestEvent(task, permission, permissionCall())
+		if err != nil {
+			t.Fatal(err)
+		}
+		task.Status = asks.Status
+		s.apply(&stream{}, task)
+		if (s.asking != nil) != test.asked || (s.reader() == "") != test.asked {
+			t.Errorf("an %s of the space is asked in the session of %s: %t, want %t", test.role, test.owner.Name, s.asking != nil, test.asked)
+		}
 	}
 }
 
@@ -420,8 +444,8 @@ func TestTheMcpServersOfTheSessionForAMember(t *testing.T) {
 	responses := installation()
 	sessions(responses)
 	member := team
-	member.Role = "member"
-	responses["GET /v1/spaces"] = v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, member}}
+	member.Role = "user"
+	responses["GET /v1/spaces"] = v1.Spaces{Spaces: []v1.Space{member}}
 	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{Owner: ada, ID: "s1", Agent: "reviewer", Sandbox: "awake",
 		McpServers: []string{"docs", "web"}})
 	_, a := atReviewer(t, responses, newFakeAgent(nil))
@@ -440,10 +464,10 @@ func TestAdministratorFollowingAnotherSession(t *testing.T) {
 	me.Admin = true
 	responses["GET /v1/me"] = me
 	session := responses["GET /v1/sessions/s1"].(v1.Session)
-	session.Owner = &v1.Sender{Issuer: me.Issuer, Subject: "mia", Name: "mia"}
+	session.Owner = v1.Principal{ID: "mia", Kind: v1.KindPerson, Name: "mia"}
 	responses["GET /v1/sessions/s1"] = session
 	responses["GET /v1/sessions/s1/events"] = sse("id: 1-0\nevent: task\n" +
-		`data: {"task": "t3", "seq": 3, "sender": {"issuer": "https://idp.example.com", "subject": "mia", "name": "mia"}}` + "\n\n" +
+		`data: {"task": "t3", "seq": 3, "sender": {"id": "mia", "kind": "person", "name": "mia"}}` + "\n\n" +
 		"id: 2-0\nevent: context\n" + `data: {"used": 18342, "size": 258400}` + "\n\n")
 	task := taskOf("t3", "s1", 3, a2a.TaskStateWorking, "And the tests?", "mia")
 	asks, err := structuredinput.NewRequestEvent(task, permission, permissionCall())
@@ -557,7 +581,7 @@ func TestTheSandboxAsItIsReadied(t *testing.T) {
 			responses := installation()
 			sessions(responses)
 			events := "id: 1-0\nevent: task\n" +
-				`data: {"task": "t3", "seq": 3, "sender": {"issuer": "https://idp.example.com", "subject": "mia", "name": "mia"}}` + "\n\n"
+				`data: {"task": "t3", "seq": 3, "sender": {"id": "mia", "kind": "person", "name": "mia"}}` + "\n\n"
 			for _, state := range c.states {
 				events += "event: sandbox\n" + `data: {"task": "t3", "state": "` + state + `"}` + "\n\n"
 			}
@@ -616,13 +640,13 @@ func TestAnEndedSession(t *testing.T) {
 }
 
 func TestSessionOwnerAcrossSignInChanges(t *testing.T) {
-	anonymous := v1.Me{Kind: "anyone", Admin: true}
-	signed := v1.Me{Kind: "person", Issuer: "issuer", Subject: "alice", Admin: true}
-	owned := v1.Session{Owner: &v1.Sender{Issuer: signed.Issuer, Subject: signed.Subject}}
-	if !actsOn(anonymous, v1.Session{}) || !actsOn(signed, owned) {
+	unsigned := v1.Me{Principal: v1.Principal{ID: "admin", Kind: v1.KindAdmin}, Admin: true}
+	signed := v1.Me{Principal: v1.Principal{ID: "alice", Kind: v1.KindPerson}, Admin: true}
+	before, since := v1.Session{Owner: unsigned.Principal}, v1.Session{Owner: signed.Principal}
+	if !ownsSession(unsigned, before) || !ownsSession(signed, since) {
 		t.Fatal("cannot use own session")
 	}
-	if actsOn(anonymous, owned) || actsOn(signed, v1.Session{}) || !manages(anonymous, owned) || !manages(signed, v1.Session{}) {
+	if ownsSession(unsigned, since) || ownsSession(signed, before) || !manages(unsigned, v1.Space{}, since) || !manages(signed, v1.Space{}, before) {
 		t.Fatal("changing sign-in should leave only administrator controls")
 	}
 }
@@ -632,7 +656,7 @@ func TestSessionOwnerAcrossSignInChanges(t *testing.T) {
 func TestASessionOfSomeoneElse(t *testing.T) {
 	responses := installation()
 	sessions(responses)
-	carol := &v1.Sender{Issuer: "https://idp.example.com", Subject: "carol", Name: "carol"}
+	carol := v1.Principal{ID: "carol", Kind: v1.KindPerson, Name: "carol"}
 	responses["GET /v1/sessions/s1"] = v1.Session{Owner: carol, ID: "s1", Agent: "reviewer", Title: "Review the release notes", Sandbox: "awake"}
 	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{Owner: carol, ID: "s1", Agent: "reviewer", Sandbox: "awake"})
 	_, a := atReviewer(t, responses, newFakeAgent(nil))

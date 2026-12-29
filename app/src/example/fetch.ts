@@ -2,10 +2,12 @@ import type { Fetch } from "../platform/platform.ts";
 import { converse } from "./a2a.ts";
 import { type Handler, notFound, refused } from "./answer.ts";
 import { listen } from "./events.ts";
-import { introduce } from "./installation.ts";
+import { mint, recount } from "./keys.ts";
+import { enroll } from "./members.ts";
 import { accessToken, issuer, provide } from "./provider.ts";
 import { register } from "./registry.ts";
 import { attend } from "./sessions.ts";
+import { introduce } from "./spaces.ts";
 import { upload } from "./uploads.ts";
 import { browse } from "./workspace.ts";
 
@@ -13,6 +15,9 @@ import { browse } from "./workspace.ts";
 // turn.
 const areas: Handler[] = [
   introduce,
+  enroll,
+  mint,
+  recount,
   register,
   listen,
   attend,
@@ -32,7 +37,7 @@ export const exampleFetch: Fetch = async (input, init) => {
   if (provided) return provided;
   if ((init?.method ?? "GET") === "GET" && url.pathname === "/v1/auth") {
     return Response.json({
-      issuers: [issuer],
+      issuers: [{ name: "Example", url: issuer }],
       cli: { issuer, client_id: "aviary-cli" },
     });
   }

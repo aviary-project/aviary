@@ -23,6 +23,9 @@ ENV AVIARY_CLIENT_ID=""
 # The scopes that the app asks for, separated by spaces, if they are not those
 # that the API names for command-line tools, without offline_access.
 ENV AVIARY_SCOPES=""
+# AVIARY_KEY, which the image does not set, can be a master key of the installation.
+# Whoever opens the app at localhost is then the administrator without signing in,
+# unless the installation has identity providers.
 COPY --chmod=755 images/app/19-api.envsh /docker-entrypoint.d/
 COPY images/app/default.conf.template images/app/config.json.template /etc/nginx/templates/
 COPY --from=build /src/dist /usr/share/nginx/html

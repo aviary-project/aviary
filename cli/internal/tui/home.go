@@ -201,13 +201,10 @@ func (h *home) capturing() bool { return h.list.filtering }
 
 // whoIs says who the API takes the caller for.
 func whoIs(me v1.Me) string {
-	if me.Kind != "person" {
-		return mutedStyle.Render("No sign-in: every caller may do everything.")
+	if me.Kind == v1.KindAdmin {
+		return "Signed in with a master key · " + warnStyle.Render("administrator")
 	}
 	who := "Signed in as " + headingStyle.Render(me.Name)
-	if me.Name == "" {
-		who = "Signed in as " + headingStyle.Render(me.Subject) + mutedStyle.Render(" at "+me.Issuer)
-	}
 	if me.Admin {
 		who += " · " + warnStyle.Render("administrator")
 	}
@@ -225,24 +222,28 @@ func roleOf(me v1.Me, space v1.Space) string {
 	return ""
 }
 
-// ownsSession reports whether the caller opened the session.
+// ownsSession reports whether the caller opened the session, and so may write
+// there.
 func ownsSession(me v1.Me, session v1.Session) bool {
-	return session.Owner != nil && session.Owner.Issuer == me.Issuer && session.Owner.Subject == me.Subject
+	return session.Owner.ID == me.ID
 }
 
-func actsOn(me v1.Me, session v1.Session) bool {
-	if session.Owner == nil {
-		return me.Kind != "person"
+// manages reports whether the caller may stop and end the session in the space.
+func manages(me v1.Me, space v1.Space, session v1.Session) bool {
+	return me.Admin || space.Role == "owner" || ownsSession(me, session)
+}
+
+// sessionsOf says which sessions of the space a list has, only the caller's own if mine.
+func sessionsOf(me v1.Me, space v1.Space, mine bool) string {
+	if edits(me, space) && !mine {
+		return "everyone's, "
 	}
-	return ownsSession(me, session)
+	return "yours, "
 }
 
-func manages(me v1.Me, session v1.Session) bool {
-	return me.Admin || actsOn(me, session)
-}
-
-// edits reports whether the caller may register what the space holds, but for what
-// only resources change: see refusal.
+// edits reports whether the caller sees the sessions of everyone in the space and what its
+// agents connect to, and may register what the space holds, but for what only resources
+// change: see refusal.
 func edits(me v1.Me, space v1.Space) bool {
-	return me.Admin || space.Role == "editor"
+	return me.Admin || space.Role == "editor" || space.Role == "owner"
 }

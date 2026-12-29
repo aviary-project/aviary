@@ -34,13 +34,13 @@ const (
 
 // Session and A2A previews share the same per-caller and process limits.
 type taskResponses struct {
-	pages *capacity.Limit[store.Person]
+	pages *capacity.Limit[uuid.UUID]
 	// serving ends when no more is sent, whether a client reads or not.
 	serving context.Context
 }
 
 func newTaskResponses(serving context.Context) *taskResponses {
-	return &taskResponses{pages: capacity.New[store.Person](2*historyBytes, historyBytes, 8), serving: serving}
+	return &taskResponses{pages: capacity.New[uuid.UUID](2*historyBytes, historyBytes, 8), serving: serving}
 }
 
 type taskResponseKey struct{}
@@ -199,7 +199,7 @@ func (r *pageReservation) admit(ctx context.Context, q *taskResponses, perTurn i
 		r.freePage()
 		r.cost = cost
 		var err error
-		r.finish, err = q.pages.Acquire(ctx, personOf(ctx), cost, 0)
+		r.finish, err = q.pages.Acquire(ctx, shareOf(ctx), cost, 0)
 		return err
 	}
 }
@@ -239,7 +239,7 @@ func (a *api) history(ctx context.Context, session uuid.UUID, query store.Histor
 	if errors.Is(err, capacity.ErrBusy) {
 		// Wait outside the transaction and reselect the entire page. A larger
 		// replacement must pass admission again.
-		response.finish, err = response.queue.pages.Acquire(ctx, personOf(ctx), response.cost, pageWait)
+		response.finish, err = response.queue.pages.Acquire(ctx, shareOf(ctx), response.cost, pageWait)
 		if err == nil {
 			page, err = a.readHistory(ctx, session, query)
 		}

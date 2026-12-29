@@ -8,12 +8,7 @@ import {
 } from "@tanstack/react-router";
 import { SquarePen, Star } from "lucide-react";
 import { useState } from "react";
-import {
-  type Agent,
-  displayName,
-  fresh,
-  type SessionCounts,
-} from "../../client/api.ts";
+import { type Agent, displayName, fresh } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
 import page from "../../shell/Page.module.css";
@@ -99,7 +94,7 @@ export function Agents() {
   const harnesses = [...new Set(agents.map((a) => a.harness))].sort();
   const by = (row: Counted) =>
     order === "open"
-      ? opened(row.agent, row.stats)
+      ? (row.stats?.open ?? 0)
       : order === "active" || order === "name"
         ? 0
         : orderedBy(row, order);
@@ -126,7 +121,6 @@ export function Agents() {
       title="Agents"
       kind="agent"
       none="No agents yet"
-      about="Give one a model, the tools it may use and what it is for."
       count={agents.length}
       shown={shown.length}
       pages
@@ -154,12 +148,7 @@ export function Agents() {
       }}
       filters={
         <>
-          <Find
-            label="Find an agent"
-            placeholder="Name, model or MCP server"
-            value={sought}
-            onChange={setSought}
-          />
+          <Find label="Find an agent" value={sought} onChange={setSought} />
           {harnesses.length > 1 && (
             <Select
               label="Filter by harness"
@@ -229,7 +218,7 @@ export function Agents() {
 
 // What a card says at its foot: how many sessions are open, or how much
 // there is of what the cards are in the order of.
-function said({ agent, stats, asked }: Counted, order: Order) {
+function said({ stats, asked }: Counted, order: Order) {
   const active = stats?.last_active_at;
   const many = (count = 0, what: string) =>
     count > 0 ? `${count.toLocaleString("en-US")} ${what}` : undefined;
@@ -245,7 +234,7 @@ function said({ agent, stats, asked }: Counted, order: Order) {
     case "recent":
       return active && (ago(active) === "now" ? "now" : `${ago(active)} ago`);
     default:
-      return many(opened(agent, stats), "open");
+      return many(stats?.open, "open");
   }
 }
 
@@ -315,14 +304,11 @@ function Chat({
   return named ? link : <Tooltip label="New chat">{link}</Tooltip>;
 }
 
-const opened = (agent: Agent, stats?: SessionCounts) =>
-  stats?.open ?? agent.open_sessions ?? 0;
-
 function Row({ row: { agent, stats, asked } }: { row: Counted }) {
   const servers = agent.mcp_servers ?? [];
   const tokens = fresh(asked?.usage);
   const active = stats?.last_active_at;
-  const open = opened(agent, stats);
+  const open = stats?.open;
   const number = (count?: number) => ({
     role: "cell",
     className: table.number,
@@ -366,8 +352,11 @@ function Row({ row: { agent, stats, asked } }: { row: Counted }) {
       >
         {servers.join(", ") || "—"}
       </span>
-      <span {...number(open)} aria-label={`${open} open sessions`}>
-        {open.toLocaleString("en-US")}
+      <span
+        {...number(open)}
+        aria-label={open === undefined ? undefined : `${open} open sessions`}
+      >
+        {open?.toLocaleString("en-US") ?? "—"}
       </span>
       <span {...number(asked?.requests)}>
         {asked?.requests.toLocaleString("en-US") ?? "—"}
@@ -397,9 +386,5 @@ export function AgentsFailed({ error }: ErrorComponentProps) {
 
 // The address names an agent that the space does not have.
 export function NoSuchAgent() {
-  return (
-    <Notice title="No such agent">
-      <p>It may have been deleted.</p>
-    </Notice>
-  );
+  return <Notice title="No such agent" />;
 }

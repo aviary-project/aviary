@@ -27,12 +27,14 @@ const changesChannel = "aviary_changes"
 // background work or an approval request of a session, by its ID, or a model
 // provider or an MCP server, by its name in the space. A change to a turn's
 // status or a session's MCP servers is the session's. Space is the space of what
-// changed, and uuid.Nil for a session, unless the session is gone. Session is set
-// for work and approval requests.
+// changed, and uuid.Nil for a session, unless the session is gone, whose owner and
+// agent Owner and Agent are then. Session is set for work and approval requests.
 type Change struct {
 	Kind    string    `json:"kind"`
 	ID      uuid.UUID `json:"id"`
 	Space   uuid.UUID `json:"space"`
+	Owner   uuid.UUID `json:"owner"`
+	Agent   uuid.UUID `json:"agent"`
 	Session uuid.UUID `json:"session"`
 	// Name is also that of an agent.
 	Name string `json:"name"`

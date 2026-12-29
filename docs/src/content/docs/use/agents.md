@@ -57,10 +57,19 @@ The agent's address is `/a2a/spaces/<space>/agents/<name>` on the API, and its
 Agent Card is at `/.well-known/agent-card.json` below that. Any A2A client can
 call it, such as the official SDKs for
 [Python](https://github.com/a2aproject/a2a-python) and
-[JavaScript](https://github.com/a2aproject/a2a-js). With the Python SDK:
+[JavaScript](https://github.com/a2aproject/a2a-js). Its requests need a
+[credential](../operate/sign-in.md), such as a key of the space, which the
+examples have in `TOKEN`:
+
+```bash
+export TOKEN=$(aviary keys create my-app --role user --agent reviewer)
+```
+
+With the Python SDK:
 
 ```python
 import asyncio
+import os
 
 import httpx
 from a2a.client import ClientConfig, create_client
@@ -68,10 +77,11 @@ from a2a.helpers import get_stream_response_text, new_text_message
 from a2a.types import Role, SendMessageRequest
 
 AGENT = "http://localhost:8080/a2a/spaces/default/agents/reviewer"
+HEADERS = {"Authorization": f"Bearer {os.environ['TOKEN']}"}
 
 
 async def main():
-    config = ClientConfig(httpx_client=httpx.AsyncClient(timeout=None))
+    config = ClientConfig(httpx_client=httpx.AsyncClient(headers=HEADERS, timeout=None))
     async with await create_client(AGENT, config) as agent:
         message = new_text_message("Review the change in PR 42.", role=Role.ROLE_USER)
         async for event in agent.send_message(SendMessageRequest(message=message)):
@@ -97,6 +107,7 @@ and message ID. Keep the same `contextId` or leave it out again.
 
 ```bash
 curl -X POST 'http://localhost:8080/a2a/spaces/default/agents/reviewer/message:send' \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' \
   -d '{"message": {"messageId": "'"${MESSAGE_ID:?Set MESSAGE_ID first}"'", "role": "ROLE_USER", "parts": [{"text": "Review the change in PR 42."}]}}'
 ```

@@ -57,7 +57,7 @@ func replay(ctx context.Context, runner *sandbox.Runner, status sandbox.Executio
 // heldBack returns what counts the time for which the pace of a stream held
 // back what the session tells. The metric has only the sum. Whose session it
 // is goes to the log, once a minute.
-func (d *Driver) heldBack(ctx context.Context, session uuid.UUID, sender store.Person, turn string) func(time.Duration) {
+func (d *Driver) heldBack(ctx context.Context, session, sender uuid.UUID, turn string) func(time.Duration) {
 	var sum time.Duration
 	var logged time.Time
 	return func(held time.Duration) {
@@ -66,7 +66,7 @@ func (d *Driver) heldBack(ctx context.Context, session uuid.UUID, sender store.P
 		if time.Since(logged) < time.Minute {
 			return
 		}
-		slog.InfoContext(ctx, "session output held back", "session", session, "turn", turn, "sender", sender.Subject, "held", sum.String())
+		slog.InfoContext(ctx, "session output held back", "session", session, "turn", turn, "sender", sender, "held", sum.String())
 		sum, logged = 0, time.Now()
 	}
 }

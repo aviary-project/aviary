@@ -4,9 +4,9 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { Link, notFound, useParams } from "@tanstack/react-router";
-import { Pencil, SquarePen } from "lucide-react";
+import { History, Pencil, SquarePen } from "lucide-react";
 import { type CSSProperties, useState } from "react";
-import { agentPath, displayName, fresh } from "../../client/api.ts";
+import { agentPath, displayName } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
@@ -20,7 +20,7 @@ import { looks } from "../../ui/looks.ts";
 import { groundOf, usePlumage } from "../../ui/plumage.ts";
 import { Segmented } from "../../ui/Segmented.tsx";
 import table from "../../ui/Table.module.css";
-import { amount, dayAndTime } from "../../ui/when.ts";
+import { dayAndTime } from "../../ui/when.ts";
 import { listedSessions, sessionsQuery, type Which } from "../chat/queries.ts";
 import { useEnding } from "../chat/useEnding.tsx";
 import { Now } from "../overview/Figures.tsx";
@@ -30,6 +30,7 @@ import { latest, providersQuery, serversQuery } from "../space/queries.ts";
 import { Usage } from "../usage/Usage.tsx";
 import { useUsage } from "../usage/useUsage.ts";
 import styles from "./AgentView.module.css";
+import { curl, python } from "./calls.ts";
 import { moodOf } from "./mood.ts";
 import { agentQuery, agentsQuery, byAgent, countsQuery } from "./queries.ts";
 
@@ -46,24 +47,27 @@ export function AgentView() {
   const me = useMe();
   const found = useSpace();
   const read = useSuspenseQuery(agentQuery(api, space, name));
-  const now = latest(useSuspenseQuery(agentsQuery(api, space)), read);
+  const agent = latest(useSuspenseQuery(agentsQuery(api, space)), read);
   // It was deleted while it was open.
-  if (!now) throw notFound();
-  // The list follows its changes, and does not have what its sessions used.
-  const agent = { ...now, usage: read.data.value.usage };
+  if (!agent) throw notFound();
+  const edits = !!found && editsIn(me, found);
   // What changes it in place of an editor.
-  const by =
-    found && editsIn(me, found) ? changedBy(found, "agents", agent) : undefined;
+  const by = edits ? changedBy(found, "agents", agent) : undefined;
   const title = displayName(agent);
   // Once the space's are read, those that it lacks are known.
-  const providers = useQuery(providersQuery(api, space)).data;
-  const servers = useQuery(serversQuery(api, space)).data;
+  const providers = useQuery({
+    ...providersQuery(api, space),
+    enabled: edits,
+  }).data;
+  const servers = useQuery({
+    ...serversQuery(api, space),
+    enabled: edits,
+  }).data;
   const lacks = (held: { name: string }[] | undefined, name: string) =>
     !!held && !held.some((one) => one.name === name);
   const stats = byAgent(useQuery(countsQuery(api, space))).get(name);
   const usage = useUsage(space, { agent: name });
   const ground = groundOf(usePlumage(name));
-  const tokens = fresh(agent.usage);
   return (
     <section className={page.page} aria-label={title}>
       <div key={name} className={`${page.scroll} ${styles.whole}`}>
@@ -81,6 +85,17 @@ export function AgentView() {
             tools={
               <>
                 <Favorite agent={agent} />
+                {edits && (
+                  <Link
+                    to="/s/$space/manage/audit"
+                    params={{ space }}
+                    search={{ kind: "agents", name }}
+                    {...looks()}
+                  >
+                    <Icon glyph={History} size={14} />
+                    Changes
+                  </Link>
+                )}
                 {found && changes(me, found, "agents", agent) && (
                   <Link
                     to="/s/$space/agents/$agent/edit"
@@ -126,7 +141,7 @@ export function AgentView() {
                 )}
                 {by && (
                   <>
-                    <dt>Changed by</dt>
+                    <dt>Managed by</dt>
                     <dd>{by}</dd>
                   </>
                 )}
@@ -136,7 +151,9 @@ export function AgentView() {
                 <dd>
                   {agent.model}
                   {" · "}
-                  {lacks(providers, agent.provider) ? (
+                  {!edits ? (
+                    agent.provider
+                  ) : lacks(providers, agent.provider) ? (
                     <Missing name={agent.provider} />
                   ) : (
                     <Link
@@ -153,7 +170,9 @@ export function AgentView() {
                     ? agent.mcp_servers.map((server, nth) => (
                         <span key={server}>
                           {nth > 0 && ", "}
-                          {lacks(servers, server) ? (
+                          {!edits ? (
+                            server
+                          ) : lacks(servers, server) ? (
                             <Missing name={server} />
                           ) : (
                             <Link
@@ -169,12 +188,6 @@ export function AgentView() {
                 </dd>
                 <dt>A2UI</dt>
                 <dd>{agent.a2ui ? "On" : "Off"}</dd>
-                {tokens !== undefined && (
-                  <>
-                    <dt>All-time tokens</dt>
-                    <dd>{amount(tokens)}</dd>
-                  </>
-                )}
                 {stats?.last_active_at && (
                   <>
                     <dt>Last active</dt>
@@ -186,8 +199,8 @@ export function AgentView() {
               </dl>
             </section>
             {!!agent.examples?.length && (
-              <section aria-label="Examples">
-                <h2>Examples</h2>
+              <section aria-label="Example prompts">
+                <h2>Example prompts</h2>
                 <ul className={styles.asks}>
                   {agent.examples.map((example) => (
                     <li key={example}>{example}</li>
@@ -206,7 +219,6 @@ export function AgentView() {
             )}
             <Connect
               address={api.agentAddress(agentPath({ space, agent: name }))}
-              signedIn={me.kind === "person"}
             />
           </div>
         </div>
@@ -217,11 +229,7 @@ export function AgentView() {
 
 // What the agent names and its space does not have.
 function Missing({ name }: { name: string }) {
-  return (
-    <span className={styles.missing} title="The space has none of this name">
-      {name} (missing)
-    </span>
-  );
+  return <span className={styles.missing}>{name} (missing)</span>;
 }
 
 const examples = [
@@ -231,24 +239,14 @@ const examples = [
 
 // How a program calls the agent over A2A: its address, and what sends it a
 // message.
-function Connect({
-  address,
-  signedIn,
-}: {
-  address: string;
-  signedIn: boolean;
-}) {
+function Connect({ address }: { address: string }) {
   const [messageId] = useState(() => crypto.randomUUID?.());
   const [example, setExample] =
     useState<(typeof examples)[number]["value"]>("curl");
-  const code =
-    example === "curl"
-      ? curl(address, signedIn, messageId)
-      : python(address, signedIn);
+  const code = example === "curl" ? curl(address, messageId) : python(address);
   return (
     <section aria-label="Connect over A2A">
       <h2>Connect over A2A</h2>
-      <p>Any A2A client can talk to this agent at its address.</p>
       <div className={styles.address}>
         <code title={address}>{address}</code>
         <CopyButton text={address} what="address" />
@@ -265,15 +263,12 @@ function Connect({
       </header>
       <pre className={styles.code}>{code}</pre>
       <ul className={styles.notes}>
-        {signedIn && (
-          <li>
-            <code>TOKEN</code> is your sign-in token.
-          </li>
-        )}
+        <li>
+          <code>TOKEN</code>: a key of the space
+        </li>
         {example === "curl" ? (
           <li>
-            A new message needs a new <code>messageId</code>. The same one sends
-            the same message again.
+            A new <code>messageId</code> for each message
           </li>
         ) : (
           <li>
@@ -291,7 +286,7 @@ const scopes = [
   { value: "ended", name: "Ended" },
 ] as const;
 
-// The sessions of the agent, whoever opened them and with whatever client.
+// The sessions of the agent that the person reads, opened with whatever client.
 function AgentSessions({ agent, space }: { agent: string; space: string }) {
   const [scope, setScope] = useState<Which>("both");
   const [order, setOrder] = useState<TableOrder>();
@@ -329,7 +324,7 @@ function AgentSessions({ agent, space }: { agent: string; space: string }) {
                 disabled={read.isFetching}
                 onClick={() => void read.fetchNextPage()}
               >
-                {read.isFetchingNextPage ? "Loading…" : "Load more sessions"}
+                {read.isFetchingNextPage ? "Loading…" : "Load more"}
               </Button>
             </p>
           )}
@@ -337,12 +332,12 @@ function AgentSessions({ agent, space }: { agent: string; space: string }) {
       )}
       {read.isPending && (
         <p role="status" className={styles.none}>
-          Loading sessions…
+          Loading…
         </p>
       )}
       {read.isSuccess && !sessions.length && (
         <p className={styles.none}>
-          {scope === "both" ? "No sessions yet." : `No ${scope} sessions.`}
+          {scope === "both" ? "No sessions yet" : `No ${scope} sessions`}
         </p>
       )}
       {read.isError && (
@@ -363,42 +358,4 @@ function AgentSessions({ agent, space }: { agent: string; space: string }) {
       {question}
     </section>
   );
-}
-
-// The command that sends the agent a message.
-function curl(address: string, signedIn: boolean, messageId?: string): string {
-  const id = messageId ?? `'"\${MESSAGE_ID:?Set MESSAGE_ID first}"'`;
-  return [
-    `curl ${address}/message:send \\`,
-    ...(signedIn ? ['  -H "Authorization: Bearer $TOKEN" \\'] : []),
-    "  -H 'Content-Type: application/json' \\",
-    "  -H 'A2A-Version: 1.0' \\",
-    `  -d '{"message": {`,
-    `    "messageId": "${id}",`,
-    '    "role": "ROLE_USER",',
-    '    "parts": [{"text": "Hello"}]',
-    "  }}'",
-  ].join("\n");
-}
-
-// A program that sends the agent a message with the A2A SDK.
-function python(address: string, signedIn: boolean): string {
-  const client = signedIn
-    ? 'httpx.AsyncClient(timeout=None, headers={"Authorization": f"Bearer {TOKEN}"})'
-    : "httpx.AsyncClient(timeout=None)";
-  return [
-    "import asyncio, httpx",
-    "from a2a.client import ClientConfig, create_client",
-    "from a2a.helpers import get_stream_response_text, new_text_message",
-    "from a2a.types import Role, SendMessageRequest",
-    "",
-    "async def main():",
-    `    config = ClientConfig(httpx_client=${client})`,
-    `    async with await create_client("${address}", config) as agent:`,
-    '        message = new_text_message("Hello", role=Role.ROLE_USER)',
-    "        async for event in agent.send_message(SendMessageRequest(message=message)):",
-    '            print(get_stream_response_text(event), end="", flush=True)',
-    "",
-    "asyncio.run(main())",
-  ].join("\n");
 }

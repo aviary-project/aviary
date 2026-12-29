@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store/internal/db"
 	"aviary/supervisor/internal/turnrecord"
 )
@@ -19,16 +20,16 @@ import (
 // The parent links sessions only. For a delegated turn, use Submit with
 // Submission.Delegation. A missing or deleted agent gives ErrNotFound or
 // ErrAgentDeleted. A refused message leaves no session behind.
-func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, message json.RawMessage, maxQueued int, parent *Session, owner Person, name string, files ...uuid.UUID) (Session, Turn, int, error) {
+func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, message json.RawMessage, maxQueued int, parent *Session, owner uuid.UUID, files ...uuid.UUID) (Session, Turn, int, error) {
 	return s.Submit(ctx, turnID, Submission{
-		AgentID: agentID, ParentSession: parent, Message: message, Sender: owner, Name: name, Files: files,
+		AgentID: agentID, ParentSession: parent, Message: message, Sender: Principal{ID: owner}, Files: files,
 	}, Limits{Queued: maxQueued})
 }
 
 // CreateTurn queues the owner's next message and returns the queue size.
 // A zero maxQueued disables the limit of the queue.
-func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message json.RawMessage, sender Person, name string, maxQueued int, files ...uuid.UUID) (Turn, int, error) {
-	_, turn, queued, err := s.Submit(ctx, id, Submission{SessionID: sessionID, Message: message, Sender: sender, Name: name, Files: files}, Limits{Queued: maxQueued})
+func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message json.RawMessage, sender uuid.UUID, maxQueued int, files ...uuid.UUID) (Turn, int, error) {
+	_, turn, queued, err := s.Submit(ctx, id, Submission{SessionID: sessionID, Message: message, Sender: Principal{ID: sender}, Files: files}, Limits{Queued: maxQueued})
 	return turn, queued, err
 }
 
@@ -40,8 +41,7 @@ type Submission struct {
 	ParentSession      *Session
 	Title              string
 	Delegation         Delegation
-	Sender             Person
-	Name               string
+	Sender             Principal
 	Files              []uuid.UUID
 	Message            json.RawMessage
 	Key                []byte
@@ -50,7 +50,7 @@ type Submission struct {
 }
 
 // Limits are what turns must fit into, for the installation and for each
-// signed-in sender. Zero is no limit.
+// limited sender. Zero is no limit.
 type Limits struct {
 	Queued, QueuedPerSender int
 	// Places are the sandboxes that the workers hold at once. Only a
@@ -79,7 +79,7 @@ var ErrSubmitted = errors.New("message ID already submitted")
 // Submit commits the message and its key together with any new session,
 // claimed files and storage charges. A duplicate rolls all of them back.
 func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, limits Limits) (Session, Turn, int, error) {
-	if err := s.previewTurn(ctx, in.Sender, in.Message); err != nil {
+	if err := s.previewTurn(ctx, in.Sender.ID, in.Message); err != nil {
 		return Session{}, Turn{}, 0, err
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -88,10 +88,19 @@ func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, limits 
 	}
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
+	if in.Sender.Kind == v1.KindKey {
+		// It can have been revoked since it sent this. EmptyKey waits for what is here
+		// before.
+		if _, err := queries.HoldKey(ctx, in.Sender.ID); errors.Is(err, pgx.ErrNoRows) {
+			return Session{}, Turn{}, 0, ErrKeyRevoked
+		} else if err != nil {
+			return Session{}, Turn{}, 0, err
+		}
+	}
 	sessionID := in.SessionID
 	var opened Session
 	if sessionID == uuid.Nil {
-		opened, err = openSession(ctx, queries, in.AgentID, in.Title, in.Sender, in.ParentSession)
+		opened, err = openSession(ctx, queries, in.AgentID, in.Title, in.Sender.ID, in.ParentSession)
 		if err != nil {
 			return Session{}, Turn{}, 0, err
 		}
@@ -99,14 +108,14 @@ func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, limits 
 	} else {
 		// Lock the session before its status, as EndTurn does. Read the next
 		// sequence number in a separate statement after any prior writer commits.
-		row, err := queries.SetSessionActive(ctx, sessionID)
+		owner, err := queries.SetSessionActive(ctx, sessionID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Session{}, Turn{}, 0, ErrNotFound
 		}
 		if err != nil {
 			return Session{}, Turn{}, 0, err
 		}
-		if storedPerson(row.OwnerIssuer, row.OwnerSubject) != in.Sender {
+		if owner != in.Sender.ID {
 			return Session{}, Turn{}, 0, ErrNotOwner
 		}
 	}
@@ -117,13 +126,12 @@ func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, limits 
 	return opened, turn, queued, tx.Commit(ctx)
 }
 
-func openSession(ctx context.Context, queries *db.Queries, agentID uuid.UUID, title string, owner Person, parent *Session) (Session, error) {
+func openSession(ctx context.Context, queries *db.Queries, agentID uuid.UUID, title string, owner uuid.UUID, parent *Session) (Session, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Session{}, err
 	}
-	params := db.CreateSessionParams{ID: id, AgentID: agentID, Title: title}
-	params.OwnerIssuer, params.OwnerSubject = owner.nullable()
+	params := db.CreateSessionParams{ID: id, AgentID: agentID, Title: title, OwnerID: owner}
 	if parent != nil {
 		if owner != parent.Owner {
 			return Session{}, ErrNotOwner
@@ -206,24 +214,18 @@ func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uu
 			return Turn{}, 0, ErrFileTaken
 		}
 	}
-	sender := storedPerson(row.SenderIssuer, row.SenderSubject)
-	if name := in.Name; !sender.IsZero() && name != "" {
-		if err := queries.NamePerson(ctx, db.NamePersonParams{Issuer: sender.Issuer, Subject: sender.Subject, Name: name}); err != nil {
-			return Turn{}, 0, err
-		}
-	}
-	cost, err := queries.ChargeTurn(ctx, db.ChargeTurnParams{TurnID: id, Issuer: sender.Issuer, Subject: sender.Subject, Base: turnOverhead})
+	cost, err := queries.ChargeTurn(ctx, db.ChargeTurnParams{TurnID: id, PrincipalID: row.SenderID, Base: turnOverhead})
 	if err != nil {
 		return Turn{}, 0, err
 	}
 	// The sender's account makes counts of one sender exact. What all of
 	// them share needs the queue lock. Acquire both together after the
 	// session and files are settled.
-	if err := s.allocateTurn(ctx, queries, sender, cost, nil, limits.Queued > 0 || delegated); err != nil {
+	if err := s.allocateTurn(ctx, queries, row.SenderID, cost, nil, limits.Queued > 0 || delegated); err != nil {
 		return Turn{}, 0, err
 	}
 	// Count in a fresh snapshot after both locks are ours.
-	queued, err := countQueued(ctx, queries, sender, limits)
+	queued, err := countQueued(ctx, queries, row.SenderID, limits)
 	if err != nil {
 		return Turn{}, 0, err
 	}
@@ -237,8 +239,8 @@ func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uu
 
 // Count the new turn too. Only queued turns occupy a place, so dispatch,
 // cancellation and expiry free it without a separate counter to reconcile.
-func countQueued(ctx context.Context, queries *db.Queries, sender Person, limits Limits) (int, error) {
-	counts, err := queries.CountQueuedTurns(ctx, db.CountQueuedTurnsParams{Issuer: sender.Issuer, Subject: sender.Subject})
+func countQueued(ctx context.Context, queries *db.Queries, sender uuid.UUID, limits Limits) (int, error) {
+	counts, err := queries.CountQueuedTurns(ctx, sender)
 	if err != nil {
 		return 0, err
 	}
@@ -252,7 +254,7 @@ func countQueued(ctx context.Context, queries *db.Queries, sender Person, limits
 		// turns cannot be evicted when a different sender arrives.
 		own = min(own, limits.Queued-1-(limits.Queued-1)/64)
 	}
-	if own > 0 && !sender.IsZero() && counts.BySender > int64(own) {
+	if own > 0 && Limited(sender) && counts.BySender > int64(own) {
 		return 0, ErrSenderQueueFull
 	}
 	return int(counts.Total), nil
@@ -268,7 +270,7 @@ func checkDelegated(ctx context.Context, queries *db.Queries, sessionID uuid.UUI
 		return ErrDelegated
 	}
 	if in.Waiter != uuid.Nil {
-		starts, err := canStart(ctx, queries, in.Sender, in.Waiter, sessionID, limits)
+		starts, err := canStart(ctx, queries, in.Sender.ID, in.Waiter, sessionID, limits)
 		if err != nil {
 			return err
 		}
@@ -282,7 +284,7 @@ func checkDelegated(ctx context.Context, queries *db.Queries, sessionID uuid.UUI
 // CanStart reports whether a queued turn of the target gets a place at some
 // time although the waiter's turn waits for it. Both are the sender's
 // sessions.
-func (s *Store) CanStart(ctx context.Context, sender Person, waiter, target uuid.UUID, limits Limits) (bool, error) {
+func (s *Store) CanStart(ctx context.Context, sender, waiter, target uuid.UUID, limits Limits) (bool, error) {
 	return canStart(ctx, s.queries, sender, waiter, target, limits)
 }
 
@@ -290,18 +292,17 @@ func (s *Store) CanStart(ctx context.Context, sender Person, waiter, target uuid
 // the turns in the queue run one after the other. The place that a session
 // has already lets its own turns do so. None of them starts before a turn
 // of that session that waits for it has ended.
-func canStart(ctx context.Context, queries *db.Queries, sender Person, waiter, target uuid.UUID, limits Limits) (bool, error) {
+func canStart(ctx context.Context, queries *db.Queries, sender, waiter, target uuid.UUID, limits Limits) (bool, error) {
 	if waiter == target {
 		return false, nil
 	}
-	stuck, err := queries.StuckWorkerPlaces(ctx, db.StuckWorkerPlacesParams{
-		Issuer: sender.Issuer, Subject: sender.Subject, Waiter: waiter, Target: target,
-	})
+	stuck, err := queries.StuckWorkerPlaces(ctx, db.StuckWorkerPlacesParams{SenderID: sender, Waiter: waiter, Target: target})
 	return stuck.TargetGoesOn || stuck.Total < int64(limits.Places) &&
 		(limits.PlacesPerSender == 0 || stuck.BySender < int64(limits.PlacesPerSender)), err
 }
 
-// AgentTurn checks task membership without publishing a status change.
+// AgentTurn returns the turn of the agent, and its session. It does not publish a
+// status change.
 func (s *Store) AgentTurn(ctx context.Context, agent, id uuid.UUID) (Turn, Session, error) {
 	row, err := s.queries.GetAgentTurn(ctx, db.GetAgentTurnParams{AgentID: agent, ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -412,10 +413,23 @@ type Call struct {
 	Session Session
 }
 
-// Calls returns a page of the turns that the session's agent began with
-// agents of the spaces, newest first: those before the turn with the ID.
-func (s *Store) Calls(ctx context.Context, session uuid.UUID, spaces []uuid.UUID, before uuid.UUID, limit int) ([]Call, error) {
-	rows, err := s.queries.ListCalls(ctx, db.ListCallsParams{SessionID: session, SpaceIds: spaces, Before: before, Count: int32(limit)})
+// Calls returns a page of the turns that the session's agent began in other sessions,
+// newest first: those before the turn with the ID, in sessions that the viewer of their
+// space sees.
+func (s *Store) Calls(ctx context.Context, viewers map[uuid.UUID]Viewer, session, before uuid.UUID, limit int) ([]Call, error) {
+	calls := db.ListCallsParams{SessionID: session, Before: before, Count: int32(limit)}
+	for space, viewer := range viewers {
+		if owner := viewer.whose(false); owner == nil {
+			calls.OpenIds = append(calls.OpenIds, space)
+		} else {
+			calls.SpaceIds, calls.OwnerID = append(calls.SpaceIds, space), *owner
+		}
+		if viewer.Agents != nil {
+			// Only a key is narrowed to agents, and it is in one space.
+			calls.AgentIds = viewer.Agents
+		}
+	}
+	rows, err := s.queries.ListCalls(ctx, calls)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -431,21 +445,23 @@ func (s *Store) Calls(ctx context.Context, session uuid.UUID, spaces []uuid.UUID
 	for _, row := range summaries {
 		turns[row.ID] = turnFromAt(cardTurn(row), row.ObservedAt)
 	}
-	calls := make([]Call, 0, len(rows))
+	listed := make([]Call, 0, len(rows))
 	for _, row := range rows {
 		// The session can be deleted between the reads.
 		if turn, ok := turns[row.TurnID]; ok {
-			calls = append(calls, Call{Turn: turn, Session: sessionFrom(row.Session)})
+			listed = append(listed, Call{Turn: turn, Session: sessionFrom(row.Session)})
 		}
 	}
-	return calls, nil
+	return listed, nil
 }
 
 // QueuedTurn is a queued turn with its session's sandbox.
 type QueuedTurn struct {
-	Sender            Person
-	TurnID, SessionID uuid.UUID
-	Harness           string
+	Sender, TurnID, SessionID uuid.UUID
+	// Agent is whom the message is to, in Space, and SentAt when it was sent.
+	Agent, Space uuid.UUID
+	SentAt       time.Time
+	Harness      string
 	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox, SandboxUID, SandboxState string
 	// Atespace holds the sandboxes of the agent's space.
@@ -457,18 +473,18 @@ type QueuedTurn struct {
 
 // NextTurns returns queued turns that are next in their sessions,
 // in rounds by sender. The limit applies separately to awake sandboxes and all others.
-// It leaves out turns that no place is left for if each signed-in sender may
-// have as many places, or any number if that is zero.
-func (s *Store) NextTurns(ctx context.Context, limit, places int) ([]QueuedTurn, error) {
-	rows, err := s.queries.NextTurns(ctx, db.NextTurnsParams{Max: int32(limit), Places: int32(places)})
+// It leaves out turns for which their senders have no place left, as PlacesOf counts
+// them, unless the most is zero.
+func (s *Store) NextTurns(ctx context.Context, limit, anyones, most int) ([]QueuedTurn, error) {
+	rows, err := s.queries.NextTurns(ctx, db.NextTurnsParams{Max: int32(limit), Anyones: int32(anyones), Most: int32(most), Unlimited: Admin.ID})
 	if err != nil {
 		return nil, err
 	}
 	turns := make([]QueuedTurn, len(rows))
 	for i, row := range rows {
 		turns[i] = QueuedTurn{
-			Sender: Person{Issuer: row.Issuer, Subject: row.Subject},
-			TurnID: row.TurnID, SessionID: row.SessionID, Harness: row.Harness,
+			Sender: row.SenderID, TurnID: row.TurnID, SessionID: row.SessionID, Harness: row.Harness,
+			Agent: row.AgentID, Space: row.SpaceID, SentAt: row.SentAt,
 			Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, SandboxState: row.SandboxState,
 			Atespace: row.Atespace, QueuedSince: row.QueuedSince,
 		}
@@ -476,16 +492,16 @@ func (s *Store) NextTurns(ctx context.Context, limit, places int) ([]QueuedTurn,
 	return turns, nil
 }
 
-// DispatchTurn dispatches an anonymous turn, returning zero if it already
-// left the queue or needs a sender reservation.
+// DispatchTurn dispatches a turn of an unlimited sender, returning zero if it
+// already left the queue or needs a sender reservation.
 func (s *Store) DispatchTurn(ctx context.Context, turnID uuid.UUID) (time.Time, error) {
 	return s.DispatchReserved(ctx, turnID, false, nil)
 }
 
 // DispatchReserved exchanges a live reservation for the dispatched turn
-// atomically. Anonymous turns have no sender reservation.
+// atomically. Turns of an unlimited sender have no reservation.
 func (s *Store) DispatchReserved(ctx context.Context, turnID uuid.UUID, awake bool, token *uuid.UUID) (time.Time, error) {
-	dispatched, err := s.queries.DispatchTurn(ctx, db.DispatchTurnParams{ID: turnID, Awake: awake, Token: token})
+	dispatched, err := s.queries.DispatchTurn(ctx, db.DispatchTurnParams{ID: turnID, Awake: awake, Token: token, Unlimited: Admin.ID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil
 	}
@@ -654,16 +670,6 @@ func withoutNUL(value json.RawMessage) json.RawMessage {
 	return kept
 }
 
-// Name returns the person's name, as their latest message's token had it, or
-// empty if the store has none.
-func (s *Store) Name(ctx context.Context, person Person) (string, error) {
-	name, err := s.queries.GetPersonName(ctx, db.GetPersonNameParams{Issuer: person.Issuer, Subject: person.Subject})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	return name, err
-}
-
 // TurnItems returns the saved items in the order they began, with all of
 // their values.
 func (s *Store) TurnItems(ctx context.Context, id uuid.UUID) ([]json.RawMessage, error) {
@@ -744,7 +750,11 @@ type Origin struct {
 	// Agent and Space are the names of the agent and its space.
 	Agent, Space string
 	Sandbox      string
-	Owner        Person
+	// Owner is the session's, and Identity that of a person who owns it, or Key the name
+	// of the key that does.
+	Owner    uuid.UUID
+	Identity Identity
+	Key      string
 	// TokenURL is the URL of the harness's model provider if it takes the
 	// owner's token. Only SandboxOrigin tells it.
 	TokenURL string
@@ -773,7 +783,7 @@ func (s *Store) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Origi
 	provider, err := providerFrom(row.Provider, nil)
 	return Origin{
 		TurnID: row.TurnID, SessionID: sessionID, Agent: row.Agent, Space: row.Space, Sandbox: row.Sandbox,
-		Owner: storedPerson(row.OwnerIssuer, row.OwnerSubject),
+		Owner: row.OwnerID, Identity: Identity{Issuer: row.Issuer, Subject: row.Subject}, Key: row.KeyName,
 	}, provider, err
 }
 
@@ -808,7 +818,7 @@ func (s *Store) RunningMcpServer(ctx context.Context, sessionID uuid.UUID, name 
 	server, err := mcpServerFrom(row.McpServer, nil)
 	return Origin{
 		TurnID: row.TurnID, SessionID: sessionID, Agent: row.Agent, Space: row.Space, Sandbox: row.Sandbox,
-		Owner: storedPerson(row.OwnerIssuer, row.OwnerSubject),
+		Owner: row.OwnerID, Identity: Identity{Issuer: row.Issuer, Subject: row.Subject}, Key: row.KeyName,
 	}, server, err
 }
 
@@ -825,7 +835,7 @@ func (s *Store) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (origin 
 	origin = Origin{SessionID: sessionID, Agent: row.Agent, Space: row.Space, Sandbox: row.Sandbox, TokenURL: row.TokenUrl}
 	if row.Active {
 		origin.TurnID = row.TurnID
-		origin.Owner = storedPerson(row.OwnerIssuer, row.OwnerSubject)
+		origin.Owner, origin.Identity, origin.Key = row.OwnerID, Identity{Issuer: row.Issuer, Subject: row.Subject}, row.KeyName
 	}
 	return origin, row.Held, nil
 }
@@ -850,28 +860,27 @@ func (s *Store) Waited(ctx context.Context, turnID uuid.UUID) (time.Duration, er
 	return seconds(waited), err
 }
 
-// CancelTurn cancels the turn at the request of by, who is no one if no
-// person asked, as when the turn's space is deleted. A queued turn ends at
-// once; a dispatched turn is marked, and ends when its harness has stopped.
-// The first request names who cancelled the turn. name is the name of by,
-// which the store keeps as theirs, or empty. CancelTurn returns the updated
-// turn and whether this call requested cancellation first.
+// CancelTurn cancels the turn at the request of by, which is uuid.Nil if no
+// one asked, as when the turn's space is deleted. A queued turn ends at once; a
+// dispatched turn is marked, and ends when its harness has stopped. The first
+// request names who cancelled the turn. CancelTurn returns the updated turn and
+// whether this call requested cancellation first.
 // It returns ErrNotFound if there is no such turn.
-func (s *Store) CancelTurn(ctx context.Context, id uuid.UUID, by Person, name string) (Turn, bool, error) {
-	params := db.CancelTurnParams{ID: id}
-	params.ByIssuer, params.BySubject = by.nullable()
-	row, err := s.queries.CancelTurn(ctx, params)
+func (s *Store) CancelTurn(ctx context.Context, id, by uuid.UUID) (Turn, bool, error) {
+	var row db.Turn
+	err := s.audited(ctx, func(_ pgx.Tx, trail *trail) (err error) {
+		row, err = trail.queries.CancelTurn(ctx, db.CancelTurnParams{ID: id, CancelledBy: optionalID(by)})
+		if err != nil || by == uuid.Nil {
+			return err
+		}
+		return trail.did(ctx, v1.AuditStop, row.SessionID)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		turn, err := s.Turn(ctx, id)
 		return turn, false, err
 	}
 	if err != nil {
 		return Turn{}, false, err
-	}
-	if !by.IsZero() && name != "" {
-		if err := s.queries.NamePerson(ctx, db.NamePersonParams{Issuer: by.Issuer, Subject: by.Subject, Name: name}); err != nil {
-			return Turn{}, false, err
-		}
 	}
 	return turnFrom(row), true, nil
 }
@@ -911,7 +920,7 @@ func quarantineDue(row db.Turn, at time.Time) bool {
 func turnFromAt(row db.Turn, at time.Time) Turn {
 	turn := Turn{
 		ID: row.ID, SessionID: row.SessionID, Seq: int(row.Seq), State: row.State,
-		CreatedAt: row.CreatedAt, StatusChangedAt: row.StatusChangedAt, DispatchedAt: row.DispatchedAt,
+		Sender: row.SenderID, CreatedAt: row.CreatedAt, StatusChangedAt: row.StatusChangedAt, DispatchedAt: row.DispatchedAt,
 		StartedAt: row.StartedAt, CancelRequestedAt: row.CancelRequestedAt,
 		EndedAt: row.EndedAt, WaitingSince: row.WaitingSince, StopReason: row.StopReason,
 		RecordIncomplete: row.RecordIncomplete,
@@ -934,8 +943,9 @@ func turnFromAt(row db.Turn, at time.Time) Turn {
 			turn.Failure.Message = *row.FailureMessage
 		}
 	}
-	turn.Sender = storedPerson(row.SenderIssuer, row.SenderSubject)
-	turn.CancelledBy = storedPerson(row.CancelledByIssuer, row.CancelledBySubject)
+	if row.CancelledBy != nil {
+		turn.CancelledBy = *row.CancelledBy
+	}
 	if row.TotalTokens != nil && row.InputTokens != nil && row.OutputTokens != nil {
 		turn.Usage = &Usage{
 			TotalTokens: *row.TotalTokens, InputTokens: *row.InputTokens, OutputTokens: *row.OutputTokens,

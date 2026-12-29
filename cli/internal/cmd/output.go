@@ -8,6 +8,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/spf13/cobra"
 	"sigs.k8s.io/yaml"
 )
 
@@ -36,6 +37,17 @@ func (o *options) show(out io.Writer, value any, columns []string, rows [][]stri
 		fmt.Fprintln(table, strings.Join(row, "\t"))
 	}
 	return table.Flush()
+}
+
+// showOnce writes what the API tells only now. In place of a table it writes the secret
+// alone, for a file or a variable to take, and the note next to it.
+func (o *options) showOnce(command *cobra.Command, value any, secret, note string) error {
+	if o.output != "table" {
+		return o.show(command.OutOrStdout(), value, nil, nil)
+	}
+	fmt.Fprintln(command.ErrOrStderr(), note)
+	_, err := fmt.Fprintln(command.OutOrStdout(), secret)
+	return err
 }
 
 // readFile returns the contents of the file at path, or of the standard input

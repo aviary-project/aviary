@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
+
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
@@ -50,31 +52,36 @@ func noSpace(name string) error {
 }
 
 // listSpaces lists the spaces that the caller sees: those in which it has a
-// role, or every space for administrators and without sign-in.
+// role, or every space for administrators.
 func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
-	spaces, err := a.store.Spaces(r.Context())
+	spaces, access, err := a.spacesTo(r.Context(), talk)
 	if err != nil {
 		return err
 	}
-	listed := v1.Spaces{Spaces: []v1.Space{}, Editable: a.mayMakeSpaces(r.Context()) == nil}
-	for _, space := range spaces {
-		if shown, sees := a.spaceShown(r.Context(), space); sees {
-			listed.Spaces = append(listed.Spaces, shown)
-		}
+	shown, err := a.spacesShown(r.Context(), access, spaces...)
+	if err != nil {
+		return err
 	}
-	respond(w, http.StatusOK, listed)
+	respond(w, http.StatusOK, v1.Spaces{Spaces: shown, Editable: a.mayMakeSpaces(r.Context()) == nil})
 	return nil
 }
 
-// spaceShown returns the space as the caller sees it, with its role in it,
-// and whether the caller sees the space: whether it has a role in it, or may
-// do everything.
-func (a *api) spaceShown(ctx context.Context, space store.Space) (v1.Space, bool) {
-	role := a.roleIn(ctx, space)
-	shown := v1.Space{
-		Name: space.Name, CreatedAt: space.CreatedAt, Declared: space.Declared, Editable: a.spaces.editable(space), Role: role.String(),
+// spacesShown returns the spaces as responses show them to a caller to whom they give
+// the access.
+func (a *api) spacesShown(ctx context.Context, access map[uuid.UUID]store.Access, spaces ...store.Space) ([]v1.Space, error) {
+	var owners map[uuid.UUID][]store.Member
+	if a.signingIn() {
+		var err error
+		if owners, err = a.store.Owners(ctx, each(spaces, func(space store.Space) uuid.UUID { return space.ID })...); err != nil {
+			return nil, err
+		}
 	}
-	return shown, role != noRole || a.allSpaces(ctx)
+	return each(spaces, func(space store.Space) v1.Space {
+		return v1.Space{
+			Name: space.Name, CreatedAt: space.CreatedAt, Declared: space.Declared, Editable: a.spaces.editable(space), Role: access[space.ID].Role.String(),
+			Owners: each(owners[space.ID], func(owner store.Member) v1.Who { return whoIs(owner.Name, owner.Person) }),
+		}
+	}), nil
 }
 
 // mayMakeSpaces refuses to create or delete a space by hand for a caller that
@@ -83,7 +90,7 @@ func (a *api) spaceShown(ctx context.Context, space store.Space) (v1.Space, bool
 func (a *api) mayMakeSpaces(ctx context.Context) error {
 	switch {
 	case !callerOf(ctx).admin:
-		return errForbidden
+		return errOnlyAdmins
 	case !a.spaces.Editable:
 		return errOnlyDeclared
 	}
@@ -105,12 +112,19 @@ func (a *api) createSpace(w http.ResponseWriter, r *http.Request) error {
 	case !created && r.Header.Get("If-None-Match") == "*":
 		return errExists
 	}
-	shown, _ := a.spaceShown(r.Context(), space)
+	access, err := a.givenIn(r.Context(), space.ID)
+	if err != nil {
+		return err
+	}
+	shown, err := a.spacesShown(r.Context(), map[uuid.UUID]store.Access{space.ID: access}, space)
+	if err != nil {
+		return err
+	}
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
 	}
-	respond(w, status, shown)
+	respond(w, status, shown[0])
 	return nil
 }
 
@@ -134,15 +148,23 @@ func (a *api) deleteSpace(w http.ResponseWriter, r *http.Request) error {
 }
 
 // spaceEvents streams what changes in the space, as server-sent events, each
-// as it is now: the space as the caller sees it, its agents, providers and
-// MCP servers, the sessions of its agents, and what of them is deleted. The
-// stream tells only what changes after it opens, so a client reads what it
-// shows after the stream opens, and again whenever it opens another. The
-// stream ends when the space is deleted or the caller loses its role in it,
-// when its life is over, when the client falls behind or changes may have
-// been missed, and when the Supervisor stops.
+// as it is now: the space as the caller sees it, its agents, its providers and
+// MCP servers to those who may read them, the sessions of its agents that the
+// caller sees, and what of them is deleted. The stream tells only what changes
+// after it opens, so a client reads what it shows after the stream opens, and
+// again whenever it opens another. The stream ends when the space is deleted or
+// gives the caller another access, when its life is over, when the client falls
+// behind or changes may have been missed, and when the Supervisor stops.
 func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.spaceAs(r, memberRole)
+	space, access, err := a.spaceFor(r.Context(), a.store, r.PathValue("space"), talk)
+	if err == nil {
+		gave := access
+		if callerOf(r.Context()).admin {
+			// They see what its owners do, whatever it gives them.
+			gave = store.Access{Role: store.RoleOwner}
+		}
+		err = a.allow(r.Context(), access, decision{space: space.ID, do: talk, gave: &gave})
+	}
 	if err != nil {
 		return err
 	}
@@ -150,7 +172,7 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 	defer stop()
 	// The watch begins before the response, once the store listens for
 	// changes, so that it has every change after what the client reads next.
-	watch := a.watching.addSpace(space.ID)
+	watch := a.watching.addSpace(space.ID, viewerWith(ctx, access), a.may(ctx, access, build) == nil)
 	defer a.watching.remove(watch)
 	if err := a.watching.untilListening(ctx); err != nil {
 		return err
@@ -177,13 +199,17 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 				return nil
 			}
 			if event.space != nil {
-				shown, sees := a.spaceShown(ctx, *event.space)
-				if !sees {
+				now, err := a.givenIn(ctx, space.ID)
+				if err != nil || a.may(ctx, now, talk) != nil {
 					return nil
 				}
+				shown := *event.space
+				shown.Role = now.Role.String()
 				if event.data, err = json.Marshal(shown); err != nil {
 					return nil
 				}
+				// What the client has read so far can be too much, or too little.
+				event.last = !now.Is(access)
 			}
 			if writeEvent(w, "", event) != nil || event.last {
 				return nil

@@ -4,7 +4,14 @@ import { expect, test } from "vitest";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
-import { device, hold, open, sidebar } from "../../testing.tsx";
+import {
+  device,
+  hold,
+  keyed,
+  masterKey,
+  open,
+  sidebar,
+} from "../../testing.tsx";
 
 const lunch = sessions.find((other) => other.title === "점심 메뉴 추천")!;
 const conversation = `/s/default/chat/${lunch.id}`;
@@ -69,12 +76,12 @@ function failedSends(...failures: string[]) {
 }
 
 test.each([
-  ["new", "lost", "Check your sessions"],
-  ["new", "busy", "Check task task-42"],
-  ["existing", "lost", "Check this session"],
-  ["existing", "busy", "Check task task-42"],
-  ["again", "empty", "Check this session"],
-  ["again", "busy", "Check task task-42"],
+  ["new", "lost", "It may have been sent"],
+  ["new", "busy", "It may have been sent"],
+  ["existing", "lost", "It may have been sent"],
+  ["existing", "busy", "It may have been sent"],
+  ["again", "empty", "It may have been sent"],
+  ["again", "busy", "It may have been sent"],
   ["again", "refused", "Not sent: queue full"],
 ])("reports %s send after %s response", async (where, failure, notice) => {
   const user = userEvent.setup();
@@ -204,7 +211,7 @@ test.each([
     expect(chat.getByText("Not sent: second refused")).toBeTruthy();
     expect(chat.queryByRole("list", { name: "Attached" })).toBeNull();
   } else {
-    if (next === "untouched") await chat.findByText(/Check this session/);
+    if (next === "untouched") await chat.findByText(/It may have been sent/);
     await user.click(button);
     await chat.findByText("Not sent: second refused");
     expect(messages[1]).toEqual(
@@ -244,7 +251,7 @@ test("a removed upload finishing during a send cannot change its draft", async (
   await chat.findByText("Sending");
   await act(async () => upload.release());
   request.release();
-  await chat.findByText(/Check this session/);
+  await chat.findByText(/It may have been sent/);
   expect(field.value).toBe("A");
   expect(chat.queryByRole("list", { name: "Attached" })).toBeNull();
 });
@@ -330,11 +337,11 @@ async function switchSession(
 
 test.each([
   ["away", "refused", "Not sent: queue full"],
-  ["away", "lost", "Check this session"],
-  ["away", "busy", "Check task task-42"],
+  ["away", "lost", "It may have been sent"],
+  ["away", "busy", "It may have been sent"],
   ["back", "refused", "Not sent: queue full"],
-  ["back", "lost", "Check this session"],
-  ["back", "busy", "Check task task-42"],
+  ["back", "lost", "It may have been sent"],
+  ["back", "busy", "It may have been sent"],
 ])(
   "restores a send when %s at the time of the %s response",
   async (when, failure, notice) => {
@@ -380,7 +387,7 @@ test.each(["first", "second", "together", "away"])(
     if (order === "away") await switchSession(user, "other");
     if (order === "first") {
       replies[0]!.release();
-      await screen.findByText(/Check task task-42/);
+      await screen.findByText(/It may have been sent/);
     } else if (order === "second") {
       replies[1]!.release();
       await screen.findByText("Not sent: queue full");
@@ -391,7 +398,7 @@ test.each(["first", "second", "together", "away"])(
     expect(field.value).toBe("B");
     expect(screen.getByText("Not sent: queue full")).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toContain(
-      "Check task task-42",
+      "It may have been sent",
     );
     expect(requests).toEqual(["send", "send", "get"]);
   },
@@ -430,7 +437,7 @@ test.each(["edit", "clear", "attach", "remove", "send"])(
     }
     replies[0]!.release();
     expect((await screen.findByRole("alert")).textContent).toContain(
-      "Check task task-42",
+      "It may have been sent",
     );
     expect(field.value).toBe(change === "edit" || change === "send" ? "B" : "");
     expect(!!screen.queryByRole("button", { name: "Remove B.txt" })).toBe(
@@ -498,6 +505,50 @@ test("names the agent of a bird as soon as the pointer is on it, and writes to t
   ).toBeTruthy();
 });
 
+test.each(["written", "sent in vain"])(
+  "what someone has %s is theirs, whoever signs in here after them",
+  async (how) => {
+    const user = userEvent.setup();
+    const reply = hold();
+    const provided = keyed({ provider: true });
+    const { history } = open("/s/default/chat/new", {
+      async send(input, init) {
+        if (!String(input).endsWith("/message:stream"))
+          return provided(input, init);
+        await reply.pending;
+        throw new TypeError("disconnected");
+      },
+    });
+    const message = async () =>
+      within(
+        await screen.findByRole("region", { name: "New chat" }),
+      ).getByRole<HTMLTextAreaElement>("textbox", { name: /^Message / });
+    const signOut = async (name: string) => {
+      await user.click(await screen.findByRole("button", { name }));
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Sign out" }),
+      );
+    };
+    await user.type(await message(), "for Ada alone");
+    if (how !== "written") await user.keyboard("{Enter}");
+    await signOut("Ada Kim");
+    await user.type(await screen.findByLabelText("Master key"), masterKey);
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByRole("button", { name: "Administrator" });
+    history.push("/s/default/chat/new");
+    await act(async () => reply.release());
+    expect((await message()).value).toBe("");
+
+    await signOut("Administrator");
+    await user.click(
+      await screen.findByRole("button", { name: /^Continue with / }),
+    );
+    await screen.findByRole("button", { name: "Ada Kim" });
+    history.push("/s/default/chat/new");
+    expect((await message()).value).toBe("for Ada alone");
+  },
+);
+
 test("a new chat's pending send stays with its recipient", async () => {
   const user = userEvent.setup();
   const { send, replies } = failedSends("busy");
@@ -513,7 +564,7 @@ test("a new chat's pending send stays with its recipient", async () => {
     name: "Message coder",
   });
   replies[0]!.release();
-  await screen.findByText(/Check task task-42/);
+  await screen.findByText(/It may have been sent/);
   expect(field.value).toBe("A");
 });
 
@@ -521,7 +572,7 @@ test.each(["writing", "sending"])(
   "keeps the nearest earlier send while %s a third message",
   async (when) => {
     const user = userEvent.setup();
-    const { send, replies } = failedSends("lost", "busy", "refused");
+    const { send, replies } = failedSends("refused", "busy", "refused");
     open(conversation, { send });
     const field = await screen.findByRole<HTMLTextAreaElement>("textbox", {
       name: /^Message /,
@@ -533,14 +584,16 @@ test.each(["writing", "sending"])(
       await screen.findByText("Not sent: queue full");
     }
     replies[1]!.release();
-    await screen.findByText(/Check task task-42/);
+    await screen.findByText(/It may have been sent/);
     replies[0]!.release();
     await waitFor(() => expect(screen.queryByText("Sending")).toBeNull());
     expect(field.value).toBe("C");
     expect(screen.getByRole("alert").textContent).toContain(
-      "Check task task-42",
+      "It may have been sent",
     );
-    expect(screen.queryByText(/Check this session/)).toBeNull();
+    expect(screen.queryAllByText("Not sent: queue full")).toHaveLength(
+      when === "sending" ? 1 : 0,
+    );
   },
 );
 
@@ -563,9 +616,9 @@ test("keeps the result of a file-only send that fails while away", async () => {
   const field = await switchSession(user, "back");
   expect(field.value).toBe("");
   expect(screen.queryByRole("list", { name: "Attached" })).toBeNull();
-  expect(screen.getByText(/Check task task-42/)).toBeTruthy();
+  expect(screen.getByText(/It may have been sent/)).toBeTruthy();
   await user.type(field, "New message");
-  expect(screen.queryByText(/Check task task-42/)).toBeNull();
+  expect(screen.queryByText(/It may have been sent/)).toBeNull();
 });
 
 test.each(["left", "returned", "older first", "newer first"])(
@@ -642,11 +695,11 @@ test.each(["edit", "send"])(
     await switchSession(user, "other");
     await act(async () => replies[0]!.release());
     expect(requests).toEqual(["send", "get"]);
-    expect(screen.queryByText(/Check task task-42/)).toBeNull();
+    expect(screen.queryByText(/It may have been sent/)).toBeNull();
     const field = await switchSession(user, "back");
     expect(field.value).toBe("B");
     expect(screen.getByRole("alert").textContent).toContain(
-      "Check task task-42",
+      "It may have been sent",
     );
     if (action === "send") {
       await user.type(field, "{Enter}");
@@ -655,10 +708,10 @@ test.each(["edit", "send"])(
     } else {
       await user.type(field, " edited");
     }
-    expect(screen.queryByText(/Check task task-42/)).toBeNull();
+    expect(screen.queryByText(/It may have been sent/)).toBeNull();
     await switchSession(user, "other");
     await switchSession(user, "back");
-    expect(screen.queryByText(/Check task task-42/)).toBeNull();
+    expect(screen.queryByText(/It may have been sent/)).toBeNull();
   },
 );
 
@@ -678,9 +731,13 @@ test("an earlier failure follows its original new chat recipient", async () => {
     name: "Message coder",
   });
   expect(field.value).toBe("B");
-  expect(screen.getByRole("alert").textContent).toContain("Check task task-42");
+  expect(screen.getByRole("alert").textContent).toContain(
+    "It may have been sent",
+  );
   await chooseAgent(user, "assistant");
-  expect(screen.queryByText(/Check task task-42/)).toBeNull();
+  expect(screen.queryByText(/It may have been sent/)).toBeNull();
   await chooseAgent(user, "coder");
-  expect(screen.getByRole("alert").textContent).toContain("Check task task-42");
+  expect(screen.getByRole("alert").textContent).toContain(
+    "It may have been sent",
+  );
 });

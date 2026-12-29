@@ -5,7 +5,8 @@ import { displayName } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
 import { useNarrow } from "../../shell/narrow.ts";
 import page from "../../shell/Page.module.css";
-import { useApi, useMe } from "../../shell/queries.ts";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import { readsIn } from "../../shell/roles.ts";
 import { Wire } from "../../ui/Wire.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Find } from "../../ui/Find.tsx";
@@ -24,7 +25,7 @@ import { Queue } from "./Queue.tsx";
 import { SessionTable } from "./SessionTable.tsx";
 import styles from "./Picked.module.css";
 
-// All the sessions of the space, whoever opened them and with whatever
+// All the sessions of the space that the person reads, opened with whatever
 // client, in a table that the address narrows: so a view of them can be
 // linked to, and is there again on the way back from a session.
 export function Sessions() {
@@ -32,14 +33,14 @@ export function Sessions() {
   const search = useSearch({ from: "/window/s/$space/sessions" });
   const navigate = useNavigate();
   const api = useApi();
-  const me = useMe();
-  const anyone = me.kind === "anyone";
   const { ask, question } = useEnding(space);
   const agents = useQuery(agentsQuery(api, space));
   const names = new Map(
     agents.data?.map((agent) => [agent.name, displayName(agent)]),
   );
-  const { view = "open", agent: chosen = [], mine = false, order } = search;
+  const reads = readsIn(useMe(), useSpace());
+  const { view = "open", agent: chosen = [], order } = search;
+  const mine = reads && !!search.mine;
   const narrow = (changed: Partial<SessionsSearch>) =>
     navigate({
       to: "/s/$space/sessions",
@@ -95,7 +96,7 @@ export function Sessions() {
         chosen={chosen}
         onChange={(agent) => narrow({ agent })}
       />
-      {me.kind === "person" && (
+      {reads && (
         <Segmented
           label="Whose sessions"
           value={mine ? "mine" : "all"}
@@ -125,18 +126,7 @@ export function Sessions() {
       />
       {compact && <div className={styles.scope}>{scope}</div>}
       <div className={`${page.toolbar} ${styles.filters}`}>
-        <Find
-          label="Find a session"
-          placeholder={
-            compact
-              ? "Find a session"
-              : anyone
-                ? "Title, agent or ID"
-                : "Title, agent, owner or ID"
-          }
-          value={text}
-          onChange={setText}
-        />
+        <Find label="Find a session" value={text} onChange={setText} />
         {compact ? (
           <Select
             label="Session status"
@@ -177,7 +167,7 @@ export function Sessions() {
         ) : (
           <div className={page.none} role="status">
             {sessions.isPending ? (
-              <p>Loading the sessions</p>
+              <p>Loading…</p>
             ) : sessions.isError ? (
               <>
                 <h2>Could not load the sessions</h2>
@@ -204,7 +194,6 @@ export function Sessions() {
               <>
                 <Wire />
                 <h2>No open sessions</h2>
-                <p>A chat or an A2A client opens one with its first message.</p>
               </>
             )}
           </div>

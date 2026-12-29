@@ -2,7 +2,6 @@
 // API lists, registers, replaces, deletes and checks it for a space's
 // editors, and the secret stores of the spaces.
 import {
-  type AccessRuleDraft,
   type AgentDraft,
   type Check,
   type Header,
@@ -13,14 +12,12 @@ import {
   type SecretStore,
   type SecretStoreDraft,
   type StoreCheck,
-  together,
   type Value,
 } from "../client/api.ts";
 import { stopped } from "./a2a.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { tell } from "./events.ts";
 import {
-  accessRules,
   agents,
   mcpServers,
   me,
@@ -36,9 +33,6 @@ interface Kept {
   space: string;
   name: string;
   declared?: boolean;
-  role?: string;
-  claim?: string;
-  values?: string[];
   vault?: SecretStore["vault"];
   transport?: string;
   url?: string;
@@ -70,19 +64,8 @@ const kinds: Record<
   | Kind<ProviderDraft>
   | Kind<McpServerDraft>
   | Kind<AgentDraft>
-  | Kind<AccessRuleDraft>
   | Kind<SecretStoreDraft>
 > = {
-  "access-rules": {
-    all: accessRules,
-    event: "access_rule",
-    ofSpace: true,
-    taken: ({ role, claim, values }: AccessRuleDraft) => {
-      if (!claim || !values.length)
-        return refused(400, "invalid", "a rule needs a claim and values");
-      return { role, claim, values };
-    },
-  } satisfies Kind<AccessRuleDraft>,
   "secret-stores": {
     all: secretStores,
     event: "secret_store",
@@ -195,12 +178,6 @@ const sessionsOf = (agent: Kept) =>
     (session) => session.space === agent.space && session.agent === agent.name,
   );
 
-// Derive the counts from the same records that the session lists use.
-function withSessions<T extends Kept>(agent: T) {
-  const open = sessionsOf(agent).filter((session) => !session.ended_at).length;
-  return open ? { ...agent, open_sessions: open } : agent;
-}
-
 // Answers the requests that read, register, replace, delete and check what
 // the spaces have, and that check their secret stores.
 export const register: Handler = (url, init) => {
@@ -211,7 +188,7 @@ export const register: Handler = (url, init) => {
     });
   }
   const asked =
-    /^\/v1\/spaces\/([^/]+)\/(access-rules|secret-stores|model-providers|mcp-servers|agents)(?:\/([^/]+?))?(\/check)?$/.exec(
+    /^\/v1\/spaces\/([^/]+)\/(secret-stores|model-providers|mcp-servers|agents)(?:\/([^/]+?))?(\/check)?$/.exec(
       url.pathname,
     );
   if (!asked) return null;
@@ -223,34 +200,24 @@ export const register: Handler = (url, init) => {
   if (!of) return notFound(`no space named "${space}" that you may use`);
   const listed = asked[2]!.replaceAll("-", "_") as KindName;
   const agent = listed === "agents";
-  if (listed === "access_rules" && !edits(space)) return forbidden();
   const kind = kinds[asked[2]!] as Kind<ProviderDraft & McpServerDraft>;
+  // What the agents connect to is for those who build them.
+  if (!agent && !me.admin && of.role === "user") return forbidden();
   if (method === "GET" && !name) {
     const all = kind.all
       .filter((one) => one.space === space)
       .sort((a, b) => (a.name < b.name ? -1 : 1));
-    return Response.json({
-      [`${kind.event}s`]: agent ? all.map(withSessions) : all,
-    });
+    return Response.json({ [`${kind.event}s`]: all });
   }
   const at = kind.all.findIndex(
     (other) => other.space === space && other.name === name,
   );
   const had = kind.all[at];
-  // Whoever has a role in a space reads what it has registered.
   if (method === "GET") {
     if (!had) return notFound("no such resource");
-    // What an agent's sessions used, summed.
-    const used = agent ? sessionsOf(had).flatMap((one) => one.usage ?? []) : [];
-    return Response.json(
-      {
-        ...(agent ? withSessions(had) : had),
-        ...(used.length > 0 && { usage: together(used) }),
-      },
-      { headers: { etag: version(had) } },
-    );
+    return Response.json(had, { headers: { etag: version(had) } });
   }
-  if (!edits(space)) return forbidden();
+  if (!me.admin && of.role === "user") return forbidden();
   const body = () =>
     JSON.parse(String(init?.body)) as ProviderDraft &
       McpServerDraft &
@@ -275,14 +242,6 @@ export const register: Handler = (url, init) => {
     return found instanceof Response ? found : Response.json(found);
   }
   if (locked) return locked;
-  if (
-    listed === "access_rules" &&
-    !me.admin &&
-    [had, method === "PUT" ? body() : undefined].some(
-      (rule) => (rule as Kept | undefined)?.role === "editor",
-    )
-  )
-    return refused(403, "forbidden", "only administrators decide on editors");
   const told = (event: string, data: object) =>
     kind.ofSpace ? tell(space, "space", of) : tell(space, event, data);
   if (method === "PUT") {
@@ -325,9 +284,7 @@ export const register: Handler = (url, init) => {
     if (had) kind.all[at] = put;
     else kind.all.push(put);
     told(kind.event, put);
-    return Response.json(agent ? withSessions(put) : put, {
-      status: had ? 200 : 201,
-    });
+    return Response.json(put, { status: had ? 200 : 201 });
   }
   if (method === "DELETE") {
     if (!had) return notFound("no such resource");
@@ -374,10 +331,6 @@ function placeOf({ url, vault }: Pick<Kept, "url" | "vault">): string {
 // updated, in microseconds.
 function version(kept: Kept): string {
   return `"${Date.parse(kept.updated_at ?? "") * 1000}"`;
-}
-
-function edits(space: string): boolean {
-  return me.admin || me.roles?.[space] === "editor";
 }
 
 // The refusal of what an endpoint at a URL lacks, if the API would not

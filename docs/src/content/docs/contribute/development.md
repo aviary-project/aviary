@@ -26,7 +26,7 @@ make cluster-up images deploy cli
 | `make cluster-up` | Creates the kind cluster `aviary`, unless it exists, with a registry for the harness and runner images. |
 | `make build` | Builds the images: the Supervisor, the runner, the harnesses, the mock model server, and the Job that makes Substrate's keys. |
 | `make images` | Builds the images and loads them into the cluster, and pushes the harness and runner images to its registry. It writes their digests to `.out/<cluster>-harnesses.yaml`. |
-| `make deploy` | Installs the chart with `hack/kind/values.yaml` and the digests, creates the space `default`, and copies the gVisor releases into the chart's store. The API is then at http://localhost:8080. |
+| `make deploy` | Installs the chart with `hack/kind/values.yaml` and the digests, creates the space `default`, and copies the gVisor releases into the chart's store. The API is then at http://localhost:8080, and the last line prints its [master key](../operate/sign-in.md#master-keys). |
 | `make cli` | Builds the `aviary` command for this machine as `.out/aviary`. |
 | `make cluster-stop` | Stops the cluster and keeps its data. |
 | `make cluster-start` | Starts the stopped cluster again. |
@@ -50,14 +50,14 @@ You can add more to the cluster:
 | `make headlamp` | [Headlamp](https://headlamp.dev), a web UI for the cluster's resources, logs and events, at http://localhost:4466. |
 | `make openbao` | [OpenBao](https://openbao.org) in dev mode, a secret store for the spaces, at `http://openbao.openbao.svc.cluster.local:8200` in the cluster, with its root token in the Secret `openbao-root` of the namespace `openbao`. |
 | `make keycloak` | [Keycloak](https://www.keycloak.org), with a realm of test users, at http://keycloak.localhost:8081, and has the callers of the installed Aviary [sign in](../operate/sign-in.md) with its tokens. |
-| `make app` | The app, built from `app/`, at http://localhost:8082, on the cluster's API. |
+| `make app` | The app, built from `app/`, at http://localhost:8082, on the cluster's API. It [has the master key](../operate/sign-in.md#the-app), so it opens without signing in. |
 
 ### Sign-in with the local Keycloak
 
 `make keycloak` installs Aviary again with the values in
 `hack/kind/keycloak-values.yaml`, after `make deploy`, which installs it
-without sign-in. Each user's password is its name: alice administers the
-installation, and in the space `default` bob is an editor and carol a member.
+without an identity provider. Each user's password is its name: alice administers the
+installation, and in the space `default` bob is an editor and carol a user.
 dave has no role. Sign in as one of them on the page that this shows:
 
 ```bash
@@ -101,17 +101,18 @@ make app-dev
 
 This serves the app from `app/` at http://localhost:5173, and reloads it
 when a file is saved. The app shows an example installation, so it needs no
-cluster. To use the local cluster, give the address of its API:
+cluster. To use the local cluster, give the address of the app that `make app`
+installed there, which adds the master key:
 
 ```bash
-make app-dev AVIARY_API=http://localhost:8080
+make app-dev AVIARY_API=http://localhost:8082
 ```
 
 After `make keycloak`, the app has you sign in. Name the client that the
 local Keycloak has for it:
 
 ```bash
-make app-dev AVIARY_API=http://localhost:8080 AVIARY_CLIENT_ID=aviary-app
+make app-dev AVIARY_API=http://localhost:8082 AVIARY_CLIENT_ID=aviary-app
 ```
 
 Without `AVIARY_CLIENT_ID`, the app signs people in with the client of

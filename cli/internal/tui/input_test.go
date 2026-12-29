@@ -46,8 +46,8 @@ func TestSlashCommandsComplete(t *testing.T) {
 
 // /shell is refused in a session that has not begun, and in someone else's.
 func TestShellIsRefused(t *testing.T) {
-	me := v1.Me{Kind: "person", Issuer: "https://idp.example.com", Subject: "ada"}
-	carol := &v1.Sender{Issuer: "https://idp.example.com", Subject: "carol"}
+	me := v1.Me{Principal: ada}
+	carol := v1.Principal{ID: "carol", Kind: v1.KindPerson, Name: "carol"}
 	for session, want := range map[*v1.Session]string{
 		{}:                       "The first message begins the session: then it has a sandbox.",
 		{ID: "s5", Owner: carol}: "Refused: only the session's owner can open a shell in its sandbox.",

@@ -27,7 +27,7 @@ func (i *installation) sessionWithFiles(d *Driver) (store.Session, []uuid.UUID) 
 	}
 	var files []uuid.UUID
 	for _, name := range []string{"a.txt", "b.txt"} {
-		file, err := d.CreateFile(ctx, agent, name, "text/plain", 5, store.Person{})
+		file, err := d.CreateFile(ctx, agent, name, "text/plain", 5, store.Admin.ID)
 		if err != nil {
 			i.t.Fatal(err)
 		}
@@ -36,11 +36,11 @@ func (i *installation) sessionWithFiles(d *Driver) (store.Session, []uuid.UUID) 
 		}
 		files = append(files, file.ID)
 	}
-	session, turn, _, err := i.store.CreateSession(ctx, agent.ID, uuid.New(), sent("hello"), 0, nil, store.Person{}, "", files...)
+	session, turn, _, err := i.store.CreateSession(ctx, agent.ID, uuid.New(), sent("hello"), 0, nil, store.Admin.ID, files...)
 	if err != nil {
 		i.t.Fatal(err)
 	}
-	if _, err := d.Cancel(ctx, turn.ID, store.Person{}, ""); err != nil {
+	if _, err := d.Cancel(ctx, turn.ID, uuid.Nil); err != nil {
 		i.t.Fatal(err)
 	}
 	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
@@ -117,6 +117,25 @@ func TestEmptyAgents(t *testing.T) {
 	d.EmptyAgents(ctx)
 	if ended := i.sessionOf(session.ID); ended.EndReason != store.EndAgentDeleted || ended.Sandbox != "" || i.service.UID(session.Sandbox) != "" {
 		t.Fatalf("the session of the deleted agent = %+v, want it ended and its sandbox deleted", ended)
+	}
+}
+
+// Any Supervisor goes on with a key, too, when the one that revoked it is gone.
+func TestEmptyKeys(t *testing.T) {
+	t.Parallel()
+	i, d, session := runningSandbox(t)
+	key := storetest.Put(t, i.store, store.LockedSpace.PutKey, store.Key{
+		Space: i.space, Name: "bot", Role: store.RoleUser, Secrets: []store.Secret{{Hash: []byte("hash"), Begins: "avk_hash"}},
+	})
+	storetest.Exec(t, i.database, "update sessions set owner_id = $1 where id = $2", key.ID, session.ID)
+	d.EmptyKeys(ctx)
+	if goesOn := i.sessionOf(session.ID); goesOn.EndedAt != nil {
+		t.Fatalf("the session of the key = %+v, want it to go on", goesOn)
+	}
+	storetest.Drop(t, i.store, store.LockedSpace.RevokeKey, i.space, key.Name)
+	d.EmptyKeys(ctx)
+	if ended := i.sessionOf(session.ID); ended.EndReason != store.EndKeyRevoked || ended.Sandbox != "" || i.service.UID(session.Sandbox) != "" {
+		t.Fatalf("the session of the revoked key = %+v, want it ended and its sandbox deleted", ended)
 	}
 }
 
@@ -209,7 +228,7 @@ func TestSandboxCreatedAfterSessionDeletion(t *testing.T) {
 	}
 
 	next := New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
-	if _, err := next.Cancel(ctx, turn.ID, store.Person{}, ""); err != nil {
+	if _, err := next.Cancel(ctx, turn.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := next.EndSession(ctx, turn.SessionID); err != nil {

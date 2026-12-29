@@ -478,7 +478,7 @@ test("opens no terminal for those who do not act in a session", async () => {
   const { sockets } = open(ledger, { on });
   const terminal = await screen.findByRole("region", { name: "Terminal" });
   expect(
-    within(terminal).getByText("Only the session's owner can open a terminal"),
+    within(terminal).getByText("Only the owner can open a terminal"),
   ).toBeTruthy();
   expect(within(terminal).queryByRole("button", { name: /Open/ })).toBeNull();
   expect(sockets).toHaveLength(0);
@@ -522,7 +522,7 @@ test("keeps a session's shell while another session shows, where no terminal ope
   // Signing out closes it.
   await user.click(await screen.findByRole("button", { name: "Ada Kim" }));
   await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
-  expect(await screen.findByText("Signed out")).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
   expect(sockets[0]!.socket.readyState).toBe(3);
 });
 

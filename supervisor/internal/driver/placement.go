@@ -15,31 +15,24 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// senderPlaces returns how many of the workers' places one signed-in sender
-// may have, or zero for any number. A non-preemptible operation cannot
-// borrow the last place, so a limited sender leaves it to others. With only
-// one place, senders take turns.
-func (d *Driver) senderPlaces(total int) int {
-	limit := d.config.MaxActiveSessionsPerSender
-	if limit == 0 {
-		return 0
-	}
-	return max(1, min(limit, total-1))
-}
+// most returns how many of the workers' places a limited sender may have at
+// most. A non-preemptible operation cannot borrow the last place, so a limited
+// sender leaves it to others. With only one place, senders take turns.
+func most(total int) int { return max(1, total-1) }
 
 // places returns how many sandboxes the workers hold at once, and how many
 // of them may be the sender's, or zero for any number.
-func (d *Driver) places(ctx context.Context, sender store.Person, harness string) (total, own int, err error) {
+func (d *Driver) places(ctx context.Context, sender uuid.UUID, harness string) (total, own int, err error) {
 	total, err = d.sandboxes.WorkerPlaces(ctx, harness)
-	if !sender.IsZero() {
-		own = d.senderPlaces(total)
+	if err == nil && store.Limited(sender) {
+		own, err = d.store.PlacesOf(ctx, sender, d.config.MaxActiveSessionsPerSender, most(total))
 	}
 	return total, own, err
 }
 
 // CanStart reports whether a queued turn of the target gets a place at some
 // time although the waiter's turn waits for it.
-func (d *Driver) CanStart(ctx context.Context, sender store.Person, waiter, target uuid.UUID) (bool, error) {
+func (d *Driver) CanStart(ctx context.Context, sender, waiter, target uuid.UUID) (bool, error) {
 	total, own, err := d.places(ctx, sender, "")
 	if err != nil {
 		return false, err
@@ -87,9 +80,9 @@ type reservation struct {
 	done  chan struct{}
 }
 
-func (d *Driver) reserve(ctx context.Context, sender store.Person, session uuid.UUID, turn *store.QueuedTurn, workspaceUID string) (*reservation, error) {
+func (d *Driver) reserve(ctx context.Context, sender, session uuid.UUID, turn *store.QueuedTurn, workspaceUID string) (*reservation, error) {
 	var limit int
-	if !sender.IsZero() {
+	if store.Limited(sender) {
 		var harness string
 		if turn != nil && turn.Sandbox == "" {
 			harness = turn.Harness
@@ -190,7 +183,7 @@ func toEnd(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // usePlace stops a temporary user if its reservation cannot be renewed.
 // Only a resuming turn can displace another wait of the same sender.
-func (d *Driver) usePlace(ctx context.Context, sender store.Person, session uuid.UUID, workspaceUID string, reclaim bool) (context.Context, func(), error) {
+func (d *Driver) usePlace(ctx context.Context, sender, session uuid.UUID, workspaceUID string, reclaim bool) (context.Context, func(), error) {
 	p, err := d.reserve(ctx, sender, session, nil, workspaceUID)
 	if reclaim && errors.Is(err, store.ErrWorkerLimit) && d.makeRoomFor(ctx, sender) {
 		// Another Supervisor may have taken the freed place. Retry once.

@@ -113,7 +113,7 @@ func TestWhatTheAgentSaysBesidesText(t *testing.T) {
 
 // A turn's end and an approval tell who cancelled and who answered.
 func TestWhoCancelledAndAnswered(t *testing.T) {
-	alice := &v1.Sender{Issuer: "i", Subject: "s", Name: "alice"}
+	alice := &v1.Principal{ID: "a", Kind: v1.KindPerson, Name: "alice"}
 	approval := item{Type: "approval", OptionID: "once", AnsweredBy: alice}
 	approval.ToolCall.Title = "rm -r build"
 	approval.Options = []struct {

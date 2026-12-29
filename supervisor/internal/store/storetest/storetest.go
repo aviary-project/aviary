@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/turnrecord"
 )
@@ -113,11 +114,29 @@ func Open(t testing.TB, database string) *store.Store {
 	return st
 }
 
+// Person returns the principal of the person that an identity provider knows by
+// the name.
+func Person(t testing.TB, st *store.Store, name string) store.Principal {
+	t.Helper()
+	person, err := st.Person(context.Background(), store.SignIn{
+		Identity: store.Identity{Issuer: "https://idp.example.com", Subject: name}, Username: name, Name: name, Issued: time.Now(), Member: v1.Users + name,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return person
+}
+
+// ByAdmin returns a context for what the administrator does.
+func ByAdmin() context.Context {
+	return store.WithAuthor(context.Background(), store.Author{Principal: store.Admin})
+}
+
 // Space creates a space, whose atespace has its name.
 func Space(t testing.TB, st *store.Store, name string) (space store.Space) {
 	t.Helper()
-	if err := st.LockSpace(context.Background(), name, func(ctx context.Context, locked store.LockedSpace) (err error) {
-		space, err = locked.Create(ctx, name, false)
+	if err := st.LockSpace(ByAdmin(), name, func(ctx context.Context, locked store.LockedSpace) (err error) {
+		space, err = locked.Create(ctx, name, false, nil)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -129,7 +148,7 @@ func Space(t testing.TB, st *store.Store, name string) (space store.Space) {
 // store.LockedSpace.PutAgent.
 func Put[T any](t testing.TB, st *store.Store, put func(store.LockedSpace, context.Context, T) (T, error), given T) (made T) {
 	t.Helper()
-	if err := st.LockSpace(context.Background(), "", func(ctx context.Context, locked store.LockedSpace) (err error) {
+	if err := st.LockSpace(ByAdmin(), "", func(ctx context.Context, locked store.LockedSpace) (err error) {
 		made, err = put(locked, ctx, given)
 		return err
 	}); err != nil {
@@ -142,7 +161,7 @@ func Put[T any](t testing.TB, st *store.Store, put func(store.LockedSpace, conte
 // store.LockedSpace.DeleteAgent.
 func Drop(t testing.TB, st *store.Store, drop func(store.LockedSpace, context.Context, uuid.UUID, string) error, space uuid.UUID, name string) {
 	t.Helper()
-	if err := st.LockSpace(context.Background(), "", func(ctx context.Context, locked store.LockedSpace) error {
+	if err := st.LockSpace(ByAdmin(), "", func(ctx context.Context, locked store.LockedSpace) error {
 		return drop(locked, ctx, space, name)
 	}); err != nil {
 		t.Fatal(err)
@@ -177,13 +196,13 @@ func Stall(t testing.TB, database, table string) (waiting func() int, release fu
 func Dispatch(t testing.TB, st *store.Store) store.QueuedTurn {
 	t.Helper()
 	ctx := t.Context()
-	next, err := st.NextTurns(ctx, 1, 0)
+	next, err := st.NextTurns(ctx, 1, 0, 0)
 	if err != nil || len(next) == 0 {
 		t.Fatalf("NextTurns = %+v: %v", next, err)
 	}
 	turn := next[0]
 	var token *uuid.UUID
-	if !turn.Sender.IsZero() {
+	if store.Limited(turn.Sender) {
 		place, err := st.ReserveWorkerPlace(ctx, turn.Sender, turn.SessionID, &turn, 0, time.Minute)
 		if err != nil {
 			t.Fatal(err)

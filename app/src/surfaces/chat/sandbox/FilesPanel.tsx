@@ -75,7 +75,7 @@ export function FilesPanel() {
   const none = session.ended_at
     ? "The session has ended"
     : !session.sandbox || session.sandbox === "lost"
-      ? "The session has no sandbox: its next message starts one"
+      ? "No sandbox yet"
       : undefined;
 
   // The directories that are open, of each session that the panel showed.
@@ -395,7 +395,7 @@ export function FilesPanel() {
                 <Icon glyph={Search} />
                 <input
                   aria-label="Find a file"
-                  placeholder="Find a file"
+                  placeholder="Search"
                   ref={search}
                   autoComplete="off"
                   spellCheck={false}
@@ -566,8 +566,8 @@ export function FilesPanel() {
           }}
         >
           {removing?.entry.type === "directory"
-            ? "The directory goes with everything in it, and is not brought back."
-            : "It is not brought back."}
+            ? "Everything in it goes too. This can’t be undone."
+            : "This can’t be undone."}
         </Confirm>
       </Panel>
     </TreeContext>

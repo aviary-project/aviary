@@ -105,7 +105,7 @@ func TestRecordingOutputExpiry(t *testing.T) {
 			if end.ended == nil || end.output != nil {
 				t.Fatal("expected committed outcome")
 			}
-			if err := streams.PublishLast(ctx, *end.ended, writer, c.recording.current.output, ""); err != nil {
+			if err := streams.PublishLast(ctx, *end.ended, writer, c.recording.current.output, store.Principal{}); err != nil {
 				t.Fatal(err)
 			}
 			got, err := streams.Read(ctx, id, events.OutputID(3), 0)

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,7 @@ var settings = map[string]string{
 	maxMessageBytes:    "1048576",
 	maxFileBytes:       "536870912",
 	unnamedFile:        "86400",
+	auditRetention:     "31536000",
 	maxAgentDepth:      "3",
 	sandboxAPI:         "http://aviary-supervisor.aviary.svc.cluster.local/",
 }
@@ -55,6 +57,31 @@ func setting(t *testing.T, changes map[string]string) {
 	}
 	for name, value := range changes {
 		t.Setenv(name, value)
+	}
+}
+
+// The administrators are users and groups by the names that members have. Without an
+// identity provider there are none.
+func TestTheAdministrators(t *testing.T) {
+	const issuers = `[{"url": "https://idp.example.com", "claims": {"groups": "roles"}}, {"url": "https://partner.example.com", "prefix": "partner:"}]`
+	for _, test := range []struct {
+		issuers, admins string
+		want            []string
+		refused         bool
+	}{
+		{issuers, `{"users": ["Ada.Kim", "partner:kai"], "groups": ["Leads"]}`, []string{"users/ada.kim", "users/partner:kai", "groups/Leads"}, false},
+		{issuers, "", nil, false},
+		{"", `{"users": ["ada.kim"]}`, nil, false},
+		{issuers, `[{"claim": "groups", "values": ["leads"]}]`, nil, true},
+		{issuers, `{"group": ["leads"]}`, nil, true},
+		{`[{"url": "https://idp.example.com"}, {"url": "https://partner.example.com"}]`, "", nil, true},
+	} {
+		t.Setenv(authIssuers, test.issuers)
+		t.Setenv(authAdmins, test.admins)
+		people, admins, err := signIn()
+		if (err != nil) != test.refused || !slices.Equal(admins, test.want) || (people != nil) != (test.issuers != "" && !test.refused) {
+			t.Errorf("the administrators %s of %s = %q, %v, want %q", test.admins, test.issuers, admins, err, test.want)
+		}
 	}
 }
 
@@ -102,7 +129,7 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 		config.Idle != time.Minute || config.Retention != 0 || config.MaxTurn != 30*time.Minute || config.MaxStall != time.Hour || config.MaxQueueWait != time.Hour ||
 		config.MaxQueuedTurns != 500 || config.MaxQueuedTurnsPerSender != 100 || config.MaxActiveSessionsPerSender != 10 ||
 		config.Storage != (store.StorageLimits{ActionsPerMinute: 1024, BytesPerMinute: 1 << 30, FileBytes: 4 << 30}) ||
-		config.MaxMessageBytes != 1<<20 || config.MaxFileBytes != 512<<20 || config.UnnamedFile != 24*time.Hour ||
+		config.MaxMessageBytes != 1<<20 || config.MaxFileBytes != 512<<20 || config.UnnamedFile != 24*time.Hour || config.AuditRetention != 365*24*time.Hour ||
 		config.MaxAgentDepth != 3 || config.SandboxAPI != "http://aviary-supervisor.aviary.svc.cluster.local" {
 		t.Errorf("config = %+v", config)
 	}
@@ -125,6 +152,7 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 		maxSenderRecords:   "-1",
 		maxSenderFiles:     "-1",
 		unnamedFile:        "0",
+		auditRetention:     "-1",
 		maxAgentDepth:      "-1",
 		sandboxAPI:         "http://aviary-supervisor.aviary.svc.cluster.local/a2a",
 	} {
@@ -193,16 +221,6 @@ func TestRunMigrates(t *testing.T) {
 	t.Setenv(databaseURL, "")
 	if err := Run(ctx, nil); err == nil || !strings.Contains(err.Error(), databaseURL) {
 		t.Errorf("without a database: %v", err)
-	}
-
-	// A migration waits a while for a database that does not take
-	// connections yet.
-	patience := databasePatience
-	t.Cleanup(func() { databasePatience = patience })
-	databasePatience = 100 * time.Millisecond
-	t.Setenv(databaseURL, "postgres://aviary@127.0.0.1:1/aviary?connect_timeout=1")
-	if err := Run(ctx, []string{"migrate"}); err == nil || !strings.Contains(err.Error(), "connect to database") {
-		t.Errorf("migrate an unreachable database: %v", err)
 	}
 }
 

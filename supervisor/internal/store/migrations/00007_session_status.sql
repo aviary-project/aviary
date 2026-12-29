@@ -6,8 +6,7 @@
 create table session_status (
     session_id uuid primary key references sessions (id) on delete cascade,
     agent_id uuid not null,
-    owner_issuer text,
-    owner_subject text,
+    owner_id uuid not null,
     active_at timestamptz not null,
     -- The newest turn.
     seq integer not null default 0,
@@ -27,8 +26,7 @@ create table session_status (
 );
 
 create index session_status_active on session_status (agent_id, status, active_at, session_id);
-create index session_status_owner on session_status (agent_id, owner_subject, owner_issuer, status)
-    where owner_subject is not null;
+create index session_status_owner on session_status (agent_id, owner_id, status);
 create index session_status_waiting on session_status (agent_id, waiting_since, session_id)
     where status = 'waiting';
 
@@ -40,8 +38,8 @@ begin
             delete from session_status where session_id = new.id;
         end if;
     elsif tg_op = 'INSERT' then
-        insert into session_status (session_id, agent_id, owner_issuer, owner_subject, active_at)
-        values (new.id, new.agent_id, new.owner_issuer, new.owner_subject, new.active_at);
+        insert into session_status (session_id, agent_id, owner_id, active_at)
+        values (new.id, new.agent_id, new.owner_id, new.active_at);
     else
         update session_status set active_at = new.active_at where session_id = new.id;
     end if;

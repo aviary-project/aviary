@@ -239,7 +239,7 @@ func shows(t *testing.T, a *app, texts ...string) {
 }
 
 var (
-	team  = v1.Space{Name: "team-a", Role: "editor", Editable: []string{"access_rules", "secret_stores", "model_providers", "mcp_servers", "agents"}}
+	team  = v1.Space{Name: "team-a", Role: "editor", Editable: []string{"members", "secret_stores", "model_providers", "mcp_servers", "agents"}}
 	vault = v1.SecretStore{Name: "vault", Vault: v1.VaultSecret{
 		Address: "https://vault.example.com", Mount: "secret", Path: "team-a/aviary", Token: &v1.Credential{Secret: &v1.Secret{Stored: true}},
 	}}
@@ -254,17 +254,18 @@ var (
 )
 
 // ada is the caller of the installation, as the owner of a session names it.
-var ada = &v1.Sender{Issuer: "https://idp.example.com", Subject: "ada", Name: "ada"}
+var ada = v1.Principal{ID: "ada", Kind: v1.KindPerson, Name: "ada"}
 
 // installation returns the responses of an installation with the space
 // team-a, as an editor of it sees them.
 func installation() map[string]any {
 	return map[string]any{
-		"GET /v1/me":                          v1.Me{Kind: "person", Issuer: "https://idp.example.com", Subject: "ada", Roles: map[string]string{"team-a": "editor"}},
-		"GET /v1/spaces":                      v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, team}},
+		"GET /v1/me":                          v1.Me{Principal: ada, Issuer: "https://idp.example.com", Subject: "ada", Roles: map[string]string{"team-a": "editor"}},
+		"GET /v1/spaces":                      v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "user"}, team}},
 		"GET /v1/spaces/team-a/secret-stores": v1.SecretStores{SecretStores: []v1.SecretStore{vault}},
 		"POST /v1/spaces/team-a/secret-stores/vault/check":                     v1.SecretStoreCheck{Reached: true, Keys: []v1.SecretKey{{Key: "openai", Present: true}}},
-		"GET /v1/spaces/default/secret-stores":                                 v1.SecretStores{},
+		"GET /v1/spaces/team-a/sessions/stats":                                 v1.SessionStats{Agents: []v1.AgentSessionCounts{{Agent: "reviewer", SessionCounts: v1.SessionCounts{Open: 3}}}},
+		"GET /v1/spaces/default/sessions/stats":                                v1.SessionStats{},
 		"GET /v1/spaces/team-a/agents":                                         v1.Agents{Agents: []v1.Agent{reviewer}},
 		"GET /v1/spaces/team-a/model-providers":                                v1.Providers{Providers: []v1.Provider{models}},
 		"POST /v1/spaces/team-a/model-providers/models/check":                  v1.Check{Reached: true, Status: 200, Models: []string{"big", "small"}},
@@ -273,8 +274,6 @@ func installation() map[string]any {
 		"POST /v1/spaces/team-a/mcp-servers/check":                             v1.Check{Reached: true, Status: 200, Tools: []string{"search"}},
 		"GET /v1/spaces/team-a/mcp-servers":                                    v1.McpServers{McpServers: []v1.McpServer{docs}},
 		"GET /v1/spaces/default/agents":                                        v1.Agents{},
-		"GET /v1/spaces/default/model-providers":                               v1.Providers{},
-		"GET /v1/spaces/default/mcp-servers":                                   v1.McpServers{},
 		"GET /v1/harnesses":                                                    v1.Harnesses{Harnesses: []v1.Harness{{Name: "codex"}, {Name: "opencode"}}},
 		"GET /v1/spaces/team-a/agents/reviewer/sessions?limit=50&order=active": v1.Sessions{},
 		"GET /a2a/spaces/team-a/agents/reviewer/.well-known/agent-card.json": map[string]any{
@@ -288,7 +287,7 @@ func installation() map[string]any {
 func TestGoingThroughASpace(t *testing.T) {
 	_, api := serve(t, installation())
 	a := open(t, api, "")
-	shows(t, a, "█████╗", "Signed in as ada", "default", "member", "team-a", "editor")
+	shows(t, a, "█████╗", "Signed in as ada", "default", "user", "team-a", "editor")
 
 	press(t, a, "down", "enter")
 	shows(t, a, "team-a", "your role: editor", "Agents", "1", "reviewer", "Model providers", "models",
@@ -338,27 +337,52 @@ func TestOpeningASpaceByName(t *testing.T) {
 	shows(t, a, `you see no space named "team-b"`)
 }
 
-// A member of a space sees what it holds, without the checks that only its
-// editors make.
-func TestAMemberSeesWhatASpaceHolds(t *testing.T) {
+// A user of a space sees its agents and their own sessions, and of what the agents
+// connect to only the names.
+func TestWhatAUserSeesOfASpace(t *testing.T) {
 	responses := installation()
-	helper, provider, server := reviewer, models, docs
-	helper.Space, provider.Space, server.Space = "default", "default", "default"
+	helper, now := reviewer, time.Now()
+	helper.Space = "default"
 	responses["GET /v1/spaces/default/agents"] = v1.Agents{Agents: []v1.Agent{helper}}
-	responses["GET /v1/spaces/default/model-providers"] = v1.Providers{Providers: []v1.Provider{provider}}
-	responses["GET /v1/spaces/default/mcp-servers"] = v1.McpServers{McpServers: []v1.McpServer{server}}
+	responses["GET /v1/spaces/default/agents/reviewer"] = helper
+	mine := v1.Sessions{Sessions: []v1.Session{{Owner: ada, ID: "s1", Space: "default", Agent: "reviewer", Title: "Mine", CreatedAt: now, ActiveAt: now}}}
+	responses["GET /v1/spaces/default/agents/reviewer/sessions?limit=50&order=active"] = mine
+	responses["GET /v1/spaces/default/sessions?limit=5&order=active"] = mine
+	responses["GET /v1/spaces/default/sessions?limit=50&order=active"] = mine
 	fake, api := serve(t, responses)
 	a := open(t, api, "default")
-	shows(t, a, "your role: member", "Agents            1    reviewer", "Model providers   1    models", "MCP servers       1    docs")
+	shows(t, a, "your role: user", "Agents            1    reviewer", "Sessions          yours, the last active first", "agents, sessions")
+	for _, without := range []string{"Model providers", "MCP servers", "Secret stores"} {
+		if strings.Contains(screenOf(a), without) {
+			t.Errorf("a user's menu has %s:\n%s", without, screenOf(a))
+		}
+	}
+	press(t, a, "p")
+	shows(t, a, "your role: user")
 	press(t, a, "a")
 	shows(t, a, "opencode", "big", "provider models", "docs")
-	press(t, a, "esc", "p")
-	shows(t, a, "https://models.example.com/v1", "key openai of the secret store", "x-team: a")
-	press(t, a, "esc", "m")
-	shows(t, a, "https://docs.example.com/mcp")
-	if strings.Contains(screenOf(a), "Status") || fake.called("POST /v1/spaces/default/model-providers/models/check") || fake.called("POST /v1/spaces/default/mcp-servers/docs/check") {
-		t.Errorf("a member checks what only the space's editors check:\n%s", screenOf(a))
+	press(t, a, "enter")
+	shows(t, a, "big of models · MCP: docs", "1 session goes on, 0 awake", "yours, those that go on")
+	press(t, a, "m")
+	shows(t, a, "yours, those that go on")
+	if text := screenOf(a); strings.Contains(text, "missing") || strings.Contains(text, "mine or all") {
+		t.Errorf("a user is told of what they do not see:\n%s", text)
 	}
+	press(t, a, "esc", "esc", "l")
+	shows(t, a, "Sessions", "yours, the last active first", "Mine")
+	for _, asked := range []string{"model-providers", "mcp-servers", "secret-stores"} {
+		if fake.called("GET /v1/spaces/default/" + asked) {
+			t.Errorf("asked for the %s, which only editors read", asked)
+		}
+	}
+}
+
+// Deleting an agent ends its sessions.
+func TestWhatEndsWithAnAgent(t *testing.T) {
+	_, api := serve(t, installation())
+	a := open(t, api, "team-a")
+	press(t, a, "a", "d")
+	shows(t, a, "Its 3 open sessions end at once")
 }
 
 // A caller without a token is told how to sign in.
@@ -367,7 +391,7 @@ func TestSigningInIsRequired(t *testing.T) {
 		"GET /v1/me": refusal{http.StatusUnauthorized, v1.Error{Code: "unauthenticated", Message: "the request has no token"}},
 	})
 	a := open(t, api, "")
-	shows(t, a, "Sign-in required: the request has no token. Run aviary login, or pass a token with --token-file or $AVIARY_TOKEN_FILE.")
+	shows(t, a, "Sign-in required: the request has no token. Run aviary login, or give a token or a key with --token-file.")
 }
 
 // An editor registers a model provider, changes it and deletes it, and the
@@ -1095,9 +1119,9 @@ func sessions(responses map[string]any) {
 	responses["GET /v1/spaces/team-a/agents/reviewer/sessions?limit=50&order=active"] = v1.Sessions{Sessions: []v1.Session{ongoing, ended}}
 	responses["GET /v1/sessions/s1"] = ongoing
 	responses["GET /v1/sessions/s1/turns?limit=50"] = v1.Turns{Turns: []v1.Turn{
-		{ID: "t2", Seq: 2, State: "failed", Message: said("And the docs?"), Sender: &v1.Sender{Name: "mia"},
+		{ID: "t2", Seq: 2, State: "failed", Message: said("And the docs?"), Sender: &v1.Principal{ID: "mia", Kind: v1.KindPerson, Name: "mia"},
 			Failure: &v1.Failure{Reason: "timed_out", Message: "the turn ran for longer than 1h"}},
-		{ID: "t1", Seq: 1, State: "completed", Message: said("Review the release notes"), Sender: &v1.Sender{Name: "ada"},
+		{ID: "t1", Seq: 1, State: "completed", Message: said("Review the release notes"), Sender: &ada,
 			ForgottenAt: &now, Items: []json.RawMessage{
 				json.RawMessage(`{"type": "thought", "text": "The notes first."}`),
 				json.RawMessage(`{"type": "tool_call", "id": "c1", "title": "cat NOTES.md", "status": "completed",
@@ -1227,7 +1251,7 @@ func TestMineOrAllSessions(t *testing.T) {
 	responses := installation()
 	sessions(responses)
 	now := time.Now()
-	carol := &v1.Sender{Issuer: "https://idp.example.com", Subject: "carol", Name: "carol"}
+	carol := v1.Principal{ID: "carol", Kind: v1.KindPerson, Name: "carol"}
 	responses["GET /v1/spaces/team-a/agents/reviewer/sessions?limit=50&order=active"] = v1.Sessions{Sessions: []v1.Session{
 		{Owner: ada, ID: "s1", Agent: "reviewer", Title: "Mine", Sandbox: "awake", CreatedAt: now, ActiveAt: now},
 		{Owner: carol, ID: "s5", Agent: "reviewer", Title: "Hers", Sandbox: "asleep", CreatedAt: now.Add(-time.Hour), ActiveAt: now.Add(-time.Hour)}}}
@@ -1244,7 +1268,15 @@ func TestMineOrAllSessions(t *testing.T) {
 	}
 	press(t, a, "m")
 	press(t, a, "down", "x")
-	shows(t, a, "Refused: only the session's owner and administrators end it.")
+	shows(t, a, "Refused: only the session's owner and the owners of its space end it.")
+
+	owned := team
+	owned.Role = "owner"
+	responses["GET /v1/spaces"] = v1.Spaces{Spaces: []v1.Space{owned}}
+	_, api = serve(t, responses)
+	a = open(t, api, "team-a")
+	press(t, a, "a", "enter", "down", "x")
+	shows(t, a, `End the session "Hers" and delete its sandbox?`)
 }
 
 // A form that edits what was replaced since it was read keeps its answers.
@@ -1266,8 +1298,8 @@ func TestNoSpaces(t *testing.T) {
 	fake.set("GET /v1/spaces", v1.Spaces{Editable: true})
 	shows(t, open(t, api, ""), "There are no spaces yet. Create one with aviary spaces create NAME.")
 	fake.set("GET /v1/spaces", v1.Spaces{})
-	fake.set("GET /v1/me", v1.Me{Kind: "anyone", Admin: true})
-	shows(t, open(t, api, ""), "There are no spaces yet. Declare one with a Space resource.")
+	fake.set("GET /v1/me", v1.Me{Principal: v1.Principal{Kind: v1.KindAdmin}, Admin: true})
+	shows(t, open(t, api, ""), "Signed in with a master key · administrator", "There are no spaces yet. Declare one with a Space resource.")
 }
 
 // A space that the caller lost its role in takes the caller back to the

@@ -17,7 +17,9 @@ $$;
 
 create trigger spaces_changed after insert or update or delete on spaces
     for each row execute function aviary_notify_change('space', 'id', 'id');
-create trigger access_rules_changed after insert or update or delete on access_rules
+create trigger members_changed after insert or update or delete on members
+    for each row execute function aviary_notify_change('space', 'space_id', 'space_id');
+create trigger keys_changed after insert or update or delete on keys
     for each row execute function aviary_notify_change('space', 'space_id', 'space_id');
 create trigger secret_stores_changed after insert or update or delete on secret_stores
     for each row execute function aviary_notify_change('space', 'space_id', 'space_id');
@@ -28,12 +30,13 @@ create trigger providers_changed after insert or update or delete on providers
 create trigger mcp_servers_changed after insert or update or delete on mcp_servers
     for each row execute function aviary_notify_change('mcp_server', '', 'space_id', 'name');
 
--- Include the space in the deletion notice while the agent is still known.
+-- Tell whose session is gone, with which agent it was and in which space, while all
+-- are still known.
 -- +goose StatementBegin
 create function aviary_notify_session_deleted() returns trigger language plpgsql as $$
 begin
     perform pg_notify('aviary_changes', jsonb_build_object(
-        'kind', 'session', 'id', old.id,
+        'kind', 'session', 'id', old.id, 'owner', old.owner_id, 'agent', old.agent_id,
         'space', (select space_id from agents where agents.id = old.agent_id))::text);
     return null;
 end
@@ -116,5 +119,6 @@ drop trigger mcp_servers_changed on mcp_servers;
 drop trigger providers_changed on providers;
 drop trigger agents_changed on agents;
 drop trigger secret_stores_changed on secret_stores;
-drop trigger access_rules_changed on access_rules;
+drop trigger keys_changed on keys;
+drop trigger members_changed on members;
 drop function aviary_notify_change();

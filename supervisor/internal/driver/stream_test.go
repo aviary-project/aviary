@@ -16,7 +16,6 @@ import (
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
-	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/turnrecord"
 )
 
@@ -84,7 +83,7 @@ func TestOutputHeldBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := metrics.New(nil)
 		d := &Driver{metrics: m}
-		session, ada := uuid.New(), store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
+		session, ada := uuid.New(), uuid.New()
 		held := d.heldBack(t.Context(), session, ada, "background")
 		for range 90 {
 			held(time.Second)
@@ -96,7 +95,7 @@ func TestOutputHeldBack(t *testing.T) {
 			t.Error("the metric does not have all of the time")
 		}
 		lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
-		who := " session=" + session.String() + " turn=background sender=ada "
+		who := " session=" + session.String() + " turn=background sender=" + ada.String() + " "
 		if len(lines) != 2 || !strings.Contains(lines[0], who+"held=1s") || !strings.Contains(lines[1], who+"held=1m0s") {
 			t.Errorf("logged %q", lines)
 		}

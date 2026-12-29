@@ -401,11 +401,11 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 		}
 		last := statusEvent(current, s.task, nil)
 		if s.activity {
-			names, err := s.namesOf(ctx, current)
+			by, err := s.store.Principals(ctx, cancellerOf(current))
 			if err != nil {
 				return false, err
 			}
-			kind, data := lastOf(current, names.canceller)
+			kind, data := lastOf(current, by[cancellerOf(current)])
 			telling(last, kind, data, false)
 		}
 		s.yield(last, nil)

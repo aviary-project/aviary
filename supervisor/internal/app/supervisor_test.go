@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -51,11 +52,25 @@ const atespace = "default"
 // patience bounds waits for the Supervisor.
 const patience = 10 * time.Second
 
-// httpClient sends the requests of the tests. It has a transport of its own:
-// closing an httptest.Server, as the fake sandboxes do, closes the idle
-// connections of the default transport, which can break a request on it
-// whose response has no body.
-var httpClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+// httpClient sends the requests of the tests as the administrator. It has a
+// transport of its own: closing an httptest.Server, as the fake sandboxes do,
+// closes the idle connections of the default transport, which can break a request
+// on it whose response has no body.
+var httpClient = &http.Client{Transport: byAdmin{http.DefaultTransport.(*http.Transport).Clone()}}
+
+// masterKey is the master key of the installations.
+var masterKey = "avm_" + strings.Repeat("a", 52)
+
+// byAdmin sends the requests that have no credential with the master key.
+type byAdmin struct{ next http.RoundTripper }
+
+func (b byAdmin) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Header.Get("Authorization") == "" {
+		request = request.Clone(request.Context())
+		request.Header.Set("Authorization", "Bearer "+masterKey)
+	}
+	return b.next.RoundTrip(request)
+}
 
 func TestMain(m *testing.M) {
 	handover = 100 * time.Millisecond
@@ -83,9 +98,16 @@ type installation struct {
 	making  spaceSettings
 	watches func() int
 	// people checks the tokens of people, if a test has callers sign in, and
-	// admins match the administrators.
-	people *auth.People
-	admins []auth.Rule
+	// admins are the names of the administrators among them. The directory
+	// masterKeys has the keys of the administrator.
+	people     *auth.People
+	admins     []string
+	masterKeys string
+	// signedInFor is how long after someone signed in last agents act for them, and
+	// lookAgain how often it is decided again whether a connection may stay.
+	signedInFor, lookAgain time.Duration
+	// noTokens has the installation take no personal tokens.
+	noTokens bool
 	// keys seal the secrets that the API takes, unless a test takes them
 	// away.
 	keys *secret.Keys
@@ -127,6 +149,10 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 	i := &installation{
 		t: t, database: database, store: few, log: memorylog.New(), retention: time.Hour,
 		service: sandboxtest.New(t), objects: kept, config: config, keys: secrettest.Keys(t), making: spaceSettings{editable: true},
+		masterKeys: t.TempDir(), signedInFor: 30 * 24 * time.Hour,
+	}
+	if err := os.WriteFile(filepath.Join(i.masterKeys, "key"), []byte(masterKey), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	i.cluster()
 	storetest.Space(t, few, atespace)
@@ -176,13 +202,17 @@ func (i *installation) start(on ports, service sandboxes) (*supervisor, context.
 		gateway:      credprovider.NewCredentialProviderClient(connection),
 		processor:    extprocv3.NewExternalProcessorClient(connection),
 	}
+	master, err := auth.LoadMasterKeys(i.masterKeys)
+	if err != nil {
+		i.t.Fatal(err)
+	}
 	ctx, stop := context.WithCancel(context.Background())
 	stopped := make(chan error, 1)
 	ev := events.New(i.log, i.retention)
 	go func() {
 		callers := api.Callers{
-			Sandboxes: i.tokens, People: i.people, Admins: i.admins,
-			NameClaim: "preferred_username", CLI: i.cli,
+			Master: master, Sandboxes: i.tokens, People: i.people, Admins: i.admins, SignedInFor: i.signedInFor, LookAgain: i.lookAgain,
+			PersonalTokens: !i.noTokens, CLI: i.cli,
 		}
 		// The tests' model providers are on the loopback address, which the
 		// installation's client refuses.

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store/internal/db"
 )
 
@@ -26,34 +27,43 @@ func (h holdings) McpServers(ctx context.Context, space uuid.UUID) ([]McpServer,
 // PutMcpServer creates the MCP server in its space, or replaces the one of its
 // name.
 func (l LockedSpace) PutMcpServer(ctx context.Context, server McpServer) (McpServer, error) {
-	put := db.PutMcpServerParams{
+	params := db.PutMcpServerParams{
 		SpaceID: server.Space, Name: server.Name, Transport: server.Transport, Auth: authOr(server.Auth), Declared: server.Declared,
 	}
 	var err error
 	if server.Transport == TransportStdio {
-		put.Command = &server.Command
+		params.Command = &server.Command
 		if len(server.Args) > 0 {
-			if put.Args, err = json.Marshal(server.Args); err != nil {
+			if params.Args, err = json.Marshal(server.Args); err != nil {
 				return McpServer{}, err
 			}
 		}
 		if len(server.Env) > 0 {
-			put.Env, err = json.Marshal(server.Env)
+			params.Env, err = json.Marshal(server.Env)
 		}
 	} else {
-		put.Url = &server.URL
-		put.Headers, err = headersIn(server.Headers)
+		params.Url = &server.URL
+		params.Headers, err = headersIn(server.Headers)
 	}
 	if err != nil {
 		return McpServer{}, err
 	}
-	return mcpServerFrom(l.queries.PutMcpServer(ctx, put))
+	return put(ctx, l, server, l.McpServer, func() (McpServer, error) { return mcpServerFrom(l.queries.PutMcpServer(ctx, params)) })
 }
 
 // DeleteMcpServer deletes the MCP server of the name in the space. The agents and
 // the sessions that name it do without it then.
 func (l LockedSpace) DeleteMcpServer(ctx context.Context, space uuid.UUID, name string) error {
-	return l.queries.DeleteMcpServer(ctx, db.DeleteMcpServerParams{SpaceID: space, Name: name})
+	had, err := mcpServerFrom(l.queries.DeleteMcpServer(ctx, db.DeleteMcpServerParams{SpaceID: space, Name: name}))
+	return deleted(ctx, l, had, err)
+}
+
+// Shown returns the space's server as responses show it.
+func (s McpServer) Shown(space Space) v1.McpServer {
+	return v1.McpServer{
+		Space: space.Name, Name: s.Name, Transport: s.Transport, URL: s.URL, Headers: headersShown(s.Headers), Auth: authShown(s.Auth),
+		Command: s.Command, Args: s.Args, Env: s.Env, Declared: s.Declared && space.Declared, CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt,
+	}
 }
 
 func mcpServerFrom(row db.McpServer, err error) (McpServer, error) {

@@ -20,7 +20,7 @@ import (
 func TestTurnRequestRestore(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	id, writer := st.running(st.sessionAs(requestOwner)).ID, uuid.New()
+	id, writer := st.running(st.sessionAs(st.person("ada"))).ID, uuid.New()
 	cp := st.claim(id, writer)
 	live, resumed := turnrecord.New(), turnrecord.New()
 	restore := func(seq, output uint64) {
@@ -103,7 +103,7 @@ func TestTurnRequestRestore(t *testing.T) {
 	event(turnrecord.SurfaceUpdate, `{"id":"s","message":{"version":"1.0"}}`)
 	event(turnrecord.SurfaceWaiting, `{"id":"s","request":"2"}`)
 	event(turnrecord.ApprovalRequested, `{"id":"3","options":[{"id":"once"}]}`)
-	answer := namedChoice("m1")
+	answer := st.namedChoice("m1")
 	answer.Message = json.RawMessage(`{"messageId":"m1","parts":[{"text":"a\u0000b"}],"n":9007199254740993}`)
 	event("resources.update", `{"cpu":0.5}`)
 	accept("1", answer)
@@ -115,7 +115,7 @@ func TestTurnRequestRestore(t *testing.T) {
 	accept("4", turnrecord.Answer{Reply: json.RawMessage(`{"text":"Again"}`), Message: json.RawMessage(`{"messageId":"m4"}`), By: answer.By})
 	event(turnrecord.SurfaceCancelled, `{"id":"s","request":"4"}`)
 	event(turnrecord.ApprovalResolved, `{"id":"1","outcome":"selected","option_id":"once"}`)
-	accept("3", namedChoice("m3"))
+	accept("3", st.namedChoice("m3"))
 	event(turnrecord.ApprovalResolved, `{"id":"3","outcome":"cancelled"}`)
 	requests := resumed.Requests()
 	if q := requests[3]; !q.Cancelled || q.Reply != nil || q.Message == nil || q.By == nil || q.Pending() {

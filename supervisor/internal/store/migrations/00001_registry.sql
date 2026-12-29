@@ -26,29 +26,6 @@ create table spaces (
 
 create unique index spaces_name on spaces (name) where deleted_at is null;
 
--- Callers whose token has one of the values in the claim have the role in the
--- space.
-create table access_rules (
-    space_id uuid not null references spaces (id),
-    name text not null,
-    role text not null,
-    claim text not null,
-    claim_values text[] not null,
-    -- Whether an AccessRule declares the rule, in a space that is declared.
-    declared boolean not null,
-    created_at timestamptz not null default now(),
-    updated_at timestamptz not null default now(),
-    primary key (space_id, name),
-    constraint access_rules_role check (role in ('editor', 'member'))
-);
-
--- Every request that asks for a role in a space reads the space with its rules.
-create view space_access as
-    select spaces.*, coalesce((
-        select jsonb_agg(to_jsonb(access_rules) order by access_rules.name)
-        from access_rules where access_rules.space_id = spaces.id), '[]')::jsonb as access
-    from spaces;
-
 -- A secret of a Vault or OpenBao server, whose keys hold values that the space's
 -- providers and MCP servers name. The token is as the value of a header, but in
 -- no secret store.
@@ -66,13 +43,131 @@ create table secret_stores (
     primary key (space_id, name)
 );
 
--- The display name comes from the person's latest token.
-create table people (
+-- Who calls the API. A principal owns sessions and stays the same, whatever it
+-- calls with. The administrator calls with a master key.
+create table principals (
+    id uuid primary key,
+    kind text not null,
+    -- What clients show: the name that a person's latest token had, or a key's.
+    name text not null,
+    constraint principals_kind check (kind in ('person', 'admin', 'key'))
+);
+insert into principals (id, kind, name) values ('00000000-0000-0000-0000-000000000001', 'admin', 'Administrator');
+
+-- By what the identity providers know a person, with the names that the latest of the
+-- person's tokens had.
+create table identities (
     issuer text not null,
     subject text not null,
-    name text not null,
-    primary key (issuer, subject)
+    principal_id uuid not null references principals (id),
+    -- As the provider has them, without a prefix that the installation gives them.
+    username text not null,
+    groups text[] not null,
+    issued_at timestamptz not null,
+    primary key (issuer, subject),
+    -- A provider in place of another has one identity of each person, too.
+    unique (principal_id, issuer)
 );
+
+create index identities_username on identities (issuer, username, issued_at);
+-- Who has signed in of a group.
+create index identities_groups on identities using gin (groups);
+
+-- What a member may do in its space. A later role may do all that an earlier one does.
+create type space_role as enum ('user', 'editor', 'owner');
+
+-- Who uses a space.
+create table members (
+    space_id uuid not null references spaces (id),
+    -- A person or a service by their user name, such as users/ada.kim, or a group,
+    -- such as groups/leads.
+    name text not null,
+    role space_role not null,
+    -- Whose the user name is, once they signed in. Who gets the name after them is
+    -- not the member.
+    principal_id uuid references principals (id),
+    -- The Member that declares it, in a space that is declared. Its member is whoever
+    -- has the name at the time.
+    resource text,
+    added_by uuid references principals (id),
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    primary key (space_id, name),
+    constraint members_name check (name like 'users/_%' or name like 'groups/_%'),
+    constraint members_person check (principal_id is null or name like 'users/%' and resource is null)
+);
+
+-- Every request that asks for a role looks here, by the caller's names and by the
+-- caller, whatever else the space has for members.
+create index members_name on members (name) include (space_id, role) where principal_id is null;
+create index members_person on members (principal_id, space_id) include (role) where principal_id is not null;
+
+-- The keys of spaces. Each is a principal of its own, whoever has it.
+create table keys (
+    principal_id uuid primary key references principals (id),
+    space_id uuid not null references spaces (id),
+    name text not null,
+    role space_role not null,
+    -- The names of the only agents that it may use, unless it may use all.
+    agents text[],
+    -- How many of its sessions can be at work at once, unless as many as a person's.
+    max_active_sessions integer,
+    created_by uuid references principals (id),
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    -- A revoked key leaves its name to another.
+    revoked_at timestamptz,
+    -- Set once the sessions of the revoked key have ended.
+    emptied_at timestamptz,
+
+    constraint keys_role check (role <> 'owner'),
+    constraint keys_agents check (agents is null or role = 'user' and cardinality(agents) > 0),
+    constraint keys_active_sessions check (max_active_sessions > 0),
+    constraint keys_emptied check (emptied_at is null or revoked_at is not null)
+);
+
+create unique index keys_name on keys (space_id, name) where revoked_at is null;
+create index keys_revoked on keys (revoked_at) where revoked_at is not null and emptied_at is null;
+
+-- The secrets with which a key calls. Only the hash of each is kept. A key that was
+-- rotated has the ones before for a while, too.
+create table key_secrets (
+    hash bytea primary key,
+    key_id uuid not null references keys (principal_id),
+    -- How it begins, by which people know which one it is.
+    begins text not null,
+    created_at timestamptz not null default clock_timestamp(),
+    expires_at timestamptz,
+    -- To the minute.
+    used_at timestamptz
+);
+
+create index key_secrets_key on key_secrets (key_id);
+
+-- The tokens that people make for their scripts and tools, which call with them as the
+-- person. Only the hash of each is kept.
+create table personal_tokens (
+    id uuid primary key,
+    person_id uuid not null references principals (id),
+    name text not null,
+    hash bytea not null unique,
+    -- How it begins, by which people know which one it is.
+    begins text not null,
+    -- The most that it lets the person do in each space, and whether it lets an
+    -- administrator do everything.
+    role space_role not null,
+    admin boolean not null,
+    created_at timestamptz not null default now(),
+    expires_at timestamptz,
+    -- To the minute.
+    used_at timestamptz,
+    -- A revoked token leaves its name to another.
+    revoked_at timestamptz,
+
+    constraint personal_tokens_admin check (not admin or role = 'owner')
+);
+
+create unique index personal_tokens_name on personal_tokens (person_id, name) where revoked_at is null;
 
 -- With user_token authentication the sender's token supplies the credential. A
 -- key has one of value, sealed, secret and store, and so has each of the headers,
@@ -156,13 +251,56 @@ create unique index agents_name on agents (space_id, name) where deleted_at is n
 create index agents_named on agents (space_id, name, deleted_at);
 create index agents_deleted on agents (deleted_at, id) where deleted_at is not null and emptied_at is null;
 
+-- The agents of the space that have or had one of the names, or null for all if there
+-- are no names.
+create function aviary_agents_named(space uuid, names text[]) returns uuid[] language sql stable as $$
+    select case when names is not null then
+        array(select agents.id from agents where agents.space_id = space and agents.name = any(names) order by agents.id)
+    end
+$$;
+
+-- What was done to spaces and to what they hold, and by someone to the session of
+-- another. The transaction that does it adds the entry.
+create table audit (
+    -- Later entries have greater IDs.
+    id uuid primary key,
+    at timestamptz not null default clock_timestamp(),
+    -- Where it was done, unless it was to a personal token.
+    space_id uuid references spaces (id),
+    -- Who did it: a principal, or the resource that declares what changed, such as
+    -- Agent/reviewer.
+    principal_id uuid references principals (id),
+    resource text,
+    -- What the principal called with: the name of a master key or of a personal token.
+    credential text,
+    action text not null,
+    -- What it was done to. The name of a session is its ID.
+    kind text not null,
+    name text not null,
+    -- The fields that changed, as they were and as they are, without secrets.
+    before jsonb,
+    after jsonb,
+    -- Whose session or personal token it was, and with which agent the session.
+    owner_id uuid references principals (id),
+    agent text,
+    constraint audit_author check ((principal_id is null) <> (resource is null))
+);
+
+create index audit_space on audit (space_id, id);
+
 -- +goose Down
+drop table audit;
+drop function aviary_agents_named(uuid, text[]);
 drop table agents;
 drop table mcp_servers;
 drop table providers;
-drop table people;
+drop table personal_tokens;
+drop table key_secrets;
+drop table keys;
+drop table members;
+drop type space_role;
+drop table identities;
+drop table principals;
 drop table secret_stores;
-drop view space_access;
-drop table access_rules;
 drop table spaces;
 drop table schema_floor;

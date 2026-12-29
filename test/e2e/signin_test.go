@@ -3,9 +3,11 @@ package e2e
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -51,40 +53,67 @@ func meOf(t *testing.T, token string) v1.Me {
 }
 
 // TestSignIn runs the tests on the installation after `make keycloak`, where
-// callers sign in with the tokens of its Keycloak: alice administers the
+// people sign in with the tokens of its Keycloak: alice administers the
 // installation, and in the space default bob is an editor and carol a
-// member. dave has no role there.
+// user. dave has no role there.
 func TestSignIn(t *testing.T) {
 	if !signingIn {
-		t.Skip("callers do not sign in: make keycloak has them sign in")
+		t.Skip("no one signs in: make keycloak has people sign in")
 	}
 	if keycloakURL == "" {
 		t.Fatal("AVIARY_E2E_KEYCLOAK must be set: run the tests with `make e2e`")
 	}
 	alice, bob, carol, dave := tokenOf(t, "alice"), tokenOf(t, "bob"), tokenOf(t, "carol"), tokenOf(t, "dave")
 
-	response, err := http.Get(apiURL + "/v1/spaces")
-	if err != nil {
-		t.Fatal(err)
+	// The master key goes on to call the API, but not from an app that was installed
+	// before people signed in, whose server adds it for whoever opens the app.
+	answers := func(through http.RoundTripper, header ...string) int {
+		t.Helper()
+		request, err := http.NewRequestWithContext(ctx, "GET", apiURL+"/v1/spaces", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range header {
+			request.Header.Set(name, "1")
+		}
+		response, err := through.RoundTrip(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response.StatusCode
 	}
-	response.Body.Close()
-	if response.StatusCode != http.StatusUnauthorized || !strings.HasPrefix(response.Header.Get("WWW-Authenticate"), "Bearer") {
-		t.Errorf("a request without a token: status %d, WWW-Authenticate %q", response.StatusCode, response.Header.Get("WWW-Authenticate"))
+	for what, status := range map[string][2]int{
+		"no credential":        {answers(http.DefaultTransport), http.StatusUnauthorized},
+		"the master key":       {answers(http.DefaultClient.Transport), http.StatusOK},
+		"the app's master key": {answers(http.DefaultClient.Transport, "X-Aviary-App"), http.StatusUnauthorized},
+	} {
+		if status[0] != status[1] {
+			t.Errorf("a request with %s: status %d, want %d", what, status[0], status[1])
+		}
 	}
 
-	// An AccessRule makes carol an editor of its space, and she makes dave a
-	// member by hand.
+	// A Member makes carol an owner of its space, and she makes dave a user by hand.
 	name := unique("signed")
 	declare(t, name)
-	apply(t, name, "AccessRule", "leads", map[string]any{"role": "Editor", "claim": "groups", "values": []any{"team-a"}})
-	eventually(t, soon, "carol did not become an editor of the declared space", func() bool {
-		return meOf(t, carol).Roles[name] == "editor"
+	apply(t, name, "Member", "leads", map[string]any{"role": "Owner", "group": "team-a"})
+	eventually(t, soon, "carol did not become an owner of the declared space", func() bool {
+		return meOf(t, carol).Roles[name] == "owner"
 	})
-	for path, want := range map[string]int{"/guests": http.StatusCreated, "/leads": http.StatusForbidden} {
-		if status := requestAs(t, carol, "PUT", "/v1/spaces/"+name+"/access-rules"+path,
-			`{"role": "member", "claim": "preferred_username", "values": ["dave"]}`, nil); status != want {
-			t.Errorf("carol puts the access rule %s: status %d, want %d", path, status, want)
+	for path, want := range map[string]int{"/users/Dave": http.StatusCreated, "/groups/team-a": http.StatusConflict} {
+		if status := requestAs(t, carol, "PUT", "/v1/spaces/"+name+"/members"+path, `{"role": "user"}`, nil); status != want {
+			t.Errorf("carol puts the member %s: status %d, want %d", path, status, want)
 		}
+	}
+	// Whoever signs in first with the user name is the member.
+	signedIn := meOf(t, dave).Principal
+	var members v1.Members
+	if status := requestAs(t, carol, "GET", "/v1/spaces/"+name+"/members", "", &members); status != http.StatusOK || len(members.Members) != 2 ||
+		!members.Members[0].Declared || members.Members[1].User != "dave" || members.Members[1].Person == nil || *members.Members[1].Person != signedIn {
+		t.Errorf("the members of the declared space: status %d, %+v, want carol's group and dave", status, members)
+	}
+	if status := requestAs(t, bob, "GET", "/v1/spaces/default/members", "", nil); status != http.StatusForbidden {
+		t.Errorf("bob, an editor, lists the members of the space default: status %d, want 403", status)
 	}
 	for _, test := range []struct {
 		user, token string
@@ -93,11 +122,12 @@ func TestSignIn(t *testing.T) {
 	}{
 		{"alice", alice, true, nil},
 		{"bob", bob, false, map[string]string{"default": "editor"}},
-		{"carol", carol, false, map[string]string{"default": "member", name: "editor"}},
-		{"dave", dave, false, map[string]string{name: "member"}},
+		{"carol", carol, false, map[string]string{"default": "user", name: "owner"}},
+		{"dave", dave, false, map[string]string{name: "user"}},
 	} {
-		if me := meOf(t, test.token); me.Kind != "person" || me.Issuer != issuer || me.Name != test.user || me.Admin != test.admin || !maps.Equal(me.Roles, test.roles) {
-			t.Errorf("%s is %+v, want one of that name, an administrator: %t, with the roles %v", test.user, me, test.admin, test.roles)
+		if me := meOf(t, test.token); me.Kind != "person" || me.Issuer != issuer || me.User != test.user || !strings.HasPrefix(strings.ToLower(me.Name), test.user+" ") ||
+			me.Admin != test.admin || !maps.Equal(me.Roles, test.roles) {
+			t.Errorf("%s is %+v, want the user of that name, an administrator: %t, with the roles %v", test.user, me, test.admin, test.roles)
 		}
 	}
 
@@ -145,13 +175,25 @@ func TestSignIn(t *testing.T) {
 			t.Errorf("the sessions that %s lists with %q = %v, want %v", test.user, test.query, listed, test.want)
 		}
 	}
+	caller := meOf(t, carol)
 	var read v1.Session
-	if status := requestAs(t, bob, "GET", "/v1/sessions/"+c.session, "", &read); status != http.StatusOK ||
-		read.Owner == nil || read.Owner.Issuer != issuer || read.Owner.Name != "carol" {
+	if status := requestAs(t, bob, "GET", "/v1/sessions/"+c.session, "", &read); status != http.StatusOK || read.Owner != caller.Principal {
 		t.Errorf("bob gets the session of carol: status %d, owner %+v, want carol", status, read.Owner)
 	}
 	if status := requestAs(t, bob, "DELETE", "/v1/sessions/"+c.session, "", nil); status != http.StatusForbidden {
 		t.Errorf("bob ends the session of carol: status %d, want 403", status)
+	}
+	// To carol, there are no sessions but her own.
+	b := talkAs(t, bob, agent)
+	b.run("say hello")
+	if listed := sessionsOf(carol, agent, ""); !slices.Equal(listed, []string{c.session}) {
+		t.Errorf("carol lists the sessions %v, want hers alone", listed)
+	}
+	if status := requestAs(t, carol, "GET", "/v1/sessions/"+b.session, "", nil); status != http.StatusNotFound {
+		t.Errorf("carol gets the session of bob: status %d, want 404", status)
+	}
+	if tasks, err := remoteAs(t, carol, agent).ListTasks(ctx, &a2a.ListTasksRequest{ContextID: b.session}); err != nil || tasks.TotalSize != 0 {
+		t.Errorf("carol lists the tasks of bob's session: %+v, %v, want none", tasks, err)
 	}
 	administering := remoteAs(t, alice, agent)
 	listed, err := administering.ListTasks(ctx, &a2a.ListTasksRequest{ContextID: c.session, IncludeArtifacts: true})
@@ -161,7 +203,7 @@ func TestSignIn(t *testing.T) {
 	if read := turnOf(t, listed.Tasks[0]); !strings.Contains(read.said(), strings.TrimPrefix(said, "say ")) {
 		t.Errorf("the administrator reads carol's turn as saying %q", read.said())
 	}
-	subject := meOf(t, carol).Subject
+	subject := caller.Subject
 	following := followSession(t, alice, c.session)
 	join := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("say hello"))
 	join.ContextID = c.session
@@ -180,8 +222,7 @@ func TestSignIn(t *testing.T) {
 	for _, want := range []turn{first, again} {
 		select {
 		case event := <-following:
-			if event.Task != want.ID || event.Seq != want.Seq || event.Sender == nil ||
-				event.Sender.Issuer != issuer || event.Sender.Subject != subject || event.Sender.Name != "carol" {
+			if event.Task != want.ID || event.Seq != want.Seq || event.Sender != caller.Principal {
 				t.Errorf("alice is told %+v, want carol's task %s", event, want.ID)
 			}
 		case <-time.After(soon):
@@ -228,6 +269,17 @@ func TestSignIn(t *testing.T) {
 	if heard := asked.run("use " + web + ` headers {"names": ["authorization"]}`); !strings.Contains(heard.said(), "authorization: Bearer "+carol) {
 		t.Errorf("the MCP server of the user's token was not sent carol's token: said %q", heard.said())
 	}
+	// A script with a personal token of hers goes on with her session, but her model
+	// still gets the token of her sign-in.
+	var personal v1.Token
+	if status := requestAs(t, carol, "POST", "/v1/me/tokens", `{"name": "`+unique("script")+`", "role": "user"}`, &personal); status != http.StatusCreated {
+		t.Fatalf("carol makes a personal token: status %d", status)
+	}
+	script := talkAs(t, personal.Secret, helper)
+	script.session = asked.session
+	if whose := script.run("whose"); !strings.Contains(whose.said(), "the token of "+subject) {
+		t.Errorf("the model of the user's token said %q to carol's script, want the token of carol, %s", whose.said(), subject)
+	}
 	administrator := meOf(t, alice).Subject
 	own := talkAs(t, alice, helper).run("whose")
 	if !strings.Contains(own.said(), "the token of "+administrator) {
@@ -250,7 +302,46 @@ func TestSignIn(t *testing.T) {
 		})
 	}
 
-	// Sessions from before sign-in have no owner and remain read-only.
+	// A key calls as itself, and only the agents that it may use, also from their
+	// sandboxes. What takes users' tokens does not get it, and the log names it.
+	var key v1.Key
+	pipeline := unique("pipeline")
+	narrowed := `{"role": "user", "agents": ["` + path.Base(agent) + `", "` + path.Base(helper) + `"]}`
+	if status := requestAs(t, alice, "PUT", "/v1/spaces/default/keys/"+pipeline, narrowed, &key); status != http.StatusCreated {
+		t.Fatalf("make a key: status %d", status)
+	}
+	k := talkAs(t, key.Secret, agent)
+	calling := k.run(call + callee)
+	if said := calling.said(); !strings.Contains(said, "status 404") || strings.Contains(said, "pong") {
+		t.Errorf("the agent of a key calls one that the key may not use: said %q, want status 404", said)
+	}
+	eventually(t, soon, "the egress log has no request of the key's turn", func() bool {
+		for _, line := range egressLog(t) {
+			if line["turn"] == calling.ID && line["authority"] == mockHost {
+				if line["credential"] != pipeline || line["user"] != nil {
+					t.Fatalf("the log of a request of a key's turn = %v, want the key %s", line, pipeline)
+				}
+				return true
+			}
+		}
+		return false
+	})
+	refused := talkAs(t, key.Secret, helper)
+	if ended := refused.end(refused.send("whose").ID); ended.State != "failed" || !strings.Contains(fmt.Sprint(ended.Failure), "a key is not passed on") {
+		t.Errorf("a turn of a key whose model takes users' tokens: %s, %+v, want it refused", ended.State, ended.Failure)
+	}
+	if status := requestAs(t, alice, "DELETE", "/v1/spaces/default/keys/"+pipeline, "", nil); status != http.StatusNoContent {
+		t.Errorf("revoke the key: status %d", status)
+	}
+	eventually(t, soon, "the session of the revoked key did not end", func() bool {
+		return sessionOf(t, k.session).EndReason == "key_revoked"
+	})
+	if status := requestAs(t, key.Secret, "GET", "/v1/me", "", nil); status != http.StatusUnauthorized {
+		t.Errorf("a request with a revoked key: status %d, want 401", status)
+	}
+
+	// Sessions from before sign-in are the administrator's with the master key, and
+	// read-only for whoever signs in.
 	var agents v1.Agents
 	if status := requestAs(t, alice, "GET", "/v1/spaces/default/agents", "", &agents); status != http.StatusOK {
 		t.Fatalf("the administrator lists the agents: status %d", status)
@@ -264,12 +355,15 @@ func TestSignIn(t *testing.T) {
 				t.Errorf("carol lists sessions from before sign-in as hers: %v", mine)
 			}
 			var read v1.Session
-			if status := requestAs(t, carol, "GET", "/v1/sessions/"+sessions[0], "", &read); status != http.StatusOK || read.Owner != nil {
-				t.Errorf("carol gets a session from before sign-in: status %d, owner %+v, want none", status, read.Owner)
+			if status := requestAs(t, bob, "GET", "/v1/sessions/"+sessions[0], "", &read); status != http.StatusOK || read.Owner.Kind != v1.KindAdmin {
+				t.Errorf("bob gets a session from before sign-in: status %d, owner %+v, want the administrator", status, read.Owner)
 			}
-			for _, token := range []string{carol, alice} {
-				if status := requestAs(t, token, "PUT", "/v1/sessions/"+sessions[0], `{"title": "mine"}`, nil); status != http.StatusForbidden {
-					t.Errorf("title an ownerless session: status %d, want 403", status)
+			if status := requestAs(t, "", "PUT", "/v1/sessions/"+sessions[0], `{"title": "from before"}`, nil); status != http.StatusOK {
+				t.Errorf("title a session from before sign-in with the master key: status %d, want 200", status)
+			}
+			for token, want := range map[string]int{carol: http.StatusNotFound, bob: http.StatusForbidden, alice: http.StatusForbidden} {
+				if status := requestAs(t, token, "PUT", "/v1/sessions/"+sessions[0], `{"title": "mine"}`, nil); status != want {
+					t.Errorf("title a session from before sign-in: status %d, want %d", status, want)
 				}
 			}
 			break

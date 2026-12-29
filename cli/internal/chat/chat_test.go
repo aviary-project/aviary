@@ -257,13 +257,13 @@ func TestRecalling(t *testing.T) {
 	now := time.Now()
 	// As the API lists them, newest first.
 	turns := []v1.Turn{
-		{Seq: 4, State: v1.TurnRunning, Message: said("and you?"), Items: items(`{"type": "message", "text": "Let"}`)},
+		{Seq: 4, State: v1.TurnRunning, Sender: &v1.Principal{Kind: v1.KindAdmin, Name: "Administrator"}, Message: said("and you?"), Items: items(`{"type": "message", "text": "Let"}`)},
 		{
 			Seq: 3, State: v1.TurnCancelled, Message: said("again"), ForgottenAt: &now, ForgottenAfter: "1",
 			Items: items(asked + `, "outcome": "cancelled"}`),
 		},
 		{
-			Seq: 2, State: v1.TurnFailed, Sender: &v1.Sender{Name: "ada"}, Message: said("clean up"), ForgottenAt: &now,
+			Seq: 2, State: v1.TurnFailed, Sender: &v1.Principal{Kind: v1.KindPerson, Name: "ada"}, Message: said("clean up"), ForgottenAt: &now,
 			Failure: &v1.Failure{Reason: "timed_out", Message: "the turn ran for longer than 1h0m0s"},
 			Items: items(
 				asked+`, "outcome": "selected", "option_id": "once"}`,
@@ -285,7 +285,7 @@ func TestRecalling(t *testing.T) {
 		"ada> clean up\n· asked: rm -r build → Allow once\n· failed: rm -r build\n· plan: 1 of 2 steps done\n" +
 		"· failed: the turn ran for longer than 1h0m0s\n· the agent no longer remembers this turn\n" +
 		"> again\n· asked: rm -r build → cancelled\n· cancelled\n· the agent remembers this turn only up to approval request 1\n" +
-		"> and you?\n· the turn has not ended\n"
+		"Administrator> and you?\n· the turn has not ended\n"
 	if notes.String() != want {
 		t.Errorf("notes =\n%s\nwant\n%s", notes.String(), want)
 	}

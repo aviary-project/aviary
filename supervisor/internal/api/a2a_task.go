@@ -22,31 +22,6 @@ const (
 	surfaceArtifact  = "surfaces"
 )
 
-// named are the names of the people whom the record of a turn names: its
-// sender, and who cancelled it.
-type named struct {
-	sender, canceller string
-}
-
-// namesOf returns the names of the people whom the turn's record names, for
-// a caller of the activity extension, or none.
-func (h a2aHandler) namesOf(ctx context.Context, turn store.Turn) (named, error) {
-	var names named
-	if !tellsActivity(ctx) {
-		return names, nil
-	}
-	var err error
-	if !turn.Sender.IsZero() {
-		if names.sender, err = h.store.Name(ctx, turn.Sender); err != nil {
-			return names, err
-		}
-	}
-	if turn.State == store.TurnCancelled && !turn.CancelledBy.IsZero() {
-		names.canceller, err = h.store.Name(ctx, turn.CancelledBy)
-	}
-	return names, err
-}
-
 // historyLength returns the historyLength of the request's configuration, if
 // it has one.
 func historyLength(request *a2a.SendMessageRequest) *int {
@@ -57,7 +32,7 @@ func historyLength(request *a2a.SendMessageRequest) *int {
 }
 
 // taskOf projects the same turn and items into A2A history, status and artifacts.
-func taskOf(ctx context.Context, v *turnView, names named, message json.RawMessage, artifacts bool, history *int) (*a2a.Task, error) {
+func taskOf(ctx context.Context, v *turnView, message json.RawMessage, artifacts bool, history *int) (*a2a.Task, error) {
 	turn := v.turn
 	requests := v.waiting
 	if v.record != nil {
@@ -95,7 +70,7 @@ func taskOf(ctx context.Context, v *turnView, names named, message json.RawMessa
 	if activity {
 		contents.card = v.card
 		var err error
-		if task.Metadata, err = recorded(turn, names, v.items, requests, artifacts, contents); err != nil {
+		if task.Metadata, err = recorded(turn, v.items, requests, artifacts, contents); err != nil {
 			return nil, err
 		}
 	}

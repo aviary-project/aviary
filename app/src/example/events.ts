@@ -4,6 +4,7 @@
 import { type Session, waits } from "../client/api.ts";
 import { type Handler, notFound } from "./answer.ts";
 import { spaces } from "./installation.ts";
+import { sees } from "./sight.ts";
 
 // The streams that are open, by the space that each watches.
 const watching = new Map<string, Set<(name: string, data: object) => void>>();
@@ -35,7 +36,7 @@ export function timed(session: Session, at = new Date().toISOString()) {
 // session, the session as it is now.
 export function changed(session: Session) {
   timed(session);
-  tell(session.space, "session", session);
+  if (sees(session)) tell(session.space, "session", session);
   happened(session.id, "session", session);
 }
 

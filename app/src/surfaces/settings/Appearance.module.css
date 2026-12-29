@@ -192,11 +192,6 @@
     font: var(--subheading);
     line-height: 28px;
   }
-  & > p {
-    margin: 12px 0 0;
-    font: var(--text-row);
-    color: var(--ink-3);
-  }
 }
 
 .window {

@@ -23,9 +23,8 @@ func TestSessionOwnerAtAdmission(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	owner := store.Person{Issuer: "one", Subject: "ada"}
-	other := store.Person{Issuer: "two", Subject: owner.Subject}
-	session, root, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, owner, "Ada")
+	owner, other := st.person("ada"), store.Principal{ID: st.person("bob")}
+	session, root, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +36,6 @@ func TestSessionOwnerAtAdmission(t *testing.T) {
 		{AgentID: agent.ID, Sender: other, ParentSession: &session, Delegation: root.Delegate()},
 		{AgentID: agent.ID, Sender: other, Delegation: root.Delegate()},
 	} {
-		in.Name = "wrong owner"
 		want := store.ErrNotOwner
 		if in.Delegation.Parent != uuid.Nil && in.ParentSession == nil {
 			want = store.ErrDelegation
@@ -49,9 +47,6 @@ func TestSessionOwnerAtAdmission(t *testing.T) {
 	if got, err := st.Session(ctx, session.ID); err != nil || !got.ActiveAt.Equal(session.ActiveAt) {
 		t.Errorf("activity after refusal: %v, %v", got.ActiveAt, err)
 	}
-	if name, err := st.Name(ctx, other); err != nil || name != "" {
-		t.Errorf("saved refused name %q: %v", name, err)
-	}
 	if got := rows(t, st.database, "select (select count(*) from sessions), (select count(*) from turns), (select count(*) from storage_accounts)"); !slices.Equal(got, []string{"1 1 1"}) {
 		t.Errorf("sessions, turns and charges: %v", got)
 	}
@@ -60,14 +55,14 @@ func TestSessionOwnerAtAdmission(t *testing.T) {
 func TestCreateTurn(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	bob := store.Person{Issuer: "https://idp.example.com", Subject: "bob"}
-	opened, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 0, nil, bob, "")
+	bob := st.person("bob")
+	opened, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 0, nil, bob)
 	if err != nil {
 		t.Fatal(err)
 	}
 	session, id := opened.ID, uuid.New()
 	// The session's first turn has not ended.
-	second, queued, err := st.CreateTurn(ctx, id, session, nil, bob, "", 0)
+	second, queued, err := st.CreateTurn(ctx, id, session, nil, bob, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +72,7 @@ func TestCreateTurn(t *testing.T) {
 	if kept := st.turn(id); kept.ID != id || kept.SessionID != session || kept.Sender != bob {
 		t.Errorf("Turn = %+v", kept)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), uuid.New(), nil, store.Person{}, "", 0); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), uuid.New(), nil, store.Admin.ID, 0); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("CreateTurn in no session: %v, want ErrNotFound", err)
 	}
 	if _, err := st.Turn(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
@@ -94,7 +89,7 @@ func TestDelegatedAtOnce(t *testing.T) {
 	root := st.running(st.sessionOf(agent.ID))
 	by := root.Delegate()
 	begin := func(st supervisor) (store.Turn, error) {
-		_, turn, _, err := st.Submit(ctx, uuid.New(), store.Submission{AgentID: agent.ID, Delegation: by}, store.Limits{})
+		_, turn, _, err := st.Submit(ctx, uuid.New(), store.Submission{AgentID: agent.ID, Sender: store.Admin, Delegation: by}, store.Limits{})
 		return turn, err
 	}
 	begun := func() store.Turn {
@@ -107,7 +102,7 @@ func TestDelegatedAtOnce(t *testing.T) {
 	}
 	cancel := func(turn store.Turn) {
 		t.Helper()
-		if _, changed, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil || !changed {
+		if _, changed, err := st.CancelTurn(ctx, turn.ID, uuid.Nil); err != nil || !changed {
 			t.Fatal(changed, err)
 		}
 	}
@@ -165,7 +160,7 @@ func TestDelegationDepth(t *testing.T) {
 	turn := st.running(caller).Turn
 	root := turn.ID
 	call := func() (store.Turn, error) {
-		_, next, _, err := st.Submit(ctx, uuid.New(), store.Submission{SessionID: called, Delegation: turn.Delegate()}, store.Limits{})
+		_, next, _, err := st.Submit(ctx, uuid.New(), store.Submission{SessionID: called, Sender: store.Admin, Delegation: turn.Delegate()}, store.Limits{})
 		return next, err
 	}
 	pass := func(depth string) {
@@ -179,7 +174,7 @@ func TestDelegationDepth(t *testing.T) {
 			if got := rows(t, st.database, "select depth from turns where id = '"+next.ID.String()+"'"); got[0] != depth || next.Delegation.Root != root {
 				t.Fatalf("depth %s of root %s, want %s of %s", got, next.Delegation.Root, depth, root)
 			}
-			if _, _, err := st.CancelTurn(ctx, next.ID, store.Person{}, ""); err != nil {
+			if _, _, err := st.CancelTurn(ctx, next.ID, uuid.Nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -204,9 +199,8 @@ func TestDelegationDepth(t *testing.T) {
 // A call that waits is refused only if nothing would be left to free a place.
 func TestDelegationThatWaits(t *testing.T) {
 	t.Parallel()
-	alice, bob := store.Person{Issuer: "issuer", Subject: "alice"}, store.Person{Issuer: "issuer", Subject: "bob"}
 	delegate := func(st supervisor, turn store.FollowedTurn, waits bool, limits store.Limits) (store.Turn, error) {
-		in := store.Submission{AgentID: turn.AgentID, Sender: turn.Sender, Delegation: turn.Delegate()}
+		in := store.Submission{AgentID: turn.AgentID, Sender: store.Principal{ID: turn.Sender}, Delegation: turn.Delegate()}
 		if waits {
 			in.Waiter = turn.SessionID
 		}
@@ -230,39 +224,39 @@ func TestDelegationThatWaits(t *testing.T) {
 		refused bool
 	}{
 		{"alone", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
-			return st.running(st.sessionAs(alice))
+			return st.running(st.sessionAs(st.person("alice")))
 		}, false},
 		{"one place of its own", store.Limits{Places: 2, PlacesPerSender: 1}, func(st supervisor) store.FollowedTurn {
-			return st.running(st.sessionAs(alice))
+			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
 		{"one place in all", store.Limits{Places: 1}, func(st supervisor) store.FollowedTurn {
-			return st.running(st.sessionAs(alice))
+			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
 		{"beside a turn that ends", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
-			st.running(st.sessionAs(alice))
-			return st.running(st.sessionAs(alice))
+			st.running(st.sessionAs(st.person("alice")))
+			return st.running(st.sessionAs(st.person("alice")))
 		}, false},
 		{"beside a turn that waits", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
-			caller, _, _ := beside(st, st.sessionAs(alice), st.sessionAs(alice), store.Limits{Places: 3, PlacesPerSender: 2})
+			caller, _, _ := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{Places: 3, PlacesPerSender: 2})
 			return caller
 		}, true},
 		{"beside a turn that can be waiting", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
-			caller, _, _ := beside(st, st.sessionAs(alice), st.sessionAs(alice), store.Limits{})
+			caller, _, _ := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{})
 			return caller
 		}, true},
 		{"beside a turn whose task has ended", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
-			caller, _, task := beside(st, st.sessionAs(alice), st.sessionAs(alice), store.Limits{})
-			if _, _, err := st.CancelTurn(ctx, task.ID, alice, ""); err != nil {
+			caller, _, task := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{})
+			if _, _, err := st.CancelTurn(ctx, task.ID, st.person("alice")); err != nil {
 				st.t.Fatal(err)
 			}
 			return caller
 		}, false},
 		{"beside another sender who waits", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
-			caller, _, _ := beside(st, st.sessionAs(bob), st.sessionAs(alice), store.Limits{})
+			caller, _, _ := beside(st, st.sessionAs(st.person("bob")), st.sessionAs(st.person("alice")), store.Limits{})
 			return caller
 		}, false},
 		{"with all others waiting", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
-			caller, _, _ := beside(st, st.sessionAs(bob), st.sessionAs(alice), store.Limits{})
+			caller, _, _ := beside(st, st.sessionAs(st.person("bob")), st.sessionAs(st.person("alice")), store.Limits{})
 			return caller
 		}, true},
 		{"without sign-in", store.Limits{Places: 2}, func(st supervisor) store.FollowedTurn {
@@ -270,32 +264,32 @@ func TestDelegationThatWaits(t *testing.T) {
 			return caller
 		}, true},
 		{"beside background work", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
-			st.worksOn(st.sessionAs(alice))
-			return st.running(st.sessionAs(alice))
+			st.worksOn(st.sessionAs(st.person("alice")))
+			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
 		{"beside someone's background work", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
-			st.worksOn(st.sessionAs(bob))
-			return st.running(st.sessionAs(alice))
+			st.worksOn(st.sessionAs(st.person("bob")))
+			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
 		{"beside a terminal", store.Limits{Places: 2}, func(st supervisor) store.FollowedTurn {
-			open := st.sessionAs(bob)
+			open := st.sessionAs(st.person("bob"))
 			st.sandbox(open, "terminal", store.SandboxAwake)
 			session, err := st.Session(ctx, open)
 			if err != nil {
 				st.t.Fatal(err)
 			}
-			if token, err := st.ReserveWorkspace(ctx, bob, open, session.SandboxUID, 0, time.Minute); err != nil || token == uuid.Nil {
+			if token, err := st.ReserveWorkspace(ctx, st.person("bob"), open, session.SandboxUID, 0, time.Minute); err != nil || token == uuid.Nil {
 				st.t.Fatal(token, err)
 			}
-			return st.running(st.sessionAs(alice))
+			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
 		{"beside a turn whose stop is unconfirmed", store.Limits{Places: 2}, func(st supervisor) store.FollowedTurn {
-			stuck := st.running(st.sessionAs(bob))
+			stuck := st.running(st.sessionAs(st.person("bob")))
 			storetest.Exec(st.t, st.database, "update turns set failure_reason = 'timed_out', control_deadline = now() - interval '1 second', stop_control_seq = 1 where id = $1", stuck.ID)
-			return st.running(st.sessionAs(alice))
+			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
 		{"beside a turn that waits asleep", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
-			caller, waits, _ := beside(st, st.sessionAs(alice), st.sessionAs(alice), store.Limits{})
+			caller, waits, _ := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{})
 			storetest.Exec(st.t, st.database, "update sessions set sandbox_state = 'asleep' where id = $1", waits.SessionID)
 			return caller
 		}, false},
@@ -323,7 +317,6 @@ func TestDelegationThatWaits(t *testing.T) {
 // although nothing else is left, unless what runs there is held up itself.
 func TestDelegationToSessionWithPlace(t *testing.T) {
 	t.Parallel()
-	alice := store.Person{Issuer: "issuer", Subject: "alice"}
 	limits := store.Limits{Places: 10, PlacesPerSender: 2}
 	for _, c := range []struct {
 		name string
@@ -340,7 +333,7 @@ func TestDelegationToSessionWithPlace(t *testing.T) {
 			if err != nil {
 				st.t.Fatal(err)
 			}
-			if token, err := st.ReserveWorkspace(ctx, alice, target, session.SandboxUID, 0, time.Minute); err != nil || token == uuid.Nil {
+			if token, err := st.ReserveWorkspace(ctx, session.Owner, target, session.SandboxUID, 0, time.Minute); err != nil || token == uuid.Nil {
 				st.t.Fatal(token, err)
 			}
 		}, true, true},
@@ -351,8 +344,8 @@ func TestDelegationToSessionWithPlace(t *testing.T) {
 		{"a turn that waits beside background work", func(st supervisor, target uuid.UUID) {
 			st.worksOn(target)
 			waits := st.running(target)
-			storetest.Exec(st.t, st.database, `insert into turns(id, session_id, seq, state, sender_issuer, sender_subject, parent_turn_id, root_turn_id, depth)
-				select gen_random_uuid(), session_id, seq + 1, 'queued', sender_issuer, sender_subject, id, id, 1 from turns where id = $1`, waits.ID)
+			storetest.Exec(st.t, st.database, `insert into turns(id, session_id, seq, state, sender_id, parent_turn_id, root_turn_id, depth)
+				select gen_random_uuid(), session_id, seq + 1, 'queued', sender_id, id, id, 1 from turns where id = $1`, waits.ID)
 		}, false, false},
 		{"a turn whose stop is unconfirmed", func(st supervisor, target uuid.UUID) {
 			stuck := st.running(target)
@@ -362,8 +355,9 @@ func TestDelegationToSessionWithPlace(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			st := open(t)
-			target := st.sessionAs(alice)
-			caller := st.running(st.sessionAs(alice))
+			alice := storetest.Person(t, st.Store, "alice")
+			target := st.sessionAs(alice.ID)
+			caller := st.running(st.sessionAs(alice.ID))
 			c.arrange(st, target)
 			_, task, _, err := st.Submit(ctx, uuid.New(), store.Submission{
 				SessionID: target, Sender: alice, Delegation: caller.Delegate(), Waiter: caller.SessionID,
@@ -371,7 +365,7 @@ func TestDelegationToSessionWithPlace(t *testing.T) {
 			if c.starts != (err == nil) || !c.starts && !errors.Is(err, store.ErrDeadlock) {
 				t.Fatalf("a call that waits: %v, want it taken: %t", err, c.starts)
 			}
-			next, err := st.NextTurns(ctx, 10, limits.PlacesPerSender)
+			next, err := st.NextTurns(ctx, 10, limits.PlacesPerSender, limits.PlacesPerSender)
 			if err != nil || c.now != (len(next) == 1 && next[0].TurnID == task.ID) {
 				t.Fatalf("%+v can be dispatched, %v, want the task: %t", next, err, c.now)
 			}
@@ -404,16 +398,16 @@ func TestConcurrentDelegationsThatWait(t *testing.T) {
 			others := st.supervisors(places)
 			callers := make([]store.FollowedTurn, places)
 			for i := range callers {
-				var who store.Person
+				who := store.Admin.ID
 				if c.people > 0 {
-					who = store.Person{Issuer: "issuer", Subject: fmt.Sprint("person ", i%c.people)}
+					who = st.person(fmt.Sprint("person ", i%c.people))
 				}
 				callers[i] = st.running(st.sessionAs(who))
 			}
 			var waiting atomic.Int32
 			atOnce(places, func(i int) {
 				_, _, _, err := others[i].Submit(ctx, uuid.New(), store.Submission{
-					AgentID: callers[i].AgentID, Sender: callers[i].Sender, Delegation: callers[i].Delegate(), Waiter: callers[i].SessionID,
+					AgentID: callers[i].AgentID, Sender: store.Principal{ID: callers[i].Sender}, Delegation: callers[i].Delegate(), Waiter: callers[i].SessionID,
 				}, c.limits)
 				if err == nil {
 					waiting.Add(1)
@@ -439,7 +433,7 @@ func TestDelegationOutlivesItsSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	childSession, child, _, err := st.Submit(ctx, uuid.New(), store.Submission{
-		AgentID: agent.ID, ParentSession: &parent, Delegation: root.Delegate(),
+		AgentID: agent.ID, ParentSession: &parent, Sender: store.Admin, Delegation: root.Delegate(),
 		Message: []byte(`{"parts":[{"text":"child"}]}`),
 	}, store.Limits{})
 	if err != nil {
@@ -457,7 +451,7 @@ func TestDelegationOutlivesItsSessions(t *testing.T) {
 		t.Fatalf("delegation after handoff: %+v", current.Turn.Delegation)
 	}
 	_, grandchild, _, err := other.Submit(ctx, uuid.New(), store.Submission{
-		AgentID: agent.ID, ParentSession: &childSession, Delegation: current.Turn.Delegate(),
+		AgentID: agent.ID, ParentSession: &childSession, Sender: store.Admin, Delegation: current.Turn.Delegate(),
 	}, store.Limits{})
 	if err != nil {
 		t.Fatal(err)
@@ -492,7 +486,7 @@ func TestConcurrentCreateTurn(t *testing.T) {
 	supervisors := st.supervisors(8)
 	numbers := make([]int, len(supervisors))
 	atOnce(len(supervisors), func(i int) {
-		turn, _, err := supervisors[i].CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 0)
+		turn, _, err := supervisors[i].CreateTurn(ctx, uuid.New(), session, nil, store.Admin.ID, 0)
 		if err != nil {
 			t.Error(err)
 		}
@@ -513,7 +507,7 @@ func TestTurnsOfASessionTakeTurns(t *testing.T) {
 	second, third := st.queue(session), st.queue(session)
 	next := func() []uuid.UUID {
 		t.Helper()
-		queued, err := st.NextTurns(ctx, 10, 0)
+		queued, err := st.NextTurns(ctx, 10, 0, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -534,14 +528,14 @@ func TestTurnsOfASessionTakeTurns(t *testing.T) {
 		t.Error("DispatchTurn dispatched a second turn of a session")
 	}
 	// A turn that is cancelled in the queue holds up none.
-	if _, _, err := st.CancelTurn(ctx, second.ID, store.Person{}, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, second.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	if ids := next(); len(ids) != 0 {
 		t.Errorf("NextTurns while the first turn runs = %v, want none", ids)
 	}
 	ended := st.end(first.ID, store.Outcome{StopReason: "end_turn"})
-	if queued, err := st.NextTurns(ctx, 1, 0); err != nil || len(queued) != 1 || !queued[0].QueuedSince.Equal(*ended.EndedAt) {
+	if queued, err := st.NextTurns(ctx, 1, 0, 0); err != nil || len(queued) != 1 || !queued[0].QueuedSince.Equal(*ended.EndedAt) {
 		t.Errorf("next turn must wait from the end of the first: %+v, %v", queued, err)
 	}
 	if ids := next(); !slices.Equal(ids, []uuid.UUID{third.ID}) {
@@ -564,9 +558,9 @@ func TestQueueLimit(t *testing.T) {
 	atOnce(len(supervisors), func(i int) {
 		var err error
 		if i%2 == 0 {
-			_, _, positions[i], err = supervisors[i].CreateSession(ctx, agent.ID, uuid.New(), nil, limit, nil, store.Person{}, "")
+			_, _, positions[i], err = supervisors[i].CreateSession(ctx, agent.ID, uuid.New(), nil, limit, nil, store.Admin.ID)
 		} else {
-			_, positions[i], err = supervisors[i].CreateTurn(ctx, uuid.New(), sessions[i/2], nil, store.Person{}, "", limit)
+			_, positions[i], err = supervisors[i].CreateTurn(ctx, uuid.New(), sessions[i/2], nil, store.Admin.ID, limit)
 		}
 		if errors.Is(err, store.ErrQueueFull) {
 			positions[i] = 0
@@ -580,10 +574,10 @@ func TestQueueLimit(t *testing.T) {
 	}
 	// A turn that leaves the queue makes room for another.
 	st.dispatch()
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), nil, store.Person{}, "", limit); err != nil {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), nil, store.Admin.ID, limit); err != nil {
 		t.Errorf("CreateTurn after a turn left the queue: %v", err)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), nil, store.Person{}, "", limit); !errors.Is(err, store.ErrQueueFull) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), nil, store.Admin.ID, limit); !errors.Is(err, store.ErrQueueFull) {
 		t.Errorf("CreateTurn into a full queue: %v, want ErrQueueFull", err)
 	}
 }
@@ -594,7 +588,7 @@ func TestNextTurns(t *testing.T) {
 	first, _ := st.begin("codex")
 	st.sandbox(first, "one", store.SandboxAwake)
 	second, _ := st.begin("opencode")
-	next, err := st.NextTurns(ctx, 10, 0)
+	next, err := st.NextTurns(ctx, 10, 0, 0)
 	if err != nil || len(next) != 2 {
 		t.Fatalf("NextTurns = %+v, %v, want the two queued turns", next, err)
 	}
@@ -608,7 +602,7 @@ func TestNextTurns(t *testing.T) {
 	third, _ := st.begin("codex")
 	st.sandbox(third, "three", store.SandboxAwake)
 	st.begin("opencode")
-	limited, err := st.NextTurns(ctx, 1, 0)
+	limited, err := st.NextTurns(ctx, 1, 0, 0)
 	if err != nil || len(limited) != 2 || limited[0].SessionID != first || limited[1].SessionID != second {
 		t.Errorf("NextTurns = %+v, %v, want the oldest of each group", limited, err)
 	}
@@ -625,7 +619,7 @@ func TestConcurrentDispatchTurn(t *testing.T) {
 	var dispatched atomic.Int32
 	atOnce(len(supervisors), func(i int) {
 		if i == 0 {
-			if _, _, err := supervisors[i].CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+			if _, _, err := supervisors[i].CancelTurn(ctx, turn.ID, uuid.Nil); err != nil {
 				t.Error(err)
 			}
 			return
@@ -659,7 +653,7 @@ func TestFollowTurn(t *testing.T) {
 		Space: st.space, Name: "agent", Harness: "codex", Instructions: "Be brief.", Provider: "models", Model: "a-model",
 	})
 	message := json.RawMessage(`{"messageId": "m-1", "parts": [{"text": "hello,\nagent"}], "role": "ROLE_USER"}`)
-	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), message, 0, nil, store.Person{}, "")
+	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), message, 0, nil, store.Admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -741,7 +735,7 @@ func TestMessagesAndItemsOfTurns(t *testing.T) {
 	st := open(t)
 	session := st.session()
 	said := json.RawMessage(`{"role": "user", "parts": [{"text": "hello"}]}`)
-	first, _, err := st.CreateTurn(ctx, uuid.New(), session, said, store.Person{}, "", 0)
+	first, _, err := st.CreateTurn(ctx, uuid.New(), session, said, store.Admin.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -861,30 +855,6 @@ func TestForgetATurnLeftAtItsRequest(t *testing.T) {
 	}
 }
 
-// The store keeps each sender's name as the sender's latest message gives
-// it.
-func TestPeopleNames(t *testing.T) {
-	t.Parallel()
-	st := open(t)
-	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
-	if name, err := st.Name(ctx, ada); err != nil || name != "" {
-		t.Errorf("Name of someone unknown = %q, %v", name, err)
-	}
-	session := st.sessionAs(ada)
-	for _, each := range []struct{ given, kept string }{{"Ada", "Ada"}, {"", "Ada"}, {"Ada L.", "Ada L."}} {
-		turn, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, ada, each.given, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
-			t.Fatal(err)
-		}
-		if name, err := st.Name(ctx, ada); err != nil || name != each.kept {
-			t.Errorf("Name after a message named %q = %q, %v, want %q", each.given, name, err, each.kept)
-		}
-	}
-}
-
 func TestStartTurn(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -931,31 +901,28 @@ func TestCancelTurn(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	session, queued := st.begin("opencode")
-	cancelled, changed, err := st.CancelTurn(ctx, queued.ID, store.Person{}, "")
+	cancelled, changed, err := st.CancelTurn(ctx, queued.ID, uuid.Nil)
 	if err != nil || !changed || cancelled.State != store.TurnCancelled || cancelled.EndedAt == nil || cancelled.CancelRequestedAt == nil {
 		t.Errorf("CancelTurn of a queued turn = %+v, %t, %v, want it ended as cancelled", cancelled, changed, err)
 	}
-	if again, changed, err := st.CancelTurn(ctx, queued.ID, store.Person{}, ""); err != nil || changed || again.State != store.TurnCancelled {
+	if again, changed, err := st.CancelTurn(ctx, queued.ID, uuid.Nil); err != nil || changed || again.State != store.TurnCancelled {
 		t.Errorf("CancelTurn of an ended turn = %+v, %t, %v, want the turn and no change", again, changed, err)
 	}
 
 	running := st.running(session)
-	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
-	marked, changed, err := st.CancelTurn(ctx, running.ID, ada, "Ada")
+	ada := st.person("ada")
+	marked, changed, err := st.CancelTurn(ctx, running.ID, ada)
 	if err != nil || !changed || marked.State != store.TurnRunning || marked.EndedAt != nil || marked.CancelRequestedAt == nil ||
 		marked.CancelledBy != ada {
 		t.Errorf("CancelTurn of a running turn = %+v, %t, %v, want it marked only, by ada", marked, changed, err)
 	}
-	if name, err := st.Name(ctx, ada); err != nil || name != "Ada" {
-		t.Errorf("the name of who cancelled = %q, %v, want Ada", name, err)
-	}
 	// A second request leaves the first mark intact and needs no new notification.
-	bob := store.Person{Issuer: "https://idp.example.com", Subject: "bob"}
-	again, changed, err := st.another().CancelTurn(ctx, running.ID, bob, "Bob")
+	bob := st.person("bob")
+	again, changed, err := st.another().CancelTurn(ctx, running.ID, bob)
 	if err != nil || changed || !again.CancelRequestedAt.Equal(*marked.CancelRequestedAt) || again.CancelledBy != ada {
-		t.Errorf("second CancelTurn = %+v, %t, %v, want the first request's time and person", again, changed, err)
+		t.Errorf("second CancelTurn = %+v, %t, %v, want the first request's time and principal", again, changed, err)
 	}
-	if _, _, err := st.CancelTurn(ctx, uuid.New(), store.Person{}, ""); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := st.CancelTurn(ctx, uuid.New(), uuid.Nil); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("CancelTurn of none: %v, want ErrNotFound", err)
 	}
 }
@@ -1050,7 +1017,7 @@ func TestEndTurn(t *testing.T) {
 			session := st.session()
 			turn := st.running(session)
 			if test.cancelled {
-				if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+				if _, _, err := st.CancelTurn(ctx, turn.ID, uuid.Nil); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1140,7 +1107,7 @@ func TestUsage(t *testing.T) {
 	// begin returns a new session of the agent, whose first turn runs.
 	begin := func() (uuid.UUID, uuid.UUID) {
 		t.Helper()
-		session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{}, "")
+		session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Admin.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1178,16 +1145,6 @@ func TestUsage(t *testing.T) {
 	if used := usageOf(other); !reflect.DeepEqual(used, want) {
 		t.Errorf("the other session's usage = %+v, want %+v", used, want)
 	}
-	want = store.Usage{
-		TotalTokens: 135, InputTokens: 74, OutputTokens: 61,
-		ThoughtTokens: new(int64(3)), CachedReadTokens: new(int64(8)), CachedWriteTokens: new(int64(9)),
-	}
-	if used, err := st.AgentUsage(ctx, agent.ID); err != nil || !reflect.DeepEqual(used, want) {
-		t.Errorf("the agent's usage = %+v, %v, want the sum of its sessions'", used, err)
-	}
-	if none, err := st.AgentUsage(ctx, st.agentOf("opencode").ID); err != nil || !reflect.DeepEqual(none, store.Usage{}) {
-		t.Errorf("the usage of an agent without sessions = %+v, %v, want none", none, err)
-	}
 }
 
 func TestListedTurns(t *testing.T) {
@@ -1211,7 +1168,7 @@ func TestListedTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	ended := st.turn(first.ID).EndedAt.Truncate(time.Millisecond)
-	query := store.HistoryQuery{Limit: 10, Tasks: &store.TaskList{AgentID: opened.AgentID, Since: &ended}}
+	query := store.HistoryQuery{Limit: 10, Tasks: &store.TaskList{Viewer: everyone, AgentID: opened.AgentID, Since: &ended}}
 	if both, err := st.History(ctx, session, query); err != nil || both.Total != 2 || len(both.Turns) != 2 {
 		t.Errorf("History since the first ended = %+v, %v, want both", both, err)
 	}
@@ -1233,12 +1190,12 @@ func TestHistoryFilteredTotals(t *testing.T) {
 	session := st.sessionOf(agent.ID) // cancelled
 	cutoff := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 	storetest.Exec(t, st.database, `
-		insert into turns (id, session_id, seq, state, ended_at, status_changed_at)
+		insert into turns (id, session_id, seq, state, sender_id, ended_at, status_changed_at)
 		select gen_random_uuid(), $1, n, case when n = 3 then 'expired' else 'completed' end,
-		       stamp, stamp
+		       $3, stamp, stamp
 		from generate_series(2, 5) n cross join lateral (
 		    select $2::timestamptz + case when n = 4 then interval '-1 second' else interval '0' end as stamp
-		) times`, session, cutoff)
+		) times`, session, cutoff, store.Admin.ID)
 	queued := st.queue(session)
 
 	check := func(q store.HistoryQuery, total int, more bool, want ...int) {
@@ -1255,7 +1212,7 @@ func TestHistoryFilteredTotals(t *testing.T) {
 			t.Fatalf("query %+v: got %v of %d, more %t, want %v of %d, more %t", q, got, page.Total, page.More, want, total, more)
 		}
 	}
-	filter := &store.TaskList{AgentID: agent.ID, States: []string{store.TurnCompleted}}
+	filter := &store.TaskList{Viewer: everyone, AgentID: agent.ID, States: []string{store.TurnCompleted}}
 	q := store.HistoryQuery{Limit: 2, Tasks: filter}
 	check(q, 3, true, 5, 2)
 	filter.Before = &store.TaskCursor{At: cutoff, Session: session, Seq: 2}
@@ -1273,7 +1230,7 @@ func TestHistoryFilteredTotals(t *testing.T) {
 
 	// The cursor keeps its original position when its task changes state.
 	filter.Before = &store.TaskCursor{At: queued.StatusChangedAt, Session: session, Seq: queued.Seq}
-	if _, _, err := st.CancelTurn(ctx, queued.ID, store.Person{}, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, queued.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 	check(q, 1, false, 3)
@@ -1299,7 +1256,7 @@ func TestUnfinishedTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.request(running.ID, st.writer, "approval.requested", `{"id":"1"}`)
-	if _, _, err := st.CancelTurn(ctx, dispatched.ID, store.Person{}, ""); err != nil {
+	if _, _, err := st.CancelTurn(ctx, dispatched.ID, uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1343,7 +1300,12 @@ func TestOrigins(t *testing.T) {
 	agent := storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{
 		Space: st.space, Name: "agent", Harness: "opencode", Provider: "models", Model: "a-model", McpServers: []string{"used"},
 	})
-	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{}, "")
+	alone := st.running(st.session())
+	if origin, _, err := st.SandboxOrigin(ctx, alone.SessionID); err != nil || origin.TurnID != alone.ID || origin.Owner != store.Admin.ID || origin.Identity != (store.Identity{}) {
+		t.Errorf("SandboxOrigin where no one signs in = %+v, %v", origin, err)
+	}
+	ada, known := st.person("ada"), store.Identity{Issuer: "https://idp.example.com", Subject: "ada"}
+	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, ada)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1365,7 +1327,7 @@ func TestOrigins(t *testing.T) {
 	if err := running(); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RunningProvider before the turn is followed: %v, want ErrNotFound", err)
 	}
-	want := store.Origin{TurnID: first.ID, SessionID: session.ID, Agent: "agent", Space: "default"}
+	want := store.Origin{TurnID: first.ID, SessionID: session.ID, Agent: "agent", Space: "default", Owner: ada, Identity: known}
 	if origin, held, err := st.SandboxOrigin(ctx, session.ID); err != nil || origin != want || held {
 		t.Errorf("SandboxOrigin = %+v, %t, %v, want %+v", origin, held, err, want)
 	}
@@ -1429,7 +1391,7 @@ func TestCancelledContext(t *testing.T) {
 	session := st.session()
 	done, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, _, err := st.CreateTurn(done, uuid.New(), session, nil, store.Person{}, "", 0); err == nil {
+	if _, _, err := st.CreateTurn(done, uuid.New(), session, nil, store.Admin.ID, 0); err == nil {
 		t.Error("CreateTurn with a done context succeeded")
 	}
 	if turns, err := st.Turns(ctx, session, 100, 10); err != nil || len(turns) != 1 {

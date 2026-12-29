@@ -83,8 +83,8 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 
 func checkQuarantine(t *testing.T, givenUp bool) {
 	i := install(t, func(c *Config) { c.CancelGrace = 400 * time.Millisecond })
-	sender := store.Person{Issuer: "test", Subject: "alice"}
-	session := i.idleAs(sender)
+	sender := i.principal("alice")
+	session := i.idleAs(sender.ID)
 	way := i.cutOff(session)
 	makeDriver := func(sweep time.Duration) *Driver {
 		config := i.config
@@ -109,7 +109,7 @@ func checkQuarantine(t *testing.T, givenUp bool) {
 	}
 	i.eventually("stop in flight", func() bool { return way.stops.Load() == 1 })
 	queued := i.send(first, session, "behind")
-	other := i.send(first, &store.Session{AgentID: session.AgentID}, "independent")
+	other := i.send(first, &store.Session{AgentID: session.AgentID, Owner: store.Admin.ID}, "independent")
 	second := i.service.Turn(t)
 	if second.ID != other.ID.String() {
 		t.Fatalf("ran %s instead of independent turn", second.ID)
@@ -130,13 +130,13 @@ func checkQuarantine(t *testing.T, givenUp bool) {
 		blocked.EndedAt != nil || i.turn(queued.ID).State != store.TurnQueued {
 		t.Fatalf("unconfirmed stop: %+v %v", blocked, err)
 	}
-	if holders, err := i.store.PlaceHolders(ctx, sender); err != nil || len(holders) != 1 || holders[0].ID != session.ID {
+	if holders, err := i.store.PlaceHolders(ctx, sender.ID); err != nil || len(holders) != 1 || holders[0].ID != session.ID {
 		t.Fatalf("quarantine released the worker place: %+v %v", holders, err)
 	}
-	if _, err := first.Workspace(ctx, session.ID, sender); !errors.Is(err, store.ErrSessionBusy) {
+	if _, err := first.Workspace(ctx, session.ID, sender.ID); !errors.Is(err, store.ErrSessionBusy) {
 		t.Fatalf("workspace during quarantine: %v", err)
 	}
-	answer := turnrecord.Answer{OptionID: "once", By: &turnrecord.Person{Issuer: sender.Issuer, Subject: sender.Subject}, Message: json.RawMessage(`{"messageId":"late"}`)}
+	answer := turnrecord.Answer{OptionID: "once", By: sender.Shown(), Message: json.RawMessage(`{"messageId":"late"}`)}
 	if _, _, err := i.store.AnswerTurnRequest(ctx, turn.ID, "1", answer); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("answer during quarantine: %v", err)
 	}
@@ -169,7 +169,7 @@ func checkQuarantine(t *testing.T, givenUp bool) {
 	if open := i.turn(turn.ID); open.EndedAt != nil || !open.Quarantined {
 		t.Fatalf("failed end released turn: %+v", open)
 	}
-	if next, err := i.store.NextTurns(ctx, 10, 0); err != nil || len(next) != 0 {
+	if next, err := i.store.NextTurns(ctx, 10, 0, 0); err != nil || len(next) != 0 {
 		t.Fatalf("ready before commit: %+v %v", next, err)
 	}
 	storetest.Exec(t, i.database, "alter table turns drop constraint refuse_end")
@@ -183,7 +183,7 @@ func checkQuarantine(t *testing.T, givenUp bool) {
 		t.Fatalf("confirmation: %+v", ended)
 	}
 	i.left(recovered, turn.ID)
-	if next, err := i.store.NextTurns(ctx, 10, 0); err != nil || len(next) != 1 || next[0].TurnID != queued.ID {
+	if next, err := i.store.NextTurns(ctx, 10, 0, 0); err != nil || len(next) != 1 || next[0].TurnID != queued.ID {
 		t.Fatalf("ready after commit: %+v %v", next, err)
 	}
 	i.start(recovered)
@@ -229,7 +229,7 @@ func TestEndingAQuarantinedSession(t *testing.T) {
 	if err != nil || ended.EndedAt == nil || ended.Sandbox == "" {
 		t.Fatalf("ended session = %+v, %v", ended, err)
 	}
-	if _, err := driver.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent("late")}); !errors.Is(err, store.ErrSessionEnded) {
+	if _, err := driver.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent("late"), Sender: store.Admin}); !errors.Is(err, store.ErrSessionEnded) {
 		t.Fatalf("message to the ended session: %v", err)
 	}
 	time.Sleep(2 * i.config.Sweep)
@@ -380,7 +380,7 @@ func TestWakingAfterAStoppedTurn(t *testing.T) {
 	}
 	t.Run("terminal", func(t *testing.T) {
 		_, driver, session, _, given := stopped(t)
-		workspace, err := driver.Workspace(ctx, session.ID, store.Person{})
+		workspace, err := driver.Workspace(ctx, session.ID, store.Admin.ID)
 		if err != nil {
 			t.Fatal(err)
 		}

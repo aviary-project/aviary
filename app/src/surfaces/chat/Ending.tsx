@@ -52,12 +52,12 @@ export function Ending({
       }}
     >
       {to === "end"
-        ? `This deletes its sandbox and workspace files${
+        ? `Its files are deleted${
             running > 0
-              ? `, and stops ${running === 1 ? "the task" : `the ${running} tasks`} in the background`
+              ? ` and ${running === 1 ? "a background task stops" : `${running} background tasks stop`}`
               : ""
-          }. You can still read the conversation.`
-        : "This permanently deletes its messages and attachments."}
+          }. The conversation stays.`
+        : "This can’t be undone."}
     </Confirm>
   );
 }

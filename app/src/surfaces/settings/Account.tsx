@@ -8,30 +8,42 @@ import {
 } from "../../shell/queries.ts";
 import { Avatar } from "../../ui/Avatar.tsx";
 import { Button } from "../../ui/Button.tsx";
-import { Group } from "../../shell/Page.tsx";
+import { Group, Row } from "../../shell/Page.tsx";
 import styles from "./Account.module.css";
 import { SettingsPage } from "./SettingsPage.tsx";
 
-// Who is signed in, with which identity provider, a way to sign out, and
-// the role of the person in each space.
+// Who is signed in, with which identity provider or with a key, a way to sign
+// out, by what a space gives them a role, and their role in each.
 export function Account() {
   const me = useMe();
   const spaces = useSpaces();
   const signIn = useSignIn();
   const signOut = useSignOut();
-  const name = me.name ?? me.subject ?? "";
+  const { name, kind } = me;
   return (
     <SettingsPage name="Account">
       <Group>
         <div className={styles.person}>
-          <Avatar large name={name} />
+          <Avatar large name={name} kind={kind} />
           <div>
             <b>{name}</b>
-            {me.issuer && <span>{host(me.issuer)}</span>}
+            <span>
+              {me.issuer
+                ? host(me.issuer)
+                : me.kind === "key"
+                  ? "Key"
+                  : "Master key"}
+            </span>
           </div>
           {signIn.signedIn && <Button onClick={signOut}>Sign out</Button>}
         </div>
       </Group>
+      {me.user && (
+        <Group>
+          <Row name="User name">{me.user}</Row>
+          <Row name="Groups">{me.groups?.join(", ") || "None"}</Row>
+        </Group>
+      )}
       {spaces.length > 0 && (
         <Group title="Spaces" label="Spaces">
           <ul className={styles.spaces}>

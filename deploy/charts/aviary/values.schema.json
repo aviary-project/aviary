@@ -20,6 +20,13 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "masterKey": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "secret": {"type": "string"}
+          }
+        },
         "issuers": {
           "type": "array",
           "items": {
@@ -27,14 +34,34 @@
             "additionalProperties": false,
             "required": ["url"],
             "properties": {
+              "name": {"type": "string"},
               "url": {"type": "string", "pattern": "^https?://[^/?#]+(/[^?#]*)?$"},
               "audiences": {"type": "array", "items": {"type": "string", "minLength": 1}},
-              "caBundle": {"type": "string"}
+              "caBundle": {"type": "string"},
+              "claims": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "username": {"type": "string"},
+                  "name": {"type": "string"},
+                  "groups": {"type": "string"}
+                }
+              },
+              "prefix": {"type": "string"},
+              "replaces": {"type": "string"}
             }
           }
         },
-        "admins": {"$ref": "#/$defs/rules"},
-        "nameClaim": {"type": "string", "minLength": 1},
+        "admins": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "users": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "groups": {"type": "array", "items": {"type": "string", "minLength": 1}}
+          }
+        },
+        "signInDays": {"type": "integer", "minimum": 1},
+        "personalTokens": {"type": "boolean"},
         "userTokenHosts": {"type": "array", "items": {"type": "string", "pattern": "^https?://"}},
         "cli": {
           "type": "object",
@@ -52,6 +79,13 @@
       "additionalProperties": false,
       "properties": {
         "editable": {"type": "boolean"}
+      }
+    },
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "retentionDays": {"type": "integer", "minimum": 0}
       }
     },
     "encryption": {
@@ -305,18 +339,6 @@
     "strings": {
       "type": "object",
       "additionalProperties": {"type": "string"}
-    },
-    "rules": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["claim", "values"],
-        "properties": {
-          "claim": {"type": "string", "minLength": 1},
-          "values": {"type": "array", "minItems": 1, "items": {"type": "string"}}
-        }
-      }
     },
     "resources": {
       "description": "The resources of a container, as Kubernetes has them.",

@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/objects/objectstest"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/runnertest"
@@ -39,6 +40,37 @@ func (i *installation) smallPool(name string) *store.Store {
 	query.Set("pool_max_conns", "4")
 	database.RawQuery = query.Encode()
 	return storetest.Open(i.t, database.String())
+}
+
+// Requests with keys that nobody has, however many come at once, share what one caller
+// may take of the database: the others go on.
+func TestUnknownKeysLeaveTheDatabase(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
+	i.store = i.smallPool("unknown")
+	s := i.supervisor()
+	waiting, unlock := storetest.Stall(t, i.database, "key_secrets")
+	var asking sync.WaitGroup
+	defer asking.Wait()
+	defer unlock()
+	for range 8 {
+		asking.Go(func() {
+			// Whoever waits for too long is refused, too.
+			if status, code := s.refusedAs(auth.NewSecret(auth.KeyPrefix), "GET", "/v1/me", ""); status != http.StatusUnauthorized && code != "request_busy" {
+				t.Errorf("a request with a key that nobody has: %d %s", status, code)
+			}
+		})
+	}
+	eventually(t, "one looks for its key", func() bool { return waiting() == 1 })
+	for range 3 {
+		if status, _ := s.requestAs(admin, "GET", "/v1/spaces", "", nil); status != http.StatusOK {
+			t.Fatalf("a request of someone else: status %d", status)
+		}
+	}
+	if count := waiting(); count > 1 {
+		t.Errorf("%d requests with unknown keys keep a connection, want one", count)
+	}
 }
 
 // Stall only the provider list. Neither acting on existing tasks nor reading

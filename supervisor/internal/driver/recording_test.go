@@ -18,13 +18,15 @@ import (
 
 func recordingTurn(t *testing.T) (*installation, *Driver, *run, *sandbox.Runner) {
 	t.Helper()
-	return recordingAs(t, store.Person{})
+	return recordingAs(t, "")
 }
 
-func recordingAs(t *testing.T, owner store.Person) (*installation, *Driver, *run, *sandbox.Runner) {
+// recordingAs has a turn of the person of the name run, or of store.Admin
+// without one.
+func recordingAs(t *testing.T, owner string) (*installation, *Driver, *run, *sandbox.Runner) {
 	t.Helper()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
-	d, r := i.followAs(i.log, owner)
+	d, r := i.followAs(i.log, i.principal(owner).ID)
 	runner := d.sandboxes.Runner(r.turn.Sandbox)
 	if _, err := runner.Activate(ctx, r.execution()); err != nil {
 		t.Fatal(err)
@@ -211,7 +213,7 @@ func TestRecordingSilence(t *testing.T) {
 
 func TestRecordingAnswerRace(t *testing.T) {
 	t.Parallel()
-	i, d, r, runner := recordingAs(t, store.Person{Issuer: "issuer", Subject: "ada"})
+	i, d, r, runner := recordingAs(t, "ada")
 	c := openRecording(t, d, r, runner, time.Minute)
 	applyPacket(t, c, packet(1, "started", "{}"))
 	applyPacket(t, c, packet(2, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`))
@@ -223,7 +225,7 @@ func TestRecordingAnswerRace(t *testing.T) {
 	applyPacket(t, c, packet(4, "message.delta", `{"text":"`+middle+`"}`))
 	applyPacket(t, c, packet(5, "message.delta", `{"text":"b"}`))
 	applyPacket(t, c, packet(6, "plan.update", `{"entries":[]}`))
-	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`), By: &turnrecord.Person{Issuer: "issuer", Subject: "ada"}}
+	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`), By: i.principal("ada").Shown()}
 	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", answer); err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +344,7 @@ func TestRecordingConflictingAnswer(t *testing.T) {
 	c := openRecording(t, d, r, runner, time.Minute)
 	applyPacket(t, c, packet(1, "started", "{}"))
 	applyPacket(t, c, packet(2, "approval.requested", `{"id":"1","options":[{"id":"once"},{"id":"always"}]}`))
-	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`)}
+	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`), By: store.Admin.Shown()}
 	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", answer); err != nil {
 		t.Fatal(err)
 	}
