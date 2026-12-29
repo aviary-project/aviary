@@ -361,9 +361,13 @@ func (d *Driver) suspend(ctx context.Context, sessionID uuid.UUID, name, uid str
 	return d.sleepSandbox(ctx, sessionID, name, uid, false)
 }
 
+// sleepSandbox returns once the sandbox has given its place back. The
+// reservation goes on until the snapshot is stored: a sandbox that crashes goes
+// back to the last stored one, and would lose a later one that it woke from.
 func (d *Driver) sleepSandbox(ctx context.Context, sessionID uuid.UUID, name, uid string, pressure bool) error {
 	lease := max(storeTimeout, d.lease())
-	sleep, cancel := context.WithTimeout(ctx, lease)
+	expires := time.Now().Add(lease)
+	sleep, cancel := context.WithDeadline(ctx, expires)
 	defer cancel()
 	begin := d.store.BeginSandboxSleep
 	if pressure {
@@ -379,7 +383,7 @@ func (d *Driver) sleepSandbox(ctx context.Context, sessionID uuid.UUID, name, ui
 	// Nobody else can use the sandbox until this is over, so from here on it
 	// does not stand in line for the database.
 	sleep = store.Internal(sleep)
-	defer func() {
+	endSleep := func() {
 		release, done := toEnd(ctx)
 		defer done()
 		if next, err := d.store.EndSandboxSleep(release, sessionID, uid, until); err != nil {
@@ -391,15 +395,52 @@ func (d *Driver) sleepSandbox(ctx context.Context, sessionID uuid.UUID, name, ui
 				slog.WarnContext(ctx, "check input after sleep", "turn", next.ID, "error", err)
 			}
 		}
+	}
+	seen, err := d.fallAsleep(sleep, sessionID, name, uid)
+	if err != nil || !seen.Unstored {
+		endSleep()
+		return err
+	}
+	go func() {
+		upload, done := context.WithDeadline(d.running, expires)
+		defer done()
+		stored := d.awaitUpload(upload, name, uid)
+		if d.running.Err() != nil {
+			return // The reservation runs out by itself.
+		}
+		if !stored {
+			slog.WarnContext(ctx, "sandbox may wake before its snapshot is stored", "session", sessionID, "sandbox", name)
+		}
+		endSleep()
 	}()
-	if _, err := d.lookupActor(sleep, name, uid); err != nil {
-		return err
+	return nil
+}
+
+func (d *Driver) fallAsleep(ctx context.Context, sessionID uuid.UUID, name, uid string) (sandbox.Sandbox, error) {
+	if _, err := d.lookupActor(ctx, name, uid); err != nil {
+		return sandbox.Sandbox{}, err
 	}
-	seen, err := d.sandboxes.Suspend(sleep, name, false)
+	seen, err := d.sandboxes.Suspend(ctx, name, false)
 	if err != nil {
-		return err
+		return sandbox.Sandbox{}, err
 	}
-	return d.recordSandbox(sleep, sessionID, uid, seen)
+	return seen, d.recordSandbox(ctx, sessionID, uid, seen)
+}
+
+// awaitUpload waits as long as ctx allows until no node holds a snapshot of the
+// sandbox that is not stored, and reports whether that is so.
+func (d *Driver) awaitUpload(ctx context.Context, name, uid string) bool {
+	for pause := booking; ; pause = min(2*pause, time.Second) {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(pause):
+		}
+		seen, err := d.lookupActor(ctx, name, uid)
+		if err == nil && !seen.Unstored || errors.Is(err, sandbox.ErrNotFound) || errors.Is(err, errActorChanged) {
+			return true
+		}
+	}
 }
 
 // revert takes a crashed sandbox back to its last snapshot, for which nothing

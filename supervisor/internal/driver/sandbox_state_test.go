@@ -273,6 +273,79 @@ func TestSandboxMaintenanceRequiresCompleteListing(t *testing.T) {
 	check(store.SandboxAsleep, store.SandboxLost, "")
 }
 
+// A sandbox that goes to sleep gives its place back at once, but stays asleep
+// until its snapshot is stored. If it woke and crashed before, it would go back
+// to an earlier one, and lose files and conversation.
+func TestASandboxSleepsUntilItsSnapshotIsStored(t *testing.T) {
+	t.Parallel()
+	asleep := func(t *testing.T, i *installation, d *Driver, id uuid.UUID) store.Session {
+		t.Helper()
+		i.service.HoldUploads()
+		session := i.sessionOf(id)
+		if err := d.suspend(ctx, id, session.Sandbox, session.SandboxUID); err != nil {
+			t.Fatal(err)
+		}
+		if state := i.sessionOf(id).SandboxState; state != store.SandboxAsleep {
+			t.Fatal("the sandbox holds its place, recorded", state)
+		}
+		return session
+	}
+	held := func(t *testing.T, i *installation, session store.Session) {
+		t.Helper()
+		if used, err := i.store.UseSandbox(ctx, session.ID, session.SandboxUID, time.Minute); err != nil || used {
+			t.Fatalf("a sandbox whose snapshot is not stored can wake: %t, %v", used, err)
+		}
+	}
+	t.Run("for a message", func(t *testing.T) {
+		t.Parallel()
+		i, d, session := runningSandbox(t)
+		asleep(t, i, d, session.ID)
+		turn := i.send(d, &session, "go on")
+		<-d.wake
+		d.dispatch(ctx)
+		if got := i.turn(turn.ID).State; got != store.TurnQueued {
+			t.Fatal("before the upload the turn is", got)
+		}
+		i.service.Upload(session.Sandbox)
+		select {
+		case <-d.wake:
+		case <-time.After(patience):
+			t.Fatal("the upload did not wake dispatch for the queued turn")
+		}
+		d.dispatch(t.Context())
+		i.goesOn(turn, session.Sandbox)
+		i.left(d, turn.ID)
+	})
+	t.Run("for a person", func(t *testing.T) {
+		t.Parallel()
+		i, d, session := runningSandbox(t)
+		held(t, i, asleep(t, i, d, session.ID))
+		i.service.Upload(session.Sandbox)
+		ws, err := d.Workspace(ctx, session.ID, store.Admin.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws.Close()
+	})
+	t.Run("also after its Supervisor stops", func(t *testing.T) {
+		t.Parallel()
+		i := install(t)
+		d, leave := i.supervisor()
+		used, _ := i.used(d)
+		session := asleep(t, i, d, used.ID)
+		leave()
+		held(t, i, session)
+	})
+	t.Run("but not for ever", func(t *testing.T) {
+		t.Parallel()
+		i := install(t)
+		d, _ := i.supervisor()
+		session, name := i.used(d)
+		asleep(t, i, d, session.ID)
+		i.goesOn(i.send(d, session, "go on without the storage"), name)
+	})
+}
+
 func TestDispatchDuringSandboxSleep(t *testing.T) {
 	t.Parallel()
 	i, sleeping, session := runningSandbox(t)

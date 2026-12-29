@@ -42,6 +42,8 @@ type Service struct {
 	room int
 	// keeps makes the snapshots keep the processes.
 	keeps bool
+	// held keeps the snapshots of sandboxes that go to sleep on their nodes.
+	held bool
 	// atespaces are the atespaces of spaces that exist.
 	atespaces map[string]bool
 }
@@ -59,6 +61,8 @@ type made struct {
 	woken, durable, cut int
 	// operating counts operations that will find the sandbox busy.
 	operating int
+	// unstored means that only the node has the last snapshot.
+	unstored bool
 	// busy means that a call wakes the sandbox up or puts it to sleep.
 	busy   bool
 	runner *runnertest.Runner
@@ -177,7 +181,10 @@ func (s *Service) Atespace(atespace string) bool {
 }
 
 func (s *Service) seen(name string, m *made) sandbox.Sandbox {
-	return sandbox.Sandbox{Name: name, UID: m.uid, Version: m.version, LastAssignedGeneration: m.generation, Session: m.request.Session.String(), State: m.state, Message: m.message, Created: m.created}
+	return sandbox.Sandbox{
+		Name: name, UID: m.uid, Version: m.version, LastAssignedGeneration: m.generation, Session: m.request.Session.String(),
+		State: m.state, Message: m.message, Created: m.created, Unstored: m.state == sandbox.Asleep && m.unstored,
+	}
 }
 
 // Resume wakes the sandbox up, unless it has crashed. If its worker has begun
@@ -333,6 +340,7 @@ func (s *Service) Suspend(ctx context.Context, name string, durable bool) (sandb
 	if durable {
 		m.durable++
 	}
+	m.unstored = s.held && !durable
 	s.sleep(name, m)
 	return s.seen(name, m), nil
 }
@@ -348,10 +356,23 @@ func (s *Service) Revert(_ context.Context, name string) (sandbox.Sandbox, error
 	if m.state == sandbox.Waking || m.state == sandbox.FallingAsleep {
 		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s is not in a state to revert", name)
 	}
-	m.message = ""
+	m.message, m.unstored = "", false
 	s.sleep(name, m)
 	m.runner = s.Runners.Runner(name)
 	return s.seen(name, m), nil
+}
+
+// HoldUploads keeps the snapshots of sandboxes that are put to sleep from now
+// on, unless durably, on their nodes until Upload.
+func (s *Service) HoldUploads() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.held = true
+}
+
+// Upload stores the last snapshot of the sandbox.
+func (s *Service) Upload(name string) {
+	_ = s.change(name, func(m *made) { m.version++; m.unstored = false })
 }
 
 // sleep cuts off the event streams of the sandbox's runner, which goes unless

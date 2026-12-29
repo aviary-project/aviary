@@ -212,7 +212,6 @@ See [Your own database](../operate/installation.md#your-own-database).
 | `substrate.atespace` | `aviary` | The atespace that holds the templates of the sandboxes. Each space's sandboxes are in an atespace of its own. |
 | `substrate.images.registry`, `tag`, `digests` | `ghcr.io/agent-substrate/substrate`, `v1.0.1`, the release's | The release's images, each by its digest, which stays the same in a mirror. |
 | `substrate.kubernetesIssuer` | `https://kubernetes.default.svc.cluster.local` | The issuer of the cluster's service account tokens, against which Substrate's API checks the Supervisors'. On EKS, the cluster's OpenID Connect issuer. |
-| `substrate.snapshots.uploadDelay` | `5m` | How long after it is taken a snapshot is uploaded to the object storage. At most `detachDelay`. |
 | `substrate.snapshots.detachDelay` | `30m` | How long after it is taken a snapshot leaves its node. |
 | `substrate.gvisor.location` | `gs://gvisor` | Where atelet downloads the gVisor releases: see [Mirrors](../operate/mirrors.md#the-releases-of-gvisor). |
 | `substrate.serviceAccountAnnotations` | `{}` | Annotations of the service accounts of Substrate's API server and atelet, which move the snapshots: for example, an IRSA role. |

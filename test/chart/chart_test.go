@@ -527,15 +527,15 @@ func TestFiles(t *testing.T) {
 // installation's values.
 func TestSubstrate(t *testing.T) {
 	for _, test := range []struct {
-		values, registry, location, upload, detach, storageSecret, gvisor string
-		storage                                                           map[string]string
-		registryReplacement, credentialProvider                           bool
+		values, registry, location, detach, storageSecret, gvisor string
+		storage                                                   map[string]string
+		registryReplacement, credentialProvider                   bool
 	}{
-		{values: "default", registry: "ghcr.io/agent-substrate/substrate", location: "s3://aviary/", upload: "5m", detach: "30m",
+		{values: "default", registry: "ghcr.io/agent-substrate/substrate", location: "s3://aviary/", detach: "30m",
 			storageSecret: "aviary-store", gvisor: "gs://gvisor/",
 			storage: map[string]string{"AWS_REGION": "us-east-1", "AWS_ENDPOINT_URL": "http://aviary-store.aviary-system.svc:7070", "AWS_S3_USE_PATH_STYLE": "true",
 				"AWS_ACCESS_KEY_ID": "secret aviary-store accessKeyId", "AWS_SECRET_ACCESS_KEY": "secret aviary-store secretAccessKey"}},
-		{values: "set", registry: "mirror.example.com/substrate", location: "s3://bucket/aviary/", upload: "1m", detach: "2h",
+		{values: "set", registry: "mirror.example.com/substrate", location: "s3://bucket/aviary/", detach: "2h",
 			storageSecret: "substrate-object-storage", gvisor: "s3://bucket/gvisor/",
 			storage: map[string]string{"AWS_REGION": "eu-west-1", "AWS_ENDPOINT_URL": "http://s3.example.com:9000", "AWS_S3_USE_PATH_STYLE": "true",
 				"AWS_ACCESS_KEY_ID": "secret substrate-object-storage accessKeyId", "AWS_SECRET_ACCESS_KEY": "secret substrate-object-storage secretAccessKey"},
@@ -580,7 +580,7 @@ func TestSubstrate(t *testing.T) {
 		}
 		atelet := find(objects, "DaemonSet", "atelet")
 		flags := args(container(atelet, "atelet"))
-		for _, want := range []string{"--snapshot-upload-delay=" + test.upload, "--snapshot-detach-delay=" + test.detach} {
+		for _, want := range []string{"--snapshot-upload-delay=1ms", "--snapshot-detach-delay=" + test.detach} {
 			if !slices.Contains(flags, want) {
 				t.Errorf("%s: atelet args = %v, want %s", test.values, flags, want)
 			}

@@ -108,6 +108,9 @@ type Sandbox struct {
 	// roll it back, so it cannot identify the snapshot that was restored.
 	LastAssignedGeneration int32
 	Snapshots              []Snapshot
+	// Unstored means that only its node has the snapshot that the sandbox
+	// sleeps with, which is not in object storage yet.
+	Unstored bool
 	// The node can retain a local snapshot after the worker lets go.
 	Node, Worker string
 	WorkerEpoch  int64
@@ -519,7 +522,8 @@ func (c *Client) Sandbox(ctx context.Context, id string) (Sandbox, error) {
 }
 
 // WalkSandboxes visits the sandboxes in the atespaces. It omits snapshot
-// histories. Only a successful walk establishes which sandboxes were absent.
+// histories, and so which sandboxes are Unstored. Only a successful walk
+// establishes which sandboxes were absent.
 func (c *Client) WalkSandboxes(ctx context.Context, atespaces []string, visit func(Sandbox)) error {
 	for _, atespace := range atespaces {
 		page := ""
@@ -595,6 +599,10 @@ func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 		sandbox.Snapshots[i] = Snapshot{
 			UUID: snapshot.GetUuid(), Generation: snapshot.GetGeneration(), Fidelity: fidelity,
 			Durable: snapshot.GetDurableSnapshot().GetState() == ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
+		}
+		if sandbox.State == Asleep && snapshot.GetLocality() != "" &&
+			snapshot.GetDurableSnapshot().GetState() == ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING {
+			sandbox.Unstored = true
 		}
 	}
 	return sandbox

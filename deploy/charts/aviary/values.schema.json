@@ -297,7 +297,6 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "uploadDelay": {"type": "string"},
             "detachDelay": {"type": "string"}
           }
         },

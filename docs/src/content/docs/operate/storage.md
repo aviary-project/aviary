@@ -47,10 +47,10 @@ recent output may be missing.
 A session's sandbox keeps the harness's conversation and the agent's files
 in its home directory, `/home`. When the session sleeps, Substrate takes a
 snapshot of the sandbox: its processes, their memory and its files. The node
-uploads the snapshot to the object storage after
-`substrate.snapshots.uploadDelay`, and drops its own copy after
-`substrate.snapshots.detachDelay`. A session wakes from the node's copy when
-a worker on that node has room, and from the object storage otherwise.
+uploads the snapshot to the object storage at once, and drops its own copy
+after `substrate.snapshots.detachDelay`. A session wakes from the node's copy
+when a worker on that node has room, and from the object storage otherwise. A
+message that comes during the upload waits for it, for up to 30 seconds.
 
 The object storage is an S3 bucket at `objectStorage.location`, or by
 default the chart's store: an S3 gateway that keeps objects as files on a

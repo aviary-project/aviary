@@ -162,6 +162,10 @@ type Driver struct {
 	mu        sync.Mutex
 	following map[uuid.UUID]*follower
 	inflight  sync.WaitGroup
+	// running ends with Run, for what outlives the request or the command that
+	// began it.
+	running   context.Context
+	stop      context.CancelFunc
 	nextProbe time.Time
 	// sandboxTold is how this Supervisor told that the sandbox of each turn
 	// is readied, for the turns that are queued or that it follows.
@@ -182,8 +186,9 @@ func New(config Config, sandboxes Sandboxes, st *store.Store, ev *events.Streams
 	if config.SurfaceAwake == 0 {
 		config.SurfaceAwake = SurfaceAwake
 	}
+	running, stop := context.WithCancel(context.Background())
 	return &Driver{
-		config: config, sandboxes: sandboxes, store: st.WithStorageLimits(config.Storage), events: ev, metrics: m,
+		config: config, sandboxes: sandboxes, store: st.WithStorageLimits(config.Storage), events: ev, metrics: m, running: running, stop: stop,
 		receive: make(chan uuid.UUID, 64), wake: make(chan struct{}, 1), following: map[uuid.UUID]*follower{}, sandboxTold: map[uuid.UUID]string{},
 	}
 }
@@ -423,6 +428,7 @@ func (d *Driver) Ready() bool {
 // turns queued while no Supervisor ran. It also takes over turns whose
 // Supervisor is gone.
 func (d *Driver) Run(ctx context.Context) {
+	defer d.stop()
 	var loops sync.WaitGroup
 	loops.Go(func() {
 		d.events.WatchCancels(ctx, func(turnID uuid.UUID) {

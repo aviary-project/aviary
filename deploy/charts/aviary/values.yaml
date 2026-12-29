@@ -372,9 +372,6 @@ substrate:
   # cluster, such as kind. On EKS, it is the cluster's OpenID Connect issuer.
   kubernetesIssuer: https://kubernetes.default.svc.cluster.local
   snapshots:
-    # How long after it is taken a snapshot is uploaded. At most detachDelay,
-    # or atelet does not start.
-    uploadDelay: 5m
     # How long after it is taken a snapshot leaves its node. Until then, the
     # sandbox wakes on that node if a worker there has room.
     detachDelay: 30m

@@ -479,6 +479,33 @@ func TestSandboxStates(t *testing.T) {
 	}
 }
 
+// Only the node of a sandbox that sleeps can have a snapshot that nothing may
+// wake before its upload.
+func TestUnstoredSnapshots(t *testing.T) {
+	const stored, pending = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED, ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING
+	snapshot := func(state ateapi.SnapshotStorageState, node string) *ateapi.Snapshot {
+		return &ateapi.Snapshot{Locality: node, DurableSnapshot: &ateapi.SnapshotStorage{State: state}}
+	}
+	for _, test := range []struct {
+		name  string
+		state ateapi.ActorState
+		last  *ateapi.Snapshot
+		want  bool
+	}{
+		{"on its node", ateapi.ActorState_ACTOR_STATE_SUSPENDED, snapshot(pending, "node-1"), true},
+		{"stored since", ateapi.ActorState_ACTOR_STATE_SUSPENDED, snapshot(stored, "node-1"), false},
+		{"without an upload", ateapi.ActorState_ACTOR_STATE_SUSPENDED, &ateapi.Snapshot{Locality: "node-1"}, false},
+		{"of a sandbox that runs", ateapi.ActorState_ACTOR_STATE_RUNNING, snapshot(pending, "node-1"), false},
+	} {
+		seen := (&Client{}).seen(&ateapi.Actor{Metadata: &ateapi.ResourceMetadata{Name: "session-a"}, Status: &ateapi.ActorStatus{
+			State: test.state, Snapshots: []*ateapi.Snapshot{snapshot(stored, ""), test.last},
+		}})
+		if seen.Unstored != test.want {
+			t.Errorf("%s: unstored %t, want %t", test.name, seen.Unstored, test.want)
+		}
+	}
+}
+
 // Resume tells a pool without room, and a crashed sandbox, from other
 // failures.
 func TestResume(t *testing.T) {

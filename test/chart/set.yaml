@@ -92,7 +92,6 @@ substrate:
     registry: mirror.example.com/substrate
   kubernetesIssuer: https://oidc.example.com/id/0123
   snapshots:
-    uploadDelay: 1m
     detachDelay: 2h
   gvisor:
     location: s3://bucket/gvisor/
