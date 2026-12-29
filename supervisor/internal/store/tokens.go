@@ -12,8 +12,15 @@ import (
 	"aviary/supervisor/internal/store/internal/db"
 )
 
-// ErrTokenExists means that the person has a personal token of the name.
-var ErrTokenExists = errors.New("the person has a personal token of the name")
+// MaxPersonalTokens is how many personal tokens a person can have that are not revoked.
+const MaxPersonalTokens = 10
+
+var (
+	// ErrTokenExists means that the person has a personal token of the name.
+	ErrTokenExists = errors.New("the person has a personal token of the name")
+	// ErrTokensFull means that the person has MaxPersonalTokens.
+	ErrTokensFull = errors.New("the person has as many personal tokens as one can have")
+)
 
 // PersonalToken is a token that a person made, with which their scripts and tools call the
 // API as them.
@@ -84,13 +91,26 @@ func (s *Store) FindPersonalTokens(ctx context.Context, search string, before uu
 }
 
 // AddPersonalToken adds the token of its person, and returns it with its secret. It returns
-// ErrTokenExists if they have one of the name.
+// ErrTokenExists if they have one of the name, and ErrTokensFull if they have as many as one
+// can have.
 func (s *Store) AddPersonalToken(ctx context.Context, token PersonalToken) (PersonalToken, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return PersonalToken{}, err
 	}
 	err = s.audited(ctx, func(_ pgx.Tx, trail *trail) error {
+		// Those that are added at the same time wait for each other, so that each counts
+		// the ones before it.
+		if err := trail.queries.LockPrincipal(ctx, token.Person.ID); err != nil {
+			return err
+		}
+		had, err := trail.queries.PersonalTokens(ctx, token.Person.ID)
+		if err != nil {
+			return err
+		}
+		if len(had) >= MaxPersonalTokens {
+			return ErrTokensFull
+		}
 		row, err := trail.queries.AddPersonalToken(ctx, db.AddPersonalTokenParams{
 			ID: id, PersonID: token.Person.ID, Name: token.Name, Hash: token.Secret.Hash, Begins: token.Secret.Begins, ExpiresAt: token.Secret.ExpiresAt,
 			Role: db.SpaceRole(token.Role.String()), Admin: token.Admin,

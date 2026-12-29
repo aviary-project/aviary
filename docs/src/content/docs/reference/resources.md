@@ -141,4 +141,5 @@ the reason, and a message that says more:
 A Space also has the condition `ContentReady`, whose message names the
 namespace's resources that are not ready, for the reason
 `DependencyNotReady`, or what no resource declares of the kinds that are not
-`editable`, for the reason `Undeclared`.
+`editable`, for the reason `Undeclared`. It does not name keys, which no resource
+can declare.

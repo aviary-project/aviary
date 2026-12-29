@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -132,6 +133,44 @@ func TestPersonalTokens(t *testing.T) {
 	if texts, want := s.audit(admin, "/v1/audit?kind=tokens"), []string{"mia create tokens/laptop of mia", "mia create tokens/sync of mia", "mia delete tokens/laptop of mia"}; !slices.Equal(texts, want) {
 		t.Errorf("the audit log tells %q, want %q", texts, want)
 	}
+}
+
+// A person makes ten tokens at most. The list tells so before they try another, and has
+// them make one again once they revoke one.
+func TestMostPersonalTokens(t *testing.T) {
+	t.Parallel()
+	i, as, _ := readers(t)
+	s := i.supervisor()
+	mia := as("mia", "users")
+	listed := func() (listed v1.Tokens) {
+		t.Helper()
+		if status, _ := s.requestAs(mia, "GET", "/v1/me/tokens", "", &listed); status != http.StatusOK {
+			t.Fatalf("list her tokens: status %d", status)
+		}
+		return listed
+	}
+	for n := range 10 {
+		if why := listed().Unavailable; why != "" {
+			t.Fatalf("with %d tokens she can make no other: %s", n, why)
+		}
+		s.tokenAs(mia, fmt.Sprintf(`{"name": "script-%d", "role": "user"}`, n))
+	}
+	const more = `{"name": "one-more", "role": "user"}`
+	var refused v1.Error
+	if status, _ := s.requestAs(mia, "POST", "/v1/me/tokens", more, &refused); status != http.StatusConflict || refused.Code != "tokens_full" ||
+		!strings.Contains(refused.Message, "10 personal tokens at most") {
+		t.Errorf("make another: %d %+v", status, refused)
+	}
+	if all := listed(); len(all.Tokens) != 10 || all.Unavailable != refused.Message {
+		t.Errorf("her %d tokens, and why she can make no other: %q", len(all.Tokens), all.Unavailable)
+	}
+	if status, _ := s.requestAs(mia, "DELETE", "/v1/me/tokens/script-0", "", nil); status != http.StatusNoContent {
+		t.Fatalf("revoke one: status %d", status)
+	}
+	if why := listed().Unavailable; why != "" {
+		t.Errorf("once one is revoked she can make no other: %s", why)
+	}
+	s.tokenAs(mia, more)
 }
 
 // Whoever reads the sessions of everyone does so with a token of a role that does, and

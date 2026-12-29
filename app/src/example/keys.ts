@@ -182,6 +182,10 @@ const begins = (sought: string, one: { begins: string; name: string }) =>
 
 const version = (key: Key) => `"${Date.parse(key.updated_at) * 1000}"`;
 
+// Why a person who has ten tokens makes no other.
+const full =
+  "you can have 10 personal tokens at most: revoke one to make another";
+
 // Answers for the keys of the spaces and the tokens of people.
 export const mint: Handler = (url, init) => {
   const method = init?.method ?? "GET";
@@ -213,9 +217,11 @@ export const mint: Handler = (url, init) => {
         tokens: own
           .toSorted((a, b) => a.name.localeCompare(b.name))
           .map((one) => ({ ...one, person: undefined })),
+        unavailable: own.length >= 10 ? full : undefined,
       });
     if (method === "POST") {
       const draft = body<TokenDraft>();
+      if (own.length >= 10) return refused(409, "tokens_full", full);
       if (own.some(({ name }) => name === draft.name))
         return refused(409, "exists", "you have a token of this name");
       if (past(draft.expires_at)) return tooEarly();
@@ -285,7 +291,7 @@ export const mint: Handler = (url, init) => {
     return new Response(null, { status: 204 });
   }
   if (!its.editable.includes("keys"))
-    return refused(409, "declared", "the space takes no keys");
+    return refused(409, "declared", "the space's keys are locked");
   if (asked[3]) {
     if (!had) return notFound("no such resource");
     const { expires_at, end_now } = body<{

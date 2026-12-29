@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -24,6 +25,8 @@ var (
 	// itself, so that a token that leaked cannot make the next.
 	errNotSignedIn = refusal(http.StatusForbidden, "forbidden", "only a person who signs in may do this, not a token or a key")
 	errTokenExists = refusal(http.StatusConflict, "exists", "you have a token of this name")
+	errTokensFull  = refusal(http.StatusConflict, "tokens_full",
+		fmt.Sprintf("you can have %d personal tokens at most: revoke one to make another", store.MaxPersonalTokens))
 )
 
 // byToken has the request be that of the person whose personal token it is, who can do no
@@ -87,7 +90,11 @@ func (a *api) myTokens(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusOK, v1.Tokens{Tokens: each(tokens, store.PersonalToken.Shown), Unavailable: a.makesNone(who)})
+	unavailable := a.makesNone(who)
+	if unavailable == "" && len(tokens) >= store.MaxPersonalTokens {
+		unavailable = errTokensFull.body.Message
+	}
+	respond(w, http.StatusOK, v1.Tokens{Tokens: each(tokens, store.PersonalToken.Shown), Unavailable: unavailable})
 	return nil
 }
 
@@ -120,10 +127,12 @@ func (a *api) makeToken(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	made, err := a.store.AddPersonalToken(r.Context(), token)
-	if errors.Is(err, store.ErrTokenExists) {
+	switch {
+	case errors.Is(err, store.ErrTokenExists):
 		return errTokenExists
-	}
-	if err != nil {
+	case errors.Is(err, store.ErrTokensFull):
+		return errTokensFull
+	case err != nil:
 		return err
 	}
 	respond(w, http.StatusCreated, made.Shown())

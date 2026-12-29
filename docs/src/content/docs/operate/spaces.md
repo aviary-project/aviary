@@ -105,12 +105,14 @@ spec:
 ```
 
 `editable: []` leaves nothing to change by hand. Without the field, or with
-nothing after its colon, people may change all. No resource declares a
-[key](./sign-in.md#keys-of-a-space): without `Key`, nobody makes or changes keys
-in the space, but its owners can still revoke those that there are.
+nothing after its colon, people may change all.
 
 What was registered by hand before stays in use. `ContentReady` names it until
 a resource declares it, or until you make its kind editable and delete it.
+
+No resource declares a [key](./sign-in.md#keys-of-a-space), so leaving out `Key`
+locks the space's keys. Those that it has go on working, and its owners can still
+revoke them, but nobody makes, changes or rotates one.
 
 To have only resources change a whole installation, put `editable: []` in every
 Space and set `spaces.editable` to `false`. Nobody then creates or deletes a

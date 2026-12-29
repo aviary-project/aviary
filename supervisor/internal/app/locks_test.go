@@ -29,7 +29,7 @@ var all = []string{"members", "secret_stores", "model_providers", "mcp_servers",
 // A Space says which kinds of what its space holds can also be changed by hand. The
 // others are changed only by resources: also nothing that a request gives is
 // checked, but what is there is. What was made by hand before stays, and the Space
-// names it.
+// names what a resource could declare of it.
 func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 	t.Parallel()
 	i, client := declaring(t)
@@ -40,8 +40,9 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 		t.Errorf("a Space that says nothing has %v changed by hand, want all", got)
 	}
 	agent := s.agent(`"space": "team-a"`)
-	for _, name := range []string{"bot", "ci"} {
-		if status := s.request("PUT", "/v1/spaces/team-a/keys/"+name, `{"role": "user"}`, nil); status != http.StatusCreated {
+	var bot v1.Key
+	for _, name := range []string{"ci", "bot"} {
+		if status := s.request("PUT", "/v1/spaces/team-a/keys/"+name, `{"role": "user"}`, &bot); status != http.StatusCreated {
 			t.Fatalf("make the key %s: status %d", name, status)
 		}
 	}
@@ -78,13 +79,13 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 	}
 	eventually(t, "the Space names what was made by hand", func() bool {
 		status, message := condition(t, client, "team-a", "ContentReady")
-		return status == "False" && message == "no resource declares: ModelProvider models, Key bot"
+		return status == "False" && message == "no resource declares: ModelProvider models"
 	})
-	if status := s.request("DELETE", in+"keys/bot", "", nil); status != http.StatusNoContent {
-		t.Errorf("revoke the key: status %d, want 204", status)
-	}
 	apply(t, client, spaces.ModelProviders, "team-a", "models", map[string]any{"url": "https://models.example.com/v1"})
 	eventually(t, "a resource has taken it over", func() bool { status, _ := condition(t, client, "team-a", "ContentReady"); return status == "True" })
+	if status, _ := s.requestAs(bot.Secret, "GET", "/v1/me", "", nil); status != http.StatusOK {
+		t.Errorf("call with a key that is locked: status %d, want 200", status)
+	}
 
 	declare(t, client, "team-a", map[string]any{"editable": []any{}})
 	eventually(t, "nothing is changed by hand", func() bool { got := s.editable("team-a"); return got != nil && len(got) == 0 })

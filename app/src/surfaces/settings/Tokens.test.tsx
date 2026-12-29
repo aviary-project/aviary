@@ -170,6 +170,68 @@ test.each([0, 1])(
   },
 );
 
+// Has the person have so many tokens.
+function have(many: number) {
+  for (
+    let n = 1;
+    tokens.filter(({ person }) => person?.id === me.id).length < many;
+    n++
+  )
+    tokens.push({
+      ...kept("laptop-scripts")!,
+      id: `more-${n}`,
+      name: `more-${n}`,
+    });
+}
+
+const most = /10 personal tokens at most/;
+
+test("a person has ten tokens at most, and makes one again once they revoke one", async () => {
+  const user = userEvent.setup();
+  have(9);
+  const { history } = open("/settings/tokens/new");
+  const form = within(await screen.findByRole("region", { name: "New token" }));
+  await user.type(form.getByRole("textbox", { name: "Name" }), "tenth");
+  await user.click(form.getByRole("button", { name: "Create token" }));
+  // The last one is shown like any other.
+  const made = within(await screen.findByRole("region", { name: "tenth" }));
+  expect(made.getByText(/^avp_\w{40,}$/)).toBeTruthy();
+  await user.click(made.getByRole("button", { name: "Done" }));
+
+  const full = within(await page());
+  expect(await full.findByText(most)).toBeTruthy();
+  expect(full.queryByRole("link", { name: "New token" })).toBeNull();
+  history.push("/settings/tokens/new");
+  await waitFor(() =>
+    expect(history.location.pathname).toBe("/settings/tokens"),
+  );
+  const list = within(await page());
+  await user.click(list.getByRole("button", { name: "Menu of more-1" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Revoke" }));
+  await user.click(
+    within(await screen.findByRole("alertdialog")).getByRole("button", {
+      name: "Revoke",
+    }),
+  );
+  expect(await list.findByRole("link", { name: "New token" })).toBeTruthy();
+  expect(list.queryByText(most)).toBeNull();
+});
+
+test("says why no token is made once another window has made the tenth", async () => {
+  const user = userEvent.setup();
+  have(9);
+  open("/settings/tokens/new");
+  const form = within(await screen.findByRole("region", { name: "New token" }));
+  await user.type(form.getByRole("textbox", { name: "Name" }), "eleventh");
+  have(10);
+  await user.click(form.getByRole("button", { name: "Create token" }));
+  expect(await form.findByText(most)).toBeTruthy();
+  expect(kept("eleventh")).toBeUndefined();
+  expect(
+    form.getByRole<HTMLInputElement>("textbox", { name: "Name" }).value,
+  ).toBe("eleventh");
+});
+
 test("who calls with a master key has no tokens", async () => {
   const { history } = open("/settings/tokens", {
     send: keyed({ added: true }),

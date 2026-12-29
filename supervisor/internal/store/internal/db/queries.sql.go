@@ -6051,6 +6051,16 @@ func (q *Queries) LockKeySessions(ctx context.Context, arg LockKeySessionsParams
 	return items, nil
 }
 
+const lockPrincipal = `-- name: LockPrincipal :exec
+select id from principals where id = $1 for no key update
+`
+
+// Whoever locks the principal next waits until the transaction ends.
+func (q *Queries) LockPrincipal(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockPrincipal, id)
+	return err
+}
+
 const lockSession = `-- name: LockSession :one
 select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where id = $1 for update
 `

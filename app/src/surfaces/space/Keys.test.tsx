@@ -455,7 +455,7 @@ test("shows which keys end soon, and which have ended", async () => {
   expect(await listed()).toEqual(["hackathon"]);
 });
 
-test("a space whose resource takes no keys has those that there are only revoked", async () => {
+test("the keys of a space whose resource locks them are only revoked", async () => {
   const user = userEvent.setup();
   const payments = spaces.find(({ name }) => name === "payments")!;
   payments.editable = payments.editable.filter((kind) => kind !== "keys");

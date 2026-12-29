@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -102,5 +103,45 @@ func TestPersonalTokens(t *testing.T) {
 	}
 	if want := []string{"create ada/laptop", "create bob/laptop", "create ada/old", "delete ada/laptop", "delete bob/laptop"}; !slices.Equal(told, want) {
 		t.Errorf("the audit log tells %q, want %q", told, want)
+	}
+}
+
+// A person has ten tokens at most that are not revoked, also if they add more at once. One
+// that has expired is still there to revoke, and counts.
+func TestMostPersonalTokens(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	ada, bob := storetest.Person(t, st.Store, "ada"), storetest.Person(t, st.Store, "bob")
+	add := func(whose store.Principal, name string, after time.Duration) error {
+		_, err := st.AddPersonalToken(store.WithAuthor(ctx, store.Author{Principal: whose}), store.PersonalToken{
+			Person: whose, Name: name, Role: store.RoleUser, Secret: secretOf(whose.Name+"-"+name, after),
+		})
+		return err
+	}
+	if err := add(ada, "old", -time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	var made atomic.Int32
+	atOnce(12, func(i int) {
+		if err := add(ada, fmt.Sprintf("script-%d", i), 0); err == nil {
+			made.Add(1)
+		} else if !errors.Is(err, store.ErrTokensFull) {
+			t.Error(err)
+		}
+	})
+	if made.Load() != 9 {
+		t.Errorf("%d tokens were added beside one, want 9", made.Load())
+	}
+	if err := add(bob, "laptop", 0); err != nil {
+		t.Errorf("the first token of someone else: %v", err)
+	}
+	if err := st.RevokePersonalTokenOf(storetest.ByAdmin(), ada.ID, "old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := add(ada, "next", 0); err != nil {
+		t.Errorf("add one once one is revoked: %v", err)
+	}
+	if err := add(ada, "one-more", 0); !errors.Is(err, store.ErrTokensFull) {
+		t.Errorf("add another after that: %v, want ErrTokensFull", err)
 	}
 }

@@ -143,22 +143,12 @@ func (r *Reconciler) tell(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	undeclared := last.undeclared()
-	if last.space.Editable != nil && !slices.Contains(last.space.Editable, keys.Listed) {
-		left, err := r.registry.store.Keys(ctx, last.space.ID)
-		if err != nil {
-			return err
-		}
-		for _, key := range left {
-			undeclared = append(undeclared, keys.Resource+" "+key.Name)
-		}
-	}
-	_, err = r.record(ctx, Resource, declares, last.space.Atespace, contentReady(lacking, undeclared))
+	_, err = r.record(ctx, Resource, declares, last.space.Atespace, contentReady(lacking, last.undeclared()))
 	return err
 }
 
 // undeclared returns what the space holds of the kinds that only resources change,
-// and that none declares.
+// and that none declares. Its keys are not among that, since none could.
 func (o outcome) undeclared() []string {
 	var undeclared []string
 	for _, kind := range kinds {

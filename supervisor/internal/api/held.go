@@ -330,7 +330,7 @@ func (k held[T, S]) locked(a *api, space store.Space) error {
 	case !space.Declared:
 		return refusal(http.StatusConflict, "declared", "only resources change what this installation's spaces hold: declare the space with them")
 	case k.byHand:
-		return refusal(http.StatusConflict, "declared", "the space takes no "+k.at+", since spec.editable of its Space does not name "+k.resource)
+		return refusal(http.StatusConflict, "declared", "the space's "+k.at+" are locked, since spec.editable of its Space does not name "+k.resource)
 	}
 	return refusal(http.StatusConflict, "declared", fmt.Sprintf("only %s resources change this, since spec.editable of the space's Space does not name the kind", k.resource))
 }

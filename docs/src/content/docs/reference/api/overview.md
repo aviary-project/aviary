@@ -105,7 +105,7 @@ identity provider.
 | Request | Does |
 | --- | --- |
 | `GET /v1/me/tokens` | Lists the caller's tokens that are not revoked, in the order of their names, as `tokens`. `unavailable` tells why the caller can make none, if so. |
-| `POST /v1/me/tokens` | Makes a token. `201 Created` with its `secret`, which only this response has, or `409 exists` if the caller has one of the name. |
+| `POST /v1/me/tokens` | Makes a token. `201 Created` with its `secret`, which only this response has, `409 exists` if the caller has one of the name, or `409 tokens_full` if they have 10 that are not revoked. |
 | `DELETE /v1/me/tokens/{name}` | Revokes the token. `204 No Content`. |
 | `GET /v1/tokens` | Lists everyone's tokens to administrators, as [`GET /v1/keys`](./registry.md#keys) does the keys, also by the names of whose they are. |
 | `DELETE /v1/tokens/{token}` | Revokes the token of the ID, for administrators. `204 No Content`. |
@@ -195,6 +195,7 @@ for programs and a `message` for people:
 | 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |
 | 409 | `declared` | A [resource](../../operate/spaces.md#declaring-a-space) declares what the request changes, or only resources [change its kind](../../operate/spaces.md#changes-by-hand). |
+| 409 | `tokens_full` | The caller has 10 [personal tokens](#personal-tokens), the most that a person can have. |
 | 409 | `another_person` | The [member](./registry.md#members)'s user name belongs to someone else now. |
 | 410 | `body_gone` | The [long value](./sessions.md#long-values) has changed. Read the turn again. |
 | 412 | `changed` | The resource changed since the caller read it: see [Changes by others](./registry.md#changes-by-others). |

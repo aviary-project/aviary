@@ -1911,6 +1911,10 @@ where personal_tokens.revoked_at is null and personal_tokens.id < @before::uuid
          or starts_with(personal_tokens.begins, @search::text) or starts_with(@search::text, personal_tokens.begins))
 order by personal_tokens.id desc limit @count;
 
+-- name: LockPrincipal :exec
+-- Whoever locks the principal next waits until the transaction ends.
+select id from principals where id = @id for no key update;
+
 -- name: AddPersonalToken :one
 -- Returns no row if the person has a token of the name.
 insert into personal_tokens (id, person_id, name, hash, begins, role, admin, expires_at)
