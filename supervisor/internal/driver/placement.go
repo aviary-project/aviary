@@ -16,19 +16,13 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// size returns that of a session's sandbox, or that of a new one of the harness
-// if the session has none.
-func (d *Driver) size(has store.Size, harness string) sandbox.Size {
-	if has == (store.Size{}) {
-		return d.config.Harnesses[harness].Size()
+// size returns that of a session's sandbox if it is awake, and otherwise the one that
+// it wakes with, which is that of its harness by now.
+func (d *Driver) size(harness string, recorded store.Size, awake bool) sandbox.Size {
+	if configured, found := d.config.Harnesses[harness]; found && !awake {
+		return configured.Size()
 	}
-	return sandbox.Size(has)
-}
-
-// fits reports whether any worker is large enough for a sandbox of the size.
-func (d *Driver) fits(ctx context.Context, size sandbox.Size) (bool, error) {
-	workers, err := d.sandboxes.Workers(ctx)
-	return slices.ContainsFunc(workers, func(w sandbox.Worker) bool { return w.Total.Holds(w.Takes(size)) }), err
+	return sandbox.Size(recorded)
 }
 
 // own returns how many of the sender's sessions may be at work at once, or
@@ -70,7 +64,7 @@ func (d *Driver) roomBeside(workers []sandbox.Worker, target store.Occupant, oth
 	}
 	// place puts one on its worker, or else on any that holds it.
 	place := func(one store.Occupant) bool {
-		size := d.size(one.Size, one.Harness)
+		size := d.size(one.Harness, one.Size, one.Worker != "")
 		holds := func(w sandbox.Worker) bool { return w.Free.Holds(w.Takes(size)) }
 		i := slices.IndexFunc(workers, func(w sandbox.Worker) bool { return w.Name == one.Worker && holds(w) })
 		if i < 0 {

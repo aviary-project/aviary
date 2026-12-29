@@ -490,14 +490,9 @@ func TestATurnThatDoesNotStartInTimeIsGivenUp(t *testing.T) {
 	if ended := i.ended(turn.ID); !failed(ended, store.FailureStartup) || ended.OutcomeUnknown {
 		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 	}
-	if i.service.State(given.Sandbox) != sandbox.Running || i.sandbox(session) != given.Sandbox {
-		t.Errorf("sandbox state = %s, session sandbox = %q", i.service.State(given.Sandbox), i.sandbox(session))
-	}
-	woken := i.service.Woken(given.Sandbox)
 	next := i.send(driver, session, "again")
-	again := i.service.Turn(t)
-	if again.Sandbox != given.Sandbox || again.ID != next.ID.String() || i.service.Woken(given.Sandbox) != woken {
-		t.Errorf("next turn = %+v, sandbox woken %d times", again, i.service.Woken(given.Sandbox))
+	if again := i.service.Turn(t); again.Sandbox != given.Sandbox || again.ID != next.ID.String() || i.sandbox(session) != given.Sandbox {
+		t.Errorf("next turn = %+v, session sandbox = %q", again, i.sandbox(session))
 	}
 
 	// What held up the sandbox is not why the harness did not start.

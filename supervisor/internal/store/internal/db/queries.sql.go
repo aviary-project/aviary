@@ -496,8 +496,7 @@ func (q *Queries) AwakeSandboxes(ctx context.Context) ([]AwakeSandboxesRow, erro
 const beginSandboxSleep = `-- name: BeginSandboxSleep :one
 update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => $1::float8)
 where sessions.id = $2 and sandbox_uid = $3::text and sessions.ended_at is null and sandbox_state = 'awake'
-  and not exists (select from session_receivers r where r.session_id = sessions.id
-                  and (r.busy or greatest(r.tail_until, r.model_until) > now() or r.recover_by is not null or r.listening and r.through < r.required_through))
+  and not exists (select from working_sessions w where w.session_id = sessions.id)
   and not exists (select 1 from worker_places p where p.session_id = sessions.id
                   and p.workspace_uid = sessions.sandbox_uid and p.expires_at > clock_timestamp())
   and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
@@ -2877,7 +2876,7 @@ func (q *Queries) FirstWaitingRequest(ctx context.Context, turnID uuid.UUID) (Fi
 const followedTurn = `-- name: FollowedTurn :one
 select turns.id, turns.session_id, turns.seq, turns.parent_turn_id, turns.root_turn_id, turns.depth, turns.sender_id, turns.state, turns.status_changed_at, turns.created_at, turns.dispatched_at, turns.dispatched_awake, turns.started_at, turns.ended_at, turns.waiting_since, turns.waited, turns.execution_id, turns.cancel_requested_at, turns.cancelled_by, turns.limit_reason, turns.limit_message, turns.control_deadline, turns.stop_control_seq, turns.writer_id, turns.record_revision, turns.record_digest, turns.record_incomplete, turns.recorded_seq, turns.last_output_seq, turns.generated_bytes, turns.replay_through, turns.replay_finished, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.failure_data, turns.outcome_unknown, turns.forgotten_at, turns.forgotten_after, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, agents.id as agent_id, agents.harness, spaces.name as space,
        coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
-       sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_cpu, sessions.sandbox_memory, spaces.atespace,
+       sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, spaces.atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
        turn_messages.message
 from turns
@@ -2889,19 +2888,17 @@ where turns.id = $1
 `
 
 type FollowedTurnRow struct {
-	Turn          Turn
-	AgentID       uuid.UUID
-	Harness       string
-	Space         string
-	ItemCount     int32
-	Sandbox       *string
-	SandboxUid    *string
-	SandboxState  *string
-	SandboxCpu    int64
-	SandboxMemory int64
-	Atespace      string
-	Dispatched    float64
-	Message       []byte
+	Turn         Turn
+	AgentID      uuid.UUID
+	Harness      string
+	Space        string
+	ItemCount    int32
+	Sandbox      *string
+	SandboxUid   *string
+	SandboxState *string
+	Atespace     string
+	Dispatched   float64
+	Message      []byte
 }
 
 func (q *Queries) FollowedTurn(ctx context.Context, id uuid.UUID) (FollowedTurnRow, error) {
@@ -2960,8 +2957,6 @@ func (q *Queries) FollowedTurn(ctx context.Context, id uuid.UUID) (FollowedTurnR
 		&i.Sandbox,
 		&i.SandboxUid,
 		&i.SandboxState,
-		&i.SandboxCpu,
-		&i.SandboxMemory,
 		&i.Atespace,
 		&i.Dispatched,
 		&i.Message,
@@ -3854,8 +3849,7 @@ left join lateral (select turns.id, turns.state, turns.sender_id, turns.waiting_
 left join lateral (select turns.ended_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
-  and not exists (select from session_receivers r where r.session_id = sessions.id
-                  and (r.busy or greatest(r.tail_until, r.model_until) > now() or r.recover_by is not null or r.listening and r.through < r.required_through))
+  and not exists (select from working_sessions w where w.session_id = sessions.id)
   and ($1::uuid is null or (oldest.sender_id = $1 and oldest.waiting_since is not null))
   and (oldest.id is null or ($2::boolean and oldest.state = 'queued' and oldest.sender_id <> $3::uuid
        and not exists (select 1 from worker_places p where p.turn_id = oldest.id and p.expires_at > now()))
@@ -7685,6 +7679,36 @@ func (q *Queries) SandboxCaller(ctx context.Context, sessionID uuid.UUID) (Sandb
 	return i, err
 }
 
+const sandboxMade = `-- name: SandboxMade :one
+select agents.harness, sessions.sandbox_cpu, sessions.sandbox_memory,
+       (exists (select from turns where turns.session_id = sessions.id and turns.state = 'running' and turns.ended_at is null)
+        or exists (select from working_sessions w where w.session_id = sessions.id))::boolean as goes_on
+from sessions
+join agents on agents.id = sessions.agent_id
+where sessions.id = $1
+`
+
+type SandboxMadeRow struct {
+	Harness       string
+	SandboxCpu    int64
+	SandboxMemory int64
+	GoesOn        bool
+}
+
+// Tells what the session's sandbox is made of, and whether something in its memory
+// has to go on: a turn that its runner has, or background work.
+func (q *Queries) SandboxMade(ctx context.Context, id uuid.UUID) (SandboxMadeRow, error) {
+	row := q.db.QueryRow(ctx, sandboxMade, id)
+	var i SandboxMadeRow
+	err := row.Scan(
+		&i.Harness,
+		&i.SandboxCpu,
+		&i.SandboxMemory,
+		&i.GoesOn,
+	)
+	return i, err
+}
+
 const sandboxNameOf = `-- name: SandboxNameOf :one
 select spaces.name as space, agents.harness
 from sessions
@@ -8113,6 +8137,27 @@ func (q *Queries) SetSandbox(ctx context.Context, arg SetSandboxParams) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setSandboxSize = `-- name: SetSandboxSize :exec
+update sessions set sandbox_cpu = $1, sandbox_memory = $2 where id = $3 and sandbox_uid = $4::text
+`
+
+type SetSandboxSizeParams struct {
+	Cpu    int64
+	Memory int64
+	ID     uuid.UUID
+	Uid    string
+}
+
+func (q *Queries) SetSandboxSize(ctx context.Context, arg SetSandboxSizeParams) error {
+	_, err := q.db.Exec(ctx, setSandboxSize,
+		arg.Cpu,
+		arg.Memory,
+		arg.ID,
+		arg.Uid,
+	)
+	return err
 }
 
 const setSandboxState = `-- name: SetSandboxState :exec

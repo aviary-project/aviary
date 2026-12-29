@@ -504,6 +504,30 @@ func (s *Store) SetSandbox(ctx context.Context, sessionID uuid.UUID, name, uid s
 	return changed == 1, err
 }
 
+// SetSandboxSize records what the sandbox may use from the next time it wakes.
+func (s *Store) SetSandboxSize(ctx context.Context, sessionID uuid.UUID, uid string, size Size) error {
+	return s.queries.SetSandboxSize(ctx, db.SetSandboxSizeParams{ID: sessionID, Uid: uid, Cpu: size.CPU, Memory: size.Memory})
+}
+
+// SandboxMade is what a session's sandbox is made of.
+type SandboxMade struct {
+	// Harness is that of the session's agent.
+	Harness string
+	Size    Size
+	// GoesOn means that a turn or background work has to go on in its memory.
+	GoesOn bool
+}
+
+// SandboxMade returns what the session's sandbox is made of, or ErrNotFound if there
+// is no such session.
+func (s *Store) SandboxMade(ctx context.Context, sessionID uuid.UUID) (SandboxMade, error) {
+	row, err := s.queries.SandboxMade(ctx, sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SandboxMade{}, ErrNotFound
+	}
+	return SandboxMade{Harness: row.Harness, Size: Size{row.SandboxCpu, row.SandboxMemory}, GoesOn: row.GoesOn}, err
+}
+
 // ClearSandbox cannot detach an actor under a granted execution. Read the
 // turns after acquiring the session lock so a concurrent grant is visible.
 func (s *Store) ClearSandbox(ctx context.Context, sessionID uuid.UUID, name, uid string) (bool, error) {
@@ -709,7 +733,7 @@ func sessionsFrom(rows []db.Session) []Session {
 func sessionFrom(row db.Session) Session {
 	session := Session{
 		ID: row.ID, AgentID: row.AgentID, Title: row.Title, CreatedAt: row.CreatedAt, ActiveAt: row.ActiveAt, EndedAt: row.EndedAt,
-		Owner: row.OwnerID, SandboxSize: Size{row.SandboxCpu, row.SandboxMemory},
+		Owner: row.OwnerID,
 		Usage: Usage{
 			TotalTokens: row.TotalTokens, InputTokens: row.InputTokens, OutputTokens: row.OutputTokens,
 			ThoughtTokens: row.ThoughtTokens, CachedReadTokens: row.CachedReadTokens, CachedWriteTokens: row.CachedWriteTokens,

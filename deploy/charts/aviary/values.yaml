@@ -119,7 +119,8 @@ stateMetrics:
 
 # The harnesses that agents can use, by name. Substrate takes an image only by
 # its digest. Each harness overrides only the fields of sandbox.resources
-# that it sets in resources. Changes apply to new sessions. For example:
+# that it sets in resources. Changes reach a session the next time it wakes. For
+# example:
 #   opencode:
 #     image: registry.example.com/aviary-harness-opencode@sha256:...
 #     resources:
@@ -130,7 +131,7 @@ runner:
   # The runner image, by its digest, such as
   # registry.example.com/aviary-runner@sha256:... Every sandbox runs the
   # runner from it, so the harness images do not contain it. Required with
-  # harnesses. Changes apply to new sessions.
+  # harnesses. Changes reach a session the next time it wakes.
   image: ""
   # Milliseconds for which the runner gathers what an agent says or thinks
   # before it reports it as one event, so that an agent that says a letter at

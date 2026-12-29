@@ -86,7 +86,7 @@ func (d *Driver) Workspace(ctx context.Context, sessionID, sender uuid.UUID) (*W
 // operation on the sandbox to end.
 func (d *Driver) rise(ctx context.Context, session store.Session) error {
 	return d.patiently(ctx, func() error {
-		return d.withRoom(ctx, sandbox.Size(session.SandboxSize), func() error {
+		return d.withRoom(ctx, session.ID, func() error {
 			seen, err := d.lookupActor(ctx, session.Sandbox, session.SandboxUID)
 			if err == nil {
 				_, err = d.awaken(ctx, session.ID, seen)

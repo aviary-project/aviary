@@ -109,17 +109,6 @@ func (d *Driver) placeAndDispatch(ctx context.Context, turn store.QueuedTurn) re
 // tryDispatch returns nil once the turn is dispatched, or no longer in the queue.
 func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim bool) refusal {
 	sender := func(t store.QueuedTurn) bool { return t.Sender == turn.Sender }
-	size := d.size(turn.SandboxSize, turn.Harness)
-	asLarge := func(t store.QueuedTurn) bool { return d.size(t.SandboxSize, t.Harness).AsLarge(size) }
-	if turn.Sandbox == "" {
-		// Do not make a sandbox that no worker can hold.
-		if fits, err := d.fits(ctx, size); err != nil {
-			slog.ErrorContext(ctx, "list the workers", "turn", turn.TurnID, "error", err)
-			return func(t store.QueuedTurn) bool { return t.Sandbox == "" }
-		} else if !fits {
-			return asLarge
-		}
-	}
 	p, err := d.reserve(ctx, turn.Sender, turn.SessionID, &turn, "")
 	switch {
 	case errors.Is(err, store.ErrChanged):
@@ -145,9 +134,17 @@ func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim
 		token = &p.token
 	}
 	awake := turn.SandboxState == store.SandboxAwake
-	if !awake && !d.place(ctx, turn, size) {
+	if !awake && !d.place(ctx, turn) {
 		d.releasePlace(ctx, p)
-		return asLarge
+		// Its size is as awaken recorded it: it can have to wake as it was.
+		made, err := d.store.SandboxMade(ctx, turn.SessionID)
+		if err != nil {
+			slog.ErrorContext(ctx, "read the size of a sandbox", "turn", turn.TurnID, "error", err)
+			return sender
+		}
+		return func(t store.QueuedTurn) bool {
+			return d.size(t.Harness, t.SandboxSize, t.SandboxState == store.SandboxAwake).AsLarge(sandbox.Size(made.Size))
+		}
 	}
 	at, err := d.store.DispatchReserved(ctx, turn.TurnID, awake, token)
 	if p != nil {
@@ -187,7 +184,7 @@ func (d *Driver) mayStart(ctx context.Context, turn store.QueuedTurn) (bool, err
 // session has none, and reports whether a worker had room for it, or could be
 // given room. A sandbox that cannot be created, or fails to wake up for another
 // reason such as a crash, is left to the turn's follower.
-func (d *Driver) place(ctx context.Context, turn store.QueuedTurn, size sandbox.Size) bool {
+func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 	id, uid := turn.Sandbox, turn.SandboxUID
 	// The turn's follower replaces a lost sandbox with a new one.
 	state := events.SandboxWaking
@@ -206,7 +203,7 @@ func (d *Driver) place(ctx context.Context, turn store.QueuedTurn, size sandbox.
 		}
 		id, uid = created, createdUID
 	}
-	err := d.withRoom(ctx, size, func() error { return d.wakeUp(ctx, turn.SessionID, id, uid) })
+	err := d.withRoom(ctx, turn.SessionID, func() error { return d.wakeUp(ctx, turn.SessionID, id, uid) })
 	if errors.Is(err, sandbox.ErrNoWorker) {
 		return false
 	}
@@ -312,19 +309,25 @@ func (d *Driver) wakeUp(ctx context.Context, sessionID uuid.UUID, id, uid string
 // Substrate busy with it, or its node hang, and others can take the room.
 const candidates = 8
 
-// withRoom has wake wake a sandbox of the size up, and makes room for it as long as
+// withRoom has wake wake the session's sandbox up, and makes room for it as long as
 // no worker has any.
-func (d *Driver) withRoom(ctx context.Context, size sandbox.Size, wake func() error) error {
+func (d *Driver) withRoom(ctx context.Context, sessionID uuid.UUID, wake func() error) error {
 	err := wake()
-	for tries := 0; tries < candidates && errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx, size); tries++ {
+	for tries := 0; tries < candidates && errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx, sessionID); tries++ {
 		err = wake()
 	}
 	return err
 }
 
-// makeRoom puts idle sandboxes to sleep so that a worker has room for one of the
-// size, unless one has by now. It reports whether to try to place that one again.
-func (d *Driver) makeRoom(ctx context.Context, size sandbox.Size) bool {
+// makeRoom puts idle sandboxes to sleep so that a worker has room for that of the
+// session, unless one has by now. It reports whether to try to place that one
+// again. Its size is as awaken recorded it, which can have changed it just now.
+func (d *Driver) makeRoom(ctx context.Context, sessionID uuid.UUID) bool {
+	made, err := d.store.SandboxMade(ctx, sessionID)
+	if err != nil {
+		slog.ErrorContext(ctx, "read the size of a sandbox", "session", sessionID, "error", err)
+		return false
+	}
 	idle, err := d.store.ReclaimableSandboxes(ctx, lulled, uuid.Nil)
 	if err != nil {
 		slog.ErrorContext(ctx, "list idle sandboxes", "error", err)
@@ -336,7 +339,7 @@ func (d *Driver) makeRoom(ctx context.Context, size sandbox.Size) bool {
 		return false
 	}
 	for range candidates {
-		some, enough := inTheWay(workers, idle, size)
+		some, enough := inTheWay(workers, idle, sandbox.Size(made.Size))
 		if !enough {
 			return false
 		}

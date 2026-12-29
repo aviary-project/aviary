@@ -82,12 +82,22 @@ installation allows.
 
 The harness was not ready in time. The failure's message says what the turn
 waited for, such as a worker with room or the harness image, which a worker
-pulls the first time it runs it. Raise the startup limit in
-[Limits](../reference/configuration.md#limits) if images are large.
+pulls the first time it runs it. If the nodes of the workers do not reach the
+image's registry, correct the
+[harness](../reference/configuration.md#harnesses-and-sandboxes). If images
+are large, raise the startup limit in
+[Limits](../reference/configuration.md#limits).
 
 "Waiting for session activity" means that the agent has changed while its
 [background work](../reference/api/sessions.md#background-work) goes on. Stop
 the work, or send the message again once it has ended.
+
+## Turns fail with `sandbox_failed`
+
+The session's sandbox crashed each time it started, as when the registry does
+not have the harness's image. The failure's message has the reason. Correct
+the [harness](../reference/configuration.md#harnesses-and-sandboxes) and send
+the message again. The agent's files and the conversation are kept.
 
 ## Turns fail with `stalled`
 

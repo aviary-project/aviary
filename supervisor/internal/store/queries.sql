@@ -148,6 +148,19 @@ update sessions set sandbox = @name::text, sandbox_uid = @uid::text, sandbox_sta
     sandbox_cpu = @cpu, sandbox_memory = @memory
 where id = @id and sandbox is null and ended_at is null;
 
+-- name: SetSandboxSize :exec
+update sessions set sandbox_cpu = @cpu, sandbox_memory = @memory where id = @id and sandbox_uid = @uid::text;
+
+-- name: SandboxMade :one
+-- Tells what the session's sandbox is made of, and whether something in its memory
+-- has to go on: a turn that its runner has, or background work.
+select agents.harness, sessions.sandbox_cpu, sessions.sandbox_memory,
+       (exists (select from turns where turns.session_id = sessions.id and turns.state = 'running' and turns.ended_at is null)
+        or exists (select from working_sessions w where w.session_id = sessions.id))::boolean as goes_on
+from sessions
+join agents on agents.id = sessions.agent_id
+where sessions.id = @id;
+
 -- name: ClearSandbox :execrows
 update sessions set sandbox = null, sandbox_uid = null, sandbox_state = null, sandbox_version = 0,
     sandbox_cpu = 0, sandbox_memory = 0, sandbox_worker = '', sandbox_used_until = null, sandbox_sleep_lease_until = null
@@ -1438,8 +1451,7 @@ left join lateral (select turns.id, turns.state, turns.sender_id, turns.waiting_
 left join lateral (select turns.ended_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
-  and not exists (select from session_receivers r where r.session_id = sessions.id
-                  and (r.busy or greatest(r.tail_until, r.model_until) > now() or r.recover_by is not null or r.listening and r.through < r.required_through))
+  and not exists (select from working_sessions w where w.session_id = sessions.id)
   and (sqlc.narg(sender_id)::uuid is null or (oldest.sender_id = sqlc.narg(sender_id) and oldest.waiting_since is not null))
   and (oldest.id is null or (@pressure::boolean and oldest.state = 'queued' and oldest.sender_id <> @unlimited::uuid
        and not exists (select 1 from worker_places p where p.turn_id = oldest.id and p.expires_at > now()))
@@ -1458,8 +1470,7 @@ limit @max;
 -- connection across the suspend RPC.
 update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => @seconds::float8)
 where sessions.id = @id and sandbox_uid = @uid::text and sessions.ended_at is null and sandbox_state = 'awake'
-  and not exists (select from session_receivers r where r.session_id = sessions.id
-                  and (r.busy or greatest(r.tail_until, r.model_until) > now() or r.recover_by is not null or r.listening and r.through < r.required_through))
+  and not exists (select from working_sessions w where w.session_id = sessions.id)
   and not exists (select 1 from worker_places p where p.session_id = sessions.id
                   and p.workspace_uid = sessions.sandbox_uid and p.expires_at > clock_timestamp())
   and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
@@ -1527,7 +1538,7 @@ where turns.ended_at is null;
 -- name: FollowedTurn :one
 select sqlc.embed(turns), agents.id as agent_id, agents.harness, spaces.name as space,
        coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
-       sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_cpu, sessions.sandbox_memory, spaces.atespace,
+       sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, spaces.atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
        turn_messages.message
 from turns

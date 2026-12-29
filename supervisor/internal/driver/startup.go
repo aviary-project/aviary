@@ -16,6 +16,10 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
+// startAttempts is how often a turn's sandbox may crash as it starts before the turn
+// fails. A node or a registry can recover, and an image that is not there does not.
+const startAttempts = 3
+
 // The replay bound must come from the control command that attached this writer.
 type attachment struct {
 	runner *sandbox.Runner
@@ -112,7 +116,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		if !cleared {
 			return nil, store.ErrChanged
 		}
-		r.turn.Sandbox, r.turn.SandboxUID, r.turn.SandboxSize = "", "", store.Size{}
+		r.turn.Sandbox, r.turn.SandboxUID = "", ""
 		if expired {
 			r.giveUp(store.Failure{
 				Reason:  store.FailureSessionExpired,
@@ -128,7 +132,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		// A turn that the sandbox had is lost with what it did. Giving the
 		// turn up reverts the sandbox.
 		if running {
-			r.giveUp(d.crash(d.size(turn.SandboxSize, turn.Harness), seen))
+			r.giveUp(d.crash(ctx, turn.SessionID, seen))
 			return nil, nil
 		}
 		// Reverted to its last snapshot, the sandbox sleeps, and the next
@@ -139,7 +143,25 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		if err := d.revert(ctx, turn.SessionID, seen); err != nil {
 			return nil, fmt.Errorf("revert the crashed sandbox: %w", err)
 		}
-		return nil, errors.New("the session's sandbox crashed, and was reverted to its last snapshot")
+		if seen.Halfway {
+			// The driver gave up on it, which does not tell whether it starts.
+			r.woken = false
+			return nil, errNotAwake
+		}
+		// One that crashed before may start now.
+		if r.woken {
+			r.woken = false
+			r.crashes++
+		}
+		if r.crashes == startAttempts {
+			failure := store.Failure{Reason: store.FailureSandbox, Message: "the session's sandbox does not start: " + seen.Message}
+			if seen.OutOfMemory() {
+				failure = d.crash(ctx, turn.SessionID, seen)
+			}
+			r.giveUp(failure)
+			return nil, nil
+		}
+		return nil, errors.New("the session's sandbox crashed: " + seen.Message)
 	case seen.State != sandbox.Running:
 		// Evacuation can put a Runner to sleep before it confirms a stop.
 		if running && r.awaiting == awaitingUser && !r.cancelled() &&
@@ -164,13 +186,14 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		if !running {
 			d.ready(ctx, turn.SessionID, turn.ID, events.SandboxWaking)
 		}
+		r.woken = true
 		seen, err = d.awaken(ctx, turn.SessionID, seen)
 		switch {
 		case errors.Is(err, sandbox.ErrNoWorker):
 			// The sandbox lost its place after its turn was dispatched, for
 			// example to another turn that made room. The next attempt tries
 			// again.
-			d.makeRoom(ctx, d.size(turn.SandboxSize, turn.Harness))
+			d.makeRoom(ctx, turn.SessionID)
 			return nil, fmt.Errorf("%w yet", sandbox.ErrNoWorker)
 		case errors.Is(err, sandbox.ErrCrashed):
 			return nil, errors.New("the session's sandbox crashed while it woke up")

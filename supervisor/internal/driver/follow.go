@@ -32,6 +32,10 @@ type run struct {
 	// holdup is why the last attempt to reach the runner failed, if it did.
 	holdup  string
 	givenUp *store.Failure
+	// woken means that the follower has begun to wake the sandbox since it last
+	// reverted it, and crashes are how often it crashed then, before it had the turn.
+	woken   bool
+	crashes int
 	// answered is when the first of the answers was given that the runner has
 	// not confirmed, or zero without any.
 	answered         time.Time

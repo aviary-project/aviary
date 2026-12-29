@@ -1015,6 +1015,54 @@ func TestSandboxes(t *testing.T) {
 	}
 }
 
+// What goes on in a sandbox's memory is the turn that its runner has, as long as that
+// has not ended, and background work. What only waits for the sandbox is not there yet.
+func TestSandboxMade(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	size := store.Size{CPU: 1000, Memory: 1 << 30}
+	check := func(when string, session uuid.UUID, goesOn bool) {
+		t.Helper()
+		want := store.SandboxMade{Harness: "opencode", Size: size, GoesOn: goesOn}
+		if made, err := st.SandboxMade(ctx, session); err != nil || made != want {
+			t.Errorf("%s: %+v, %v, want %+v", when, made, err, want)
+		}
+	}
+	session := st.session()
+	if set, err := st.SetSandbox(ctx, session, "one", "uid-1", size); err != nil || !set {
+		t.Fatal(set, err)
+	}
+	check("without turns", session, false)
+	st.queue(session)
+	check("with a turn in the queue", session, false)
+	turn := st.dispatch().TurnID
+	check("with a turn that no runner has", session, false)
+	st.authorize(turn)
+	check("with a turn that its runner has", session, true)
+	storetest.Exec(t, st.database, "update turns set failure_reason = 'timed_out', control_deadline = now() - interval '1 second', stop_control_seq = 1 where id = $1", turn)
+	check("with one whose stop is unconfirmed", session, true)
+	st.end(turn, store.Outcome{Failure: store.Failure{Reason: store.FailureTimedOut}})
+	check("once it has ended", session, false)
+
+	size = store.Size{CPU: 4000, Memory: 8 << 30}
+	if err := st.SetSandboxSize(ctx, session, "uid-1", size); err != nil {
+		t.Fatal(err)
+	}
+	check("with another size", session, false)
+	if err := st.SetSandboxSize(ctx, session, "uid-of-a-former-one", store.Size{CPU: 1}); err != nil {
+		t.Fatal(err)
+	}
+	check("whose former sandbox had another", session, false)
+
+	working := st.session()
+	size = store.Size{}
+	st.worksOn(working)
+	check("with background work", working, true)
+	if _, err := st.SandboxMade(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("of none: %v, want ErrNotFound", err)
+	}
+}
+
 // What the awake sandboxes take is told by agent and by worker.
 func TestAwakeSandboxes(t *testing.T) {
 	t.Parallel()

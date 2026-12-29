@@ -107,20 +107,24 @@ func TestWorkerRoomForDifferentHarnesses(t *testing.T) {
 	second := send(small.ID, uuid.Nil)
 	i.start(d)
 	complete(second)
-	if i.turn(first.ID).State != store.TurnQueued || i.sessionOf(first.SessionID).Sandbox != "" {
-		t.Fatal("created an oversized sandbox before a suitable worker arrived")
+	if i.turn(first.ID).State != store.TurnQueued {
+		t.Fatal("dispatched an oversized sandbox before a suitable worker arrived")
 	}
 	i.service.Pool(sandbox.Size{CPU: 4000, Memory: 4 * gib})
 	d.Wake()
 	complete(first)
-	// A harness that is given another size does not resize an existing sandbox.
-	d.config.Harnesses["large"].Resources.Limits[corev1.ResourceMemory] = resource.MustParse("64Gi")
-	complete(send(large.ID, first.SessionID))
 }
 
 // A turn whose sandbox finds no room lets those of smaller sandboxes go ahead, and
-// puts none to sleep until that makes enough room.
+// puts none to sleep until that makes enough room. So does one whose harness is smaller
+// by now, but whose sandbox has to wake as it was.
 func TestNoRoomForALargeSandbox(t *testing.T) {
+	t.Parallel()
+	t.Run("of a large harness", func(t *testing.T) { noRoomForALargeSandbox(t, false) })
+	t.Run("that has to stay large", func(t *testing.T) { noRoomForALargeSandbox(t, true) })
+}
+
+func noRoomForALargeSandbox(t *testing.T, stays bool) {
 	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = Sweep })
 	smaller, larger := i.sized()
@@ -132,6 +136,11 @@ func TestNoRoomForALargeSandbox(t *testing.T) {
 	asleep := i.awakeAndIdle(d, larger)
 	if err := d.suspend(ctx, asleep.ID, asleep.Sandbox, asleep.SandboxUID); err != nil {
 		t.Fatal(err)
+	}
+	if stays {
+		storetest.Exec(t, i.database, `insert into session_receivers (session_id, turn_id, stream_id, harness_id, busy)
+			values ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), true)`, asleep.ID)
+		i.resize("large", small)
 	}
 	busy, idle := send(smaller, uuid.Nil), i.awakeAndIdle(d, smaller)
 	complete := func(turn store.Turn, given *runnertest.Turn) {
@@ -156,6 +165,9 @@ func TestNoRoomForALargeSandbox(t *testing.T) {
 	}
 	complete(next, i.given(next))
 	complete(busy, works)
+	if stays {
+		return
+	}
 	d.dispatch(ctx)
 	complete(without, i.given(without))
 }
@@ -796,7 +808,7 @@ func TestReclaimDuringBlockedRead(t *testing.T) {
 	d.sandboxes = s
 	asked := store.ByPrincipal(ctx, i.principal("alice").ID, time.Now)
 	made := make(chan bool, 1)
-	go func() { made <- d.makeRoom(asked, sandbox.Size{}) }()
+	go func() { made <- d.makeRoom(asked, session.ID) }()
 	s.expect(t, session.Sandbox)
 	waiting, release := storetest.Stall(t, i.database, "providers")
 	read := make(chan error, 1)

@@ -59,6 +59,9 @@ type Sandboxes interface {
 	Workers(ctx context.Context) ([]sandbox.Worker, error)
 	Create(ctx context.Context, request sandbox.Request) (string, error)
 	SetEgress(ctx context.Context, name string, egress sandbox.Egress) error
+	Template(harness string) string
+	Retemplate(ctx context.Context, seen sandbox.Sandbox, harness string) (sandbox.Sandbox, error)
+	GiveUp(ctx context.Context, seen sandbox.Sandbox) error
 	Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error)
 	WalkSandboxes(ctx context.Context, atespaces []string, visit func(sandbox.Sandbox)) error
 	Resume(ctx context.Context, name string) (sandbox.Sandbox, error)
@@ -570,6 +573,9 @@ func (d *Driver) ended(ctx context.Context, turn store.Turn, writer uuid.UUID) {
 	d.tell(turn.SessionID, func(f *follower) chan struct{} { return f.answers })
 	if turn.StartedAt == nil {
 		d.readied(ctx, turn.SessionID, turn.ID, events.SandboxEnded)
+	}
+	if turn.State == store.TurnFailed && turn.StartedAt == nil {
+		d.inflight.Go(func() { d.setAside(turn.SessionID) })
 	}
 	if writer != uuid.Nil {
 		if err := d.events.PublishLast(ctx, turn, writer, turn.LastOutputSeq, d.cancellerOf(ctx, turn)); err != nil {

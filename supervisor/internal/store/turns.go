@@ -627,7 +627,6 @@ type FollowedTurn struct {
 	Sandbox      string
 	SandboxUID   string
 	SandboxState string
-	SandboxSize  Size
 	// Atespace holds the sandboxes of the agent's space.
 	Atespace string
 	// Dispatched is how long ago the turn was dispatched.
@@ -665,7 +664,6 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount)),
 		Turn:       turn, AgentID: row.AgentID, Harness: row.Harness, Space: row.Space,
 		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
-		SandboxSize: Size{row.SandboxCpu, row.SandboxMemory},
 	}
 	if row.Sandbox != nil {
 		followed.Sandbox = *row.Sandbox

@@ -210,7 +210,7 @@ type stalledPoll struct {
 func (s *stalledPoll) Sandbox(ctx context.Context, _ string) (sandbox.Sandbox, error) {
 	if !s.checked {
 		s.checked = true
-		return sandbox.Sandbox{UID: "original", State: sandbox.Asleep}, nil
+		return sandbox.Sandbox{UID: "original", State: sandbox.FallingAsleep}, nil
 	}
 	close(s.polling)
 	<-ctx.Done()
@@ -516,7 +516,7 @@ func TestSandboxThatDoesNotGoToSleep(t *testing.T) {
 			case "room is needed":
 				for awake := range others {
 					i.service.Room(3 - awake)
-					if !d.makeRoom(t.Context(), sandbox.Size{}) {
+					if !d.makeRoom(t.Context(), oldest.ID) {
 						t.Fatal("made no room")
 					}
 				}

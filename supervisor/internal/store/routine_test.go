@@ -123,6 +123,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("SandboxNames", err)
 	_, err = st.SandboxNameOf(ctx, session)
 	must("SandboxNameOf", err)
+	_, err = st.SandboxMade(ctx, session)
+	must("SandboxMade", err)
 	_, err = st.Turns(ctx, session, math.MaxInt32, 1)
 	must("Turns", err)
 	_, err = st.LastTurns(ctx, []uuid.UUID{session})

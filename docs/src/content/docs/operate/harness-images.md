@@ -105,10 +105,12 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
    ACP agent on its standard input and output.
 2. **A user that is not root**, for whom the harness needs to write nowhere
    but the home and the instructions file. `images/harness-base` has the
-   user `agent`, with UID 10000.
+   user `agent`, with UID 10000. Keep the UID in later versions of the image,
+   since the homes of sessions belong to it.
 3. **The conversation in the home.** The harness keeps its record of the
    session under `/home`, including what it reported in turns that were
-   cancelled or failed, so that `session/resume` continues it.
+   cancelled or failed, so that `session/resume` continues it, also with a
+   later version of the image.
 4. **The model from the environment, and no other.** The harness reads
    `AVIARY_LLM_BASE_URL`, `AVIARY_LLM_MODEL` and `AVIARY_LLM_API_KEY`, sends
    the key as `Authorization: Bearer …`, and sends the headers of

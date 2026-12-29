@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -220,19 +221,40 @@ func (d *Driver) finishWaking(ctx context.Context, session store.Session, made s
 		d.Wake()
 	case !errors.Is(err, sandbox.ErrOperating):
 		slog.WarnContext(ctx, "finish waking a sandbox up", "session", session.ID, "sandbox", made.Name, "error", err)
+		d.letGo(ctx, session.ID, seen)
+	}
+}
+
+// letGo has a sandbox that did not get to wake give its worker back, which it would
+// otherwise hold for as long as its image does not come. It stays while a turn waits for
+// it, whose follower goes on trying, and for what goes on in its memory.
+func (d *Driver) letGo(ctx context.Context, sessionID uuid.UUID, seen sandbox.Sandbox) {
+	if seen.Unstored || ctx.Err() != nil || !d.canRepair(ctx, sessionID) {
+		return
+	}
+	made, err := d.store.SandboxMade(ctx, sessionID)
+	if err == nil && !made.GoesOn {
+		err = d.sandboxes.GiveUp(ctx, seen)
+	}
+	if err != nil && !errors.Is(err, sandbox.ErrOperating) {
+		slog.ErrorContext(ctx, "give up waking a sandbox", "session", sessionID, "sandbox", seen.Name, "error", err)
 	}
 }
 
 // awaken wakes the session's sandbox up, unless it was seen awake, and returns
-// it as it is then. Whatever needs a sandbox awake comes through here. A
-// snapshot can hold a turn that was stopped while it slept, so the runner hears
-// which turns have ended before anything uses the sandbox.
+// it as it is then. Whatever needs a sandbox awake comes through here, so this is
+// where a sandbox gets what its harness is configured with by now. A snapshot can
+// hold a turn that was stopped while it slept, so the runner hears which turns have
+// ended before anything uses the sandbox.
 func (d *Driver) awaken(ctx context.Context, sessionID uuid.UUID, seen sandbox.Sandbox) (sandbox.Sandbox, error) {
 	ctx, done := context.WithTimeout(ctx, d.waking())
 	defer done()
 	name, uid := seen.Name, seen.UID
 	if seen.State != sandbox.Running {
-		var err error
+		err := d.retemplate(ctx, sessionID, seen)
+		if err != nil {
+			return sandbox.Sandbox{}, err
+		}
 		if seen, err = d.sandboxes.Resume(ctx, name); err != nil {
 			return sandbox.Sandbox{}, err
 		}
@@ -241,6 +263,64 @@ func (d *Driver) awaken(ctx context.Context, sessionID uuid.UUID, seen sandbox.S
 		return sandbox.Sandbox{}, err
 	}
 	return seen, d.endEarlier(ctx, sessionID, name)
+}
+
+// retemplate has a sandbox that is about to wake do so with the image, the size and
+// the runner that its harness has now. That boots it anew with the files of /home, so
+// one with something in its memory that has to go on wakes as it is, and changes the
+// next time. So does one whose snapshot is not stored yet: a harness that does
+// not start would cost it that snapshot.
+func (d *Driver) retemplate(ctx context.Context, sessionID uuid.UUID, seen sandbox.Sandbox) error {
+	if seen.State != sandbox.Asleep && seen.State != sandbox.Waking {
+		return nil
+	}
+	made, err := d.store.SandboxMade(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	template := d.sandboxes.Template(made.Harness)
+	if template == "" {
+		template = seen.Template // The harness is no longer configured.
+	}
+	if seen.Template != template || seen.Halfway {
+		if !seen.Halfway && (seen.Unstored || made.GoesOn) {
+			return nil
+		}
+		if seen.State == sandbox.Waking {
+			// Only one that sleeps can change, and what this one waits for may never come.
+			if err := d.sandboxes.GiveUp(ctx, seen); err != nil {
+				return err
+			}
+			return fmt.Errorf("sandbox %s wakes from a former template: %w", seen.Name, sandbox.ErrOperating)
+		}
+		former := seen.Template
+		if seen, err = d.sandboxes.Retemplate(ctx, seen, made.Harness); err != nil || seen.Template != template {
+			return err
+		}
+		if former != template {
+			slog.InfoContext(ctx, "sandbox changes with its harness", "session", sessionID, "sandbox", seen.Name, "from", former, "to", template)
+		}
+	}
+	// Whoever makes room for it reads the size. An earlier attempt can have failed to
+	// record it.
+	if harness, found := d.config.Harnesses[made.Harness]; found && store.Size(harness.Size()) != made.Size {
+		return d.store.SetSandboxSize(ctx, sessionID, seen.UID, store.Size(harness.Size()))
+	}
+	return nil
+}
+
+// setAside puts the sandbox of a session whose turn failed to start to sleep, unless
+// a person uses it or the next turn waits already. What was wrong can be the harness's
+// image or size, which a sandbox gets anew only as it wakes. One that still wakes is
+// left to do so: its node can need longer for the image than the turn had.
+func (d *Driver) setAside(sessionID uuid.UUID) {
+	session, err := d.store.Session(d.running, sessionID)
+	if err == nil && session.SandboxState == store.SandboxAwake {
+		err = d.suspend(d.running, session.ID, session.Sandbox, session.SandboxUID)
+	}
+	if err != nil && !errors.Is(err, errNotIdle) && !errors.Is(err, sandbox.ErrOperating) && !errors.Is(err, store.ErrNotFound) && d.running.Err() == nil {
+		slog.WarnContext(d.running, "put to sleep a sandbox in which a turn did not start", "session", sessionID, "error", err)
+	}
 }
 
 // recover reverts a crashed sandbox so the next turn wakes it at its last snapshot.
@@ -469,13 +549,13 @@ func (d *Driver) revert(ctx context.Context, sessionID uuid.UUID, crashed sandbo
 }
 
 // crash returns the failure of a turn whose sandbox crashed under it.
-func (d *Driver) crash(size sandbox.Size, crashed sandbox.Sandbox) store.Failure {
+func (d *Driver) crash(ctx context.Context, sessionID uuid.UUID, crashed sandbox.Sandbox) store.Failure {
 	if !crashed.OutOfMemory() {
 		return store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox crashed: " + crashed.Message}
 	}
 	memory := "memory"
-	if size.Memory > 0 {
-		memory = resource.NewQuantity(size.Memory, resource.BinarySI).String() + " of memory"
+	if made, err := d.store.SandboxMade(ctx, sessionID); err == nil && made.Size.Memory > 0 {
+		memory = resource.NewQuantity(made.Size.Memory, resource.BinarySI).String() + " of memory"
 	}
 	return store.Failure{Reason: store.FailureOutOfMemory, Message: "the session's sandbox ran out of its " + memory +
 		", and its files went back to when it last slept: have the agent do less at once, or give its harness a larger sandbox"}

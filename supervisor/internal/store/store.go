@@ -369,7 +369,6 @@ type Session struct {
 	// SandboxState is one of the sandbox states. It is empty if the session
 	// has no sandbox.
 	SandboxState string
-	SandboxSize  Size
 	// Parent is the session from which an agent opened this one over A2A,
 	// and Root the first session of that chain. Both are uuid.Nil for a
 	// session that a client opened. Depth counts the agents above the
@@ -485,6 +484,9 @@ const (
 	// FailureSandboxLost means that the session's sandbox was lost with the
 	// agent's files, or crashed and went back to its last snapshot.
 	FailureSandboxLost = "sandbox_lost"
+	// FailureSandbox means that the session's sandbox did not start in several
+	// attempts. Its files are kept, and the next turn tries again.
+	FailureSandbox = "sandbox_failed"
 	// FailureOutOfMemory means that the session's sandbox crashed at its
 	// memory limit and went back to its last snapshot. Background work that
 	// ran in it ends with the same reason.
@@ -510,7 +512,7 @@ const (
 
 // FailureReasons are the failure reasons.
 var FailureReasons = []string{
-	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureOutOfMemory,
+	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureSandbox, FailureOutOfMemory,
 	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner, FailureHostNotAllowed, FailureNoProvider,
 }
 

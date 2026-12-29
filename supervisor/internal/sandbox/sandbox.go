@@ -37,8 +37,9 @@ const (
 	RunnerPort = 80
 	// home is the name of the volume mounted at /home.
 	home = "home"
-	// runnerDir is where the runner's image is mounted.
-	runnerDir = "/opt/aviary"
+	// runnerVolume is the runner's image, and runnerDir where it is mounted.
+	runnerVolume = "runner"
+	runnerDir    = "/opt/aviary"
 	// trustFile, in trustDir, holds the certificates that the sandbox
 	// trusts: the public roots and the egress gateway's, which the gateway
 	// presents for the hosts whose requests get secrets.
@@ -104,12 +105,17 @@ type Sandbox struct {
 	// Message says why a Crashed or Lost sandbox is not running.
 	Message string
 	Created time.Time
+	// Template is the name of the template that the sandbox wakes from. Halfway means
+	// that it was left on its way to another one, or given up on as it woke: it finds no
+	// worker until Retemplate.
+	Template string
+	Halfway  bool
 	// LastAssignedGeneration counts snapshot assignments. Revert does not
 	// roll it back, so it cannot identify the snapshot that was restored.
 	LastAssignedGeneration int32
 	Snapshots              []Snapshot
 	// Unstored means that only its node has the snapshot that the sandbox
-	// sleeps with, which is not in object storage yet.
+	// sleeps with, or wakes from, which is not in object storage yet.
 	Unstored bool
 	// The node can retain a local snapshot after the worker lets go. Worker is
 	// the name of its pod.
@@ -305,7 +311,8 @@ func AtespaceOf(id string) string {
 
 // template returns the harness's actor template. Substrate does not update
 // templates, so the name carries a hash of the definition, and a harness
-// that the installation changes gets a new template.
+// that the installation changes gets a new template. See Retemplate for the
+// sandboxes that have the former one.
 func (c *Client) template(name string, harness Harness) (*ateapi.ActorTemplate, error) {
 	size := harness.Size()
 	if size.CPU == 0 || size.Memory == 0 {
@@ -336,12 +343,12 @@ func (c *Client) template(name string, harness Harness) (*ateapi.ActorTemplate, 
 				TimeoutSeconds: 60,
 			},
 			VolumeMounts: []*ateapi.VolumeMount{
-				{Name: home, MountPath: "/home"}, {Name: "runner", MountPath: runnerDir}, {Name: "trust", MountPath: trustDir},
+				{Name: home, MountPath: "/home"}, {Name: runnerVolume, MountPath: runnerDir}, {Name: "trust", MountPath: trustDir},
 			},
 		}},
 		Volumes: []*ateapi.Volume{
 			{Name: home, DurableDir: &ateapi.DurableDirVolumeSource{}},
-			{Name: "runner", Image: &ateapi.ImageVolumeSource{Reference: c.settings.Runner}},
+			{Name: runnerVolume, Image: &ateapi.ImageVolumeSource{Reference: c.settings.Runner}},
 			{Name: "trust", SystemInfo: &ateapi.SystemInfoVolumeSource{DataSources: []*ateapi.SystemInfoDataSource{{
 				TrustBundle: &ateapi.TrustBundleDataSource{Names: []string{"system-roots.ate.dev", "egress-mitm.ate.dev"}, Path: "ca.pem"},
 			}}}},
@@ -349,19 +356,36 @@ func (c *Client) template(name string, harness Harness) (*ateapi.ActorTemplate, 
 		Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: size.CPU, MemoryBytes: size.Memory}},
 		// Snapshots that keep the processes and their memory let a turn that
 		// was running go on when the sandbox wakes. Substrate may capture
-		// less, as under memory pressure.
-		SnapshotConfig: &ateapi.SnapshotConfig{PreferredFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY},
+		// less, as under memory pressure. A golden snapshot, which is taken
+		// once of each template, would not make sandboxes start any sooner.
+		SnapshotConfig: &ateapi.SnapshotConfig{PreferredFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, GoldenSnapshotConfig: noGolden()},
 	}
 	definition, err := proto.MarshalOptions{Deterministic: true}.Marshal(template)
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(definition)
-	template.Metadata.Name = name + "-" + hex.EncodeToString(sum[:])[:10]
+	// A DNS label has 63 characters at most.
+	template.Metadata.Name = fmt.Sprintf("%.30s-%s", name, digest(definition))
 	if len(validation.IsDNS1123Label(template.Metadata.Name)) > 0 {
 		return nil, fmt.Errorf("harness name %q does not make a DNS label", name)
 	}
 	return template, nil
+}
+
+// digest names what has the content: nobody finds another content of that name.
+func digest(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:16])
+}
+
+func noGolden() *ateapi.GoldenSnapshotConfig {
+	return &ateapi.GoldenSnapshotConfig{Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED}
+}
+
+// Template returns the name of the template that new sandboxes of the harness have,
+// or none if the harness is not configured.
+func (c *Client) Template(harness string) string {
+	return c.templates[harness].GetMetadata().GetName()
 }
 
 // prepare creates the harness's template and its atespace unless they exist,
@@ -555,6 +579,7 @@ func (c *Client) summary(actor *ateapi.Actor) Sandbox {
 	sandbox := Sandbox{
 		Name: metadata.GetAtespace() + "/" + metadata.GetName(), UID: metadata.GetUid(), Version: metadata.GetVersion(),
 		Session: strings.TrimPrefix(metadata.GetName(), prefix), Created: metadata.GetCreateTime().AsTime(),
+		Template: actor.GetActorTemplate().GetName(), Halfway: actor.GetWorkerSelector().GetMatchLabels()[nowhere] != "",
 		LastAssignedGeneration: status.GetLastAssignedGeneration(),
 		Node:                   status.GetAssignedNode(),
 		Worker:                 assignment.GetWorkerPod(),
@@ -597,7 +622,7 @@ func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 			UUID: snapshot.GetUuid(), Generation: snapshot.GetGeneration(), Fidelity: fidelity,
 			Durable: snapshot.GetDurableSnapshot().GetState() == ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
 		}
-		if sandbox.State == Asleep && snapshot.GetLocality() != "" &&
+		if (sandbox.State == Asleep || sandbox.State == Waking) && snapshot.GetLocality() != "" &&
 			snapshot.GetDurableSnapshot().GetState() == ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING {
 			sandbox.Unstored = true
 		}

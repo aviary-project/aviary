@@ -55,6 +55,13 @@ type control struct {
 	// look at one finds none, as just before another client creates it.
 	asked  int
 	unseen bool
+	// changes counts the changes of templates and of the actors' templates.
+	// cutBefore and cutAfter are which of them fails, if any does.
+	changes, cutBefore, cutAfter int
+	// elsewhere means that snapshots are stored at another location by now.
+	elsewhere bool
+	// remove is the error of the next deletion of a template, if not nil.
+	remove error
 }
 
 func (c *control) GetAtespace(_ context.Context, request *ateapi.GetAtespaceRequest) (*ateapi.Atespace, error) {
@@ -87,8 +94,7 @@ func (c *control) CreateActorTemplate(_ context.Context, request *ateapi.CreateA
 		return nil, status.Error(codes.AlreadyExists, "template exists")
 	}
 	template.Metadata.Uid = uuid.NewString()
-	c.templates[name] = template
-	return template, nil
+	return template, c.cut(func() { c.templates[name] = template })
 }
 
 func (c *control) CreateActor(_ context.Context, request *ateapi.CreateActorRequest) (*ateapi.Actor, error) {
@@ -151,9 +157,33 @@ func (c *control) ResumeActor(ctx context.Context, request *ateapi.ResumeActorRe
 		c.resume = nil
 		return nil, err
 	}
-	actor, err := c.move(ctx, request.GetActor().GetName(),
+	name := request.GetActor().GetName()
+	if actor := c.actors[name]; actor.GetWorkerSelector() != nil && !c.moving[name] {
+		// No worker has the labels that the tests select.
+		switch actor.GetStatus().GetState() {
+		case ateapi.ActorState_ACTOR_STATE_SUSPENDED:
+			return nil, status.Error(codes.ResourceExhausted, "no worker has room")
+		case ateapi.ActorState_ACTOR_STATE_RESUMING:
+			actor.Status.State = ateapi.ActorState_ACTOR_STATE_CRASHED
+			actor.Metadata.Version++
+			return nil, status.Error(codes.Aborted, "actor crashed")
+		}
+	}
+	actor, err := c.move(ctx, name,
 		ateapi.ActorState_ACTOR_STATE_SUSPENDED, ateapi.ActorState_ACTOR_STATE_RESUMING, ateapi.ActorState_ACTOR_STATE_RUNNING)
 	return &ateapi.ResumeActorResponse{Actor: actor}, err
+}
+
+func (c *control) RevertActor(_ context.Context, request *ateapi.RevertActorRequest) (*ateapi.RevertActorResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	actor := c.actors[request.GetActor().GetName()]
+	if state := actor.GetStatus().GetState(); state != ateapi.ActorState_ACTOR_STATE_CRASHED && state != ateapi.ActorState_ACTOR_STATE_RUNNING {
+		return nil, status.Errorf(codes.FailedPrecondition, "an actor cannot be reverted from %v", state)
+	}
+	actor.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDED
+	actor.Metadata.Version++
+	return &ateapi.RevertActorResponse{Actor: proto.CloneOf(actor)}, nil
 }
 
 func (c *control) SuspendActor(ctx context.Context, request *ateapi.SuspendActorRequest) (*ateapi.SuspendActorResponse, error) {
@@ -180,6 +210,9 @@ func (c *control) move(ctx context.Context, name string, from, through, to ateap
 		return nil, status.Error(codes.Aborted, "another operation is in progress for this actor")
 	case state != from && state != through:
 		return nil, status.Errorf(codes.FailedPrecondition, "prerequisite not met for actor (got: %v, want %v)", state, from)
+	}
+	if state := actor.GetStatus().GetState(); state == from {
+		actor.Metadata.Version++
 	}
 	actor.Status.State = through
 	if slow := c.slow; slow != nil {
@@ -304,17 +337,18 @@ func served(t *testing.T) (*Client, *control) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
+	harness := Harness{
+		Image:     "registry.example.com/opencode@sha256:0123",
+		Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}},
+	}
 	c := &Client{
 		settings: Settings{
 			Atespace: "aviary", Pool: map[string]string{"pool": "sandboxes"}, Router: "https://router.example.com/",
-			Runner: "registry.example.com/runner@sha256:89ab",
+			Runner: "registry.example.com/runner@sha256:89ab", Harnesses: map[string]Harness{"opencode": harness},
 		},
 		conn: conn, control: ateapi.NewControlClient(conn), templates: map[string]*ateapi.ActorTemplate{}, made: map[string]bool{},
 	}
-	template, err := c.template("opencode", Harness{
-		Image:     "registry.example.com/opencode@sha256:0123",
-		Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}},
-	})
+	template, err := c.template("opencode", harness)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,6 +528,7 @@ func TestUnstoredSnapshots(t *testing.T) {
 	}{
 		{"on its node", ateapi.ActorState_ACTOR_STATE_SUSPENDED, snapshot(pending, "node-1"), true},
 		{"stored since", ateapi.ActorState_ACTOR_STATE_SUSPENDED, snapshot(stored, "node-1"), false},
+		{"while it wakes from it", ateapi.ActorState_ACTOR_STATE_RESUMING, snapshot(pending, "node-1"), true},
 		{"without an upload", ateapi.ActorState_ACTOR_STATE_SUSPENDED, &ateapi.Snapshot{Locality: "node-1"}, false},
 		{"of a sandbox that runs", ateapi.ActorState_ACTOR_STATE_RUNNING, snapshot(pending, "node-1"), false},
 	} {
@@ -530,7 +565,7 @@ func TestResume(t *testing.T) {
 		t.Errorf("Resume of a crashed sandbox = %v, want ErrCrashed with its message", err)
 	}
 	api.actors[name].Status = &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
-	if resumed, err := c.Resume(ctx, id); err != nil || resumed.State != Running || resumed.Version != 2 || resumed.UID != api.actors[name].Metadata.Uid {
+	if resumed, err := c.Resume(ctx, id); err != nil || resumed.State != Running || resumed.Version != api.actors[name].Metadata.Version || resumed.UID != api.actors[name].Metadata.Uid {
 		t.Fatalf("resumed = %+v, %v", resumed, err)
 	}
 	if seen, err := c.Sandbox(ctx, id); err != nil || seen.State != Running {
