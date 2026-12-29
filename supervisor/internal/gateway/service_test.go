@@ -92,7 +92,7 @@ func install(t *testing.T) *installation {
 		t.Fatal(err)
 	}
 	in.session = session.ID
-	if _, err := st.SetSandbox(ctx, session.ID, sandbox.ID("default", session.ID), "uid"); err != nil {
+	if _, err := st.SetSandbox(ctx, session.ID, sandbox.ID("default", session.ID), "uid", store.Size{}); err != nil {
 		t.Fatal(err)
 	}
 	return in

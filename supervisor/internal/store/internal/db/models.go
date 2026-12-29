@@ -189,6 +189,9 @@ type Session struct {
 	SandboxUid             *string
 	SandboxState           *string
 	SandboxVersion         int64
+	SandboxCpu             int64
+	SandboxMemory          int64
+	SandboxWorker          string
 	SandboxUsedUntil       *time.Time
 	SandboxSleepLeaseUntil *time.Time
 	TotalTokens            int64

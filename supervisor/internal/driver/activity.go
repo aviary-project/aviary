@@ -215,7 +215,7 @@ func (d *Driver) sessionRunner(ctx context.Context, f *follower, session store.S
 	}
 	_, err = d.awaken(held, session.ID, seen)
 	if errors.Is(err, sandbox.ErrNoWorker) {
-		d.makeRoom(held)
+		d.makeRoom(held, sandbox.Size(session.SandboxSize))
 	}
 	if err != nil {
 		return nil, err

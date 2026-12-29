@@ -112,7 +112,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		if !cleared {
 			return nil, store.ErrChanged
 		}
-		r.turn.Sandbox, r.turn.SandboxUID = "", ""
+		r.turn.Sandbox, r.turn.SandboxUID, r.turn.SandboxSize = "", "", store.Size{}
 		if expired {
 			r.giveUp(store.Failure{
 				Reason:  store.FailureSessionExpired,
@@ -128,7 +128,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		// A turn that the sandbox had is lost with what it did. Giving the
 		// turn up reverts the sandbox.
 		if running {
-			r.giveUp(d.crash(turn.Harness, seen))
+			r.giveUp(d.crash(d.size(turn.SandboxSize, turn.Harness), seen))
 			return nil, nil
 		}
 		// Reverted to its last snapshot, the sandbox sleeps, and the next
@@ -170,7 +170,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 			// The sandbox lost its place after its turn was dispatched, for
 			// example to another turn that made room. The next attempt tries
 			// again.
-			d.makeRoom(ctx)
+			d.makeRoom(ctx, d.size(turn.SandboxSize, turn.Harness))
 			return nil, fmt.Errorf("%w yet", sandbox.ErrNoWorker)
 		case errors.Is(err, sandbox.ErrCrashed):
 			return nil, errors.New("the session's sandbox crashed while it woke up")
@@ -262,7 +262,7 @@ func (d *Driver) create(ctx context.Context, sessionID uuid.UUID, atespace, harn
 		}
 		uid = seen.UID
 	}
-	ok, err := d.store.SetSandbox(ctx, sessionID, name, uid)
+	ok, err := d.store.SetSandbox(ctx, sessionID, name, uid, store.Size(d.config.Harnesses[harness].Size()))
 	if !ok && created != "" {
 		d.queueLateSandbox(ctx, sessionID, name, created)
 	}

@@ -369,6 +369,7 @@ type Session struct {
 	// SandboxState is one of the sandbox states. It is empty if the session
 	// has no sandbox.
 	SandboxState string
+	SandboxSize  Size
 	// Parent is the session from which an agent opened this one over A2A,
 	// and Root the first session of that chain. Both are uuid.Nil for a
 	// session that a client opened. Depth counts the agents above the

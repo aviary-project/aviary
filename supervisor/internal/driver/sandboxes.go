@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
@@ -464,16 +465,15 @@ func (d *Driver) revert(ctx context.Context, sessionID uuid.UUID, crashed sandbo
 }
 
 // crash returns the failure of a turn whose sandbox crashed under it.
-func (d *Driver) crash(harness string, crashed sandbox.Sandbox) store.Failure {
+func (d *Driver) crash(size sandbox.Size, crashed sandbox.Sandbox) store.Failure {
 	if !crashed.OutOfMemory() {
 		return store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox crashed: " + crashed.Message}
 	}
-	size := "memory"
-	limits := d.config.Harnesses[harness].Resources.Limits
-	if memory := limits.Memory(); !memory.IsZero() {
-		size = memory.String() + " of memory"
+	memory := "memory"
+	if size.Memory > 0 {
+		memory = resource.NewQuantity(size.Memory, resource.BinarySI).String() + " of memory"
 	}
-	return store.Failure{Reason: store.FailureOutOfMemory, Message: "the session's sandbox ran out of its " + size +
+	return store.Failure{Reason: store.FailureOutOfMemory, Message: "the session's sandbox ran out of its " + memory +
 		", and its files went back to when it last slept: have the agent do less at once, or give its harness a larger sandbox"}
 }
 
@@ -487,7 +487,7 @@ func (d *Driver) recordSandbox(ctx context.Context, sessionID uuid.UUID, uid str
 	if state == "" {
 		return sandbox.ErrOperating
 	}
-	return d.store.SetSandboxState(ctx, sessionID, uid, seen.Version, state)
+	return d.store.SetSandboxState(ctx, sessionID, uid, seen.Version, state, seen.Worker)
 }
 
 // stateOf returns whether the sandbox, as it was read, is awake or asleep, or

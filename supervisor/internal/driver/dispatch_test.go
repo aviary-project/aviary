@@ -514,8 +514,9 @@ func TestSandboxThatDoesNotGoToSleep(t *testing.T) {
 			d.sandboxes = hung
 			switch why {
 			case "room is needed":
-				for range others {
-					if !d.makeRoom(t.Context()) {
+				for awake := range others {
+					i.service.Room(3 - awake)
+					if !d.makeRoom(t.Context(), sandbox.Size{}) {
 						t.Fatal("made no room")
 					}
 				}

@@ -4,43 +4,84 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/sandbox/runnertest"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 )
 
-type mixedPool struct {
-	Sandboxes
-	large atomic.Bool
+const gib = 1 << 30
+
+// A small sandbox and a large one, which takes as much room as four small ones.
+var small, large = sandbox.Size{CPU: 1000, Memory: gib}, sandbox.Size{CPU: 4000, Memory: 4 * gib}
+
+// sized gives the installation another harness, large, and the harnesses their
+// sizes. It returns an agent for each.
+func (i *installation) sized() (smaller, larger store.Agent) {
+	i.t.Helper()
+	smaller, err := i.store.Agent(ctx, i.session(store.Agent{}).AgentID)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	i.resize("opencode", small)
+	i.resize("large", large)
+	larger = storetest.Put(i.t, i.store, store.LockedSpace.PutAgent, store.Agent{Space: i.space, Name: "large", Harness: "large", Provider: smaller.Provider, Model: smaller.Model})
+	return smaller, larger
 }
 
-func (p *mixedPool) WorkerPlaces(ctx context.Context, harness string) (int, error) {
-	if harness == "large" && !p.large.Load() {
-		return 0, nil
+// resize gives new sandboxes of the harness the size.
+func (i *installation) resize(harness string, size sandbox.Size) {
+	i.config.Harnesses[harness] = sandbox.Harness{Image: "registry.example.com/" + harness + "@sha256:0123", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
+		corev1.ResourceCPU: *resource.NewMilliQuantity(size.CPU, resource.DecimalSI), corev1.ResourceMemory: *resource.NewQuantity(size.Memory, resource.BinarySI),
+	}}}
+	i.service.Size(harness, size)
+}
+
+// idleOf returns a session of the agent that has no sandbox and nothing to do.
+func (i *installation) idleOf(agent store.Agent) store.Session {
+	i.t.Helper()
+	session, turn, _, err := i.store.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Admin.ID)
+	if err != nil {
+		i.t.Fatal(err)
 	}
-	return p.Sandboxes.WorkerPlaces(ctx, harness)
+	if _, _, err := i.store.CancelTurn(ctx, turn.ID, uuid.Nil); err != nil {
+		i.t.Fatal(err)
+	}
+	return session
+}
+
+// awakeAndIdle returns a session of the agent with an awake sandbox and nothing to do.
+func (i *installation) awakeAndIdle(d *Driver, agent store.Agent) store.Session {
+	i.t.Helper()
+	session := i.idleOf(agent)
+	name, uid, err := d.create(ctx, session.ID, atespace, agent.Harness, sandbox.Egress{})
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	if err := d.wakeUp(ctx, session.ID, name, uid); err != nil {
+		i.t.Fatal(err)
+	}
+	return i.sessionOf(session.ID)
 }
 
 func TestWorkerRoomForDifferentHarnesses(t *testing.T) {
 	t.Parallel()
-	i := install(t, func(c *Config) { c.Harnesses["large"] = c.Harnesses["opencode"] })
-	i.service.Room(4)
-	small, err := i.store.Agent(ctx, i.session(store.Agent{}).AgentID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	large := storetest.Put(t, i.store, store.LockedSpace.PutAgent, store.Agent{Space: i.space, Name: "large", Harness: "large", Provider: small.Provider, Model: small.Model})
+	i := install(t)
+	small, large := i.sized()
+	i.service.Pool(sandbox.Size{CPU: 2000, Memory: 2 * gib})
 	d := i.driverWithLog(i.log)
-	pool := &mixedPool{Sandboxes: i.service}
-	d.sandboxes = pool
 	alice := i.principal("alice")
 	send := func(agent, session uuid.UUID) store.Turn {
 		t.Helper()
@@ -69,12 +110,279 @@ func TestWorkerRoomForDifferentHarnesses(t *testing.T) {
 	if i.turn(first.ID).State != store.TurnQueued || i.sessionOf(first.SessionID).Sandbox != "" {
 		t.Fatal("created an oversized sandbox before a suitable worker arrived")
 	}
-	pool.large.Store(true)
+	i.service.Pool(sandbox.Size{CPU: 4000, Memory: 4 * gib})
 	d.Wake()
 	complete(first)
-	// Changing the template does not resize an existing sandbox.
-	pool.large.Store(false)
+	// A harness that is given another size does not resize an existing sandbox.
+	d.config.Harnesses["large"].Resources.Limits[corev1.ResourceMemory] = resource.MustParse("64Gi")
 	complete(send(large.ID, first.SessionID))
+}
+
+// A turn whose sandbox finds no room lets those of smaller sandboxes go ahead, and
+// puts none to sleep until that makes enough room.
+func TestNoRoomForALargeSandbox(t *testing.T) {
+	t.Parallel()
+	i := install(t, func(c *Config) { c.Sweep = Sweep })
+	smaller, larger := i.sized()
+	i.service.Pool(sandbox.Size{CPU: 4000, Memory: 4 * gib})
+	d := i.driverWithLog(i.log)
+	send := func(agent store.Agent, session uuid.UUID) store.Turn {
+		return i.send(d, &store.Session{ID: session, AgentID: agent.ID, Owner: store.Admin.ID}, "hello")
+	}
+	asleep := i.awakeAndIdle(d, larger)
+	if err := d.suspend(ctx, asleep.ID, asleep.Sandbox, asleep.SandboxUID); err != nil {
+		t.Fatal(err)
+	}
+	busy, idle := send(smaller, uuid.Nil), i.awakeAndIdle(d, smaller)
+	complete := func(turn store.Turn, given *runnertest.Turn) {
+		t.Helper()
+		given.Tell("finished", finished)
+		i.ended(turn.ID)
+		i.left(d, turn.ID)
+	}
+	d.dispatch(ctx)
+	works := i.given(busy)
+
+	without, next := send(larger, asleep.ID), send(smaller, uuid.Nil)
+	d.dispatch(ctx)
+	if state := i.turn(without.ID).State; state != store.TurnQueued {
+		t.Fatal("the turn without room is", state)
+	}
+	if state := i.service.State(idle.Sandbox); state != sandbox.Running {
+		t.Error("an idle sandbox was put to sleep in vain, and is", state)
+	}
+	if state := i.turn(next.ID).State; state == store.TurnQueued {
+		t.Fatal("a turn that has room stays behind one that has none")
+	}
+	complete(next, i.given(next))
+	complete(busy, works)
+	d.dispatch(ctx)
+	complete(without, i.given(without))
+}
+
+// lagging stands for a scheduler that learns only after the next attempt that a
+// sandbox has left its worker.
+type lagging struct {
+	Sandboxes
+	behind atomic.Bool
+}
+
+func (s *lagging) Suspend(ctx context.Context, name string, durable bool) (sandbox.Sandbox, error) {
+	defer s.behind.Store(true)
+	return s.Sandboxes.Suspend(ctx, name, durable)
+}
+
+func (s *lagging) Resume(ctx context.Context, name string) (sandbox.Sandbox, error) {
+	if s.behind.Swap(false) {
+		return sandbox.Sandbox{}, sandbox.ErrNoWorker
+	}
+	return s.Sandboxes.Resume(ctx, name)
+}
+
+// A large sandbox gets in once as many small ones sleep as have to, and no more do.
+func TestRoomForALargeSandbox(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		pool []sandbox.Size
+		// busy is the one of the six small ones that does not go to sleep.
+		busy int
+		want []int
+	}{
+		"on the worker with fewer":          {[]sandbox.Size{large, large}, -1, []int{4, 5}},
+		"although one does not go to sleep": {[]sandbox.Size{{CPU: 6000, Memory: 6 * gib}}, 1, []int{0, 2, 3, 4}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := install(t)
+			smaller, larger := i.sized()
+			i.service.Pool(c.pool...)
+			d := i.driverWithLog(i.log)
+			var idle []store.Session
+			for range 6 {
+				idle = append(idle, i.awakeAndIdle(d, smaller))
+			}
+			if c.busy >= 0 {
+				i.service.Operate(idle[c.busy].Sandbox, 100)
+			}
+			d.sandboxes = &lagging{Sandboxes: i.service}
+			turn := i.send(d, &store.Session{AgentID: larger.ID, Owner: store.Admin.ID}, "hello")
+			d.dispatch(ctx)
+			if i.turn(turn.ID).State == store.TurnQueued {
+				t.Error("found no room")
+			}
+			var asleep []int
+			for n, each := range idle {
+				if i.service.State(each.Sandbox) == sandbox.Asleep {
+					asleep = append(asleep, n)
+				}
+			}
+			if !slices.Equal(asleep, c.want) {
+				t.Errorf("%v were put to sleep, want %v", asleep, c.want)
+			}
+			i.left(d, turn.ID)
+		})
+	}
+}
+
+// Only one Supervisor makes room for a turn, also for one that needs no place of
+// its sender's.
+func TestOneSupervisorMakesRoomForATurn(t *testing.T) {
+	t.Parallel()
+	i, first, oldest := runningSandbox(t)
+	other := i.awakeAndIdle(first, store.Agent{ID: oldest.AgentID, Harness: "opencode"})
+	i.service.Room(2)
+	turn := i.send(first, i.session(store.Agent{}), "needs a worker")
+	i.service.Slow(true)
+	placed := make(chan struct{})
+	go func() {
+		first.dispatch(ctx)
+		close(placed)
+	}()
+	i.becomes(oldest.Sandbox, sandbox.FallingAsleep)
+	New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil)).dispatch(ctx)
+	if state := i.service.State(other.Sandbox); state != sandbox.Running {
+		t.Error("another Supervisor makes room for the turn as well, by a sandbox that is", state)
+	}
+	i.service.Slow(false)
+	<-placed
+	i.given(turn).Tell("finished", finished)
+	i.ended(turn.ID)
+	i.left(first, turn.ID)
+}
+
+// Room is made for the sandbox that takes the place of a lost one, which has the
+// size that its harness has by then.
+func TestRoomForAnotherSandboxOfTheSession(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	smaller, _ := i.sized()
+	i.service.Pool(large)
+	d := i.driverWithLog(i.log)
+	session := i.awakeAndIdle(d, smaller)
+	for range 2 {
+		i.awakeAndIdle(d, smaller)
+	}
+	i.service.Lose(session.Sandbox)
+	i.resize("opencode", large)
+	turn := i.send(d, &session, "hello")
+	i.start(d)
+	i.given(turn).Tell("finished", finished)
+	i.ended(turn.ID)
+}
+
+// A call may wait for another agent if a worker has room for that one's sandbox
+// beside those of all who wait, and for those of whoever that one waits for.
+func TestWhoMayWaitForALargeSandbox(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	smaller, larger := i.sized()
+	i.service.Pool(large)
+	d, _ := i.supervisor()
+	works := func() store.Turn {
+		turn := i.send(d, &store.Session{AgentID: smaller.ID, Owner: store.Admin.ID}, "hello")
+		i.given(turn)
+		i.eventually("the turn runs", func() bool { return i.turn(turn.ID).StartedAt != nil })
+		return turn
+	}
+	caller, asked := works(), works()
+	toSmall, toLarge := i.idleOf(smaller).ID, i.idleOf(larger).ID
+	check := func(when string, target uuid.UUID, want bool) {
+		t.Helper()
+		if may, err := d.CanStart(ctx, store.Admin.ID, caller.SessionID, target); err != nil || may != want {
+			t.Errorf("%s may wait %t, %v; want %t", when, may, err, want)
+		}
+	}
+	check("for a small one", toSmall, true)
+	check("for a large one", toLarge, false)
+	check("for one that works", asked.SessionID, true)
+	if _, err := d.Accept(ctx, store.Submission{AgentID: larger.ID, Message: sent("help"), Sender: store.Admin, Delegation: asked.Delegate()}); err != nil {
+		t.Fatal(err)
+	}
+	check("for one that can be waiting for a large one", asked.SessionID, false)
+	i.service.Pool(large, large)
+	check("for a large one that has another worker", toLarge, true)
+	check("for one that waits for that", asked.SessionID, true)
+}
+
+// Only sandboxes of one worker go to sleep to make room, and only those that have
+// to.
+func TestWhoSleepsToMakeRoom(t *testing.T) {
+	t.Parallel()
+	worker := func(name string, free int64) sandbox.Worker {
+		return sandbox.Worker{Name: name, Free: sandbox.Room{Sandboxes: 10, CPU: 1000 * free, Memory: gib * free}}
+	}
+	// Each is named after its worker, and has been idle for so many minutes.
+	idle := func(size sandbox.Size, worker string, minutes int) store.IdleSandbox {
+		return store.IdleSandbox{Sandbox: fmt.Sprint(worker, "-", minutes), Worker: worker, Size: store.Size(size), Idle: time.Duration(minutes) * time.Minute}
+	}
+	for _, c := range []struct {
+		name    string
+		workers []sandbox.Worker
+		idle    []store.IdleSandbox
+		size    sandbox.Size
+		want    []string
+		enough  bool
+	}{
+		{"the longest idle, if all are alike", []sandbox.Worker{worker("a", 0), worker("b", 0)},
+			[]store.IdleSandbox{idle(small, "b", 9), idle(small, "a", 8), idle(small, "b", 7)}, small, []string{"b-9"}, true},
+		{"on one worker", []sandbox.Worker{worker("a", 1), worker("b", 0)},
+			[]store.IdleSandbox{idle(small, "a", 9), idle(small, "b", 8), idle(small, "b", 7), idle(small, "b", 6), idle(small, "b", 5)}, large, []string{"b-8", "b-7", "b-6", "b-5"}, true},
+		{"where they are the fewest", []sandbox.Worker{worker("a", 0), worker("b", 2)},
+			[]store.IdleSandbox{idle(small, "a", 9), idle(small, "a", 8), idle(small, "a", 7), idle(small, "a", 6), idle(small, "b", 5), idle(small, "b", 4)}, large, []string{"b-5", "b-4"}, true},
+		{"without those that a larger one makes up for", []sandbox.Worker{worker("a", 0)},
+			[]store.IdleSandbox{idle(small, "a", 9), idle(large, "a", 8)}, large, []string{"a-8"}, true},
+		{"those idle for longer, if one can stay awake", []sandbox.Worker{worker("a", 0)},
+			[]store.IdleSandbox{idle(small, "a", 9), idle(small, "a", 8), idle(sandbox.Size{CPU: 3000, Memory: 3 * gib}, "a", 7)}, large, []string{"a-9", "a-7"}, true},
+		{"nobody, if one has room by now", []sandbox.Worker{worker("a", 0), worker("b", 1)}, []store.IdleSandbox{idle(small, "a", 9)}, small, nil, true},
+		{"none, if that is not enough", []sandbox.Worker{worker("a", 0), worker("b", 0)},
+			[]store.IdleSandbox{idle(small, "a", 9), idle(small, "a", 8), idle(small, "b", 7), idle(small, "b", 6)}, large, nil, false},
+		{"none of a worker that goes away", []sandbox.Worker{worker("a", 0)}, []store.IdleSandbox{idle(small, "gone", 9)}, small, nil, false},
+	} {
+		some, enough := inTheWay(c.workers, c.idle, c.size)
+		var got []string
+		for _, each := range some {
+			got = append(got, each.Sandbox)
+		}
+		if !slices.Equal(got, c.want) || enough != c.enough {
+			t.Errorf("%s: %v go to sleep, enough %t; want %v, %t", c.name, got, enough, c.want, c.enough)
+		}
+	}
+}
+
+// A call may wait for another agent if a worker has room for that one's sandbox
+// once only those are left that nothing ends by itself.
+func TestRoomBesideThoseWhoWait(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	i.sized()
+	d := i.driverWithLog(i.log)
+	worker := func(name string) sandbox.Worker {
+		return sandbox.Worker{Name: name, Total: sandbox.Room{Sandboxes: 10, CPU: 4000, Memory: 4 * gib}}
+	}
+	on := func(worker string, n int) []store.Occupant {
+		return slices.Repeat([]store.Occupant{{Harness: "opencode", Size: store.Size(small), Worker: worker}}, n)
+	}
+	for _, c := range []struct {
+		name          string
+		others        []store.Occupant
+		small, larger bool
+	}{
+		{"nobody", nil, true, true},
+		{"one on each worker", slices.Concat(on("a", 1), on("b", 1)), true, false},
+		{"one worker full", on("a", 4), true, true},
+		{"one place left", slices.Concat(on("a", 4), on("b", 3)), true, false},
+		{"no place left", slices.Concat(on("a", 4), on("b", 4)), false, false},
+		{"one that is still to be placed", slices.Concat(on("a", 4), on("b", 3), on("", 1)), false, false},
+		{"one whose worker goes away", slices.Concat(on("a", 4), on("gone", 1)), true, false},
+		{"a new one of the large harness", []store.Occupant{{Harness: "large"}, {Harness: "opencode"}}, true, false},
+	} {
+		workers := []sandbox.Worker{worker("a"), worker("b")}
+		for harness, want := range map[string]bool{"opencode": c.small, "large": c.larger} {
+			if got := d.roomBeside(workers, store.Occupant{Harness: harness}, c.others); got != want {
+				t.Errorf("beside %s: room for %s %t, want %t", c.name, harness, got, want)
+			}
+		}
+	}
 }
 
 // One person can take every place, and is told by which sessions. Whoever comes then waits
@@ -482,12 +790,13 @@ func TestReservationDuringBlockedRead(t *testing.T) {
 func TestReclaimDuringBlockedRead(t *testing.T) {
 	t.Parallel()
 	i, d, session := runningSandbox(t)
+	i.service.Room(1)
 	d.store = storetest.Open(t, i.database+"?pool_max_conns=4")
 	s := blockedSleep{i.service, make(chan string, 1), make(chan struct{})}
 	d.sandboxes = s
 	asked := store.ByPrincipal(ctx, i.principal("alice").ID, time.Now)
 	made := make(chan bool, 1)
-	go func() { made <- d.makeRoom(asked) }()
+	go func() { made <- d.makeRoom(asked, sandbox.Size{}) }()
 	s.expect(t, session.Sandbox)
 	waiting, release := storetest.Stall(t, i.database, "providers")
 	read := make(chan error, 1)

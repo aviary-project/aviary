@@ -196,6 +196,11 @@ func TestDelegationDepth(t *testing.T) {
 	}
 }
 
+// roomFor has the workers hold so many sandboxes, whatever their size.
+func roomFor(sandboxes int) func(store.Occupant, []store.Occupant) bool {
+	return func(_ store.Occupant, others []store.Occupant) bool { return len(others) < sandboxes }
+}
+
 // A call that waits is refused only if nothing would be left to free a place.
 func TestDelegationThatWaits(t *testing.T) {
 	t.Parallel()
@@ -210,7 +215,7 @@ func TestDelegationThatWaits(t *testing.T) {
 	// beside has two turns run, and the first begin a task in the queue.
 	beside := func(st supervisor, other, caller uuid.UUID, limits store.Limits) (store.FollowedTurn, store.FollowedTurn, store.Turn) {
 		first, second := st.running(other), st.running(caller)
-		task, err := delegate(st, first, limits.Places > 0, limits)
+		task, err := delegate(st, first, limits.Room != nil, limits)
 		if err != nil {
 			st.t.Fatal(err)
 		}
@@ -223,55 +228,55 @@ func TestDelegationThatWaits(t *testing.T) {
 		arrange func(supervisor) store.FollowedTurn
 		refused bool
 	}{
-		{"alone", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"alone", store.Limits{Room: roomFor(2), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			return st.running(st.sessionAs(st.person("alice")))
 		}, false},
-		{"one place of its own", store.Limits{Places: 2, PlacesPerSender: 1}, func(st supervisor) store.FollowedTurn {
+		{"one place of its own", store.Limits{Room: roomFor(2), PlacesPerSender: 1}, func(st supervisor) store.FollowedTurn {
 			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
-		{"one place in all", store.Limits{Places: 1}, func(st supervisor) store.FollowedTurn {
+		{"one place in all", store.Limits{Room: roomFor(1)}, func(st supervisor) store.FollowedTurn {
 			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
-		{"beside a turn that ends", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside a turn that ends", store.Limits{Room: roomFor(2), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			st.running(st.sessionAs(st.person("alice")))
 			return st.running(st.sessionAs(st.person("alice")))
 		}, false},
-		{"beside a turn that waits", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
-			caller, _, _ := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{Places: 3, PlacesPerSender: 2})
+		{"beside a turn that waits", store.Limits{Room: roomFor(3), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+			caller, _, _ := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{Room: roomFor(3), PlacesPerSender: 2})
 			return caller
 		}, true},
-		{"beside a turn that can be waiting", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside a turn that can be waiting", store.Limits{Room: roomFor(3), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			caller, _, _ := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{})
 			return caller
 		}, true},
-		{"beside a turn whose task has ended", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside a turn whose task has ended", store.Limits{Room: roomFor(3), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			caller, _, task := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{})
 			if _, _, err := st.CancelTurn(ctx, task.ID, st.person("alice")); err != nil {
 				st.t.Fatal(err)
 			}
 			return caller
 		}, false},
-		{"beside another sender who waits", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside another sender who waits", store.Limits{Room: roomFor(3), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			caller, _, _ := beside(st, st.sessionAs(st.person("bob")), st.sessionAs(st.person("alice")), store.Limits{})
 			return caller
 		}, false},
-		{"with all others waiting", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"with all others waiting", store.Limits{Room: roomFor(2), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			caller, _, _ := beside(st, st.sessionAs(st.person("bob")), st.sessionAs(st.person("alice")), store.Limits{})
 			return caller
 		}, true},
-		{"without sign-in", store.Limits{Places: 2}, func(st supervisor) store.FollowedTurn {
-			caller, _, _ := beside(st, st.session(), st.session(), store.Limits{Places: 2})
+		{"without sign-in", store.Limits{Room: roomFor(2)}, func(st supervisor) store.FollowedTurn {
+			caller, _, _ := beside(st, st.session(), st.session(), store.Limits{Room: roomFor(2)})
 			return caller
 		}, true},
-		{"beside background work", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside background work", store.Limits{Room: roomFor(3), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			st.worksOn(st.sessionAs(st.person("alice")))
 			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
-		{"beside someone's background work", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside someone's background work", store.Limits{Room: roomFor(2), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			st.worksOn(st.sessionAs(st.person("bob")))
 			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
-		{"beside a terminal", store.Limits{Places: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside a terminal", store.Limits{Room: roomFor(2)}, func(st supervisor) store.FollowedTurn {
 			open := st.sessionAs(st.person("bob"))
 			st.sandbox(open, "terminal", store.SandboxAwake)
 			session, err := st.Session(ctx, open)
@@ -283,12 +288,12 @@ func TestDelegationThatWaits(t *testing.T) {
 			}
 			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
-		{"beside a turn whose stop is unconfirmed", store.Limits{Places: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside a turn whose stop is unconfirmed", store.Limits{Room: roomFor(2)}, func(st supervisor) store.FollowedTurn {
 			stuck := st.running(st.sessionAs(st.person("bob")))
 			storetest.Exec(st.t, st.database, "update turns set failure_reason = 'timed_out', control_deadline = now() - interval '1 second', stop_control_seq = 1 where id = $1", stuck.ID)
 			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
-		{"beside a turn that waits asleep", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside a turn that waits asleep", store.Limits{Room: roomFor(2), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			caller, waits, _ := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{})
 			storetest.Exec(st.t, st.database, "update sessions set sandbox_state = 'asleep' where id = $1", waits.SessionID)
 			return caller
@@ -317,7 +322,7 @@ func TestDelegationThatWaits(t *testing.T) {
 // although nothing else is left, unless what runs there is held up itself.
 func TestDelegationToSessionWithPlace(t *testing.T) {
 	t.Parallel()
-	limits := store.Limits{Places: 10, PlacesPerSender: 2}
+	limits := store.Limits{Room: roomFor(10), PlacesPerSender: 2}
 	for _, c := range []struct {
 		name string
 		// arrange takes a place for the target.
@@ -388,9 +393,9 @@ func TestConcurrentDelegationsThatWait(t *testing.T) {
 		limits store.Limits
 		people int
 	}{
-		"one person":   {store.Limits{Places: 20, PlacesPerSender: places}, 1},
-		"six of them":  {store.Limits{Places: places, PlacesPerSender: 10}, places},
-		"no one known": {store.Limits{Places: places}, 0},
+		"one person":   {store.Limits{Room: roomFor(20), PlacesPerSender: places}, 1},
+		"six of them":  {store.Limits{Room: roomFor(places), PlacesPerSender: 10}, places},
+		"no one known": {store.Limits{Room: roomFor(places)}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

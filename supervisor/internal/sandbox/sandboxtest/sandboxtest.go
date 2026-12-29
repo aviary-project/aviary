@@ -37,9 +37,10 @@ type Service struct {
 	slow chan struct{}
 	// draining are the sandboxes whose workers go away.
 	draining map[string]bool
-	// room is how many sandboxes the workers hold at once, or 0 for any
-	// number.
-	room int
+	// workers are where the sandboxes are placed, on the first with room.
+	workers []sandbox.Worker
+	// sizes are those of the harnesses' new sandboxes, as far as they matter.
+	sizes map[string]sandbox.Size
 	// keeps makes the snapshots keep the processes.
 	keeps bool
 	// held keeps the snapshots of sandboxes that go to sleep on their nodes.
@@ -63,6 +64,9 @@ type made struct {
 	operating int
 	// unstored means that only the node has the last snapshot.
 	unstored bool
+	size     sandbox.Size
+	// worker is where the sandbox was placed last.
+	worker string
 	// busy means that a call wakes the sandbox up or puts it to sleep.
 	busy   bool
 	runner *runnertest.Runner
@@ -76,8 +80,9 @@ func (m *made) placed() bool {
 // New returns a Service without sandboxes.
 func New(t testing.TB) *Service {
 	s := &Service{
-		Runners: runnertest.New(t), sandboxes: map[string]*made{}, draining: map[string]bool{}, atespaces: map[string]bool{},
+		Runners: runnertest.New(t), sandboxes: map[string]*made{}, draining: map[string]bool{}, atespaces: map[string]bool{}, sizes: map[string]sandbox.Size{},
 	}
+	s.Room(0)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/{sandbox}/", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("sandbox")
@@ -113,7 +118,7 @@ func (s *Service) Create(_ context.Context, request sandbox.Request) (string, er
 	}
 	uid := uuid.NewString()
 	s.sandboxes[name] = &made{
-		request: request, uid: uid, version: 1, state: sandbox.Asleep, created: time.Now(),
+		request: request, uid: uid, version: 1, state: sandbox.Asleep, created: time.Now(), size: s.sizes[request.Harness],
 		runner: s.Runners.Runner(name),
 	}
 	return uid, nil
@@ -181,10 +186,14 @@ func (s *Service) Atespace(atespace string) bool {
 }
 
 func (s *Service) seen(name string, m *made) sandbox.Sandbox {
-	return sandbox.Sandbox{
+	seen := sandbox.Sandbox{
 		Name: name, UID: m.uid, Version: m.version, LastAssignedGeneration: m.generation, Session: m.request.Session.String(),
 		State: m.state, Message: m.message, Created: m.created, Unstored: m.state == sandbox.Asleep && m.unstored,
 	}
+	if m.placed() {
+		seen.Worker = m.worker
+	}
+	return seen
 }
 
 // Resume wakes the sandbox up, unless it has crashed. If its worker has begun
@@ -212,9 +221,12 @@ func (s *Service) Resume(ctx context.Context, name string) (sandbox.Sandbox, err
 		m.state, m.message = sandbox.Crashed, "assigned worker is draining"
 		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrOperating)
 	case m.state == sandbox.Asleep:
-		if s.room > 0 && s.awake() >= s.room {
+		workers := s.occupied()
+		room := slices.IndexFunc(workers, func(w sandbox.Worker) bool { return w.Free.Holds(w.Takes(m.size)) })
+		if room < 0 {
 			return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrNoWorker)
 		}
+		m.worker = workers[room].Name
 		delete(s.draining, name)
 		m.version++
 		m.woken++
@@ -285,32 +297,57 @@ func (s *Service) Operate(name string, attempts int) {
 	s.change(name, func(m *made) { m.operating = attempts })
 }
 
-// Room makes the workers hold at most n sandboxes at once, or any number if n
-// is 0: a sandbox that wakes up beyond them finds no worker with room.
+// endless is more room than any test takes.
+const endless = 1 << 40
+
+// Room has one worker, which holds at most n sandboxes at once, or any number if
+// n is 0: a sandbox that wakes up beyond them finds no worker with room.
 func (s *Service) Room(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.room = n
+	if n == 0 {
+		n = endless
+	}
+	s.workers = []sandbox.Worker{{Name: "worker", Total: sandbox.Room{Sandboxes: int64(n), CPU: endless, Memory: endless}}}
 }
 
-func (s *Service) WorkerPlaces(context.Context, string) (int, error) {
+// Pool has a worker of each of the sizes, named worker-0 and so on.
+func (s *Service) Pool(sizes ...sandbox.Size) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.room == 0 {
-		return 1<<31 - 1, nil
+	s.workers = nil
+	for i, size := range sizes {
+		s.workers = append(s.workers, sandbox.Worker{
+			Name: fmt.Sprint("worker-", i), Total: sandbox.Room{Sandboxes: endless, CPU: size.CPU, Memory: size.Memory},
+		})
 	}
-	return s.room, nil
 }
 
-// awake counts the sandboxes that hold a place on a worker.
-func (s *Service) awake() int {
-	awake := 0
-	for _, m := range s.sandboxes {
-		if m.placed() {
-			awake++
+// Size sets the size of the sandboxes that are made for the harness from now on.
+func (s *Service) Size(harness string, size sandbox.Size) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sizes[harness] = size
+}
+
+func (s *Service) Workers(context.Context) ([]sandbox.Worker, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.occupied(), nil
+}
+
+// occupied returns the workers with what their sandboxes leave of them.
+func (s *Service) occupied() []sandbox.Worker {
+	workers := slices.Clone(s.workers)
+	for i, w := range workers {
+		workers[i].Free = w.Total
+		for _, m := range s.sandboxes {
+			if m.placed() && m.worker == w.Name {
+				workers[i].Free = workers[i].Free.Less(w.Takes(m.size))
+			}
 		}
 	}
-	return awake
+	return workers
 }
 
 // Suspend puts the sandbox to sleep, which cuts off the event streams of its
@@ -422,7 +459,7 @@ func (s *Service) Draining(context.Context, []string) ([]sandbox.Assignment, err
 	var assignments []sandbox.Assignment
 	for name := range s.draining {
 		if m := s.sandboxes[name]; m != nil && m.placed() {
-			assignments = append(assignments, sandbox.Assignment{Name: name, UID: m.uid})
+			assignments = append(assignments, sandbox.Assignment{Name: name, UID: m.uid, Worker: m.worker})
 		}
 	}
 	return assignments, nil

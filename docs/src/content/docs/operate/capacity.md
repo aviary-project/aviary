@@ -17,7 +17,8 @@ of the sandboxes.
 
 Each session runs one turn at a time. A turn waits for earlier turns in
 its session and for a worker with room. Aviary takes turns among senders
-and can put idle sandboxes to sleep to make room.
+and can put idle sandboxes to sleep to make room. A large sandbox can wait
+longer, since turns of smaller ones go ahead.
 
 [Limits](../reference/configuration.md#per-sender-limits) bound how many
 sessions one sender can have at work, and how many turns in the queue. A

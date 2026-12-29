@@ -144,25 +144,26 @@ order by sessions.id desc;
 update sessions set title = @title where id = @id;
 
 -- name: SetSandbox :execrows
-update sessions set sandbox = @name::text, sandbox_uid = @uid::text, sandbox_state = 'asleep'
+update sessions set sandbox = @name::text, sandbox_uid = @uid::text, sandbox_state = 'asleep',
+    sandbox_cpu = @cpu, sandbox_memory = @memory
 where id = @id and sandbox is null and ended_at is null;
 
 -- name: ClearSandbox :execrows
-update sessions set sandbox = null, sandbox_uid = null, sandbox_state = null,
-    sandbox_version = 0, sandbox_used_until = null, sandbox_sleep_lease_until = null
+update sessions set sandbox = null, sandbox_uid = null, sandbox_state = null, sandbox_version = 0,
+    sandbox_cpu = 0, sandbox_memory = 0, sandbox_worker = '', sandbox_used_until = null, sandbox_sleep_lease_until = null
 where sessions.id = @id and sandbox = @name::text and sandbox_uid = @uid::text
   and not exists (select 1 from turns where session_id = sessions.id and state = 'running' and ended_at is null);
 
 -- name: SetSandboxState :exec
 -- Even a wake that leaves the displayed state unchanged can supersede
 -- a suspension whose response is still in flight.
-update sessions set sandbox_state = @state::text, sandbox_version = @version::bigint
+update sessions set sandbox_state = @state::text, sandbox_version = @version::bigint, sandbox_worker = @worker
 where id = @id and sandbox_uid = @uid::text and sandbox_version < @version::bigint
   and sandbox_state <> 'lost';
 
 -- name: LoseSandbox :exec
 -- A deleted actor has no version to compare. Its UID cannot return.
-update sessions set sandbox_state = 'lost'
+update sessions set sandbox_state = 'lost', sandbox_worker = ''
 where id = @id and sandbox_uid = @uid::text and sandbox_state <> 'lost';
 
 -- name: CountSandboxes :many
@@ -1208,25 +1209,42 @@ select coalesce((select max_active_sessions from keys where principal_id = @prin
 select (count(distinct session_id) < @places::int or count(*) filter (where session_id = @session_id::uuid) > 0)::boolean
 from used_worker_places where principal_id = @principal_id::uuid;
 
--- name: StuckWorkerPlaces :one
--- Counts the places, a person's and all, that nothing frees by itself:
--- those of background work and of a person in a workspace, beside which
--- the session's next turn can run, and those of turns that hold up what
--- comes after them: the waiter's, one whose stop is unconfirmed, and one
--- that can be waiting for a turn it began. Also tells whether the target
--- has a place in which nothing holds up its next turn.
-with uses as (
+-- name: StuckWorkerPlaces :many
+-- Lists the sessions in places that nothing frees by itself: those of
+-- background work and of a person in a workspace, beside which the session's
+-- next turn can run, and those of turns that hold up what comes after them:
+-- the waiter's, one whose stop is unconfirmed, and one that can be waiting for
+-- a turn it began. Also lists the awaited ones: the target, and whoever runs
+-- what turns of an awaited one can be waiting for. A session goes on if it has
+-- a place in which nothing holds up its next turn.
+with recursive awaited(session_id) as (
+    select @target::uuid
+    union
+    select begun.session_id from awaited
+    join turns t on t.session_id = awaited.session_id and t.ended_at is null
+    join turns begun on begun.root_turn_id = coalesce(t.root_turn_id, t.id)
+        and begun.ended_at is null and begun.parent_turn_id = t.id
+), uses as (
     select p.session_id, p.principal_id, p.held_by, p.session_id = @waiter::uuid or exists (
         select from turns t where t.id = p.turn_id and (t.failure_reason is not null and t.control_deadline <= now()
             or exists (select from turns begun where begun.root_turn_id = coalesce(t.root_turn_id, t.id)
                        and begun.ended_at is null and begun.parent_turn_id = t.id))) as holds_up
     from used_worker_places p
+), held as (
+    select session_id, bool_or(held_by <> 'turn' or holds_up) as stuck, bool_and(not holds_up) as goes_on,
+           bool_or((held_by <> 'turn' or holds_up) and principal_id = @sender_id::uuid) as by_sender
+    from uses group by session_id
+), listed as (
+    select session_id from held where stuck union select session_id from awaited
 )
-select count(distinct session_id) filter (where (held_by <> 'turn' or holds_up)
-           and principal_id = @sender_id::uuid) as by_sender,
-       count(distinct session_id) filter (where held_by <> 'turn' or holds_up) as total,
-       coalesce(bool_and(not holds_up) filter (where session_id = @target::uuid), false)::boolean as target_goes_on
-from uses;
+select sessions.id, agents.harness, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker,
+       (sessions.id in (select session_id from awaited))::boolean as awaited,
+       coalesce(held.stuck, false)::boolean as stuck, coalesce(held.goes_on, false)::boolean as goes_on,
+       coalesce(held.by_sender, false)::boolean as by_sender
+from listed
+join sessions on sessions.id = listed.session_id
+join agents on agents.id = sessions.agent_id
+left join held on held.session_id = sessions.id;
 
 -- name: PlaceHolders :many
 -- Lists the sessions whose work holds the principal's places, and by what.
@@ -1345,7 +1363,7 @@ with used as materialized (
 ), eligible as (
     select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
            coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
-           spaces.atespace, next.since::timestamptz as queued_since, turns.created_at as sent_at, sessions.agent_id, agents.space_id,
+           sessions.sandbox_cpu, sessions.sandbox_memory, spaces.atespace, next.since::timestamptz as queued_since, turns.created_at as sent_at, sessions.agent_id, agents.space_id,
            turns.sender_id, coalesce(sessions.sandbox_state = 'awake', false) as awake,
            -- Dispatch skips a sender after a refusal. Try its reusable places first.
            row_number() over (
@@ -1379,7 +1397,8 @@ with used as materialized (
         order by t.dispatched_at desc limit 1
     ) recent on true
 )
-select turn_id, session_id, sender_id, agent_id, space_id, sent_at, harness, sandbox, sandbox_uid, sandbox_state, atespace, queued_since
+select turn_id, session_id, sender_id, agent_id, space_id, sent_at, harness, sandbox, sandbox_uid, sandbox_state,
+       sandbox_cpu, sandbox_memory, atespace, queued_since
 from ranked where position <= @max::int
 order by position, queued_since, turn_id;
 
@@ -1388,6 +1407,7 @@ order by position, queued_since, turn_id;
 -- Store.IdleSandboxes describes, the longest idle first; idle is in seconds.
 -- A session's oldest unfinished turn is the one that runs, if any does.
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox, coalesce(sessions.sandbox_uid, '') as sandbox_uid,
+       sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker,
        extract(epoch from now() - greatest(coalesce(oldest.waiting_since, last.ended_at, sessions.created_at),
                                            sessions.sandbox_used_until, workspace.until, work.ended_at))::float8 as idle
 from sessions
@@ -1492,7 +1512,7 @@ where turns.ended_at is null;
 -- name: FollowedTurn :one
 select sqlc.embed(turns), agents.id as agent_id, agents.harness,
        coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
-       sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, spaces.atespace,
+       sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_cpu, sessions.sandbox_memory, spaces.atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
        turn_messages.message
 from turns

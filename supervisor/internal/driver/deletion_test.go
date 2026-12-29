@@ -46,7 +46,7 @@ func (i *installation) sessionWithFiles(d *Driver) (store.Session, []uuid.UUID) 
 	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 		i.t.Fatal(err)
 	}
-	if ok, err := i.store.SetSandbox(ctx, session.ID, sandboxOf(session.ID), i.service.UID(sandboxOf(session.ID))); err != nil || !ok {
+	if ok, err := i.store.SetSandbox(ctx, session.ID, sandboxOf(session.ID), i.service.UID(sandboxOf(session.ID)), store.Size{}); err != nil || !ok {
 		i.t.Fatalf("set sandbox = %t, %v", ok, err)
 	}
 	ended, err := d.EndSession(ctx, session.ID)
@@ -148,7 +148,7 @@ func TestSessionDeletionLeavesAReplacementAlone(t *testing.T) {
 	if _, err := i.service.Create(ctx, req); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil || !ok {
+	if ok, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name), store.Size{}); err != nil || !ok {
 		t.Fatalf("set sandbox = %t, %v", ok, err)
 	}
 	if _, err := i.store.EndSession(ctx, session.ID, ""); err != nil {

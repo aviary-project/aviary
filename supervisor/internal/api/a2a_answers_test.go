@@ -52,7 +52,7 @@ func runningTurn(t *testing.T, ctx context.Context, st *store.Store) (store.Turn
 		t.Fatal(at, err)
 	}
 	grant := store.Grant{SessionID: session.ID, Sandbox: session.ID.String(), SandboxUID: uuid.NewString(), ExecutionID: uuid.New()}
-	if ok, err := st.SetSandbox(ctx, session.ID, grant.Sandbox, grant.SandboxUID); err != nil || !ok {
+	if ok, err := st.SetSandbox(ctx, session.ID, grant.Sandbox, grant.SandboxUID, store.Size{}); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	saved, err := st.FollowTurn(ctx, turn.ID)

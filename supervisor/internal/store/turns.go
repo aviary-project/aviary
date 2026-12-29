@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,9 +54,21 @@ type Submission struct {
 // limited sender. Zero is no limit.
 type Limits struct {
 	Queued, QueuedPerSender int
-	// Places are the sandboxes that the workers hold at once. Only a
-	// submission that another turn waits for is checked against them.
-	Places, PlacesPerSender int
+	// PlacesPerSender are how many sandboxes of a sender the workers hold at
+	// once, and Room reports whether they have room for that of the target when
+	// only the others are left. Only a submission that another turn waits for is
+	// checked against them, and it needs Room.
+	PlacesPerSender int
+	Room            func(target Occupant, others []Occupant) bool
+}
+
+// Occupant is a session as one that takes room on a worker.
+type Occupant struct {
+	Harness string
+	// Size is zero until the session has a sandbox.
+	Size Size
+	// Worker is empty unless the sandbox is awake.
+	Worker string
 }
 
 // A request can have this many delegated turns that have not ended, and go
@@ -289,16 +302,39 @@ func (s *Store) CanStart(ctx context.Context, sender, waiter, target uuid.UUID, 
 }
 
 // One place that is free, or is held by a turn that ends by itself, lets
-// the turns in the queue run one after the other. The place that a session
-// has already lets its own turns do so. None of them starts before a turn
-// of that session that waits for it has ended.
+// the turns in the queue run one after the other, if each has room there. The
+// place that a session has already lets its own turns do so. None of them starts
+// before a turn of that session that waits for it has ended.
 func canStart(ctx context.Context, queries *db.Queries, sender, waiter, target uuid.UUID, limits Limits) (bool, error) {
 	if waiter == target {
 		return false, nil
 	}
-	stuck, err := queries.StuckWorkerPlaces(ctx, db.StuckWorkerPlacesParams{SenderID: sender, Waiter: waiter, Target: target})
-	return stuck.TargetGoesOn || stuck.Total < int64(limits.Places) &&
-		(limits.PlacesPerSender == 0 || stuck.BySender < int64(limits.PlacesPerSender)), err
+	rows, err := queries.StuckWorkerPlaces(ctx, db.StuckWorkerPlacesParams{SenderID: sender, Waiter: waiter, Target: target})
+	if err != nil {
+		return false, err
+	}
+	var next, stuck []Occupant
+	own := 0
+	for _, row := range rows {
+		each := Occupant{Harness: row.Harness, Size: Size{row.SandboxCpu, row.SandboxMemory}, Worker: row.SandboxWorker}
+		// Any other that is stuck has a place, and what it waits for is awaited too.
+		if row.Awaited && !row.GoesOn && (row.ID == target || !row.Stuck) {
+			next = append(next, each)
+		}
+		if row.Stuck {
+			stuck = append(stuck, each)
+		}
+		if row.BySender {
+			own++
+		}
+	}
+	if len(next) == 0 {
+		return true, nil
+	}
+	if limits.PlacesPerSender > 0 && own >= limits.PlacesPerSender {
+		return false, nil
+	}
+	return !slices.ContainsFunc(next, func(one Occupant) bool { return !limits.Room(one, stuck) }), nil
 }
 
 // AgentTurn returns the turn of the agent, and its session. It does not publish a
@@ -464,6 +500,7 @@ type QueuedTurn struct {
 	Harness      string
 	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox, SandboxUID, SandboxState string
+	SandboxSize                       Size
 	// Atespace holds the sandboxes of the agent's space.
 	Atespace string
 	// QueuedSince is the later of the message and the end of earlier
@@ -486,7 +523,8 @@ func (s *Store) NextTurns(ctx context.Context, limit, anyones int) ([]QueuedTurn
 			Sender: row.SenderID, TurnID: row.TurnID, SessionID: row.SessionID, Harness: row.Harness,
 			Agent: row.AgentID, Space: row.SpaceID, SentAt: row.SentAt,
 			Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, SandboxState: row.SandboxState,
-			Atespace: row.Atespace, QueuedSince: row.QueuedSince,
+			SandboxSize: Size{row.SandboxCpu, row.SandboxMemory},
+			Atespace:    row.Atespace, QueuedSince: row.QueuedSince,
 		}
 	}
 	return turns, nil
@@ -592,6 +630,7 @@ type FollowedTurn struct {
 	Sandbox      string
 	SandboxUID   string
 	SandboxState string
+	SandboxSize  Size
 	// Atespace holds the sandboxes of the agent's space.
 	Atespace string
 	// Dispatched is how long ago the turn was dispatched.
@@ -629,6 +668,7 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount)),
 		Turn:       turn, AgentID: row.AgentID, Harness: row.Harness,
 		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
+		SandboxSize: Size{row.SandboxCpu, row.SandboxMemory},
 	}
 	if row.Sandbox != nil {
 		followed.Sandbox = *row.Sandbox

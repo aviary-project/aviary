@@ -111,7 +111,8 @@ type Sandbox struct {
 	// Unstored means that only its node has the snapshot that the sandbox
 	// sleeps with, which is not in object storage yet.
 	Unstored bool
-	// The node can retain a local snapshot after the worker lets go.
+	// The node can retain a local snapshot after the worker lets go. Worker is
+	// the name of its pod.
 	Node, Worker string
 	WorkerEpoch  int64
 }
@@ -185,14 +186,10 @@ type Settings struct {
 
 // Client manages the sandboxes of the sessions.
 type Client struct {
-	placesMu    sync.Mutex
-	pool        workerPool
-	placesErr   error
-	placesUntil time.Time
-	settings    Settings
-	conn        *grpc.ClientConn
-	control     ateapi.ControlClient
-	router      *http.Client
+	settings Settings
+	conn     *grpc.ClientConn
+	control  ateapi.ControlClient
+	router   *http.Client
 	// templates are the harnesses' actor templates, by harness.
 	templates map[string]*ateapi.ActorTemplate
 
@@ -310,8 +307,8 @@ func AtespaceOf(id string) string {
 // templates, so the name carries a hash of the definition, and a harness
 // that the installation changes gets a new template.
 func (c *Client) template(name string, harness Harness) (*ateapi.ActorTemplate, error) {
-	cpu, memory := harness.Resources.Limits.Cpu(), harness.Resources.Limits.Memory()
-	if cpu.IsZero() || memory.IsZero() {
+	size := harness.Size()
+	if size.CPU == 0 || size.Memory == 0 {
 		return nil, fmt.Errorf("harness %s needs limits of cpu and memory", name)
 	}
 	if c.settings.Runner == "" {
@@ -349,7 +346,7 @@ func (c *Client) template(name string, harness Harness) (*ateapi.ActorTemplate, 
 				TrustBundle: &ateapi.TrustBundleDataSource{Names: []string{"system-roots.ate.dev", "egress-mitm.ate.dev"}, Path: "ca.pem"},
 			}}}},
 		},
-		Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: cpu.MilliValue(), MemoryBytes: memory.Value()}},
+		Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: size.CPU, MemoryBytes: size.Memory}},
 		// Snapshots that keep the processes and their memory let a turn that
 		// was running go on when the sandbox wakes. Substrate may capture
 		// less, as under memory pressure.
@@ -560,7 +557,7 @@ func (c *Client) summary(actor *ateapi.Actor) Sandbox {
 		Session: strings.TrimPrefix(metadata.GetName(), prefix), Created: metadata.GetCreateTime().AsTime(),
 		LastAssignedGeneration: status.GetLastAssignedGeneration(),
 		Node:                   status.GetAssignedNode(),
-		Worker:                 assignment.GetWorker().GetName(),
+		Worker:                 assignment.GetWorkerPod(),
 		WorkerEpoch:            assignment.GetWorkerEpoch(),
 	}
 	switch state := status.GetState(); {
@@ -734,100 +731,6 @@ type Assignment struct {
 	Name, UID, Worker string
 }
 
-type workerPool struct {
-	places int
-	fits   map[string]bool
-}
-
-// WorkerPlaces counts the whole pool, including occupied places. For a
-// new sandbox it returns zero if no worker can run the requested harness.
-// Pass an empty name for existing sandboxes, whose limits may differ.
-func (c *Client) WorkerPlaces(ctx context.Context, harness string) (int, error) {
-	c.placesMu.Lock()
-	defer c.placesMu.Unlock()
-	if time.Now().After(c.placesUntil) {
-		read, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		pool, err := c.countPlaces(read)
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
-		}
-		c.pool, c.placesErr = pool, err
-		c.placesUntil = time.Now().Add(time.Second)
-	}
-	if c.templates[harness] != nil && !c.pool.fits[harness] {
-		return 0, c.placesErr
-	}
-	return c.pool.places, c.placesErr
-}
-
-func (c *Client) countPlaces(ctx context.Context) (workerPool, error) {
-	pool := workerPool{fits: make(map[string]bool)}
-	var page string
-	for {
-		listed, err := c.control.ListWorkers(ctx, &ateapi.ListWorkersRequest{Options: &ateapi.ListOptions{PageSize: pageSize, PageToken: page}})
-		if err != nil {
-			return workerPool{}, err
-		}
-		for _, worker := range listed.GetWorkers() {
-			c.countWorker(worker, &pool)
-		}
-		if page = listed.GetNextPageToken(); page == "" {
-			return pool, nil
-		}
-	}
-}
-
-func (c *Client) countWorker(worker *ateapi.Worker, pool *workerPool) {
-	status := worker.GetStatus()
-	if status.GetState() != ateapi.WorkerState_WORKER_STATE_ACTIVE {
-		return
-	}
-	for key, value := range c.settings.Pool {
-		if label, ok := worker.GetLabels()[key]; !ok || label != value {
-			return
-		}
-	}
-	classes := status.GetSandboxClasses()
-	if status.GetRegisteredEpoch() == 0 || len(classes) == 0 || classes[0].GetSandboxClass() == "" {
-		return
-	}
-	overhead := classes[0].GetDefaultRuntime().GetActorOverhead()
-	capacity := status.GetCapacity()
-	// Use the most restrictive harness that fits on this worker.
-	var places int64
-	for name, template := range c.templates {
-		n := sandboxCount(capacity, overhead, template.GetResources().GetLimits())
-		if n <= 0 {
-			continue
-		}
-		pool.fits[name] = true
-		if places == 0 || n < places {
-			places = n
-		}
-	}
-	pool.places += int(places)
-}
-
-func sandboxCount(capacity *ateapi.WorkerResources, overhead *ateapi.RuntimeOverhead, limits *ateapi.Resources) int64 {
-	n := int64(capacity.GetActors())
-	if cpu := capacity.GetCpuMillicores(); cpu > 0 {
-		n = min(n, cpu/limits.GetCpuMillicores())
-	}
-	if memory := capacity.GetMemoryBytes(); memory > 0 {
-		// Substrate charges a fixed overhead plus a rate per GiB.
-		// The rate is at most one GiB. Split before multiplying.
-		const gib = 1 << 30
-		size, rate := limits.GetMemoryBytes(), overhead.GetMemoryBytesPerGib()
-		extra := size/gib*rate + (size%gib)*rate/gib
-		if size > memory-overhead.GetMemoryBytes()-extra {
-			return 0
-		}
-		n = min(n, memory/(size+overhead.GetMemoryBytes()+extra))
-	}
-	return n
-}
-
 // Draining returns the sandboxes in the atespaces that run on workers that are
 // going away. Each is to be put to sleep, durably, before its worker goes.
 func (c *Client) Draining(ctx context.Context, atespaces []string) ([]Assignment, error) {
@@ -842,7 +745,7 @@ func (c *Client) Draining(ctx context.Context, atespaces []string) ([]Assignment
 			if worker.GetStatus().GetState() != ateapi.WorkerState_WORKER_STATE_DRAINING {
 				continue
 			}
-			hosted, err := c.hosted(ctx, worker.GetMetadata().GetName(), atespaces)
+			hosted, err := c.hosted(ctx, worker, atespaces)
 			if err != nil {
 				return nil, err
 			}
@@ -854,13 +757,13 @@ func (c *Client) Draining(ctx context.Context, atespaces []string) ([]Assignment
 	}
 }
 
-// hosted returns the sandboxes in the atespaces that the named worker hosts.
-func (c *Client) hosted(ctx context.Context, worker string, atespaces []string) ([]Assignment, error) {
+// hosted returns the sandboxes in the atespaces that the worker hosts.
+func (c *Client) hosted(ctx context.Context, worker *ateapi.Worker, atespaces []string) ([]Assignment, error) {
 	var assignments []Assignment
 	page := ""
 	for {
 		listed, err := c.control.ListWorkerActorAssignments(ctx, &ateapi.ListWorkerActorAssignmentsRequest{
-			Worker: &ateapi.ObjectRef{Name: worker}, Options: &ateapi.ListOptions{PageSize: pageSize, PageToken: page},
+			Worker: &ateapi.ObjectRef{Name: worker.GetMetadata().GetName()}, Options: &ateapi.ListOptions{PageSize: pageSize, PageToken: page},
 		})
 		if err != nil {
 			return nil, err
@@ -871,7 +774,7 @@ func (c *Client) hosted(ctx context.Context, worker string, atespaces []string) 
 				// Substrate names the assignment after the actor UID.
 				assignments = append(assignments, Assignment{
 					Name: actor.GetAtespace() + "/" + actor.GetName(),
-					UID:  assigned.GetMetadata().GetName(), Worker: worker,
+					UID:  assigned.GetMetadata().GetName(), Worker: worker.GetWorkerPod(),
 				})
 			}
 		}

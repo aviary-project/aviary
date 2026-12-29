@@ -176,7 +176,7 @@ func TestDelegationAfterWaiting(t *testing.T) {
 	_, blocked := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
 		_, _, _, err := st.Submit(t.Context(), uuid.New(), store.Submission{
 			AgentID: caller.AgentID, Sender: store.Principal{ID: alice}, Delegation: caller.Delegate(), Waiter: caller.SessionID,
-		}, store.Limits{Places: 2, PlacesPerSender: 2})
+		}, store.Limits{Room: roomFor(2), PlacesPerSender: 2})
 		return err
 	})
 	// Bob's turn, in the other place, begins one that it can be waiting for.

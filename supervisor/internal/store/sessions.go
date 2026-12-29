@@ -491,12 +491,16 @@ func (s *Store) changeSessionMcpServers(ctx context.Context, sessionID uuid.UUID
 	return tx.Commit(ctx)
 }
 
+// Size is what a sandbox may use of a worker: CPU in thousandths of a core, and
+// Memory in bytes.
+type Size struct{ CPU, Memory int64 }
+
 // SetSandbox attaches a newly created actor only to a session without one.
-func (s *Store) SetSandbox(ctx context.Context, sessionID uuid.UUID, name, uid string) (bool, error) {
+func (s *Store) SetSandbox(ctx context.Context, sessionID uuid.UUID, name, uid string, size Size) (bool, error) {
 	if name == "" || uid == "" {
 		return false, ErrChanged
 	}
-	changed, err := s.queries.SetSandbox(ctx, db.SetSandboxParams{ID: sessionID, Name: name, Uid: uid})
+	changed, err := s.queries.SetSandbox(ctx, db.SetSandboxParams{ID: sessionID, Name: name, Uid: uid, Cpu: size.CPU, Memory: size.Memory})
 	return changed == 1, err
 }
 
@@ -522,11 +526,12 @@ func (s *Store) ClearSandbox(ctx context.Context, sessionID uuid.UUID, name, uid
 }
 
 // SetSandboxState records observations in Substrate's version order within a UID.
-func (s *Store) SetSandboxState(ctx context.Context, sessionID uuid.UUID, uid string, version int64, state string) error {
+// The worker is the one that has the sandbox while it is awake.
+func (s *Store) SetSandboxState(ctx context.Context, sessionID uuid.UUID, uid string, version int64, state, worker string) error {
 	if version <= 0 || (state != SandboxAwake && state != SandboxAsleep) {
 		return ErrChanged
 	}
-	return s.queries.SetSandboxState(ctx, db.SetSandboxStateParams{ID: sessionID, Uid: uid, Version: version, State: state})
+	return s.queries.SetSandboxState(ctx, db.SetSandboxStateParams{ID: sessionID, Uid: uid, Version: version, State: state, Worker: worker})
 }
 
 func (s *Store) LoseSandbox(ctx context.Context, sessionID uuid.UUID, uid string) error {
@@ -600,6 +605,8 @@ func (s *Store) SandboxCounts(ctx context.Context) (map[string]int, error) {
 type IdleSandbox struct {
 	SessionID           uuid.UUID
 	Sandbox, SandboxUID string
+	Size                Size
+	Worker              string
 	// Idle is how long ago the session's last turn ended, or its running
 	// turn began to wait for a person, or its sandbox's use ended, whichever
 	// is latest.
@@ -629,7 +636,10 @@ func (s *Store) idleSandboxes(ctx context.Context, limit int, pressure bool, sen
 	}
 	idle := make([]IdleSandbox, len(rows))
 	for i, row := range rows {
-		idle[i] = IdleSandbox{SessionID: row.ID, Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, Idle: seconds(row.Idle)}
+		idle[i] = IdleSandbox{
+			SessionID: row.ID, Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, Idle: seconds(row.Idle),
+			Size: Size{row.SandboxCpu, row.SandboxMemory}, Worker: row.SandboxWorker,
+		}
 	}
 	return idle, nil
 }
@@ -645,7 +655,7 @@ func sessionsFrom(rows []db.Session) []Session {
 func sessionFrom(row db.Session) Session {
 	session := Session{
 		ID: row.ID, AgentID: row.AgentID, Title: row.Title, CreatedAt: row.CreatedAt, ActiveAt: row.ActiveAt, EndedAt: row.EndedAt,
-		Owner: row.OwnerID,
+		Owner: row.OwnerID, SandboxSize: Size{row.SandboxCpu, row.SandboxMemory},
 		Usage: Usage{
 			TotalTokens: row.TotalTokens, InputTokens: row.InputTokens, OutputTokens: row.OutputTokens,
 			ThoughtTokens: row.ThoughtTokens, CachedReadTokens: row.CachedReadTokens, CachedWriteTokens: row.CachedWriteTokens,

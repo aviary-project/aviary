@@ -362,7 +362,7 @@ func TestWakingAfterAStoppedTurn(t *testing.T) {
 		t.Run("message that is stopped as well, sandbox recorded "+recorded, func(t *testing.T) {
 			i, driver, session, _, given := stopped(t)
 			if seen := i.sessionOf(session.ID); seen.SandboxState != recorded {
-				if err := i.store.SetSandboxState(ctx, session.ID, seen.SandboxUID, seen.SandboxVersion+1, recorded); err != nil {
+				if err := i.store.SetSandboxState(ctx, session.ID, seen.SandboxUID, seen.SandboxVersion+1, recorded, ""); err != nil {
 					t.Fatal(err)
 				}
 			}

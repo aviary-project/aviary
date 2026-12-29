@@ -212,10 +212,10 @@ func (s supervisor) end(id uuid.UUID, outcome store.Outcome) store.Turn {
 func (s supervisor) sandbox(session uuid.UUID, name, state string) {
 	s.t.Helper()
 	uid := uuid.NewString()
-	if set, err := s.SetSandbox(ctx, session, name, uid); err != nil || !set {
+	if set, err := s.SetSandbox(ctx, session, name, uid, store.Size{}); err != nil || !set {
 		s.t.Fatalf("SetSandbox = %t, %v", set, err)
 	}
-	if err := s.SetSandboxState(ctx, session, uid, 1, state); err != nil {
+	if err := s.SetSandboxState(ctx, session, uid, 1, state, ""); err != nil {
 		s.t.Fatal(err)
 	}
 }

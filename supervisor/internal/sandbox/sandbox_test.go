@@ -266,7 +266,7 @@ func (c *control) ListWorkers(context.Context, *ateapi.ListWorkersRequest) (*ate
 		if c.draining[name] {
 			state = ateapi.WorkerState_WORKER_STATE_DRAINING
 		}
-		listed.Workers = append(listed.Workers, &ateapi.Worker{Metadata: &ateapi.ResourceMetadata{Name: name}, Status: &ateapi.WorkerStatus{State: state}})
+		listed.Workers = append(listed.Workers, &ateapi.Worker{Metadata: &ateapi.ResourceMetadata{Name: "uid-" + name}, WorkerPod: name, Status: &ateapi.WorkerStatus{State: state}})
 	}
 	return listed, nil
 }
@@ -275,7 +275,7 @@ func (c *control) ListWorkerActorAssignments(_ context.Context, request *ateapi.
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	listed := &ateapi.ListWorkerActorAssignmentsResponse{}
-	for _, actor := range c.workers[request.GetWorker().GetName()] {
+	for _, actor := range c.workers[strings.TrimPrefix(request.GetWorker().GetName(), "uid-")] {
 		listed.ActorAssignments = append(listed.ActorAssignments, &ateapi.ActorAssignment{Actor: actor, Metadata: &ateapi.ResourceMetadata{Name: "uid-" + actor.GetName()}})
 	}
 	return listed, nil
@@ -717,7 +717,7 @@ func TestSandboxSnapshotObservations(t *testing.T) {
 	actor := api.actors[name]
 	actor.Status = &ateapi.ActorStatus{
 		State: ateapi.ActorState_ACTOR_STATE_RUNNING, LastAssignedGeneration: 9, AssignedNode: "node-a",
-		WorkerAssignment: &ateapi.WorkerAssignment{Worker: &ateapi.ObjectRef{Name: "worker-a"}, WorkerEpoch: 4},
+		WorkerAssignment: &ateapi.WorkerAssignment{Worker: &ateapi.ObjectRef{Name: "uid-of-a"}, WorkerPod: "worker-a", WorkerEpoch: 4},
 		Snapshots: []*ateapi.Snapshot{
 			{Uuid: "pending", Generation: 7, Fidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS},
 			{Uuid: "stored", Generation: 3, Fidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
@@ -755,84 +755,59 @@ func TestSandboxSnapshotObservations(t *testing.T) {
 type workerList struct {
 	ateapi.ControlClient
 	workers []*ateapi.Worker
-	calls   int
-	cancel  context.CancelFunc
 }
 
-func (l *workerList) ListWorkers(ctx context.Context, _ *ateapi.ListWorkersRequest, _ ...grpc.CallOption) (*ateapi.ListWorkersResponse, error) {
-	l.calls++
-	if l.cancel != nil {
-		l.cancel()
-		l.cancel = nil
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+func (l workerList) ListWorkers(context.Context, *ateapi.ListWorkersRequest, ...grpc.CallOption) (*ateapi.ListWorkersResponse, error) {
 	return &ateapi.ListWorkersResponse{Workers: l.workers}, nil
 }
 
-func TestWorkerPlacesAfterCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	list := &workerList{cancel: cancel}
-	c := &Client{control: list}
-	if _, err := c.WorkerPlaces(ctx, ""); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled worker lookup: %v", err)
-	}
-	if _, err := c.WorkerPlaces(t.Context(), ""); err != nil {
-		t.Fatalf("another caller inherited the cancellation: %v", err)
-	}
-}
-
-func TestWorkerPlaces(t *testing.T) {
+// A worker has the room that Substrate would find: what its capacity leaves
+// beside its sandboxes, of which each takes what its runtime needs as well.
+func TestWorkers(t *testing.T) {
 	const gib = 1 << 30
-	settings := Settings{Pool: map[string]string{"pool": "ours"}}
-	templates := map[string]*ateapi.ActorTemplate{
-		"small": {Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: 500, MemoryBytes: gib}}},
-		"large": {Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: 2000, MemoryBytes: 2 * gib}}},
-	}
-	cap := &ateapi.WorkerResources{Actors: 20, CpuMillicores: 8100, MemoryBytes: 16 * gib}
+	small, large := Size{CPU: 500, Memory: gib}, Size{CPU: 2000, Memory: 2 * gib}
+	capacity := &ateapi.WorkerResources{Actors: 20, CpuMillicores: 8100, MemoryBytes: 16 * gib}
+	used := &ateapi.WorkerResources{}
 	runtime := &ateapi.WorkerSandboxRuntime{}
-	status := &ateapi.WorkerStatus{State: ateapi.WorkerState_WORKER_STATE_ACTIVE, RegisteredEpoch: 1, Capacity: cap,
+	status := &ateapi.WorkerStatus{State: ateapi.WorkerState_WORKER_STATE_ACTIVE, RegisteredEpoch: 1, Capacity: capacity, Allocated: used,
 		SandboxClasses: []*ateapi.WorkerSandboxClass{{SandboxClass: "gvisor", DefaultRuntime: runtime}}}
-	worker := &ateapi.Worker{Labels: map[string]string{"pool": "ours"}, Status: status}
-	check := func(total, large int, others ...*ateapi.Worker) {
+	worker := &ateapi.Worker{Metadata: &ateapi.ResourceMetadata{Name: "uid-of-a"}, WorkerPod: "worker-a", Labels: map[string]string{"pool": "ours"}, Status: status}
+	c := &Client{settings: Settings{Pool: map[string]string{"pool": "ours"}}, control: workerList{workers: []*ateapi.Worker{worker}}}
+	check := func(why string, wantSmall, wantLarge int) {
 		t.Helper()
-		list := &workerList{workers: append([]*ateapi.Worker{worker}, others...)}
-		c := &Client{settings: settings, templates: templates, control: list}
-		for harness, want := range map[string]int{"": total, "small": total, "large": large} {
-			if n, err := c.WorkerPlaces(t.Context(), harness); err != nil || n != want {
-				t.Fatalf("places for %q = %d, %v, want %d", harness, n, err, want)
+		workers, err := c.Workers(t.Context())
+		if err != nil || len(workers) != 1 || workers[0].Name != "worker-a" {
+			t.Fatalf("%s: workers = %+v, %v", why, workers, err)
+		}
+		for size, want := range map[Size]int{small: wantSmall, large: wantLarge} {
+			n, free := 0, workers[0].Free
+			for takes := workers[0].Takes(size); free.Holds(takes); n++ {
+				free = free.Less(takes)
+			}
+			if n != want {
+				t.Errorf("%s: room for %d of %+v, want %d", why, n, size, want)
 			}
 		}
-		if list.calls != 1 {
-			t.Fatalf("got %d worker lookups, want one shared lookup", list.calls)
+	}
+	check("bound by CPU, or memory", 16, 4)
+	used.Actors, used.CpuMillicores, used.MemoryBytes = 2, 4000, 10*gib
+	check("beside others", 6, 2)
+	runtime.ActorOverhead = &ateapi.RuntimeOverhead{MemoryBytes: gib / 2, MemoryBytesPerGib: gib / 4}
+	check("with what the runtime needs", 3, 2)
+	capacity.Actors = 3
+	check("bound by the number of sandboxes", 1, 1)
+	capacity.MemoryBytes = 8 * gib
+	check("with less than is used", 0, 0)
+
+	for why, change := range map[string]func(){
+		"of another pool": func() { worker.Labels["pool"] = "other" },
+		"not registered":  func() { worker.Labels["pool"], status.RegisteredEpoch = "ours", 0 },
+		"that goes away":  func() { status.RegisteredEpoch, status.State = 2, ateapi.WorkerState_WORKER_STATE_DRAINING },
+	} {
+		worker.Labels["pool"], status.RegisteredEpoch, status.State = "ours", 1, ateapi.WorkerState_WORKER_STATE_ACTIVE
+		change()
+		if workers, err := c.Workers(t.Context()); err != nil || len(workers) != 0 {
+			t.Errorf("a worker %s takes sandboxes: %+v, %v", why, workers, err)
 		}
 	}
-	check(4, 4)
-	cap.MemoryBytes = 6 * gib
-	check(3, 3)
-	runtime.ActorOverhead = &ateapi.RuntimeOverhead{MemoryBytes: gib / 2, MemoryBytesPerGib: gib / 4}
-	check(2, 2)
-	cap.MemoryBytes = 2 * gib
-	check(1, 0)
-	smaller := proto.CloneOf(worker)
-	cap.MemoryBytes = 6 * gib
-	check(3, 3, smaller)
-	cap.CpuMillicores = 1500
-	check(3, 0)
-	cap.CpuMillicores = 8100
-	cap.Actors = 1
-	check(1, 1)
-	cap.MemoryBytes = gib
-	check(0, 0)
-	cap.MemoryBytes = 0
-	worker.Labels["pool"] = "other"
-	check(0, 0)
-	worker.Labels["pool"] = "ours"
-	status.RegisteredEpoch = 0
-	check(0, 0)
-	status.RegisteredEpoch = 2
-	status.State = ateapi.WorkerState_WORKER_STATE_DRAINING
-	check(0, 0)
 }

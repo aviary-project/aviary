@@ -92,9 +92,10 @@ func testConfig() Config {
 
 // dispatch runs a single pass synchronously, without the background loops.
 func (d *Driver) dispatch(ctx context.Context) {
-	for _, turn := range d.dispatchAwake(ctx, uuid.Nil) {
-		if !d.placeAndDispatch(ctx, turn) {
-			return
+	for waiting := d.dispatchAwake(ctx, uuid.Nil); len(waiting) > 0; {
+		refused := d.placeAndDispatch(ctx, waiting[0])
+		if waiting = waiting[1:]; refused != nil {
+			waiting = slices.DeleteFunc(waiting, refused)
 		}
 	}
 }
@@ -1143,7 +1144,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil {
+	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name), store.Size{}); err != nil {
 		t.Fatal(err)
 	}
 	recorded := func(after, state string) {
@@ -1188,7 +1189,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := i.store.SetSandboxState(ctx, session.ID, seen.UID, seen.Version, store.SandboxAsleep); err != nil {
+	if err := i.store.SetSandboxState(ctx, session.ID, seen.UID, seen.Version, store.SandboxAsleep, ""); err != nil {
 		t.Fatal(err)
 	}
 	New(i.config, sandboxListing{Service: i.service, listed: []sandbox.Sandbox{listed}}, i.store, i.events, metrics.New(nil)).look(ctx)
@@ -1263,7 +1264,7 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 		}
 	}
 	create()
-	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil {
+	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name), store.Size{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1289,7 +1290,7 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 		t.Fatal(err)
 	}
 	create()
-	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil {
+	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name), store.Size{}); err != nil {
 		t.Fatal(err)
 	}
 	driver.look(ctx)
@@ -1349,7 +1350,7 @@ func TestTheSandboxOfASessionThatHasEndedIsDeleted(t *testing.T) {
 		if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := i.store.SetSandbox(ctx, session.ID, sandboxOf(session.ID), i.service.UID(sandboxOf(session.ID))); err != nil {
+		if _, err := i.store.SetSandbox(ctx, session.ID, sandboxOf(session.ID), i.service.UID(sandboxOf(session.ID)), store.Size{}); err != nil {
 			t.Fatal(err)
 		}
 		return session, sandboxOf(session.ID)

@@ -772,7 +772,7 @@ func TestLateSandboxCleanupRespectsAdoption(t *testing.T) {
 		}
 	}
 	queue("adopted")
-	if ok, err := st.SetSandbox(ctx, id, "actor", "adopted"); err != nil || !ok {
+	if ok, err := st.SetSandbox(ctx, id, "actor", "adopted", store.Size{}); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if _, err := st.EndSession(ctx, id, ""); err != nil {
@@ -957,16 +957,16 @@ func TestSandboxes(t *testing.T) {
 	st := open(t)
 	session := st.session()
 	// SetSandbox changes the sandbox only from what the caller read.
-	if set, err := st.SetSandbox(ctx, session, "one", "uid-1"); err != nil || !set {
+	if set, err := st.SetSandbox(ctx, session, "one", "uid-1", store.Size{}); err != nil || !set {
 		t.Fatalf("SetSandbox = %t, %v", set, err)
 	}
-	if set, err := st.SetSandbox(ctx, session, "two", "uid-2"); err != nil || set {
+	if set, err := st.SetSandbox(ctx, session, "two", "uid-2", store.Size{}); err != nil || set {
 		t.Errorf("SetSandbox from a sandbox that the session does not have = %t, %v, want no change", set, err)
 	}
 	if kept, err := st.Session(ctx, session); err != nil || kept.Sandbox != "one" || kept.SandboxState != store.SandboxAsleep {
 		t.Errorf("Session = %+v, %v, want the sandbox one, asleep", kept, err)
 	}
-	if err := st.SetSandboxState(ctx, session, "uid-1", 1, store.SandboxAwake); err != nil {
+	if err := st.SetSandboxState(ctx, session, "uid-1", 1, store.SandboxAwake, ""); err != nil {
 		t.Fatal(err)
 	}
 	// The state of a sandbox that the session no longer has is not recorded.
@@ -1026,7 +1026,7 @@ func TestSandboxObservationOrder(t *testing.T) {
 	}
 	save := func(uid string, version int64, state string) {
 		t.Helper()
-		if err := st.SetSandboxState(ctx, id, uid, version, state); err != nil {
+		if err := st.SetSandboxState(ctx, id, uid, version, state, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1050,7 +1050,7 @@ func TestSandboxObservationOrder(t *testing.T) {
 	if ok, err := st.ClearSandbox(ctx, id, "same", uid); err != nil || !ok {
 		t.Fatalf("clear: %t %v", ok, err)
 	}
-	if ok, err := st.SetSandbox(ctx, id, "same", "new"); err != nil || !ok {
+	if ok, err := st.SetSandbox(ctx, id, "same", "new", store.Size{}); err != nil || !ok {
 		t.Fatalf("replace: %t %v", ok, err)
 	}
 	save("new", 1, store.SandboxAwake)

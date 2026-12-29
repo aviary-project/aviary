@@ -29,7 +29,8 @@ const (
 	recheck = 5 * time.Second
 	// nextTurns bounds each of the two groups read for dispatch.
 	nextTurns = 1000
-	// lulled caps idle suspensions per sweep.
+	// lulled caps how many idle sandboxes are read at once, to put them to
+	// sleep.
 	lulled = 1000
 	// sleeping is how long a sandbox has to go to sleep before the next one is
 	// put to sleep beside it: one whose node hangs does not.
@@ -55,7 +56,7 @@ const (
 // Sandboxes manages the sandbox of each session. It is implemented by
 // *sandbox.Client.
 type Sandboxes interface {
-	WorkerPlaces(ctx context.Context, harness string) (int, error)
+	Workers(ctx context.Context) ([]sandbox.Worker, error)
 	Create(ctx context.Context, request sandbox.Request) (string, error)
 	SetEgress(ctx context.Context, name string, egress sandbox.Egress) error
 	Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error)
@@ -251,12 +252,13 @@ func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, e
 	if err != nil {
 		return store.Turn{}, err
 	}
-	limits := store.Limits{Queued: d.config.MaxQueuedTurns, QueuedPerSender: d.config.MaxQueuedTurnsPerSender}
+	var limits store.Limits
 	if in.Waiter != uuid.Nil {
-		if limits.Places, limits.PlacesPerSender, err = d.places(ctx, in.Sender.ID, ""); err != nil {
+		if limits, err = d.limitsOfWait(ctx, in.Sender.ID); err != nil {
 			return store.Turn{}, err
 		}
 	}
+	limits.Queued, limits.QueuedPerSender = d.config.MaxQueuedTurns, d.config.MaxQueuedTurnsPerSender
 	_, turn, queued, err := d.store.Submit(ctx, id, in, limits)
 	if err != nil {
 		return store.Turn{}, err
