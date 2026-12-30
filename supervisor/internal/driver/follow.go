@@ -90,13 +90,13 @@ func (d *Driver) run(ctx context.Context, f *follower) {
 }
 
 type connection struct {
-	recording   *turnRecorder
-	runner      *sandbox.Runner
-	stream      stream
-	parked      bool
-	sleepExpiry time.Time
-	retry       time.Time
-	backoff     time.Duration
+	recording     *turnRecorder
+	runner        *sandbox.Runner
+	stream        stream
+	parked        bool
+	reservedUntil time.Time
+	retry         time.Time
+	backoff       time.Duration
 	// stallsAt is when to ask the runner again for how long the turn has gone
 	// without progress, or zero without a limit.
 	stallsAt     time.Time
@@ -115,7 +115,7 @@ func (c *connection) disconnect() {
 	c.recording = nil
 	c.runner = nil
 	c.parked = false
-	c.sleepExpiry = time.Time{}
+	c.reservedUntil = time.Time{}
 	c.stallsAt = time.Time{}
 	c.next = sandbox.Event{}
 	c.outputs = nil

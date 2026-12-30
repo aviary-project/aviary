@@ -443,7 +443,7 @@ func TestReadDuringWake(t *testing.T) {
 			t.Fatalf("reserve sleep: %v, %v", until, err)
 		}
 		slept = append(slept, func() {
-			if _, err := s.store.EndSandboxSleep(t.Context(), id, uid, until); err != nil {
+			if _, err := s.store.EndReservation(t.Context(), id, uid, until); err != nil {
 				t.Error(err)
 			}
 		})

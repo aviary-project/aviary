@@ -133,7 +133,7 @@ func TestSupervisorReleasesSleepBeforeShutdown(t *testing.T) {
 	}
 	ready, err := s.store.UseSandbox(t.Context(), uuid.MustParse(session), i.service.UID(name), 0)
 	if err != nil || !ready {
-		t.Fatalf("sleep reservation left behind: %v, %v", ready, err)
+		t.Fatalf("reservation left behind: %v, %v", ready, err)
 	}
 }
 

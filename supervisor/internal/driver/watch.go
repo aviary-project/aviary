@@ -280,7 +280,7 @@ func (c *connection) plan(r *run, config Config, now time.Time) (action, time.Ti
 	case c.recording != nil && !c.recording.caughtUp():
 		return waitForInput, sooner(sooner(at, overdue), c.recording.flushAt)
 	case !r.cancelled() && r.turn.Clock.Replay.Through == 0 &&
-		(c.input || due(now, c.sleepExpiry) || c.recording != nil && c.recording.requestsChanged):
+		(c.input || due(now, c.reservedUntil) || c.recording != nil && c.recording.requestsChanged):
 		return readInput, at
 	case c.runner == nil && !c.parked:
 		return attachRunner, at
@@ -297,7 +297,7 @@ func (c *connection) plan(r *run, config Config, now time.Time) (action, time.Ti
 		at = sooner(sooner(at, overdue), c.recording.flushAt)
 	}
 	if !r.cancelled() {
-		at = sooner(sooner(at, c.sleepExpiry), c.stallsAt)
+		at = sooner(sooner(at, c.reservedUntil), c.stallsAt)
 	}
 	return waitForInput, at
 }

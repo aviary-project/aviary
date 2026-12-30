@@ -148,7 +148,7 @@ func TestAnswerDuringSleepRelease(t *testing.T) {
 	var next store.SessionHead
 	_, released := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
 		var err error
-		next, err = st.EndSandboxSleep(t.Context(), turn.SessionID, turn.SandboxUID, until)
+		next, err = st.EndReservation(t.Context(), turn.SessionID, turn.SandboxUID, until)
 		return err
 	})
 	check, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -157,7 +157,7 @@ func TestAnswerDuringSleepRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	input, err := st.ReadTurnInput(check, saved, turn.ExecutionID)
-	if err != nil || input.SleepRemaining <= 0 || len(input.Requests) != 1 || !input.Requests[0].Pending() || time.Since(input.Answered) > time.Minute {
+	if err != nil || input.ReservedFor <= 0 || len(input.Requests) != 1 || !input.Requests[0].Pending() || time.Since(input.Answered) > time.Minute {
 		t.Fatal("expected a held answer", input, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

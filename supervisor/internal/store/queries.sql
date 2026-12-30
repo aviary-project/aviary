@@ -178,7 +178,7 @@ from said, named;
 
 -- name: HoldsSandbox :one
 -- Tells whether the reservation of the session's sandbox that ends then still goes on.
-select exists (select from sessions where id = @id and sandbox_sleep_lease_until = @until::timestamptz
+select exists (select from sessions where id = @id and sandbox_reserved_until = @until::timestamptz
                and @until > clock_timestamp())::boolean;
 
 -- name: CopyFiles :many
@@ -371,7 +371,7 @@ where sessions.id = @id;
 -- name: ClearSandbox :execrows
 update sessions set sandbox = null, sandbox_uid = null, sandbox_state = null, sandbox_version = 0,
     sandbox_definition = '', sandbox_cpu = 0, sandbox_memory = 0, sandbox_worker = '', sandbox_booted_at = null, sandbox_used_until = null,
-    sandbox_sleep_lease_until = null
+    sandbox_reserved_until = null
 where sessions.id = @id and sandbox = @name::text and sandbox_uid = @uid::text
   and not exists (select 1 from turns where session_id = sessions.id and state = 'running' and ended_at is null);
 
@@ -1203,7 +1203,7 @@ where r.turn_id = any(@ids::uuid[]) and r.resolved_seq is null and r.answered_at
 order by r.turn_id, r.request_seq;
 
 -- name: GetTurnInput :one
-select sqlc.embed(t), greatest(0, extract(epoch from s.sandbox_sleep_lease_until - now()))::float8 as sleep_remaining
+select sqlc.embed(t), greatest(0, extract(epoch from s.sandbox_reserved_until - now()))::float8 as reserved_for
 from turns t join sessions s on s.id = t.session_id
 where t.id = @id;
 
@@ -1597,7 +1597,7 @@ where sqlc.narg(turn_id)::uuid is null or exists (
       and t.state = 'queued' and s.ended_at is null
       and coalesce(s.sandbox_uid, '') = @uid::text
       and coalesce(s.sandbox_state, '') = @sandbox_state::text
-      and (s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())
+      and (s.sandbox_reserved_until is null or s.sandbox_reserved_until <= clock_timestamp())
       and not exists (select 1 from turns ahead
                       where ahead.session_id = t.session_id and ahead.ended_at is null and ahead.seq < t.seq)
 )
@@ -1611,7 +1611,7 @@ select @token, @principal_id, s.id, s.sandbox_uid,
        clock_timestamp() + make_interval(secs => @seconds::float8)
 from sessions s
 where s.id = @session_id and s.sandbox_uid = @uid::text and s.ended_at is null and s.sandbox_state <> 'lost'
-  and (s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp());
+  and (s.sandbox_reserved_until is null or s.sandbox_reserved_until <= clock_timestamp());
 
 -- name: RenewWorkerPlace :execrows
 -- Take the session lock before renewing a workspace so sleep cannot read
@@ -1620,7 +1620,7 @@ where s.id = @session_id and s.sandbox_uid = @uid::text and s.ended_at is null a
 with live as materialized (
     select p.token from worker_places p join sessions s on s.id = p.session_id and s.sandbox_uid = p.workspace_uid
     where p.token = @token and s.ended_at is null and s.sandbox_state <> 'lost'
-      and (p.expires_at > clock_timestamp() or s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())
+      and (p.expires_at > clock_timestamp() or s.sandbox_reserved_until is null or s.sandbox_reserved_until <= clock_timestamp())
     for update of s
 )
 update worker_places set expires_at = clock_timestamp() + make_interval(secs => @seconds::float8)
@@ -1686,7 +1686,7 @@ with used as materialized (
     join agents on agents.id = sessions.agent_id
     join spaces on spaces.id = agents.space_id
     where turns.state = 'queued'
-      and (sessions.sandbox_sleep_lease_until is null or sessions.sandbox_sleep_lease_until <= now())
+      and (sessions.sandbox_reserved_until is null or sessions.sandbox_reserved_until <= now())
       and not exists (select 1 from worker_places p where p.turn_id = turns.id and p.expires_at > now())
       and not exists (select 1 from turns ahead
                       where ahead.session_id = turns.session_id and ahead.ended_at is null and ahead.seq < turns.seq)
@@ -1740,19 +1740,19 @@ where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
                        and r.answered_at is not null and r.resolved_seq is null)))
   and sessions.ended_at is null
   and (workspace.until is null or workspace.until <= now())
-  and (sessions.sandbox_sleep_lease_until is null or sessions.sandbox_sleep_lease_until <= now())
+  and (sessions.sandbox_reserved_until is null or sessions.sandbox_reserved_until <= now())
 order by idle desc, sessions.id
 limit @max;
 
 -- name: BeginSandboxSleep :one
 -- Compete with workspace use on the same row, without holding a database
 -- connection across the suspend RPC.
-update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => @seconds::float8)
+update sessions set sandbox_reserved_until = clock_timestamp() + make_interval(secs => @seconds::float8)
 where sessions.id = @id and sandbox_uid = @uid::text and sessions.ended_at is null and sandbox_state = 'awake'
   and not exists (select from working_sessions w where w.session_id = sessions.id)
   and not exists (select 1 from worker_places p where p.session_id = sessions.id
                   and p.workspace_uid = sessions.sandbox_uid and p.expires_at > clock_timestamp())
-  and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
+  and (sandbox_reserved_until is null or sandbox_reserved_until <= clock_timestamp())
   and coalesce((select (@pressure::boolean and state = 'queued' and sender_id <> @unlimited::uuid
                        and not exists (select 1 from worker_places p where p.turn_id = turns.id and p.expires_at > now()))
                        or waiting_since is not null and cancel_requested_at is null
@@ -1764,26 +1764,26 @@ where sessions.id = @id and sandbox_uid = @uid::text and sessions.ended_at is nu
                        and exists (select 1 from turns t where t.id = turns.id and t.record_revision = turns.record_revision
                                    for no key update skip locked)
                 from turns where session_id = sessions.id and ended_at is null order by seq limit 1), true)
-returning sandbox_sleep_lease_until;
+returning sandbox_reserved_until;
 
 -- name: ReserveSandbox :one
--- As BeginSandboxSleep, but nothing that uses the sandbox keeps it from that. A restart and
--- a fork look for that first, with the session locked.
-update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => @seconds::float8)
+-- As BeginSandboxSleep, whatever uses the sandbox. A restart and a fork look first what goes
+-- on in the session, with that locked.
+update sessions set sandbox_reserved_until = clock_timestamp() + make_interval(secs => @seconds::float8)
 where id = @id and sandbox_uid = @uid::text and sandbox_state <> 'lost'
-  and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
-returning sandbox_sleep_lease_until;
+  and (sandbox_reserved_until is null or sandbox_reserved_until <= clock_timestamp())
+returning sandbox_reserved_until;
 
 -- name: SandboxReserved :one
--- Tells whether the session's sandbox is being put to sleep, restarted or forked.
-select coalesce(sandbox_sleep_lease_until > clock_timestamp(), false)::boolean from sessions where id = @id;
+-- Tells whether the session's sandbox is being put to sleep, reverted, restarted or forked.
+select coalesce(sandbox_reserved_until > clock_timestamp(), false)::boolean from sessions where id = @id;
 
--- name: EndSandboxSleep :one
+-- name: EndReservation :one
 -- An answer can commit after this snapshot and still see the reservation.
 -- Let the running turn check its input after release.
 with released as (
-    update sessions set sandbox_sleep_lease_until = null
-    where sessions.id = @id and sandbox_uid = @uid::text and sandbox_sleep_lease_until = @until::timestamptz
+    update sessions set sandbox_reserved_until = null
+    where sessions.id = @id and sandbox_uid = @uid::text and sandbox_reserved_until = @until::timestamptz
     returning id
 )
 select t.id, t.state

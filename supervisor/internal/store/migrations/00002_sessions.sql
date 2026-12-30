@@ -35,7 +35,8 @@ create table sessions (
     forked_seq integer not null default 0,
     -- Workspace users can keep the sandbox awake between turns.
     sandbox_used_until timestamptz,
-    sandbox_sleep_lease_until timestamptz,
+    -- Until then only whoever puts the sandbox to sleep, reverts, restarts or forks it uses it.
+    sandbox_reserved_until timestamptz,
 
     -- Totals of the turns and follow-ups that have ended. Optional counts
     -- stay null until first reported.

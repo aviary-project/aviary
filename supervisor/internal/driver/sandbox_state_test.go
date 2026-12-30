@@ -607,7 +607,7 @@ func TestDispatchDuringSandboxSleep(t *testing.T) {
 	i, sleeping, session := runningSandbox(t)
 	other := i.driverWithLog(i.log)
 	var turn store.Turn
-	// Another Supervisor accepts a message after the sleep reservation
+	// Another Supervisor accepts a message after the reservation
 	// but before Substrate has even seen the suspension request.
 	sleeping.sandboxes = afterSandboxRead{i.service, func() {
 		turn = i.send(other, &session, "continue")

@@ -242,7 +242,7 @@ func TestForkCutShort(t *testing.T) {
 				create constraint trigger reject after insert on sessions deferrable initially deferred for each row execute function reject()`)
 		},
 		"by another who uses the sandbox": func(i *installation, _ *Driver, _ *objectstest.Server) {
-			storetest.Exec(i.t, i.database, `create function lapse() returns trigger language plpgsql as $$ begin update sessions set sandbox_sleep_lease_until = now() + interval '1 minute' where sandbox_sleep_lease_until is not null; return null; end $$;
+			storetest.Exec(i.t, i.database, `create function lapse() returns trigger language plpgsql as $$ begin update sessions set sandbox_reserved_until = now() + interval '1 minute' where sandbox_reserved_until is not null; return null; end $$;
 				create trigger lapse after insert on files for each statement execute function lapse()`)
 		},
 	} {
@@ -264,7 +264,7 @@ func TestForkCutShort(t *testing.T) {
 			files.Down(false)
 			storetest.Exec(t, i.database, "drop trigger if exists reject on sessions")
 			if strings.Contains(what, "another") {
-				storetest.Exec(t, i.database, "update sessions set sandbox_sleep_lease_until = null")
+				storetest.Exec(t, i.database, "update sessions set sandbox_reserved_until = null")
 			}
 			i.goesOn(i.send(d, session, "two"), name)
 			i.expire(d)

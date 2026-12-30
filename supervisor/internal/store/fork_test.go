@@ -130,7 +130,7 @@ func (s source) fork(owner store.Principal) store.Session {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	if _, err := s.EndSandboxSleep(ctx, s.id, s.uid, fork.Until); err != nil {
+	if _, err := s.EndReservation(ctx, s.id, s.uid, fork.Until); err != nil {
 		s.t.Fatal(err)
 	}
 	return made
@@ -568,7 +568,7 @@ func TestForkRefusals(t *testing.T) {
 		if _, err := s.begin(owner); !errors.Is(err, want) {
 			t.Errorf("%s: %v, want %v", when, err, want)
 		}
-		if left := rows(t, s.database, "select concat((select count(*) from session_cleanup), ' ', (select count(*) from sessions where sandbox_sleep_lease_until is not null))"); left[0] != "0 0" {
+		if left := rows(t, s.database, "select concat((select count(*) from session_cleanup), ' ', (select count(*) from sessions where sandbox_reserved_until is not null))"); left[0] != "0 0" {
 			t.Errorf("%s: noted and reserved %s", when, left)
 		}
 	}
@@ -646,13 +646,13 @@ func TestForkUnfinished(t *testing.T) {
 		if account := rows(t, s.database, "select count(*) from storage_accounts where principal_id = $1 and records + files > 0", owner.ID); account[0] != "0" {
 			t.Errorf("%s: it is charged", when)
 		}
-		storetest.Exec(t, s.database, "update sessions set sandbox_sleep_lease_until = null")
+		storetest.Exec(t, s.database, "update sessions set sandbox_reserved_until = null")
 	}
 	unfinished("after another has reserved the sandbox", store.ErrChanged, bob, func(store.Fork) {
-		storetest.Exec(t, s.database, "update sessions set sandbox_sleep_lease_until = now() + interval '1 hour'")
+		storetest.Exec(t, s.database, "update sessions set sandbox_reserved_until = now() + interval '1 hour'")
 	})
 	unfinished("after the reservation has run out", store.ErrChanged, bob, func(store.Fork) {
-		storetest.Exec(t, s.database, "update sessions set sandbox_sleep_lease_until = null")
+		storetest.Exec(t, s.database, "update sessions set sandbox_reserved_until = null")
 	})
 	unfinished("after a file is gone", store.ErrChanged, bob, func(store.Fork) {
 		storetest.Exec(t, s.database, "delete from files where turn_id is null")
@@ -696,7 +696,7 @@ func TestForkLeftovers(t *testing.T) {
 	storetest.Exec(t, s.database, "update session_cleanup set retry_at = now()")
 	due("once it can no longer be finished", fork.ID)
 	storetest.Exec(t, s.database, "delete from session_cleanup")
-	storetest.Exec(t, s.database, "update sessions set sandbox_sleep_lease_until = null")
+	storetest.Exec(t, s.database, "update sessions set sandbox_reserved_until = null")
 
 	made := s.fork(s.alice)
 	storetest.Exec(t, s.database, "update session_cleanup set retry_at = now()")

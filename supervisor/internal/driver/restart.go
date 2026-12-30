@@ -81,7 +81,7 @@ func (d *Driver) restart(ctx context.Context, sessionID, sender uuid.UUID) error
 		return err
 	}
 	err = d.bootAnew(limited, session, store.MadeOf{Name: made.Defined.Name, Size: store.Size(defined.Size)}, defined)
-	d.endSleep(ctx, sessionID, session.Sandbox, session.SandboxUID, until)
+	d.endReservation(ctx, sessionID, session.Sandbox, session.SandboxUID, until)
 	if errors.Is(err, ErrNoSandbox) || errors.Is(err, errStoring) {
 		return err
 	}

@@ -212,7 +212,7 @@ func TestRetryThatWaitsInTheOnlyPlace(t *testing.T) {
 	queued := tell(t, client, message)
 	// The task stays in the queue, as if others were before it.
 	hold := func(until string) {
-		storetest.Exec(t, i.database, "update sessions set sandbox_sleep_lease_until = "+until+" where id = $1", queued.ContextID)
+		storetest.Exec(t, i.database, "update sessions set sandbox_reserved_until = "+until+" where id = $1", queued.ContextID)
 	}
 	hold("now() + interval '1 minute'")
 	second := tell(t, direct, saying(first.ContextID, "two"))

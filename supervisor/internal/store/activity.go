@@ -156,7 +156,7 @@ func (s *Store) Receiving(ctx context.Context) ([]uuid.UUID, error) {
 		join sessions s on s.id = r.session_id
 		where r.listening and (r.busy or r.through < r.required_through or r.model_until > now()
 			or (s.sandbox_state is distinct from 'asleep'
-				and (s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= now()))
+				and (s.sandbox_reserved_until is null or s.sandbox_reserved_until <= now()))
 			or (greatest(r.tail_until, r.model_until, '-infinity') <= now()
 				and not exists (select from turns t where t.id = r.turn_id and t.ended_at is null)))`)
 	if err != nil {
@@ -197,15 +197,15 @@ func (s *Store) Recovered(ctx context.Context, r Receiver) error {
 // Bound the whole interruption, including changes of Supervisor.
 func (s *Store) InterruptReceiver(ctx context.Context, r Receiver, until time.Time) error {
 	// Suspend can close the stream before its reply reaches the Supervisor.
-	// Serialize with the sleep reservation, including one held by a peer.
+	// Serialize with the reservation, including one held by a peer.
 	tag, err := s.pool.Exec(ctx, `with actor as (
-			select id, sandbox_state, sandbox_sleep_lease_until from sessions where id = $1 for share
+			select id, sandbox_state, sandbox_reserved_until from sessions where id = $1 for share
 		)
 		update session_receivers r set recover_by = least(recover_by, $4)
 		from actor s where r.session_id = s.id and r.stream_id = $2 and r.harness_id = $5 and r.control_seq = $3 and r.listening
 		and (r.busy or r.through < r.required_through or
 			(s.sandbox_state is distinct from 'asleep' and
-			(s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())))`, r.Session, r.ID, r.Control, until, r.Harness)
+			(s.sandbox_reserved_until is null or s.sandbox_reserved_until <= clock_timestamp())))`, r.Session, r.ID, r.Control, until, r.Harness)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrChanged
 	}

@@ -494,12 +494,12 @@ func (q *Queries) AwakeSandboxes(ctx context.Context) ([]AwakeSandboxesRow, erro
 }
 
 const beginSandboxSleep = `-- name: BeginSandboxSleep :one
-update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => $1::float8)
+update sessions set sandbox_reserved_until = clock_timestamp() + make_interval(secs => $1::float8)
 where sessions.id = $2 and sandbox_uid = $3::text and sessions.ended_at is null and sandbox_state = 'awake'
   and not exists (select from working_sessions w where w.session_id = sessions.id)
   and not exists (select 1 from worker_places p where p.session_id = sessions.id
                   and p.workspace_uid = sessions.sandbox_uid and p.expires_at > clock_timestamp())
-  and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
+  and (sandbox_reserved_until is null or sandbox_reserved_until <= clock_timestamp())
   and coalesce((select ($4::boolean and state = 'queued' and sender_id <> $5::uuid
                        and not exists (select 1 from worker_places p where p.turn_id = turns.id and p.expires_at > now()))
                        or waiting_since is not null and cancel_requested_at is null
@@ -511,7 +511,7 @@ where sessions.id = $2 and sandbox_uid = $3::text and sessions.ended_at is null 
                        and exists (select 1 from turns t where t.id = turns.id and t.record_revision = turns.record_revision
                                    for no key update skip locked)
                 from turns where session_id = sessions.id and ended_at is null order by seq limit 1), true)
-returning sandbox_sleep_lease_until
+returning sandbox_reserved_until
 `
 
 type BeginSandboxSleepParams struct {
@@ -532,9 +532,9 @@ func (q *Queries) BeginSandboxSleep(ctx context.Context, arg BeginSandboxSleepPa
 		arg.Pressure,
 		arg.Unlimited,
 	)
-	var sandbox_sleep_lease_until *time.Time
-	err := row.Scan(&sandbox_sleep_lease_until)
-	return sandbox_sleep_lease_until, err
+	var sandbox_reserved_until *time.Time
+	err := row.Scan(&sandbox_reserved_until)
+	return sandbox_reserved_until, err
 }
 
 const beginTurnReplay = `-- name: BeginTurnReplay :one
@@ -944,7 +944,7 @@ func (q *Queries) ClaimTurnWriter(ctx context.Context, arg ClaimTurnWriterParams
 const clearSandbox = `-- name: ClearSandbox :execrows
 update sessions set sandbox = null, sandbox_uid = null, sandbox_state = null, sandbox_version = 0,
     sandbox_definition = '', sandbox_cpu = 0, sandbox_memory = 0, sandbox_worker = '', sandbox_booted_at = null, sandbox_used_until = null,
-    sandbox_sleep_lease_until = null
+    sandbox_reserved_until = null
 where sessions.id = $1 and sandbox = $2::text and sandbox_uid = $3::text
   and not exists (select 1 from turns where session_id = sessions.id and state = 'running' and ended_at is null)
 `
@@ -1342,7 +1342,7 @@ select $1::uuid, agents.id, $2::uuid, coalesce(nullif($3::text, ''), source.titl
 from sessions source join agents on agents.id = source.agent_id
 where source.id = $9 and agents.deleted_at is null
 for key share of agents
-returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 `
 
 type CreateForkParams struct {
@@ -1398,7 +1398,7 @@ func (q *Queries) CreateFork(ctx context.Context, arg CreateForkParams) (Session
 		&i.OwnMemory,
 		&i.ForkedSeq,
 		&i.SandboxUsedUntil,
-		&i.SandboxSleepLeaseUntil,
+		&i.SandboxReservedUntil,
 		&i.TotalTokens,
 		&i.InputTokens,
 		&i.OutputTokens,
@@ -1416,7 +1416,7 @@ select $1::uuid, agents.id, $2::text, $3::uuid, $4::uuid, $5::integer,
 from agents
 where agents.id = $7 and agents.deleted_at is null
 for key share
-returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 `
 
 type CreateSessionParams struct {
@@ -1468,7 +1468,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 		&i.OwnMemory,
 		&i.ForkedSeq,
 		&i.SandboxUsedUntil,
-		&i.SandboxSleepLeaseUntil,
+		&i.SandboxReservedUntil,
 		&i.TotalTokens,
 		&i.InputTokens,
 		&i.OutputTokens,
@@ -2420,7 +2420,7 @@ update sessions set ended_at = now(), end_reason = 'agent_deleted'
 where agent_id = $1 and ended_at is null
   and not exists (select 1 from turns where turns.session_id = sessions.id and turns.ended_at is null
                   and not (turns.failure_reason is not null and turns.control_deadline <= now()))
-returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 `
 
 // Ends the agent's sessions but those with an unfinished turn, as EndSession
@@ -2459,7 +2459,7 @@ func (q *Queries) EndAgentSessions(ctx context.Context, agentID uuid.UUID) ([]Se
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -2483,7 +2483,7 @@ where sessions.agent_id in (select agents.id from agents where agents.space_id =
   and sessions.ended_at is null
   and not exists (select 1 from turns where turns.session_id = sessions.id and turns.ended_at is null
                   and not (turns.failure_reason is not null and turns.control_deadline <= now()))
-returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 `
 
 type EndKeySessionsParams struct {
@@ -2526,7 +2526,7 @@ func (q *Queries) EndKeySessions(ctx context.Context, arg EndKeySessionsParams) 
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -2544,10 +2544,10 @@ func (q *Queries) EndKeySessions(ctx context.Context, arg EndKeySessionsParams) 
 	return items, nil
 }
 
-const endSandboxSleep = `-- name: EndSandboxSleep :one
+const endReservation = `-- name: EndReservation :one
 with released as (
-    update sessions set sandbox_sleep_lease_until = null
-    where sessions.id = $1 and sandbox_uid = $2::text and sandbox_sleep_lease_until = $3::timestamptz
+    update sessions set sandbox_reserved_until = null
+    where sessions.id = $1 and sandbox_uid = $2::text and sandbox_reserved_until = $3::timestamptz
     returning id
 )
 select t.id, t.state
@@ -2555,22 +2555,22 @@ from released join turns t on t.session_id = released.id
 where t.ended_at is null order by t.seq limit 1
 `
 
-type EndSandboxSleepParams struct {
+type EndReservationParams struct {
 	ID    uuid.UUID
 	Uid   string
 	Until time.Time
 }
 
-type EndSandboxSleepRow struct {
+type EndReservationRow struct {
 	ID    uuid.UUID
 	State string
 }
 
 // An answer can commit after this snapshot and still see the reservation.
 // Let the running turn check its input after release.
-func (q *Queries) EndSandboxSleep(ctx context.Context, arg EndSandboxSleepParams) (EndSandboxSleepRow, error) {
-	row := q.db.QueryRow(ctx, endSandboxSleep, arg.ID, arg.Uid, arg.Until)
-	var i EndSandboxSleepRow
+func (q *Queries) EndReservation(ctx context.Context, arg EndReservationParams) (EndReservationRow, error) {
+	row := q.db.QueryRow(ctx, endReservation, arg.ID, arg.Uid, arg.Until)
+	var i EndReservationRow
 	err := row.Scan(&i.ID, &i.State)
 	return i, err
 }
@@ -2580,7 +2580,7 @@ update sessions set ended_at = now(), end_reason = nullif($1::text, '')
 where sessions.id = $2
   and not exists (select 1 from turns where turns.session_id = sessions.id and turns.ended_at is null
                   and not (turns.failure_reason is not null and turns.control_deadline <= now()))
-returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 `
 
 type EndSessionParams struct {
@@ -2619,7 +2619,7 @@ func (q *Queries) EndSession(ctx context.Context, arg EndSessionParams) (Session
 		&i.OwnMemory,
 		&i.ForkedSeq,
 		&i.SandboxUsedUntil,
-		&i.SandboxSleepLeaseUntil,
+		&i.SandboxReservedUntil,
 		&i.TotalTokens,
 		&i.InputTokens,
 		&i.OutputTokens,
@@ -3192,7 +3192,7 @@ with scoped as not materialized (
     select m.id, m.active_at from matches m
     order by case when $1::boolean then m.active_at end desc, m.id desc limit $9
 )
-select s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_id, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_definition, s.sandbox_cpu, s.sandbox_memory, s.sandbox_worker, s.sandbox_booted_at, s.own_cpu, s.own_memory, s.forked_seq, s.sandbox_used_until, s.sandbox_sleep_lease_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens from page join sessions s on s.id = page.id
+select s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_id, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_definition, s.sandbox_cpu, s.sandbox_memory, s.sandbox_worker, s.sandbox_booted_at, s.own_cpu, s.own_memory, s.forked_seq, s.sandbox_used_until, s.sandbox_reserved_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens from page join sessions s on s.id = page.id
 order by case when $1::boolean then page.active_at end desc, page.id desc
 `
 
@@ -3257,7 +3257,7 @@ func (q *Queries) FindSessions(ctx context.Context, arg FindSessionsParams) ([]S
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -3566,7 +3566,7 @@ func (q *Queries) GetAgentNamed(ctx context.Context, arg GetAgentNamedParams) (A
 }
 
 const getAgentTurn = `-- name: GetAgentTurn :one
-select t.id, t.session_id, t.seq, t.state, t.ended_at, t.cancel_requested_at, t.failure_reason, s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_id, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_definition, s.sandbox_cpu, s.sandbox_memory, s.sandbox_worker, s.sandbox_booted_at, s.own_cpu, s.own_memory, s.forked_seq, s.sandbox_used_until, s.sandbox_sleep_lease_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens
+select t.id, t.session_id, t.seq, t.state, t.ended_at, t.cancel_requested_at, t.failure_reason, s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_id, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_definition, s.sandbox_cpu, s.sandbox_memory, s.sandbox_worker, s.sandbox_booted_at, s.own_cpu, s.own_memory, s.forked_seq, s.sandbox_used_until, s.sandbox_reserved_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens
 from turns t join sessions s on s.id = t.session_id
 where t.id = $1 and s.agent_id = $2
 `
@@ -3622,7 +3622,7 @@ func (q *Queries) GetAgentTurn(ctx context.Context, arg GetAgentTurnParams) (Get
 		&i.Session.OwnMemory,
 		&i.Session.ForkedSeq,
 		&i.Session.SandboxUsedUntil,
-		&i.Session.SandboxSleepLeaseUntil,
+		&i.Session.SandboxReservedUntil,
 		&i.Session.TotalTokens,
 		&i.Session.InputTokens,
 		&i.Session.OutputTokens,
@@ -3889,7 +3889,7 @@ func (q *Queries) GetSecretStore(ctx context.Context, arg GetSecretStoreParams) 
 }
 
 const getSession = `-- name: GetSession :one
-select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where id = $1
+select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where id = $1
 `
 
 func (q *Queries) GetSession(ctx context.Context, id uuid.UUID) (Session, error) {
@@ -3920,7 +3920,7 @@ func (q *Queries) GetSession(ctx context.Context, id uuid.UUID) (Session, error)
 		&i.OwnMemory,
 		&i.ForkedSeq,
 		&i.SandboxUsedUntil,
-		&i.SandboxSleepLeaseUntil,
+		&i.SandboxReservedUntil,
 		&i.TotalTokens,
 		&i.InputTokens,
 		&i.OutputTokens,
@@ -4106,14 +4106,14 @@ func (q *Queries) GetTurnAnswer(ctx context.Context, arg GetTurnAnswerParams) (G
 }
 
 const getTurnInput = `-- name: GetTurnInput :one
-select t.id, t.session_id, t.seq, t.parent_turn_id, t.root_turn_id, t.depth, t.sender_id, t.state, t.status_changed_at, t.created_at, t.dispatched_at, t.dispatched_awake, t.started_at, t.ended_at, t.waiting_since, t.waited, t.execution_id, t.cancel_requested_at, t.cancelled_by, t.limit_reason, t.limit_message, t.control_deadline, t.stop_control_seq, t.writer_id, t.record_revision, t.record_digest, t.record_incomplete, t.recorded_seq, t.last_output_seq, t.generated_bytes, t.replay_through, t.replay_finished, t.stop_reason, t.failure_reason, t.failure_message, t.failure_data, t.outcome_unknown, t.forgotten_at, t.forgotten_after, t.replaces, t.replaceable, t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens, greatest(0, extract(epoch from s.sandbox_sleep_lease_until - now()))::float8 as sleep_remaining
+select t.id, t.session_id, t.seq, t.parent_turn_id, t.root_turn_id, t.depth, t.sender_id, t.state, t.status_changed_at, t.created_at, t.dispatched_at, t.dispatched_awake, t.started_at, t.ended_at, t.waiting_since, t.waited, t.execution_id, t.cancel_requested_at, t.cancelled_by, t.limit_reason, t.limit_message, t.control_deadline, t.stop_control_seq, t.writer_id, t.record_revision, t.record_digest, t.record_incomplete, t.recorded_seq, t.last_output_seq, t.generated_bytes, t.replay_through, t.replay_finished, t.stop_reason, t.failure_reason, t.failure_message, t.failure_data, t.outcome_unknown, t.forgotten_at, t.forgotten_after, t.replaces, t.replaceable, t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens, greatest(0, extract(epoch from s.sandbox_reserved_until - now()))::float8 as reserved_for
 from turns t join sessions s on s.id = t.session_id
 where t.id = $1
 `
 
 type GetTurnInputRow struct {
-	Turn           Turn
-	SleepRemaining float64
+	Turn        Turn
+	ReservedFor float64
 }
 
 func (q *Queries) GetTurnInput(ctx context.Context, id uuid.UUID) (GetTurnInputRow, error) {
@@ -4167,7 +4167,7 @@ func (q *Queries) GetTurnInput(ctx context.Context, id uuid.UUID) (GetTurnInputR
 		&i.Turn.ThoughtTokens,
 		&i.Turn.CachedReadTokens,
 		&i.Turn.CachedWriteTokens,
-		&i.SleepRemaining,
+		&i.ReservedFor,
 	)
 	return i, err
 }
@@ -4350,7 +4350,7 @@ func (q *Queries) HoldKey(ctx context.Context, id uuid.UUID) (uuid.UUID, error) 
 }
 
 const holdsSandbox = `-- name: HoldsSandbox :one
-select exists (select from sessions where id = $1 and sandbox_sleep_lease_until = $2::timestamptz
+select exists (select from sessions where id = $1 and sandbox_reserved_until = $2::timestamptz
                and $2 > clock_timestamp())::boolean
 `
 
@@ -4393,7 +4393,7 @@ where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
                        and r.answered_at is not null and r.resolved_seq is null)))
   and sessions.ended_at is null
   and (workspace.until is null or workspace.until <= now())
-  and (sessions.sandbox_sleep_lease_until is null or sessions.sandbox_sleep_lease_until <= now())
+  and (sessions.sandbox_reserved_until is null or sessions.sandbox_reserved_until <= now())
 order by idle desc, sessions.id
 limit $4
 `
@@ -4561,8 +4561,8 @@ func (q *Queries) LimitTurn(ctx context.Context, arg LimitTurnParams) (LimitTurn
 }
 
 const listActiveSessions = `-- name: ListActiveSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_reserved_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id
                     and (sessions.active_at, sessions.id) < ($2::timestamptz, $3::uuid)
                     and ($4::boolean is null or (sessions.depth > 0) = $4)
                     order by sessions.active_at desc, sessions.id desc limit $5) as listed
@@ -4620,7 +4620,7 @@ func (q *Queries) ListActiveSessions(ctx context.Context, arg ListActiveSessions
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -4683,7 +4683,7 @@ func (q *Queries) ListAgents(ctx context.Context, spaceID uuid.UUID) ([]Agent, e
 }
 
 const listCalls = `-- name: ListCalls :many
-select calls.id as turn_id, sessions.id, sessions.agent_id, sessions.parent_id, sessions.root_id, sessions.depth, sessions.owner_id, sessions.title, sessions.created_at, sessions.active_at, sessions.ended_at, sessions.end_reason, sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_version, sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker, sessions.sandbox_booted_at, sessions.own_cpu, sessions.own_memory, sessions.forked_seq, sessions.sandbox_used_until, sessions.sandbox_sleep_lease_until, sessions.total_tokens, sessions.input_tokens, sessions.output_tokens, sessions.thought_tokens, sessions.cached_read_tokens, sessions.cached_write_tokens
+select calls.id as turn_id, sessions.id, sessions.agent_id, sessions.parent_id, sessions.root_id, sessions.depth, sessions.owner_id, sessions.title, sessions.created_at, sessions.active_at, sessions.ended_at, sessions.end_reason, sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_version, sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker, sessions.sandbox_booted_at, sessions.own_cpu, sessions.own_memory, sessions.forked_seq, sessions.sandbox_used_until, sessions.sandbox_reserved_until, sessions.total_tokens, sessions.input_tokens, sessions.output_tokens, sessions.thought_tokens, sessions.cached_read_tokens, sessions.cached_write_tokens
 from turns callers
 join turns calls on calls.root_turn_id = coalesce(callers.root_turn_id, callers.id)
     and calls.parent_turn_id = callers.id
@@ -4758,7 +4758,7 @@ func (q *Queries) ListCalls(ctx context.Context, arg ListCallsParams) ([]ListCal
 			&i.Session.OwnMemory,
 			&i.Session.ForkedSeq,
 			&i.Session.SandboxUsedUntil,
-			&i.Session.SandboxSleepLeaseUntil,
+			&i.Session.SandboxReservedUntil,
 			&i.Session.TotalTokens,
 			&i.Session.InputTokens,
 			&i.Session.OutputTokens,
@@ -4820,8 +4820,8 @@ func (q *Queries) ListCheckpointRequests(ctx context.Context, turnID uuid.UUID) 
 }
 
 const listEndedActiveSessions = `-- name: ListEndedActiveSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_reserved_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
                     and (sessions.active_at, sessions.id) < ($2::timestamptz, $3::uuid)
                     and ($4::boolean is null or (sessions.depth > 0) = $4)
                     order by sessions.active_at desc, sessions.id desc limit $5) as listed
@@ -4878,7 +4878,7 @@ func (q *Queries) ListEndedActiveSessions(ctx context.Context, arg ListEndedActi
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -4897,8 +4897,8 @@ func (q *Queries) ListEndedActiveSessions(ctx context.Context, arg ListEndedActi
 }
 
 const listEndedSessions = `-- name: ListEndedSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_reserved_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
                     and sessions.id < $2
                     and ($3::boolean is null or (sessions.depth > 0) = $3)
                     order by sessions.id desc limit $4) as listed
@@ -4952,7 +4952,7 @@ func (q *Queries) ListEndedSessions(ctx context.Context, arg ListEndedSessionsPa
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -5146,8 +5146,8 @@ func (q *Queries) ListMembers(ctx context.Context, spaceID uuid.UUID) ([]ListMem
 }
 
 const listOpenActiveSessions = `-- name: ListOpenActiveSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is null
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_reserved_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is null
                     and (sessions.active_at, sessions.id) < ($2::timestamptz, $3::uuid)
                     and ($4::uuid is null or sessions.owner_id = $4)
                     and ($5::boolean is null or (sessions.depth > 0) = $5)
@@ -5207,7 +5207,7 @@ func (q *Queries) ListOpenActiveSessions(ctx context.Context, arg ListOpenActive
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -5226,8 +5226,8 @@ func (q *Queries) ListOpenActiveSessions(ctx context.Context, arg ListOpenActive
 }
 
 const listOpenSessions = `-- name: ListOpenSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is null
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_reserved_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is null
                     and sessions.id < $2
                     and ($3::uuid is null or sessions.owner_id = $3)
                     and ($4::boolean is null or (sessions.depth > 0) = $4)
@@ -5286,7 +5286,7 @@ func (q *Queries) ListOpenSessions(ctx context.Context, arg ListOpenSessionsPara
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -5351,8 +5351,8 @@ func (q *Queries) ListOpenTurnRequests(ctx context.Context, turnID uuid.UUID) ([
 }
 
 const listOwnedActiveSessions = `-- name: ListOwnedActiveSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_id = $2
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_reserved_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_id = $2
                     and (sessions.active_at, sessions.id) < ($3::timestamptz, $4::uuid)
                     and ($5::boolean is null or (sessions.depth > 0) = $5)
                     order by sessions.active_at desc, sessions.id desc limit $6) as listed
@@ -5410,7 +5410,7 @@ func (q *Queries) ListOwnedActiveSessions(ctx context.Context, arg ListOwnedActi
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -5429,8 +5429,8 @@ func (q *Queries) ListOwnedActiveSessions(ctx context.Context, arg ListOwnedActi
 }
 
 const listOwnedEndedActiveSessions = `-- name: ListOwnedEndedActiveSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_id = $2
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_reserved_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_id = $2
                     and sessions.ended_at is not null
                     and (sessions.active_at, sessions.id) < ($3::timestamptz, $4::uuid)
                     and ($5::boolean is null or (sessions.depth > 0) = $5)
@@ -5490,7 +5490,7 @@ func (q *Queries) ListOwnedEndedActiveSessions(ctx context.Context, arg ListOwne
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -5509,8 +5509,8 @@ func (q *Queries) ListOwnedEndedActiveSessions(ctx context.Context, arg ListOwne
 }
 
 const listOwnedEndedSessions = `-- name: ListOwnedEndedSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_id = $2
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_reserved_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_id = $2
                     and sessions.ended_at is not null and sessions.id < $3
                     and ($4::boolean is null or (sessions.depth > 0) = $4)
                     order by sessions.id desc limit $5) as listed
@@ -5567,7 +5567,7 @@ func (q *Queries) ListOwnedEndedSessions(ctx context.Context, arg ListOwnedEnded
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -5586,8 +5586,8 @@ func (q *Queries) ListOwnedEndedSessions(ctx context.Context, arg ListOwnedEnded
 }
 
 const listOwnedSessions = `-- name: ListOwnedSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_id = $2
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_reserved_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_id = $2
                     and sessions.id < $3
                     and ($4::boolean is null or (sessions.depth > 0) = $4)
                     order by sessions.id desc limit $5) as listed
@@ -5644,7 +5644,7 @@ func (q *Queries) ListOwnedSessions(ctx context.Context, arg ListOwnedSessionsPa
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -5844,8 +5844,8 @@ func (q *Queries) ListSessionMcpServers(ctx context.Context, sessionIds []uuid.U
 }
 
 const listSessions = `-- name: ListSessions :many
-select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
-cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.id < $2
+select listed.id, listed.agent_id, listed.parent_id, listed.root_id, listed.depth, listed.owner_id, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_definition, listed.sandbox_cpu, listed.sandbox_memory, listed.sandbox_worker, listed.sandbox_booted_at, listed.own_cpu, listed.own_memory, listed.forked_seq, listed.sandbox_used_until, listed.sandbox_reserved_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.id < $2
                     and ($3::boolean is null or (sessions.depth > 0) = $3)
                     order by sessions.id desc limit $4) as listed
 order by listed.id desc limit $4
@@ -5900,7 +5900,7 @@ func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]S
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -5919,7 +5919,7 @@ func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]S
 }
 
 const listSessionsByStatus = `-- name: ListSessionsByStatus :many
-select s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_id, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_definition, s.sandbox_cpu, s.sandbox_memory, s.sandbox_worker, s.sandbox_booted_at, s.own_cpu, s.own_memory, s.forked_seq, s.sandbox_used_until, s.sandbox_sleep_lease_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens from (
+select s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_id, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_definition, s.sandbox_cpu, s.sandbox_memory, s.sandbox_worker, s.sandbox_booted_at, s.own_cpu, s.own_memory, s.forked_seq, s.sandbox_used_until, s.sandbox_reserved_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens from (
     select part.session_id, part.active_at from unnest($1::uuid[]) as agent(id)
     cross join (select distinct unnest($2::text[]) as status) as wanted
     cross join lateral (
@@ -6007,7 +6007,7 @@ func (q *Queries) ListSessionsByStatus(ctx context.Context, arg ListSessionsBySt
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -6026,7 +6026,7 @@ func (q *Queries) ListSessionsByStatus(ctx context.Context, arg ListSessionsBySt
 }
 
 const listSortedSessions = `-- name: ListSortedSessions :many
-select s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_id, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_definition, s.sandbox_cpu, s.sandbox_memory, s.sandbox_worker, s.sandbox_booted_at, s.own_cpu, s.own_memory, s.forked_seq, s.sandbox_used_until, s.sandbox_sleep_lease_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens from (
+select s.id, s.agent_id, s.parent_id, s.root_id, s.depth, s.owner_id, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_definition, s.sandbox_cpu, s.sandbox_memory, s.sandbox_worker, s.sandbox_booted_at, s.own_cpu, s.own_memory, s.forked_seq, s.sandbox_used_until, s.sandbox_reserved_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens from (
     select scoped.id, scoped.tokens, scoped.active_at from (
         select o.id, o.agent_id, o.title, o.owner_id, o.depth, o.active_at,
                o.total_tokens - coalesce(o.cached_read_tokens, 0) as tokens
@@ -6126,7 +6126,7 @@ func (q *Queries) ListSortedSessions(ctx context.Context, arg ListSortedSessions
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -6597,7 +6597,7 @@ func (q *Queries) ListUnnamedFiles(ctx context.Context, arg ListUnnamedFilesPara
 }
 
 const listWaitingSessions = `-- name: ListWaitingSessions :many
-select sessions.id, sessions.agent_id, sessions.parent_id, sessions.root_id, sessions.depth, sessions.owner_id, sessions.title, sessions.created_at, sessions.active_at, sessions.ended_at, sessions.end_reason, sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_version, sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker, sessions.sandbox_booted_at, sessions.own_cpu, sessions.own_memory, sessions.forked_seq, sessions.sandbox_used_until, sessions.sandbox_sleep_lease_until, sessions.total_tokens, sessions.input_tokens, sessions.output_tokens, sessions.thought_tokens, sessions.cached_read_tokens, sessions.cached_write_tokens, page.waiting_since from (
+select sessions.id, sessions.agent_id, sessions.parent_id, sessions.root_id, sessions.depth, sessions.owner_id, sessions.title, sessions.created_at, sessions.active_at, sessions.ended_at, sessions.end_reason, sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_version, sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker, sessions.sandbox_booted_at, sessions.own_cpu, sessions.own_memory, sessions.forked_seq, sessions.sandbox_used_until, sessions.sandbox_reserved_until, sessions.total_tokens, sessions.input_tokens, sessions.output_tokens, sessions.thought_tokens, sessions.cached_read_tokens, sessions.cached_write_tokens, page.waiting_since from (
     select part.session_id, part.waiting_since from unnest($1::uuid[]) as agent(id)
     cross join lateral (
         select st.session_id, st.waiting_since from session_status st
@@ -6680,7 +6680,7 @@ func (q *Queries) ListWaitingSessions(ctx context.Context, arg ListWaitingSessio
 			&i.Session.OwnMemory,
 			&i.Session.ForkedSeq,
 			&i.Session.SandboxUsedUntil,
-			&i.Session.SandboxSleepLeaseUntil,
+			&i.Session.SandboxReservedUntil,
 			&i.Session.TotalTokens,
 			&i.Session.InputTokens,
 			&i.Session.OutputTokens,
@@ -6827,7 +6827,7 @@ func (q *Queries) LockPrincipal(ctx context.Context, id uuid.UUID) error {
 }
 
 const lockSession = `-- name: LockSession :one
-select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where id = $1 for update
+select id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, forked_seq, sandbox_used_until, sandbox_reserved_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where id = $1 for update
 `
 
 // Locks the session until the transaction ends, so that no message is
@@ -6860,7 +6860,7 @@ func (q *Queries) LockSession(ctx context.Context, id uuid.UUID) (Session, error
 		&i.OwnMemory,
 		&i.ForkedSeq,
 		&i.SandboxUsedUntil,
-		&i.SandboxSleepLeaseUntil,
+		&i.SandboxReservedUntil,
 		&i.TotalTokens,
 		&i.InputTokens,
 		&i.OutputTokens,
@@ -7014,7 +7014,7 @@ with used as materialized (
     join agents on agents.id = sessions.agent_id
     join spaces on spaces.id = agents.space_id
     where turns.state = 'queued'
-      and (sessions.sandbox_sleep_lease_until is null or sessions.sandbox_sleep_lease_until <= now())
+      and (sessions.sandbox_reserved_until is null or sessions.sandbox_reserved_until <= now())
       and not exists (select 1 from worker_places p where p.turn_id = turns.id and p.expires_at > now())
       and not exists (select 1 from turns ahead
                       where ahead.session_id = turns.session_id and ahead.ended_at is null and ahead.seq < turns.seq)
@@ -7908,7 +7908,7 @@ const renewWorkerPlace = `-- name: RenewWorkerPlace :execrows
 with live as materialized (
     select p.token from worker_places p join sessions s on s.id = p.session_id and s.sandbox_uid = p.workspace_uid
     where p.token = $2 and s.ended_at is null and s.sandbox_state <> 'lost'
-      and (p.expires_at > clock_timestamp() or s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())
+      and (p.expires_at > clock_timestamp() or s.sandbox_reserved_until is null or s.sandbox_reserved_until <= clock_timestamp())
     for update of s
 )
 update worker_places set expires_at = clock_timestamp() + make_interval(secs => $1::float8)
@@ -8116,10 +8116,10 @@ func (q *Queries) RequestStop(ctx context.Context, arg RequestStopParams) (int64
 }
 
 const reserveSandbox = `-- name: ReserveSandbox :one
-update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => $1::float8)
+update sessions set sandbox_reserved_until = clock_timestamp() + make_interval(secs => $1::float8)
 where id = $2 and sandbox_uid = $3::text and sandbox_state <> 'lost'
-  and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
-returning sandbox_sleep_lease_until
+  and (sandbox_reserved_until is null or sandbox_reserved_until <= clock_timestamp())
+returning sandbox_reserved_until
 `
 
 type ReserveSandboxParams struct {
@@ -8128,13 +8128,13 @@ type ReserveSandboxParams struct {
 	Uid     string
 }
 
-// As BeginSandboxSleep, but nothing that uses the sandbox keeps it from that. A restart and
-// a fork look for that first, with the session locked.
+// As BeginSandboxSleep, whatever uses the sandbox. A restart and a fork look first what goes
+// on in the session, with that locked.
 func (q *Queries) ReserveSandbox(ctx context.Context, arg ReserveSandboxParams) (*time.Time, error) {
 	row := q.db.QueryRow(ctx, reserveSandbox, arg.Seconds, arg.ID, arg.Uid)
-	var sandbox_sleep_lease_until *time.Time
-	err := row.Scan(&sandbox_sleep_lease_until)
-	return sandbox_sleep_lease_until, err
+	var sandbox_reserved_until *time.Time
+	err := row.Scan(&sandbox_reserved_until)
+	return sandbox_reserved_until, err
 }
 
 const reserveWorkerPlace = `-- name: ReserveWorkerPlace :execrows
@@ -8148,7 +8148,7 @@ where $4::uuid is null or exists (
       and t.state = 'queued' and s.ended_at is null
       and coalesce(s.sandbox_uid, '') = $6::text
       and coalesce(s.sandbox_state, '') = $7::text
-      and (s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())
+      and (s.sandbox_reserved_until is null or s.sandbox_reserved_until <= clock_timestamp())
       and not exists (select 1 from turns ahead
                       where ahead.session_id = t.session_id and ahead.ended_at is null and ahead.seq < t.seq)
 )
@@ -8190,7 +8190,7 @@ select $1, $2, s.id, s.sandbox_uid,
        clock_timestamp() + make_interval(secs => $3::float8)
 from sessions s
 where s.id = $4 and s.sandbox_uid = $5::text and s.ended_at is null and s.sandbox_state <> 'lost'
-  and (s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())
+  and (s.sandbox_reserved_until is null or s.sandbox_reserved_until <= clock_timestamp())
 `
 
 type ReserveWorkspaceParams struct {
@@ -8747,10 +8747,10 @@ func (q *Queries) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (Sandb
 }
 
 const sandboxReserved = `-- name: SandboxReserved :one
-select coalesce(sandbox_sleep_lease_until > clock_timestamp(), false)::boolean from sessions where id = $1
+select coalesce(sandbox_reserved_until > clock_timestamp(), false)::boolean from sessions where id = $1
 `
 
-// Tells whether the session's sandbox is being put to sleep, restarted or forked.
+// Tells whether the session's sandbox is being put to sleep, reverted, restarted or forked.
 func (q *Queries) SandboxReserved(ctx context.Context, id uuid.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, sandboxReserved, id)
 	var column_1 bool
@@ -9272,7 +9272,7 @@ func (q *Queries) SpaceAtespaces(ctx context.Context) ([]string, error) {
 }
 
 const spaceSessions = `-- name: SpaceSessions :many
-select sessions.id, sessions.agent_id, sessions.parent_id, sessions.root_id, sessions.depth, sessions.owner_id, sessions.title, sessions.created_at, sessions.active_at, sessions.ended_at, sessions.end_reason, sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_version, sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker, sessions.sandbox_booted_at, sessions.own_cpu, sessions.own_memory, sessions.forked_seq, sessions.sandbox_used_until, sessions.sandbox_sleep_lease_until, sessions.total_tokens, sessions.input_tokens, sessions.output_tokens, sessions.thought_tokens, sessions.cached_read_tokens, sessions.cached_write_tokens from sessions join agents on agents.id = sessions.agent_id
+select sessions.id, sessions.agent_id, sessions.parent_id, sessions.root_id, sessions.depth, sessions.owner_id, sessions.title, sessions.created_at, sessions.active_at, sessions.ended_at, sessions.end_reason, sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_version, sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker, sessions.sandbox_booted_at, sessions.own_cpu, sessions.own_memory, sessions.forked_seq, sessions.sandbox_used_until, sessions.sandbox_reserved_until, sessions.total_tokens, sessions.input_tokens, sessions.output_tokens, sessions.thought_tokens, sessions.cached_read_tokens, sessions.cached_write_tokens from sessions join agents on agents.id = sessions.agent_id
 where sessions.id = any($1::uuid[]) and agents.space_id = $2
 order by sessions.id desc
 `
@@ -9318,7 +9318,7 @@ func (q *Queries) SpaceSessions(ctx context.Context, arg SpaceSessionsParams) ([
 			&i.OwnMemory,
 			&i.ForkedSeq,
 			&i.SandboxUsedUntil,
-			&i.SandboxSleepLeaseUntil,
+			&i.SandboxReservedUntil,
 			&i.TotalTokens,
 			&i.InputTokens,
 			&i.OutputTokens,

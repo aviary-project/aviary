@@ -883,9 +883,9 @@ type SessionHead struct {
 	State string
 }
 
-// EndSandboxSleep returns the oldest unfinished turn if it released this reservation.
-func (s *Store) EndSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid string, until time.Time) (SessionHead, error) {
-	row, err := s.queries.EndSandboxSleep(ctx, db.EndSandboxSleepParams{ID: sessionID, Uid: uid, Until: until})
+// EndReservation returns the oldest unfinished turn if it released this reservation.
+func (s *Store) EndReservation(ctx context.Context, sessionID uuid.UUID, uid string, until time.Time) (SessionHead, error) {
+	row, err := s.queries.EndReservation(ctx, db.EndReservationParams{ID: sessionID, Uid: uid, Until: until})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SessionHead{}, nil
 	}

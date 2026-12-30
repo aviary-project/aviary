@@ -559,7 +559,7 @@ func (d *Driver) sleepSandbox(ctx context.Context, sessionID uuid.UUID, name, ui
 	sleep = store.Internal(sleep)
 	seen, err := d.fallAsleep(sleep, sessionID, name, uid)
 	if err != nil || !seen.Unstored {
-		d.endSleep(ctx, sessionID, name, uid, until)
+		d.endReservation(ctx, sessionID, name, uid, until)
 		return err
 	}
 	go func() {
@@ -572,17 +572,17 @@ func (d *Driver) sleepSandbox(ctx context.Context, sessionID uuid.UUID, name, ui
 		if !stored {
 			slog.WarnContext(ctx, "sandbox may wake before its snapshot is stored", "session", sessionID, "sandbox", name)
 		}
-		d.endSleep(ctx, sessionID, name, uid, until)
+		d.endReservation(ctx, sessionID, name, uid, until)
 	}()
 	return nil
 }
 
-// endSleep gives up the reservation of the sandbox, with what waited for that.
-func (d *Driver) endSleep(ctx context.Context, sessionID uuid.UUID, name, uid string, until time.Time) {
+// endReservation gives up the reservation of the sandbox, with what waited for that.
+func (d *Driver) endReservation(ctx context.Context, sessionID uuid.UUID, name, uid string, until time.Time) {
 	release, done := toEnd(ctx)
 	defer done()
-	if next, err := d.store.EndSandboxSleep(release, sessionID, uid, until); err != nil {
-		slog.ErrorContext(ctx, "release sandbox sleep reservation", "sandbox", name, "error", err)
+	if next, err := d.store.EndReservation(release, sessionID, uid, until); err != nil {
+		slog.ErrorContext(ctx, "end the reservation of a sandbox", "sandbox", name, "error", err)
 	} else if next.State == store.TurnQueued {
 		d.Wake()
 	} else if next.State == store.TurnRunning {
@@ -640,7 +640,7 @@ func (d *Driver) revert(ctx context.Context, sessionID uuid.UUID, crashed sandbo
 	if until.IsZero() {
 		return fmt.Errorf("sandbox %s is reserved: %w", crashed.Name, sandbox.ErrOperating)
 	}
-	defer d.endSleep(ctx, sessionID, crashed.Name, crashed.UID, until)
+	defer d.endReservation(ctx, sessionID, crashed.Name, crashed.UID, until)
 	limited = store.Internal(limited)
 	seen, err := d.lookupActor(limited, crashed.Name, crashed.UID)
 	if err != nil {

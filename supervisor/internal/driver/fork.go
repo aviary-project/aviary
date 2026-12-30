@@ -84,7 +84,7 @@ func (d *Driver) Fork(ctx context.Context, sessionID, turn uuid.UUID, owner stor
 	} else if err != nil {
 		return store.Session{}, err
 	}
-	defer d.endSleep(ctx, sessionID, session.Sandbox, session.SandboxUID, fork.Until)
+	defer d.endReservation(ctx, sessionID, session.Sandbox, session.SandboxUID, fork.Until)
 	forked, err := d.fork(limited, session, fork, defined)
 	switch {
 	case err != nil && limited.Err() != nil && ctx.Err() == nil:

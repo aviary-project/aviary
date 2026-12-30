@@ -30,7 +30,7 @@ func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 		return err
 	}
 	r.turn.Clock, r.turn.Checkpoint, r.answered = input.Clock, input.Checkpoint, input.Answered
-	c.sleepExpiry = time.Time{}
+	c.reservedUntil = time.Time{}
 	if r.cancelled() {
 		c.parked = false
 		return nil
@@ -61,8 +61,8 @@ func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 	}
 	// Release signals an input check. If the reserving Supervisor
 	// disappears, recheck at expiry even when the stream stays open.
-	if r.awaiting == awaitingRunner && input.SleepRemaining > 0 {
-		c.sleepExpiry = readAt.Add(input.SleepRemaining)
+	if r.awaiting == awaitingRunner && input.ReservedFor > 0 {
+		c.reservedUntil = readAt.Add(input.ReservedFor)
 		c.parked = c.runner == nil
 		return nil
 	}
