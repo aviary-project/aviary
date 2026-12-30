@@ -1,3 +1,8 @@
+/* It is there only to have all of a composer disabled at once. */
+.all {
+  display: contents;
+}
+
 /* As wide as the column of what is said above it. */
 .composer {
   position: relative;
@@ -41,6 +46,10 @@
     &::placeholder {
       color: var(--ink-3);
     }
+  }
+
+  .all:disabled & :is(textarea, .row button, .row svg) {
+    color: var(--ink-4);
   }
 }
 
@@ -125,7 +134,8 @@
 }
 
 .stop,
-.send {
+.send,
+.paused {
   display: grid;
   flex: none;
   place-items: center;

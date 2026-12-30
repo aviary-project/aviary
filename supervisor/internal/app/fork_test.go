@@ -116,6 +116,18 @@ func TestForkingASession(t *testing.T) {
 		t.Errorf("without the session, the file of the fork has %q", body)
 	}
 	s.refused(http.StatusNotFound, "POST", at+"/fork", "")
+
+	// It can have a title of its own.
+	again := "/v1/sessions/" + fork.ID + "/fork"
+	var titled v1.Session
+	if status := s.request("POST", again, `{"title": "What if"}`, &titled); status != http.StatusCreated || titled.Title != "What if" {
+		t.Errorf("fork under a title: status %d, %+v", status, titled)
+	}
+	for _, title := range []string{"  ", strings.Repeat("a", 201)} {
+		if code := s.refused(http.StatusBadRequest, "POST", again, `{"title": "`+title+`"}`); code != "invalid_request" {
+			t.Errorf("fork under the title %q: %s", title, code)
+		}
+	}
 }
 
 // A session is not forked while something goes on in it, and says what that is.
@@ -129,7 +141,7 @@ func TestForkingABusySession(t *testing.T) {
 	refused := func(when, code, says string) {
 		t.Helper()
 		var why v1.Error
-		if status := s.request("POST", at+"/fork", "", &why); status != http.StatusConflict || why.Code != code || !strings.Contains(why.Message, says) {
+		if status := s.request("POST", at+"/fork", "", &why); status != http.StatusConflict || why.Code != code || !strings.Contains(why.Message, says) || strings.Contains(why.Message, "not forked") {
 			t.Errorf("%s: status %d, %+v, want 409 %s that tells of %q", when, status, why, code, says)
 		}
 	}
@@ -170,6 +182,7 @@ func TestLeavingAFork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	request.Header.Set("Content-Type", "application/json")
 	left := make(chan error, 1)
 	go func() {
 		_, err := httpClient.Do(request)

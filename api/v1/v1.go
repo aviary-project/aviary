@@ -1286,6 +1286,12 @@ type Turns struct {
 	Turns []Turn `json:"turns"`
 }
 
+// Fork is the body of POST /v1/sessions/{session}/fork, which needs none.
+type Fork struct {
+	// Title is that of the fork, or empty for the title of the session.
+	Title string `json:"title,omitempty"`
+}
+
 // FollowUps is the response that lists earlier responses that an agent began
 // by itself after a turn, in order.
 type FollowUps struct {

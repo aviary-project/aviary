@@ -96,7 +96,7 @@ func TestFork(t *testing.T) {
 	i := install(t)
 	d, session, name, files := i.forkable()
 	i.service.HoldUploads()
-	forked, err := d.Fork(ctx, session.ID, store.Admin)
+	forked, err := d.Fork(ctx, session.ID, store.Admin, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,11 +147,11 @@ func TestForkOfAFork(t *testing.T) {
 	t.Parallel()
 	i := install(t)
 	d, session, _, _ := i.forkable()
-	first, err := d.Fork(ctx, session.ID, store.Admin)
+	first, err := d.Fork(ctx, session.ID, store.Admin, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := d.Fork(ctx, first.ID, store.Admin)
+	second, err := d.Fork(ctx, first.ID, store.Admin, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestForkCutShort(t *testing.T) {
 			d, session, name, files := i.forkable()
 			before := i.filesOf(session.ID)
 			cut(i, d, files)
-			if forked, err := d.Fork(ctx, session.ID, store.Admin); err == nil {
+			if forked, err := d.Fork(ctx, session.ID, store.Admin, ""); err == nil {
 				t.Fatalf("forked %+v", forked)
 			}
 			tags, made := len(i.service.Tags()), len(i.service.Made())
@@ -249,7 +249,7 @@ func TestForkMeanwhile(t *testing.T) {
 	fork := func(ctx context.Context) <-chan made {
 		done := make(chan made, 1)
 		go func() {
-			forked, err := d.Fork(ctx, session.ID, store.Admin)
+			forked, err := d.Fork(ctx, session.ID, store.Admin, "")
 			done <- made{forked, err}
 		}()
 		return done
@@ -291,7 +291,7 @@ func TestForkRefused(t *testing.T) {
 	d, session, name, _ := i.forkable()
 	refused := func(when string, want error) {
 		t.Helper()
-		if forked, err := d.Fork(ctx, session.ID, store.Admin); !errors.Is(err, want) {
+		if forked, err := d.Fork(ctx, session.ID, store.Admin, ""); !errors.Is(err, want) {
 			t.Errorf("%s: %+v, %v, want %v", when, forked, err, want)
 		}
 		if reserved, err := i.store.SandboxReserved(ctx, session.ID); err != nil || reserved || i.forks(session) != 0 {
@@ -311,7 +311,7 @@ func TestForkRefused(t *testing.T) {
 	}
 	refused("with a terminal", store.ErrInUse)
 	time.AfterFunc(100*time.Millisecond, terminal.Close)
-	if _, err := d.Fork(ctx, session.ID, store.Admin); err != nil {
+	if _, err := d.Fork(ctx, session.ID, store.Admin, ""); err != nil {
 		t.Error("after a look at a file:", err)
 	}
 	i.goesOn(i.send(d, session, "three"), name)
@@ -322,19 +322,19 @@ func TestForkRefused(t *testing.T) {
 	}
 	agent.Sandbox = "mine"
 	storetest.Put(t, i.store, store.LockedSpace.PutAgent, agent)
-	if _, err := d.Fork(ctx, session.ID, store.Admin); !errors.Is(err, ErrNotForked) || !errors.Is(err, errNoSandbox) {
+	if _, err := d.Fork(ctx, session.ID, store.Admin, ""); !errors.Is(err, ErrNotForked) || !errors.Is(err, errNoSandbox) {
 		t.Errorf("as what the space does not have: %v", err)
 	}
-	if _, err := d.Fork(ctx, i.idle().ID, store.Admin); !errors.Is(err, ErrNoSandbox) {
+	if _, err := d.Fork(ctx, i.idle().ID, store.Admin, ""); !errors.Is(err, ErrNoSandbox) {
 		t.Errorf("without a sandbox: %v", err)
 	}
 	if _, err := d.EndSession(ctx, session.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Fork(ctx, session.ID, store.Admin); !errors.Is(err, store.ErrSessionEnded) {
+	if _, err := d.Fork(ctx, session.ID, store.Admin, ""); !errors.Is(err, store.ErrSessionEnded) {
 		t.Errorf("once it has ended: %v", err)
 	}
-	if _, err := d.Fork(ctx, uuid.New(), store.Admin); !errors.Is(err, store.ErrNotFound) {
+	if _, err := d.Fork(ctx, uuid.New(), store.Admin, ""); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("of no session: %v", err)
 	}
 }
@@ -369,12 +369,12 @@ func TestForkOfWhatCannotBeTagged(t *testing.T) {
 	d.sandboxes = refusing{Sandboxes: i.service}
 	soon, done := context.WithTimeout(ctx, patience)
 	defer done()
-	if _, err := d.Fork(soon, session.ID, store.Admin); !errors.Is(err, ErrNotForked) {
+	if _, err := d.Fork(soon, session.ID, store.Admin, ""); !errors.Is(err, ErrNotForked) {
 		t.Fatalf("refused for good: %v", err)
 	}
 	i.goesOn(i.send(d, session, "two"), name)
 	d.sandboxes = refusing{Sandboxes: i.service, woken: new(bool)}
-	forked, err := d.Fork(ctx, session.ID, store.Admin)
+	forked, err := d.Fork(ctx, session.ID, store.Admin, "")
 	if err != nil {
 		t.Fatal("woken meanwhile:", err)
 	}
@@ -387,13 +387,13 @@ func TestForkWithBackgroundWork(t *testing.T) {
 	b := install(t).background()
 	d, _ := b.supervisor()
 	b.prompt(d, func() { b.emit(1, "terminal.update", `{"terminalId":"job","command":"make"}`) })
-	if _, err := d.Fork(ctx, b.session.ID, store.Admin); !errors.Is(err, store.ErrWorking) {
+	if _, err := d.Fork(ctx, b.session.ID, store.Admin, ""); !errors.Is(err, store.ErrWorking) {
 		t.Fatal("while it goes on:", err)
 	}
 	b.emit(1, "terminal.update", `{"terminalId":"job","exitStatus":{}}`)
 	b.eventually("the exit is saved", func() bool { return !b.receiver().Busy })
 	storetest.Exec(t, b.database, "update session_receivers set tail_until = now()")
-	forked, err := d.Fork(ctx, b.session.ID, store.Admin)
+	forked, err := d.Fork(ctx, b.session.ID, store.Admin, "")
 	if err != nil {
 		t.Fatal("once it is over:", err)
 	}
@@ -412,7 +412,7 @@ func TestForkOfACrashedSandbox(t *testing.T) {
 	turn := i.send(d, session, "two")
 	i.goesOn(turn, name)
 	i.service.Crash(name, "it broke")
-	forked, err := d.Fork(ctx, session.ID, store.Admin)
+	forked, err := d.Fork(ctx, session.ID, store.Admin, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +426,7 @@ func TestForkOfACrashedSandbox(t *testing.T) {
 	if ok, err := i.store.SetSandbox(ctx, never.ID, sandboxOf(never.ID), i.service.UID(sandboxOf(never.ID)), store.MadeOf{}); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if _, err := d.Fork(ctx, never.ID, store.Admin); !errors.Is(err, ErrNoSandbox) {
+	if _, err := d.Fork(ctx, never.ID, store.Admin, ""); !errors.Is(err, ErrNoSandbox) {
 		t.Errorf("of one that never slept: %v", err)
 	}
 }

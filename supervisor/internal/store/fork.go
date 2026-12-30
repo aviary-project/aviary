@@ -24,6 +24,8 @@ var (
 type Fork struct {
 	ID, Source uuid.UUID
 	Owner      Principal
+	// Title is its title, or empty for that of the Source.
+	Title string
 	// Sandbox is the name of its sandbox, and of the tag that this is made from.
 	Sandbox string
 	// SandboxUID and Made tell of the sandbox once it is made.
@@ -118,7 +120,7 @@ func (s *Store) FinishFork(ctx context.Context, fork Fork) (Session, error) {
 		}
 	}
 	opened, err := queries.CreateFork(ctx, db.CreateForkParams{
-		ID: fork.ID, OwnerID: fork.Owner.ID, Source: fork.Source, Sandbox: fork.Sandbox, Uid: fork.SandboxUID,
+		ID: fork.ID, OwnerID: fork.Owner.ID, Title: fork.Title, Source: fork.Source, Sandbox: fork.Sandbox, Uid: fork.SandboxUID,
 		Definition: fork.Made.Name, Cpu: fork.Made.Size.CPU, Memory: fork.Made.Size.Memory,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -478,6 +477,14 @@ func (a *api) listCalls(w http.ResponseWriter, r *http.Request) error {
 // maxTitle is the most characters of a session's title.
 const maxTitle = 200
 
+// checkTitle refuses what is no title of a session.
+func checkTitle(title string) error {
+	if strings.TrimSpace(title) == "" || utf8.RuneCountInString(title) > maxTitle {
+		return invalid(fmt.Sprintf("title must not be blank, nor have more than %d characters", maxTitle))
+	}
+	return nil
+}
+
 // replaceSession gives the session the title of the body, which is a
 // session, and returns it. A client changes nothing else of a session.
 func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
@@ -489,8 +496,8 @@ func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}
-	if strings.TrimSpace(body.Title) == "" || utf8.RuneCountInString(body.Title) > maxTitle {
-		return invalid(fmt.Sprintf("title must not be blank, nor have more than %d characters", maxTitle))
+	if err := checkTitle(body.Title); err != nil {
+		return err
 	}
 	if err := a.store.SetSessionTitle(r.Context(), session.ID, body.Title); err != nil {
 		return err
@@ -550,30 +557,39 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSession(w, r, session)
 }
 
-// forkSession opens a session of the caller's that goes on from where one of theirs is, and
-// returns it.
+// forkSession opens a session of the caller's that goes on from where one of theirs is, under
+// the title of the body or else that of the session, and returns it.
 func (a *api) forkSession(w http.ResponseWriter, r *http.Request) error {
 	session, err := a.ownedSession(r, talk)
 	if err != nil {
 		return err
 	}
+	var body v1.Fork
 	// The server only notices that a client leaves once it has read what the client sent.
-	if _, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, maxBodyBytes)); err != nil {
-		return err
+	if r.ContentLength != 0 {
+		if err := decode(w, r, &body); err != nil {
+			return err
+		}
+	}
+	if body.Title != "" {
+		if err := checkTitle(body.Title); err != nil {
+			return err
+		}
 	}
 	ctx := r.Context()
 	var forked store.Session
 	err = a.aside(ctx, func() (err error) {
-		forked, err = a.driver.Fork(ctx, session.ID, principalOf(ctx))
+		forked, err = a.driver.Fork(ctx, session.ID, principalOf(ctx), body.Title)
 		return err
 	})
 	switch {
 	case errors.Is(err, driver.ErrNotForked):
-		return refusal(http.StatusConflict, "not_forked", err.Error())
+		// The code says as much. The message says why.
+		return refusal(http.StatusConflict, "not_forked", strings.TrimPrefix(err.Error(), driver.ErrNotForked.Error()+": "))
 	case errors.Is(err, store.ErrWorking):
 		return refusal(http.StatusConflict, "session_busy", "background work goes on in the session: stop it or wait for it to end")
 	case errors.Is(err, store.ErrInUse):
-		return refusal(http.StatusConflict, "session_busy", "somebody uses the session's sandbox, as in a terminal: retry once nobody does")
+		return refusal(http.StatusConflict, "session_busy", "the session's sandbox is in use, as by an open terminal")
 	case err != nil:
 		return workspaceRefusal(err)
 	}

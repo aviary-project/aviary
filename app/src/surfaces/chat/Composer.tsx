@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { Sent } from "../../client/a2a.ts";
 import type { Uploaded } from "../../client/api.ts";
+import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { looks } from "../../ui/looks.ts";
 import { Tooltip } from "../../ui/Tooltip.tsx";
@@ -29,7 +30,8 @@ function fit(area: HTMLTextAreaElement) {
 // if not whom the message is for, and offers are messages under it that
 // fill it as they are pressed. With onCancel it is in the place of a message
 // that the person writes anew, and Escape leaves that as it was. Without
-// onSend nothing can be sent yet.
+// onSend nothing can be sent yet, and while it is paused it takes nothing at
+// all, and says why.
 export function Composer({
   agent,
   hint = `Message ${agent}`,
@@ -43,6 +45,7 @@ export function Composer({
   rows = 1,
   offers = [],
   draft,
+  paused,
   ref,
 }: {
   agent: string;
@@ -57,6 +60,7 @@ export function Composer({
   rows?: number;
   offers?: readonly string[];
   draft: Draft;
+  paused?: string;
   // The field.
   ref?: Ref<HTMLTextAreaElement>;
 }) {
@@ -152,7 +156,7 @@ export function Composer({
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
-        setOver(true);
+        setOver(!paused);
       }}
       onDragLeave={({ currentTarget, relatedTarget }) => {
         if (!currentTarget.contains(relatedTarget as Node | null))
@@ -161,7 +165,7 @@ export function Composer({
       onDrop={(event) => {
         event.preventDefault();
         setOver(false);
-        attach(event.dataTransfer.files);
+        if (!paused) attach(event.dataTransfer.files);
       }}
     >
       {earlier && (
@@ -175,7 +179,7 @@ export function Composer({
         ref={field}
         rows={rows}
         value={text}
-        placeholder={over ? "Drop to attach" : hint}
+        placeholder={paused ?? (over ? "Drop to attach" : hint)}
         aria-label={onCancel ? "Edit the request" : `Message ${agent}`}
         onChange={(event) => write(event.target.value)}
         onPaste={(event) => {
@@ -223,7 +227,12 @@ export function Composer({
             </button>
           </Tooltip>
         )}
-        {(!onStop || written) && (
+        {paused && (
+          <span className={styles.paused} role="status">
+            <Dot state="running" label={paused} />
+          </span>
+        )}
+        {!paused && (!onStop || written) && (
           <Tooltip label="Send">
             <button
               type="submit"
@@ -238,7 +247,12 @@ export function Composer({
       </div>
     </form>
   );
-  if (offers.length === 0) return form;
+  if (offers.length === 0)
+    return (
+      <fieldset className={styles.all} disabled={!!paused} role="none">
+        {form}
+      </fieldset>
+    );
   return (
     <>
       {form}

@@ -63,11 +63,15 @@ export function GoesOn({
   turn,
   all,
   answer,
+  onFork,
+  forking,
 }: {
   session: string;
   turn: Turn;
   all: Kept;
   answer?: string;
+  onFork?: () => void;
+  forking?: boolean;
 }) {
   const works = goingOn(turn, all);
   const took = {
@@ -75,6 +79,8 @@ export function GoesOn({
     usage: all.earlier
       ? undefined
       : together([turn.usage, ...works.map(({ usage }) => usage)]),
+    onFork,
+    forking,
   };
   return (
     <div className={`${turnStyles.answer} ${styles.goesOn}`}>
@@ -133,7 +139,13 @@ const FollowUp = memo(function FollowUp({
 }: {
   session: string;
   work: Work;
-  part?: { from: string; usage?: Usage; next?: string };
+  part?: {
+    from: string;
+    usage?: Usage;
+    onFork?: () => void;
+    forking?: boolean;
+    next?: string;
+  };
 }) {
   const me = useMe();
   // What the turns had no room for is read as the person comes to it: a few
@@ -227,6 +239,8 @@ const FollowUp = memo(function FollowUp({
               from={part.from}
               to={work.ended_at}
               usage={part.usage}
+              onFork={part.onFork}
+              forking={part.forking}
             />
           )
         )}

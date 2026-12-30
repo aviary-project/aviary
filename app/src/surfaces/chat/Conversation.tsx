@@ -98,6 +98,7 @@ import {
 } from "./editing.ts";
 import { useReadying, useSessionEvents } from "./events.ts";
 import { Pictured, Unread } from "./files/Pictured.tsx";
+import { forkable, useFork, useForkOf } from "./fork.ts";
 import {
   farTurnQuery,
   requestQuery,
@@ -371,6 +372,9 @@ export function Conversation() {
   const busy =
     !!waiting ||
     shown.some((turn) => !ended(turn) && turn.execution !== "quarantined");
+  const fork = useFork(space, session);
+  const { forking, why: unforked } = useForkOf(session);
+  const forks = mine && !busy && forkable(session);
   const [info, toggleInfo] = usePanel("session");
   const [changes, toggleChanges, showChanges] = usePanel("changes");
   const [background, toggleBackground, showBackground] = usePanel("background");
@@ -709,10 +713,13 @@ export function Conversation() {
         <div className={styles.title}>
           <div>
             <SessionTitle
+              // What it asks is of the session, and goes with it.
+              key={id}
               session={session}
               space={space}
               mine={mine}
               busy={busy}
+              fork={fork}
             />
           </div>
           {agent && (
@@ -899,6 +906,10 @@ export function Conversation() {
                   }
                   editor={editor(turn)}
                   toSandbox={index === shown.length - 1 ? toSandbox : undefined}
+                  onFork={
+                    forks && index === shown.length - 1 ? fork.run : undefined
+                  }
+                  forking={forking && index === shown.length - 1}
                 />
                 {after(turn)}
                 {forgotten(shown, index) > 0 && (
@@ -965,6 +976,11 @@ export function Conversation() {
           Not stopped: {refused.why}
         </p>
       )}
+      {unforked && (
+        <p role="alert" className={styles.refused}>
+          Not forked: {unforked}
+        </p>
+      )}
       {quarantined && canStop && !session.ended_at && (
         <p className={styles.closed}>
           New messages wait until the turn has stopped
@@ -997,6 +1013,7 @@ export function Conversation() {
           ref={field}
           draft={draft}
           agent={agentsName}
+          paused={forking ? "Forking…" : undefined}
           onSend={async (message) => {
             atEnd.current = true;
             await talk.send(agentAt, id, message);

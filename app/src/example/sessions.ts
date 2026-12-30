@@ -28,6 +28,7 @@ import {
   followedBy,
   furnish,
   goOn,
+  pause,
 } from "./background.ts";
 import { changed, follow, tell, timed } from "./events.ts";
 import {
@@ -37,6 +38,7 @@ import {
   id,
   mcpServers,
   me,
+  sequence,
   slackBot,
   spaces,
 } from "./installation.ts";
@@ -672,7 +674,7 @@ for (const session of sessions) {
 }
 
 // Attends to the requests about sessions: lists them, reads one with its
-// turns or follows its events, gives one a title, ends it, deletes
+// turns or follows its events, gives one a title, forks it, ends it, deletes
 // what is kept of one that has ended, and turns the MCP servers of its next
 // turns on and off.
 export const attend: Handler = (url, init) => {
@@ -751,7 +753,7 @@ export const attend: Handler = (url, init) => {
     );
   }
   const asked =
-    /^\/v1\/sessions\/([^/]+)(?:\/(calls|turns|events|record|mcp-servers)(?:\/([^/]+))?)?$/.exec(
+    /^\/v1\/sessions\/([^/]+)(?:\/(calls|turns|events|fork|record|mcp-servers)(?:\/([^/]+))?)?$/.exec(
       pathname,
     );
   if (!asked) {
@@ -819,6 +821,18 @@ export const attend: Handler = (url, init) => {
     changed(session);
     return Response.json(session);
   }
+  if (method === "POST" && part === "fork") {
+    if (!actsIn(me, session)) return forbidden();
+    if (session.background || !(turns.get(session.id) ?? []).every(ended))
+      return refused(409, "session_busy", "something goes on in the session");
+    if (!session.sandbox)
+      return refused(409, "no_sandbox", "the session has no sandbox");
+    const { title } = JSON.parse(String(init?.body)) as { title: string };
+    // As long as it takes to put a sandbox to sleep and to copy it.
+    return pause(900).then(() =>
+      Response.json(forkOf(session, title), { status: 201 }),
+    );
+  }
   if (method === "DELETE" && !part) {
     if (!stops(session)) return forbidden();
     if (
@@ -850,6 +864,38 @@ export const attend: Handler = (url, init) => {
   }
   return null;
 };
+
+// Opens a session under the title with copies of the session's turns, which
+// have IDs of their own wherever a message names them, and no caller.
+function forkOf(session: Session, title: string): Session {
+  const said = turns.get(session.id)!;
+  const copied = said.reduce(
+    (text, turn) => text.replaceAll(turn.id, id(8, 0, sequence.opened++)),
+    JSON.stringify(said),
+  );
+  const now = new Date().toISOString();
+  const fork: Session = {
+    ...session,
+    id: id(7, 0, sequence.opened++),
+    title,
+    created_at: now,
+    active_at: now,
+    sandbox: "asleep",
+  };
+  delete fork.usage;
+  delete fork.parent_session;
+  const told = JSON.parse(copied) as Turn[];
+  for (const turn of told) {
+    delete turn.parent_session;
+    delete turn.parent_turn;
+  }
+  turns.set(fork.id, told);
+  fork.last_turn = { ...session.last_turn!, id: told.at(-1)!.id };
+  delete fork.last_turn.parent_turn;
+  sessions.push(fork);
+  changed(fork);
+  return fork;
+}
 
 // What a turn waits for: an earlier one, or else its sender's sessions, as if
 // those that are at work were as many as may be.

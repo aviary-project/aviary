@@ -1345,10 +1345,10 @@ func (q *Queries) CreateFile(ctx context.Context, arg CreateFileParams) (string,
 const createFork = `-- name: CreateFork :one
 insert into sessions (id, agent_id, owner_id, title, own_cpu, own_memory, sandbox, sandbox_uid, sandbox_state,
                       sandbox_definition, sandbox_cpu, sandbox_memory)
-select $1::uuid, agents.id, $2::uuid, source.title, source.own_cpu, source.own_memory, $3::text, $4::text, 'asleep',
-       $5::text, $6::bigint, $7::bigint
+select $1::uuid, agents.id, $2::uuid, coalesce(nullif($3::text, ''), source.title), source.own_cpu, source.own_memory,
+       $4::text, $5::text, 'asleep', $6::text, $7::bigint, $8::bigint
 from sessions source join agents on agents.id = source.agent_id
-where source.id = $8 and agents.deleted_at is null
+where source.id = $9 and agents.deleted_at is null
 for key share of agents
 returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 `
@@ -1356,6 +1356,7 @@ returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, 
 type CreateForkParams struct {
 	ID         uuid.UUID
 	OwnerID    uuid.UUID
+	Title      string
 	Sandbox    string
 	Uid        string
 	Definition string
@@ -1364,13 +1365,14 @@ type CreateForkParams struct {
 	Source     uuid.UUID
 }
 
-// Opens a session that goes on from another, with the agent, the title and the size of
-// that one. Returns no row if that is gone, or if the agent is deleted, as CreateSession
-// does.
+// Opens a session that goes on from another, with the agent and the size of that one, and
+// with its title unless it has one of its own. Returns no row if that is gone, or if the
+// agent is deleted, as CreateSession does.
 func (q *Queries) CreateFork(ctx context.Context, arg CreateForkParams) (Session, error) {
 	row := q.db.QueryRow(ctx, createFork,
 		arg.ID,
 		arg.OwnerID,
+		arg.Title,
 		arg.Sandbox,
 		arg.Uid,
 		arg.Definition,

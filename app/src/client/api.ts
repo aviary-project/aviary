@@ -1658,6 +1658,14 @@ export class Api {
     });
   }
 
+  // Opens a session of the caller's, under the title, that goes on from where
+  // this one of theirs is. The API refuses while something goes on in it.
+  fork(id: string, title: string): Promise<Session> {
+    return this.#send("POST", `/v1/sessions/${encodeURIComponent(id)}/fork`, {
+      body: { title },
+    });
+  }
+
   // Ends the session, which deletes its sandbox. The API refuses while a
   // turn of the session has not ended.
   end(id: string): Promise<Session> {

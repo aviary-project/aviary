@@ -229,13 +229,13 @@ select aviary_allocate(@owner_id, (coalesce((select sum(bytes) from said), 0) + 
 update storage_accounts set written = least(written, write_rate) where principal_id = @owner_id;
 
 -- name: CreateFork :one
--- Opens a session that goes on from another, with the agent, the title and the size of
--- that one. Returns no row if that is gone, or if the agent is deleted, as CreateSession
--- does.
+-- Opens a session that goes on from another, with the agent and the size of that one, and
+-- with its title unless it has one of its own. Returns no row if that is gone, or if the
+-- agent is deleted, as CreateSession does.
 insert into sessions (id, agent_id, owner_id, title, own_cpu, own_memory, sandbox, sandbox_uid, sandbox_state,
                       sandbox_definition, sandbox_cpu, sandbox_memory)
-select @id::uuid, agents.id, @owner_id::uuid, source.title, source.own_cpu, source.own_memory, @sandbox::text, @uid::text, 'asleep',
-       @definition::text, @cpu::bigint, @memory::bigint
+select @id::uuid, agents.id, @owner_id::uuid, coalesce(nullif(@title::text, ''), source.title), source.own_cpu, source.own_memory,
+       @sandbox::text, @uid::text, 'asleep', @definition::text, @cpu::bigint, @memory::bigint
 from sessions source join agents on agents.id = source.agent_id
 where source.id = @source and agents.deleted_at is null
 for key share of agents

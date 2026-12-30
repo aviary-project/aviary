@@ -4,7 +4,7 @@ import { useCallback, useRef, useState } from "react";
 import type { Session } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { manages } from "../../shell/roles.ts";
-import { MoreMenu } from "../../ui/MoreMenu.tsx";
+import { type Action, MoreMenu } from "../../ui/MoreMenu.tsx";
 import { Ending } from "./Ending.tsx";
 import { keepSession } from "./queries.ts";
 import styles from "./SessionTitle.module.css";
@@ -15,11 +15,13 @@ export function SessionTitle({
   space,
   mine,
   busy,
+  fork,
 }: {
   session: Session;
   space: string;
   mine: boolean;
   busy: boolean;
+  fork: Action;
 }) {
   const api = useApi();
   const me = useMe();
@@ -77,6 +79,9 @@ export function SessionTitle({
                     run: () => setRenaming(true),
                   },
                 ]
+              : []),
+            ...(mine && !session.ended_at
+              ? [{ ...fork, disabled: fork.disabled || busy }]
               : []),
           ],
           !manages(me, of, session)

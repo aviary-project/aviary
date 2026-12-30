@@ -242,10 +242,11 @@ Console and other A2A clients contribute to the same counts.
 ## Forks
 
 A session's owner can fork it. The fork is another session of theirs with the
-same agent, title, [size](#sandbox) and [MCP servers](#mcp-servers). It has
-copies of the turns, of their files and of the sandbox's `/home`, so the agent
-remembers the conversation and finds the files that it worked on. From then on
-neither session changes the other.
+same agent, title, [size](#sandbox) and [MCP servers](#mcp-servers). The
+request needs no body. `{"title": "..."}` gives the fork a title of its own, of
+at most 200 characters. The fork has copies of the turns, of their files and of
+the sandbox's `/home`, so the agent remembers the conversation and finds the
+files that it worked on. From then on neither session changes the other.
 
 The fork has a sandbox of its own, which starts when it is first used. Nothing
 that runs in the session's sandbox runs there. The fork's turns have IDs of

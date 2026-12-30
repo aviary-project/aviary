@@ -51,6 +51,17 @@ and its [background work](#background-work) ends.
 There is no pencil while a turn runs, or beside a message that the agent's
 [harness](../operate/harness-images.md#the-acp-session) cannot go back to.
 
+## Fork a session
+
+To try something else without changing a session, fork it in the app, at the
+end of the last answer or in the session's menu. The new session has the
+conversation so far and a copy of the files in `/home`, but none of the
+processes in the sandbox. From then on neither session changes the other.
+
+You cannot fork a session while a turn or [background work](#background-work)
+runs, or while a [shell](#open-a-shell-in-the-sandbox) is open in its sandbox.
+Over the API, see [Forks](../reference/api/sessions.md#forks).
+
 ## Long tasks
 
 A turn runs for as long as the agent needs, unless the installation sets a

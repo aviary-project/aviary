@@ -299,6 +299,11 @@
     background: var(--fill-2);
     color: var(--ink-1);
   }
+
+  &[aria-disabled] {
+    background: none;
+    color: var(--ink-4);
+  }
 }
 
 /* What goes as the message is sent again. */
