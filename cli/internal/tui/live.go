@@ -435,7 +435,7 @@ func (s *chatScreen) queued(event v1.SessionEvent) tea.Cmd {
 		s.held = append(s.held, event)
 		return nil
 	}
-	b := &turnBlock{id: event.Task, seq: event.Seq, state: v1.TurnQueued, sender: chat.NameOf(&event.Sender), senderID: event.Sender.ID, changed: true}
+	b := &turnBlock{id: event.Task, seq: event.Seq, replaces: event.Replaces, state: v1.TurnQueued, sender: chat.NameOf(&event.Sender), senderID: event.Sender.ID, changed: true}
 	s.put(b)
 	s.refresh(false)
 	return s.followTask(event.Task)
@@ -492,7 +492,16 @@ func (s *chatScreen) streamed(msg streamed) tea.Cmd {
 	if !msg.more || msg.err != nil {
 		return s.streamEnded(st, msg.err)
 	}
+	took := 0
+	if b := s.block(st.task); b != nil {
+		took = b.replaces
+	}
 	cmd := s.apply(st, msg.event)
+	if b := s.block(st.task); took > 0 && b != nil && ended(b.state) && b.started.IsZero() {
+		// The message never got to the agent, so the turns are back whose place it took.
+		b.replaces = 0
+		cmd = tea.Batch(cmd, s.load())
+	}
 	s.refresh(false)
 	return tea.Batch(cmd, s.pull(st), s.spinUp())
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"iter"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -539,6 +540,55 @@ func TestTheMcpServersOfTheSessionForAMember(t *testing.T) {
 	typing(t, a, "/mcp")
 	press(t, a, "enter")
 	shows(t, a, "MCP servers: docs, web. To change them, you must own the session and have edit access to the space.")
+}
+
+// A message that another client edited takes the place of the turns from there on. They are
+// back if it never got to the agent.
+func TestAnEditedMessage(t *testing.T) {
+	for name, tc := range map[string]struct {
+		event string
+		state a2a.TaskState
+		back  bool
+	}{
+		"that started":       {"turn.started", a2a.TaskStateWorking, false},
+		"that never started": {"turn.cancelled", a2a.TaskStateCanceled, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			responses := installation()
+			sessions(responses)
+			responses["GET /v1/sessions/s1/events"] = sse("id: 1-0\nevent: task\n" + `data: {"task": "t3", "seq": 3, "replaces": 2, "sender": {"id": "ada", "kind": "person", "name": "ada"}}` + "\n\n")
+			task := taskOf("t3", "s1", 3, a2a.TaskStateSubmitted, "And the tests?", "ada")
+			task.Metadata[chat.Activity].(map[string]any)["replaces"] = 2
+			agent := newFakeAgent(map[string][]a2a.Event{"follow t3": {task, statusOf("t3", "s1", tc.state, tc.event, nil), nil}})
+			_, a := atReviewer(t, responses, agent)
+			press(t, a, "enter")
+			shows(t, a, "Review the release notes", "And the tests?")
+			if back := strings.Contains(screenOf(a), "And the docs?"); back != tc.back {
+				t.Errorf("shows the turn whose place it took: %t, want %t\n%s", back, tc.back, screenOf(a))
+			}
+		})
+	}
+}
+
+// It leaves whoever reads further up there, and what they read if it fails.
+func TestAConversationIsReadAgain(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	fake, a := atReviewer(t, responses, newFakeAgent(nil))
+	press(t, a, "enter")
+	for _, msg := range []tea.Msg{tea.WindowSizeMsg{Width: 120, Height: 10}, tea.KeyPressMsg{Code: tea.KeyHome}} {
+		_, cmd := a.Update(msg)
+		settle(t, a, cmd)
+	}
+	s := a.top().(*chatScreen)
+	if s.scroll.AtBottom() {
+		t.Fatalf("all of it shows:\n%s", screenOf(a))
+	}
+	settle(t, a, s.load())
+	shows(t, a, "ada › Review the release notes")
+	fake.set("GET /v1/sessions/s1/turns?limit=50", refusal{http.StatusInternalServerError, v1.Error{Code: "internal", Message: "no database"}})
+	settle(t, a, s.load())
+	shows(t, a, "ada › Review the release notes", "no database")
 }
 
 // An administrator following another owner's work can stop it after

@@ -75,6 +75,9 @@ type turnBlock struct {
 	excerpts []v1.Excerpt
 	id       string
 	seq      int
+	// replaces is the number of the first of the turns whose place the message took, up to
+	// the turn itself, or 0.
+	replaces int
 	// note, if not empty, makes the block a line that the screen adds
 	// between the turns, not a turn.
 	note string
@@ -113,7 +116,7 @@ type turnBlock struct {
 
 // blockOf returns the turn as a transcript shows it.
 func blockOf(turn v1.Turn) *turnBlock {
-	b := &turnBlock{id: turn.ID, seq: turn.Seq, state: turn.State, execution: turn.Execution, incomplete: turn.Incomplete, waiting: turn.Waiting, changed: true}
+	b := &turnBlock{id: turn.ID, seq: turn.Seq, replaces: turn.Replaces, state: turn.State, execution: turn.Execution, incomplete: turn.Incomplete, waiting: turn.Waiting, changed: true}
 	b.excerpts, b.nextItem = turn.Excerpts, turn.NextItem
 	if turn.Sender != nil {
 		b.sender, b.senderID = chat.NameOf(turn.Sender), turn.Sender.ID

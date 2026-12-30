@@ -369,6 +369,10 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 	case listenAgain:
 		return s.listen()
 	case chatLoaded:
+		again := s.loaded
+		if again && msg.err != nil {
+			return refused(msg.err)
+		}
 		s.loaded, s.err = true, msg.err
 		if msg.err != nil {
 			return lost(msg.err)
@@ -378,7 +382,7 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 		}
 		s.addPage(msg.turns)
 		s.layout()
-		s.refresh(true)
+		s.refresh(!again)
 		return s.followAll()
 	case sessionTitled:
 		s.titling = false
@@ -953,6 +957,11 @@ func (s *chatScreen) put(b *turnBlock) {
 		return b.seq
 	}
 	slices.SortStableFunc(s.blocks, func(a, b *turnBlock) int { return order(a) - order(b) })
+	for _, by := range slices.Clone(s.blocks) {
+		if by.replaces > 0 {
+			s.blocks = slices.DeleteFunc(s.blocks, func(b *turnBlock) bool { return b.note == "" && by.replaces <= b.seq && b.seq < by.seq })
+		}
+	}
 }
 
 // remove removes the turn.
