@@ -142,6 +142,14 @@ create view edits as
                     order by had.seq desc limit 1), 0)) end as replaces
     from turns where replaces is not null;
 
+-- Whether an edited message took the place of the session's turn with the number, which
+-- the session does not show then.
+-- +goose StatementBegin
+create function aviary_replaced(session uuid, number integer) returns boolean language sql stable as $$
+    select exists (select from edits where session_id = session and number >= replaces and number < seq)
+$$;
+-- +goose StatementEnd
+
 -- Whether the session's harness can go back to before the turn with the number: before the
 -- first that it has from that one on, if it has any.
 -- +goose StatementBegin
@@ -157,5 +165,6 @@ $$;
 
 -- +goose Down
 drop function aviary_replaceable;
+drop function aviary_replaced;
 drop view edits;
 drop table turns;

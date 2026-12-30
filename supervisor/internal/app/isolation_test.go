@@ -592,12 +592,12 @@ func TestPagesInOrder(t *testing.T) {
 }
 
 // Stop an actual PUT after storage has received the bytes. Losing its
-// response must still leave a record for the unused-file sweep.
+// response must still leave a record for the unused-file sweep, which takes
+// it long before one that a person can still send.
 func TestReadDuringUpload(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
 	i.store = i.smallPool("uploads")
-	i.config.UnnamedFile = time.Second
 	i.config.MaxFileBytes = 8 << 20
 	put, resume := make(chan struct{}), make(chan struct{})
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

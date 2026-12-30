@@ -96,7 +96,7 @@ type UnnamedFile struct {
 }
 
 // UnnamedFiles returns at most limit of the files that no message named
-// before the time, the oldest first.
+// before the time, or whose upload has broken off, the oldest first.
 func (s *Store) UnnamedFiles(ctx context.Context, before time.Time, limit int) ([]UnnamedFile, error) {
 	rows, err := s.queries.ListUnnamedFiles(ctx, db.ListUnnamedFilesParams{Before: before, Max: int32(limit)})
 	if err != nil {

@@ -182,13 +182,14 @@ select exists (select from sessions where id = @id and sandbox_reserved_until = 
                and @until > clock_timestamp())::boolean;
 
 -- name: CopyFiles :many
--- Records copies of the files that the messages of the turns name, as uploads that no
--- message names yet.
+-- Records copies of the files that the messages of the turns name, as uploads that break off
+-- after the seconds unless the fork is finished.
 with named as (
     select f.* from files f join turns t on t.id = f.turn_id where t.session_id = @source and t.seq <= @last
 ), copied as (
-    insert into files (id, agent_id, name, media_type, size, uploader_id)
-    select aviary_copy(@fork::uuid, id), agent_id, name, media_type, size, @owner_id::uuid from named
+    insert into files (id, agent_id, name, media_type, size, uploader_id, upload_until)
+    select aviary_copy(@fork::uuid, id), agent_id, name, media_type, size, @owner_id::uuid, clock_timestamp() + make_interval(secs => @seconds::float8)
+    from named
 )
 select named.id as original, aviary_copy(@fork, named.id)::uuid as copy, agents.space_id
 from named join agents on agents.id = named.agent_id;
@@ -196,7 +197,7 @@ from named join agents on agents.id = named.agent_id;
 -- name: NameCopiedFiles :one
 -- Gives the copies to the turns whose messages name them, and tells how many are missing.
 with named as (
-    update files copy set turn_id = aviary_copy(@fork::uuid, f.turn_id)
+    update files copy set turn_id = aviary_copy(@fork::uuid, f.turn_id), upload_until = null
     from files f join turns t on t.id = f.turn_id
     where t.session_id = @source and t.seq <= @last and copy.id = aviary_copy(@fork, f.id) and copy.turn_id is null
     returning copy.id
@@ -205,19 +206,12 @@ select ((select count(*) from files f join turns t on t.id = f.turn_id where t.s
         - (select count(*) from named))::bigint;
 
 -- name: ChargeFork :one
--- Charges the owner once for all that the fork copied, and as much as it takes in the
--- source. The items and requests have to be there by then, or they would be charged once
--- more. What the work did once a later turn ran is charged to that one, which the fork goes
--- without, so its last turn takes that over.
-with later as (
-    select e.stream_id, e.body, e.bodies from session_events e where e.session_id = @fork::uuid
-      and e.received_at >= (select min(l.dispatched_at) from turns l where l.session_id = @source and l.seq > @last)
-), said as (
+-- Charges the owner once for all of the turns that the fork copied, and as much as they take
+-- in the source. The items and requests have to be there by then, or they would be charged
+-- once more.
+with said as (
     insert into turn_storage (turn_id, principal_id, bytes)
-    select aviary_copy(@fork, s.turn_id), @owner_id::uuid, s.bytes + case when t.seq < @last then 0 else
-               (select coalesce(sum(octet_length(later.body)), 0) from later)
-               + (select coalesce(sum(octet_length(b.data)), 0) from session_bodies b where b.session_id = @fork and (b.owner, b.body) in (
-                   select later.stream_id, named ->> 'body' from later, jsonb_array_elements(later.bodies) named)) end
+    select aviary_copy(@fork::uuid, s.turn_id), @owner_id::uuid, s.bytes
     from turn_storage s join turns t on t.id = s.turn_id where t.session_id = @source and t.seq <= @last
     returning bytes
 ), named as (
@@ -928,7 +922,7 @@ select * from queued;
 -- took itself, and what decides whether an edited message can take that place, with the
 -- session locked, so that none of its turns begins meanwhile.
 select coalesce((select e.replaces from edits e where e.session_id = t.session_id and e.seq = t.seq), t.seq)::integer as place,
-       exists (select from edits e where e.session_id = t.session_id and t.seq >= e.replaces and t.seq < e.seq) as replaced,
+       aviary_replaced(t.session_id, t.seq) as replaced,
        exists (select from turns u where u.session_id = t.session_id and u.ended_at is null) as busy,
        (select u.id from turns u where u.session_id = t.session_id order by u.seq desc limit 1)::uuid as latest,
        aviary_replaceable(t.session_id, t.seq) as replaceable
@@ -938,8 +932,7 @@ from turns t where t.id = @id and t.session_id = @session_id;
 -- Returns the number of the session's turn, and whether the agent can go back to where it
 -- was after that. Returns no row if another message took the turn's place.
 select t.seq, aviary_replaceable(t.session_id, t.seq + 1) as replaceable
-from turns t where t.id = @id and t.session_id = @session_id
-  and not exists (select from edits e where e.session_id = t.session_id and t.seq >= e.replaces and t.seq < e.seq);
+from turns t where t.id = @id and t.session_id = @session_id and not aviary_replaced(t.session_id, t.seq);
 
 -- name: ReplacedTurns :many
 -- Returns the first and the last number of each run of the session's turns whose place
@@ -1403,9 +1396,7 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
            select e.replaces from edits e where e.session_id = t.session_id and e.seq = t.seq
        ) end::integer as place,
        (@history and aviary_replaceable(t.session_id, t.seq))::boolean as replaceable,
-       (@history and exists (
-           select from edits e where e.session_id = t.session_id and t.seq >= e.replaces and t.seq < e.seq
-       ))::boolean as replaced,
+       (@history and aviary_replaced(t.session_id, t.seq))::boolean as replaced,
        -- How many turns the session has, whose newest this is.
        case when @history or @task_ids::uuid[] is not null then 0 else t.seq - (
            select coalesce(sum(upper(run) - lower(run)), 0)
@@ -1443,9 +1434,7 @@ from (
     select page.* from unnest(@session_ids::uuid[]) as listed(session_id)
     cross join lateral (select * from turns where turns.session_id = listed.session_id and turns.seq < @before::bigint
                         -- Replaced turns are tasks that were done, and no part of the conversation.
-                        and (sqlc.arg(tasks)::boolean or not exists (
-                            select from edits e where e.session_id = turns.session_id and turns.seq >= e.replaces and turns.seq < e.seq
-                        ))
+                        and (sqlc.arg(tasks)::boolean or not aviary_replaced(turns.session_id, turns.seq))
                         order by turns.seq desc limit @count::int) as page
     union all
     select * from turns where turns.id = any(@task_ids::uuid[])
@@ -1938,9 +1927,8 @@ returning turns.session_id, turns.seq, turns.record_revision,
 -- Returns the sequence number of the session's turn.
 select seq from turns where id = @id and session_id = @session_id;
 
--- name: TurnReplaced :one
--- Reports whether an edited message took the place of the session's turn.
-select exists (select from edits where session_id = @session_id and @seq::integer >= replaces and @seq < seq);
+-- name: ShownTurnSeq :one
+select seq from turns where id = @id and session_id = @session_id and not aviary_replaced(session_id, seq);
 
 -- name: ForgetTurns :exec
 -- Records that the agent of the session no longer remembers the turns that its
@@ -2498,11 +2486,12 @@ with available as (
 update files set turn_id = @turn_id from available where files.id = available.id;
 
 -- name: ListUnnamedFiles :many
--- Lists the files that no message named before the time, the oldest first.
+-- Lists the files that no message named before the time, and those whose upload has broken
+-- off, the oldest first.
 select files.id, agents.space_id
 from files
 join agents on agents.id = files.agent_id
-where files.turn_id is null and files.created_at < @before
+where files.turn_id is null and (files.created_at < @before or files.upload_until <= clock_timestamp())
 order by files.created_at
 limit @max;
 

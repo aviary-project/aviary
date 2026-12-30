@@ -67,7 +67,7 @@ const selectWork = `select w.session_id, w.stream_id, w.start_seq, w.id,
 	w.total_tokens, coalesce(w.input_tokens, 0), coalesce(w.output_tokens, 0), w.thought_tokens, w.cached_read_tokens, w.cached_write_tokens
 	from session_work w
 	left join turns t on t.id = case when w.parent is not null then w.origin_id else w.turn_id end
-		and not exists (select from edits e where e.session_id = t.session_id and t.seq >= e.replaces and t.seq < e.seq)
+		and not aviary_replaced(t.session_id, t.seq)
 	where w.session_id = $1 and `
 
 func scanWork(row pgx.CollectableRow) (Work, error) {

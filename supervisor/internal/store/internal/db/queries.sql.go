@@ -787,15 +787,9 @@ func (q *Queries) ChangeKey(ctx context.Context, arg ChangeKeyParams) (Key, erro
 }
 
 const chargeFork = `-- name: ChargeFork :one
-with later as (
-    select e.stream_id, e.body, e.bodies from session_events e where e.session_id = $6::uuid
-      and e.received_at >= (select min(l.dispatched_at) from turns l where l.session_id = $7 and l.seq > $8)
-), said as (
+with said as (
     insert into turn_storage (turn_id, principal_id, bytes)
-    select aviary_copy($6, s.turn_id), $1::uuid, s.bytes + case when t.seq < $8 then 0 else
-               (select coalesce(sum(octet_length(later.body)), 0) from later)
-               + (select coalesce(sum(octet_length(b.data)), 0) from session_bodies b where b.session_id = $6 and (b.owner, b.body) in (
-                   select later.stream_id, named ->> 'body' from later, jsonb_array_elements(later.bodies) named)) end
+    select aviary_copy($6::uuid, s.turn_id), $1::uuid, s.bytes
     from turn_storage s join turns t on t.id = s.turn_id where t.session_id = $7 and t.seq <= $8
     returning bytes
 ), named as (
@@ -821,10 +815,9 @@ type ChargeForkParams struct {
 	Last       int32
 }
 
-// Charges the owner once for all that the fork copied, and as much as it takes in the
-// source. The items and requests have to be there by then, or they would be charged once
-// more. What the work did once a later turn ran is charged to that one, which the fork goes
-// without, so its last turn takes that over.
+// Charges the owner once for all of the turns that the fork copied, and as much as they take
+// in the source. The items and requests have to be there by then, or they would be charged
+// once more.
 func (q *Queries) ChargeFork(ctx context.Context, arg ChargeForkParams) (string, error) {
 	row := q.db.QueryRow(ctx, chargeFork,
 		arg.OwnerID,
@@ -1007,8 +1000,9 @@ const copyFiles = `-- name: CopyFiles :many
 with named as (
     select f.id, f.agent_id, f.turn_id, f.uploader_id, f.name, f.media_type, f.size, f.created_at, f.upload_until from files f join turns t on t.id = f.turn_id where t.session_id = $2 and t.seq <= $3
 ), copied as (
-    insert into files (id, agent_id, name, media_type, size, uploader_id)
-    select aviary_copy($1::uuid, id), agent_id, name, media_type, size, $4::uuid from named
+    insert into files (id, agent_id, name, media_type, size, uploader_id, upload_until)
+    select aviary_copy($1::uuid, id), agent_id, name, media_type, size, $4::uuid, clock_timestamp() + make_interval(secs => $5::float8)
+    from named
 )
 select named.id as original, aviary_copy($1, named.id)::uuid as copy, agents.space_id
 from named join agents on agents.id = named.agent_id
@@ -1019,6 +1013,7 @@ type CopyFilesParams struct {
 	Source  uuid.UUID
 	Last    int32
 	OwnerID uuid.UUID
+	Seconds float64
 }
 
 type CopyFilesRow struct {
@@ -1027,14 +1022,15 @@ type CopyFilesRow struct {
 	SpaceID  uuid.UUID
 }
 
-// Records copies of the files that the messages of the turns name, as uploads that no
-// message names yet.
+// Records copies of the files that the messages of the turns name, as uploads that break off
+// after the seconds unless the fork is finished.
 func (q *Queries) CopyFiles(ctx context.Context, arg CopyFilesParams) ([]CopyFilesRow, error) {
 	rows, err := q.db.Query(ctx, copyFiles,
 		arg.Fork,
 		arg.Source,
 		arg.Last,
 		arg.OwnerID,
+		arg.Seconds,
 	)
 	if err != nil {
 		return nil, err
@@ -6193,9 +6189,7 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
            select e.replaces from edits e where e.session_id = t.session_id and e.seq = t.seq
        ) end::integer as place,
        ($1 and aviary_replaceable(t.session_id, t.seq))::boolean as replaceable,
-       ($1 and exists (
-           select from edits e where e.session_id = t.session_id and t.seq >= e.replaces and t.seq < e.seq
-       ))::boolean as replaced,
+       ($1 and aviary_replaced(t.session_id, t.seq))::boolean as replaced,
        -- How many turns the session has, whose newest this is.
        case when $1 or $3::uuid[] is not null then 0 else t.seq - (
            select coalesce(sum(upper(run) - lower(run)), 0)
@@ -6233,9 +6227,7 @@ from (
     select page.id, page.session_id, page.seq, page.parent_turn_id, page.root_turn_id, page.depth, page.sender_id, page.state, page.status_changed_at, page.created_at, page.dispatched_at, page.dispatched_awake, page.started_at, page.ended_at, page.waiting_since, page.waited, page.execution_id, page.cancel_requested_at, page.cancelled_by, page.limit_reason, page.limit_message, page.control_deadline, page.stop_control_seq, page.writer_id, page.record_revision, page.record_digest, page.record_incomplete, page.recorded_seq, page.last_output_seq, page.generated_bytes, page.replay_through, page.replay_finished, page.stop_reason, page.failure_reason, page.failure_message, page.failure_data, page.outcome_unknown, page.forgotten_at, page.forgotten_after, page.replaces, page.replaceable, page.total_tokens, page.input_tokens, page.output_tokens, page.thought_tokens, page.cached_read_tokens, page.cached_write_tokens from unnest($7::uuid[]) as listed(session_id)
     cross join lateral (select id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_id, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, replaces, replaceable, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where turns.session_id = listed.session_id and turns.seq < $8::bigint
                         -- Replaced turns are tasks that were done, and no part of the conversation.
-                        and ($4::boolean or not exists (
-                            select from edits e where e.session_id = turns.session_id and turns.seq >= e.replaces and turns.seq < e.seq
-                        ))
+                        and ($4::boolean or not aviary_replaced(turns.session_id, turns.seq))
                         order by turns.seq desc limit $9::int) as page
     union all
     select id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_id, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, replaces, replaceable, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where turns.id = any($3::uuid[])
@@ -6560,7 +6552,7 @@ const listUnnamedFiles = `-- name: ListUnnamedFiles :many
 select files.id, agents.space_id
 from files
 join agents on agents.id = files.agent_id
-where files.turn_id is null and files.created_at < $1
+where files.turn_id is null and (files.created_at < $1 or files.upload_until <= clock_timestamp())
 order by files.created_at
 limit $2
 `
@@ -6575,7 +6567,8 @@ type ListUnnamedFilesRow struct {
 	SpaceID uuid.UUID
 }
 
-// Lists the files that no message named before the time, the oldest first.
+// Lists the files that no message named before the time, and those whose upload has broken
+// off, the oldest first.
 func (q *Queries) ListUnnamedFiles(ctx context.Context, arg ListUnnamedFilesParams) ([]ListUnnamedFilesRow, error) {
 	rows, err := q.db.Query(ctx, listUnnamedFiles, arg.Before, arg.Max)
 	if err != nil {
@@ -6940,7 +6933,7 @@ func (q *Queries) LoseSandbox(ctx context.Context, arg LoseSandboxParams) error 
 
 const nameCopiedFiles = `-- name: NameCopiedFiles :one
 with named as (
-    update files copy set turn_id = aviary_copy($3::uuid, f.turn_id)
+    update files copy set turn_id = aviary_copy($3::uuid, f.turn_id), upload_until = null
     from files f join turns t on t.id = f.turn_id
     where t.session_id = $1 and t.seq <= $2 and copy.id = aviary_copy($3, f.id) and copy.turn_id is null
     returning copy.id
@@ -9197,6 +9190,22 @@ func (q *Queries) SetSessionTitle(ctx context.Context, arg SetSessionTitleParams
 	return err
 }
 
+const shownTurnSeq = `-- name: ShownTurnSeq :one
+select seq from turns where id = $1 and session_id = $2 and not aviary_replaced(session_id, seq)
+`
+
+type ShownTurnSeqParams struct {
+	ID        uuid.UUID
+	SessionID uuid.UUID
+}
+
+func (q *Queries) ShownTurnSeq(ctx context.Context, arg ShownTurnSeqParams) (int32, error) {
+	row := q.db.QueryRow(ctx, shownTurnSeq, arg.ID, arg.SessionID)
+	var seq int32
+	err := row.Scan(&seq)
+	return seq, err
+}
+
 const signIn = `-- name: SignIn :one
 with renewed as (
     update identities set username = $4, groups = $5, issued_at = $6
@@ -9675,23 +9684,6 @@ func (q *Queries) TouchKey(ctx context.Context, id uuid.UUID) (Key, error) {
 	return i, err
 }
 
-const turnReplaced = `-- name: TurnReplaced :one
-select exists (select from edits where session_id = $1 and $2::integer >= replaces and $2 < seq)
-`
-
-type TurnReplacedParams struct {
-	SessionID uuid.UUID
-	Seq       int32
-}
-
-// Reports whether an edited message took the place of the session's turn.
-func (q *Queries) TurnReplaced(ctx context.Context, arg TurnReplacedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, turnReplaced, arg.SessionID, arg.Seq)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const turnSeq = `-- name: TurnSeq :one
 select seq from turns where id = $1 and session_id = $2
 `
@@ -9711,8 +9703,7 @@ func (q *Queries) TurnSeq(ctx context.Context, arg TurnSeqParams) (int32, error)
 
 const turnToFork = `-- name: TurnToFork :one
 select t.seq, aviary_replaceable(t.session_id, t.seq + 1) as replaceable
-from turns t where t.id = $1 and t.session_id = $2
-  and not exists (select from edits e where e.session_id = t.session_id and t.seq >= e.replaces and t.seq < e.seq)
+from turns t where t.id = $1 and t.session_id = $2 and not aviary_replaced(t.session_id, t.seq)
 `
 
 type TurnToForkParams struct {
@@ -9736,7 +9727,7 @@ func (q *Queries) TurnToFork(ctx context.Context, arg TurnToForkParams) (TurnToF
 
 const turnToReplace = `-- name: TurnToReplace :one
 select coalesce((select e.replaces from edits e where e.session_id = t.session_id and e.seq = t.seq), t.seq)::integer as place,
-       exists (select from edits e where e.session_id = t.session_id and t.seq >= e.replaces and t.seq < e.seq) as replaced,
+       aviary_replaced(t.session_id, t.seq) as replaced,
        exists (select from turns u where u.session_id = t.session_id and u.ended_at is null) as busy,
        (select u.id from turns u where u.session_id = t.session_id order by u.seq desc limit 1)::uuid as latest,
        aviary_replaceable(t.session_id, t.seq) as replaceable

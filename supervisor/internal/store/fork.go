@@ -43,11 +43,17 @@ type Fork struct {
 // BeginSandboxSleep does for sleep: the source stays as it is until the caller ends that. It
 // notes that what the fork is made with is to be removed after leftover, by when the fork can no
 // longer be finished, and reports false while another reservation goes on. It returns
-// ErrSessionBusy if a turn of the source has not ended, ErrWorking, ErrInUse, ErrSessionEnded,
-// ErrNotFound if the source does not show such a turn, ErrNotReplaceable if the agent cannot go
-// back to it, and ErrStorageFull or ErrStorageRate if the owner may not keep the copy.
+// ErrNotOwner if the source is somebody else's, ErrSessionBusy if a turn of it has not ended,
+// ErrWorking, ErrInUse, ErrSessionEnded, ErrNotFound if it does not show such a turn,
+// ErrNotReplaceable if the agent cannot go back to that, and ErrStorageFull or ErrStorageRate if
+// the owner may not keep the copy.
 func (s *Store) BeginFork(ctx context.Context, fork *Fork, uid string, reserved, leftover time.Duration) (begun bool, err error) {
 	err = s.changeOpenSession(ctx, fork.Source, func(queries *db.Queries) error {
+		if source, err := queries.GetSession(ctx, fork.Source); err != nil {
+			return err
+		} else if source.OwnerID != fork.Owner.ID {
+			return ErrNotOwner
+		}
 		if busy, err := queries.HasUnfinishedTurn(ctx, fork.Source); err != nil {
 			return err
 		} else if busy {
@@ -103,10 +109,12 @@ type CopiedFile struct {
 }
 
 // CopyFiles records copies of the files that the messages of the turns name, whose bytes the caller
-// copies. No message names them until the fork is finished, and they are deleted as such files
-// are if it never is.
-func (s *Store) CopyFiles(ctx context.Context, fork Fork) ([]CopiedFile, error) {
-	rows, err := s.queries.CopyFiles(ctx, db.CopyFilesParams{Fork: fork.ID, Source: fork.Source, Last: fork.last, OwnerID: fork.Owner.ID})
+// copies. No message names them until the fork is finished, and if it is not by leftover, they are
+// deleted as uploads are that broke off.
+func (s *Store) CopyFiles(ctx context.Context, fork Fork, leftover time.Duration) ([]CopiedFile, error) {
+	rows, err := s.queries.CopyFiles(ctx, db.CopyFilesParams{
+		Fork: fork.ID, Source: fork.Source, Last: fork.last, OwnerID: fork.Owner.ID, Seconds: leftover.Seconds(),
+	})
 	if err != nil {
 		return nil, err
 	}

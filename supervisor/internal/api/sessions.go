@@ -588,14 +588,14 @@ func (a *api) forkSession(w http.ResponseWriter, r *http.Request) error {
 		forked, err = a.driver.Fork(ctx, session.ID, turn, principalOf(ctx), body.Title)
 		return err
 	})
+	var why driver.NotForked
 	switch {
-	case errors.Is(err, driver.ErrNotForked):
-		// The code says as much. The message says why.
-		return refusal(http.StatusConflict, "not_forked", strings.TrimPrefix(err.Error(), driver.ErrNotForked.Error()+": "))
+	case errors.As(err, &why):
+		return refusal(http.StatusConflict, "not_forked", string(why))
 	case errors.Is(err, store.ErrWorking):
 		return refusal(http.StatusConflict, "session_busy", "background work goes on in the session: stop it or wait for it to end")
 	case errors.Is(err, store.ErrInUse):
-		return refusal(http.StatusConflict, "session_busy", "the session's sandbox is in use, as by an open terminal")
+		return refusal(http.StatusConflict, "session_busy", "a terminal or a command still runs in the session's sandbox: type exit in it, or wait until it ends")
 	case err != nil:
 		return workspaceRefusal(err)
 	}

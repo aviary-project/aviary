@@ -179,7 +179,7 @@ func TestForkAtATurn(t *testing.T) {
 	}
 
 	storetest.Exec(t, i.database, "update turns set replaceable = false where session_id = $1", session.ID)
-	if _, err := d.Fork(ctx, session.ID, first, store.Admin, ""); !errors.Is(err, ErrNotForked) || !strings.Contains(err.Error(), "cannot go back") {
+	if _, err := d.Fork(ctx, session.ID, first, store.Admin, ""); !errors.Is(err, NotForked("the agent cannot go back to that turn")) {
 		t.Errorf("fork at a turn that the harness cannot go back to: %v", err)
 	}
 	if _, err := d.Fork(ctx, session.ID, i.turnsOf(forked.ID)[0], store.Admin, ""); !errors.Is(err, store.ErrNotFound) {
@@ -274,7 +274,7 @@ func TestForkCutShort(t *testing.T) {
 			if after := i.filesOf(session.ID); len(after) != 1 || after[0].ID != before[0].ID {
 				t.Errorf("the session names the files %+v, want %+v", after, before)
 			}
-			storetest.Exec(t, i.database, "update files set created_at = now() - interval '1 year' where turn_id is null")
+			storetest.Exec(t, i.database, "update files set upload_until = now() where turn_id is null and upload_until <= now() + $1::interval", leftover.String())
 			d.prune(ctx)
 			if stored := files.Keys("files", ""); len(stored) != 1 {
 				t.Errorf("the files %v are left", stored)
@@ -371,7 +371,7 @@ func TestForkRefused(t *testing.T) {
 	}
 	agent.Sandbox = "mine"
 	storetest.Put(t, i.store, store.LockedSpace.PutAgent, agent)
-	if _, err := d.Fork(ctx, session.ID, uuid.Nil, store.Admin, ""); !errors.Is(err, ErrNotForked) || !errors.Is(err, errNoSandbox) {
+	if _, err := d.Fork(ctx, session.ID, uuid.Nil, store.Admin, ""); !errors.Is(err, NotForked(errNoSandbox.Error()+" mine")) {
 		t.Errorf("as what the space does not have: %v", err)
 	}
 	if _, err := d.Fork(ctx, i.idle().ID, uuid.Nil, store.Admin, ""); !errors.Is(err, ErrNoSandbox) {
@@ -418,7 +418,7 @@ func TestForkOfWhatCannotBeTagged(t *testing.T) {
 	d.sandboxes = refusing{Sandboxes: i.service}
 	soon, done := context.WithTimeout(ctx, patience)
 	defer done()
-	if _, err := d.Fork(soon, session.ID, uuid.Nil, store.Admin, ""); !errors.Is(err, ErrNotForked) {
+	if _, err := d.Fork(soon, session.ID, uuid.Nil, store.Admin, ""); !errors.Is(err, NotForked("the sandbox can only go on as it is")) {
 		t.Fatalf("refused for good: %v", err)
 	}
 	i.goesOn(i.send(d, session, "two"), name)

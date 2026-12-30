@@ -80,19 +80,17 @@ func (d *Driver) WriteFile(ctx context.Context, file store.File, body io.Reader)
 	p := keepReservation(ctx, file.ID, lease, file.CreatedAt.Add(lease), d.store.RenewUpload)
 	err := d.config.Objects.Put(p.ctx, fileKey(file.SpaceID, file.ID), body, file.Size)
 	p.close()
-	end, cancel := toEnd(ctx)
-	defer cancel()
-	ok, finishErr := d.store.RenewUpload(end, file.ID, 0)
 	if err != nil {
+		// Its reservation lapses, and it is deleted.
 		return fmt.Errorf("keep the file: %w", err)
 	}
-	if finishErr != nil {
-		return finishErr
+	end, cancel := toEnd(ctx)
+	defer cancel()
+	ok, err := d.store.RenewUpload(end, file.ID, 0)
+	if err == nil && !ok {
+		err = store.ErrChanged
 	}
-	if !ok {
-		return store.ErrChanged
-	}
-	return nil
+	return err
 }
 
 // ReadFile returns the file's bytes, or the part of them that ranged names
@@ -118,7 +116,8 @@ func FileOf(address string) (uuid.UUID, bool) {
 	return id, err == nil
 }
 
-// prune deletes the files that no message named for UnnamedFile.
+// prune deletes the files that no message named for UnnamedFile, and those that
+// nobody can name, since they were not written to their end.
 func (d *Driver) prune(ctx context.Context) {
 	files, err := d.store.UnnamedFiles(ctx, time.Now().Add(-d.config.UnnamedFile), pruned)
 	if err != nil {

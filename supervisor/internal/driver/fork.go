@@ -17,19 +17,21 @@ import (
 
 const (
 	// forking is how long a fork may take. The sandbox of the session is reserved for all of
-	// that, and nothing else uses it until then.
+	// that, and nothing else uses it until then. The app's server waits a little longer for the
+	// answer, as images/app says.
 	forking = 5 * time.Minute
 	// leftover is when what an unfinished fork was made with is removed. By then nobody makes
 	// any more of it, whichever call was cut short.
 	leftover = 2 * forking
 )
 
-var (
-	// ErrNotForked means that there is no fork, and that the session goes on as it was.
-	ErrNotForked = errors.New("the session was not forked")
-	// errBorrows means that a session goes on from the tag that it was forked with.
-	errBorrows = errors.New("the sandbox has no snapshot of its own")
-)
+// NotForked is why there is no fork, for people. The session goes on as it was.
+type NotForked string
+
+func (why NotForked) Error() string { return "the session was not forked: " + string(why) }
+
+// errBorrows means that a session goes on from the tag that it was forked with.
+var errBorrows = errors.New("the sandbox has no snapshot of its own")
 
 // Fork opens a session of the owner's that goes on from the turn of the session, or from its
 // last one if that is uuid.Nil. It has copies of the turns up to there, of the files that their
@@ -41,8 +43,7 @@ var (
 // to it meanwhile waits. Fork stops when ctx ends, and there is no new session then.
 //
 // It returns the errors of store.BeginFork, ErrNoSandbox if the session has none or it never
-// slept, sandbox.ErrOperating if something else is done with it, and ErrNotForked with the
-// reason for people.
+// slept, sandbox.ErrOperating if something else is done with it, and NotForked otherwise.
 func (d *Driver) Fork(ctx context.Context, sessionID, turn uuid.UUID, owner store.Principal, title string) (store.Session, error) {
 	session, err := d.store.Session(ctx, sessionID)
 	switch {
@@ -59,7 +60,7 @@ func (d *Driver) Fork(ctx context.Context, sessionID, turn uuid.UUID, owner stor
 	}
 	defined, err := d.definition(made.Defined, made.Name)
 	if err != nil {
-		return store.Session{}, fmt.Errorf("%w: %w", ErrNotForked, err)
+		return store.Session{}, NotForked(err.Error())
 	}
 	fork := store.Fork{Source: sessionID, Turn: turn, Owner: owner, Title: title, Made: store.MadeOf{Name: made.Defined.Name, Size: store.Size(defined.Size)}}
 	if fork.ID, err = uuid.NewV7(); err != nil {
@@ -69,6 +70,12 @@ func (d *Driver) Fork(ctx context.Context, sessionID, turn uuid.UUID, owner stor
 
 	limited, done := context.WithTimeout(ctx, forking)
 	defer done()
+	// Also if BeginFork fails: whoever asked can leave just as it commits.
+	defer func() {
+		if !fork.Until.IsZero() {
+			d.endReservation(ctx, sessionID, session.Sandbox, session.SandboxUID, fork.Until)
+		}
+	}()
 	asked := time.Now()
 	if err := d.patiently(limited, func() error {
 		begun, err := d.store.BeginFork(limited, &fork, session.SandboxUID, forking, leftover)
@@ -80,18 +87,17 @@ func (d *Driver) Fork(ctx context.Context, sessionID, turn uuid.UUID, owner stor
 		}
 		return err
 	}); errors.Is(err, store.ErrNotReplaceable) {
-		return store.Session{}, fmt.Errorf("%w: the agent cannot go back to that turn", ErrNotForked)
+		return store.Session{}, NotForked("the agent cannot go back to that turn")
 	} else if err != nil {
 		return store.Session{}, err
 	}
-	defer d.endReservation(ctx, sessionID, session.Sandbox, session.SandboxUID, fork.Until)
 	forked, err := d.fork(limited, session, fork, defined)
 	switch {
 	case err != nil && limited.Err() != nil && ctx.Err() == nil:
 		slog.ErrorContext(ctx, "a fork takes too long", "session", sessionID, "sandbox", session.Sandbox, "error", err)
-		return store.Session{}, fmt.Errorf("%w: the copy took more than %.0f minutes", ErrNotForked, forking.Minutes())
+		return store.Session{}, NotForked(fmt.Sprintf("the copy took more than %.0f minutes", forking.Minutes()))
 	case errors.Is(err, store.ErrChanged):
-		return store.Session{}, fmt.Errorf("%w: the session has changed meanwhile", ErrNotForked)
+		return store.Session{}, NotForked("the session has changed meanwhile")
 	}
 	return forked, err
 }
@@ -106,13 +112,13 @@ func (d *Driver) fork(ctx context.Context, session store.Session, fork store.For
 	}
 	if errors.Is(err, sandbox.ErrRefused) {
 		slog.ErrorContext(ctx, "fork a sandbox", "session", session.ID, "sandbox", session.Sandbox, "error", err)
-		return store.Session{}, fmt.Errorf("%w: the sandbox can only go on as it is", ErrNotForked)
+		return store.Session{}, NotForked("the sandbox can only go on as it is")
 	}
 	if err != nil {
 		return store.Session{}, err
 	}
 	fork.SandboxUID = made.UID
-	files, err := d.store.CopyFiles(ctx, fork)
+	files, err := d.store.CopyFiles(ctx, fork, leftover)
 	if err != nil {
 		return store.Session{}, err
 	}
