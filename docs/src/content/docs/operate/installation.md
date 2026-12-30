@@ -131,7 +131,7 @@ database, the event log and the bucket, the encryption key and the images.
 ## Your own database
 
 `database.external` connects Aviary and Substrate to a PostgreSQL of yours,
-13 or later. Each has its own users and schema in the same database. Prepare
+14 or later. Each has its own users and schema in the same database. Prepare
 the database once with the two scripts in the chart package's `files/`, as
 a user that may create roles:
 

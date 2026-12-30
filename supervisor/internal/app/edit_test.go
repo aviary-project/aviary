@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/store/storetest"
 )
 
 // edit is the URI of Aviary's edit extension.
@@ -127,6 +128,9 @@ func TestEditingAMessage(t *testing.T) {
 	refused("without the last task", editing(context, tasks[0], "", "no"), a2a.ErrInvalidParams, "")
 	refused("for a task of another context", editing(context, elsewhere.ID, edited.ID, "no"), a2a.ErrInvalidParams, "")
 	refused("for a task that is not there", editing(context, a2a.TaskID(uuid.NewString()), edited.ID, "no"), a2a.ErrInvalidParams, "")
+	storetest.Exec(t, s.database, "update turns set replaceable = false where id = $1", edited.ID)
+	refused("for a task that the agent cannot go back to", editing(context, edited.ID, edited.ID, "no"), a2a.ErrUnsupportedOperation, "not_replaceable")
+	storetest.Exec(t, s.database, "update turns set replaceable = true where id = $1", edited.ID)
 	toTask := editing(context, tasks[0], edited.ID, "no")
 	toTask.TaskID = tasks[0]
 	refused("to a task", toTask, a2a.ErrInvalidParams, "")
