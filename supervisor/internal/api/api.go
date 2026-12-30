@@ -1,6 +1,6 @@
 // Package api serves the Supervisor's HTTP API: the registry of model
-// providers, MCP servers and agents under /v1, and each agent as an agent of
-// the Agent2Agent (A2A) protocol under /a2a. A sandbox's request is an
+// providers, MCP servers, sandboxes and agents under /v1, and each agent as an
+// agent of the Agent2Agent (A2A) protocol under /a2a. A sandbox's request is an
 // agent's, which may call agents over A2A and nothing else. Every other
 // request needs a credential: a token of one of the installation's identity
 // providers, if it has any, or a personal token that someone made with one, a key
@@ -99,6 +99,7 @@ func refusal(status int, code, message string) *apiError {
 
 var (
 	errNotFound    = refusal(http.StatusNotFound, "not_found", "no such resource")
+	errBuiltin     = refusal(http.StatusNotFound, "not_found", "it is built in, for every space")
 	errStorageFull = refusal(http.StatusTooManyRequests, "storage_full", "storage limit reached, free space before retrying")
 	errStorageRate = refusal(http.StatusTooManyRequests, "storage_rate", "storage creation rate reached, retry later")
 	errSessionBusy = refusal(http.StatusConflict, "session_busy", "the session has an unfinished turn")

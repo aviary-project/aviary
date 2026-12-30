@@ -266,7 +266,7 @@ of the agent's space has returns `404 not_found`. An ended session returns
 | `resources` | The size that the session has of its own. A limit that it leaves out is that of the [sandbox](./registry.md#sandboxes) that the agent names. |
 | `current` | The name and the size of the sandbox that the session has. |
 | `booted_at` | When that sandbox last started anew. Sleep does not change it. Left out until it has started. |
-| `next` | What the session has once its sandbox restarts, or wakes with no turn or background work to go on with. Left out if the space has no sandbox of the name that the agent gives. |
+| `next` | What the session has once its sandbox restarts, or wakes with no turn or background work to go on with. Left out if the space has no sandbox of the name that the agent gives, or its image is from no [allowed registry](../configuration.md#sandboxes). |
 
 Only the session's owner can restart its sandbox. Changing its size also requires
 edit access to the agent's space, and returns `409 declared` where only

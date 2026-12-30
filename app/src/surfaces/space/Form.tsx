@@ -13,6 +13,7 @@ import { IconButton } from "../../ui/IconButton.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { outcome, type providerCheckQuery } from "./checks.ts";
 import styles from "./Registry.module.css";
+import { howMany } from "./values.ts";
 
 // Whether the API refused a change since another came before it.
 const isChange = (error: unknown) =>
@@ -302,11 +303,7 @@ export function Used({ agents }: { agents: Agent[] }) {
           ))}
         </span>
       )}
-      {agents.length === 0
-        ? "No agents"
-        : agents.length === 1
-          ? "1 agent"
-          : `${agents.length} agents`}
+      {howMany(agents)}
     </span>
   );
 }

@@ -308,6 +308,9 @@ func (k held[T, S]) delete(a *api, w http.ResponseWriter, r *http.Request) error
 	var had T
 	if err := a.changeSpace(r, k.changes, func(ctx context.Context, space store.Space, locked store.LockedSpace) error {
 		if had, err = k.one(locked, ctx, space, name); err != nil {
+			if _, found := k.builtin(a, space, name); found && errors.Is(err, store.ErrNotFound) {
+				return errBuiltin
+			}
 			return err
 		}
 		if err := k.refuses(a, space, &had); err != nil && !k.byHand {

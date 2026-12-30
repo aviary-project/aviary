@@ -56,7 +56,7 @@ seconds or bytes is a whole number.
 
 | Value | Default | |
 | --- | --- | --- |
-| `sandbox.builtins` | `{}` | The [sandboxes](../use/agents.md#sandboxes) that every space has, by name, each with a [harness image](../operate/harness-images.md) by digest as its `image`, such as `registry.example.com/aviary-harness-opencode@sha256:…`, and optionally `resources`, which replace `sandbox.resources`. Changes reach a session the [next time it wakes](../operate/upgrades.md#sandboxes). |
+| `sandbox.builtins` | `{}` | The [sandboxes](../use/agents.md#sandboxes) that every space has, by name, each with a [harness image](../operate/harness-images.md) by digest as its `image`, such as `registry.example.com/aviary-harness-opencode@sha256:…`, and optionally `resources`, whose limits replace those of `sandbox.resources`. Changes reach a session the [next time it wakes](../operate/upgrades.md#sandboxes). |
 | `runner.image` | `""` | Required. The runner's image, by digest. Every sandbox runs the runner from it. |
 | `runner.batchMilliseconds` | `50` | Milliseconds to group text or thought fragments into one event. `0` sends each fragment as it arrives. |
 | `sandbox.resources` | `limits: {cpu: "2", memory: 2Gi}` | The size of the built-in sandboxes on their workers, by their CPU and memory limits, both required, unless their entries in `sandbox.builtins` give them another. |

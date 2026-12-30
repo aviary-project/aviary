@@ -130,6 +130,10 @@ export function keyIn({ name, key }: { name: string; key: string }): string {
   return `${name}/${key}`;
 }
 
+// How many agents use something.
+export const howMany = ({ length }: Agent[]): string =>
+  length === 1 ? "1 agent" : `${length || "No"} agents`;
+
 // The agents that lack something once it is deleted, if any use it.
 export function usedBy(agents: Agent[]): string | undefined {
   if (agents.length === 0) return undefined;

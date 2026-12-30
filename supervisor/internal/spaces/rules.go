@@ -240,6 +240,9 @@ func SizeOf(cpu, memory string) (size store.Size) {
 	return size
 }
 
+// LeastMemory is what a sandbox has to have. Less is a memory whose unit is missing.
+const LeastMemory = 1 << 20
+
 // CheckSandbox returns why no space can have the sandbox, if none can.
 func (r Rules) CheckSandbox(sandbox store.Sandbox) error {
 	// Substrate reads the address the same, and takes an image only by its digest.
@@ -253,8 +256,7 @@ func (r Rules) CheckSandbox(sandbox store.Sandbox) error {
 	if err := r.Registries.Check(sandbox.Image); err != nil {
 		return err
 	}
-	// Less than a mebibyte is a memory whose unit is missing.
-	if sandbox.Size.CPU <= 0 || sandbox.Size.Memory < 1<<20 {
+	if sandbox.Size.CPU <= 0 || sandbox.Size.Memory < LeastMemory {
 		return errors.New(`resources.limits must have a cpu above zero and a memory of at least 1Mi, such as "2" and "8Gi"`)
 	}
 	return nil

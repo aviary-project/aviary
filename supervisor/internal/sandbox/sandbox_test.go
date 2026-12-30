@@ -176,6 +176,9 @@ func (c *control) ResumeActor(ctx context.Context, request *ateapi.ResumeActorRe
 func (c *control) RevertActor(_ context.Context, request *ateapi.RevertActorRequest) (*ateapi.RevertActorResponse, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.moving[request.GetActor().GetName()] {
+		return nil, status.Error(codes.Aborted, "another operation is in progress for this actor")
+	}
 	actor := c.actors[request.GetActor().GetName()]
 	if state := actor.GetStatus().GetState(); state != ateapi.ActorState_ACTOR_STATE_CRASHED && state != ateapi.ActorState_ACTOR_STATE_RUNNING {
 		return nil, status.Errorf(codes.FailedPrecondition, "an actor cannot be reverted from %v", state)

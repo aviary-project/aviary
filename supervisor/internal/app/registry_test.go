@@ -102,7 +102,10 @@ func TestSandboxes(t *testing.T) {
 	if status := s.request("DELETE", in+"/opencode", "", nil); status != http.StatusNoContent {
 		t.Fatalf("delete: status %d", status)
 	}
-	s.refused(http.StatusNotFound, "DELETE", in+"/opencode", "")
+	var refused refusal
+	if status := s.request("DELETE", in+"/opencode", "", &refused); status != http.StatusNotFound || !strings.Contains(refused.Message, "built in") {
+		t.Errorf("delete the built-in one: status %d, %+v", status, refused)
+	}
 	has(another, codex, opencode)
 	runsIn(opencodeImage, sandbox.Size{CPU: 1500, Memory: 4 << 30})
 

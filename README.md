@@ -11,8 +11,8 @@
 
 Aviary turns AI agent harnesses, such as OpenCode, Codex and Claude Code,
 into agents that people and other software can call. You describe an agent
-once: a harness, a model, and the instructions and tools that it works with.
-Aviary serves it over the
+once: a sandbox with a harness in it, a model, and the instructions and tools
+that it works with. Aviary serves it over the
 [Agent2Agent (A2A) protocol](https://a2a-protocol.org), and runs each
 conversation in a sandbox of its own on Kubernetes.
 [Agent Substrate](https://github.com/agent-substrate/substrate) runs the
@@ -30,7 +30,7 @@ its files for the next message.
 </p>
 
 1. **Describe an agent.** Register your model providers and MCP servers,
-   and describe the agent: a harness, a model, its instructions and its MCP
+   and describe the agent: a sandbox, a model, its instructions and its MCP
    servers. It gets an address and an
    [Agent Card](docs/src/content/docs/reference/api/a2a.md).
 2. **Call it.** The `aviary` command talks to the agent over A2A, and so can

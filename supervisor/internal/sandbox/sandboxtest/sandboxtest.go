@@ -456,8 +456,8 @@ func (s *Service) Revert(_ context.Context, name string) (sandbox.Sandbox, error
 	if m == nil {
 		return sandbox.Sandbox{}, sandbox.ErrNotFound
 	}
-	if m.state == sandbox.Waking || m.state == sandbox.FallingAsleep {
-		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s is not in a state to revert", name)
+	if m.busy || m.state != sandbox.Running && m.state != sandbox.Crashed && (m.state != sandbox.Asleep || !m.unstored) {
+		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrOperating)
 	}
 	m.message, m.unstored = "", false
 	s.sleep(name, m)

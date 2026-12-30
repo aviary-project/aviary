@@ -19,6 +19,7 @@ import {
   coresOf,
   gibOf,
   limitsFrom,
+  sizeOf,
   wrongLimit,
 } from "../../agents/sandboxes.ts";
 import { SandboxScene } from "../../agents/SandboxScene.tsx";
@@ -29,10 +30,6 @@ import { SandboxState } from "../SandboxState.tsx";
 import { Meter } from "./Meter.tsx";
 import styles from "./SandboxInfo.module.css";
 import info from "./SessionInfo.module.css";
-
-const cores = (limits: Limits) =>
-  `${coresOf(limits)} ${coresOf(limits) === "1" ? "core" : "cores"}`;
-const size = (limits: Limits) => `${cores(limits)} · ${gibOf(limits)} GiB`;
 
 // The session's sandbox: what it is made of, and how much of that is in use. The bird of the
 // agent sleeps in it as long as the sandbox does, and is out while that is awake. The owner
@@ -63,12 +60,14 @@ export function SandboxInfo({ session }: { session: Session }) {
     void queryClient.setQueryData(query.queryKey, answer);
 
   const { current, next, booted_at: booted } = sandbox ?? {};
-  const running = last !== undefined && !last.ended_at;
+  // A turn can wait after a newer one is over.
+  const waiting = waitingTurn(session) !== undefined;
+  const running = waiting || (!!last && !last.ended_at);
   const awake =
     restarting === "awake" || (session.sandbox === "awake" && !readying);
   // A turn that waits goes on in what the sandbox has in memory. Any other sandbox that
   // sleeps wakes as it is to be.
-  const stays = awake || waitingTurn(session) !== undefined;
+  const stays = awake || waiting;
   const has = ended ? undefined : stays ? current : (next ?? current);
   // What a refusal was about. It is over once that is another, or the sandbox boots.
   const about = JSON.stringify([last?.id, next]);
@@ -113,7 +112,7 @@ export function SandboxInfo({ session }: { session: Session }) {
                         name: session.agent,
                         state: !awake
                           ? "asleep"
-                          : running && !waitingTurn(session)
+                          : running && !waiting
                             ? "busy"
                             : "awake",
                       },
@@ -127,7 +126,7 @@ export function SandboxInfo({ session }: { session: Session }) {
             />
             <div className={styles.about}>
               <strong>{has.name}</strong>
-              <span>{size(has.resources.limits)}</span>
+              <span>{sizeOf(has.resources.limits)}</span>
               <span className={styles.does}>
                 {resizes && next && (
                   <Button small onClick={() => ask("resize")}>
@@ -218,7 +217,7 @@ function AfterRestart({ now, next }: { now: MadeSandbox; next: MadeSandbox }) {
       <dt>After restart</dt>
       <dd>
         {next.name !== now.name && `${next.name} · `}
-        {size(is)}
+        {sizeOf(is)}
       </dd>
     </>
   );
@@ -307,16 +306,16 @@ function InUse({
 }) {
   const cpu = running ? resources?.cpu.used : undefined;
   const memory = resources && resources.memory.used / 1024 ** 3;
-  const gib = Number(gibOf(limits));
+  const [cores, gib] = [coresOf(limits), Number(gibOf(limits))];
   return (
     <div aria-label="Resources" role="group">
       <dl className={info.facts}>
         <dt>CPU</dt>
         <dd>
-          {cpu?.toFixed(2) ?? "—"} / {cores(limits)}
+          {cpu?.toFixed(2) ?? "—"} / {cores} {cores === "1" ? "core" : "cores"}
         </dd>
         {cpu !== undefined && (
-          <Meter label="CPU used" used={cpu} limit={Number(coresOf(limits))} />
+          <Meter label="CPU used" used={cpu} limit={Number(cores)} />
         )}
         <dt>Memory</dt>
         <dd>

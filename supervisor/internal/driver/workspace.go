@@ -83,11 +83,16 @@ func (d *Driver) Workspace(ctx context.Context, sessionID, sender uuid.UUID) (*W
 // rise wakes the session's sandbox up. Idle sandboxes are put to sleep to make
 // room for it, as for a turn, and rise waits up to one Sweep interval for
 // room, as while another Supervisor puts them to sleep, and for another
-// operation on the sandbox to end.
+// operation on the sandbox to end. A crashed one is reverted once, since why it
+// crashed may be put right by now.
 func (d *Driver) rise(ctx context.Context, session store.Session) error {
+	reverted := false
 	return d.patiently(ctx, func() error {
 		return d.withRoom(ctx, session.ID, func() error {
 			seen, err := d.lookupActor(ctx, session.Sandbox, session.SandboxUID)
+			if err == nil && seen.State == sandbox.Crashed && !reverted && d.recover(ctx, session, seen) {
+				reverted, err = true, sandbox.ErrOperating
+			}
 			if err == nil {
 				_, err = d.awaken(ctx, session.ID, seen)
 			}

@@ -28,7 +28,7 @@ import {
 } from "./queries.ts";
 
 // A sandbox that is readied for a turn: it starts, or it wakes.
-export interface Readying {
+interface Readying {
   turn: string;
   state: "starting" | "waking";
 }

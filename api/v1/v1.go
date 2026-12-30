@@ -546,8 +546,8 @@ type SessionSandbox struct {
 	Current  *MadeSandbox `json:"current,omitempty"`
 	BootedAt *time.Time   `json:"booted_at,omitempty"`
 	// Next is what it is made of once it restarts, or wakes with nothing in its memory that
-	// has to go on, or nil if the agent's space has no sandbox of the name that the agent
-	// gives.
+	// has to go on. It is nil if the space has no sandbox of the name that the agent gives,
+	// or may not have its image, and once the session has ended.
 	Next *MadeSandbox `json:"next,omitempty"`
 }
 

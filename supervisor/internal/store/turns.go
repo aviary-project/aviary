@@ -627,8 +627,6 @@ type FollowedTurn struct {
 	Checkpoint TurnCheckpoint
 	Clock      TurnClock
 	AgentID    uuid.UUID
-	// Space is the name of the agent's space.
-	Space string
 	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox      string
 	SandboxUID   string
@@ -668,7 +666,7 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 	}
 	followed := FollowedTurn{Clock: clockOf(row.Turn),
 		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount)),
-		Turn:       turn, AgentID: row.AgentID, Space: row.Space,
+		Turn:       turn, AgentID: row.AgentID,
 		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
 	}
 	if row.Sandbox != nil {

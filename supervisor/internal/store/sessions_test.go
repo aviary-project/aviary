@@ -1211,6 +1211,9 @@ func TestSandboxSleepReservation(t *testing.T) {
 	if until, err := other.BeginSandboxSleep(ctx, id, uid, time.Minute); err != nil || !until.IsZero() {
 		t.Fatalf("overlapping sleep: %s %v", until, err)
 	}
+	if until, err := other.BeginRestart(ctx, id, uid, time.Minute); err != nil || !until.IsZero() {
+		t.Fatalf("restart as it falls asleep: %s %v", until, err)
+	}
 	// The first supervisor disappears, then its delayed cleanup arrives.
 	storetest.Exec(t, st.database, "update sessions set sandbox_sleep_lease_until = now() - interval '1 second' where id = $1", id)
 	next := begin(time.Hour)
@@ -1224,6 +1227,17 @@ func TestSandboxSleepReservation(t *testing.T) {
 	use(true)
 	if until, err := st.BeginSandboxSleep(ctx, id, uid, time.Minute); err != nil || !until.IsZero() {
 		t.Fatalf("sleep during use: %s %v", until, err)
+	}
+	// A person who uses it does not keep it from a restart, which nobody else begins then.
+	restart, err := st.BeginRestart(ctx, id, uid, time.Minute)
+	if err != nil || restart.IsZero() {
+		t.Fatalf("restart during use: %s %v", restart, err)
+	}
+	if until, err := other.BeginRestart(ctx, id, uid, time.Minute); err != nil || !until.IsZero() {
+		t.Fatalf("overlapping restart: %s %v", until, err)
+	}
+	if _, err := st.EndSandboxSleep(ctx, id, uid, restart); err != nil {
+		t.Fatal(err)
 	}
 	if ok, err := st.ClearSandbox(ctx, id, "same", uid); err != nil || !ok {
 		t.Fatalf("clear: %t %v", ok, err)

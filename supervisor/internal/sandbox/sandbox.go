@@ -716,13 +716,18 @@ func (c *Client) Suspend(ctx context.Context, name string, durable bool) (Sandbo
 }
 
 // Revert stops whatever runs in the sandbox, and puts it to sleep at its last
-// snapshot in object storage. What the sandbox did since is lost.
+// snapshot in object storage. What the sandbox did since is lost. It returns
+// ErrOperating while another operation on the sandbox is in progress, and also
+// if there is nothing to revert, such as after another Revert.
 func (c *Client) Revert(ctx context.Context, name string) (Sandbox, error) {
 	response, err := c.control.RevertActor(ctx, &ateapi.RevertActorRequest{Actor: ref(name)})
-	if err != nil {
-		return Sandbox{}, found(name, err)
+	switch status.Code(err) {
+	case codes.OK:
+		return c.seen(response.GetActor()), nil
+	case codes.Aborted, codes.FailedPrecondition:
+		return Sandbox{}, fmt.Errorf("sandbox %s: %w", name, ErrOperating)
 	}
-	return c.seen(response.GetActor()), nil
+	return Sandbox{}, found(name, err)
 }
 
 // Delete deletes the sandbox and its snapshot. With a UID it succeeds once

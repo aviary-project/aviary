@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { tell } from "../../example/events.ts";
-import { builtins, sandboxes } from "../../example/installation.ts";
+import { builtins, sandboxes, spaces } from "../../example/installation.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import { open } from "../../testing.tsx";
 import { limitsFrom, sizeOf } from "./sandboxes.ts";
@@ -222,27 +222,45 @@ test("leads who does not build agents to them, and has no tabs there", async () 
   expect(screen.queryByRole("navigation", { name: "Agents" })).toBeNull();
 });
 
-test("offers to change the sandbox where the newest turn fails for it, to who can", async () => {
+// Has the last two turns of a session fail for the reason, and opens it.
+async function failing(reason: string) {
   const session = sessions.find(
     (one) => one.space === "payments" && one.last_turn && !one.ended_at,
   )!;
   const failed = {
     ...turns.get(session.id)!.at(-1)!,
     state: "failed" as const,
-    failure: {
-      reason: "resume_failed",
-      message:
-        "This conversation was held with Codex 1, and the sandbox now runs OpenCode 2: unknown session",
-    },
+    failure: { reason, message: `It failed with ${reason}.` },
     ended_at: "2026-12-01T10:00:00Z",
   };
   turns.set(session.id, [{ ...failed, id: "before" }, failed]);
   open(`/s/payments/chat/${session.id}`);
-  const link = await screen.findByRole("link", { name: "Change sandbox" });
-  expect(screen.getAllByText(/^This conversation was held/)).toHaveLength(2);
-  expect(link.getAttribute("href")).toBe(
-    `/s/payments/agents/${session.agent}/edit`,
-  );
+  expect(await screen.findAllByText(/^It failed with/)).toHaveLength(2);
+  return session;
+}
+
+test.each([
+  "sandbox_undefined",
+  "image_not_allowed",
+  "sandbox_failed",
+  "resume_failed",
+  "out_of_memory",
+])(
+  "offers to change the sandbox where the newest turn fails with %s",
+  async (reason) => {
+    const { agent } = await failing(reason);
+    const link = screen.getByRole("link", { name: "Change sandbox" });
+    expect(link.getAttribute("href")).toBe(`/s/payments/agents/${agent}/edit`);
+  },
+);
+
+test.each([
+  ["where a turn fails for another reason", "harness_error", "editor"],
+  ["to who does not build agents", "sandbox_failed", "user"],
+] as const)("offers no other sandbox %s", async (_, reason, role) => {
+  spaces.find(({ name }) => name === "payments")!.role = role;
+  await failing(reason);
+  expect(screen.queryByRole("link", { name: "Change sandbox" })).toBeNull();
 });
 
 test("tells sizes in cores and GiB, and gives those back that a form left as they were", () => {

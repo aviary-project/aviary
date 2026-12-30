@@ -247,6 +247,18 @@ func TestBridge(t *testing.T) {
 	if _, err := former.Resume(ctx, seen.Name); !errors.Is(err, ErrNoWorker) {
 		t.Errorf("woken on the bridge: %v, want ErrNoWorker", err)
 	}
+	// Across, it is not held up by a bridge that another client leaves over.
+	bridge := api.templates[seen.Template]
+	if moved, err := c.Retemplate(ctx, seen, opencode, false); err != nil || moved.Template != c.Template(opencode) {
+		t.Fatalf("across: %+v, %v", moved, err)
+	}
+	api.templates[seen.Template] = bridge
+	next, _ := c.changed(opencode, func(_ *Definition, s *Settings) {
+		s.Runner = "registry.example.com/runner@sha256:" + strings.Repeat("9", 64)
+	})
+	if moved, err := next.Retemplate(ctx, look(t, next, seen.Name), opencode, false); err != nil || moved.Template != next.Template(opencode) {
+		t.Errorf("across once more, with a bridge left over: %+v, %v, want %s", moved, err, next.Template(opencode))
+	}
 }
 
 // Sandboxes that are defined the same share a template, which stays when one of them leaves

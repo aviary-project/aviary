@@ -6,9 +6,9 @@ description: What Aviary does, how you build your service on it, who it is for a
 Aviary runs AI agent harnesses, such as OpenCode, Codex and Claude Code, on
 Kubernetes, and serves each agent over the
 [Agent2Agent (A2A) protocol](https://a2a-protocol.org). You describe an
-agent once: a harness, a model at one of your providers, and its
-instructions and MCP servers. Each conversation with it is a session, which
-runs in a sandbox of its own: an
+agent once: a sandbox with a harness in it, a model at one of your
+providers, and its instructions and MCP servers. Each conversation with it is
+a session, which runs in a sandbox of its own: an
 [Agent Substrate](https://github.com/agent-substrate/substrate) actor that
 runs the harness in gVisor and keeps the conversation and its files between
 messages.

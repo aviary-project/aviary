@@ -637,7 +637,7 @@ func (l *listing) view(width, height int) string {
 
 // empty says that the space holds none of the kind.
 func (l *listing) empty() string {
-	return [...]string{"The space has no agents.", "The space has no model providers.", "The space has no MCP servers.", "The space has no sandboxes."}[l.kind]
+	return "The space has no " + l.kind.nouns() + "."
 }
 
 func (l *listing) hints() []hint {

@@ -246,9 +246,8 @@ limits:
   maxAgentDepth: 3
 
 # One PostgreSQL database for Agent Substrate and Aviary, each with a schema
-# of its own: substrate and aviary. It keeps the registered agents, providers
-# and MCP servers, and the sessions and their turns, but not what is said in
-# them.
+# of its own: substrate and aviary. It keeps the agents, sandboxes, providers
+# and MCP servers of the spaces, and the sessions with what is said in them.
 database:
   # An existing PostgreSQL, 13 or later, prepared once with the scripts that
   # the chart package has in files/. Empty: the chart's PostgreSQL below.

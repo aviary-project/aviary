@@ -112,12 +112,12 @@ func TestWorkerRoomForDifferentSandboxes(t *testing.T) {
 }
 
 // A turn whose sandbox finds no room lets those of smaller sandboxes go ahead, and
-// puts none to sleep until that makes enough room. So does one whose harness is smaller
-// by now, but whose sandbox has to wake as it was, and one whose session has a larger size
-// of its own.
+// puts none to sleep until that makes enough room. So does one whose sandbox is defined
+// smaller by now, but has to wake as it was, and one whose session has a larger size of its
+// own.
 func TestNoRoomForALargeSandbox(t *testing.T) {
 	t.Parallel()
-	t.Run("of a large harness", func(t *testing.T) { noRoomForALargeSandbox(t, false, false) })
+	t.Run("as it is defined", func(t *testing.T) { noRoomForALargeSandbox(t, false, false) })
 	t.Run("that has to stay large", func(t *testing.T) { noRoomForALargeSandbox(t, true, false) })
 	t.Run("of the session's own size", func(t *testing.T) { noRoomForALargeSandbox(t, false, true) })
 }
@@ -160,6 +160,9 @@ func noRoomForALargeSandbox(t *testing.T, stays, own bool) {
 	works := i.given(busy)
 
 	without, next := send(of, asleep.ID), send(smaller, uuid.Nil)
+	if queued, err := i.store.NextTurns(ctx, 1, 0); err != nil || len(queued) != 1 || !stays && queued[0].Defined.Size != store.Size(large) {
+		t.Errorf("the queue has %+v first, %v, want a turn with a large sandbox", queued, err)
+	}
 	d.dispatch(ctx)
 	if state := i.turn(without.ID).State; state != store.TurnQueued {
 		t.Fatal("the turn without room is", state)
@@ -177,6 +180,35 @@ func noRoomForALargeSandbox(t *testing.T, stays, own bool) {
 	}
 	d.dispatch(ctx)
 	complete(without, i.given(without))
+}
+
+// A turn that finds too little CPU holds back none that needs less of that, although it
+// needs more memory.
+func TestNoRoomForWantOfCPU(t *testing.T) {
+	t.Parallel()
+	i := install(t, func(c *Config) { c.Sweep = Sweep })
+	smaller, _ := i.sized()
+	i.service.Pool(large)
+	d := i.driverWithLog(i.log)
+	send := func(size sandbox.Size) store.Turn {
+		name := fmt.Sprint("cpu-", size.CPU)
+		i.resize(name, size)
+		agent := storetest.Put(t, i.store, store.LockedSpace.PutAgent, store.Agent{Space: i.space, Name: name, Sandbox: name, Provider: smaller.Provider, Model: smaller.Model})
+		return i.send(d, &store.Session{AgentID: agent.ID, Owner: store.Admin.ID}, "hello")
+	}
+	busy := send(small)
+	d.dispatch(ctx)
+	works := i.given(busy)
+	without, next := send(sandbox.Size{CPU: 4000, Memory: gib}), send(sandbox.Size{CPU: 2000, Memory: 3 * gib})
+	d.dispatch(ctx)
+	if first, second := i.turn(without.ID).State, i.turn(next.ID).State; first != store.TurnQueued || second == store.TurnQueued {
+		t.Errorf("the turn that needs all of the CPU is %s, and the one that needs most of the memory %s", first, second)
+	}
+	for turn, given := range map[uuid.UUID]*runnertest.Turn{next.ID: i.given(next), busy.ID: works} {
+		given.Tell("finished", finished)
+		i.ended(turn)
+		i.left(d, turn)
+	}
 }
 
 // lagging stands for a scheduler that learns only after the next attempt that a
@@ -270,7 +302,7 @@ func TestOneSupervisorMakesRoomForATurn(t *testing.T) {
 }
 
 // Room is made for the sandbox that takes the place of a lost one, which has the
-// size that its harness has by then.
+// size that is defined by then.
 func TestRoomForAnotherSandboxOfTheSession(t *testing.T) {
 	t.Parallel()
 	i := install(t)
@@ -318,6 +350,11 @@ func TestWhoMayWaitForALargeSandbox(t *testing.T) {
 	}
 	check("for a small one", toSmall, true)
 	check("for a large one", toLarge, false)
+	resized := i.idleOf(smaller).ID
+	if err := i.store.ResizeSession(ctx, resized, store.Size(large)); err != nil {
+		t.Fatal(err)
+	}
+	check("for one whose session has a large size of its own", resized, false)
 	check("for one that works", asked.SessionID, true)
 	if _, err := d.Accept(ctx, store.Submission{AgentID: larger.ID, Message: sent("help"), Sender: store.Admin, Delegation: asked.Delegate()}); err != nil {
 		t.Fatal(err)

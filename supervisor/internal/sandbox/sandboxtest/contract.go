@@ -116,6 +116,9 @@ func Contract(t *testing.T, sandboxes Sandboxes, slow func(bool)) {
 		if err := sandboxes.GiveUp(ctx, waking); !errors.Is(err, sandbox.ErrOperating) {
 			t.Fatal("beside a call that wakes it:", err)
 		}
+		if _, err := sandboxes.Revert(ctx, name); !errors.Is(err, sandbox.ErrOperating) {
+			t.Fatal("reverted beside a call that wakes it:", err)
+		}
 		leave()
 		<-left
 		slow(false)
@@ -127,6 +130,9 @@ func Contract(t *testing.T, sandboxes Sandboxes, slow func(bool)) {
 			t.Fatal(err)
 		}
 		asleep := becomes(t, name, sandbox.Asleep)
+		if _, err := sandboxes.Revert(ctx, name); !errors.Is(err, sandbox.ErrOperating) {
+			t.Fatal("reverted already:", err)
+		}
 		if _, err := wake(ctx, name); !errors.Is(err, sandbox.ErrNoWorker) || !asleep.Halfway {
 			t.Fatalf("halfway: %+v, %v, want ErrNoWorker", asleep, err)
 		}

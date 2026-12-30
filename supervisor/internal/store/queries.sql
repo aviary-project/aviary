@@ -1598,7 +1598,7 @@ from turns
 where turns.ended_at is null;
 
 -- name: FollowedTurn :one
-select sqlc.embed(turns), agents.id as agent_id, spaces.name as space,
+select sqlc.embed(turns), agents.id as agent_id,
        coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
        sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, spaces.atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,

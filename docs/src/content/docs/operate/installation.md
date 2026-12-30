@@ -107,8 +107,7 @@ auth:
     - url: https://idp.example.com/realms/company
       audiences: [aviary]
   admins:
-    - claim: groups
-      values: [aviary-admins]
+    groups: [aviary-admins]
 egress:
   allowedHosts:
     - https://registry.npmjs.org

@@ -46,7 +46,7 @@ func (a *api) resizeSession(w http.ResponseWriter, r *http.Request) error {
 	}
 	limits := asked.Resources.Limits
 	own := spaces.SizeOf(limits.CPU, limits.Memory)
-	if limits.CPU != "" && own.CPU <= 0 || limits.Memory != "" && own.Memory < 1<<20 {
+	if limits.CPU != "" && own.CPU <= 0 || limits.Memory != "" && own.Memory < spaces.LeastMemory {
 		return invalid(`resources.limits may have a cpu above zero and a memory of at least 1Mi, such as "2" and "8Gi"`)
 	}
 	if err := a.driver.Fits(ctx)(own); err != nil {

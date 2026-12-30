@@ -3,6 +3,8 @@ package driver
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -185,6 +187,90 @@ func TestSandboxStaleMaintenance(t *testing.T) {
 	if got := i.sessionOf(session.ID); got.SandboxState != store.SandboxAsleep || i.service.Durable(name) != 1 {
 		t.Fatalf("current assignment: %+v", got)
 	}
+}
+
+// Whoever opens the workspace of a sandbox that does not start is told why, as it is by
+// then, and has it as soon as that is put right: nothing else looks after the sandbox here.
+// That goes for all who open it at once, as the app does.
+func TestWorkspaceOfASandboxThatCrashed(t *testing.T) {
+	t.Parallel()
+	opens := func(d *Driver, session store.Session) []error {
+		d.config.Sweep = 3 * time.Second
+		all := make([]error, 4)
+		var asks sync.WaitGroup
+		for n := range all {
+			asks.Go(func() {
+				workspace, err := d.Workspace(ctx, session.ID, store.Admin.ID)
+				if err == nil {
+					workspace.Close()
+				}
+				all[n] = err
+			})
+		}
+		asks.Wait()
+		return all
+	}
+	t.Run("as it woke", func(t *testing.T) {
+		t.Parallel()
+		i, d, session := runningSandbox(t)
+		if _, err := i.service.Suspend(ctx, session.Sandbox, true); err != nil {
+			t.Fatal(err)
+		}
+		i.define(renewed)
+		for _, why := range []string{"no manifest", "no such digest"} {
+			i.service.Break(renewed.Image, why)
+			for _, err := range opens(d, session) {
+				if !errors.Is(err, sandbox.ErrCrashed) || !strings.Contains(err.Error(), why) {
+					t.Errorf("with an image that has %s: %v", why, err)
+				}
+			}
+		}
+		i.define(opencode)
+		if err := errors.Join(opens(d, session)...); err != nil || i.template(session.Sandbox) != i.of(opencode) {
+			t.Errorf("with the image put right: %v, in %s", err, i.template(session.Sandbox))
+		}
+	})
+	t.Run("as its wake was given up on", func(t *testing.T) {
+		t.Parallel()
+		i, d, session := runningSandbox(t)
+		i.leftWaking(d, &session, session.Sandbox)
+		i.define(renewed)
+		if err := errors.Join(opens(d, session)...); err != nil || i.template(session.Sandbox) != i.of(renewed) {
+			t.Errorf("another definition while it wakes: %v, in %s", err, i.template(session.Sandbox))
+		}
+	})
+	// Woken as it was made, it would crash again.
+	t.Run("as a turn finds it so, and another request reverts it", func(t *testing.T) {
+		t.Parallel()
+		i, d, session := runningSandbox(t)
+		i.sleeps(d, &session)
+		i.service.Crash(session.Sandbox, "no manifest")
+		i.define(renewed)
+		d.sandboxes = afterSandboxRead{i.service, sync.OnceFunc(func() {
+			if _, err := i.service.Revert(ctx, session.Sandbox); err != nil {
+				t.Error(err)
+			}
+		})}
+		turn := i.send(d, &session, "hello")
+		d.dispatch(ctx)
+		i.goesOn(turn, session.Sandbox)
+		i.left(d, turn.ID)
+		if got := i.template(session.Sandbox); got != i.of(renewed) {
+			t.Errorf("the turn runs in %s", got)
+		}
+	})
+	// What the turn made of it is told, and nobody else reverts it.
+	t.Run("under a turn that has not ended", func(t *testing.T) {
+		t.Parallel()
+		i, d, session := runningSandbox(t)
+		i.send(d, &session, "hello")
+		i.service.Crash(session.Sandbox, "its node is gone")
+		for _, err := range opens(d, session) {
+			if !errors.Is(err, sandbox.ErrCrashed) || i.service.State(session.Sandbox) != sandbox.Crashed {
+				t.Errorf("while a turn is to run: %v, and the sandbox is %s", err, i.service.State(session.Sandbox))
+			}
+		}
+	})
 }
 
 func TestWorkspaceAfterFailedSandboxSleep(t *testing.T) {

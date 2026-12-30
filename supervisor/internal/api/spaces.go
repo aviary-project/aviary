@@ -148,9 +148,9 @@ func (a *api) deleteSpace(w http.ResponseWriter, r *http.Request) error {
 }
 
 // spaceEvents streams what changes in the space, as server-sent events, each
-// as it is now: the space as the caller sees it, its agents, its providers and
-// MCP servers to those who may read them, the sessions of its agents that the
-// caller sees, and what of them is deleted. The stream tells only what changes
+// as it is now: the space as the caller sees it, its agents, its providers, MCP
+// servers and sandboxes to those who may read them, the sessions of its agents
+// that the caller sees, and what of them is deleted. The stream tells only what changes
 // after it opens, so a client reads what it shows after the stream opens, and
 // again whenever it opens another. The stream ends when the space is deleted or
 // gives the caller another access, when its life is over, when the client falls

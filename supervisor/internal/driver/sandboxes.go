@@ -325,7 +325,7 @@ func (d *Driver) counted(ctx context.Context, sessionID uuid.UUID, count func(st
 	count(name)
 }
 
-// awaken wakes the session's sandbox up, unless it was seen awake, and returns
+// awaken wakes the session's sandbox up, unless it was seen awake or crashed, and returns
 // it as it is then. Whatever needs a sandbox awake comes through here, so this is
 // where a sandbox becomes what it is defined as by now. A snapshot can
 // hold a turn that was stopped while it slept, so the runner hears which turns have
@@ -334,6 +334,10 @@ func (d *Driver) awaken(ctx context.Context, sessionID uuid.UUID, seen sandbox.S
 	ctx, done := context.WithTimeout(ctx, d.waking())
 	defer done()
 	name, uid := seen.Name, seen.UID
+	if seen.State == sandbox.Crashed {
+		// Somebody may have reverted it since, and it would wake as it was made.
+		return sandbox.Sandbox{}, &sandbox.CrashError{Name: name, Message: seen.Message}
+	}
 	if seen.State != sandbox.Running {
 		err := d.retemplate(ctx, sessionID, seen)
 		if err != nil {
@@ -413,19 +417,20 @@ func (d *Driver) setAside(sessionID uuid.UUID) {
 	}
 }
 
-// recover reverts a crashed sandbox so the next turn wakes it at its last snapshot.
-func (d *Driver) recover(ctx context.Context, session store.Session, made sandbox.Sandbox) {
+// recover reverts a crashed sandbox so that it wakes at its last snapshot, unless somebody
+// else does so just now. It reports false if a turn that has not ended is to do it.
+func (d *Driver) recover(ctx context.Context, session store.Session, made sandbox.Sandbox) bool {
 	if !d.canRepair(ctx, session.ID) {
-		return
+		return false
 	}
 	seen, err := d.lookupActor(ctx, made.Name, session.SandboxUID)
 	if err != nil || seen.State != sandbox.Crashed || seen.Version != made.Version {
-		return
+		return true
 	}
-	if err := d.revert(ctx, session.ID, seen); err != nil {
+	if err := d.revert(ctx, session.ID, seen); err != nil && !errors.Is(err, sandbox.ErrOperating) {
 		slog.ErrorContext(ctx, "revert crashed sandbox", "session", session.ID, "sandbox", made.Name, "error", err)
-		return
 	}
+	return true
 }
 
 func (d *Driver) lose(ctx context.Context, session store.Session) {

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { Agent, Sandbox } from "../../client/api.ts";
 import type { Lives } from "../../ui/Roost.tsx";
 import { Declared } from "../space/Declared.tsx";
+import { howMany } from "../space/values.ts";
 import card from "./AgentCard.module.css";
 import styles from "./SandboxCard.module.css";
 import { SandboxScene } from "./SandboxScene.tsx";
@@ -41,13 +42,7 @@ export function SandboxCard({
         <p>{sizeOf(resources.limits)}</p>
         <footer>
           {builtin ? <span>Built-in</span> : <code>{imageNameOf(image)}</code>}
-          <span>
-            {agents.length === 0
-              ? "No agents"
-              : agents.length === 1
-                ? "1 agent"
-                : `${agents.length} agents`}
-          </span>
+          <span>{howMany(agents)}</span>
         </footer>
       </div>
     </div>

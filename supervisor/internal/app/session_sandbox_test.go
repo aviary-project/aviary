@@ -93,6 +93,28 @@ func TestSandboxOfASession(t *testing.T) {
 	}
 	i.service.Break(opencodeImage, "")
 	is("restarted once its image is there", "POST", at+"/restart", "", v1.SandboxLimits{}, agents, agents)
+
+	// Its agent names one that the space does not have, until it does.
+	var held v1.Session
+	s.request("GET", "/v1/sessions/"+session, "", &held)
+	if status := s.request("PUT", "/v1/spaces/default/agents/"+held.Agent, `{"sandbox": "later", "model": "a-model", "provider": "models"}`, nil); status != http.StatusOK {
+		t.Fatalf("name another sandbox: status %d", status)
+	}
+	var without v1.SessionSandbox
+	if s.request("GET", at, "", &without); without.Next != nil || without.Current == nil || *without.Current != agents {
+		t.Errorf("without the sandbox that its agent names: %+v, now %+v, want it as it is and nothing next", without, without.Current)
+	}
+	var none refusal
+	if status := s.request("POST", at+"/restart", "", &none); status != http.StatusConflict || none.Code != "not_restarted" || !strings.Contains(none.Message, "later") {
+		t.Errorf("restart without one: status %d, %+v, want the reason", status, none)
+	}
+	if status := s.request("PUT", "/v1/spaces/default/sandboxes/later", sandboxOf(opencodeImage, "2", "2Gi"), nil); status != http.StatusCreated {
+		t.Fatalf("define it: status %d", status)
+	}
+	later := of("2", "2Gi")
+	later.Name = "later"
+	is("restarted as what its agent names", "POST", at+"/restart", "", v1.SandboxLimits{}, later, later)
+
 	i.service.Pool()
 	var asleep v1.SessionSandbox
 	if status := s.request("POST", at+"/restart", "", &asleep); status != http.StatusOK || asleep.BootedAt != nil || asleep.Current == nil {

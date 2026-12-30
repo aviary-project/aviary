@@ -147,26 +147,32 @@ func TestRestartGoesOn(t *testing.T) {
 }
 
 // One that wakes from a snapshot that only its node has does not lose it: it wakes, and
-// sleeps again until its next snapshot is stored.
+// sleeps again until its next snapshot is stored. It restarts then even if whoever asked for
+// that does not wait any more.
 func TestRestartKeepsTheSnapshot(t *testing.T) {
 	t.Parallel()
 	i := install(t)
 	d, _ := i.supervisor()
 	session, name := i.used(d)
+	booted := i.bootedAt(session)
 	i.service.HoldUploads()
 	i.leftWaking(d, session, name)
 	restarted := make(chan error, 1)
-	go func() { restarted <- d.Restart(ctx, session.ID, store.Admin.ID) }()
+	asks, leave := context.WithCancel(ctx)
+	defer leave()
+	go func() { restarted <- d.Restart(asks, session.ID, store.Admin.ID) }()
 	i.becomes(name, sandbox.Asleep)
 	select {
 	case err := <-restarted:
 		t.Fatalf("restarted before the snapshot was stored: %v", err)
 	case <-time.After(3 * d.config.Sweep):
 	}
-	i.service.Upload(name)
-	if err := <-restarted; err != nil {
-		t.Fatal(err)
+	leave()
+	if err := <-restarted; !errors.Is(err, context.Canceled) {
+		t.Fatal("the request ended with", err)
 	}
+	i.service.Upload(name)
+	i.eventually("the sandbox boots anew", func() bool { return i.bootedAt(session).After(booted) })
 	i.goesOn(i.send(d, session, "two"), name)
 
 	// It is left asleep to be stored if that takes too long, and the reason tells of it.
