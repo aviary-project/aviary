@@ -95,8 +95,9 @@ side is a new user turn.
 
 A registered child can ask for permission before reporting its state.
 Until then the request has a session ID but no confirmed work.
-A later state report for that work leaves the originating turn unknown,
-even if the request was answered while no prompt was running.
+The first work of a child is of the turn that announced it, whenever its state
+arrives. A state report for later work leaves the originating turn unknown
+after such a request, even if that was answered while no prompt was running.
 Answer a session approval by its session event number with
 `answer_session_approval`.
 A 204 response acknowledges the command. Wait for `approval.resolved`.

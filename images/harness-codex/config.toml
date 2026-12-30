@@ -17,6 +17,7 @@ wire_api = "responses"
 env_key = "AVIARY_NO_KEY"
 
 # With plugins on, Codex downloads its plugin catalog into every new session
-# home when it starts.
+# home when it starts. The agent finds the skill that fits by its description.
 [features]
 plugins = false
+omit_skill_descriptions = false

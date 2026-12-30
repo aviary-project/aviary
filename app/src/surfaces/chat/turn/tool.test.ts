@@ -130,8 +130,11 @@ test("tells only what a tool does while the model still writes what it is given"
   const terminal: Call = { id: "1", kind: "execute", title: "Terminal" };
   const told = (call: Call) => inShort(call, tenseOf(call));
   expect(told({ ...terminal, status: "pending", input: {} })).toBe("Running");
-  const input = { command: "ls" };
-  expect(told({ ...terminal, status: "pending", input })).toBe("Running ls");
+  const title = "echo 'to' \"$HOME\"";
+  const input = { command: `/bin/sh -lc "echo 'to' "'"$HOME"'` };
+  expect(told({ ...terminal, title, status: "pending", input })).toBe(
+    `Running ${title}`,
+  );
   // A tool that takes nothing, and one that goes by its name.
   const plan: Call = { id: "2", title: "List tasks", input: {} };
   expect(told({ ...plan, kind: "read", status: "completed" })).toBe(

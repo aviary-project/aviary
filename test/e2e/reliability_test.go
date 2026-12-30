@@ -204,7 +204,10 @@ func loud(t *testing.T, harness string) {
 	if declared(t, c.session) != "2" {
 		t.Skip("image does not declare that it reports commands")
 	}
-	followCommand(t, c, "yes loud | head -c 50000000; ")
+	last := followCommand(t, c, "yes loud | head -c 50000000; ")
+	if harness == "claude-code" {
+		eventually(t, soon, "the agent did not go on after its command", func() bool { return wentOn(t, c.session, last) })
+	}
 	instruct(t, agent, "Go on.")
 	if reply := c.run("say third"); strings.TrimSpace(reply.said()) != "third" {
 		t.Fatalf("unexpected reply of a new harness: %+v", reply)

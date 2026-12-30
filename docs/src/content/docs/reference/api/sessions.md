@@ -809,10 +809,9 @@ A `context` event tells how full the context of the session's harness is,
 as the harness tells it while a turn runs: the tokens in the context,
 `used`, of the `size` of the model's context window. Where a harness tells
 none in a turn, the event comes as the turn ends, with the tokens of the
-turn's usage and no `size`: that is the context where the harness reports
-the usage of its last model request alone. Aviary keeps none of it but in
-the event log, from which a new client gets the newest after the first
-`session` event.
+turn's last model call and no `size`, or of the whole turn if the harness
+does not tell them apart. Aviary keeps none of it but in the event log, from
+which a new client gets the newest after the first `session` event.
 
 A `title` event has the `title` that the session's harness gives the
 conversation, in a turn or after it. The session does not take it: a client

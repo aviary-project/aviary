@@ -10,9 +10,9 @@ use agent_client_protocol::{ConnectTo, Error};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
-    Agent, Arc, Client, ContentBlock, Failure, McpServer, MessageId, Ordering, Origin, PathBuf,
-    PromptResponse, ProtocolVersion, Report, SESSION, SessionId, SessionNotification, Value,
-    called, dispatch, held_with, json, oneshot, write,
+    Agent, Arc, Client, ContentBlock, Ended, Failure, McpServer, MessageId, Ordering, Origin,
+    PathBuf, ProtocolVersion, Report, SESSION, SessionId, SessionNotification, Value, called,
+    dispatch, held_with, json, oneshot, write,
 };
 use crate::turn::ReplyTo;
 
@@ -166,7 +166,7 @@ pub(super) async fn open(
     Ok((id, unsupported))
 }
 
-type Completion = oneshot::Sender<Result<PromptResponse, Failure>>;
+type Completion = oneshot::Sender<Result<Ended, Failure>>;
 
 #[derive(Default)]
 pub(super) struct Prompt(Mutex<Parent>);
@@ -174,6 +174,9 @@ pub(super) struct Prompt(Mutex<Parent>);
 #[derive(Default)]
 struct Parent {
     running: bool,
+    /// It began to run while a prompt waited to be inserted, and has not shown
+    /// yet whether it runs for that or by itself: either can be told first.
+    unclear: bool,
     pending: Option<Completion>,
     message: Option<acp::MessageId>,
 }
@@ -184,8 +187,18 @@ impl Parent {
     fn inserted(&mut self, report: &Report, id: acp::MessageId) {
         if self.pending.is_some() && self.message.is_none() {
             self.message = Some(id);
+            self.unclear = false;
             report.in_prompt.store(self.running, Ordering::Release);
         }
+    }
+}
+
+impl Report {
+    /// The parent does something: if a prompt still waits to be inserted, it
+    /// runs by itself.
+    fn does(&self, session: &SessionId) -> bool {
+        let alone = std::mem::take(&mut self.prompt.0.lock().unwrap().unclear);
+        !alone || self.runner.parent_running(session)
     }
 }
 
@@ -237,7 +250,7 @@ pub(super) async fn prompt(
     Ok(())
 }
 
-fn settle(idle: acp::IdleStateUpdate) -> Result<PromptResponse, Failure> {
+fn settle(idle: acp::IdleStateUpdate) -> Result<Ended, Failure> {
     let reason = match idle.stop_reason {
         Some(acp::StopReason::Error(reason)) => {
             return Err(match reason.error {
@@ -251,9 +264,10 @@ fn settle(idle: acp::IdleStateUpdate) -> Result<PromptResponse, Failure> {
         Some(reason) => convert(&json!(reason)["stopReason"]).map_err(Failure::answered)?,
         None => old::StopReason::EndTurn,
     };
-    let mut outcome = PromptResponse::new(reason);
-    outcome.usage = convert(idle.usage).map_err(Failure::answered)?;
-    Ok(outcome)
+    Ok(Ended {
+        stop_reason: reason,
+        usage: None,
+    })
 }
 
 fn tool_patch(mut tool: acp::ToolCallUpdate) -> Result<Value, Error> {
@@ -289,6 +303,9 @@ fn permission(
 ) -> Result<bool, Error> {
     let session = SessionId::new(request.session_id.0);
     let origin = report.origin(&session);
+    if origin == Origin::Parent && !report.does(&session) {
+        return Ok(false);
+    }
     let mut tool = match request.subject {
         Some(acp::RequestPermissionSubject::ToolCall(subject)) => tool_patch(subject.tool_call)?,
         Some(acp::RequestPermissionSubject::Command(cmd)) => {
@@ -348,6 +365,18 @@ impl Updates {
         let session = SessionId::new(notification.session_id.0);
         let parent = report.parent.get() == Some(&session);
         let foreground = report.origin(&session) == Origin::Prompt;
+        // Terminals and subagents go on whoever runs.
+        let does = matches!(
+            notification.update,
+            U::AgentMessageChunk(_)
+                | U::AgentThoughtChunk(_)
+                | U::PlanUpdate(_)
+                | U::TokenUsage(_)
+                | U::ToolCallUpdate(_)
+        );
+        if parent && does && !report.does(&session) {
+            return Ok(false);
+        }
         let update = match notification.update {
             U::TerminalUpdate(update) => {
                 return Ok(report.runner.terminal(&session, update, false, foreground));
@@ -384,14 +413,11 @@ impl Updates {
                     match state {
                         acp::StateUpdate::Idle(idle) if p.running => {
                             p.running = false;
+                            p.unclear = false;
                             let reason = idle.stop_reason.as_ref();
-                            // A turn that joined the response has the usage.
-                            let usage = if report.in_prompt.load(Ordering::Acquire) {
-                                None
-                            } else {
-                                convert(&idle.usage)?
-                            };
-                            if !report.runner.parent_idle(&session, reason, usage) {
+                            // Not what the turn took that joined the response.
+                            let alone = std::mem::take(&mut *report.spent_alone.lock().unwrap());
+                            if !report.runner.parent_idle(&session, reason, alone.all) {
                                 return Ok(false);
                             }
                             if report.in_prompt.swap(false, Ordering::AcqRel) {
@@ -405,11 +431,11 @@ impl Updates {
                             if !p.running =>
                         {
                             p.running = true;
-                            if p.pending.is_some() && p.message.is_some() {
-                                report.in_prompt.store(true, Ordering::Release);
-                            } else {
+                            if p.pending.is_none() {
                                 return Ok(report.runner.parent_running(&session));
                             }
+                            p.unclear = p.message.is_none();
+                            report.in_prompt.store(!p.unclear, Ordering::Release);
                         }
                         _ => {}
                     }
@@ -447,6 +473,7 @@ impl Updates {
             | U::SubagentUpdate(_)
             | U::SessionMessage(_)
             | U::SessionMessageChunk(_)
+            | U::TokenUsage(_)
             | U::Notice(_) => convert(notification.update)?,
             _ => return Ok(true),
         };

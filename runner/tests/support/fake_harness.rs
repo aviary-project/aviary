@@ -20,6 +20,8 @@
 //!   plan <entry>       sends a plan with the entry
 //!   context <n> <size> tells that the context holds n tokens of a window of
 //!                      size tokens
+//!   spend <in> <out>   tells of a model call that took and gave that many
+//!                      tokens
 //!   title [<text>]     gives the session the title, or with no text sends
 //!                      session information without a title
 //!   ask [<n>]          sends n permission requests at once (default 1), then
@@ -439,11 +441,18 @@ impl Harness {
                 if self.v2 {
                     // A parent may wake on its own before inserting this prompt.
                     let running = json!({"sessionUpdate":"state_update","state":"running"});
-                    let idle = json!({"sessionUpdate":"state_update","state":"idle","background":[],"usage":{"totalTokens":5,"inputTokens":3,"outputTokens":2}});
+                    let idle =
+                        json!({"sessionUpdate":"state_update","state":"idle","background":[]});
                     let joined = script.starts_with("join ");
-                    if joined || script.starts_with("follow-up ") {
+                    // It may also say that it runs for this one before it
+                    // tells of the insertion.
+                    let early = script.starts_with("early ");
+                    if joined || early || script.starts_with("follow-up ") {
                         self.update(&session, running.clone());
+                    }
+                    if joined || script.starts_with("follow-up ") {
                         self.update(&session, json!({"sessionUpdate":"agent_message_chunk","messageId":"previous","content":{"type":"text","text":"previous"}}));
+                        self.spend(&session, 3, 2);
                         if !joined {
                             self.update(&session, idle.clone());
                         }
@@ -459,7 +468,7 @@ impl Harness {
                         &session,
                         json!({"sessionUpdate":"user_message","messageId":"input"}),
                     );
-                    if !joined {
+                    if !joined && !early {
                         // The old idle snapshot may be repeated on acceptance.
                         self.update(&session, idle);
                         self.update(&session, running);
@@ -468,10 +477,15 @@ impl Harness {
                 let script = script
                     .strip_prefix("follow-up ")
                     .or_else(|| script.strip_prefix("join "))
+                    .or_else(|| script.strip_prefix("early "))
                     .unwrap_or(script);
                 match self.turn(&session, script) {
-                    Ending::Stopped(reason) if self.v2 => self.update(&session,json!({"sessionUpdate":"state_update","state":"idle","stopReason":reason,"usage":{"totalTokens":18,"inputTokens":11,"outputTokens":7}})),
+                    Ending::Stopped(reason) if self.v2 => {
+                        self.spend(&session, 11, 7);
+                        self.update(&session, json!({"sessionUpdate":"state_update","state":"idle","stopReason":reason}));
+                    }
                     Ending::Failed(message) if self.v2 => self.update(&session,json!({"sessionUpdate":"state_update","state":"idle","stopReason":"error","error":{"code":-32603,"message":message}})),
+                    // As ACP had it before it had the usage of each model call.
                     Ending::Stopped(reason) => answer(
                         id,
                         json!({
@@ -531,6 +545,15 @@ impl Harness {
             "method": "session/update",
             "params": {"sessionId": session, "update": update},
         }));
+    }
+
+    fn spend(&self, session: &str, input: u64, output: u64) {
+        let usage =
+            json!({"totalTokens": input + output, "inputTokens": input, "outputTokens": output});
+        self.update(
+            session,
+            json!({"sessionUpdate": "token_usage", "usage": usage}),
+        );
     }
 
     /// Tells of a tool call that is over at once.
@@ -809,6 +832,10 @@ impl Harness {
                             "size": size.parse::<u64>().unwrap_or(0),
                         }),
                     );
+                }
+                "spend" => {
+                    let (input, output) = rest.split_once(' ').unwrap();
+                    self.spend(session, input.parse().unwrap(), output.parse().unwrap());
                 }
                 "plan" => self.update(
                     session,

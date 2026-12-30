@@ -368,9 +368,10 @@ func longValues(t *testing.T) {
 
 // What a turn leaves running goes on beside the next turns. A client follows it
 // over the API and stops one piece alone, and the agent goes on by itself when
-// another has ended. Work that goes on keeps its sandbox awake, while those of
-// the sessions whose work is over sleep.
+// another has ended, if its harness has it do so. Work that goes on keeps its
+// sandbox awake, while those of the sessions whose work is over sleep.
 func background(t *testing.T, harness string) {
+	goesOn := harness == "claude-code"
 	agent := agentOf(t, harness)
 	busy := talk(t, agent)
 	busy.run("say ready")
@@ -388,7 +389,10 @@ func background(t *testing.T, harness string) {
 	if flag == "2" {
 		busy.run("terminal " + lasts)
 		shell := talk(t, agent)
-		followCommand(t, shell, "")
+		last := followCommand(t, shell, "")
+		if goesOn {
+			eventually(t, soon, "the agent did not go on after its command", func() bool { return wentOn(t, shell.session, last) })
+		}
 		over = append(over, shell)
 	}
 
@@ -405,7 +409,7 @@ func background(t *testing.T, harness string) {
 		t.Fatalf("the turn during which a subagent was stopped: %+v", next)
 	}
 	finishSecond(t, c, children, word)
-	if flag == "2" {
+	if goesOn {
 		eventually(t, soon, "the agent did not go on after its subagent", func() bool { return wentOn(t, c.session, string(task.ID)) })
 	}
 
@@ -438,11 +442,12 @@ func declared(t *testing.T, session string) string {
 }
 
 // followCommand has the agent leave a command running, and follows it beside the
-// next turn until the command has ended and the agent goes on by itself. Before
-// its last line, the command does what prints has it do.
-func followCommand(t *testing.T, c *conversation, prints string) {
+// next turn, whose ID it returns, until the command has ended. Before its last
+// line, the command does what prints has it do. Codex tells what a command prints
+// at once only as it ends, and then all of its output again.
+func followCommand(t *testing.T, c *conversation, prints string) string {
 	t.Helper()
-	began := c.run("terminal echo up; until test -e ready; do sleep 0.2; done; " + prints + "echo down")
+	began := c.run("terminal sleep 1; echo up; until test -e ready; do sleep 0.2; done; " + prints + "echo down")
 	var command v1.Work
 	var read int64
 	eventually(t, soon, "the output of the background command is not listed", func() bool {
@@ -467,10 +472,10 @@ func followCommand(t *testing.T, c *conversation, prints string) {
 		ended := workOf(t, c.session, true).Work
 		return len(ended) == 1 && ended[0].ID == command.ID
 	})
-	if printed, _ := toldBy(t, c.session, command, read); !strings.Contains(printed, "down") || strings.Contains(printed, "up") {
+	if printed, _ := toldBy(t, c.session, command, read); !strings.Contains(printed, "down") {
 		t.Errorf("the command then printed %d bytes, up to %q", len(printed), printed[max(0, len(printed)-100):])
 	}
-	eventually(t, soon, "the agent did not go on after its command", func() bool { return wentOn(t, c.session, reply.ID) })
+	return reply.ID
 }
 
 // wentOn reports whether the agent answered by itself after the turn, when

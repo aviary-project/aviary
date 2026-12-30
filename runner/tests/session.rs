@@ -245,8 +245,9 @@ async fn a_parent_message_stays_on_the_session_across_a_prompt() {
     assert_eq!(said(&runner.events(&third).await), "unnamed");
 }
 
-// Each time that the agent of the turn gives a subagent work, and not where
-// that goes on, where a subagent does the same, or after the turn.
+// Where the agent of the turn makes a subagent, and each time that it gives that
+// work again, and not where the work goes on, where a subagent does the same, or
+// after the turn.
 #[tokio::test]
 async fn a_turn_tells_where_the_work_of_a_subagent_began() {
     let home = Home::new();
@@ -263,14 +264,13 @@ async fn a_turn_tells_where_the_work_of_a_subagent_began() {
         names(&log),
         [
             "started",
-            "message.delta",
             "subagent.started",
             "message.delta",
             "subagent.started",
             "finished"
         ]
     );
-    for nth in [2, 4] {
+    for nth in [1, 3] {
         assert_eq!(log[nth].data, json!({"id": "worker"}));
     }
     let mut source = follow(&runner, &writer(&log[0], 1), 0).await;
@@ -294,6 +294,44 @@ async fn a_turn_tells_where_the_work_of_a_subagent_began() {
             work("worker", false),
         ]
     );
+}
+
+// A harness can tell that a subagent runs only once the turn that made it is
+// over, and in the next one.
+#[tokio::test]
+async fn the_first_work_of_a_subagent_is_of_the_turn_that_made_it() {
+    for late in [true, false] {
+        let home = Home::new();
+        let runner = start(with_subagents(&home)).await;
+        let after = if late {
+            format!(" ; after {RUN}")
+        } else {
+            String::new()
+        };
+        let first = submit(&runner, 1, &format!("{REGISTER} ; say done{after}")).await;
+        let log = runner.events(&first).await;
+        assert_eq!(
+            names(&log),
+            ["started", "subagent.started", "message.delta", "finished"]
+        );
+        let script = if late {
+            IDLE.to_owned()
+        } else {
+            format!("{RUN} ; {IDLE}")
+        };
+        let second = submit(&runner, 2, &format!("{script} ; {RUN}")).await;
+        let next_log = runner.events(&second).await;
+        assert_eq!(
+            names(&next_log),
+            ["started", "subagent.started", "finished"]
+        );
+        let mut stream = follow(&runner, &writer(&next_log[0], 2), 1).await;
+        for (seq, start, turn) in [(2, 2, &first), (3, 2, &first), (4, 4, &second)] {
+            let update = next(&mut stream, seq, "subagent.update").await;
+            let work = json!({"start": start, "turn_id": turn["owner"]["turn_id"]});
+            assert_eq!(update["work"], work, "event {seq}, late {late}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -998,7 +1036,7 @@ async fn registered_child_can_ask_before_reporting_its_state() {
     let writer = writer(&log[0], 2);
     let mut stream = follow(&runner, &writer, 3).await;
     let state = next(&mut stream, 4, "subagent.update").await;
-    assert!(state["work"].get("turn_id").is_none());
+    assert_eq!(state["work"]["turn_id"], first["owner"]["turn_id"]);
     let answer =
         json!({"answer_session_approval":{"writer":writer,"request":"3","option_id":"once"}});
     assert_eq!(
@@ -1054,7 +1092,10 @@ async fn answering_before_the_first_state_does_not_move_work_to_the_next_turn() 
     let idle = next(&mut replay, 7, "subagent.update").await;
     assert_eq!(output["work"], state["work"]);
     assert_eq!(idle["work"], state["work"]);
-    assert_eq!(state["work"], json!({"start":5}));
+    assert_eq!(
+        state["work"],
+        json!({"start":5,"turn_id":first["owner"]["turn_id"]})
+    );
 
     let third = submit(&runner, 3, RUN).await;
     runner.events(&third).await;
@@ -1458,9 +1499,9 @@ async fn v2_prompt_waits_for_insertion_and_the_matching_idle() {
         let previous = next(&mut stream, n + 1, "message.delta").await;
         assert_eq!(previous["data"]["text"], "previous");
         let end = next(&mut stream, n + 2, "parent.idle").await;
-        // The turn that joined the response has the usage of both.
-        let used = json!({"total_tokens": 5, "input_tokens": 3, "output_tokens": 2});
-        let alone = if seq == 2 { used } else { Value::Null };
+        // Each has what its own model calls took, also if the turn joined the
+        // response.
+        let alone = json!({"total_tokens": 5, "input_tokens": 3, "output_tokens": 2});
         assert_eq!(end["data"]["usage"], alone, "{text}");
         assert_eq!(ending(&log).data["usage"]["total_tokens"], 18);
     }
@@ -1468,6 +1509,27 @@ async fn v2_prompt_waits_for_insertion_and_the_matching_idle() {
     assert_eq!(ending(&runner.events(&rejected).await).name, "failed");
     let retry = submit(&runner, 5, "say retry").await;
     assert_eq!(said(&runner.events(&retry).await), "retry");
+}
+
+/// A harness can say that it runs for a prompt before it tells that it has
+/// inserted that. This is no response that it gives by itself, beside which it
+/// could not draw.
+#[tokio::test]
+async fn v2_run_that_begins_before_the_insertion_is_the_prompts() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env("AVIARY_ACP_VERSION", "2");
+    let runner = start(command).await;
+    let first = submit(&runner, 1, "early say first").await;
+    let log = runner.events(&first).await;
+    assert_eq!(said(&log), "first", "{log:?}");
+    let mut stream = follow(&runner, &writer(&log[0], 1), 0).await;
+    let second = submit(&runner, 2, "follow-up say second").await;
+    assert_eq!(said(&runner.events(&second).await), "second");
+    // Nothing in the stream is of the first turn.
+    next(&mut stream, 1, "parent.running").await;
+    let previous = next(&mut stream, 2, "message.delta").await;
+    assert_eq!(previous["data"]["text"], "previous");
 }
 
 #[tokio::test]
@@ -1493,7 +1555,11 @@ async fn v2_stops_a_response_only_while_no_prompt_has_joined_it() {
         "end_turn"
     );
     let end = next(&mut stream, 3, "parent.idle").await;
-    assert_eq!(end["data"], json!({"stopReason":"end_turn"}));
+    let used = json!({"total_tokens": 5, "input_tokens": 3, "output_tokens": 2});
+    assert_eq!(
+        end["data"],
+        json!({"stopReason": "end_turn", "usage": used})
+    );
 
     let alone = submit(
         &runner,

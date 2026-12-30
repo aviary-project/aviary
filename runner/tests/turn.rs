@@ -275,6 +275,33 @@ async fn context_that_the_harness_tells_is_reported() {
     assert_eq!(ending(&events).data.get("context"), None);
 }
 
+/// The usage of a turn is that of its model calls, and the last one tells how
+/// full the context is. What a subagent took is not the turn's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_usage_of_a_turn_is_that_of_its_model_calls() {
+    let child = r#"update {"sessionUpdate":"subagent_update","sessionId":"worker","state":{"state":"running"}}"#;
+    let script = format!("spend 20 10 ; {child} ; on worker spend 500 500 ; say done ; spend 40 5");
+    for (version, input, output, last) in [("1", 60, 15, 45), ("2", 71, 22, 18)] {
+        let home = Home::new();
+        let mut command = runner(&home);
+        command.env("AVIARY_ACP_VERSION", version);
+        command.env("AVIARY_ACP_SUBAGENTS", "1");
+        let runner = start(command).await;
+        for seq in 1..=2 {
+            let turn = json!({"prompt": prompt(&script), "session_events": true});
+            let turn = runner.turn_with(seq, turn).await;
+            let events = runner.events(&turn).await;
+            let ended = &ending(&events).data;
+            assert_eq!(
+                ended["usage"],
+                json!({"total_tokens": input + output, "input_tokens": input, "output_tokens": output}),
+                "ACP v{version}, turn {seq}"
+            );
+            assert_eq!(ended["context"], json!({"used": last}));
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn resources_in_use_are_reported_as_often_as_the_turn_says() {
     let home = Home::new();

@@ -57,7 +57,10 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
   are [told of a title](../reference/api/sessions.md#events) in a turn or
   after it, and may give it to the session. Tell of a tool call as it begins
   and as soon as it ends, by which the turn has its times.
-  Include token usage in the v1 prompt response or the v2 idle update.
+  Tell the token usage of each model call with
+  [`token_usage`](https://agentclientprotocol.com/rfds/token-usage) before
+  the turn ends. A v1 harness can give that of the turn in the prompt
+  response instead.
   Send what a command prints while it runs, with tool call updates in v1 and
   terminal updates in v2. Aviary stops a turn whose harness reports
   [nothing for too long](../reference/api/sessions.md#turns-without-progress).
@@ -66,8 +69,8 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
   when enabled. With ACP v2 it tracks child sessions and
   [background terminals](https://agentclientprotocol.com/protocol/v2/prompt-lifecycle#background-work).
   Send a subagent's `title` and a terminal's `command`, by which people
-  tell them apart. Report a subagent as `running` when the agent gives it
-  work, which is where the turn shows it.
+  tell them apart. Announce a subagent as the agent makes it, and report it as
+  `running` each time that the agent gives it work. The turn shows it there.
   Report a terminal with `terminal_update` before a tool
   call refers to it, and keep reporting it until its
   `terminal_update` includes `exitStatus`, even after the tool returns or
@@ -77,8 +80,7 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
 - **Parent replies.** With v1, what the parent says between turns is not
   shown. In v2, echo each accepted prompt as a `user_message`
   with the same `messageId` as the insertion response. Report `running` when
-  the parent starts a follow-up on its own and `idle` when it finishes, with
-  the token usage of the follow-up alone.
+  the parent starts a follow-up on its own and `idle` when it finishes.
   Send `running` before waiting for the model. If the gateway looks up a
   provider credential during the two seconds after a terminal exits,
   Aviary keeps listening for up to one minute for the parent to start.

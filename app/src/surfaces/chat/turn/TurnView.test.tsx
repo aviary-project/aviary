@@ -10,6 +10,7 @@ import {
   type Turn,
   type Work,
 } from "../../../client/api.ts";
+import { Ask } from "./Ask.tsx";
 import { TurnView } from "./TurnView.tsx";
 
 const api = new Api("https://api.example.com", vi.fn<typeof fetch>());
@@ -146,6 +147,15 @@ const agents = () =>
       .getAllByRole("listitem")
       .map((one) => one.textContent),
   );
+
+test("shows the command that a person is asked to allow, whatever its title says", () => {
+  const input = { command: "rm -rf build" };
+  const asks = { id: "1", kind: "execute", title: "Clean up", input };
+  render(<Ask request={{ tool_call: asks }} />);
+  const asked = screen.getByRole("group").textContent;
+  expect(asked).toContain("Clean up");
+  expect(asked).toContain("rm -rf build");
+});
 
 test("shows the subagents where they began, and opens what one did", async () => {
   const { onWork } = open(

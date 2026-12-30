@@ -194,6 +194,13 @@ impl Bench {
             .collect()
     }
 
+    /// Returns the API over which the harness asks its model, once it has.
+    async fn api(&self) -> String {
+        let logged = self.logged().await;
+        let api = logged.iter().find_map(|line| line["api"].as_str());
+        api.expect("the harness asked its model").to_owned()
+    }
+
     /// Returns the hosts that the harness and the agent's tools asked the
     /// proxy for.
     async fn asked(&self) -> Vec<String> {
@@ -1275,6 +1282,9 @@ async fn output_shows_while_the_command_runs() {
         let command = "run for i in $(seq 8); do echo line-$i.; sleep 1; done";
         let turn = session.say(command).await;
         turn.completed();
+        // People are shown the command by the title of the call.
+        let mut titles = turn.events.iter().filter_map(|e| e.data["title"].as_str());
+        assert_eq!(titles.next_back(), command.strip_prefix("run "));
         let updates = turn
             .events
             .iter()
@@ -1282,9 +1292,12 @@ async fn output_shows_while_the_command_runs() {
         let shown: Vec<_> = updates
             .filter_map(|event| event.data["content"].as_array()?.last()?["text"].as_str())
             .collect();
-        let early = |text: &&str| text.contains("line-1.") && !text.contains("line-8.");
+        // Codex tells what a command prints at once only as that ends.
+        let early = |text: &&str| text.contains("line-3.") && !text.contains("line-8.");
+        let whole = |text: &&str| text.contains("line-1.\nline-2.") && text.contains("line-8.");
         assert!(
-            shown.iter().any(early) || shown.is_empty() && !session.uses_v2().await,
+            shown.iter().any(early) && shown.last().is_some_and(whole)
+                || shown.is_empty() && !session.uses_v2().await,
             "{}: {shown:?}",
             turn.image
         );
@@ -1934,13 +1947,10 @@ async fn background_work_follows_the_image_contract() {
             return;
         }
         // The mock model offers different delegation tools on the two APIs.
-        let requests = bench.logged().await;
-        match requests.iter().find_map(|line| line["api"].as_str()) {
-            Some("responses") => cancel_streaming_child(&session).await,
-            Some("messages") => {
-                cancel_one_of_two_children(&session, declared.starts_with("2:")).await
-            }
-            other => panic!("no background scenario for {other:?}"),
+        match bench.api().await.as_str() {
+            "responses" => cancel_streaming_child(&session).await,
+            "messages" => cancel_one_of_two_children(&session, declared.starts_with("2:")).await,
+            other => panic!("no background scenario for {other}"),
         }
     })
     .await;
@@ -2130,14 +2140,17 @@ async fn terminal_outlives_the_tool_and_stops_independently() {
         if !session.uses_v2().await {
             return;
         }
-        time::timeout(PATIENCE, check_terminal(&session))
+        session.say("say ready").await.completed();
+        // Claude Code goes on by itself once a command that it left has ended.
+        let goes_on = bench.api().await == "messages";
+        time::timeout(PATIENCE, check_terminal(&session, goes_on))
             .await
             .expect("terminal session");
     })
     .await;
 }
 
-async fn check_terminal(session: &Sitting) {
+async fn check_terminal(session: &Sitting, goes_on: bool) {
     session
         .write(
             "/home/workspace/job.sh",
@@ -2222,32 +2235,33 @@ echo "$1-done"
             .ends_with("job.sh normal")
     );
     workspace("touch normal.release").await;
-    let mut bytes = Vec::new();
-    loop {
+    let (mut bytes, mut exited) = (Vec::new(), false);
+    // The agent can go on before its harness tells of the exit.
+    let (mut response, mut responded) = (Value::Null, !goes_on);
+    while !exited || !responded {
         let event = stream.next().await.unwrap();
-        if event.data["work"] != normal.data["work"] {
-            continue;
-        }
         let data = &event.data["data"];
-        if event.name == "terminal.output" {
-            STANDARD
-                .decode_vec(data["data"].as_str().unwrap(), &mut bytes)
-                .unwrap();
-        } else if let Some(encoded) = data["output"]["data"].as_str() {
-            bytes = STANDARD.decode(encoded).unwrap();
-        }
-        if data["exitStatus"].is_object() {
-            break;
+        if event.name == "parent.running" {
+            assert_eq!(event.data["work"]["start"], event.seq);
+            response = event.data["work"].clone();
+        } else if event.name == "parent.idle" {
+            assert_eq!(event.data["work"], response);
+            // mock-llm reports 18 tokens for every response.
+            let used = data["usage"]["total_tokens"].as_i64();
+            assert!(used.is_some_and(|n| n > 0 && n % 18 == 0), "{data:?}");
+            responded = true;
+        } else if event.data["work"] == normal.data["work"] {
+            if event.name == "terminal.output" {
+                STANDARD
+                    .decode_vec(data["data"].as_str().unwrap(), &mut bytes)
+                    .unwrap();
+            } else if let Some(encoded) = data["output"]["data"].as_str() {
+                bytes = STANDARD.decode(encoded).unwrap();
+            }
+            exited |= data["exitStatus"].is_object();
         }
     }
     assert!(String::from_utf8_lossy(&bytes).contains("normal-done"));
-    let started = stream.until("parent.running").await;
-    let end = stream.until("parent.idle").await;
-    assert_eq!(started.data["work"]["start"], started.seq);
-    assert_eq!(end.data["work"], started.data["work"]);
-    // mock-llm reports 18 tokens for every response.
-    let used = end.data["data"]["usage"]["total_tokens"].as_i64();
-    assert!(used.is_some_and(|n| n > 0 && n % 18 == 0), "{:?}", end.data);
     session.say("say actual").await.completed().says("actual");
 }
 
@@ -2259,9 +2273,22 @@ async fn edits_keep_the_reported_file_changes() {
         if !session.uses_v2().await {
             return;
         }
+        session.say("say ready").await.completed();
+        // Codex changes files with a command of its own.
+        let edits = if bench.api().await == "responses" {
+            [
+                "run apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: app.ts\n+alpha\n*** End Patch\nEOF",
+                "run apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: app.ts\n@@\n-alpha\n+beta\n*** End Patch\nEOF",
+            ]
+        } else {
+            [
+                r#"use - Write {"file_path":"/home/workspace/app.ts","content":"alpha\n"}"#,
+                r#"use - Edit {"file_path":"/home/workspace/app.ts","old_string":"alpha","new_string":"beta"}"#,
+            ]
+        };
         for (text, operation, expected) in [
-            (r#"use - Write {"file_path":"/home/workspace/app.ts","content":"alpha\n"}"#, "add", "+alpha"),
-            (r#"use - Edit {"file_path":"/home/workspace/app.ts","old_string":"alpha","new_string":"beta"}"#, "modify", "+beta"),
+            (edits[0], "add", "+alpha"),
+            (edits[1], "modify", "+beta"),
         ] {
             let result = session.say(text).await;
             result.completed();

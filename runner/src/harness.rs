@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::Context;
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -20,8 +20,8 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ClientSessionCapabilities, ContentBlock,
     InitializeRequest, McpServer, McpServerStdio, MessageId, NewSessionRequest, NoticeCapabilities,
-    PromptRequest, PromptResponse, RequestPermissionRequest, ResumeSessionRequest, SessionId,
-    SessionNotification, SessionUpdate, SubagentCapabilities, TextContent,
+    PromptRequest, RequestPermissionRequest, ResumeSessionRequest, SessionId, SessionNotification,
+    SessionUpdate, SubagentCapabilities, TextContent, TokenUsageCapabilities,
 };
 use agent_client_protocol::{AcpAgent, Agent, ByteStreams, Client};
 use futures::channel::{mpsc, oneshot};
@@ -32,6 +32,7 @@ use tokio::process::{Child, Command};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 mod pace;
+mod tokens;
 mod v2;
 
 #[derive(Clone)]
@@ -81,6 +82,7 @@ use crate::surfaces;
 use crate::turn::{
     Cut, FAILED, FINISHED, OUTPUT_LIMIT, Order, Origin, Runner, STARTED, Start, Told,
 };
+use tokens::{Ended, Spent};
 
 const INSTRUCTIONS_FILE: &str = "AVIARY_INSTRUCTIONS_FILE";
 const MCP_TOOL_TITLE: &str = "AVIARY_MCP_TOOL_TITLE";
@@ -290,6 +292,8 @@ async fn run_harness(
         in_prompt: AtomicBool::new(false),
         session_events,
         context_told: AtomicBool::new(false),
+        spent: Default::default(),
+        spent_alone: Default::default(),
         prompt: Default::default(),
     });
     // The turn that needs a new harness.
@@ -405,6 +409,7 @@ async fn run_harness(
                 continue;
             }
             report.context_told.store(false, Ordering::Relaxed);
+            *report.spent.lock().unwrap() = Spent::default();
             let mut prompt = start.prompt;
             // The A2UI message that tells the agent of the action goes
             // after the message's text.
@@ -416,9 +421,17 @@ async fn run_harness(
                 prompt.insert(text, ContentBlock::Text(TextContent::new(action.told())));
             }
             match run_turn(&harness, &session_id, prompt, &mut told, &report).await {
-                Ok(outcome) => {
+                Ok(ended) => {
+                    let mut spent = std::mem::take(&mut *report.spent.lock().unwrap());
+                    if let (None, Some(usage)) = (&spent.all, ended.usage) {
+                        spent.add(usage);
+                    }
                     let context_told = report.context_told.load(Ordering::Relaxed);
-                    runner.emit(FINISHED, event::finished(outcome, context_told));
+                    let context = Some(spent.last).filter(|&last| !context_told && last > 0);
+                    runner.emit(
+                        FINISHED,
+                        event::finished(&ended.stop_reason, spent.all, context),
+                    );
                 }
                 // Rejecting an input or reporting idle with an error
                 // does not end independent work on this connection.
@@ -510,8 +523,10 @@ async fn open_session(
     };
     // A harness that cannot send notices may put them in the agent's
     // messages instead.
-    let notices = ClientSessionCapabilities::new().notices(NoticeCapabilities::new());
-    let mut capabilities = ClientCapabilities::new().session(notices);
+    let told = ClientSessionCapabilities::new()
+        .notices(NoticeCapabilities::new())
+        .token_usage(TokenUsageCapabilities::new());
+    let mut capabilities = ClientCapabilities::new().session(told);
     if report.session_events {
         capabilities = capabilities.subagents(SubagentCapabilities::new());
     }
@@ -589,7 +604,7 @@ async fn run_turn(
     prompt_blocks: Vec<ContentBlock>,
     told: &mut mpsc::UnboundedReceiver<Told>,
     report: &Arc<Report>,
-) -> Result<PromptResponse, Failure> {
+) -> Result<Ended, Failure> {
     let runner = &report.runner;
     let (send, prompt) = oneshot::channel();
     let wait = async {
@@ -601,7 +616,10 @@ async fn run_turn(
                 // Close the prompt in ACP dispatch order. A block_task waiter can wake
                 // after the first autonomous notification has already been delivered.
                 harness
-                    .prepare_request(PromptRequest::new(session.clone(), prompt_blocks))
+                    .prepare_request(tokens::Prompt(PromptRequest::new(
+                        session.clone(),
+                        prompt_blocks,
+                    )))
                     .on_receiving_result(async move |result| {
                         report.in_prompt.store(false, Ordering::Release);
                         let _ = send.send(result.map_err(Failure::answered));
@@ -673,6 +691,10 @@ struct Report {
     session_events: bool,
     /// Whether the harness has told how full its context is in the turn.
     context_told: AtomicBool,
+    /// What the turn took, and what the response that the parent gives by
+    /// itself did.
+    spent: Mutex<Spent>,
+    spent_alone: Mutex<Spent>,
     prompt: v2::Prompt,
 }
 
@@ -742,6 +764,15 @@ impl Report {
             }
             // The title of a subagent's session is not the conversation's.
             SessionUpdate::SessionInfoUpdate(_) if origin == Origin::Child => return true,
+            SessionUpdate::TokenUsage(call) => {
+                match origin {
+                    Origin::Prompt => self.spent.lock().unwrap().add(call.usage),
+                    Origin::Parent => self.spent_alone.lock().unwrap().add(call.usage),
+                    // Nothing tells yet what a subagent took.
+                    Origin::Child | Origin::Untracked => {}
+                }
+                return true;
+            }
             // Both transcripts carry the message, even inside a prompt.
             SessionUpdate::SessionMessage(message) => {
                 return !self.session_events

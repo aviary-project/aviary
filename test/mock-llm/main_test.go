@@ -203,7 +203,8 @@ func respond(t *testing.T, url string, conversation sent) reply {
 	}
 	if conversation.toolOutput != "" {
 		input = append(input, map[string]any{"type": "function_call", "name": "shell", "arguments": "{}"},
-			map[string]any{"type": "function_call_output", "output": conversation.toolOutput})
+			map[string]any{"type": "function_call_output", "output": conversation.toolOutput},
+			map[string]any{"type": "message", "role": "developer", "content": "a notice of the harness"})
 	}
 	request := map[string]any{"model": "mock", "stream": true, "instructions": conversation.system, "input": input}
 	if !conversation.noTool {
