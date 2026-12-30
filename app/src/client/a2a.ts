@@ -101,10 +101,6 @@ export function messageOf(sent: Sent): Omit<Message, "messageId"> {
   };
 }
 
-// The turn whose place the message was to take, by its ID, if it was edited.
-export const editedIn = ({ metadata }: Message) =>
-  (metadata?.[EDIT] as { replaces?: string } | undefined)?.replaces;
-
 function written({ text, files = [], act }: Written) {
   return {
     parts: [

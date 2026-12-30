@@ -7,8 +7,7 @@ import { useFork } from "../fork.ts";
 import { sessionQuery } from "../queries.ts";
 import styles from "./TurnView.module.css";
 
-// Forks the session at the end of the turn's answer. It looks for itself
-// whether the session is forked just now, so that no turn is drawn for that.
+// Forks the session at the end of the turn's answer.
 export function ForkAnswer({ turn }: { turn: string }) {
   const { space, session } = useParams({
     from: "/window/s/$space/chat/$session",

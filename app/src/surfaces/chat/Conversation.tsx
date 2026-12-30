@@ -31,7 +31,6 @@ import {
   useState,
 } from "react";
 import type { ActionPayload } from "@a2ui/web_core";
-import { sendFailure } from "../../client/a2a.ts";
 import { ended, placeOf } from "../../client/turn.ts";
 import {
   agentPath,
@@ -85,20 +84,14 @@ import { Afoot } from "./Afoot.tsx";
 import { useBackground, useWorkActions } from "./background.ts";
 import { useCalled, useCaller } from "./called.ts";
 import { CalledBy, CallerMark } from "./Caller.tsx";
+import { useAgain } from "./again.ts";
 import { Composer } from "./Composer.tsx";
 import styles from "./Conversation.module.css";
-import {
-  editable,
-  placeAgain,
-  sendable,
-  takenAgain,
-  takenWith,
-  toSend,
-  useEditing,
-} from "./editing.ts";
+import { editable, sendable, useEditing } from "./editing.ts";
+import { Editor } from "./Editor.tsx";
 import { useReadying, useSessionEvents } from "./events.ts";
 import { Pictured, Unread } from "./files/Pictured.tsx";
-import { forkable, useFork, useForkOf } from "./fork.ts";
+import { forkable, useForkOf } from "./fork.ts";
 import {
   farTurnQuery,
   requestQuery,
@@ -372,7 +365,6 @@ export function Conversation() {
   const busy =
     !!waiting ||
     shown.some((turn) => !ended(turn) && turn.execution !== "quarantined");
-  const fork = useFork(space, session);
   const { forking, why: unforked } = useForkOf(session);
   const forks = mine && !busy && forkable(session);
   const [info, toggleInfo] = usePanel("session");
@@ -429,44 +421,17 @@ export function Conversation() {
       talk.answer(agentAt, id, turn, request, option),
     [talk, agentAt, id],
   );
-  // Why a message was not sent again. Its turn does not show while the message
-  // is on its way.
-  const [unsent, setUnsent] = useState<{ turn: string; why: string }>();
-  const again = async (turn: Turn) => {
-    setUnsent(undefined);
-    try {
-      // Its stream told that it failed, but not whether the agent can go back.
-      const failed = (await api.turn(id, turn.id)) ?? turn;
-      const message = await toSend(api, id, failed, sendable);
-      const replaces = await placeAgain(api, id, failed, message);
-      atEnd.current = true;
-      await talk.send(agentAt, id, {
-        again: message,
-        ...(replaces && { edit: { replaces, latest: turn.id } }),
-      });
-    } catch (error) {
-      setUnsent({ turn: turn.id, why: sendFailure(error) });
-    }
-  };
+  // What the agent does beside its turns ends as it goes back.
+  const working = beside.length > 0 || !!responding;
+  const { again, unsent } = useAgain(session, working);
   const attach = (file: File, signal: AbortSignal) =>
     api.upload(agentAt, file, signal);
   // An edited message takes the place of its turn and of all after it, once
   // none of them goes on.
   const { editing, edit, done } = useEditing(id);
-  const edits = mine && !session.ended_at && shown.every(ended);
+  const edits = mine && !session.ended_at && !forking && shown.every(ended);
   const edited = shown.some((turn) => turn.id === editing?.turn);
   const field = useRef<HTMLTextAreaElement>(null);
-  // The keyboard goes back to what had a message edited that is left as it was.
-  const returns = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (editing || !returns.current) return;
-    thread.current
-      ?.querySelector<HTMLElement>(
-        `[data-turn="${returns.current}"] [data-edits]`,
-      )
-      ?.focus({ preventScroll: true });
-    returns.current = undefined;
-  }, [editing]);
   // All of the editor is in view as it opens, and as it is back with a message
   // that was refused: once it has its size, and the browser has kept what was
   // in view in its place.
@@ -499,35 +464,33 @@ export function Conversation() {
     mine &&
     !session.ended_at &&
     editing?.turn === turn.id && (
-      <div ref={inView}>
-        <Composer
-          draft={editing.draft}
-          agent={agentsName}
-          lead={<Takes turn={turn} shown={shown} working={beside.length > 0} />}
-          onAttach={attach}
-          onCancel={() => {
-            done();
-            returns.current = turn.id;
-          }}
-          onSend={
-            edits
-              ? async (message) => {
-                  atEnd.current = true;
-                  field.current?.focus({ preventScroll: true });
-                  const { message: taken } = await talk.send(agentAt, id, {
-                    ...message,
-                    edit: { replaces: turn, latest: shown.at(-1)!.id },
-                  });
-                  done();
-                  // The title that the first message gave goes with it.
-                  const given = titleOf(turn.message);
-                  if (placeOf(turn) === 1 && session.title === given)
-                    void api.retitle(id, titleOf(taken)).catch(() => {});
-                }
-              : undefined
-          }
-        />
-      </div>
+      <Editor
+        ref={inView}
+        turn={turn}
+        shown={shown}
+        working={working}
+        draft={editing.draft}
+        agent={agentsName}
+        onAttach={attach}
+        onCancel={done}
+        onSend={
+          edits
+            ? async (message) => {
+                atEnd.current = true;
+                field.current?.focus({ preventScroll: true });
+                const { message: taken } = await talk.send(agentAt, id, {
+                  ...message,
+                  edit: { replaces: turn, latest: shown.at(-1)!.id },
+                });
+                done();
+                // The title that the first message gave goes with it.
+                const given = titleOf(turn.message);
+                if (placeOf(turn) === 1 && session.title === given)
+                  void api.retitle(id, titleOf(taken)).catch(() => {});
+              }
+            : undefined
+        }
+      />
     );
   // A stream can outlive the screen that sent its message. Keep inputs
   // seen here before the server replaces them with previews.
@@ -611,7 +574,7 @@ export function Conversation() {
   );
   const called = useCalled(space, id, shown);
   const caller = useCaller(session.parent_session);
-  const { left, missingEdits } = leftOn(shown, known.models);
+  const { left, missingInputs } = leftOn(shown, known.models);
   // The stream of a turn does not tell who called, as what was read does.
   const callers = new Map(
     [...above, ...read]
@@ -638,7 +601,9 @@ export function Conversation() {
     onAnswer: answers ? answer : undefined,
     // Once the turn has ended, a button sends the next message.
     onAct:
-      !session.ended_at && (ended(turn) ? mine : answers) ? act : undefined,
+      !session.ended_at && (ended(turn) ? mine && !forking : answers)
+        ? act
+        : undefined,
     onReply: answers ? reply : undefined,
     reviewed: changes && reviewed === turn.id,
     onReview: review,
@@ -719,7 +684,6 @@ export function Conversation() {
               space={space}
               mine={mine}
               busy={busy}
-              fork={fork}
             />
           </div>
           {agent && (
@@ -866,35 +830,34 @@ export function Conversation() {
                   restoreInput={
                     ended(turn) &&
                     !!turn.message.referenceTaskIds?.some((id) =>
-                      missingEdits.has(id),
+                      missingInputs.has(id),
                     ) &&
                     !known.models.has(turn.id)
                   }
-                  missingEdit={missingEdits.get(turn.id)}
-                  onShowEdit={missingEdits.has(turn.id) ? jump : undefined}
+                  missingInput={missingInputs.get(turn.id)}
+                  onShowInput={missingInputs.has(turn.id) ? jump : undefined}
                   onMessage={restore}
                   next={turn.id === next}
                   readying={
                     readying?.turn === turn.id ? readying.state : undefined
                   }
                   onAgain={
-                    // The newest turn, if it failed or waited too long, and
-                    // no message is edited, which would go with it.
+                    // The newest turn, if it failed or waited too long, unless
+                    // its message is edited.
                     mine &&
                     !session.ended_at &&
-                    !edited &&
+                    !forking &&
+                    editing?.turn !== turn.id &&
                     index === shown.length - 1 &&
                     (turn.state === "failed" || turn.state === "expired") &&
                     sendable(turn.message)
-                      ? () => again(turn)
+                      ? () => {
+                          atEnd.current = true;
+                          return again(turn);
+                        }
                       : undefined
                   }
-                  takes={
-                    index === shown.length - 1
-                      ? takenAgain(turn, shown, beside.length > 0)
-                      : undefined
-                  }
-                  unsent={unsent?.turn === turn.id ? unsent.why : undefined}
+                  unsent={unsent(turn)}
                   onEdit={
                     // One at a time, so that nothing that is written goes.
                     edits &&
@@ -1085,12 +1048,6 @@ function activity(turn: Turn) {
     return inShort(last, "going");
 }
 
-// What goes when a message takes the place of the turn's.
-function Takes(of: { turn: Turn; shown: readonly Turn[]; working: boolean }) {
-  const taken = takenWith(of.turn, of.shown, of.working);
-  return taken && <span className={styles.takes}>{taken}</span>;
-}
-
 function noInputs(session: string) {
   return { session, models: new Map<string, unknown>() };
 }
@@ -1112,13 +1069,13 @@ function keepInput(saved: ReturnType<typeof noInputs>, turn: Turn) {
 // pressed after it, by turn and by surface, in the order in which they
 // pressed them: the surface's data that the message of each press carried.
 function leftOn(turns: readonly Turn[], opened: ReadonlyMap<string, unknown>) {
-  const missingEdits = new Map<string, Turn>();
+  const missingInputs = new Map<string, Turn>();
   const left = new Map<string, Map<string, Record<string, unknown>[]>>();
   for (const turn of turns) {
     const on = turn.message.referenceTaskIds?.[0];
     if (!on || turn.seq === 0) continue;
     if (!opened.has(turn.id) && cutsInput(turn)) {
-      if (!missingEdits.has(on)) missingEdits.set(on, turn);
+      if (!missingInputs.has(on)) missingInputs.set(on, turn);
       continue;
     }
     const model = (opened.get(turn.id) ??
@@ -1134,7 +1091,7 @@ function leftOn(turns: readonly Turn[], opened: ReadonlyMap<string, unknown>) {
       surfaces.set(surface, edits);
     }
   }
-  return { left, missingEdits };
+  return { left, missingInputs };
 }
 
 // How many turns in a row, the last of them the one at the index, the

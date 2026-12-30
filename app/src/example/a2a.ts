@@ -37,10 +37,12 @@ const EDIT =
   "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/edit/v1.md";
 
 // How long an agent takes between two things that it tells, in
-// milliseconds, whether its turns are held before they end, and whether its
-// sandbox starts. A test that needs a turn to last gives it time, or holds it.
+// milliseconds, whether its turns are held before they start or before they
+// end, and whether its sandbox starts. A test that needs a turn to last gives
+// it time, or holds it.
 export const pacing = {
   ms: import.meta.env.MODE === "test" ? 0 : 45,
+  waking: false,
   held: false,
   starts: true,
 };
@@ -64,6 +66,7 @@ function track(work: Promise<void>) {
 
 export async function resetTurns() {
   pacing.ms = 0;
+  pacing.waking = false;
   pacing.held = false;
   pacing.starts = true;
   while (pending.size) await Promise.all(pending);
@@ -564,6 +567,7 @@ async function run(turn: string, said: string, before?: Promise<void>) {
     state: first ? "starting" : "waking",
   });
   await pause(pacing.ms * 6);
+  while (pacing.waking && !stopped.has(turn)) await pause(5);
   const starts = pacing.starts && !stopped.has(turn);
   happened(session.id, "sandbox", {
     task: turn,

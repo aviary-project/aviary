@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, expect, test } from "vitest";
 import { messageOf } from "../../client/a2a.ts";
-import type { Turn } from "../../client/api.ts";
+import type { Session, Turn } from "../../client/api.ts";
 import { pacing, say, stopped } from "../../example/a2a.ts";
 import { happened } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
@@ -139,7 +139,6 @@ test("gives an edited message back that the server did not take", async () => {
   );
   expect(article(later!)).toBeTruthy();
   expect(editor()!.value).toBe("And incident 33?");
-  expect(document.activeElement).toBe(editor());
   expect(screen.getByRole("button", { name: "Remove notes.txt" })).toBeTruthy();
 
   refuses = false;
@@ -212,7 +211,8 @@ test("an edit that was refused is there once the person is back", async () => {
   await waitFor(() => expect(article(of(id, 31))).toBeNull());
   release();
   history.push(pathname);
-  await screen.findByText("Not sent: no");
+  const why = await screen.findByRole("alert");
+  expect(why.textContent).toBe("Not sent: no");
   expect(editor()!.value).toBe("A careful edit.");
   expect(screen.getByRole("button", { name: "Remove notes.txt" })).toBeTruthy();
 });
@@ -383,7 +383,7 @@ test("shows what was edited in another window, unless it never started", async (
   const { id } = incidents();
   const { region, article } = await openSession();
   await waitFor(() => expect(article(of(id, 34))).toBeTruthy());
-  pacing.ms = 20;
+  pacing.waking = true;
   const taken = say(id, "Edited, and taken back.", ada, of(id, 33));
   await waitFor(() => expect(article(taken)).toBeTruthy());
   expect(article(of(id, 33))).toBeNull();
@@ -393,7 +393,7 @@ test("shows what was edited in another window, unless it never started", async (
   expect(article(of(id, 33))).toBeTruthy();
   expect(article(of(id, 34))).toBeTruthy();
 
-  pacing.ms = 0;
+  pacing.waking = false;
   say(id, "Edited elsewhere.", ada, of(id, 33));
   await within(region).findByText(/You said: “Edited elsewhere\.”/);
   expect(article(of(id, 32))).toBeTruthy();
@@ -422,75 +422,116 @@ test("the title of the first message goes with it, and any other stays", async (
   await screen.findByRole("region", { name: "Odin's fizz buzz" });
 });
 
-test("sends a message that never started again to where it was to go", async () => {
+test("sends an edited message that never started again where it shows", async () => {
   const user = userEvent.setup();
   const { id } = incidents();
   const { region, article, sent } = await openSession();
-  // One that is more than a page back.
-  await user.click(
-    await within(region).findByRole("button", { name: "Earlier turns" }),
-  );
-  await waitFor(() => expect(article(of(id, 3))).toBeTruthy());
+  await waitFor(() => expect(article(of(id, 32))).toBeTruthy());
   pacing.starts = false;
-  await edit(user, article(of(id, 3))!, "Incident 3, edited.{Enter}");
+  await edit(user, article(of(id, 32))!, "Incident 32, edited.{Enter}");
   const again = () =>
     within(region).findByRole("button", { name: "Send again" });
-  for (const seq of [35, 36, 37]) {
+  for (const seq of [35, 36]) {
     await again();
     // All that the agent has is back, and of the tries only the last is there.
     await waitFor(() => expect(article(of(id, 34))).toBeTruthy());
-    expect(within(region).getAllByText("Incident 3, edited.")).toHaveLength(1);
+    expect(within(region).getAllByText("Incident 32, edited.")).toHaveLength(1);
     expect(article(of(id, seq))).toBeTruthy();
-    if (seq === 37) pacing.starts = true;
+    if (seq === 36) pacing.starts = true;
     await user.click(await again());
     await waitFor(() => expect(turns.get(id)).toHaveLength(seq + 1));
   }
-  await within(region).findByText(/You said: “Incident 3, edited\.”/);
-  await waitFor(() => expect(article(of(id, 34))).toBeNull());
-  expect(article(of(id, 2))).toBeTruthy();
+  await within(region).findByText(/You said: “Incident 32, edited\.”/);
+  for (const seq of [32, 33, 34]) expect(article(of(id, seq))).toBeTruthy();
   expect(sent.map(({ metadata }) => metadata![EDIT])).toEqual(
-    [34, 35, 36, 37].map((seq) => ({
-      replaces: of(id, 3).id,
-      latest: of(id, seq).id,
+    [
+      [32, 34],
+      [35, 35],
+      [36, 36],
+    ].map(([replaces, latest]) => ({
+      replaces: of(id, replaces!).id,
+      latest: of(id, latest!).id,
     })),
   );
   // As many as are there, whatever the number of the last.
-  expect(await screen.findByText("3 turns")).toBeTruthy();
+  expect(await screen.findByText("35 turns")).toBeTruthy();
 });
 
-test("tells what goes as a failed message is sent again", async () => {
-  const user = userEvent.setup();
-  const { id } = incidents();
-  const { region, article } = await openSession();
-  pacing.starts = false;
-  await edit(user, article(of(id, 32))!, "One line for incident 32.{Enter}");
-  await within(region).findByText("Removes 2 later turns");
-  // Not while something is written that would go too.
-  const again = { name: "Send again" };
-  await edit(user, article(of(id, 33))!, "And 33?");
-  expect(within(region).queryByRole("button", again)).toBeNull();
-  await user.keyboard("{Escape}");
-  await user.click(await within(region).findByRole("button", again));
-  await waitFor(() => expect(of(id, 36)?.state).toBe("failed"));
-  await within(region).findByText("Removes 2 later turns");
-});
+// Has the newest turn of the session fail before the agent did anything.
+function failsAtOnce(session: Session, more?: Partial<Turn>): Turn {
+  const last = turns.get(session.id)!.at(-1)!;
+  const said = { type: "message" as const, text: "Authentication required" };
+  return Object.assign(last, { state: "failed", items: [said] }, more);
+}
 
 test.each([
-  [true, 1],
-  [false, 0],
+  ["said why", {}],
+  ["said nothing", { items: undefined }],
 ])(
-  "tells that work ends as a failed message is sent again, if the agent goes back",
-  async (replaceable, told) => {
-    const probe = named("Add a /healthz probe to the worker");
-    const last = turns.get(probe.id)!.at(-1)!;
-    Object.assign(last, { state: "failed", replaceable });
-    const { region } = await openSession(probe);
-    await within(region).findByRole("button", { name: "Send again" });
-    expect(within(region).queryAllByText("Stops background work")).toHaveLength(
-      told,
+  "sends a failed message again in its place, if the agent %s",
+  async (_, had) => {
+    const user = userEvent.setup();
+    const last = failsAtOnce(failed(), had);
+    const { region, article, sent } = await openSession(failed());
+    await user.click(
+      await within(region).findByRole("button", { name: "Send again" }),
     );
+    await within(region).findByText(/You said: “Bump the payment SDK to v4\.”/);
+    expect(article(last)).toBeNull();
+    expect(sent[0]!.metadata![EDIT]).toEqual({
+      replaces: last.id,
+      latest: last.id,
+    });
   },
 );
+
+test.each<[string, () => Session, (session: Session) => Turn]>([
+  ["did something", failed, ({ id }) => of(id, 1)],
+  ["did more than was read", failed, (it) => failsAtOnce(it, { next_item: 2 })],
+  ["cannot go back", failed, (it) => failsAtOnce(it, { replaceable: false })],
+  [
+    "went on by itself since",
+    failed,
+    (it) => {
+      const at = new Date().toISOString();
+      const later = { id: "later", kind: "response", state: "ended" } as const;
+      return failsAtOnce(it, {
+        follow_ups: [{ ...later, started_at: at, ended_at: at }],
+      });
+    },
+  ],
+  [
+    "does something beside its turns",
+    () => named("Add a /healthz probe to the worker"),
+    failsAtOnce,
+  ],
+])("sends a failed message again after it, if the agent %s", async (...of) => {
+  const user = userEvent.setup();
+  const session = of[1]();
+  const last = of[2](session);
+  // What the message took the place of itself is over.
+  last.message = { ...last.message, metadata: { [EDIT]: {}, kept: true } };
+  const { region, article, sent } = await openSession(session);
+  await user.click(
+    await within(region).findByRole("button", { name: "Send again" }),
+  );
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]!.metadata).toMatchObject({ kept: true });
+  expect(sent[0]!.metadata).not.toHaveProperty([EDIT]);
+  expect(article(last)).toBeTruthy();
+});
+
+test("a message is not sent again while it is edited", async () => {
+  const user = userEvent.setup();
+  const { region, article } = await openSession(failed());
+  const again = () =>
+    within(region).queryByRole("button", { name: "Send again" });
+  await waitFor(() => expect(again()).toBeTruthy());
+  await edit(user, article(of(failed().id, 1))!, "Bump it to v5.");
+  expect(again()).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(again()).toBeTruthy();
+});
 
 test("the first message is the first, however often it is sent before it starts", async () => {
   const user = userEvent.setup();
@@ -522,43 +563,24 @@ test("the first message is the first, however often it is sent before it starts"
 
 test("a failed message is sent again right after it failed", async () => {
   const user = userEvent.setup();
-  const { id } = failed();
+  const { id } = failsAtOnce(failed());
   // What told that it failed did not tell yet that the agent can go back.
-  const { region, article, sent } = await openSession(
-    failed(),
-    async (input, init) => {
-      const { pathname, searchParams } = new URL(String(input));
-      const answer = await exampleFetch(input, init);
-      if (!pathname.endsWith("/turns") || searchParams.has("turn"))
-        return answer;
-      const listed = (await answer.json()) as { turns: Turn[] };
-      for (const turn of listed.turns) delete turn.replaceable;
-      return Response.json(listed);
-    },
-  );
+  const { region, sent } = await openSession(failed(), async (input, init) => {
+    const { pathname, searchParams } = new URL(String(input));
+    const answer = await exampleFetch(input, init);
+    if (!pathname.endsWith("/turns") || searchParams.has("turn")) return answer;
+    const listed = (await answer.json()) as { turns: Turn[] };
+    for (const turn of listed.turns) delete turn.replaceable;
+    return Response.json(listed);
+  });
   await user.click(
     await within(region).findByRole("button", { name: "Send again" }),
   );
   await waitFor(() => expect(sent).toHaveLength(1));
   expect(sent[0]!.metadata).toHaveProperty([EDIT]);
-  await waitFor(() => expect(article(of(id, 1))).toBeNull());
-});
-
-test("sends a failed message again after it, if the agent cannot go back", async () => {
-  const user = userEvent.setup();
-  const { id } = failed();
-  const [first] = turns.get(id)!;
-  first!.replaceable = false;
-  // What the message took the place of itself is over.
-  first!.message = { ...first!.message, metadata: { [EDIT]: {}, kept: true } };
-  const { region, article, sent } = await openSession(failed());
-  await user.click(
-    await within(region).findByRole("button", { name: "Send again" }),
+  await waitFor(() =>
+    expect(document.querySelector(`[data-turn="${id}"]`)).toBeNull(),
   );
-  await within(region).findByText(/You said: “Bump the payment SDK to v4\.”/);
-  expect(article(first!)).toBeTruthy();
-  expect(sent[0]!.metadata).toMatchObject({ kept: true });
-  expect(sent[0]!.metadata).not.toHaveProperty([EDIT]);
 });
 
 test("sends a button that was pressed again, with the data of its surface", async () => {

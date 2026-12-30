@@ -360,6 +360,7 @@ export function dropSession(queryClient: QueryClient, id: string) {
     "output",
     "work-events",
     "editing",
+    "fork",
   ]) {
     queryClient.removeQueries({ queryKey: [read, id] });
   }

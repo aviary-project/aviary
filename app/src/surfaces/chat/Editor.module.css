@@ -1,0 +1,7 @@
+/* What goes when the edited message is sent. */
+.takes {
+  min-width: 0;
+  padding: 0 4px;
+  color: var(--ink-3);
+  font: var(--text-small);
+}

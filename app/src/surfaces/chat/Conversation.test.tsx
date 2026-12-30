@@ -844,8 +844,8 @@ test("sends the message of the newest turn again, if the turn failed", async () 
       /You said: “Bump the payment SDK to v4\.”/,
     ),
   ).toBeTruthy();
-  // The same message is in the place of the turn that failed.
-  expect(within(session).getAllByRole("article")).toHaveLength(1);
+  // What the agent did until it failed stays.
+  expect(within(session).getAllByRole("article")).toHaveLength(2);
   expect(
     within(session).queryByRole("button", { name: "Send again" }),
   ).toBeNull();

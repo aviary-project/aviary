@@ -1,9 +1,7 @@
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
-import { editedIn } from "../../client/a2a.ts";
 import {
   type Api,
-  ApiError,
   type Message,
   type Turn,
   turnPath,
@@ -22,7 +20,8 @@ interface Editing {
 
 // The message of the session that the person edits, if they do, with what has
 // them edit that of a turn, and what ends it. It stays while the window does,
-// wherever they go, and while it is on its way, when its turn does not show.
+// wherever they go, and while it is on its way, when its turn does not show. One
+// whose turn is gone for good goes as they edit another.
 export function useEditing(session: string) {
   const api = useApi();
   const client = useQueryClient();
@@ -121,39 +120,16 @@ export function takenWith(
   return all ? all[0]!.toUpperCase() + all.slice(1) : undefined;
 }
 
-// The turn, by its ID, that the message of the failed one was to take the place
-// of, if it was edited and never got to the agent.
-const meantBy = (turn: Turn, message = turn.message) =>
-  turn.started_at ? undefined : editedIn(message);
+// What a turn has in which the agent did nothing yet.
+const talk = new Set<string>(["message", "thought", "plan", "mcp_unsupported"]);
 
-// The turn whose place the message of the failed turn takes as it is sent again:
-// that turn, or the one that it was to take the place of, if that is still
-// there. It follows the turn if it can take neither.
-export async function placeAgain(
-  api: Api,
-  session: string,
-  turn: Turn,
-  message: Message,
-): Promise<Turn | undefined> {
-  const meant = meantBy(turn, message);
-  const before =
-    meant &&
-    (await api.turn(session, meant).catch((error: unknown) => {
-      if (error instanceof ApiError && error.status === 404) return null;
-      throw error;
-    }));
-  return [before || turn, turn].find(({ replaceable }) => replaceable);
-}
-
-// What goes as the message of the session's newest turn, which failed, is sent
-// again, as far as the place that it takes shows.
-export function takenAgain(
-  turn: Turn,
-  shown: readonly Turn[],
-  working: boolean,
-): string | undefined {
-  const before = shown.slice(0, -1);
-  const meant = before.find(({ id }) => id === meantBy(turn));
-  if (meant?.replaceable) return takenWith(meant, before, working);
-  return turn.replaceable ? takenWith(turn, shown, working) : undefined;
-}
+// Whether nothing but its message goes with the failed turn as that is sent again
+// in its place. The agent would forget what it did, also by itself since, and
+// stop what it does beside its turns.
+export const leavesNothing = (turn: Turn, working: boolean) =>
+  !!turn.replaceable &&
+  (!turn.started_at ||
+    (!working &&
+      !turn.follow_ups?.length &&
+      !turn.next_item &&
+      (turn.items ?? []).every(({ type }) => talk.has(type))));

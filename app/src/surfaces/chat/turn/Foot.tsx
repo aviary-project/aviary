@@ -12,20 +12,20 @@ export function Foot({
   from,
   to,
   usage,
-  forks,
+  forksAt,
 }: {
   answer?: string;
   from: string;
   to: string;
   usage?: Usage;
-  // The turn from which the session can be forked, if it is this one.
-  forks?: string;
+  // The turn, by its ID, if the session can be forked at it.
+  forksAt?: string;
 }) {
   const tokens = fresh(usage);
   return (
     <p className={styles.foot}>
       {answer && <CopyAnswer answer={answer} />}
-      {forks && <ForkAnswer turn={forks} />}
+      {forksAt && <ForkAnswer turn={forksAt} />}
       <span title={spent(usage)}>
         {lasted(from, to)}
         {tokens !== undefined && ` · ${amount(tokens)} tokens`}

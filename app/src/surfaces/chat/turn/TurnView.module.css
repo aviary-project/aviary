@@ -306,14 +306,6 @@
   }
 }
 
-/* What goes as the message is sent again. */
-.state.failed .takes,
-.state .takes {
-  flex: none;
-  color: var(--ink-2);
-  font: var(--text-small);
-}
-
 /* Where something that the agent names is, as what it says has its links. */
 .state a {
   color: var(--ink-1);

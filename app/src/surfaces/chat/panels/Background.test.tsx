@@ -427,7 +427,7 @@ test("names the subagents of a turn that is back after an edit that never starte
   await waitFor(async () =>
     expect((await agents()).textContent).toContain(billing),
   );
-  pacing.ms = 20;
+  pacing.waking = true;
   const taken = say(id, "Taken back.", ada, last);
   await screen.findByText("Taken back.");
   stopped.add(taken.id);

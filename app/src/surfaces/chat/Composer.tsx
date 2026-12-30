@@ -46,6 +46,7 @@ export function Composer({
   offers = [],
   draft,
   paused,
+  describedBy,
   ref,
 }: {
   agent: string;
@@ -61,6 +62,8 @@ export function Composer({
   offers?: readonly string[];
   draft: Draft;
   paused?: string;
+  // What tells more of the field, by its ID.
+  describedBy?: string;
   // The field.
   ref?: Ref<HTMLTextAreaElement>;
 }) {
@@ -83,16 +86,10 @@ export function Composer({
   const field = useRef<HTMLTextAreaElement>(null);
   useImperativeHandle(ref, () => field.current!, []);
   // One that is back with a message that was refused leaves the person where
-  // they are by now, unless that is a composer with nothing in it.
+  // they are by now.
   const [back] = useState(() => !!onCancel && !!notice);
   useEffect(() => {
-    const at = document.activeElement;
-    const waits =
-      at === document.body ||
-      (at instanceof HTMLTextAreaElement &&
-        !at.value &&
-        !!at.closest(`.${styles.composer}`));
-    if (back && !waits) return;
+    if (back) return;
     const area = field.current!;
     area.focus({ preventScroll: true });
     area.setSelectionRange(area.value.length, area.value.length);
@@ -173,7 +170,11 @@ export function Composer({
           Earlier message · {earlier}
         </p>
       )}
-      {notice && <p className={styles.refused}>{notice}</p>}
+      {notice && (
+        <p role="alert" className={styles.refused}>
+          {notice}
+        </p>
+      )}
       <Attachments attached={attached} onRemove={remove} />
       <textarea
         ref={field}
@@ -181,6 +182,7 @@ export function Composer({
         value={text}
         placeholder={paused ?? (over ? "Drop to attach" : hint)}
         aria-label={onCancel ? "Edit the request" : `Message ${agent}`}
+        aria-describedby={describedBy}
         onChange={(event) => write(event.target.value)}
         onPaste={(event) => {
           // A file on the clipboard is attached, and a text is written.

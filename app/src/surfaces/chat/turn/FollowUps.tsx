@@ -77,7 +77,7 @@ export function GoesOn({
     usage: all.earlier
       ? undefined
       : together([turn.usage, ...works.map(({ usage }) => usage)]),
-    forks: forks ? turn.id : undefined,
+    forksAt: forks ? turn.id : undefined,
   };
   return (
     <div className={`${turnStyles.answer} ${styles.goesOn}`}>
@@ -139,7 +139,7 @@ const FollowUp = memo(function FollowUp({
   part?: {
     from: string;
     usage?: Usage;
-    forks?: string;
+    forksAt?: string;
     next?: string;
   };
 }) {
@@ -235,7 +235,7 @@ const FollowUp = memo(function FollowUp({
               from={part.from}
               to={work.ended_at}
               usage={part.usage}
-              forks={part.forks}
+              forksAt={part.forksAt}
             />
           )
         )}

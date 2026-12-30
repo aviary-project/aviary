@@ -1,8 +1,16 @@
 import { Link } from "@tanstack/react-router";
 import { CornerDownRight, Pencil } from "lucide-react";
-import { Fragment, memo, useMemo, useState } from "react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ActionPayload } from "@a2ui/web_core";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import type {
   Approval,
   Call,
@@ -61,8 +69,8 @@ export const TurnView = memo(function TurnView({
   agent,
   bird,
   left,
-  missingEdit,
-  onShowEdit,
+  missingInput,
+  onShowInput,
   onMessage,
   next = false,
   readying,
@@ -72,7 +80,6 @@ export const TurnView = memo(function TurnView({
   onAct,
   onReply,
   onAgain,
-  takes,
   unsent,
   onEdit,
   editor,
@@ -94,8 +101,8 @@ export const TurnView = memo(function TurnView({
   agent: string;
   bird: string;
   left?: ReadonlyMap<string, Record<string, unknown>[]>;
-  missingEdit?: Turn;
-  onShowEdit?: (id: string) => void;
+  missingInput?: Turn;
+  onShowInput?: (id: string) => void;
   onMessage?: (turn: Turn) => void;
   // No turn of the session is before it in the queue.
   next?: boolean;
@@ -116,8 +123,7 @@ export const TurnView = memo(function TurnView({
     data?: Record<string, unknown>,
   ) => Promise<void>;
   onAgain?: () => Promise<void>;
-  // What goes as the message is sent again, and why it was not.
-  takes?: string;
+  // Why the message was not sent again.
   unsent?: string;
   // Has the person edit the message, and where they do, in its place.
   onEdit?: (turn: Turn) => Promise<void>;
@@ -140,6 +146,14 @@ export const TurnView = memo(function TurnView({
       restoreInput,
       onMessage,
     );
+  // The keyboard goes back to the pencil of a message that was left as it was.
+  const edited = useRef(false);
+  const pencil = useCallback((element: HTMLButtonElement | null) => {
+    if (edited.current) element?.focus({ preventScroll: true });
+  }, []);
+  useEffect(() => {
+    edited.current = !!editor;
+  });
   const { parts } = turn.message;
   const text = parts.flatMap((part) => part.text ?? []).join("\n");
   const api = useApi();
@@ -156,7 +170,7 @@ export const TurnView = memo(function TurnView({
   const accepts = !!turn.waiting && !ended && !blocked(turn);
   const pending =
     ended &&
-    missingEdit &&
+    missingInput &&
     turn.items?.some((item) => item.type === "surface" && !item.asked);
   useKeptPurposes(session, turn.items);
   const items = turn.items ?? [];
@@ -351,7 +365,7 @@ export const TurnView = memo(function TurnView({
                 </time>
               )}
               {text && <CopyAnswer answer={text} what="request" />}
-              {onEdit && <Edit onEdit={() => onEdit(turn)} />}
+              {onEdit && <Edit ref={pencil} onEdit={() => onEdit(turn)} />}
             </p>
           )}
         </div>
@@ -359,8 +373,11 @@ export const TurnView = memo(function TurnView({
       <div className={styles.answer}>
         {pending && (
           <div className={styles.state}>
-            <button type="button" onClick={() => onShowEdit?.(missingEdit.id)}>
-              Go to turn #{missingEdit.seq}
+            <button
+              type="button"
+              onClick={() => onShowInput?.(missingInput.id)}
+            >
+              Go to turn #{missingInput.seq}
             </button>
             Restoring surface data…
           </div>
@@ -394,7 +411,7 @@ export const TurnView = memo(function TurnView({
           bird={bird}
           stoppedBy={stoppedBy}
           answers={onAnswer !== undefined}
-          again={<Again onAgain={onAgain} takes={takes} unsent={unsent} />}
+          again={<Again onAgain={onAgain} unsent={unsent} />}
           toSandbox={toSandbox}
         />
         {!goesOn &&
@@ -406,7 +423,7 @@ export const TurnView = memo(function TurnView({
               from={turn.started_at}
               to={turn.ended_at}
               usage={turn.usage}
-              forks={forks ? turn.id : undefined}
+              forksAt={forks ? turn.id : undefined}
             />
           )}
       </div>
@@ -529,16 +546,22 @@ const executionNotice: Partial<Record<NonNullable<Turn["execution"]>, string>> =
   };
 
 // A long message is read whole before the person edits it.
-function Edit({ onEdit }: { onEdit: () => Promise<void> }) {
+function Edit({
+  onEdit,
+  ref,
+}: {
+  onEdit: () => Promise<void>;
+  ref: Ref<HTMLButtonElement>;
+}) {
   const [reading, setReading] = useState(false);
   const [notice, setNotice] = useState<string>();
   return (
     <>
       <Tooltip label="Edit the request">
         <button
+          ref={ref}
           type="button"
           className={styles.act}
-          data-edits
           disabled={reading}
           onClick={() => {
             setReading(true);
@@ -558,18 +581,15 @@ function Edit({ onEdit }: { onEdit: () => Promise<void> }) {
 
 function Again({
   onAgain,
-  takes,
   unsent,
 }: {
   onAgain?: () => Promise<void>;
-  takes?: string;
   unsent?: string;
 }) {
   const [sending, setSending] = useState(false);
   if (!onAgain) return null;
   return (
     <>
-      {takes && <span className={styles.takes}>{takes}</span>}
       <button
         type="button"
         disabled={sending}
