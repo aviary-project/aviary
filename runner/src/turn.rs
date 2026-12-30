@@ -84,9 +84,6 @@ const SUBAGENT: &str = "subagent.started";
 pub struct Start {
     /// The user's message: what the harness is given, in order.
     pub prompt: Vec<ContentBlock>,
-    /// The Supervisor is ready to consume the session stream.
-    #[serde(default)]
-    pub session_events: bool,
     /// The agent's instructions, written to the instructions file before
     /// every turn.
     #[serde(default)]
@@ -247,7 +244,6 @@ struct Turn {
     gathered: Option<Gathered>,
     /// Whether the agent draws surfaces in the turn.
     draws: bool,
-    session_events: bool,
     shown: mcp::ShowCalls,
     /// How many requests for a person the turn has made: its approval
     /// requests and the calls of show that wait on a surface.
@@ -468,7 +464,6 @@ impl Turn {
             batch: Duration::from_millis(start.batch_milliseconds),
             gathered: None,
             draws: start.surfaces,
-            session_events: start.session_events,
             shown: mcp::ShowCalls::default(),
             requests: 0,
             approvals: BTreeMap::new(),
@@ -676,12 +671,7 @@ impl Runner {
             Some(turn) => Some(turn.before()),
             None => kept(),
         };
-        let Input {
-            mut start,
-            fingerprint,
-        } = input;
-        start.session_events &=
-            crate::harness::uses_v2() || env::var("AVIARY_ACP_SUBAGENTS").as_deref() == Ok("1");
+        let Input { start, fingerprint } = input;
         let id = execution.owner.turn_id.to_string();
         keep(&Before {
             turn: id.clone(),
@@ -750,8 +740,7 @@ impl Runner {
             if turn.too_long && !matches!(name, FINISHED | FAILED) {
                 return;
             }
-            if turn.session_events
-                && matches!(name, STARTED | FINISHED | FAILED)
+            if matches!(name, STARTED | FINISHED | FAILED)
                 && let Some(activity) = activity
             {
                 data["session_stream"] = activity.position();

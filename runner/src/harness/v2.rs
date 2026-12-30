@@ -4,53 +4,23 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
+use agent_client_protocol::Error;
 use agent_client_protocol::v1::schema as old;
 use agent_client_protocol::v2::{ConnectionTo, Responder, schema as acp};
-use agent_client_protocol::{ConnectTo, Error};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
-    Agent, Arc, Client, ContentBlock, Ended, Failure, McpServer, MessageId, Ordering, Origin,
-    PathBuf, ProtocolVersion, Report, SESSION, SessionId, SessionNotification, Value, called,
-    dispatch, held_with, json, oneshot, write,
+    Agent, Arc, ContentBlock, Ended, Failure, MatchDispatch, McpServer, Ordering, Origin, PathBuf,
+    ProtocolVersion, Report, SESSION, SessionId, SessionNotification, Value, called, dispatch,
+    held_with, json, oneshot, write,
 };
 use crate::turn::ReplyTo;
 
-pub(super) async fn connect(
-    io: impl ConnectTo<Client> + 'static,
-    report: Arc<Report>,
-    serve: impl AsyncFnOnce(ConnectionTo<Agent>) -> Result<(), Error>,
-) -> Result<(), Error> {
-    Client
-        .v2()
-        .on_receive_notification(
-            {
-                let report = report.clone();
-                let mut updates = Updates::default();
-                async move |notification: acp::UpdateSessionNotification, _| {
-                    dispatch(updates.apply(&report, notification)?).await
-                }
-            },
-            agent_client_protocol::on_receive_notification!(),
-        )
-        .on_receive_notification(
-            {
-                let runner = report.runner.clone();
-                async move |_: acp::CancelRequestNotification, _| {
-                    runner.withdraw_permissions();
-                    Ok(())
-                }
-            },
-            agent_client_protocol::on_receive_notification!(),
-        )
-        .on_receive_request(
-            async move |request: acp::RequestPermissionRequest, responder, _| {
-                dispatch(permission(&report, request, responder)?).await
-            },
-            agent_client_protocol::on_receive_request!(),
-        )
-        .connect_with(io, serve)
-        .await
+/// What the runner says of itself to a harness, whose latest version of ACP it
+/// asks for.
+pub(super) fn hello() -> acp::InitializeRequest {
+    let runner = acp::Implementation::new("aviary", env!("CARGO_PKG_VERSION"));
+    acp::InitializeRequest::new(ProtocolVersion::V2, runner)
 }
 
 // Both schemas use the same wire representation for content blocks, usage,
@@ -63,38 +33,23 @@ fn convert<T: DeserializeOwned>(value: impl Serialize) -> Result<T, Error> {
 
 pub(super) async fn open(
     peer: &ConnectionTo<Agent>,
+    chosen: Value,
     session: Option<SessionId>,
     cwd: PathBuf,
     drawing: Option<McpServer>,
     servers: &[crate::mcp::Server],
     report: &Arc<Report>,
 ) -> Result<(SessionId, Vec<Value>), Failure> {
-    let initialized = peer
-        .send_request(acp::InitializeRequest::new(
-            ProtocolVersion::V2,
-            acp::Implementation::new("aviary", env!("CARGO_PKG_VERSION")),
-        ))
-        .block_task()
-        .await
-        .map_err(Failure::answered)?;
-    if initialized.protocol_version != ProtocolVersion::V2
-        || initialized.capabilities.session.is_none()
-    {
-        return Err(Failure::harness(
-            "The harness did not select ACP v2 sessions.",
-        ));
-    }
+    let initialized: acp::InitializeResponse = convert(chosen).map_err(Failure::answered)?;
+    let Some(takes) = initialized.capabilities.session else {
+        return Err(Failure::harness("The harness has no ACP sessions."));
+    };
+    let takes = takes.mcp.unwrap_or_default();
     let now = called(
         initialized.info.title,
         initialized.info.name,
         &initialized.info.version,
     );
-    let takes = initialized
-        .capabilities
-        .session
-        .unwrap()
-        .mcp
-        .unwrap_or_default();
     let mut mcp = Vec::new();
     let mut unsupported = Vec::new();
     let caps = old::McpCapabilities::new().http(takes.http.is_some());
@@ -338,12 +293,34 @@ fn permission(
 }
 
 #[derive(Default)]
-struct Updates {
-    follow_up: Option<MessageId>,
+pub(super) struct Updates {
+    /// The message that the parent says by itself.
+    follow_up: Option<acp::MessageId>,
     tools: HashSet<acp::ToolCallId>,
 }
 
 impl Updates {
+    pub(super) async fn receive(
+        &mut self,
+        report: &Report,
+        message: MatchDispatch,
+    ) -> MatchDispatch {
+        message
+            .if_notification(async |notification: acp::UpdateSessionNotification| {
+                dispatch(self.apply(report, notification)?).await
+            })
+            .await
+            .if_notification(async |_: acp::CancelRequestNotification| {
+                report.runner.withdraw_permissions();
+                Ok(())
+            })
+            .await
+            .if_request(async |request: acp::RequestPermissionRequest, to| {
+                dispatch(permission(report, request, to.into_protocol()?)?).await
+            })
+            .await
+    }
+
     fn apply(
         &mut self,
         report: &Report,
@@ -364,7 +341,7 @@ impl Updates {
         }
         let session = SessionId::new(notification.session_id.0);
         let parent = report.parent.get() == Some(&session);
-        let foreground = report.origin(&session) == Origin::Prompt;
+        let mut foreground = report.origin(&session) == Origin::Prompt;
         // Terminals and subagents go on whoever runs.
         let does = matches!(
             notification.update,
@@ -466,6 +443,19 @@ impl Updates {
                 };
                 old::SessionUpdate::Plan(old::Plan::new(convert(items.entries)?))
             }
+            // A prompt can join between the chunks of what the parent says by
+            // itself. Message IDs are local to a session.
+            U::AgentMessageChunk(ref chunk) | U::AgentThoughtChunk(ref chunk) if parent => {
+                let id = &chunk.message_id;
+                if !foreground {
+                    self.follow_up = Some(id.clone()).filter(|id| !id.0.is_empty());
+                } else if self.follow_up.as_ref() == Some(id) {
+                    foreground = false;
+                } else {
+                    self.follow_up = None;
+                }
+                convert(notification.update)?
+            }
             U::AgentMessageChunk(_)
             | U::AgentThoughtChunk(_)
             | U::UsageUpdate(_)
@@ -477,9 +467,6 @@ impl Updates {
             | U::Notice(_) => convert(notification.update)?,
             _ => return Ok(true),
         };
-        Ok(report.update(
-            SessionNotification::new(session, update),
-            &mut self.follow_up,
-        ))
+        Ok(report.update(SessionNotification::new(session, update), foreground))
     }
 }

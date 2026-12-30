@@ -392,16 +392,10 @@ struct Sitting {
 }
 
 impl Sitting {
-    async fn uses_v2(&self) -> bool {
-        docker(&[
-            "exec",
-            &self.harness,
-            "sh",
-            "-c",
-            r#"echo "$AVIARY_ACP_VERSION""#,
-        ])
-        .await
-            == "2"
+    /// Whether the harness tells of what goes on beside a turn, for which it has
+    /// to speak ACP v2.
+    fn follows(&self) -> bool {
+        !self.image.contains("opencode")
     }
 
     /// Returns the container's log, which holds the output of the runner and
@@ -437,7 +431,6 @@ impl Sitting {
             "NODE_USE_ENV_PROXY": "1",
         });
         let input = json!({
-            "session_events":true,
             "prompt": message.prompt.unwrap_or_else(|| json!([{"type": "text", "text": message.text}])),
             "instructions": message.instructions,
             "environment": environment,
@@ -1297,7 +1290,7 @@ async fn output_shows_while_the_command_runs() {
         let whole = |text: &&str| text.contains("line-1.\nline-2.") && text.contains("line-8.");
         assert!(
             shown.iter().any(early) && shown.last().is_some_and(whole)
-                || shown.is_empty() && !session.uses_v2().await,
+                || shown.is_empty() && !session.follows(),
             "{}: {shown:?}",
             turn.image
         );
@@ -1916,40 +1909,22 @@ impl Sitting {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
-async fn background_work_follows_the_image_contract() {
+async fn background_work_goes_on_beside_the_next_turns() {
     each(|bench| async move {
         let session = bench.session().await;
-        let declared = docker(&[
-            "exec",
-            &session.harness,
-            "sh",
-            "-c",
-            r#"echo "${AVIARY_ACP_VERSION:-1}:$AVIARY_ACP_SUBAGENTS""#,
-        ])
-        .await;
-        let probe = session
-            .run(Message {
-                text: "say ready",
-                ..Message::default()
-            })
-            .await;
+        let probe = session.say("say ready").await;
         probe.completed().says("ready");
-        let enabled = declared == "1:1" || declared.starts_with("2:");
         for event in [&probe.events[0], probe.events.last().unwrap()] {
-            assert_eq!(
-                event.data.get("session_stream").is_some(),
-                enabled,
-                "{}",
-                session.image
-            );
+            let stream = event.data.get("session_stream");
+            assert_eq!(stream.is_some(), session.follows(), "{}", session.image);
         }
-        if !enabled {
+        if !session.follows() {
             return;
         }
         // The mock model offers different delegation tools on the two APIs.
         match bench.api().await.as_str() {
             "responses" => cancel_streaming_child(&session).await,
-            "messages" => cancel_one_of_two_children(&session, declared.starts_with("2:")).await,
+            "messages" => cancel_one_of_two_children(&session).await,
             other => panic!("no background scenario for {other}"),
         }
     })
@@ -2009,7 +1984,7 @@ async fn cancel_streaming_child(session: &Sitting) {
         .says("continued");
 }
 
-async fn cancel_one_of_two_children(session: &Sitting, v2: bool) {
+async fn cancel_one_of_two_children(session: &Sitting) {
     // The lock lasts as long as the command, even if ACP reports idle first.
     session
         .write(
@@ -2117,17 +2092,12 @@ echo "$1-done"
         }
     }
     assert!(sibling.contains("sibling-done"), "{sibling}");
-    let work = if v2 {
-        let start = stream.until("parent.running").await;
-        assert_eq!(start.data["work"]["start"], start.seq);
-        assert!(start.data["work"].get("turn_id").is_none());
-        Some(start.data["work"].clone())
-    } else {
-        None
-    };
+    let start = stream.until("parent.running").await;
+    assert_eq!(start.data["work"]["start"], start.seq);
+    assert!(start.data["work"].get("turn_id").is_none());
     let reply = stream.until("message.delta").await;
     assert_eq!(reply.data["session_id"], parent);
-    assert_eq!(reply.data.get("work"), work.as_ref());
+    assert_eq!(reply.data["work"], start.data["work"]);
     assert!(!said(&second.events).contains("sibling-done"));
     workspace("test -e sibling.done && test -e prompt.done && test ! -e first.done").await;
 }
@@ -2137,7 +2107,7 @@ echo "$1-done"
 async fn terminal_outlives_the_tool_and_stops_independently() {
     each(|bench| async move {
         let session = bench.session().await;
-        if !session.uses_v2().await {
+        if !session.follows() {
             return;
         }
         session.say("say ready").await.completed();
@@ -2270,7 +2240,7 @@ echo "$1-done"
 async fn edits_keep_the_reported_file_changes() {
     each(|bench| async move {
         let session = bench.session().await;
-        if !session.uses_v2().await {
+        if !session.follows() {
             return;
         }
         session.say("say ready").await.completed();

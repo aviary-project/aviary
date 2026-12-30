@@ -14,7 +14,6 @@ COPY --chmod=755 codex-acp-aviary /usr/local/bin/codex-acp-aviary
 # in the session home, and skills from that directory too. Its ACP adapter
 # titles an MCP tool call "server: tool".
 ENV INITIAL_AGENT_MODE=agent-full-access \
-    AVIARY_ACP_VERSION=2 \
     AVIARY_HARNESS_COMMAND=codex-acp-aviary \
     AVIARY_INSTRUCTIONS_FILE=/home/.codex/AGENTS.md \
     AVIARY_SKILLS_DIR=/home/.codex/skills \

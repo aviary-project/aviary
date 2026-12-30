@@ -17,21 +17,23 @@ const REGISTER: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":
 const RUN: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":"worker","state":{"state":"running"}}"#;
 const IDLE: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":"worker","state":{"state":"idle","stopReason":"end_turn"}}"#;
 
-fn with_subagents(home: &Home) -> tokio::process::Command {
+/// The runner of a harness that speaks ACP v2, and so tells of what goes on
+/// beside a prompt.
+fn with_v2(home: &Home) -> tokio::process::Command {
     let mut command = runner(home);
-    command.env("AVIARY_ACP_SUBAGENTS", "1");
+    command.env("FAKE_HARNESS_ACP", "2");
     command
 }
 
 async fn submit(session: &Session, seq: u64, script: &str) -> Value {
     session
-        .turn_with(seq, json!({"prompt":prompt(script),"session_events":true}))
+        .turn_with(seq, json!({"prompt":prompt(script)}))
         .await
 }
 
 /// Like submit, for a turn that counts how long it goes without progress.
 async fn counted(session: &Session, seq: u64, script: &str) -> Value {
-    let input = json!({"prompt":prompt(script),"session_events":true,"sample_milliseconds":10});
+    let input = json!({"prompt":prompt(script),"sample_milliseconds":10});
     session.turn_with(seq, input).await
 }
 
@@ -58,70 +60,49 @@ async fn next(events: &mut Following, seq: u64, name: &str) -> Value {
     event.data
 }
 
+/// The runner asks for the latest version that it speaks, and goes on in the
+/// one that the harness chooses.
 #[tokio::test]
-async fn a_different_prompt_protocol_fails_before_starting_the_session() {
-    let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
-    let wrong = runner
-        .turn_with(
-            1,
-            json!({
-                "prompt": prompt("say never"), "session_events":true,
-                "environment":{"FAKE_HARNESS_V2":"1"}
-            }),
-        )
-        .await;
-    let log = runner.events(&wrong).await;
-    assert_eq!(names(&log), ["failed"]);
-    assert_eq!(ending(&log).data["reason"], "harness_error");
-    let retry = submit(&runner, 2, "say ready").await;
-    assert_eq!(said(&runner.events(&retry).await), "ready");
-}
-
-#[tokio::test]
-async fn the_image_must_declare_subagents() {
-    for setting in [None, Some("0")] {
+async fn the_harness_chooses_the_version() {
+    let run = async |environment: Value| {
         let home = Home::new();
-        let mut command = runner(&home);
-        if let Some(value) = setting {
-            command.env("AVIARY_ACP_SUBAGENTS", value);
-        }
-        let running = start(command).await;
-        let turn = running
-            .turn_with(
-                1,
-                json!({
-                    "prompt":prompt("subagents"), "session_events":true,
-                    "environment":{"AVIARY_ACP_SUBAGENTS":"1"}
-                }),
-            )
-            .await;
-        let log = running.events(&turn).await;
-        assert_eq!(said(&log), "no");
-        assert!(
-            log.iter()
-                .all(|event| event.data.get("session_stream").is_none())
-        );
-    }
+        let runner = start(runner(&home)).await;
+        let script = "say one ; notice two ; after say three";
+        let input = json!({"prompt":prompt(script),"environment":environment});
+        let turn = runner.turn_with(1, input).await;
+        runner.events(&turn).await
+    };
+    let log = run(json!({})).await;
+    assert_eq!(said(&log), "one");
+    assert!(log[0].data.get("session_stream").is_none());
+    let log = run(json!({"FAKE_HARNESS_ACP":"2"})).await;
+    assert!(log[0].data["session_stream"]["id"].is_string());
+    // One that takes no second request does not learn that the runner takes
+    // notices.
+    let log = run(json!({"FAKE_HARNESS_ONCE":"1"})).await;
+    assert_eq!(said(&log), "onetwo");
+    let log = run(json!({"FAKE_HARNESS_ACP":"0"})).await;
+    assert_eq!(names(&log), ["failed"]);
+    let message = "The harness chose version 0 of ACP, which the runner does not speak.";
+    assert_eq!(ending(&log).data["message"], message);
 }
 
 #[tokio::test]
 async fn only_the_parent_prompt_updates_the_turn() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
-    let script =
-        "subagents ; on foreign say wrong ; on foreign context 77 90 ; on foreign ask ; say done";
+    let runner = start(runner(&home)).await;
+    let script = "on foreign say wrong ; on foreign context 77 90 ; on foreign ask ; say done";
     let log = runner.run(1, script).await;
-    assert_eq!(said(&log), "nodone");
+    assert_eq!(said(&log), "done");
     assert_eq!(ending(&log).data["context"]["used"], 18);
-    assert!(log[0].data.get("session_stream").is_none());
     assert!(!names(&log).contains(&"approval.requested"));
 }
 
 #[tokio::test]
 async fn background_output_waits_until_enough_of_it_is_saved() {
     let much = ["on worker big 1000000"; 12].join(" ; ");
-    waits_until_saved(&much, "tool.update", 12).await;
+    // Each is told of as it begins and as it ends.
+    waits_until_saved(&much, "tool.update", 24).await;
 }
 
 /// Few bytes take room too if they come in many events.
@@ -135,21 +116,21 @@ async fn small_background_output_waits_until_enough_of_it_is_saved() {
 #[tokio::test]
 async fn background_output_does_not_wait_for_a_turn_that_has_ended() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let much = ["on worker big 1000000"; 4].join(" ; ");
     let script = format!("{RUN} ; big 7900000 ; after {much}");
     let turn = submit(&runner, 1, &script).await;
     let log = runner.events(&turn).await;
     assert_eq!(ending(&log).name, "finished");
     let mut events = follow(&runner, &writer(&log[0], 1), 0).await;
-    for _ in 0..4 {
+    for _ in 0..8 {
         events.until("tool.update").await;
     }
 }
 
 async fn waits_until_saved(output: &str, name: &str, times: usize) {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let script = format!("{RUN} ; say done ; after {output}");
     let turn = submit(&runner, 1, &script).await;
     let log = runner.events(&turn).await;
@@ -177,14 +158,11 @@ async fn waits_until_saved(output: &str, name: &str, times: usize) {
 #[tokio::test]
 async fn a_shared_show_call_cannot_be_assigned_to_an_overlapping_prompt() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let call = json!({"ui":"<a2ui>\nsurface(\"runs\")\nroot = Stat(\"Runs\", 3)\n</a2ui>"});
     let script = format!("{RUN} ; show {call} ; {IDLE} ; show {call}");
     let turn = runner
-        .turn_with(
-            1,
-            json!({"prompt": prompt(&script), "surfaces":true,"session_events":true}),
-        )
+        .turn_with(1, json!({"prompt": prompt(&script), "surfaces":true}))
         .await;
     let log = runner.events(&turn).await;
     assert!(said(&log).contains("Cannot identify"), "{}", said(&log));
@@ -201,7 +179,7 @@ async fn a_shared_show_call_cannot_be_assigned_to_an_overlapping_prompt() {
 #[tokio::test]
 async fn a_parent_message_stays_on_the_session_across_a_prompt() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let chunk = |id: &str, text: &str| {
         json!({"sessionUpdate":"agent_message_chunk","messageId":id,
                "content":{"type":"text","text":text}})
@@ -251,13 +229,13 @@ async fn a_parent_message_stays_on_the_session_across_a_prompt() {
 #[tokio::test]
 async fn a_turn_tells_where_the_work_of_a_subagent_began() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let nested = RUN.replace("worker", "helper");
     let script = format!(
         "{REGISTER} ; say one ; {RUN} ; say two ; {RUN} ; on worker {nested} ; {IDLE} ; {RUN} ; {IDLE} ; after {RUN}"
     );
     // What the agent has said by then comes first, though it is held.
-    let input = json!({"prompt":prompt(&script),"session_events":true,"batch_milliseconds":1000});
+    let input = json!({"prompt":prompt(&script),"batch_milliseconds":1000});
     let turn = runner.turn_with(1, input).await;
     let log = runner.events(&turn).await;
     assert_eq!(
@@ -302,7 +280,7 @@ async fn a_turn_tells_where_the_work_of_a_subagent_began() {
 async fn the_first_work_of_a_subagent_is_of_the_turn_that_made_it() {
     for late in [true, false] {
         let home = Home::new();
-        let runner = start(with_subagents(&home)).await;
+        let runner = start(with_v2(&home)).await;
         let after = if late {
             format!(" ; after {RUN}")
         } else {
@@ -337,7 +315,7 @@ async fn the_first_work_of_a_subagent_is_of_the_turn_that_made_it() {
 #[tokio::test]
 async fn only_the_title_of_the_conversation_is_told_after_the_prompt() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let script =
         format!("{RUN} ; say done ; after on worker title A child's ; title Greetings ; {IDLE}");
     let turn = submit(&runner, 1, &script).await;
@@ -352,11 +330,11 @@ async fn only_the_title_of_the_conversation_is_told_after_the_prompt() {
 #[tokio::test]
 async fn child_outlives_its_prompt_and_a_session_writer() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let first = submit(
         &runner,
         1,
-        &format!("{RUN} ; subagents ; after on worker say one ; say follow-up"),
+        &format!("{RUN} ; say yes ; after on worker say one ; say follow-up"),
     )
     .await;
     let log = runner.events(&first).await;
@@ -428,7 +406,7 @@ async fn child_outlives_its_prompt_and_a_session_writer() {
 #[tokio::test]
 async fn a_child_approval_survives_foreground_cancel_and_handoff() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let first = submit(
         &runner,
         1,
@@ -480,7 +458,7 @@ async fn a_child_approval_survives_foreground_cancel_and_handoff() {
 #[tokio::test]
 async fn work_and_questions_of_a_child_keep_its_turn_from_stalling() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let script = format!(
         "{RUN} ; sleep 300 ; on worker say hi ; sleep 300 ; on worker ask-for build ; sleep 60000"
     );
@@ -507,7 +485,7 @@ async fn work_and_questions_of_a_child_keep_its_turn_from_stalling() {
 #[tokio::test]
 async fn child_idle_settles_only_its_unanswered_requests() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let first = submit(
         &runner,
         1,
@@ -548,7 +526,7 @@ async fn child_idle_settles_only_its_unanswered_requests() {
 #[tokio::test]
 async fn work_ends_with_a_harness_that_ignores_a_stop() {
     let home = Home::new();
-    let running = start(with_subagents(&home)).await;
+    let running = start(with_v2(&home)).await;
     let first = submit(&running, 1, RUN).await;
     let log = running.events(&first).await;
     let mut stream = follow(&running, &writer(&log[0], 1), 0).await;
@@ -573,7 +551,7 @@ async fn work_ends_with_a_harness_that_ignores_a_stop() {
 #[tokio::test]
 async fn active_work_protects_the_process_and_its_loss_is_replayable() {
     let home = Home::new();
-    let running = start(with_subagents(&home)).await;
+    let running = start(with_v2(&home)).await;
     let first = submit(&running, 1, RUN).await;
     let log = running.events(&first).await;
     assert_eq!(ending(&log).data["session_stream"]["through"], 1);
@@ -584,7 +562,9 @@ async fn active_work_protects_the_process_and_its_loss_is_replayable() {
     invalid = original.clone();
     invalid["control_seq"] = json!(0);
     refused(&running, read(&invalid, 0), "invalid_request").await;
-    let blocked = running.run(2, "say discarded").await;
+    let other = json!({"prompt":prompt("say discarded"),"environment":{"OTHER":"1"}});
+    let blocked = running.turn_with(2, other).await;
+    let blocked = running.events(&blocked).await;
     assert_eq!(ending(&blocked).data["reason"], "harness_busy");
     let die = submit(&running, 3, "on worker say progress ; die").await;
     assert_eq!(ending(&running.events(&die).await).name, "failed");
@@ -608,7 +588,7 @@ async fn active_work_protects_the_process_and_its_loss_is_replayable() {
     assert_ne!(current["harness_id"], old["harness_id"]);
     assert_eq!(current["work"]["start"], 4);
     drop(running);
-    let restored = start(with_subagents(&home)).await;
+    let restored = start(with_v2(&home)).await;
     let task = submit(&restored, 5, RUN).await;
     let resumed = restored.events(&task).await;
     assert_ne!(writer(&resumed[0], 1), original);
@@ -618,7 +598,7 @@ async fn active_work_protects_the_process_and_its_loss_is_replayable() {
 #[tokio::test]
 async fn a_question_after_the_prompt_uses_the_session_writer() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let first = submit(&runner, 1, "say done ; after ask-for continuation").await;
     let log = runner.events(&first).await;
     let writer = writer(&log[0], 1);
@@ -656,7 +636,7 @@ fn stop_again(writer: &Value, work: u64, attempt: u64) -> Value {
 #[tokio::test]
 async fn cancelling_one_child_leaves_its_sibling_and_the_next_prompt_running() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let first = submit(&runner, 1, &format!("{A} ; {B} ; say first")).await;
     let log = runner.events(&first).await;
     assert_eq!(said(&log), "first");
@@ -725,7 +705,7 @@ async fn cancelling_one_child_leaves_its_sibling_and_the_next_prompt_running() {
 #[tokio::test(flavor = "multi_thread")]
 async fn work_that_is_to_stop_does_not_wait_for_the_pace() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let script = format!("{A} ; say done ; after on A spew 1000000 ; sleep 60000");
     let turn = submit(&runner, 1, &script).await;
     let writer = writer(&runner.events(&turn).await[0], 1);
@@ -758,7 +738,7 @@ async fn work_that_is_to_stop_does_not_wait_for_the_pace() {
 #[tokio::test]
 async fn clearing_the_child_state_keeps_the_work_and_cancel_capability() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let clear =
         r#"update {"sessionUpdate":"subagent_update","sessionId":"A","title":null,"state":null}"#;
     let turn = submit(&runner, 1, &format!("{A} ; {clear}")).await;
@@ -780,7 +760,7 @@ async fn clearing_the_child_state_keeps_the_work_and_cancel_capability() {
 #[tokio::test]
 async fn work_reuse_and_capability_changes_fence_cancellation() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let first = submit(&runner, 1, &format!("{A} ; {CANCELLED}")).await;
     let log = runner.events(&first).await;
     let writer = writer(&log[0], 1);
@@ -821,7 +801,7 @@ async fn work_reuse_and_capability_changes_fence_cancellation() {
 #[tokio::test]
 async fn delegation_messages_are_replayable_on_both_sides_of_the_prompt() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let sent = json!({
         "sessionUpdate":"session_message", "messageId":"send", "senderSessionId":"parent",
         "recipientSessionId":"worker", "recipientMessageId":"receive",
@@ -874,8 +854,9 @@ async fn delegation_messages_are_replayable_on_both_sides_of_the_prompt() {
 #[tokio::test]
 async fn a_turn_whose_harness_is_ended_tells_how_far_the_session_stream_is() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
-    let call = json!({"sessionUpdate":"tool_call","toolCallId":"x".repeat(70_000),"title":"ls"});
+    let runner = start(with_v2(&home)).await;
+    let call =
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"x".repeat(70_000),"title":"ls"});
     let task = submit(&runner, 1, &format!("{RUN} ; update {call} ; sleep 60000")).await;
     let log = runner.events(&task).await;
     assert_eq!(names(&log), ["started", "subagent.started", "failed"]);
@@ -895,7 +876,7 @@ async fn a_turn_whose_harness_is_ended_tells_how_far_the_session_stream_is() {
 #[tokio::test]
 async fn a_turn_goes_on_once_nobody_receives_the_session_stream() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let much = ["on worker big 1000000"; 12].join(" ; ");
     // Neither the question that is open by then nor one after it gets an
     // answer, for which the harness would wait.
@@ -923,7 +904,7 @@ async fn a_turn_goes_on_once_nobody_receives_the_session_stream() {
     assert_eq!(runner.control(leave).await.status(), StatusCode::NO_CONTENT);
 
     // The next turn gets a harness and a stream of its own.
-    let input = json!({"prompt":prompt("say next"),"session_events":true});
+    let input = json!({"prompt":prompt("say next")});
     let next = runner.fresh_turn(2, input).await;
     let log = runner.events(&next).await;
     assert_eq!(said(&log), "next");
@@ -934,7 +915,7 @@ async fn a_turn_goes_on_once_nobody_receives_the_session_stream() {
 #[tokio::test]
 async fn nobody_receives_what_a_harness_waits_for() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let much = ["on worker big 1000000"; 12].join(" ; ");
     let turn = submit(&runner, 1, &format!("{RUN} ; {much} ; say done")).await;
     let mut events = runner.replay(&turn, 0).await;
@@ -956,11 +937,11 @@ async fn nobody_receives_what_a_harness_waits_for() {
 #[tokio::test]
 async fn background_text_is_gathered_for_the_batch_of_the_turn() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let script = format!(
         "{A} ; {B} ; on A say one two ; on B say three ; on A say four ; on A tool ls ; on B say five ; after on B say six"
     );
-    let input = json!({"prompt":prompt(&script),"session_events":true,"batch_milliseconds":300});
+    let input = json!({"prompt":prompt(&script),"batch_milliseconds":300});
     let turn = runner.turn_with(1, input).await;
     let log = runner.events(&turn).await;
     let mut stream = follow(&runner, &writer(&log[0], 1), 0).await;
@@ -996,9 +977,8 @@ async fn gathered_background_text_outlives_its_harness() {
         "say hi ; after say last ; sleep 100 ; die".to_owned(),
     ] {
         let home = Home::new();
-        let runner = start(with_subagents(&home)).await;
-        let input =
-            json!({"prompt":prompt(&script),"session_events":true,"batch_milliseconds":1500});
+        let runner = start(with_v2(&home)).await;
+        let input = json!({"prompt":prompt(&script),"batch_milliseconds":1500});
         let first = runner.turn_with(1, input).await;
         let log = runner.events(&first).await;
         // Another harness begins before the text is due.
@@ -1019,7 +999,7 @@ async fn gathered_background_text_outlives_its_harness() {
 #[tokio::test]
 async fn registered_child_can_ask_before_reporting_its_state() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let script =
         format!("{REGISTER} ; after on stray ask-for unknown ; on worker ask-for child ; {IDLE}");
     let first = submit(&runner, 1, &script).await;
@@ -1055,7 +1035,7 @@ async fn registered_child_can_ask_before_reporting_its_state() {
 #[tokio::test]
 async fn answering_before_the_first_state_does_not_move_work_to_the_next_turn() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let script = format!("{REGISTER} ; after on worker ask-for child");
     let first = submit(&runner, 1, &script).await;
     let log = runner.events(&first).await;
@@ -1106,18 +1086,29 @@ async fn answering_before_the_first_state_does_not_move_work_to_the_next_turn() 
     );
 }
 
+/// Has the harness list the terminals as what goes on beside the prompt.
+fn listing(terminals: &[&str]) -> String {
+    let item = |id: &&str| json!({"type":"terminal","terminalId":id});
+    let list: Vec<Value> = terminals.iter().map(item).collect();
+    let state = json!({"sessionUpdate":"state_update","state":"running","background":list});
+    format!("update {state}")
+}
+
 #[tokio::test]
 async fn terminal_work_survives_idle_and_a_writer_change_until_its_own_exit() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_ACP_VERSION", "2");
-    let runner = start(command).await;
-    let first = submit(&runner, 1, concat!(
+    let runner = start(with_v2(&home)).await;
+    let begin = concat!(
         r#"update {"sessionUpdate":"terminal_update","terminalId":"A","command":"build","capabilities":{"cancel":{}}} ; "#,
         r#"update {"sessionUpdate":"terminal_output_chunk","terminalId":"A","data":"YQ=="} ; "#,
-        r#"update {"sessionUpdate":"state_update","state":"running","background":[{"type":"terminal","terminalId":"A"}]} ; "#,
-        r#"update {"sessionUpdate":"terminal_update","terminalId":"B","command":"test"} ; say ready"#,
-    )).await;
+        r#"update {"sessionUpdate":"terminal_update","terminalId":"B","command":"test"}"#,
+    );
+    let script = format!(
+        "{begin} ; {} ; {} ; say ready",
+        listing(&["A"]),
+        listing(&["A", "B"])
+    );
+    let first = submit(&runner, 1, &script).await;
     let log = runner.events(&first).await;
     assert_eq!(said(&log), "ready", "{log:?}");
     let old = writer(&log[0], 1);
@@ -1145,7 +1136,9 @@ async fn terminal_work_survives_idle_and_a_writer_change_until_its_own_exit() {
         "ask-for parent ; ",
         r#"update {"sessionUpdate":"terminal_update","terminalId":"A","exitStatus":{}} ; "#,
         r#"update {"sessionUpdate":"terminal_update","terminalId":"B","output":{"data":"b2s="}} ; "#,
-        r#"update {"sessionUpdate":"terminal_update","terminalId":"B","exitStatus":{"exitCode":0}} ; say finished"#,
+        r#"update {"sessionUpdate":"terminal_update","terminalId":"B","exitStatus":{"exitCode":0}} ; "#,
+        // Output that comes after the exit is no new work.
+        "output A 1 ; say finished",
     )).await;
     let mut prompt = runner.replay(&next_prompt, 0).await;
     assert_eq!(
@@ -1184,9 +1177,7 @@ async fn terminal_work_survives_idle_and_a_writer_change_until_its_own_exit() {
 #[tokio::test]
 async fn v2_idle_can_precede_insertion_ack_and_foreground_output_stays_on_the_tool() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_ACP_VERSION", "2");
-    let runner = start(command).await;
+    let runner = start(with_v2(&home)).await;
     let script = concat!(
         r#"update {"sessionUpdate":"terminal_update","terminalId":"T","command":"echo hi"} ; "#,
         r#"update {"sessionUpdate":"tool_call_update","toolCallId":"C","title":"Run","content":[{"type":"terminal","terminalId":"T"}]} ; "#,
@@ -1195,7 +1186,12 @@ async fn v2_idle_can_precede_insertion_ack_and_foreground_output_stays_on_the_to
         r#"update {"sessionUpdate":"terminal_update","terminalId":"T","exitStatus":{"exitCode":0}} ; "#,
         r#"update {"sessionUpdate":"tool_call_update","toolCallId":"C","status":"completed"} ; say done"#,
     );
-    let turn = runner.turn_with(1,json!({"session_events":true,"prompt":prompt(script),"environment":{"FAKE_LATE_ACK":"1"}})).await;
+    let turn = runner
+        .turn_with(
+            1,
+            json!({"prompt":prompt(script),"environment":{"FAKE_LATE_ACK":"1"}}),
+        )
+        .await;
     let log = runner.events(&turn).await;
     assert_eq!(said(&log), "done");
     let tool = log
@@ -1205,12 +1201,6 @@ async fn v2_idle_can_precede_insertion_ack_and_foreground_output_stays_on_the_to
     assert_eq!(tool.data["id"], "C");
     assert_eq!(tool.data["content"][0]["text"], "hi");
     assert_eq!(ending(&log).data["session_stream"]["through"], 0);
-}
-
-fn with_terminals(home: &Home) -> tokio::process::Command {
-    let mut command = runner(home);
-    command.env("AVIARY_ACP_VERSION", "2");
-    command
 }
 
 const BUILD: &str = concat!(
@@ -1231,7 +1221,7 @@ fn printed(events: &[Event]) -> Option<String> {
 #[tokio::test]
 async fn v2_command_can_say_more_than_may_wait_unsaved() {
     let home = Home::new();
-    let runner = start(with_terminals(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let much = ["output T 300"; 12].join(" ; ");
     let turn = submit(&runner, 1, &format!("{BUILD} ; {much} ; {EXIT} ; say done")).await;
     let (mut events, waiting) = runner.stuck(&turn).await;
@@ -1249,7 +1239,7 @@ async fn v2_command_can_say_more_than_may_wait_unsaved() {
 #[tokio::test]
 async fn v2_command_that_tells_its_output_again_sends_the_last() {
     let home = Home::new();
-    let runner = start(with_terminals(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let all = |byte: &str| {
         let data = STANDARD.encode(byte.repeat(1_500_000));
         let update = json!({
@@ -1271,7 +1261,7 @@ async fn v2_command_that_tells_its_output_again_sends_the_last() {
 #[tokio::test]
 async fn v2_command_that_is_cut_short_keeps_what_it_printed() {
     let home = Home::new();
-    let runner = start(with_terminals(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let script = format!("{BUILD} ; output T 400 ; output T 1 ; die");
     let turn = submit(&runner, 1, &script).await;
     let events = runner.events(&turn).await;
@@ -1284,7 +1274,7 @@ async fn v2_command_that_is_cut_short_keeps_what_it_printed() {
 #[tokio::test]
 async fn v2_command_shows_its_latest_lines_while_it_runs() {
     let home = Home::new();
-    let runner = start(with_terminals(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let lines =
         |from: usize, to: usize| -> String { (from..to).map(|n| format!("line {n}\n")).collect() };
     let print = |text: &str| {
@@ -1322,7 +1312,7 @@ async fn v2_command_shows_its_latest_lines_while_it_runs() {
 #[tokio::test]
 async fn v2_command_that_prints_is_progress() {
     let home = Home::new();
-    let runner = start(with_terminals(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let content = r#""content":{"type":"content","content":{"type":"text","text":"more"}}"#;
     let chunk = format!(
         r#"update {{"sessionUpdate":"tool_call_content_chunk","toolCallId":"C",{content}}}"#
@@ -1362,7 +1352,7 @@ async fn v2_command_that_prints_is_progress() {
 #[tokio::test]
 async fn v2_command_that_goes_on_in_the_background_loses_nothing() {
     let home = Home::new();
-    let runner = start(with_terminals(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let goes_on = r#"update {"sessionUpdate":"state_update","state":"running","background":[{"type":"terminal","terminalId":"T"}]}"#;
     let script = format!(
         "{BUILD} ; output T 400 ; output T 200 ; {goes_on} ; output T 100 ; {EXIT} ; say done"
@@ -1399,12 +1389,31 @@ async fn v2_command_that_goes_on_in_the_background_loses_nothing() {
     assert_eq!(output, "xxx".repeat(300_000).as_bytes());
 }
 
+/// A harness that lists nothing as going on may never tell of the end of what
+/// it leaves running, so nothing waits for that.
+#[tokio::test]
+async fn v2_command_that_is_not_listed_ends_with_its_turn() {
+    let home = Home::new();
+    let runner = start(with_v2(&home)).await;
+    let script = format!("{BUILD} ; output T 1 ; say done ; after {EXIT}");
+    let turn = submit(&runner, 1, &script).await;
+    let log = runner.events(&turn).await;
+    assert_eq!(printed(&log).unwrap(), "xxx".repeat(1000));
+    assert_eq!(ending(&log).data["session_stream"]["through"], 0);
+    // One that goes on would not let the turn have another harness.
+    let other = json!({"prompt":prompt("say next"),"environment":{"OTHER":"1"}});
+    let next = runner.turn_with(2, other).await;
+    let log = runner.events(&next).await;
+    assert_eq!(said(&log), "next");
+    assert_eq!(ending(&log).data["session_stream"]["through"], 0);
+}
+
 /// What is long in the work of a subagent goes ahead of its events, whose
 /// numbers name the work and the requests.
 #[tokio::test]
 async fn long_values_of_background_work_go_ahead_of_their_events() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let title = "a long task ".repeat(1000);
     let run = json!({
         "sessionUpdate": "subagent_update", "sessionId": "worker", "title": title, "state": {"state": "running"},
@@ -1429,7 +1438,7 @@ async fn long_values_of_background_work_go_ahead_of_their_events() {
         names(&told),
         [
             "subagent.update",
-            "tool.call",
+            "tool.update",
             "thought.delta",
             "approval.requested"
         ]
@@ -1463,7 +1472,7 @@ async fn long_values_of_background_work_go_ahead_of_their_events() {
 async fn too_much_at_once_ends_the_work_and_says_why() {
     let ends = async |script: String| {
         let home = Home::new();
-        let runner = start(with_subagents(&home)).await;
+        let runner = start(with_v2(&home)).await;
         let turn = submit(&runner, 1, &script).await;
         let log = runner.events(&turn).await;
         let mut events = follow(&runner, &writer(&log[0], 1), 0).await;
@@ -1484,9 +1493,7 @@ async fn too_much_at_once_ends_the_work_and_says_why() {
 #[tokio::test]
 async fn v2_prompt_waits_for_insertion_and_the_matching_idle() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_ACP_VERSION", "2");
-    let runner = start(command).await;
+    let runner = start(with_v2(&home)).await;
     let first = submit(&runner, 1, "say first").await;
     let log = runner.events(&first).await;
     let mut stream = follow(&runner, &writer(&log[0], 1), 0).await;
@@ -1517,9 +1524,7 @@ async fn v2_prompt_waits_for_insertion_and_the_matching_idle() {
 #[tokio::test]
 async fn v2_run_that_begins_before_the_insertion_is_the_prompts() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_ACP_VERSION", "2");
-    let runner = start(command).await;
+    let runner = start(with_v2(&home)).await;
     let first = submit(&runner, 1, "early say first").await;
     let log = runner.events(&first).await;
     assert_eq!(said(&log), "first", "{log:?}");
@@ -1535,8 +1540,7 @@ async fn v2_run_that_begins_before_the_insertion_is_the_prompts() {
 #[tokio::test]
 async fn v2_stops_a_response_only_while_no_prompt_has_joined_it() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_ACP_VERSION", "2");
+    let mut command = with_v2(&home);
     command.env("FAKE_HARNESS_STOP_MS", "300");
     let runner = start(command).await;
     let joined = submit(&runner, 1, "join ask-for parent").await;
@@ -1611,9 +1615,7 @@ async fn until_idle(stream: &mut Following, first: u64) -> (String, Value) {
 #[tokio::test]
 async fn v2_refuses_what_a_response_asks_while_it_stops() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_ACP_VERSION", "2");
-    let runner = start(command).await;
+    let runner = start(with_v2(&home)).await;
     let first = submit(
         &runner,
         1,
@@ -1641,9 +1643,7 @@ async fn v2_refuses_what_a_response_asks_while_it_stops() {
 #[tokio::test]
 async fn v2_closes_what_a_response_asked_with_the_turn_that_joined_it() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_ACP_VERSION", "2");
-    let runner = start(command).await;
+    let runner = start(with_v2(&home)).await;
     let first = submit(
         &runner,
         1,
@@ -1675,10 +1675,10 @@ async fn v2_closes_what_a_response_asked_with_the_turn_that_joined_it() {
 #[tokio::test]
 async fn v2_repeats_a_terminal_stop_only_if_refused_or_asked_again() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_ACP_VERSION", "2");
-    let runner = start(command).await;
-    let turn = submit(&runner, 1, r#"update {"sessionUpdate":"terminal_update","terminalId":"retry","command":"build","capabilities":{"cancel":{}}}"#).await;
+    let runner = start(with_v2(&home)).await;
+    let build = r#"update {"sessionUpdate":"terminal_update","terminalId":"retry","command":"build","capabilities":{"cancel":{}}}"#;
+    let script = format!("{build} ; {}", listing(&["retry"]));
+    let turn = submit(&runner, 1, &script).await;
     let log = runner.events(&turn).await;
     let old = writer(&log[0], 1);
     let mut stream = follow(&runner, &old, 0).await;
@@ -1730,9 +1730,7 @@ async fn v2_repeats_a_terminal_stop_only_if_refused_or_asked_again() {
 #[tokio::test]
 async fn v2_permission_keeps_changes_without_a_patch() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_ACP_VERSION", "2");
-    let runner = start(command).await;
+    let runner = start(with_v2(&home)).await;
     let turn = submit(&runner, 1, "ask-edit").await;
     let mut stream = runner.replay(&turn, 0).await;
     let question = stream.until("approval.requested").await;
@@ -1749,9 +1747,7 @@ async fn v2_permission_keeps_changes_without_a_patch() {
 #[tokio::test]
 async fn v2_withdraws_only_the_named_permission_during_a_follow_up() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_ACP_VERSION", "2");
-    let runner = start(command).await;
+    let runner = start(with_v2(&home)).await;
     let turn = submit(
         &runner,
         1,
@@ -1789,9 +1785,7 @@ async fn v2_withdraws_only_the_named_permission_during_a_follow_up() {
 #[tokio::test]
 async fn v2_prompt_withdrawal_precedes_further_output_and_idle() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_ACP_VERSION", "2");
-    let runner = start(command).await;
+    let runner = start(with_v2(&home)).await;
     let turn = submit(
         &runner,
         1,
@@ -1812,9 +1806,7 @@ async fn v2_prompt_withdrawal_precedes_further_output_and_idle() {
 #[tokio::test]
 async fn v2_harness_that_exits_during_a_prompt_fails_the_turn_and_ends_its_work() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_ACP_VERSION", "2");
-    let runner = start(command).await;
+    let runner = start(with_v2(&home)).await;
     let first = submit(&runner, 1, concat!(
         r#"update {"sessionUpdate":"terminal_update","terminalId":"A","command":"serve"} ; "#,
         r#"update {"sessionUpdate":"state_update","state":"running","background":[{"type":"terminal","terminalId":"A"}]} ; say ready"#,
@@ -1838,7 +1830,7 @@ async fn v2_harness_that_exits_during_a_prompt_fails_the_turn_and_ends_its_work(
 #[tokio::test]
 async fn a_failed_prompt_keeps_the_work_of_an_earlier_one() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     let first = submit(&runner, 1, RUN).await;
     let log = runner.events(&first).await;
     let mut stream = follow(&runner, &writer(&log[0], 1), 0).await;
@@ -1856,7 +1848,7 @@ async fn a_failed_prompt_keeps_the_work_of_an_earlier_one() {
 #[tokio::test]
 async fn a_supervisor_that_lost_track_gets_a_new_harness_that_remembers() {
     let home = Home::new();
-    let runner = start(with_subagents(&home)).await;
+    let runner = start(with_v2(&home)).await;
     // The harness still has much to tell as it is given up.
     let telling = "word ".repeat(5000);
     let script = format!("{RUN} ; say one ; after on foreign say {telling}");
@@ -1866,7 +1858,7 @@ async fn a_supervisor_that_lost_track_gets_a_new_harness_that_remembers() {
     let mut stream = follow(&runner, &old, 0).await;
     next(&mut stream, 1, "subagent.update").await;
 
-    let input = json!({"prompt":prompt("recall"),"session_events":true});
+    let input = json!({"prompt":prompt("recall")});
     let second = runner.fresh_turn(2, input).await;
     let log = runner.events(&second).await;
     assert!(said(&log).contains("say one"), "{log:?}");

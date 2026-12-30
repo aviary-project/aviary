@@ -329,13 +329,12 @@ impl Runner {
         };
         a.report();
         for key in a.open_terminals() {
-            let listed = list.as_ref().map_or(idle, |items| {
-                items.iter().any(
-                    |item| matches!(item, BackgroundWork::Terminal(bg) if bg.terminal_id == key.1),
-                )
-            });
-            // An explicit inventory at idle ends what it leaves out. Open work
-            // still needs its own exit.
+            let listed = list.iter().flatten().any(
+                |item| matches!(item, BackgroundWork::Terminal(bg) if bg.terminal_id == key.1),
+            );
+            // Only what a harness lists goes on once it is idle: one that lists
+            // nothing may never tell of the exit, for which the sandbox would
+            // stay awake. Open work still needs its own exit.
             if key.0 != *from || !listed && !idle {
                 continue;
             }

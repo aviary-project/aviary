@@ -8,6 +8,7 @@ use agent_client_protocol::{
 
 use super::*;
 use crate::control::{Command, Owner};
+use futures::future::AbortHandle;
 use uuid::Uuid;
 
 const MIB: usize = 1 << 20;
@@ -62,7 +63,7 @@ impl Running {
         let mut turn = Turn::new(execution, [0; 32], &start, mpsc::unbounded().0);
         turn.phase = Phase::Running;
         runner.session.lock().unwrap().current = Some(turn);
-        runner.attach();
+        runner.attach(AbortHandle::new_pair().0);
         let (writer, changed) = {
             let mut session = runner.session.lock().unwrap();
             let activity = session.activity.as_mut().unwrap();

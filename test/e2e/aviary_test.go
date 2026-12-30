@@ -375,25 +375,19 @@ func background(t *testing.T, harness string) {
 	agent := agentOf(t, harness)
 	busy := talk(t, agent)
 	busy.run("say ready")
-	flag := declared(t, busy.session)
-	if tracked := workOf(t, busy.session, false).Tracked; tracked == nil || *tracked != (flag != "0") {
-		t.Fatalf("the image declares %q, and the session reports its background work: %v", flag, tracked)
+	if tracked := workOf(t, busy.session, false).Tracked; tracked == nil || *tracked != tracks(harness) {
+		t.Fatalf("whether the session of %s reports its background work: %v", harness, tracked)
 	}
-	if flag == "0" {
-		t.Skip("image does not declare ACP subagents")
+	if !tracks(harness) {
+		t.Skip("the harness does not tell of background work")
 	}
 	const lasts = "until test -e over; do sleep 0.2; done"
 	busy.run("background run " + lasts)
-	c := talk(t, agent)
-	over := []*conversation{c}
-	if flag == "2" {
-		busy.run("terminal " + lasts)
-		shell := talk(t, agent)
-		last := followCommand(t, shell, "")
-		if goesOn {
-			eventually(t, soon, "the agent did not go on after its command", func() bool { return wentOn(t, shell.session, last) })
-		}
-		over = append(over, shell)
+	busy.run("terminal " + lasts)
+	c, shell := talk(t, agent), talk(t, agent)
+	last := followCommand(t, shell, "")
+	if goesOn {
+		eventually(t, soon, "the agent did not go on after its command", func() bool { return wentOn(t, shell.session, last) })
 	}
 
 	word := unique("child")
@@ -413,7 +407,7 @@ func background(t *testing.T, harness string) {
 		eventually(t, soon, "the agent did not go on after its subagent", func() bool { return wentOn(t, c.session, string(task.ID)) })
 	}
 
-	for _, idle := range over {
+	for _, idle := range []*conversation{c, shell} {
 		eventually(t, 2*time.Minute, "a sandbox stayed awake after its work ended", func() bool {
 			return sessionOf(t, idle.session).Sandbox == "asleep"
 		})
@@ -428,18 +422,9 @@ func background(t *testing.T, harness string) {
 	eventually(t, soon, "the work that went on did not end", func() bool { return sessionOf(t, busy.session).Background == nil })
 }
 
-// declared returns what background work the image of the session's harness
-// declares that it reports: "0" for none, "1" for subagents, and "2" for
-// commands too.
-func declared(t *testing.T, session string) string {
-	t.Helper()
-	printed, status := execute(t, session, false, "sh", "-ec", `test -n "$AVIARY_HARNESS_COMMAND"; if test "${AVIARY_ACP_VERSION:-1}" = 2; then echo 2; else echo "${AVIARY_ACP_SUBAGENTS:-0}"; fi`)
-	flag := strings.TrimSpace(printed)
-	if flag != "0" && flag != "1" && flag != "2" {
-		t.Fatalf("read image declaration: %q %s", printed, status)
-	}
-	return flag
-}
+// tracks reports whether the harness tells of what goes on beside a turn, for
+// which it has to speak ACP v2.
+func tracks(harness string) bool { return harness != "opencode" }
 
 // followCommand has the agent leave a command running, and follows it beside the
 // next turn, whose ID it returns, until the command has ended. Before its last
@@ -644,7 +629,7 @@ func restarts(t *testing.T) {
 	content := unique("content")
 	written := "run printf " + content + " > note.txt; touch /tmp/note"
 	c.run(written)
-	works := declared(t, c.session) == "2"
+	works := tracks(harnesses[0])
 	if works {
 		c.run("terminal until test -e over; do sleep 0.2; done")
 	}

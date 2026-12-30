@@ -61,6 +61,8 @@
 //! Sessions are stored in .fake-harness in the working directory, so a
 //! session can only be resumed in the same home.
 //!
+//! FAKE_HARNESS_ACP is the latest version of ACP that it speaks, which is 1 if
+//! that is not set. With FAKE_HARNESS_ONCE it refuses to be initialized again.
 //! FAKE_HARNESS_START_MS delays its start, and FAKE_HARNESS_STOP_MS its stop
 //! after a cancellation. FAKE_HARNESS_MCP lists the transports of the MCP
 //! servers that it takes besides stdio, such as "http,sse". FAKE_HARNESS_NAME is
@@ -106,10 +108,11 @@ fn main() {
         deaf: false,
         calls: 0,
         leaving: false,
+        initialized: false,
         notices: false,
         v2: false,
         refused_stop: false,
-        subagents: false,
+        turns: 0,
         parent: String::new(),
         instructed: instructions(),
         mcp: Vec::new(),
@@ -136,11 +139,13 @@ struct Harness {
     calls: u32,
     /// Exits after answering the current prompt.
     leaving: bool,
+    initialized: bool,
     /// Whether the client takes notices.
     notices: bool,
     v2: bool,
     refused_stop: bool,
-    subagents: bool,
+    /// The turns so far. What the agent says in each is a message.
+    turns: u32,
     parent: String,
     /// The instructions when the process started, as `instructions` says them.
     instructed: String,
@@ -369,8 +374,15 @@ impl Harness {
         let params = &message["params"];
         match message["method"].as_str() {
             Some("initialize") => {
-                thread::sleep(pause("FAKE_HARNESS_START_MS"));
-                self.v2 = params["protocolVersion"] == 2;
+                if !std::mem::replace(&mut self.initialized, true) {
+                    thread::sleep(pause("FAKE_HARNESS_START_MS"));
+                } else if env::var_os("FAKE_HARNESS_ONCE").is_some() {
+                    return refuse(id, "already initialized");
+                }
+                let latest = env::var("FAKE_HARNESS_ACP").unwrap_or("1".into());
+                let asked = params["protocolVersion"].as_u64().unwrap();
+                let version = asked.min(latest.parse().unwrap());
+                self.v2 = version == 2;
                 let name = env::var("FAKE_HARNESS_NAME").ok();
                 if self.v2 {
                     return answer(
@@ -378,15 +390,9 @@ impl Harness {
                         json!({"protocolVersion":2,"info":{"name":name.unwrap_or("fake".into()),"version":"1"},"capabilities":{"session":{"mcp":{"stdio":{}}}}}),
                     );
                 }
-                self.subagents = params["clientCapabilities"]["subagents"].is_object();
                 self.notices = params["clientCapabilities"]["session"]["notices"].is_object();
                 let takes = env::var("FAKE_HARNESS_MCP").unwrap_or_default();
                 let takes = |transport: &str| takes.split(',').any(|taken| taken == transport);
-                let version = if env::var_os("FAKE_HARNESS_V2").is_some() {
-                    json!(2)
-                } else {
-                    params["protocolVersion"].clone()
-                };
                 answer(
                     id,
                     json!({
@@ -556,14 +562,25 @@ impl Harness {
         );
     }
 
+    /// Tells of a new tool call. In ACP v2 its first update does.
+    fn begin(&self, session: &str, mut call: Value) {
+        let kind = if self.v2 {
+            "tool_call_update"
+        } else {
+            "tool_call"
+        };
+        call["sessionUpdate"] = json!(kind);
+        self.update(session, call);
+    }
+
     /// Tells of a tool call that is over at once.
     fn call(&mut self, session: &str, command: &str, output: &str) {
         self.calls += 1;
         let call = format!("call-{}", self.calls);
-        self.update(
+        self.begin(
             session,
             json!({
-                "sessionUpdate": "tool_call", "toolCallId": call, "title": command,
+                "toolCallId": call, "title": command,
                 "kind": "execute", "status": "in_progress", "rawInput": {"command": command},
             }),
         );
@@ -577,9 +594,17 @@ impl Harness {
     }
 
     fn say(&self, session: &str, text: &str) {
-        let mut chunk = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
+        self.chunk(session, "agent_message_chunk", "reply", text);
+    }
+
+    fn think(&self, session: &str, text: &str) {
+        self.chunk(session, "agent_thought_chunk", "thought", text);
+    }
+
+    fn chunk(&self, session: &str, kind: &str, id: &str, text: &str) {
+        let mut chunk = json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
         if self.v2 {
-            chunk["messageId"] = json!("reply");
+            chunk["messageId"] = json!(format!("{id}-{}", self.turns));
         }
         self.update(session, chunk);
     }
@@ -683,10 +708,10 @@ impl Harness {
             .map(|form| form.replace("{server}", OWN).replace("{tool}", "show"))
             .unwrap_or_else(|_| "show".to_owned());
         let arguments: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
-        self.update(
+        self.begin(
             session,
             json!({
-                "sessionUpdate": "tool_call", "toolCallId": call, "title": title,
+                "toolCallId": call, "title": title,
                 "kind": "other", "status": "in_progress", "rawInput": arguments,
             }),
         );
@@ -747,6 +772,7 @@ impl Harness {
         let before = fs::read_to_string(session_file(session)).unwrap_or_default();
         let _ = fs::write(session_file(session), format!("{before}{text}\n"));
         self.deaf = false;
+        self.turns += 1;
         // Cancellations of an earlier turn do not apply.
         self.cancels = 0;
         for instruction in text.split(" ; ") {
@@ -773,11 +799,7 @@ impl Harness {
                         }
                     }
                 }
-                "think" => self.update(
-                    session,
-                    json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": rest}}),
-                ),
-                "subagents" => self.say(session, if self.subagents {"yes"} else {"no"}),
+                "think" => self.think(session, rest),
                 "notice" if self.notices => self.update(
                     session,
                     json!({"sessionUpdate": "notice", "severity": "warning", "title": rest}),
@@ -795,10 +817,10 @@ impl Harness {
                 "draw" => {
                     self.calls += 1;
                     let picture = "iVBORw0K".repeat(rest.parse::<usize>().unwrap() / 6);
-                    self.update(
+                    self.begin(
                         session,
                         json!({
-                            "sessionUpdate": "tool_call", "toolCallId": format!("call-{}", self.calls),
+                            "toolCallId": format!("call-{}", self.calls),
                             "title": "draw", "kind": "other", "status": "completed",
                             "rawOutput": {"result": picture},
                             "content": [{"type": "content", "content": {
@@ -807,13 +829,7 @@ impl Harness {
                         }),
                     );
                 }
-                "flood" => self.update(
-                    session,
-                    json!({
-                        "sessionUpdate": "agent_thought_chunk",
-                        "content": {"type": "text", "text": "x".repeat(rest.parse().unwrap())},
-                    }),
-                ),
+                "flood" => self.think(session, &"x".repeat(rest.parse().unwrap())),
                 "output" => {
                     let (terminal, times) = rest.split_once(' ').unwrap();
                     let data = "eHh4".repeat(1000 * times.parse::<usize>().unwrap());
@@ -891,7 +907,10 @@ impl Harness {
                     let (patience, arguments) = match word {
                         "giveup" => {
                             let (ms, arguments) = rest.split_once(' ').unwrap_or((rest, "{}"));
-                            (Some(Duration::from_millis(ms.parse().unwrap_or(0))), arguments)
+                            (
+                                Some(Duration::from_millis(ms.parse().unwrap_or(0))),
+                                arguments,
+                            )
                         }
                         _ => (None, rest),
                     };
@@ -900,7 +919,10 @@ impl Harness {
                 }
                 "tools" => {
                     let listed = self.tools();
-                    self.say(session, &listed.unwrap_or_else(|error| format!("error: {error}")));
+                    self.say(
+                        session,
+                        &listed.unwrap_or_else(|error| format!("error: {error}")),
+                    );
                 }
                 "instructions" => self.say(session, &instructions()),
                 "instructed" => self.say(session, &self.instructed.clone()),
@@ -919,7 +941,10 @@ impl Harness {
                 }
                 "deaf" => self.deaf = true,
                 "fail" => return Ending::Failed(rest.to_owned()),
-                "env" => self.say(session, &env::var(rest).unwrap_or_else(|_| "not set".to_owned())),
+                "env" => self.say(
+                    session,
+                    &env::var(rest).unwrap_or_else(|_| "not set".to_owned()),
+                ),
                 "write" => match std::fs::write(rest, "x") {
                     Ok(()) => self.say(session, "wrote"),
                     Err(error) => self.say(session, &error.kind().to_string()),
@@ -939,7 +964,9 @@ impl Harness {
                 "die" => process::exit(1),
                 // Tests can run where a hang-up is ignored.
                 "die-together" => {
-                    let _ = Command::new("/bin/sh").args(["-c", "kill -USR1 0"]).status();
+                    let _ = Command::new("/bin/sh")
+                        .args(["-c", "kill -USR1 0"])
+                        .status();
                 }
                 "leave" => self.leaving = true,
                 _ => self.say(session, "fake"),

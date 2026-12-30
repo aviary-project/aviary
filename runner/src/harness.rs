@@ -16,16 +16,19 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::Context;
 
 use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::util::MatchDispatch;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ClientSessionCapabilities, ContentBlock,
-    InitializeRequest, McpServer, McpServerStdio, MessageId, NewSessionRequest, NoticeCapabilities,
-    PromptRequest, RequestPermissionRequest, ResumeSessionRequest, SessionId, SessionNotification,
-    SessionUpdate, SubagentCapabilities, TextContent, TokenUsageCapabilities,
+    InitializeRequest, InitializeResponse, McpServer, McpServerStdio, NewSessionRequest,
+    NoticeCapabilities, PromptRequest, RequestPermissionRequest, ResumeSessionRequest, SessionId,
+    SessionNotification, SessionUpdate, TextContent, TokenUsageCapabilities,
 };
-use agent_client_protocol::{AcpAgent, Agent, ByteStreams, Client};
+use agent_client_protocol::{
+    AcpAgent, Agent, Builder, ByteStreams, Client, ConnectionTo, Dispatch, HandleDispatchFrom,
+    Handled, UntypedMessage, V1, V2,
+};
 use futures::channel::{mpsc, oneshot};
-use futures::future::{AbortHandle, AbortRegistration, Abortable};
+use futures::future::{AbortHandle, Abortable};
 use futures::{FutureExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
@@ -37,7 +40,7 @@ mod v2;
 
 #[derive(Clone)]
 pub(crate) enum Peer {
-    V1(ConnectionTo<Agent>),
+    V1(agent_client_protocol::v1::ConnectionTo<Agent>),
     V2(agent_client_protocol::v2::ConnectionTo<Agent>),
 }
 
@@ -67,10 +70,6 @@ impl Peer {
             Peer::V2(c) => c.is_incoming_closed(),
         }
     }
-}
-
-pub fn uses_v2() -> bool {
-    env::var("AVIARY_ACP_VERSION").as_deref() == Ok("2")
 }
 
 use crate::confine;
@@ -255,9 +254,7 @@ async fn run_harness(
         *session = read(SESSION)?.map(SessionId::new);
     }
     instruct(&first.start.instructions)?;
-    let session_events = first.start.session_events;
-    let stop = session_events.then(|| runner.attach());
-    let given_up = stop.as_ref().map(AbortRegistration::handle);
+    let (stop, stopped) = AbortHandle::new_pair();
     let surfaces = first.start.surfaces;
     let drawing = drawing(surfaces)?;
     // Spawned here rather than by AcpAgent, to notice a harness that exits
@@ -288,9 +285,9 @@ async fn run_harness(
             &mcp_servers,
             surfaces,
         ),
+        v2: AtomicBool::new(false),
         parent: OnceLock::new(),
         in_prompt: AtomicBool::new(false),
-        session_events,
         context_told: AtomicBool::new(false),
         spent: Default::default(),
         spent_alone: Default::default(),
@@ -301,12 +298,12 @@ async fn run_harness(
     // The runner's own failure, if it ends the connection.
     let unready = Cell::new(None);
 
-    let serve = async |harness: Peer| {
+    let serve = async |peer: ConnectionTo<Agent>| {
         // Cancellation before a prompt still reports the session. Ending the
         // harness must also interrupt one stuck in initialize, new or resume.
         let mut cancelled = false;
         let ready = tokio::select! {
-            result = open_session(&harness, session.clone(), cwd, drawing, &mcp_servers, &report) => result,
+            result = open_session(peer, &stop, session.clone(), cwd, drawing, &mcp_servers, &report) => result,
             cut = async {
                 loop {
                     match first.told.next().await {
@@ -318,13 +315,11 @@ async fn run_harness(
                 }
             } => Err(Failure::cut(cut)),
         };
-        let (session_id, unsupported) = ready.map_err(|failure| {
+        let (harness, session_id, unsupported) = ready.map_err(|failure| {
             unready.set(Some(failure));
             agent_client_protocol::Error::internal_error()
         })?;
-        if session_events {
-            runner.connected(harness.clone());
-        }
+        runner.connected(harness.clone());
         let mut next = Some(first);
         *session = Some(session_id.clone());
         loop {
@@ -355,7 +350,7 @@ async fn run_harness(
             *assigned = true;
             // It can close its output before its exit is noticed, or still be
             // telling of something after it was given up for a new one.
-            if harness.is_closed() || given_up.as_ref().is_some_and(AbortHandle::is_aborted) {
+            if harness.is_closed() || stop.is_aborted() {
                 left = Some(Order {
                     start,
                     told,
@@ -367,7 +362,6 @@ async fn run_harness(
                 || start.instructions != instructions
                 || start.mcp_servers != mcp_servers
                 || start.surfaces != surfaces
-                || start.session_events != session_events
             {
                 if runner.has_activity() {
                     let failure =
@@ -451,53 +445,12 @@ async fn run_harness(
             *assigned = false;
         }
     };
-    let connection = async {
-        if uses_v2() && session_events {
-            v2::connect(harness, report.clone(), async |peer| {
-                serve(Peer::V2(peer)).await
-            })
-            .await
-        } else {
-            Client
-                .v1()
-                .on_receive_notification(
-                    {
-                        let report = report.clone();
-                        let mut follow_up = None;
-                        async move |notification: SessionNotification, _| {
-                            if tells_of_work(&notification.update) {
-                                report.runner.progressed();
-                            }
-                            dispatch(report.update(notification, &mut follow_up)).await
-                        }
-                    },
-                    agent_client_protocol::on_receive_notification!(),
-                )
-                .on_receive_request(
-                    {
-                        let report = report.clone();
-                        async move |request: RequestPermissionRequest, responder, _| {
-                            let origin = report.origin(&request.session_id);
-                            let accepted = report.runner.request_approval(
-                                request.into(),
-                                crate::turn::ReplyTo::V1(responder),
-                                &report.titles,
-                                origin,
-                            )?;
-                            dispatch(accepted).await
-                        }
-                    },
-                    agent_client_protocol::on_receive_request!(),
-                )
-                .connect_with(harness, async |peer| serve(Peer::V1(peer)).await)
-                .await
-        }
+    let receiver = Receiver {
+        report: report.clone(),
+        updates: v2::Updates::default(),
     };
-    let ended = match stop {
-        Some(stop) => Abortable::new(connection, stop).await,
-        None => Ok(connection.await),
-    };
-    match ended {
+    let connection = Builder::new_with(Client, receiver).connect_with(harness, serve);
+    match Abortable::new(connection, stopped).await {
         Ok(result) => result.map_err(|error| match unready.take() {
             _ if overlong.load(Ordering::Relaxed) => Failure::overlong(),
             Some(failure) => failure,
@@ -509,36 +462,50 @@ async fn run_harness(
     Ok(left)
 }
 
+/// Opens the session in the version of ACP that the harness chooses.
 async fn open_session(
-    harness: &Peer,
+    peer: ConnectionTo<Agent>,
+    stop: &AbortHandle,
     session: Option<SessionId>,
     cwd: PathBuf,
     drawing: Option<McpServer>,
     mcp_servers: &[crate::mcp::Server],
     report: &Arc<Report>,
-) -> Result<(SessionId, Vec<Value>), Failure> {
-    let harness = match harness {
-        Peer::V1(peer) => peer,
-        Peer::V2(peer) => return v2::open(peer, session, cwd, drawing, mcp_servers, report).await,
-    };
+) -> Result<(Peer, SessionId, Vec<Value>), Failure> {
+    let hello = UntypedMessage::new("initialize", v2::hello()).map_err(Failure::answered)?;
+    let chosen = peer.send_request(hello).block_task().await;
+    let chosen = chosen.map_err(Failure::answered)?;
+    match chosen["protocolVersion"].as_u64() {
+        Some(1) => {}
+        Some(2) => {
+            report.v2.store(true, Ordering::Release);
+            report.runner.attach(stop.clone());
+            let peer = peer.into_protocol::<V2>().map_err(Failure::answered)?;
+            let (session_id, unsupported) =
+                v2::open(&peer, chosen, session, cwd, drawing, mcp_servers, report).await?;
+            return Ok((Peer::V2(peer), session_id, unsupported));
+        }
+        _ => {
+            return Err(Failure::harness(format!(
+                "The harness chose version {} of ACP, which the runner does not speak.",
+                chosen["protocolVersion"]
+            )));
+        }
+    }
+    let harness = peer.into_protocol::<V1>().map_err(Failure::answered)?;
     // A harness that cannot send notices may put them in the agent's
     // messages instead.
     let told = ClientSessionCapabilities::new()
         .notices(NoticeCapabilities::new())
         .token_usage(TokenUsageCapabilities::new());
-    let mut capabilities = ClientCapabilities::new().session(told);
-    if report.session_events {
-        capabilities = capabilities.subagents(SubagentCapabilities::new());
-    }
-    let initialized = harness
-        .send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(capabilities))
-        .block_task()
-        .await
-        .map_err(Failure::answered)?;
-    if initialized.protocol_version != ProtocolVersion::V1 {
-        // In v2 a prompt reply only acknowledges the input.
-        return Err(Failure::harness("The harness did not select ACP v1."));
-    }
+    let hello = InitializeRequest::new(ProtocolVersion::V1)
+        .client_capabilities(ClientCapabilities::new().session(told));
+    // Of a request for v2 it reads nothing but the version, so it learns this
+    // only now. It need not take a second request: the first holds then.
+    let initialized = match harness.send_request(hello).block_task().await {
+        Ok(initialized) => initialized,
+        Err(_) => serde_json::from_value::<InitializeResponse>(chosen).map_err(Failure::harness)?,
+    };
     let takes = &initialized.agent_capabilities.mcp_capabilities;
     let mut servers: Vec<McpServer> = drawing.into_iter().collect();
     let mut unsupported = Vec::new();
@@ -594,7 +561,7 @@ async fn open_session(
         }
     };
     held_with(&now);
-    Ok((session_id, unsupported))
+    Ok((Peer::V1(harness), session_id, unsupported))
 }
 
 /// Passes cancellations and answers to the harness in order until the prompt ends.
@@ -672,6 +639,61 @@ fn tells_of_work(update: &SessionUpdate) -> bool {
     )
 }
 
+/// Takes what the harness tells and asks, in the version of ACP that it chose.
+struct Receiver {
+    report: Arc<Report>,
+    updates: v2::Updates,
+}
+
+impl HandleDispatchFrom<Agent> for Receiver {
+    async fn handle_dispatch_from(
+        &mut self,
+        message: Dispatch,
+        _: ConnectionTo<Agent>,
+    ) -> Result<Handled<Dispatch>, agent_client_protocol::Error> {
+        let message = MatchDispatch::new(message);
+        let left = if self.report.v2.load(Ordering::Acquire) {
+            self.updates.receive(&self.report, message).await
+        } else {
+            receive(&self.report, message).await
+        };
+        Ok(match left.done()? {
+            // The SDK would keep it, for a handler that is still to come.
+            Handled::No {
+                message: Dispatch::Notification(_),
+                ..
+            } => Handled::Yes,
+            left => left,
+        })
+    }
+
+    fn describe_chain(&self) -> impl fmt::Debug {
+        "harness"
+    }
+}
+
+async fn receive(report: &Report, message: MatchDispatch) -> MatchDispatch {
+    message
+        .if_notification(async |notification: SessionNotification| {
+            if tells_of_work(&notification.update) {
+                report.runner.progressed();
+            }
+            let foreground = report.origin(&notification.session_id) == Origin::Prompt;
+            dispatch(report.update(notification, foreground)).await
+        })
+        .await
+        .if_request(async |request: RequestPermissionRequest, to| {
+            let origin = report.origin(&request.session_id);
+            let to = crate::turn::ReplyTo::V1(to.into_protocol()?);
+            let accepted =
+                report
+                    .runner
+                    .request_approval(request.into(), to, &report.titles, origin)?;
+            dispatch(accepted).await
+        })
+        .await
+}
+
 // A callback error alone does not stop dispatch. After a value that is too
 // long the connection has been aborted. Do not let any later messages through.
 async fn dispatch(accepted: bool) -> Result<(), agent_client_protocol::Error> {
@@ -686,9 +708,11 @@ async fn dispatch(accepted: bool) -> Result<(), agent_client_protocol::Error> {
 struct Report {
     runner: Arc<Runner>,
     titles: Titles,
+    /// The harness chose ACP v2. Only then does it tell of what goes on beside
+    /// a prompt.
+    v2: AtomicBool,
     parent: OnceLock<SessionId>,
     in_prompt: AtomicBool,
-    session_events: bool,
     /// Whether the harness has told how full its context is in the turn.
     context_told: AtomicBool,
     /// What the turn took, and what the response that the parent gives by
@@ -703,7 +727,7 @@ impl Report {
         let parent = self.parent.get() == Some(session);
         if parent && self.in_prompt.load(Ordering::Acquire) {
             Origin::Prompt
-        } else if !self.session_events {
+        } else if !self.v2.load(Ordering::Acquire) {
             Origin::Untracked
         } else if parent {
             Origin::Parent
@@ -712,7 +736,7 @@ impl Report {
         }
     }
 
-    fn update(&self, notification: SessionNotification, follow_up: &mut Option<MessageId>) -> bool {
+    fn update(&self, notification: SessionNotification, foreground: bool) -> bool {
         let SessionNotification {
             session_id, update, ..
         } = notification;
@@ -734,30 +758,10 @@ impl Report {
         if origin == Origin::Untracked {
             return true;
         }
-        let mut foreground = origin == Origin::Prompt;
         match update {
-            // A new prompt can start between chunks of a parent's follow-up.
-            // Message IDs are local to a session.
-            SessionUpdate::AgentMessageChunk(ref chunk)
-            | SessionUpdate::AgentThoughtChunk(ref chunk) => {
-                if origin == Origin::Parent {
-                    *follow_up = chunk.message_id.clone().filter(|id| !id.0.is_empty());
-                } else if foreground && follow_up.is_some() {
-                    if chunk.message_id == *follow_up {
-                        foreground = false;
-                    } else {
-                        *follow_up = None;
-                    }
-                }
-            }
             SessionUpdate::SubagentUpdate(child) => {
-                if !self.session_events
-                    || child.session_id == session_id
-                    || self
-                        .parent
-                        .get()
-                        .is_none_or(|root| root == &child.session_id)
-                {
+                let root = self.parent.get();
+                if child.session_id == session_id || root.is_none_or(|id| *id == child.session_id) {
                     return true;
                 }
                 return self.runner.subagent(&session_id, child, foreground);
@@ -775,18 +779,16 @@ impl Report {
             }
             // Both transcripts carry the message, even inside a prompt.
             SessionUpdate::SessionMessage(message) => {
-                return !self.session_events
-                    || self
-                        .runner
-                        .session_update(&session_id, "session.message", json!(message));
+                let message = json!(message);
+                return self
+                    .runner
+                    .session_update(&session_id, "session.message", message);
             }
             SessionUpdate::SessionMessageChunk(chunk) => {
-                return !self.session_events
-                    || self.runner.session_update(
-                        &session_id,
-                        "session.message_chunk",
-                        json!(chunk),
-                    );
+                let chunk = json!(chunk);
+                return self
+                    .runner
+                    .session_update(&session_id, "session.message_chunk", chunk);
             }
             _ => {}
         }

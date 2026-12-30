@@ -32,7 +32,9 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
 
 ### The ACP session
 
-- **Start.** The runner sends `initialize`, then `session/new` in
+- **Start.** The runner sends `initialize` for ACP v2 and goes on in the
+  version that the harness chooses, v1 or v2. A harness that chooses v1 gets
+  `initialize` again, for v1. Then the runner sends `session/new` in
   `/home/workspace`. When it restarts the harness, it sends `session/resume`
   with the ID kept in `/home/.aviary/harness-session`. If the harness
   cannot resume, the turn fails with `resume_failed`. Give the harness's
@@ -64,10 +66,10 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
   Send what a command prints while it runs, with tool call updates in v1 and
   terminal updates in v2. Aviary stops a turn whose harness reports
   [nothing for too long](../reference/api/sessions.md#turns-without-progress).
-- **Background work.** The runner tracks
-  [v1 subagents](https://agentclientprotocol.com/protocol/v1/subagents)
-  when enabled. With ACP v2 it tracks child sessions and
-  [background terminals](https://agentclientprotocol.com/protocol/v2/prompt-lifecycle#background-work).
+- **Background work.** With ACP v2 the runner follows child sessions, and the
+  terminals that the harness lists in
+  [`background`](https://agentclientprotocol.com/protocol/v2/prompt-lifecycle#background-work)
+  with every `state_update`. With v1 it follows nothing beyond the turn.
   Send a subagent's `title` and a terminal's `command`, by which people
   tell them apart. Announce a subagent as the agent makes it, and report it as
   `running` each time that the agent gives it work. The turn shows it there.
@@ -106,7 +108,7 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
 ## What the image must provide
 
 1. **`AVIARY_HARNESS_COMMAND`**: the command that starts the harness as an
-   ACP agent on its standard input and output.
+   agent of ACP v1 or v2 on its standard input and output.
 2. **A user that is not root**, for whom the harness needs to write nowhere
    but the home and the instructions file. `images/harness-base` has the
    user `agent`, with UID 10000. Keep the UID in later versions of the image,
@@ -137,12 +139,7 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
    surfaces, the runner writes the skill `aviary-a2ui` there, and removes it
    for one that does not. Without it, the harness learns of the skill from
    the description of `show`.
-9. **ACP version.** The runner uses ACP v1 by default. Set
-   `AVIARY_ACP_SUBAGENTS=1` to track v1 child sessions. Set
-   `AVIARY_ACP_VERSION=2` only for an adapter that supports the v2
-   [session lifecycle](#the-acp-session), including terminal exits
-   during later turns. The harness decides whether to allow delegation.
-10. **A shell and `tar`**, for people's commands in the sandbox:
+9. **A shell and `tar`**, for people's commands in the sandbox:
    `aviary shell` opens a login shell, bash if the image has it, and
    `aviary cp` runs `tar`.
 

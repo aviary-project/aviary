@@ -284,13 +284,10 @@ async fn the_usage_of_a_turn_is_that_of_its_model_calls() {
     for (version, input, output, last) in [("1", 60, 15, 45), ("2", 71, 22, 18)] {
         let home = Home::new();
         let mut command = runner(&home);
-        command.env("AVIARY_ACP_VERSION", version);
-        command.env("AVIARY_ACP_SUBAGENTS", "1");
+        command.env("FAKE_HARNESS_ACP", version);
         let runner = start(command).await;
         for seq in 1..=2 {
-            let turn = json!({"prompt": prompt(&script), "session_events": true});
-            let turn = runner.turn_with(seq, turn).await;
-            let events = runner.events(&turn).await;
+            let events = runner.run(seq, &script).await;
             let ended = &ending(&events).data;
             assert_eq!(
                 ended["usage"],
@@ -753,12 +750,9 @@ async fn another_harness_is_named() {
         let away = home.path().join("away");
         let run = async |turn, harness, script| {
             let mut command = runner(&home);
-            command.env("AVIARY_ACP_VERSION", version);
+            command.env("FAKE_HARNESS_ACP", version);
             command.env("FAKE_HARNESS_NAME", harness);
-            let runner = start(command).await;
-            let start = json!({"session_events": version == "2", "prompt": prompt(script)});
-            let turn = runner.turn_with(turn, start).await;
-            runner.events(&turn).await
+            start(command).await.run(turn, script).await
         };
         let refused = async |turn, message| {
             fs::rename(&sessions, &away).unwrap();

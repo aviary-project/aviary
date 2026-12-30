@@ -61,11 +61,9 @@ had that turn: up to its oldest open request, if it had one.
 
 ## Session events
 
-`input.session_events: true` means the Supervisor can consume the session
-stream. The image opts in with `AVIARY_ACP_SUBAGENTS=1` for v1 subagents
-or `AVIARY_ACP_VERSION=2` for v2 sessions. Without a receiver the Runner
-uses v1 without subagents. With a stream the turn's `started` and
-terminal events carry `session_stream` with the stream `id`, the current
+A harness that speaks ACP v2 tells of what goes on beside a turn, for which
+the session has a stream of its own. The turn's `started` and
+terminal events then carry `session_stream` with the stream `id`, the current
 `harness_id` and the session position `through`. A new harness gets a
 new ID even when it resumes the same ACP session. Restarting the Runner
 from files changes the stream ID.

@@ -11,7 +11,7 @@ use agent_client_protocol::v1::schema::{
     SelectedPermissionOutcome, SessionId, StateUpdate, SubagentUpdate, Usage,
 };
 use agent_client_protocol::v2::schema::{StopReason, TerminalId};
-use futures::future::{AbortHandle, AbortRegistration};
+use futures::future::AbortHandle;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -626,7 +626,8 @@ impl Runner {
             .is_some_and(Activity::active)
     }
 
-    pub fn attach(&self) -> AbortRegistration {
+    /// The harness tells of what goes on beside its turns. stop ends it.
+    pub fn attach(&self, stop: AbortHandle) {
         let mut session = self.session.lock().expect("session lock poisoned");
         let id = session
             .current
@@ -635,19 +636,19 @@ impl Runner {
             .execution
             .owner
             .session_id;
-        let (stop, registration) = AbortHandle::new_pair();
         if let Some(activity) = &mut session.activity {
             activity.harness_id = identifier();
             activity.stop = stop;
         } else {
             session.activity = Some(Activity::new(id, stop));
         }
-        registration
     }
 
     pub fn connected(&self, harness: Peer) {
         let mut session = self.session.lock().expect("session lock poisoned");
-        session.activity.as_mut().expect("attached harness").harness = Some(harness);
+        if let Some(activity) = &mut session.activity {
+            activity.harness = Some(harness);
+        }
     }
 
     /// The harness is gone. The reason says why its work ends.
