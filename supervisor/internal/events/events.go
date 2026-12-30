@@ -74,11 +74,13 @@ func (s *Streams) CheckWrites(ctx context.Context) error {
 }
 
 // SessionTold is the data of a SessionTurn event: the turn and its number in
-// the session, and who sent it.
+// the session, that of the first turn whose place it takes, if it does, and who
+// sent it.
 type SessionTold struct {
-	Turn   uuid.UUID    `json:"turn"`
-	Seq    int          `json:"seq"`
-	Sender v1.Principal `json:"sender"`
+	Turn     uuid.UUID    `json:"turn"`
+	Seq      int          `json:"seq"`
+	Replaces int          `json:"replaces,omitempty"`
+	Sender   v1.Principal `json:"sender"`
 }
 
 // ContextTold is the data of a SessionContext event: how full the context

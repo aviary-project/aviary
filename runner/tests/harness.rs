@@ -1231,11 +1231,26 @@ async fn picture_does_not_end_the_session_of_a_model_that_was_asked_and_takes_no
 async fn model_error_fails_the_turn() {
     each(|bench| async move {
         let session = bench.session().await;
-        session
-            .say("fail the model is out of order")
-            .await
-            .failed("harness_error");
+        let refused = "fail the model is out of order";
+        session.say(refused).await.failed("harness_error");
         session.say("say hello").await.completed().says("hello");
+        if !session.follows() {
+            return;
+        }
+        // Sent again it takes its own place, and can again. A new process of Codex
+        // would give no point to go back to before its first message.
+        session.say(refused).await.failed("harness_error");
+        let again = session.edit(refused, &[(3, 3)]).await;
+        let fixed = again.failed("harness_error").events.last().unwrap();
+        assert_eq!(fixed.data.get("replaceable"), None, "{}", session.image);
+        let recalled = session.edit("recall", &[(3, 4)]).await;
+        let left = format!("{refused}\nsay hello");
+        assert_eq!(
+            said(&recalled.completed().events),
+            left,
+            "{}",
+            session.image
+        );
     })
     .await;
 }

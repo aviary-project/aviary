@@ -10,7 +10,7 @@ import {
   type Turn,
 } from "../../client/api.ts";
 import { follow } from "../../client/events.ts";
-import { ended } from "../../client/turn.ts";
+import { ended, placeOf, standing } from "../../client/turn.ts";
 import { useApi, useMe, useTalk } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import {
@@ -19,6 +19,7 @@ import {
   keepApproval,
   keepBackground,
   keepWork,
+  rereadEnded,
 } from "./background.ts";
 import {
   dropSession,
@@ -74,9 +75,13 @@ export function useSessionEvents(space: string, session: Session) {
           const history = queryClient.getQueryData(queryKey);
           const waitingInHistory = (turn: Turn) =>
             waits(turn) && !live.some((other) => other.id === turn.id);
+          const newest = event.session.last_turn;
+          // Turns can be back whose place a message was to take that never
+          // got to the agent.
+          if (newest?.ended_at && !newest.started_at)
+            rereadEnded(queryClient, id);
           // Only the history tells from which session an agent called, not
           // the stream of the turn that its message began.
-          const newest = event.session.last_turn;
           const called =
             !!newest?.parent_turn &&
             !!history &&
@@ -96,6 +101,7 @@ export function useSessionEvents(space: string, session: Session) {
             aborter.abort();
           }
         } else if (event.type === "task") {
+          if (event.replaces) rereadEnded(queryClient, id);
           void talk.follow(agent, id, event.task);
         } else if (event.type === "context") {
           queryClient.setQueryData(contextKey(id), event.context);
@@ -106,10 +112,10 @@ export function useSessionEvents(space: string, session: Session) {
           const history = queryClient.getQueryData(
             turnsQuery(api, id).queryKey,
           );
-          const first = [
+          const first = standing([
             ...talk.turns(id),
             ...(history?.pages.flat() ?? []),
-          ].find((turn) => turn.seq === 1);
+          ]).find((turn) => placeOf(turn) === 1);
           if (!kept || !first || !actsIn(me, kept)) return;
           const given = titleOf(first.message);
           const title = titleOf({ parts: [{ text: event.title }] });

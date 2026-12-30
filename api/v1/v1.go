@@ -698,6 +698,8 @@ type Session struct {
 	// or answer requests. The owners of its space can also cancel turns, end or
 	// delete the session, and answer in place of a key.
 	Owner Principal `json:"owner"`
+	// Turns is how many turns the session has, but for those that were replaced.
+	Turns int `json:"turns,omitempty"`
 	// LastTurn is the session's newest turn.
 	LastTurn *Turn `json:"last_turn,omitempty"`
 	// WaitingTurnID names the turn waiting for an answer, even if a newer
@@ -1018,6 +1020,8 @@ type SessionEvent struct {
 	// Seq is the turn's number in its session, in whose order the turns
 	// run.
 	Seq int `json:"seq"`
+	// Replaces is as a Turn has it.
+	Replaces int `json:"replaces,omitempty"`
 	// Sender is who sent the turn's message.
 	Sender Principal `json:"sender"`
 }
@@ -1186,6 +1190,12 @@ type Turn struct {
 	Failure *Failure `json:"failure,omitempty"`
 	// Usage is the token usage that the harness reported.
 	Usage *Usage `json:"usage,omitempty"`
+	// Replaces is the number of the first of the turns whose place the turn's
+	// message took, all until the turn itself.
+	Replaces int `json:"replaces,omitempty"`
+	// Replaceable reports whether a message can take the place of the turn's.
+	// Only the list of a session's turns has it.
+	Replaceable bool `json:"replaceable,omitempty"`
 	// ParentTurn is the turn whose agent sent the message over A2A. It is
 	// empty for a message that a client sent.
 	ParentTurn string `json:"parent_turn,omitempty"`

@@ -162,11 +162,11 @@ func refused(err error) error {
 	case errors.Is(err, store.ErrKeyRevoked):
 		return coded(a2a.ErrUnauthenticated, errKeyRevoked.body.Message, errKeyRevoked.body.Code)
 	case errors.Is(err, store.ErrOutdated):
-		return coded(a2a.ErrUnsupportedOperation, "the context has other tasks by now; read it again", "context_changed")
+		return coded(a2a.ErrUnsupportedOperation, "the conversation has gone on since you read it", "context_changed")
 	case errors.Is(err, store.ErrSessionBusy):
 		return coded(a2a.ErrUnsupportedOperation, "the context has a task that has not ended", errSessionBusy.body.Code)
 	case errors.Is(err, store.ErrNotReplaceable):
-		return coded(a2a.ErrUnsupportedOperation, "the agent cannot go back to before the task", "not_replaceable")
+		return coded(a2a.ErrUnsupportedOperation, "the agent cannot go back to before that message", "not_replaceable")
 	case errors.Is(err, store.ErrSessionEnded):
 		return coded(a2a.ErrUnsupportedOperation, "the context has ended", errSessionOver.body.Code)
 	case errors.Is(err, store.ErrAgentDeleted):

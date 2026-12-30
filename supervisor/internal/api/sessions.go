@@ -75,7 +75,7 @@ func turnShown(turn store.Turn) v1.Turn {
 	shown := v1.Turn{
 		ID: turn.ID.String(), Seq: turn.Seq, State: state, Waiting: turn.WaitingSince != nil && canAnswer(turn),
 		Execution: executionOf(turn), Incomplete: turn.RecordIncomplete,
-		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
+		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt, Replaces: turn.Replaces,
 	}
 	if turn.Delegation.Parent != uuid.Nil {
 		shown.ParentTurn = turn.Delegation.Parent.String()
@@ -132,6 +132,7 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 			turn = &found.Turn
 		}
 		shown[i] = sessionShown(session, agents[session.AgentID], turn)
+		shown[i].Turns = found.Turns
 		if found.WaitingTurnID != nil {
 			shown[i].WaitingTurnID = found.WaitingTurnID.String()
 		}
@@ -795,7 +796,7 @@ func sessionEventShown(event events.Event) (string, any) {
 		if json.Unmarshal([]byte(event.Data), &told) != nil {
 			return "", nil
 		}
-		return "task", v1.SessionEvent{Task: told.Turn.String(), Seq: told.Seq, Sender: told.Sender}
+		return "task", v1.SessionEvent{Task: told.Turn.String(), Seq: told.Seq, Replaces: told.Replaces, Sender: told.Sender}
 	case events.SessionContext:
 		var told events.ContextTold
 		if json.Unmarshal([]byte(event.Data), &told) != nil {

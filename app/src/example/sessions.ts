@@ -18,7 +18,7 @@ import {
   waits,
 } from "../client/api.ts";
 import { actsIn, editsIn, isMe } from "../shell/roles.ts";
-import { ended } from "../client/turn.ts";
+import { ended, standing } from "../client/turn.ts";
 import { startOf } from "../surfaces/usage/period.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import {
@@ -644,6 +644,7 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
             }
           : { sandbox: last.state === "running" ? "awake" : "asleep" }),
         ...(last.waiting && { waiting_turn_id: last.id }),
+        turns: told.length,
         last_turn: {
           id: last.id,
           seq: last.seq,
@@ -787,12 +788,19 @@ export const attend: Handler = (url, init) => {
     // Newest first, and a page of them before the one that the request
     // names.
     const id = searchParams.get("turn");
+    // Any can be edited, unless the example says otherwise of one.
+    const shown = standing(turns.get(session.id) ?? []).map(
+      ({ replaceable = true, ...turn }) => ({
+        ...turn,
+        ...(replaceable && { replaceable }),
+      }),
+    );
     if (id) {
-      const turn = turns.get(session.id)?.find((entry) => entry.id === id);
+      const turn = shown.find((entry) => entry.id === id);
       return turn ? Response.json({ turns: [turn] }) : notFound("no such turn");
     }
     const before = Number(searchParams.get("before") ?? Infinity);
-    const page = (turns.get(session.id) ?? [])
+    const page = shown
       .filter((turn) => turn.seq < before)
       .toReversed()
       .slice(0, Number(searchParams.get("limit") ?? 20));

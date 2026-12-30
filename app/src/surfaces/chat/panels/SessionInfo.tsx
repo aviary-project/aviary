@@ -108,9 +108,9 @@ export function SessionInfo() {
             name="session:details"
             title="Details"
             summary={
-              last && (
+              session.turns !== undefined && (
                 <span>
-                  {last.seq} {last.seq === 1 ? "turn" : "turns"}
+                  {session.turns} {session.turns === 1 ? "turn" : "turns"}
                 </span>
               )
             }

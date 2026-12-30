@@ -261,7 +261,7 @@ func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, e
 		return store.Turn{}, err
 	}
 	d.metrics.Accepted(queued)
-	told := events.SessionTold{Turn: id, Seq: turn.Seq, Sender: *in.Sender.Shown()}
+	told := events.SessionTold{Turn: id, Seq: turn.Seq, Replaces: turn.Replaces, Sender: *in.Sender.Shown()}
 	// The turn runs without it: a client that follows the session misses it.
 	if err := d.events.TellSession(ctx, turn.SessionID, told); err != nil {
 		slog.ErrorContext(ctx, "tell the session of a turn", "session", turn.SessionID, "turn", id, "error", err)

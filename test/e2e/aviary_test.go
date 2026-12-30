@@ -192,6 +192,11 @@ func edits(t *testing.T, harness string) {
 	begun := c.run(first)
 	second := c.run("run touch " + file)
 	c.run("say " + unique("third"))
+	for _, turn := range c.listed() {
+		if can := turn.Seq == begun.Seq || tracks(harness); turn.Replaceable != can {
+			t.Errorf("turn %d is replaceable: %t, want %t", turn.Seq, turn.Replaceable, can)
+		}
+	}
 	if tracks(harness) {
 		edited := c.end(c.edit(second.ID, "recall").ID)
 		if edited.State != "completed" || edited.said() != first {
@@ -210,6 +215,10 @@ func edits(t *testing.T, harness string) {
 	}
 	if shown := c.turns(); !slices.Equal(shown, []int{anew.Seq}) {
 		t.Errorf("turns = %v, want %d", shown, anew.Seq)
+	}
+	var session v1.Session
+	if request(t, "GET", "/v1/sessions/"+c.session, "", &session); session.Turns != 1 {
+		t.Errorf("the session has %d turns, want 1", session.Turns)
 	}
 }
 

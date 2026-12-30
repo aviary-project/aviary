@@ -235,6 +235,14 @@
   overflow-y: auto;
 }
 
+/* What goes when an edited message is sent. */
+.takes {
+  min-width: 0;
+  padding: 0 4px;
+  color: var(--ink-3);
+  font: var(--text-small);
+}
+
 /* Why what the person stopped goes on, over the composer if there is one. */
 .refused {
   flex: none;

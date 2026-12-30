@@ -1,13 +1,15 @@
 import { sendFailure, type Sent } from "../../client/a2a.ts";
-import type { Uploaded } from "../../client/api.ts";
+import type { Part } from "../../client/api.ts";
 import type { Store } from "../../platform/platform.ts";
+import type { Shown } from "./files/shown.ts";
 
 export interface Attached {
   key: number;
-  file: File;
+  file: Shown;
   // Ends the upload, which goes on for as long as the server has no room.
   stop: () => void;
-  kept?: Uploaded;
+  // The part of the message that names the file, once the server has it.
+  kept?: Part;
   refused?: string;
 }
 
@@ -124,11 +126,12 @@ export function draftsFor(store: Store) {
           }
         } finally {
           if (--outstanding === 0) sending.delete(name);
-          if (listeners.size === 0) draft.leave();
+          draft.leave();
         }
       },
       leave() {
-        if (outstanding === 0) replace({ ...input, attached: [] });
+        if (outstanding === 0 && listeners.size === 0)
+          replace({ ...input, attached: [] });
       },
     };
     return draft;

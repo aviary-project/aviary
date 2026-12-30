@@ -262,7 +262,8 @@ pub async fn run_turns(runner: &Arc<Runner>, mut orders: mpsc::UnboundedReceiver
 /// `first` does not or the other way, is returned instead of run, since a
 /// harness may read them only when it starts. So is one that begins the
 /// conversation anew once this harness has it, or the other way: a connection
-/// has one session.
+/// has one session. So is one after a failure that the harness told of itself,
+/// unless it still has work or goes back to before that.
 async fn run_harness(
     runner: &Arc<Runner>,
     mut first: Order,
@@ -340,6 +341,7 @@ async fn run_harness(
         })?;
         runner.connected(harness.clone());
         let mut next = Some(first);
+        let mut failed = false;
         loop {
             let mut order = match next.take() {
                 Some(order) => order,
@@ -368,8 +370,16 @@ async fn run_harness(
                 (forgets, goes_on)
             });
             // It can close its output before its exit is noticed, or still be
-            // telling of something after it was given up for a new one.
-            if harness.is_closed() || stop.is_aborted() || goes_on != begun {
+            // telling of something after it was given up for a new one. What
+            // failed the last turn can be that it works no more. Then it goes on
+            // only with its work, and to go back: a new one may give no point to
+            // go back to before its first message.
+            let doubted = failed && !runner.has_activity();
+            if harness.is_closed()
+                || stop.is_aborted()
+                || goes_on != begun
+                || doubted && !matches!(forgets, Forgets::From(..))
+            {
                 left = Some(order);
                 return Ok(());
             }
@@ -410,6 +420,10 @@ async fn run_harness(
                 };
                 match forgot {
                     Ok(()) => {}
+                    Err(failure) if doubted && !failure.cut => {
+                        left = Some(order);
+                        return Ok(());
+                    }
                     // It has everything as it was, and goes on with its work.
                     Err(failure) if failure.reason == REWIND_FAILED => {
                         runner.emit(FAILED, failure.to_json());
@@ -475,6 +489,7 @@ async fn run_harness(
             {
                 runner.refused(false);
             }
+            failed = ended.is_err();
             match ended {
                 Ok(ended) => {
                     let mut spent = std::mem::take(&mut *report.spent.lock().unwrap());
@@ -491,8 +506,7 @@ async fn run_harness(
                 // Rejecting an input or reporting idle with an error
                 // does not end independent work on this connection.
                 Err(failure)
-                    if runner.has_activity()
-                        && !failure.cut
+                    if !failure.cut
                         && failure.reason == "harness_error"
                         && !harness.is_closed() =>
                 {

@@ -53,7 +53,8 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
   turns. A change to the model, instructions, MCP servers or surface
   support waits for active work to finish before restarting the harness.
   After a failed turn the runner restarts the harness and resumes the
-  session, unless background work is active and the harness still runs.
+  session, unless the harness still runs and either background work is active or
+  an edited message takes the failed one's place.
 - **Edited messages.** To let people
   [edit](../reference/extensions/edit/v1.md) more than the first message, a v2
   harness announces a [cursor](https://agentclientprotocol.com/rfds/session-cursors)

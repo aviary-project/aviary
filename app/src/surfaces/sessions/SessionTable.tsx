@@ -188,7 +188,7 @@ function Line({
         )}
       </span>
       <span role="cell" className={table.number}>
-        {turn?.seq.toLocaleString("en-US") ?? "—"}
+        {session.turns?.toLocaleString("en-US") ?? "—"}
       </span>
       <span
         role="cell"

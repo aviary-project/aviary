@@ -31,14 +31,15 @@ import {
   useState,
 } from "react";
 import type { ActionPayload } from "@a2ui/web_core";
-import type { Sent } from "../../client/a2a.ts";
-import { ended } from "../../client/turn.ts";
+import { sendFailure } from "../../client/a2a.ts";
+import { ended, placeOf } from "../../client/turn.ts";
 import {
   agentPath,
   ApiError,
   displayName,
   pageSize,
   type SurfaceRequest,
+  titleOf,
   type Turn,
   waitingTurn,
 } from "../../client/api.ts";
@@ -86,6 +87,15 @@ import { useCalled, useCaller } from "./called.ts";
 import { CalledBy, CallerMark } from "./Caller.tsx";
 import { Composer } from "./Composer.tsx";
 import styles from "./Conversation.module.css";
+import {
+  editable,
+  placeAgain,
+  sendable,
+  takenAgain,
+  takenWith,
+  toSend,
+  useEditing,
+} from "./editing.ts";
 import { useReadying, useSessionEvents } from "./events.ts";
 import { Pictured, Unread } from "./files/Pictured.tsx";
 import {
@@ -110,6 +120,13 @@ import { TurnView } from "./turn/TurnView.tsx";
 // are read are read again whenever a turn ends, so one that is farther is
 // read alone.
 const reach = 5 * pageSize.turns;
+
+// How near the end of the thread the person is taken to be at its end.
+const nearEnd = 40;
+
+// The room for the button at the foot of the thread, which takes the person to
+// what is out of view, and some around it.
+const foot = 60;
 
 // A session: its agent and its title, over what was said in it, the oldest
 // turn first, and under that where the person writes to the agent. It opens
@@ -215,7 +232,8 @@ export function Conversation() {
       const left = scrolled.scrollTop < endedAt.current;
       atEnd.current =
         (atEnd.current && !left) ||
-        scrolled.scrollHeight - scrolled.scrollTop - scrolled.clientHeight < 40;
+        scrolled.scrollHeight - scrolled.scrollTop - scrolled.clientHeight <
+          nearEnd;
       if (atEnd.current) endedAt.current = scrolled.scrollTop;
       const asks = scrolled.querySelector("[data-asks]");
       setAway(
@@ -238,7 +256,7 @@ export function Conversation() {
     const box = article.getBoundingClientRect();
     const frame = scrolled.getBoundingClientRect();
     scrolled.scrollTop += end
-      ? box.bottom - frame.bottom + 20
+      ? box.bottom - frame.bottom + foot
       : box.top - frame.top - 16;
     track(scrolled);
     // It takes the focus, which marks it, only as it is jumped to: a press
@@ -257,7 +275,7 @@ export function Conversation() {
     if (!asks) return;
     const frame = scrolled.getBoundingClientRect();
     scrolled.scrollTop +=
-      asks.getBoundingClientRect().bottom - frame.bottom + 40;
+      asks.getBoundingClientRect().bottom - frame.bottom + foot;
     track(scrolled);
     asks.querySelector<HTMLElement>("button, input")?.focus({
       preventScroll: true,
@@ -407,25 +425,118 @@ export function Conversation() {
       talk.answer(agentAt, id, turn, request, option),
     [talk, agentAt, id],
   );
-  const again = useCallback(
-    async (turn: Turn) => {
+  // Why a message was not sent again. Its turn does not show while the message
+  // is on its way.
+  const [unsent, setUnsent] = useState<{ turn: string; why: string }>();
+  const again = async (turn: Turn) => {
+    setUnsent(undefined);
+    try {
+      // Its stream told that it failed, but not whether the agent can go back.
+      const failed = (await api.turn(id, turn.id)) ?? turn;
+      const message = await toSend(api, id, failed, sendable);
+      const replaces = await placeAgain(api, id, failed, message);
       atEnd.current = true;
-      await talk.send(agentAt, id, sent(turn));
+      await talk.send(agentAt, id, {
+        again: message,
+        ...(replaces && { edit: { replaces, latest: turn.id } }),
+      });
+    } catch (error) {
+      setUnsent({ turn: turn.id, why: sendFailure(error) });
+    }
+  };
+  const attach = (file: File, signal: AbortSignal) =>
+    api.upload(agentAt, file, signal);
+  // An edited message takes the place of its turn and of all after it, once
+  // none of them goes on.
+  const { editing, edit, done } = useEditing(id);
+  const edits = mine && !session.ended_at && shown.every(ended);
+  const edited = shown.some((turn) => turn.id === editing?.turn);
+  const field = useRef<HTMLTextAreaElement>(null);
+  // The keyboard goes back to what had a message edited that is left as it was.
+  const returns = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (editing || !returns.current) return;
+    thread.current
+      ?.querySelector<HTMLElement>(
+        `[data-turn="${returns.current}"] [data-edits]`,
+      )
+      ?.focus({ preventScroll: true });
+    returns.current = undefined;
+  }, [editing]);
+  // All of the editor is in view as it opens, and as it is back with a message
+  // that was refused: once it has its size, and the browser has kept what was
+  // in view in its place.
+  const inView = useCallback(
+    (opened: HTMLElement | null) => {
+      if (!opened) return;
+      atEnd.current = false;
+      const sized = new ResizeObserver(() => {
+        sized.disconnect();
+        const scrolled = thread.current!;
+        const box = opened.getBoundingClientRect();
+        const frame = scrolled.getBoundingClientRect();
+        const above = box.top - frame.top - 16;
+        const under = box.bottom - frame.bottom + 20;
+        // Up from the end by enough to stay there.
+        const end = scrolled.scrollHeight - scrolled.clientHeight;
+        scrolled.scrollTop =
+          above < 0
+            ? Math.min(scrolled.scrollTop + above, end - nearEnd)
+            : scrolled.scrollTop + Math.min(above, Math.max(under, 0));
+        atEnd.current = false;
+        track(scrolled);
+      });
+      sized.observe(opened);
+      return () => sized.disconnect();
     },
-    [talk, agentAt, id],
+    [track],
   );
+  const editor = (turn: Turn) =>
+    mine &&
+    !session.ended_at &&
+    editing?.turn === turn.id && (
+      <div ref={inView}>
+        <Composer
+          draft={editing.draft}
+          agent={agentsName}
+          lead={<Takes turn={turn} shown={shown} working={beside.length > 0} />}
+          onAttach={attach}
+          onCancel={() => {
+            done();
+            returns.current = turn.id;
+          }}
+          onSend={
+            edits
+              ? async (message) => {
+                  atEnd.current = true;
+                  field.current?.focus({ preventScroll: true });
+                  const { message: taken } = await talk.send(agentAt, id, {
+                    ...message,
+                    edit: { replaces: turn, latest: shown.at(-1)!.id },
+                  });
+                  done();
+                  // The title that the first message gave goes with it.
+                  const given = titleOf(turn.message);
+                  if (placeOf(turn) === 1 && session.title === given)
+                    void api.retitle(id, titleOf(taken)).catch(() => {});
+                }
+              : undefined
+          }
+        />
+      </div>
+    );
   // A stream can outlive the screen that sent its message. Keep inputs
   // seen here before the server replaces them with previews.
-  const [edits, setEdits] = useState(() => noEdits(id));
+  const [inputs, setInputs] = useState(() => noInputs(id));
   const known = followed.reduce(
-    keepEdit,
-    edits.session === id ? edits : noEdits(id),
+    keepInput,
+    inputs.session === id ? inputs : noInputs(id),
   );
-  if (known !== edits) setEdits(known);
+  if (known !== inputs) setInputs(known);
   const restore = useCallback(
     (turn: Turn) =>
-      setEdits((saved) =>
-        saved.session === id ? keepEdit(saved, turn) : saved,
+      setInputs((saved) =>
+        saved.session === id ? keepInput(saved, turn) : saved,
       ),
     [id],
   );
@@ -760,14 +871,33 @@ export function Conversation() {
                     readying?.turn === turn.id ? readying.state : undefined
                   }
                   onAgain={
-                    // The newest turn, if it failed or waited too long.
+                    // The newest turn, if it failed or waited too long, and
+                    // no message is edited, which would go with it.
                     mine &&
                     !session.ended_at &&
+                    !edited &&
                     index === shown.length - 1 &&
-                    (turn.state === "failed" || turn.state === "expired")
-                      ? again
+                    (turn.state === "failed" || turn.state === "expired") &&
+                    sendable(turn.message)
+                      ? () => again(turn)
                       : undefined
                   }
+                  takes={
+                    index === shown.length - 1
+                      ? takenAgain(turn, shown, beside.length > 0)
+                      : undefined
+                  }
+                  unsent={unsent?.turn === turn.id ? unsent.why : undefined}
+                  onEdit={
+                    // One at a time, so that nothing that is written goes.
+                    edits &&
+                    !edited &&
+                    turn.replaceable &&
+                    editable(turn.message)
+                      ? edit
+                      : undefined
+                  }
+                  editor={editor(turn)}
                   toSandbox={index === shown.length - 1 ? toSandbox : undefined}
                 />
                 {after(turn)}
@@ -864,13 +994,14 @@ export function Conversation() {
         <Composer
           // What is written to a session stays with the session.
           key={id}
+          ref={field}
           draft={draft}
           agent={agentsName}
           onSend={async (message) => {
             atEnd.current = true;
             await talk.send(agentAt, id, message);
           }}
-          onAttach={(file, signal) => api.upload(agentAt, file, signal)}
+          onAttach={attach}
           onStop={stopping}
           lead={<Servers space={space} session={session} agent={agent} />}
         />
@@ -935,29 +1066,18 @@ function activity(turn: Turn) {
     return inShort(last, "going");
 }
 
-// What the turn's message said, to send it again: its text, and the files
-// that it names.
-function sent({ message }: Turn): Sent {
-  return {
-    text: message.parts.flatMap((part) => part.text ?? []).join("\n"),
-    files: message.parts.flatMap((part) =>
-      part.url === undefined
-        ? []
-        : {
-            url: part.url,
-            name: part.filename ?? "",
-            media_type: part.mediaType,
-          },
-    ),
-  };
+// What goes when a message takes the place of the turn's.
+function Takes(of: { turn: Turn; shown: readonly Turn[]; working: boolean }) {
+  const taken = takenWith(of.turn, of.shown, of.working);
+  return taken && <span className={styles.takes}>{taken}</span>;
 }
 
-function noEdits(session: string) {
+function noInputs(session: string) {
   return { session, models: new Map<string, unknown>() };
 }
 
 // Inputs are immutable once accepted. The provisional turn has no number.
-function keepEdit(saved: ReturnType<typeof noEdits>, turn: Turn) {
+function keepInput(saved: ReturnType<typeof noInputs>, turn: Turn) {
   if (
     !turn.seq ||
     !turn.message.referenceTaskIds?.length ||

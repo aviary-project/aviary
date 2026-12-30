@@ -741,17 +741,14 @@ with queued as (
 select * from queued;
 
 -- name: TurnToReplace :one
--- Tells of the session's turn what decides whether an edited message can take its
--- place, with the session locked, so that none of its turns begins meanwhile. The
--- harness goes back to before the first that it has from this one on, if any.
-select t.seq,
+-- Tells of the session's turn where it is, which is where the first was whose place it
+-- took itself, and what decides whether an edited message can take that place, with the
+-- session locked, so that none of its turns begins meanwhile.
+select coalesce((select e.replaces from edits e where e.session_id = t.session_id and e.seq = t.seq), t.seq)::integer as place,
        exists (select from edits e where e.session_id = t.session_id and t.seq >= e.replaces and t.seq < e.seq) as replaced,
        exists (select from turns u where u.session_id = t.session_id and u.ended_at is null) as busy,
        (select u.id from turns u where u.session_id = t.session_id order by u.seq desc limit 1)::uuid as latest,
-       coalesce((select u.replaceable from turns u
-                 where u.session_id = t.session_id and u.seq >= t.seq and u.started_at is not null
-                   and (u.forgotten_at is null or u.forgotten_after is not null)
-                 order by u.seq limit 1), true)::boolean as replaceable
+       aviary_replaceable(t.session_id, t.seq) as replaceable
 from turns t where t.id = @id and t.session_id = @session_id;
 
 -- name: ReplacedTurns :many
@@ -1210,6 +1207,19 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        t.sender_id, t.cancelled_by, t.record_incomplete,
        t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.outcome_unknown,
        t.record_revision, t.last_output_seq, t.recorded_seq, t.generated_bytes, t.parent_turn_id, t.root_turn_id,
+       case when t.replaces is null then t.seq else (
+           select e.replaces from edits e where e.session_id = t.session_id and e.seq = t.seq
+       ) end::integer as place,
+       (@history and aviary_replaceable(t.session_id, t.seq))::boolean as replaceable,
+       (@history and exists (
+           select from edits e where e.session_id = t.session_id and t.seq >= e.replaces and t.seq < e.seq
+       ))::boolean as replaced,
+       -- How many turns the session has, whose newest this is.
+       case when @history or @task_ids::uuid[] is not null then 0 else t.seq - (
+           select coalesce(sum(upper(run) - lower(run)), 0)
+           from (select unnest(range_agg(int4range(e.replaces, e.seq))) as run
+                 from edits e where e.session_id = t.session_id) as runs
+       ) end::integer as session_turns,
        waiting.id as waiting_turn_id, st.waiting_since as session_waits_since, now()::timestamptz as observed_at,
        (asked.request_seq is not null)::boolean as asks, (asked.surface_id is not null)::boolean as asks_surface,
        coalesce(asked.tool_kind, '')::text as asks_tool_kind, coalesce(asked.title, '')::text as asks_title,

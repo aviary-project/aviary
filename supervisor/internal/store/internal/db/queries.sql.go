@@ -5795,68 +5795,81 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        t.sender_id, t.cancelled_by, t.record_incomplete,
        t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.outcome_unknown,
        t.record_revision, t.last_output_seq, t.recorded_seq, t.generated_bytes, t.parent_turn_id, t.root_turn_id,
+       case when t.replaces is null then t.seq else (
+           select e.replaces from edits e where e.session_id = t.session_id and e.seq = t.seq
+       ) end::integer as place,
+       ($1 and aviary_replaceable(t.session_id, t.seq))::boolean as replaceable,
+       ($1 and exists (
+           select from edits e where e.session_id = t.session_id and t.seq >= e.replaces and t.seq < e.seq
+       ))::boolean as replaced,
+       -- How many turns the session has, whose newest this is.
+       case when $1 or $3::uuid[] is not null then 0 else t.seq - (
+           select coalesce(sum(upper(run) - lower(run)), 0)
+           from (select unnest(range_agg(int4range(e.replaces, e.seq))) as run
+                 from edits e where e.session_id = t.session_id) as runs
+       ) end::integer as session_turns,
        waiting.id as waiting_turn_id, st.waiting_since as session_waits_since, now()::timestamptz as observed_at,
        (asked.request_seq is not null)::boolean as asks, (asked.surface_id is not null)::boolean as asks_surface,
        coalesce(asked.tool_kind, '')::text as asks_tool_kind, coalesce(asked.title, '')::text as asks_title,
        coalesce(asked.description, '')::text as asks_description,
-       case when $1 and (t.ended_at is not null or $3::boolean) then coalesce((
+       case when $1 and (t.ended_at is not null or $4::boolean) then coalesce((
            select i.seq from turn_items i where i.turn_id=t.id and i.item::text = '{"type":"message"}'
            order by i.seq desc limit 1
        ), 0) else 0 end::int as last_message_item,
        -- Distinguish one omitted surface from a collection without a count.
-       array(select i.seq from turn_items i where $3::boolean
+       array(select i.seq from turn_items i where $4::boolean
              and i.turn_id=t.id and i.item::text like '{"id":%,"type":"surface"}'
              order by i.seq desc limit 2)::int[] as result_surfaces,
        case when octet_length(m.message::text) <= 8192 then m.message end::json as message,
        coalesce(octet_length(m.message::text),0)::int as message_bytes, coalesce(m.preview,'')::text as preview,
        coalesce(m.preview_files, false)::boolean as preview_files,
        coalesce(m.surface_task,'')::text as surface_task,
-       case when $3 then coalesce(m.preview_message_id,'') else '' end::text as preview_message_id,
+       case when $4 then coalesce(m.preview_message_id,'') else '' end::text as preview_message_id,
        -- Rebuilding a live record needs every request, including resolved
        -- ones. Leave a large set on the snapshot path.
-       case when $4::int > 0 and t.ended_at is null and t.state <> 'queued' then (
-           select count(*) > $5::int or coalesce(sum(r.bytes),0) > $4
+       case when $5::int > 0 and t.ended_at is null and t.state <> 'queued' then (
+           select count(*) > $6::int or coalesce(sum(r.bytes),0) > $5
            from (select aviary_receipt_size(q) as bytes from turn_requests q
-                 where q.turn_id=t.id limit ($5::int + 1)) r
+                 where q.turn_id=t.id limit ($6::int + 1)) r
        ) else false end::boolean as partial_requests,
        coalesce(sender.kind,'')::text as sender_kind, coalesce(sender.name,'')::text as sender_name,
        coalesce(canceller.kind,'')::text as canceller_kind, coalesce(canceller.name,'')::text as canceller_name,
        parent.session_id as parent_session_id
 from (
-    select page.id, page.session_id, page.seq, page.parent_turn_id, page.root_turn_id, page.depth, page.sender_id, page.state, page.status_changed_at, page.created_at, page.dispatched_at, page.dispatched_awake, page.started_at, page.ended_at, page.waiting_since, page.waited, page.execution_id, page.cancel_requested_at, page.cancelled_by, page.limit_reason, page.limit_message, page.control_deadline, page.stop_control_seq, page.writer_id, page.record_revision, page.record_digest, page.record_incomplete, page.recorded_seq, page.last_output_seq, page.generated_bytes, page.replay_through, page.replay_finished, page.stop_reason, page.failure_reason, page.failure_message, page.failure_data, page.outcome_unknown, page.forgotten_at, page.forgotten_after, page.replaces, page.replaceable, page.total_tokens, page.input_tokens, page.output_tokens, page.thought_tokens, page.cached_read_tokens, page.cached_write_tokens from unnest($6::uuid[]) as listed(session_id)
-    cross join lateral (select id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_id, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, replaces, replaceable, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where turns.session_id = listed.session_id and turns.seq < $7::bigint
+    select page.id, page.session_id, page.seq, page.parent_turn_id, page.root_turn_id, page.depth, page.sender_id, page.state, page.status_changed_at, page.created_at, page.dispatched_at, page.dispatched_awake, page.started_at, page.ended_at, page.waiting_since, page.waited, page.execution_id, page.cancel_requested_at, page.cancelled_by, page.limit_reason, page.limit_message, page.control_deadline, page.stop_control_seq, page.writer_id, page.record_revision, page.record_digest, page.record_incomplete, page.recorded_seq, page.last_output_seq, page.generated_bytes, page.replay_through, page.replay_finished, page.stop_reason, page.failure_reason, page.failure_message, page.failure_data, page.outcome_unknown, page.forgotten_at, page.forgotten_after, page.replaces, page.replaceable, page.total_tokens, page.input_tokens, page.output_tokens, page.thought_tokens, page.cached_read_tokens, page.cached_write_tokens from unnest($7::uuid[]) as listed(session_id)
+    cross join lateral (select id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_id, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, replaces, replaceable, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where turns.session_id = listed.session_id and turns.seq < $8::bigint
                         -- Replaced turns are tasks that were done, and no part of the conversation.
-                        and ($3::boolean or not exists (
+                        and ($4::boolean or not exists (
                             select from edits e where e.session_id = turns.session_id and turns.seq >= e.replaces and turns.seq < e.seq
                         ))
-                        order by turns.seq desc limit $8::int) as page
+                        order by turns.seq desc limit $9::int) as page
     union all
-    select id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_id, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, replaces, replaceable, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where turns.id = any($9::uuid[])
+    select id, session_id, seq, parent_turn_id, root_turn_id, depth, sender_id, state, status_changed_at, created_at, dispatched_at, dispatched_awake, started_at, ended_at, waiting_since, waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message, control_deadline, stop_control_seq, writer_id, record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes, replay_through, replay_finished, stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after, replaces, replaceable, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where turns.id = any($3::uuid[])
 ) t
-left join turns waiting on not $1 and $9::uuid[] is null and waiting.session_id = t.session_id and waiting.ended_at is null
+left join turns waiting on not $1 and $3::uuid[] is null and waiting.session_id = t.session_id and waiting.ended_at is null
     and waiting.state <> 'queued' and waiting.waiting_since is not null
     and waiting.cancel_requested_at is null and waiting.failure_reason is null
 left join lateral (select r.request_seq, r.surface_id, r.tool_kind, r.title, r.description from turn_requests r
                    where r.turn_id = waiting.id and r.resolved_seq is null and r.answered_at is null
                    order by r.request_seq limit 1) asked on true
-left join session_status st on not $1 and $9::uuid[] is null and st.session_id = t.session_id
+left join session_status st on not $1 and $3::uuid[] is null and st.session_id = t.session_id
 left join turn_messages m on $1 and not $10::boolean and m.turn_id = t.id
 left join turns parent on $1 and parent.id = t.parent_turn_id
 left join principals sender on $1 and sender.id = t.sender_id
 left join principals canceller on $1 and t.state = 'cancelled' and canceller.id = t.cancelled_by
-order by array_position($9::uuid[], t.id), t.seq desc
+order by array_position($3::uuid[], t.id), t.seq desc
 `
 
 type ListTurnCardsParams struct {
 	History      bool
 	OmitData     bool
+	TaskIds      []uuid.UUID
 	Tasks        bool
 	RequestBytes int32
 	RequestLimit int32
 	SessionIds   []uuid.UUID
 	Before       int64
 	Count        int32
-	TaskIds      []uuid.UUID
 	OmitInput    bool
 }
 
@@ -5898,6 +5911,10 @@ type ListTurnCardsRow struct {
 	GeneratedBytes    int64
 	ParentTurnID      *uuid.UUID
 	RootTurnID        *uuid.UUID
+	Place             int32
+	Replaceable       bool
+	Replaced          bool
+	SessionTurns      int32
 	WaitingTurnID     *uuid.UUID
 	SessionWaitsSince *time.Time
 	ObservedAt        time.Time
@@ -5929,13 +5946,13 @@ func (q *Queries) ListTurnCards(ctx context.Context, arg ListTurnCardsParams) ([
 	rows, err := q.db.Query(ctx, listTurnCards,
 		arg.History,
 		arg.OmitData,
+		arg.TaskIds,
 		arg.Tasks,
 		arg.RequestBytes,
 		arg.RequestLimit,
 		arg.SessionIds,
 		arg.Before,
 		arg.Count,
-		arg.TaskIds,
 		arg.OmitInput,
 	)
 	if err != nil {
@@ -5983,6 +6000,10 @@ func (q *Queries) ListTurnCards(ctx context.Context, arg ListTurnCardsParams) ([
 			&i.GeneratedBytes,
 			&i.ParentTurnID,
 			&i.RootTurnID,
+			&i.Place,
+			&i.Replaceable,
+			&i.Replaced,
+			&i.SessionTurns,
 			&i.WaitingTurnID,
 			&i.SessionWaitsSince,
 			&i.ObservedAt,
@@ -9162,14 +9183,11 @@ func (q *Queries) TurnSeq(ctx context.Context, arg TurnSeqParams) (int32, error)
 }
 
 const turnToReplace = `-- name: TurnToReplace :one
-select t.seq,
+select coalesce((select e.replaces from edits e where e.session_id = t.session_id and e.seq = t.seq), t.seq)::integer as place,
        exists (select from edits e where e.session_id = t.session_id and t.seq >= e.replaces and t.seq < e.seq) as replaced,
        exists (select from turns u where u.session_id = t.session_id and u.ended_at is null) as busy,
        (select u.id from turns u where u.session_id = t.session_id order by u.seq desc limit 1)::uuid as latest,
-       coalesce((select u.replaceable from turns u
-                 where u.session_id = t.session_id and u.seq >= t.seq and u.started_at is not null
-                   and (u.forgotten_at is null or u.forgotten_after is not null)
-                 order by u.seq limit 1), true)::boolean as replaceable
+       aviary_replaceable(t.session_id, t.seq) as replaceable
 from turns t where t.id = $1 and t.session_id = $2
 `
 
@@ -9179,21 +9197,21 @@ type TurnToReplaceParams struct {
 }
 
 type TurnToReplaceRow struct {
-	Seq         int32
+	Place       int32
 	Replaced    bool
 	Busy        bool
 	Latest      uuid.UUID
 	Replaceable bool
 }
 
-// Tells of the session's turn what decides whether an edited message can take its
-// place, with the session locked, so that none of its turns begins meanwhile. The
-// harness goes back to before the first that it has from this one on, if any.
+// Tells of the session's turn where it is, which is where the first was whose place it
+// took itself, and what decides whether an edited message can take that place, with the
+// session locked, so that none of its turns begins meanwhile.
 func (q *Queries) TurnToReplace(ctx context.Context, arg TurnToReplaceParams) (TurnToReplaceRow, error) {
 	row := q.db.QueryRow(ctx, turnToReplace, arg.ID, arg.SessionID)
 	var i TurnToReplaceRow
 	err := row.Scan(
-		&i.Seq,
+		&i.Place,
 		&i.Replaced,
 		&i.Busy,
 		&i.Latest,

@@ -129,12 +129,33 @@ create index turns_last_dispatch on turns (sender_id, dispatched_awake, dispatch
 create index turns_replacing on turns (session_id, seq) where replaces is not null;
 
 -- The messages that take the place of their session's turns from the number replaces up
--- to their own. One whose turn ended before it started does not: the harness forgot
--- nothing for it.
+-- to their own. One whose turn ended before it started takes only that of turns right
+-- before it that did not start either, as when it is sent again: the harness has none of
+-- them, and forgot nothing for it.
 create view edits as
-    select session_id, seq, replaces from turns
-    where replaces is not null and (started_at is not null or ended_at is null);
+    select session_id, seq,
+           case when started_at is not null or ended_at is null then replaces
+                else greatest(replaces, 1 + coalesce((
+                    select had.seq from turns had
+                    where had.session_id = turns.session_id and had.seq < turns.seq
+                      and (had.started_at is not null or had.outcome_unknown)
+                    order by had.seq desc limit 1), 0)) end as replaces
+    from turns where replaces is not null;
+
+-- Whether the session's harness can go back to before the turn with the number: before the
+-- first that it has from that one on, if it has any.
+-- +goose StatementBegin
+create function aviary_replaceable(session uuid, number integer) returns boolean language sql stable as $$
+    select coalesce((
+        select replaceable from turns
+        where session_id = session and seq >= number and started_at is not null
+          and (forgotten_at is null or forgotten_after is not null)
+        order by seq limit 1
+    ), true)
+$$;
+-- +goose StatementEnd
 
 -- +goose Down
+drop function aviary_replaceable;
 drop view edits;
 drop table turns;

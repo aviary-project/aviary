@@ -74,6 +74,9 @@ func taskOf(ctx context.Context, v *turnView, message json.RawMessage, artifacts
 			return nil, err
 		}
 	}
+	if tellsEdits(ctx) && v.card != nil {
+		task.SetMeta(editExtension, map[string]any{"replaced": v.card.Replaced, "replaceable": v.card.Replaceable})
+	}
 	return task, nil
 }
 

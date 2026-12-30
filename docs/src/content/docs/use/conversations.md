@@ -41,6 +41,16 @@ waits for it. A turn also waits while you have as many sessions at work as
 the installation allows, or while no worker has [room](../operate/capacity.md).
 The app shows below the message what it waits for.
 
+## Edit a message
+
+In the app, the pencil beside one of your messages lets you change it and send
+it again. The agent forgets that message and all that came after it, and
+goes on with the new one, which cannot be undone. Its files stay as they are,
+and its [background work](#background-work) ends.
+
+There is no pencil while a turn runs, or beside a message that the agent's
+[harness](../operate/harness-images.md#the-acp-session) cannot go back to.
+
 ## Long tasks
 
 A turn runs for as long as the agent needs, unless the installation sets a

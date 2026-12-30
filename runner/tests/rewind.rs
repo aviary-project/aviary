@@ -48,6 +48,11 @@ fn session(log: &[Event]) -> &Value {
     &log[0].data["harness_session_id"]
 }
 
+/// Which harness ran the turn.
+fn harness(log: &[Event]) -> &Value {
+    &log[0].data["session_stream"]["harness_id"]
+}
+
 fn failure(log: &[Event]) -> &str {
     assert_eq!(names(log), ["failed"]);
     assert_eq!(ending(log).data["reason"], "rewind_failed");
@@ -261,24 +266,59 @@ async fn a_harness_that_refuses_forgets_nothing() {
 /// The harness goes on then, with the work beside the conversation.
 #[tokio::test]
 async fn a_harness_that_refuses_keeps_its_work() {
+    for last in ["say 3", "fail 3"] {
+        let home = Home::new();
+        let runner = start(with_v2(&home)).await;
+        talk(&runner, 1).await;
+        runner.run(2, &format!("say 2{RUNNING}")).await;
+        let before = runner.run(3, last).await;
+        // It takes the cursor before the second turn no longer.
+        let sessions = home.path().join("workspace/.fake-harness");
+        let file = fs::read_dir(sessions).unwrap().next().unwrap();
+        let file = file.unwrap().path();
+        let stored = fs::read_to_string(&file).unwrap();
+        let cursor = stored.lines().nth(1).unwrap().split_once(' ').unwrap().0;
+        fs::write(&file, stored.replace(cursor, "gone")).unwrap();
+
+        failure(&edit(&runner, 4, "say no", json!([[2, 3]])).await);
+        let log = runner.run(5, "recall").await;
+        assert_eq!(had(&log), &json!([[1, 3]]));
+        assert_eq!(harness(&log), harness(&before));
+    }
+}
+
+/// A message that failed can be sent again and again: a new harness may give no point to go
+/// back to before its first message. Any other gets a new one, as what failed can be the
+/// harness.
+#[tokio::test]
+async fn a_harness_whose_turn_failed_goes_on_to_go_back() {
     let home = Home::new();
     let runner = start(with_v2(&home)).await;
-    talk(&runner, 1).await;
-    runner.run(2, &format!("say 2{RUNNING}")).await;
-    let before = runner.run(3, "say 3").await;
-    // It takes the cursor before the second turn no longer.
-    let sessions = home.path().join("workspace/.fake-harness");
-    let file = fs::read_dir(sessions).unwrap().next().unwrap();
-    let file = file.unwrap().path();
-    let stored = fs::read_to_string(&file).unwrap();
-    let cursor = stored.lines().nth(1).unwrap().split_once(' ').unwrap().0;
-    fs::write(&file, stored.replace(cursor, "gone")).unwrap();
-
-    failure(&edit(&runner, 4, "say no", json!([[2, 3]])).await);
+    let first = runner.run(1, "say 1").await;
+    runner.run(2, "fail this").await;
+    for seq in 3..=4 {
+        let log = edit(&runner, seq, "fail again", json!([[2, seq - 1]])).await;
+        assert_eq!(names(&log), ["started", "failed"]);
+        assert_eq!(ending(&log).data.get("replaceable"), None);
+        assert_eq!(harness(&log), harness(&first));
+    }
     let log = runner.run(5, "recall").await;
-    assert_eq!(had(&log), &json!([[1, 3]]));
-    let harness = |log: &[Event]| log[0].data["session_stream"]["harness_id"].clone();
-    assert_eq!(harness(&log), harness(&before));
+    assert_eq!(said(&log), "say 1\nfail again");
+    assert_ne!(harness(&log), harness(&first));
+}
+
+/// It does not go back either then, whether it says so or exits, and a new one does.
+#[tokio::test]
+async fn a_message_that_broke_the_harness_is_replaced_in_a_new_one() {
+    for failing in ["break this", "spoil this"] {
+        let home = Home::new();
+        let runner = start(with_v2(&home)).await;
+        talk(&runner, 1).await;
+        runner.run(2, failing).await;
+        let log = edit(&runner, 3, "recall", json!([[2, 2]])).await;
+        assert_eq!(said(&log), "say 1", "{failing}");
+        assert_eq!(had(&log), &json!([[1, 1]]));
+    }
 }
 
 /// The Supervisor learns so before anybody tries.

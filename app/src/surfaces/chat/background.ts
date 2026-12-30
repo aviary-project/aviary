@@ -154,7 +154,9 @@ function withResponse(
   all: Beside["followUps"],
   one: Work,
 ): Beside["followUps"] {
-  const turn = one.turn_id!;
+  const turn = one.turn_id;
+  // A message took the place of the turn that it follows.
+  if (!turn) return all;
   const { works, earlier } = all[turn] ?? { works: [], earlier: false };
   const had = works.find(({ id }) => id === one.id);
   if (had?.ended_at) return all;
@@ -242,6 +244,16 @@ export function keepWork(client: QueryClient, session: string, work: Work) {
       ? { ...was, followUps: withResponse(was.followUps, work) }
       : { ...was, work: once([work, ...was.work]) },
   );
+}
+
+// Has the work that ended read again, as a message took the place of turns, or
+// gave it back: it names those that show.
+export function rereadEnded(client: QueryClient, session: string) {
+  client.setQueryData<Beside>(openKey(session), (was = none) => ({
+    ...was,
+    work: was.work.filter((one) => !one.ended_at),
+  }));
+  void client.invalidateQueries({ queryKey: endedKey(session) });
 }
 
 // Each work once, as the first of the list has it: what goes on in the order

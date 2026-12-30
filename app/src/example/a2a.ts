@@ -14,8 +14,15 @@ import {
   type Turn,
   titleOf,
 } from "../client/api.ts";
-import { after, ended, type TurnEvent, unanswered } from "../client/turn.ts";
-import { asks, giveWork, takeWork } from "./background.ts";
+import {
+  after,
+  ended,
+  placeOf,
+  standing,
+  type TurnEvent,
+  unanswered,
+} from "../client/turn.ts";
+import { asks, forgetWork, giveWork, takeWork } from "./background.ts";
 import { changed, happened, inUse } from "./events.ts";
 import { ada, agentOf, id, me, sequence } from "./installation.ts";
 import { wake } from "./sandbox.ts";
@@ -26,13 +33,16 @@ import { work } from "./work.ts";
 const ACTIVITY =
   "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md";
 const A2UI = "https://a2ui.org/a2a-extension/a2ui/v1.0";
+const EDIT =
+  "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/edit/v1.md";
 
 // How long an agent takes between two things that it tells, in
-// milliseconds, and whether its turns are held before they end. A test that
-// needs a turn to last gives it time, or holds it.
+// milliseconds, whether its turns are held before they end, and whether its
+// sandbox starts. A test that needs a turn to last gives it time, or holds it.
 export const pacing = {
   ms: import.meta.env.MODE === "test" ? 0 : 45,
   held: false,
+  starts: true,
 };
 
 // The turns that were told to stop, for each session the turn that runs,
@@ -55,6 +65,7 @@ function track(work: Promise<void>) {
 export async function resetTurns() {
   pacing.ms = 0;
   pacing.held = false;
+  pacing.starts = true;
   while (pending.size) await Promise.all(pending);
   running.clear();
   stopped.clear();
@@ -99,6 +110,7 @@ export function converse(url: URL, init?: RequestInit): Response | null {
         streaming: true,
         extensions: [
           { uri: ACTIVITY },
+          { uri: EDIT },
           ...(agent.a2ui
             ? [{ uri: A2UI, params: { supportedCatalogIds: [CATALOG] } }]
             : []),
@@ -148,12 +160,23 @@ export function converse(url: URL, init?: RequestInit): Response | null {
     const session = sessions.find((s) => s.id === message.contextId);
     if (session && !actsIn(me, session))
       return refused(403, "Only the owner can send messages.");
+    const edit = message.metadata?.[EDIT] as
+      { replaces: string; latest: string } | undefined;
+    const told = (session && turns.get(session.id)) ?? [];
+    const edited = edit && standing(told).find((t) => t.id === edit.replaces);
+    if (edit && (!edited || told.at(-1)!.id !== edit.latest))
+      return refused(400, "the conversation has gone on since you read it");
+    if (edit && !told.every(ended))
+      return refused(400, "the session has an unfinished turn");
+    if (edited?.replaceable === false)
+      return refused(400, "the agent cannot go back to before that message");
     return stream(
       begin(
         { space: agent.space, agent: agent.name },
         message.contextId,
         message,
         ada,
+        edited,
       ),
       init?.signal,
     );
@@ -184,11 +207,17 @@ export function converse(url: URL, init?: RequestInit): Response | null {
   return refused(404, "no such operation");
 }
 
-// Sends the text to the session as another client would, by whom it says,
-// and returns the turn that it begins.
-export function say(session: string, text: string, by: Principal): Turn {
+// Sends the text to the session as another client would, by whom it says, in
+// the place of the edited turn if there is one, and returns the turn that it
+// begins.
+export function say(
+  session: string,
+  text: string,
+  by: Principal,
+  edited?: Turn,
+): Turn {
   const of = sessions.find((other) => other.id === session)!;
-  return begin(of, session, { parts: [{ text }] }, by);
+  return begin(of, session, { parts: [{ text }] }, by, edited);
 }
 
 // Answers what the turn asks with the option, as another client would.
@@ -235,11 +264,19 @@ function task(turn: Turn) {
   };
 }
 
-// Keeps the turn as it is now, and its session as the turn leaves it.
+// Keeps the turn as it is now, and its session as the turn leaves it. One that
+// ended before it started took only the place of others that did.
 function keep(turn: Turn): Turn {
   const session = sessionOf(turn.id);
   const told = turns.get(session.id)!;
-  told[told.findIndex((other) => other.id === turn.id)] = turn;
+  const at = told.findIndex((other) => other.id === turn.id);
+  if (turn.replaces && ended(turn) && !turn.started_at) {
+    const had = told.slice(0, at).findLast((other) => other.started_at);
+    const { replaces, ...rest } = turn;
+    const place = Math.max(replaces, (had?.seq ?? 0) + 1);
+    turn = place < turn.seq ? { ...rest, replaces: place } : rest;
+  }
+  told[at] = turn;
   const newest = told.at(-1)!;
   session.active_at = newest.created_at;
   if (session.background || told.some((other) => other.state === "running"))
@@ -247,6 +284,7 @@ function keep(turn: Turn): Turn {
   else session.sandbox = "asleep";
   const { message: _, items: __, sender: ___, ...last } = newest;
   session.last_turn = last;
+  session.turns = standing(told).length;
   const waiting = told.find((other) => other.waiting && !ended(other));
   if (waiting) session.waiting_turn_id = waiting.id;
   else delete session.waiting_turn_id;
@@ -257,13 +295,15 @@ function keep(turn: Turn): Turn {
 
 // Begins a turn of the session, or of a new one of the agent, with the
 // message that the person sent: its texts, the files that it names, and a
-// button that they pressed on a surface of an earlier turn. It returns the
-// turn, which runs whether or not a stream follows it.
+// button that they pressed on a surface of an earlier turn. It can take the
+// place of an earlier one. It returns the turn, which runs whether or not a
+// stream follows it.
 function begin(
   { space, agent }: Pick<Session, "space" | "agent">,
   context: string | undefined,
   { parts, metadata, referenceTaskIds }: Omit<Message, "messageId" | "role">,
   sender: Principal,
+  edited?: Turn,
 ): Turn {
   let session = sessions.find((other) => other.id === context);
   if (!session) {
@@ -301,10 +341,12 @@ function begin(
       ...(referenceTaskIds?.length && { referenceTaskIds }),
     },
     items: [],
+    ...(edited && { replaces: placeOf(edited) }),
   };
   told.push(turn);
   keep(turn);
-  happened(session.id, "task", { task: turn.id, seq: turn.seq, sender });
+  const { seq, replaces } = turn;
+  happened(session.id, "task", { task: turn.id, seq, replaces, sender });
   // The agent says what it was told, and names the files that it got.
   const text = parts.flatMap((part) => part.text ?? []).join("\n");
   const files = parts.flatMap((part) =>
@@ -518,12 +560,24 @@ async function run(turn: string, said: string, before?: Promise<void>) {
     state: first ? "starting" : "waking",
   });
   await pause(pacing.ms * 6);
+  const starts = pacing.starts && !stopped.has(turn);
   happened(session.id, "sandbox", {
     task: turn,
-    state: stopped.has(turn) ? "ended" : "ready",
+    state: starts ? "ready" : "ended",
   });
+  if (!pacing.starts) {
+    happen(turn, "turn.failed", {
+      execution: "not_granted",
+      reason: "sandbox_failed",
+      message: "no sandbox started",
+    });
+    return tell(turn, null);
+  }
   // The turn tells how much of the sandbox is in use while it runs.
   if (!stopped.has(turn)) happened(session.id, "resources", inUse(session));
+  // The agent goes back to before the message whose place this one takes.
+  if (found(turn)!.replaces && !stopped.has(turn))
+    forgetWork(session, standing(turns.get(session.id)!));
   const steps: [string, TurnEvent["data"]][] = [
     ["turn.started", {}],
     ["thought.delta", { text: "The person wants an answer", begins: true }],

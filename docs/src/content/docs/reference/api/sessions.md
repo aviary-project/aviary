@@ -113,6 +113,7 @@ agents, which the other lists leave out.
   "active_at": "2026-12-01T09:00:01Z",
   "owner": {"id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714", "kind": "person", "name": "ada"},
   "sandbox": "asleep",
+  "turns": 1,
   "last_turn": {
     "id": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70",
     "seq": 1,
@@ -135,7 +136,8 @@ agents, which the other lists leave out.
 | `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are, and `key_revoked` for one of a [key](../../operate/sign-in.md#keys-of-a-space) that was revoked. Empty for a session that a client ended. |
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
-| `last_turn` | The session's newest [turn](#turns), without `sender`, `parent_session`, `message`, `items`, failure data or what the agent forgot. Read the turn for the full failure message. |
+| `turns` | How many [turns](#turns) the session has, without those that were [replaced](../extensions/edit/v1.md). |
+| `last_turn` | The session's newest [turn](#turns), without `replaceable`, `sender`, `parent_session`, `message`, `items`, failure data or what the agent forgot. Read the turn for the full failure message. |
 | `waiting_turn_id` | The ID of the turn that waits for an answer, if any. This can differ from `last_turn.id` when another message has joined the queue. |
 | `waiting_since` | When the session began to wait for an answer, if it is waiting. Further requests leave it unchanged. |
 | `waiting_for` | What the session asks first, if it is waiting. `kind` is `surface` for an answer on a [surface](a2a.md#surfaces), or `approval` for leave to call a tool, with the `tool_kind`, such as `execute` or `edit`, the harness's `title` of the call, such as the command, and the `description` that the agent gives of what the call is for, each cut to 200 characters and only if told. Read the turn or the [background work](#approvals-of-background-work) for the whole request before answering it. |
@@ -320,6 +322,8 @@ its [long values](#long-values) is. For live output, subscribe to the task.
 | Field | |
 | --- | --- |
 | `seq` | The turn's number in its session, from 1. [Replaced](../extensions/edit/v1.md) turns leave gaps. |
+| `replaces` | The number of the first turn that the message [replaced](../extensions/edit/v1.md), with all from there to this one. |
+| `replaceable` | `true` if a message can [replace](../extensions/edit/v1.md) this turn and those after it, once none of them goes on. |
 | `state` | `queued`, `running`, `completed`, `failed`, `cancelled`, or `expired`, for a turn that waited in the queue for too long. |
 | `execution` | [Execution status](#execution) for a turn that is stopping or ended unsuccessfully. |
 | `waiting` | Whether the turn can accept an answer. Only unanswered requests need input. |
@@ -632,7 +636,7 @@ work, and absent before the session's first turn starts.
 | `title`, `description` | The command, or the harness's title and description of a subagent, cut to 300 characters each. |
 | `state` | `running`, `waiting` while a subagent waits for an answer, `ended`, or `unknown`. Unknown work with an `ended_at` was lost with its harness or its sandbox. |
 | `stop_reason` | Why a subagent or a follow-up ended, such as `end_turn` or `cancelled`, if the harness says. Of any work that was lost, `out_of_memory` if the sandbox [ran out of memory](../../operate/troubleshooting.md#turns-fail-with-out_of_memory), `restarted` if someone [restarted it](#sandbox), and `output_limit` if the harness sent [too much at once](../configuration.md#output). |
-| `turn_id`, `turn_seq` | The turn that started the work, if the harness says, or the turn that a follow-up comes after. |
+| `turn_id`, `turn_seq` | The turn that started the work, if the harness says, or the turn that a follow-up comes after. Absent once that turn is [replaced](../extensions/edit/v1.md). |
 | `subagent_id` | The harness's ID of a subagent, by which its messages and the [turn that gave it work](../extensions/activity/v1.md#the-events-of-a-stream) name it. |
 | `terminal_id` | The harness's ID of a command, by which the `content` of the tool call that ran it names it. |
 | `started_at`, `ended_at` | When the harness reported the start and the end of the work. |
@@ -809,6 +813,7 @@ A `task` event has:
 | --- | --- |
 | `task` | The ID of the turn's task. |
 | `seq` | The turn's number in the session. The turns run in this order, which the events can miss when messages come at nearly the same time. |
+| `replaces` | As the [turn](#turns) has it. |
 | `sender` | Who sent the turn's message, in the form of a session's `owner`. |
 
 A `context` event tells how full the context of the session's harness is,

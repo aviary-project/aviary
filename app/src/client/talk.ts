@@ -94,6 +94,7 @@ export class Talk {
       state: "queued",
       created_at: new Date().toISOString(),
       message: { messageId: "", ...messageOf(message) },
+      ...(message.edit && { replaces: message.edit.replaces.seq }),
     });
     const stream = streamed((signal) =>
       this.#a2a.send(agent, { ...message, session }, signal),

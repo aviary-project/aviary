@@ -267,8 +267,9 @@ func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uu
 	return turnFrom(db.Turn(row)), queued, nil
 }
 
-// replaced returns the number of the turn whose place the message takes, with that of all
-// after it. They stay as they are: that they are replaced follows from the new turn.
+// replaced returns the number of the first of the turns whose place the message takes, with
+// that of all after it. They stay as they are: that they are replaced follows from the new
+// turn.
 func replaced(ctx context.Context, queries *db.Queries, session uuid.UUID, in Submission) (int32, error) {
 	turn, err := queries.TurnToReplace(ctx, db.TurnToReplaceParams{ID: in.Replaces, SessionID: session})
 	switch {
@@ -283,7 +284,7 @@ func replaced(ctx context.Context, queries *db.Queries, session uuid.UUID, in Su
 	case !turn.Replaceable:
 		return 0, ErrNotReplaceable
 	}
-	return turn.Seq, nil
+	return turn.Place, nil
 }
 
 // Count the new turn too. Only queued turns occupy a place, so dispatch,
@@ -432,6 +433,8 @@ func (s *Store) Turns(ctx context.Context, sessionID uuid.UUID, before, limit in
 // The turn waiting may be older than a message in the queue.
 type LastTurn struct {
 	Turn
+	// Turns is how many turns the session has, but for those that were replaced.
+	Turns         int
 	WaitingTurnID *uuid.UUID
 	// Asked is what the waiting turn asks first.
 	Asked *Asked
@@ -449,7 +452,7 @@ func (s *Store) LastTurns(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid
 	turns := make(map[uuid.UUID]LastTurn, len(rows))
 	for _, row := range rows {
 		last := LastTurn{
-			Turn: turnFromAt(cardTurn(row), row.ObservedAt), WaitingTurnID: row.WaitingTurnID, SessionWaitsSince: row.SessionWaitsSince,
+			Turn: turnFromAt(cardTurn(row), row.ObservedAt), Turns: int(row.SessionTurns), WaitingTurnID: row.WaitingTurnID, SessionWaitsSince: row.SessionWaitsSince,
 		}
 		if row.Asks {
 			last.Asked = &Asked{Surface: row.AsksSurface, ToolKind: row.AsksToolKind, Title: row.AsksTitle, Description: row.AsksDescription}
@@ -1011,6 +1014,9 @@ func turnFromAt(row db.Turn, at time.Time) Turn {
 		ForgottenAt:      row.ForgottenAt, ForgottenAfter: row.ForgottenAfter,
 	}
 	turn.OutcomeUnknown = row.OutcomeUnknown
+	if row.Replaces != nil {
+		turn.Replaces = int(*row.Replaces)
+	}
 	turn.LastOutputSeq = uint64(row.LastOutputSeq)
 	turn.RecordedSeq, turn.GeneratedBytes = uint64(row.RecordedSeq), row.GeneratedBytes
 	if row.ParentTurnID != nil {

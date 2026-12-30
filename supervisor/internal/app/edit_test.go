@@ -28,7 +28,8 @@ func editing(context string, replaces, latest a2a.TaskID, text string) *a2a.Mess
 func TestEditingAMessage(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	remote := s.remote(s.agent(), a2a.TransportProtocolJSONRPC)
+	agent := s.agent()
+	remote := s.remote(agent, a2a.TransportProtocolJSONRPC)
 	run := func(sent *a2a.Task) [][2]int {
 		t.Helper()
 		given := s.service.TurnWith(t, string(sent.ID))
@@ -44,7 +45,7 @@ func TestEditingAMessage(t *testing.T) {
 		context, tasks = sent.ContextID, append(tasks, sent.ID)
 		run(sent)
 	}
-	shows := func(want ...a2a.TaskID) {
+	shows := func(want ...a2a.TaskID) []v1.Turn {
 		t.Helper()
 		var listed v1.Turns
 		s.request("GET", "/v1/sessions/"+context+"/turns", "", &listed)
@@ -55,6 +56,7 @@ func TestEditingAMessage(t *testing.T) {
 		if !slices.Equal(shown, want) {
 			t.Errorf("turns = %v, want %v", shown, want)
 		}
+		return listed.Turns
 	}
 	refused := func(what string, message *a2a.Message, kind error, code string) {
 		t.Helper()
@@ -64,8 +66,12 @@ func TestEditingAMessage(t *testing.T) {
 		}
 	}
 
+	followed := s.followSession("", context, "")
 	message := editing(context, tasks[1], tasks[2], "message 2, edited")
 	edited := tell(t, remote, message)
+	if told := nextEvent(t, followed).told; told.Task != string(edited.ID) || told.Seq != 4 || told.Replaces != 2 {
+		t.Errorf("the session's stream tells %+v", told)
+	}
 	if edited.ContextID != context {
 		t.Errorf("the edited message has context %s, want %s", edited.ContextID, context)
 	}
@@ -85,10 +91,32 @@ func TestEditingAMessage(t *testing.T) {
 	if err != nil || len(listed.Tasks) != 4 || listed.TotalSize != 4 {
 		t.Errorf("%d tasks of %d, %v", len(listed.Tasks), listed.TotalSize, err)
 	}
-	if replaced := task(t, remote, tasks[1]); replaced.ID != tasks[1] || replaced.Status.State != a2a.TaskStateCompleted {
+	if replaced := task(t, remote, tasks[1]); replaced.ID != tasks[1] || replaced.Status.State != a2a.TaskStateCompleted || replaced.Metadata != nil {
 		t.Errorf("a replaced task = %+v", replaced)
 	}
 	s.refused(http.StatusNotFound, "GET", "/v1/sessions/"+context+"/turns?turn="+string(tasks[1]), "")
+	s.refused(http.StatusNotFound, "GET", "/v1/sessions/"+context+"/turns/"+string(tasks[1])+"/follow-ups", "")
+
+	// Those who ask are told which tasks were replaced, and which a message can replace.
+	asking := s.remote(agent, a2a.TransportProtocolJSONRPC, edit, activity)
+	if listed, err = asking.ListTasks(t.Context(), &a2a.ListTasksRequest{ContextID: context}); err != nil {
+		t.Fatal(err)
+	}
+	for _, listed := range append(listed.Tasks, task(t, asking, tasks[2]), task(t, asking, edited.ID)) {
+		told, _ := listed.Metadata[edit].(map[string]any)
+		replaced := slices.Contains(tasks[1:], listed.ID)
+		if told["replaced"] != replaced || told["replaceable"] != !replaced {
+			t.Errorf("of task %d is told %v", slices.Index(tasks, listed.ID)+1, told)
+		}
+		if record, _ := listed.Metadata[activity].(map[string]any); (record["replaces"] == 2.0) != (listed.ID == edited.ID) {
+			t.Errorf("the record of task %s replaces %v", listed.ID, record["replaces"])
+		}
+	}
+	for _, turn := range shows(tasks[0], edited.ID) {
+		if !turn.Replaceable || (turn.Replaces == 2) != (turn.Seq == 4) {
+			t.Errorf("turn %d is replaceable %t, and replaces %d", turn.Seq, turn.Replaceable, turn.Replaces)
+		}
+	}
 
 	elsewhere := tell(t, remote, saying("", "elsewhere"))
 	run(elsewhere)

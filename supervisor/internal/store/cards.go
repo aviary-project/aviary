@@ -22,8 +22,11 @@ type Card struct {
 	// ended cancelled at someone's request.
 	From, Canceller Principal
 	ParentSession   uuid.UUID
-	Message         json.RawMessage
-	Items           []turnrecord.Item
+	// Replaced reports that an edited message took the turn's place, and Replaceable
+	// that one can.
+	Replaced, Replaceable bool
+	Message               json.RawMessage
+	Items                 []turnrecord.Item
 	// Excerpts tell of the turn's message and failure. Each item has its own.
 	Excerpts                         []v1.Excerpt
 	NextItem, LastMessageItem        int
@@ -35,6 +38,10 @@ type Card struct {
 }
 
 func cardTurn(r db.ListTurnCardsRow) db.Turn {
+	var replaces *int32
+	if r.Place != r.Seq {
+		replaces = &r.Place
+	}
 	return db.Turn{
 		ID: r.ID, SessionID: r.SessionID, Seq: r.Seq, State: r.State, CreatedAt: r.CreatedAt,
 		StatusChangedAt: r.StatusChangedAt, DispatchedAt: r.DispatchedAt, StartedAt: r.StartedAt,
@@ -46,7 +53,7 @@ func cardTurn(r db.ListTurnCardsRow) db.Turn {
 		RecordIncomplete: r.RecordIncomplete, ForgottenAt: r.ForgottenAt, ForgottenAfter: r.ForgottenAfter, ControlDeadline: r.ControlDeadline,
 		ExecutionID: r.ExecutionID, OutcomeUnknown: r.OutcomeUnknown,
 		LastOutputSeq: r.LastOutputSeq, RecordedSeq: r.RecordedSeq, GeneratedBytes: r.GeneratedBytes,
-		ParentTurnID: r.ParentTurnID, RootTurnID: r.RootTurnID,
+		ParentTurnID: r.ParentTurnID, RootTurnID: r.RootTurnID, Replaces: replaces,
 	}
 }
 
@@ -116,6 +123,7 @@ func cardsFrom(rows []db.ListTurnCardsRow) []Card {
 		if row.ParentSessionID != nil {
 			c.ParentSession = *row.ParentSessionID
 		}
+		c.Replaced, c.Replaceable = row.Replaced, row.Replaceable && !row.Replaced
 		c.Revision = row.RecordRevision
 		c.LastMessageItem = int(row.LastMessageItem)
 		if len(row.ResultSurfaces) > 0 {

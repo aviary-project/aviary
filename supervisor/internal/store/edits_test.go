@@ -23,7 +23,8 @@ type conversation struct {
 	has, snapshot []int
 }
 
-// conversation returns one with as many turns.
+// conversation returns one with as many turns, or with its first message in the queue if
+// that is 0.
 func (s supervisor) conversation(turns int) *conversation {
 	s.t.Helper()
 	session, first, _, err := s.CreateSession(ctx, s.agentOf("opencode").ID, uuid.New(), nil, 0, nil, store.Admin.ID)
@@ -31,6 +32,9 @@ func (s supervisor) conversation(turns int) *conversation {
 		s.t.Fatal(err)
 	}
 	c := &conversation{supervisor: s, session: session.ID, turns: []store.Turn{first}}
+	if turns == 0 {
+		return c
+	}
 	c.run(first)
 	for range turns - 1 {
 		c.say()
@@ -135,6 +139,25 @@ func (c *conversation) shown() []int {
 	return shown
 }
 
+// editable checks which of the shown turns the list of turns says that a message can take
+// the place of.
+func (c *conversation) editable(want ...int) {
+	c.t.Helper()
+	cards, err := c.Cards(ctx, c.session, 1<<30, 100, nil)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	var got []int
+	for _, card := range slices.Backward(cards) {
+		if card.Replaceable {
+			got = append(got, card.Seq)
+		}
+	}
+	if !slices.Equal(got, want) {
+		c.t.Errorf("editable = %v, want %v", got, want)
+	}
+}
+
 func (c *conversation) shows(want ...int) {
 	c.t.Helper()
 	if got := c.shown(); !slices.Equal(got, want) {
@@ -157,6 +180,17 @@ func TestEditedMessage(t *testing.T) {
 	c.shows(1, 8)
 	c.edit(1)
 	c.shows(9)
+	if last, err := c.LastTurns(ctx, []uuid.UUID{c.session}); err != nil || last[c.session].Seq != 9 || last[c.session].Turns != 1 {
+		t.Errorf("the session's newest turn = %+v, %v", last[c.session], err)
+	}
+	// A message that edits another that did is where that one is.
+	var places []int
+	for _, turn := range c.turns {
+		places = append(places, turn.Replaces)
+	}
+	if want := []int{0, 0, 0, 2, 0, 5, 5, 2, 1}; !slices.Equal(places, want) {
+		t.Errorf("places = %v, want %v", places, want)
+	}
 
 	// The others are still tasks that were done, and no turns of the conversation.
 	page, err := c.History(ctx, c.session, store.HistoryQuery{Before: 3, Limit: 1})
@@ -240,6 +274,50 @@ func TestEditedMessageThatDoesNotStart(t *testing.T) {
 	}
 }
 
+// A message that is sent again and again before it starts takes the place of the tries
+// before it, and never that of a turn that the harness has.
+func TestMessageSentAgainThatDoesNotStart(t *testing.T) {
+	t.Parallel()
+	c := open(t).conversation(0)
+	// The turn is to take the place of those from one on, and took that from another on.
+	again := func(replaces, from, took int) {
+		t.Helper()
+		turn, err := c.send(replaces)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if turn.Replaces != from {
+			t.Errorf("turn %d is to replace from %d on, want %d", turn.Seq, turn.Replaces, from)
+		}
+		c.cancel(turn)
+		if last, err := c.LastTurns(ctx, []uuid.UUID{c.session}); err != nil || last[c.session].Replaces != took {
+			t.Errorf("turn %d replaced from %d on, %v, want %d", turn.Seq, last[c.session].Replaces, err, took)
+		}
+	}
+	// The first message of the session, which is the first however often it is sent.
+	c.cancel(c.of(1))
+	again(1, 1, 1)
+	c.shows(2)
+	again(2, 1, 1)
+	c.shows(3)
+	c.edit(3)
+	c.shows(4)
+	c.say()
+	// One in the place of turns that the harness has.
+	again(4, 1, 0)
+	c.shows(4, 5, 6)
+	again(4, 1, 6)
+	c.shows(4, 5, 7)
+	// Edited itself, it is where it is shown.
+	again(7, 6, 6)
+	c.shows(4, 5, 8)
+	if last, err := c.LastTurns(ctx, []uuid.UUID{c.session}); err != nil || last[c.session].Turns != 3 {
+		t.Errorf("the session has %d turns, %v, want 3", last[c.session].Turns, err)
+	}
+	c.edit(5)
+	c.shows(4, 9)
+}
+
 // The harness can have gone back though nobody recorded that the turn started. Then the
 // agent has forgotten turns that are shown again.
 func TestEditedMessageWhoseStartIsNotRecorded(t *testing.T) {
@@ -253,10 +331,18 @@ func TestEditedMessageWhoseStartIsNotRecorded(t *testing.T) {
 	c.authorize(turn.ID)
 	c.end(turn.ID, store.Outcome{Unknown: true, Failure: store.Failure{Reason: store.FailureStartup}})
 	c.has = []int{1}
+	// It stays, unlike those that surely did not start.
+	for _, replaces := range []int{2, 5} {
+		if turn, err = c.send(replaces); err != nil {
+			t.Fatal(err)
+		}
+		c.cancel(turn)
+	}
+	c.shows(1, 2, 3, 4, 6)
 	c.say()
-	c.shows(1, 2, 3, 4, 5)
+	c.shows(1, 2, 3, 4, 6, 7)
 	c.edit(3)
-	c.shows(1, 2, 6)
+	c.shows(1, 2, 8)
 }
 
 func TestMessageThatCannotBeEdited(t *testing.T) {
@@ -284,7 +370,9 @@ func TestMessageThatCannotBeEdited(t *testing.T) {
 	refused("while a turn is queued", c.of(2).ID, next.ID, store.ErrSessionBusy)
 	c.start(next)
 	refused("while a turn runs", c.of(2).ID, next.ID, store.ErrSessionBusy)
+	c.editable(1, 2, 4, 5)
 	c.end(next.ID, store.Outcome{StopReason: "end_turn", Fixed: true})
+	c.editable(1, 2, 4)
 	refused("before which the harness cannot go back", next.ID, next.ID, store.ErrNotReplaceable)
 
 	// One that the harness never got leaves that to the next that it did get.
@@ -300,9 +388,12 @@ func TestMessageThatCannotBeEdited(t *testing.T) {
 	c.start(last)
 	c.end(last.ID, store.Outcome{Failure: store.Failure{Reason: store.FailureHarness}, Fixed: true})
 	refused("that is one with a later turn", unstarted.ID, last.ID, store.ErrNotReplaceable)
+	c.shows(1, 2, 4, 5, 6, 7)
+	c.editable(1, 2, 4)
 	// The harness has neither after a crash, and could go back to before an earlier one all along.
 	c.has = c.has[:2]
 	c.say()
+	c.editable(1, 2, 4, 5, 6, 7, 8)
 	c.edit(5)
 	c.edit(4)
 	c.shows(1, 2, 10)

@@ -43,6 +43,8 @@
 //!   sleep <ms>         waits, unless the turn is cancelled
 //!   deaf               ignores cancellation for the rest of the turn
 //!   fail <text>        fails the prompt with the text as the error
+//!   break <text>       does so, and refuses all that comes after
+//!   spoil <text>       does so, and exits at what comes next
 //!   env <name>         says the value of the environment variable
 //!   write <path>       writes a file at the path, and says "wrote" or why not
 //!   pid1               says the name of the process with the ID 1
@@ -123,6 +125,7 @@ fn main() {
         notices: false,
         v2: false,
         rewinds: false,
+        broken: None,
         cursor: String::new(),
         refused_stop: false,
         turns: 0,
@@ -158,6 +161,8 @@ struct Harness {
     v2: bool,
     /// Whether the client takes that the harness goes back to a cursor.
     rewinds: bool,
+    /// Whether it exits at what comes next, once it works no more.
+    broken: Option<bool>,
     /// The cursor before the current prompt.
     cursor: String,
     refused_stop: bool,
@@ -398,6 +403,8 @@ impl Harness {
         let id = &message["id"];
         let params = &message["params"];
         match message["method"].as_str() {
+            Some(_) if self.broken == Some(true) => process::exit(1),
+            Some(_) if self.broken.is_some() => refuse(id, "works no more"),
             Some("initialize") => {
                 if !std::mem::replace(&mut self.initialized, true) {
                     thread::sleep(pause("FAKE_HARNESS_START_MS"));
@@ -1004,6 +1011,10 @@ impl Harness {
                 }
                 "deaf" => self.deaf = true,
                 "fail" => return Ending::Failed(rest.to_owned()),
+                "break" | "spoil" => {
+                    self.broken = Some(word == "spoil");
+                    return Ending::Failed(rest.to_owned());
+                }
                 "env" => self.say(
                     session,
                     &env::var(rest).unwrap_or_else(|_| "not set".to_owned()),

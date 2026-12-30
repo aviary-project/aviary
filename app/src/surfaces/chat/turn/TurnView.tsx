@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { CornerDownRight } from "lucide-react";
+import { CornerDownRight, Pencil } from "lucide-react";
 import { Fragment, memo, useMemo, useState } from "react";
 import type { ActionPayload } from "@a2ui/web_core";
 import type { ReactNode } from "react";
@@ -18,6 +18,7 @@ import { useApi } from "../../../shell/queries.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Prose } from "../../../ui/Prose.tsx";
+import { Tooltip } from "../../../ui/Tooltip.tsx";
 import { dayAndTime } from "../../../ui/when.ts";
 import { type FollowUps, goingOn } from "../background.ts";
 import { Carried } from "../files/Carried.tsx";
@@ -71,6 +72,10 @@ export const TurnView = memo(function TurnView({
   onAct,
   onReply,
   onAgain,
+  takes,
+  unsent,
+  onEdit,
+  editor,
   reviewed = false,
   onReview,
   toSandbox,
@@ -109,7 +114,13 @@ export const TurnView = memo(function TurnView({
     text: string,
     data?: Record<string, unknown>,
   ) => Promise<void>;
-  onAgain?: (turn: Turn) => Promise<void>;
+  onAgain?: () => Promise<void>;
+  // What goes as the message is sent again, and why it was not.
+  takes?: string;
+  unsent?: string;
+  // Has the person edit the message, and where they do, in its place.
+  onEdit?: (turn: Turn) => Promise<void>;
+  editor?: ReactNode;
   reviewed?: boolean;
   onReview?: (turn: string) => void;
   // The agent whose sandbox the person can change.
@@ -286,58 +297,62 @@ export const TurnView = memo(function TurnView({
   );
   return (
     <article className={styles.turn} data-turn={turn.id}>
-      <div
-        className={styles.sent}
-        data-queued={turn.state === "queued" || undefined}
-      >
-        {!mine && turn.sender && (
-          <span className={styles.from}>{turn.sender.name}</span>
-        )}
-        {files.length > 0 && <Carried files={files} />}
-        {text && (
-          <div
-            className={styles.bubble}
-            data-preview={cutsInput(turn) || undefined}
-          >
-            {text}
-          </div>
-        )}
-        {input}
-        {turn.state === "queued" &&
-          (next && turn.seq > 0 && !readying ? (
-            <Queued session={session} turn={turn.id}>
-              {cancel}
-            </Queued>
-          ) : (
-            <span className={styles.under}>
-              <Dot
-                state={readying ? "running" : "queued"}
-                silent={!!readying}
-              />
-              {/* The server has not told the turn of the message yet, or its
-                sandbox is readied for it, or it waits for the turn before. */}
-              {turn.seq === 0
-                ? "Sending"
-                : readying === "starting"
-                  ? "Starting a sandbox"
-                  : readying === "waking"
-                    ? "Waking the sandbox"
-                    : "Queued"}
-              {cancel}
-            </span>
-          ))}
-        {turn.state !== "queued" && (
-          <p className={styles.meta}>
-            {turn.seq > 0 && <span>#{turn.seq}</span>}
-            {turn.created_at && (
-              <time dateTime={turn.created_at}>
-                {dayAndTime(turn.created_at)}
-              </time>
-            )}
-            {text && <CopyAnswer answer={text} what="request" />}
-          </p>
-        )}
-      </div>
+      {editor || (
+        <div
+          className={styles.sent}
+          data-queued={turn.state === "queued" || undefined}
+        >
+          {!mine && turn.sender && (
+            <span className={styles.from}>{turn.sender.name}</span>
+          )}
+          {files.length > 0 && <Carried files={files} />}
+          {text && (
+            <div
+              className={styles.bubble}
+              data-preview={cutsInput(turn) || undefined}
+            >
+              {text}
+            </div>
+          )}
+          {input}
+          {turn.state === "queued" &&
+            (next && turn.seq > 0 && !readying ? (
+              <Queued session={session} turn={turn.id}>
+                {cancel}
+              </Queued>
+            ) : (
+              <span className={styles.under}>
+                <Dot
+                  state={readying ? "running" : "queued"}
+                  silent={!!readying}
+                />
+                {/* The server has not told the turn of the message yet, or
+                  its sandbox is readied for it, or it waits for the turn
+                  before. */}
+                {turn.seq === 0
+                  ? "Sending"
+                  : readying === "starting"
+                    ? "Starting a sandbox"
+                    : readying === "waking"
+                      ? "Waking the sandbox"
+                      : "Queued"}
+                {cancel}
+              </span>
+            ))}
+          {turn.state !== "queued" && (
+            <p className={styles.meta}>
+              {turn.seq > 0 && <span>#{turn.seq}</span>}
+              {turn.created_at && (
+                <time dateTime={turn.created_at}>
+                  {dayAndTime(turn.created_at)}
+                </time>
+              )}
+              {text && <CopyAnswer answer={text} what="request" />}
+              {onEdit && <Edit onEdit={() => onEdit(turn)} />}
+            </p>
+          )}
+        </div>
+      )}
       <div className={styles.answer}>
         {pending && (
           <div className={styles.state}>
@@ -376,7 +391,7 @@ export const TurnView = memo(function TurnView({
           bird={bird}
           stoppedBy={stoppedBy}
           answers={onAnswer !== undefined}
-          onAgain={cutsInput(turn) ? undefined : onAgain}
+          again={<Again onAgain={onAgain} takes={takes} unsent={unsent} />}
           toSandbox={toSandbox}
         />
         {!goesOn &&
@@ -417,14 +432,14 @@ function Outcome({
   bird,
   stoppedBy,
   answers,
-  onAgain,
+  again,
   toSandbox,
 }: {
   turn: Turn;
   bird: string;
   stoppedBy?: string;
   answers: boolean;
-  onAgain?: (turn: Turn) => Promise<void>;
+  again: ReactNode;
   toSandbox?: string;
 }) {
   const notice = [
@@ -469,9 +484,7 @@ function Outcome({
               </>
             )}
           </span>
-          {turn.execution !== "unknown" && (
-            <Again turn={turn} onAgain={onAgain} />
-          )}
+          {turn.execution !== "unknown" && again}
         </p>
       )}
       {turn.state === "cancelled" && (
@@ -483,9 +496,7 @@ function Outcome({
       {turn.state === "expired" && (
         <p className={styles.state}>
           Timed out in the queue
-          {turn.execution !== "unknown" && (
-            <Again turn={turn} onAgain={onAgain} />
-          )}
+          {turn.execution !== "unknown" && again}
         </p>
       )}
       {/* The sandbox went back to where the turn asked a person. */}
@@ -512,33 +523,59 @@ const executionNotice: Partial<Record<NonNullable<Turn["execution"]>, string>> =
     quarantined: "It may still be running",
   };
 
+// A long message is read whole before the person edits it.
+function Edit({ onEdit }: { onEdit: () => Promise<void> }) {
+  const [reading, setReading] = useState(false);
+  const [notice, setNotice] = useState<string>();
+  return (
+    <>
+      <Tooltip label="Edit the request">
+        <button
+          type="button"
+          className={styles.act}
+          data-edits
+          disabled={reading}
+          onClick={() => {
+            setReading(true);
+            setNotice(undefined);
+            onEdit()
+              .catch((error: unknown) => setNotice(sendFailure(error)))
+              .finally(() => setReading(false));
+          }}
+        >
+          <Icon glyph={Pencil} size={14} />
+        </button>
+      </Tooltip>
+      {notice && <span className={styles.refused}>{notice}</span>}
+    </>
+  );
+}
+
 function Again({
-  turn,
   onAgain,
+  takes,
+  unsent,
 }: {
-  turn: Turn;
-  onAgain?: (turn: Turn) => Promise<void>;
+  onAgain?: () => Promise<void>;
+  takes?: string;
+  unsent?: string;
 }) {
   const [sending, setSending] = useState(false);
-  const [notice, setNotice] = useState<string>();
-  // Keep the result while the provisional turn hides the button.
   if (!onAgain) return null;
   return (
     <>
+      {takes && <span className={styles.takes}>{takes}</span>}
       <button
         type="button"
         disabled={sending}
         onClick={() => {
           setSending(true);
-          setNotice(undefined);
-          onAgain(turn)
-            .catch((error: unknown) => setNotice(sendFailure(error)))
-            .finally(() => setSending(false));
+          void onAgain().finally(() => setSending(false));
         }}
       >
         Send again
       </button>
-      {notice && <span className={styles.refused}>{notice}</span>}
+      {unsent && <span className={styles.refused}>{unsent}</span>}
     </>
   );
 }

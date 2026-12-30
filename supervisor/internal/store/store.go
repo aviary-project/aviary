@@ -438,6 +438,10 @@ type Turn struct {
 	// uuid.Nil if none did.
 	CancelledBy      uuid.UUID
 	RecordIncomplete bool
+	// Replaces is the number of the first of the turns whose place the turn's message
+	// takes, up to the turn itself, or 0. Lists of turns tell what it took: if the turn
+	// ended before it started, only the place of others that did not start either.
+	Replaces int
 	// ForgottenAt is when the Supervisor learned that the agent no longer
 	// remembers the turn, as after the session's sandbox went back to an
 	// earlier snapshot. ForgottenAfter is the turn's approval request up to

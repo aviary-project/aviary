@@ -345,3 +345,19 @@ export function after(
 export function ended(turn: Turn): boolean {
   return turn.state !== "queued" && turn.state !== "running";
 }
+
+// Where in its session the turn's message is: at its own number, or, of one
+// that was edited, at that of the first turn whose place it took.
+export const placeOf = ({ replaces, seq }: Turn): number => replaces ?? seq;
+
+// The turns without those whose place edited messages took. The turn of a
+// message that is on its way has no number, and comes after all of them.
+export function standing(turns: readonly Turn[]): Turn[] {
+  const edits = turns.filter((turn) => placeOf(turn) !== turn.seq);
+  return turns.filter(
+    ({ seq }) =>
+      !edits.some(
+        (edit) => seq >= placeOf(edit) && seq < (edit.seq || Infinity),
+      ),
+  );
+}

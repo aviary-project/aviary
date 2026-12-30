@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2asrv"
 	"github.com/google/uuid"
 )
 
@@ -17,6 +18,13 @@ const editExtension = "https://github.com/baleian/aviary/blob/main/docs/src/cont
 var editSupport = a2a.AgentExtension{
 	URI:         editExtension,
 	Description: "Takes a message in place of an earlier one of its context: the agent forgets that one and what came after it.",
+}
+
+// tellsEdits reports whether the caller of the request asks for the extension, which tells
+// of each task whether an edited message took its place, or can.
+func tellsEdits(ctx context.Context) bool {
+	extensions, found := a2asrv.ExtensionsFrom(ctx)
+	return found && extensions.Requested(&editSupport)
 }
 
 // replacedBy returns the first turn of the session whose place the message takes and the

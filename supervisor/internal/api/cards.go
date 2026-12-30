@@ -57,6 +57,7 @@ func (a *api) turnPage(w http.ResponseWriter, r *http.Request, session uuid.UUID
 	shown := make([]v1.Turn, len(cards))
 	for i, c := range cards {
 		t := turnShown(c.Turn)
+		t.Replaceable = c.Replaceable
 		t.ForgottenAt = c.ForgottenAt
 		if c.ForgottenAfter != nil {
 			t.ForgottenAfter = *c.ForgottenAfter

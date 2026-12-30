@@ -16,7 +16,7 @@ import {
 } from "@a2a-js/sdk/client";
 import { SHOWN } from "../a2ui/shown.ts";
 import type { Fetch } from "../platform/platform.ts";
-import type { Message, Part, SurfaceRequest, Turn, Uploaded } from "./api.ts";
+import type { Message, Part, SurfaceRequest, Turn } from "./api.ts";
 import { events, turnPath } from "./api.ts";
 import { cutsInput, fieldOf, addressed } from "./bodies.ts";
 import { ended, type TurnEvent } from "./turn.ts";
@@ -34,16 +34,33 @@ const ACTIVITY =
 const STRUCTURED_INPUT =
   "https://github.com/a2aproject/experimental-ext-structured-input/tree/main/v1";
 
+// The extension with which a message takes the place of an earlier one of its
+// session, and of all after that.
+const EDIT =
+  "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/edit/v1.md";
+
 // The media type of a part that carries A2UI messages.
 const A2UI = "application/a2ui+json";
 
-// What a person sends an agent: a text, files that were uploaded for the
-// agent or that a message of the session named, or both. act is a button
-// that they pressed on a surface of an earlier turn.
-export interface Sent {
+// What a person sends an agent: what they wrote, or a message of the session
+// again as it was. With edit it takes the place of an earlier one.
+export type Sent = (Written | { again: Message }) & { edit?: Edit };
+
+// A text, files that were uploaded for the agent or that a message of the
+// session has, or both. act is a button that they pressed on a surface of an
+// earlier turn.
+interface Written {
   text: string;
-  files?: Pick<Uploaded, "url" | "name" | "media_type">[];
+  files?: Part[];
   act?: Acted;
+}
+
+// The turn whose place a message takes, with all after it, and the last turn
+// that the person knows of: the server refuses the message if there is a later
+// one.
+interface Edit {
+  replaces: Pick<Turn, "id" | "seq">;
+  latest: string;
 }
 
 // A person's action on a surface: the button's action as A2UI gives it, on
@@ -64,20 +81,35 @@ export interface SurfaceReply {
 
 // The message, as a turn has the one that began it. Every message says that
 // the app shows the surfaces that agents draw.
-export function messageOf({
-  text,
-  files = [],
-  act,
-}: Sent): Omit<Message, "messageId"> {
+export function messageOf(sent: Sent): Omit<Message, "messageId"> {
+  const { parts, metadata, referenceTaskIds } =
+    "again" in sent ? sent.again : written(sent);
+  // What the message was sent in place of before is over.
+  const { [EDIT]: _, ...kept } = metadata ?? {};
+  const { edit } = sent;
   return {
     role: "ROLE_USER",
+    parts,
+    metadata: {
+      ...SHOWN,
+      ...kept,
+      ...(edit && {
+        [EDIT]: { replaces: edit.replaces.id, latest: edit.latest },
+      }),
+    },
+    ...(referenceTaskIds && { referenceTaskIds }),
+  };
+}
+
+// The turn whose place the message was to take, by its ID, if it was edited.
+export const editedIn = ({ metadata }: Message) =>
+  (metadata?.[EDIT] as { replaces?: string } | undefined)?.replaces;
+
+function written({ text, files = [], act }: Written) {
+  return {
     parts: [
       ...(text ? [{ text }] : []),
-      ...files.map((file) => ({
-        url: file.url,
-        filename: file.name,
-        ...(file.media_type && { mediaType: file.media_type }),
-      })),
+      ...files,
       ...(act ? [{ data: [actionOf(act)], mediaType: A2UI }] : []),
     ],
     metadata: metadataOf(act),

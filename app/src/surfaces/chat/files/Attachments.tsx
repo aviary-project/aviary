@@ -1,10 +1,9 @@
 import { Paperclip, X } from "lucide-react";
-import { useMemo, useRef } from "react";
+import { useRef } from "react";
 import { IconButton } from "../../../ui/IconButton.tsx";
 import styles from "./Attachments.module.css";
 import type { Attached } from "../drafts.ts";
 import { FileCard } from "./FileCard.tsx";
-import { chosen } from "./shown.ts";
 import { useViewer } from "./useViewer.tsx";
 
 // The files that are attached to a message, over what is written: a card
@@ -17,28 +16,22 @@ export function Attachments({
   attached: Attached[];
   onRemove: (one: Attached) => void;
 }) {
-  const shown = useMemo(
-    () => attached.map(({ key, file }) => chosen(key, file)),
-    [attached],
-  );
   const [open, viewer] = useViewer(
-    shown.filter((file) => file.kind.view),
+    attached.flatMap(({ file }) => (file.kind.view ? file : [])),
     { saves: false },
   );
   return (
     <>
       {attached.length > 0 && (
         <ul className={styles.attached} aria-label="Attached">
-          {attached.map((one, index) => (
+          {attached.map((one) => (
             <li key={one.key}>
               <FileCard
-                file={shown[index]!}
+                file={one.file}
                 busy={!one.kept && !one.refused}
                 note={one.refused ?? (one.kept ? undefined : "Uploading")}
                 wrong={one.refused !== undefined}
-                onOpen={
-                  shown[index]!.kind.view && (() => open(shown[index]!.key))
-                }
+                onOpen={one.file.kind.view && (() => open(one.file.key))}
               >
                 <IconButton
                   label={`Remove ${one.file.name}`}
