@@ -459,6 +459,12 @@ func (t Turn) Delegate() Delegation {
 	return Delegation{Parent: t.ID, Root: root}
 }
 
+// Unready reports whether the turn failed before the harness was ready for its message. One
+// that could not go back is, and goes on as it was.
+func (t Turn) Unready() bool {
+	return t.State == TurnFailed && t.StartedAt == nil && (t.Failure == nil || t.Failure.Reason != FailureRewind)
+}
+
 // Failure describes why a turn failed.
 type Failure struct {
 	// Reason is one of the Failure constants.

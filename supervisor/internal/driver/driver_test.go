@@ -2240,6 +2240,7 @@ func TestTheRunnerIsToldTheReplacedTurns(t *testing.T) {
 	var turns []store.Turn
 	// run runs a message in place of the turn and those after it, or after them all, and
 	// returns what its runner is told. The harness has the turns up to had by then.
+	var name string
 	run := func(replaces uuid.UUID, had int, end map[string]any) [][2]int {
 		t.Helper()
 		in := store.Submission{SessionID: session.ID, Message: sent("hello"), Sender: store.Principal{ID: session.Owner}, AgentID: session.AgentID, Replaces: replaces}
@@ -2252,6 +2253,7 @@ func TestTheRunnerIsToldTheReplacedTurns(t *testing.T) {
 		}
 		session.ID, turns = turn.SessionID, append(turns, turn)
 		given := i.service.TurnWith(t, turn.ID.String())
+		name = given.Sandbox
 		if end["reason"] != "rewind_failed" {
 			given.Tell("started", map[string]any{"harness_session_id": "s-1", "before": map[string]any{"turns": [][2]int{{1, had}}}})
 		}
@@ -2290,6 +2292,9 @@ func TestTheRunnerIsToldTheReplacedTurns(t *testing.T) {
 	}
 	if replaced := run(uuid.Nil, 1, ends); !slices.Equal(replaced, [][2]int{{2, 5}}) {
 		t.Errorf("the message after it is told that %v are replaced", replaced)
+	}
+	if woken := i.service.Woken(name); woken != 1 {
+		t.Errorf("the sandbox woke %d times, although it could take every message", woken)
 	}
 }
 

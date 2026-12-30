@@ -197,7 +197,7 @@ func (m *Metrics) Ended(in store.SandboxName, turn store.Turn) {
 		reason = turn.Failure.Reason
 	}
 	m.ended.WithLabelValues(turn.State, reason).Inc()
-	if turn.State == store.TurnFailed && turn.StartedAt == nil {
+	if turn.Unready() {
 		m.sandboxes.begin(in)
 		m.sandboxes.failed.WithLabelValues(in.Space, in.Name).Inc()
 	}

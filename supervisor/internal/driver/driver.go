@@ -571,7 +571,7 @@ func (d *Driver) ended(ctx context.Context, turn store.Turn, writer uuid.UUID) {
 	if turn.StartedAt == nil {
 		d.readied(ctx, turn.SessionID, turn.ID, events.SandboxEnded)
 	}
-	if turn.State == store.TurnFailed && turn.StartedAt == nil {
+	if turn.Unready() {
 		d.inflight.Go(func() { d.setAside(turn.SessionID) })
 	}
 	if writer != uuid.Nil {
