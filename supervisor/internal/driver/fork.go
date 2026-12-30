@@ -58,7 +58,8 @@ func (d *Driver) Fork(ctx context.Context, sessionID, turn uuid.UUID, owner stor
 	if err != nil {
 		return store.Session{}, err
 	}
-	defined, err := d.definition(made.Defined, made.Name)
+	// The fork is new, so its image has to be one that new sessions can have.
+	defined, err := d.definition(made.Defined, "")
 	if err != nil {
 		return store.Session{}, NotForked(err.Error())
 	}

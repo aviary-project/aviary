@@ -1,9 +1,12 @@
 package driver
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
@@ -347,7 +350,7 @@ func TestAgentNamesAnotherSandbox(t *testing.T) {
 
 // Once the installation takes images from fewer registries, turns that need another image
 // fail at once and say so, also behind one that waits for a worker, and wake nothing for it. A
-// session goes on with the sandbox that it has, also in another size.
+// session goes on with the sandbox that it has, also in another size, but has no forks.
 func TestImageOfAnotherRegistry(t *testing.T) {
 	t.Parallel()
 	digest := "@sha256:" + strings.Repeat("0a", 32)
@@ -371,6 +374,10 @@ func TestImageOfAnotherRegistry(t *testing.T) {
 	i.goesOn(i.send(d, has, "two"), sandboxOf(has.ID))
 	if got := i.template(sandboxOf(has.ID)); got != i.of(theirs) {
 		t.Errorf("the session goes on in %s, want %s", got, i.of(theirs))
+	}
+	var why NotForked
+	if _, err := d.Fork(ctx, has.ID, uuid.Nil, store.Admin, ""); !errors.As(err, &why) || !strings.Contains(err.Error(), "no sandbox images from ghcr.io/their-org/harness") {
+		t.Errorf("a fork that would have the image: %v", err)
 	}
 
 	names := func(sandbox string) {
