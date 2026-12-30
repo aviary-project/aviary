@@ -27,6 +27,28 @@ func (s afterSandboxRead) Sandbox(ctx context.Context, name string) (sandbox.San
 	return seen, err
 }
 
+// beforeRevert has something else happen right before Substrate is told to revert a sandbox,
+// which must not run then.
+type beforeRevert struct {
+	*sandboxtest.Service
+	t      *testing.T
+	before func()
+}
+
+func (s beforeRevert) Revert(ctx context.Context, name string) (sandbox.Sandbox, error) {
+	s.before()
+	if s.State(name) == sandbox.Running {
+		s.t.Error("a sandbox that runs is reverted")
+	}
+	return s.Service.Revert(ctx, name)
+}
+
+type failingRevert struct{ Sandboxes }
+
+func (failingRevert) Revert(context.Context, string) (sandbox.Sandbox, error) {
+	return sandbox.Sandbox{}, errors.New("the object storage is down")
+}
+
 func runningSandbox(t *testing.T) (*installation, *Driver, store.Session) {
 	t.Helper()
 	return runningSandboxAs(t, "")
@@ -230,6 +252,15 @@ func TestWorkspaceOfASandboxThatCrashed(t *testing.T) {
 			t.Errorf("with the image put right: %v, in %s", err, i.template(session.Sandbox))
 		}
 	})
+	// Substrate tells that it runs until it notices.
+	t.Run("as it is opened", func(t *testing.T) {
+		t.Parallel()
+		i, d, session := runningSandbox(t)
+		d.sandboxes = afterSandboxRead{i.service, sync.OnceFunc(func() { i.service.Crash(session.Sandbox, "its node is gone") })}
+		if err := errors.Join(opens(d, session)...); err != nil {
+			t.Error(err)
+		}
+	})
 	t.Run("as its wake was given up on", func(t *testing.T) {
 		t.Parallel()
 		i, d, session := runningSandbox(t)
@@ -269,6 +300,145 @@ func TestWorkspaceOfASandboxThatCrashed(t *testing.T) {
 			if !errors.Is(err, sandbox.ErrCrashed) || i.service.State(session.Sandbox) != sandbox.Crashed {
 				t.Errorf("while a turn is to run: %v, and the sandbox is %s", err, i.service.State(session.Sandbox))
 			}
+		}
+	})
+}
+
+// Several can find a sandbox crashed, as the app does that opens the files and a terminal at
+// once. One of them reverts it, and nobody who comes late undoes what was done since it woke.
+func TestCrashedSandboxIsRevertedByOne(t *testing.T) {
+	t.Parallel()
+	// crashed returns a session whose sandbox has crashed, and two Supervisors that find it so.
+	crashed := func(t *testing.T) (i *installation, late, other *Driver, session store.Session) {
+		t.Parallel()
+		i, late, session = runningSandbox(t)
+		i.sleeps(late, &session)
+		i.service.Crash(session.Sandbox, "its node is gone")
+		other = i.driverWithLog(i.log)
+		late.config.Sweep, other.config.Sweep = 3*time.Second, 3*time.Second
+		return i, late, other, session
+	}
+	opens := func(d *Driver, session store.Session) error {
+		workspace, err := d.Workspace(ctx, session.ID, store.Admin.ID)
+		if err == nil {
+			workspace.Close()
+		}
+		return err
+	}
+	for name, finds := range map[string]func(*Driver, store.Session) error{
+		"a late request": opens,
+		"a late look at all sandboxes": func(d *Driver, _ store.Session) error {
+			d.look(ctx)
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			i, late, other, session := crashed(t)
+			seen, err := i.service.Sandbox(ctx, session.Sandbox)
+			if err != nil {
+				t.Fatal(err)
+			}
+			late.sandboxes = beforeRevert{i.service, t, sync.OnceFunc(func() {
+				other.recover(ctx, session, seen)
+				if seen, err := i.service.Sandbox(ctx, session.Sandbox); err != nil || seen.State == sandbox.Asleep {
+					if _, err := other.awaken(ctx, session.ID, seen); err != nil {
+						t.Error(err)
+					}
+				}
+			})}
+			if err := finds(late, session); err != nil {
+				t.Error(err)
+			}
+			if err := opens(other, session); err != nil {
+				t.Error("afterwards:", err)
+			}
+		})
+	}
+	t.Run("a late request beside a turn", func(t *testing.T) {
+		i, late, other, session := crashed(t)
+		var turn store.Turn
+		late.sandboxes = beforeRevert{i.service, t, sync.OnceFunc(func() {
+			turn = i.send(other, &session, "hello")
+			other.dispatch(ctx)
+			if i.turn(turn.ID).State != store.TurnQueued {
+				i.service.TurnWith(t, turn.ID.String())
+			}
+		})}
+		if err := opens(late, session); err != nil {
+			t.Error(err)
+		}
+		other.dispatch(ctx)
+		i.goesOn(turn, session.Sandbox)
+		i.left(other, turn.ID)
+	})
+	// Another Supervisor can have taken over the turn since.
+	for name, crashes := range map[string]bool{"a late turn": false, "a late turn that it crashed under": true} {
+		t.Run(name, func(t *testing.T) {
+			i, late, other, session := crashed(t)
+			reverts := sync.OnceFunc(func() {
+				seen, err := i.service.Sandbox(ctx, session.Sandbox)
+				if err != nil {
+					t.Error(err)
+				}
+				if err := other.revert(ctx, session.ID, seen); err == nil {
+					_, _ = i.service.Resume(ctx, session.Sandbox)
+				}
+			})
+			if crashes {
+				if err := opens(other, session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			late.sandboxes = beforeRevert{i.service, t, reverts}
+			turn := i.send(late, &session, "hello")
+			late.dispatch(ctx)
+			if !crashes {
+				i.goesOn(turn, session.Sandbox)
+				return
+			}
+			i.service.TurnWith(t, turn.ID.String()).Tell("started", started)
+			i.service.Crash(session.Sandbox, "its node is gone")
+			if ended := i.ended(turn.ID); ended.Failure == nil || ended.Failure.Reason != store.FailureSandboxLost {
+				t.Errorf("the turn ended as %+v", ended)
+			}
+		})
+	}
+	// Who asks is told of the crash if nothing can be done about it, and not while another puts
+	// that right.
+	t.Run("a request while Substrate cannot", func(t *testing.T) {
+		_, d, _, session := crashed(t)
+		d.sandboxes = failingRevert{d.sandboxes}
+		if err := opens(d, session); !errors.Is(err, sandbox.ErrCrashed) || !strings.Contains(err.Error(), "its node is gone") {
+			t.Error(err)
+		}
+	})
+	t.Run("a request that waits for another", func(t *testing.T) {
+		i, slow, other, session := crashed(t)
+		reverts, looked := make(chan struct{}), make(chan struct{})
+		goOn := sync.OnceFunc(func() { close(looked) })
+		defer goOn()
+		slow.sandboxes = beforeRevert{i.service, t, sync.OnceFunc(func() {
+			close(reverts)
+			<-looked
+		})}
+		first, looks := make(chan error, 1), 0
+		other.sandboxes = afterSandboxRead{i.service, func() {
+			switch looks++; looks {
+			case 1:
+				go func() { first <- opens(slow, session) }()
+				<-reverts
+			case 2:
+				// Its version rises, and it is the same crash.
+				i.service.Upload(session.Sandbox)
+			case 3:
+				goOn()
+			}
+		}}
+		if err := opens(other, session); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-first; err != nil {
+			t.Error(err)
 		}
 	})
 }

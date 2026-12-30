@@ -493,29 +493,6 @@ func (q *Queries) AwakeSandboxes(ctx context.Context) ([]AwakeSandboxesRow, erro
 	return items, nil
 }
 
-const beginSandboxRestart = `-- name: BeginSandboxRestart :one
-update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => $1::float8)
-where id = $2 and sandbox_uid = $3::text and sandbox_state <> 'lost'
-  and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
-returning sandbox_sleep_lease_until
-`
-
-type BeginSandboxRestartParams struct {
-	Seconds float64
-	ID      uuid.UUID
-	Uid     string
-}
-
-// As BeginSandboxSleep, but neither people nor background work keep the sandbox from it:
-// a fork looks for them first. The caller has locked the session, and found no unfinished
-// turn.
-func (q *Queries) BeginSandboxRestart(ctx context.Context, arg BeginSandboxRestartParams) (*time.Time, error) {
-	row := q.db.QueryRow(ctx, beginSandboxRestart, arg.Seconds, arg.ID, arg.Uid)
-	var sandbox_sleep_lease_until *time.Time
-	err := row.Scan(&sandbox_sleep_lease_until)
-	return sandbox_sleep_lease_until, err
-}
-
 const beginSandboxSleep = `-- name: BeginSandboxSleep :one
 update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => $1::float8)
 where sessions.id = $2 and sandbox_uid = $3::text and sessions.ended_at is null and sandbox_state = 'awake'
@@ -7931,7 +7908,7 @@ const renewWorkerPlace = `-- name: RenewWorkerPlace :execrows
 with live as materialized (
     select p.token from worker_places p join sessions s on s.id = p.session_id and s.sandbox_uid = p.workspace_uid
     where p.token = $2 and s.ended_at is null and s.sandbox_state <> 'lost'
-      and (s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())
+      and (p.expires_at > clock_timestamp() or s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())
     for update of s
 )
 update worker_places set expires_at = clock_timestamp() + make_interval(secs => $1::float8)
@@ -7945,7 +7922,8 @@ type RenewWorkerPlaceParams struct {
 }
 
 // Take the session lock before renewing a workspace so sleep cannot read
-// an expired lease while its renewal is committing.
+// an expired lease while its renewal is committing. One that has not expired
+// goes on beside a reservation: that is of a restart or a revert.
 func (q *Queries) RenewWorkerPlace(ctx context.Context, arg RenewWorkerPlaceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, renewWorkerPlace, arg.Seconds, arg.Token)
 	if err != nil {
@@ -8135,6 +8113,28 @@ func (q *Queries) RequestStop(ctx context.Context, arg RequestStopParams) (int64
 	var record_revision int64
 	err := row.Scan(&record_revision)
 	return record_revision, err
+}
+
+const reserveSandbox = `-- name: ReserveSandbox :one
+update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => $1::float8)
+where id = $2 and sandbox_uid = $3::text and sandbox_state <> 'lost'
+  and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
+returning sandbox_sleep_lease_until
+`
+
+type ReserveSandboxParams struct {
+	Seconds float64
+	ID      uuid.UUID
+	Uid     string
+}
+
+// As BeginSandboxSleep, but nothing that uses the sandbox keeps it from that. A restart and
+// a fork look for that first, with the session locked.
+func (q *Queries) ReserveSandbox(ctx context.Context, arg ReserveSandboxParams) (*time.Time, error) {
+	row := q.db.QueryRow(ctx, reserveSandbox, arg.Seconds, arg.ID, arg.Uid)
+	var sandbox_sleep_lease_until *time.Time
+	err := row.Scan(&sandbox_sleep_lease_until)
+	return sandbox_sleep_lease_until, err
 }
 
 const reserveWorkerPlace = `-- name: ReserveWorkerPlace :execrows

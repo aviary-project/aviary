@@ -113,7 +113,9 @@ type Sandbox struct {
 	State   State
 	// Message says why a Crashed or Lost sandbox is not running.
 	Message string
-	Created time.Time
+	// CrashedAt tells the crash of a Crashed one apart from others.
+	CrashedAt time.Time
+	Created   time.Time
 	// Template is the name of the template that the sandbox wakes from. Halfway means
 	// that it was left on its way to another one, or given up on as it woke: it finds no
 	// worker until Retemplate.
@@ -603,7 +605,8 @@ func (c *Client) summary(actor *ateapi.Actor) Sandbox {
 	case state == ateapi.ActorState_ACTOR_STATE_SUSPENDING:
 		sandbox.State = FallingAsleep
 	case state == ateapi.ActorState_ACTOR_STATE_CRASHED || state == ateapi.ActorState_ACTOR_STATE_REVERTING:
-		sandbox.State, sandbox.Message = Crashed, status.GetCrash().GetMessage()
+		crash := status.GetCrash()
+		sandbox.State, sandbox.Message, sandbox.CrashedAt = Crashed, crash.GetMessage(), crash.GetCrashTime().AsTime()
 	default:
 		sandbox.State = Waking
 	}

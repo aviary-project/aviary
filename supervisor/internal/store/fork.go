@@ -75,7 +75,7 @@ func (s *Store) BeginFork(ctx context.Context, fork *Fork, uid string, reserved,
 		case use.Used:
 			return ErrInUse
 		}
-		until, err := queries.BeginSandboxRestart(ctx, db.BeginSandboxRestartParams{ID: fork.Source, Uid: uid, Seconds: reserved.Seconds()})
+		until, err := queries.ReserveSandbox(ctx, db.ReserveSandboxParams{ID: fork.Source, Uid: uid, Seconds: reserved.Seconds()})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

@@ -63,6 +63,7 @@ type made struct {
 	generation int32
 	state      sandbox.State
 	message    string
+	crashedAt  time.Time
 	created    time.Time
 	// of is what it wakes as.
 	of      sandbox.Definition
@@ -80,6 +81,10 @@ type made struct {
 	// busy means that a call wakes the sandbox up or puts it to sleep.
 	busy   bool
 	runner *runnertest.Runner
+}
+
+func (m *made) crash(why string) {
+	m.state, m.message, m.crashedAt = sandbox.Crashed, why, time.Now()
 }
 
 // placed reports whether the sandbox holds a place on a worker.
@@ -271,7 +276,8 @@ func (s *Service) GiveUp(ctx context.Context, seen sandbox.Sandbox) error {
 		return fmt.Errorf("sandbox %s: %w", seen.Name, sandbox.ErrOperating)
 	}
 	m.version++
-	m.state, m.message, m.halfway = sandbox.Crashed, "it was given up on", true
+	m.crash("it was given up on")
+	m.halfway = true
 	return nil
 }
 
@@ -351,7 +357,7 @@ func (s *Service) Atespace(atespace string) bool {
 func (s *Service) seen(name string, m *made) sandbox.Sandbox {
 	seen := sandbox.Sandbox{
 		Name: name, UID: m.uid, Version: m.version, LastAssignedGeneration: m.generation, Session: m.request.Session.String(),
-		State: m.state, Message: m.message, Created: m.created, Template: s.Template(m.of), Halfway: m.halfway,
+		State: m.state, Message: m.message, CrashedAt: m.crashedAt, Created: m.created, Template: s.Template(m.of), Halfway: m.halfway,
 		Unstored: (m.state == sandbox.Asleep || m.state == sandbox.Waking) && m.unstored, Borrows: m.borrows,
 	}
 	if m.placed() {
@@ -385,7 +391,7 @@ func (s *Service) Resume(ctx context.Context, name string) (sandbox.Sandbox, err
 	switch {
 	case m.state == sandbox.Waking && s.draining[name]:
 		m.version++
-		m.state, m.message = sandbox.Crashed, "assigned worker is draining"
+		m.crash("assigned worker is draining")
 		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrOperating)
 	case m.state == sandbox.Asleep:
 		workers := s.occupied()
@@ -404,7 +410,7 @@ func (s *Service) Resume(ctx context.Context, name string) (sandbox.Sandbox, err
 	}
 	m.version++
 	if why := s.broken[m.of.Image]; why != "" {
-		m.state, m.message = sandbox.Crashed, why
+		m.crash(why)
 		return sandbox.Sandbox{}, &sandbox.CrashError{Name: name, Message: why}
 	}
 	m.state = sandbox.Running
@@ -558,7 +564,7 @@ func (s *Service) Revert(_ context.Context, name string) (sandbox.Sandbox, error
 	if m.busy || m.state != sandbox.Running && m.state != sandbox.Crashed && (m.state != sandbox.Asleep || !m.unstored) {
 		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrOperating)
 	}
-	m.message, m.unstored = "", false
+	m.message, m.crashedAt, m.unstored = "", time.Time{}, false
 	s.sleep(name, m)
 	m.runner = s.Runners.Runner(name)
 	return s.seen(name, m), nil
@@ -689,7 +695,7 @@ func (s *Service) Restart(name string) {
 func (s *Service) Crash(name, why string) {
 	_ = s.change(name, func(m *made) {
 		m.version++
-		m.state, m.message = sandbox.Crashed, why
+		m.crash(why)
 		m.runner.Gone()
 		m.runner = s.Runners.Runner(name)
 	})

@@ -438,6 +438,20 @@ func TestWorkspaceLeasesFollowTheActor(t *testing.T) {
 	if ok, err := other.RenewWorkerPlace(ctx, a2, time.Minute); err != nil || !ok {
 		t.Fatal("renew", ok, err)
 	}
+	// Who waits for the sandbox to be reverted, or has that done, stays.
+	reserved, err := st.BeginRevert(ctx, id, uid, time.Minute)
+	if err != nil || reserved.IsZero() {
+		t.Fatal("reserve for a revert", reserved, err)
+	}
+	if ok, err := other.RenewWorkerPlace(ctx, a2, time.Minute); err != nil || !ok {
+		t.Fatal("renew during a revert", ok, err)
+	}
+	if again, err := other.BeginRevert(ctx, id, uid, time.Minute); err != nil || !again.IsZero() {
+		t.Fatal("reserved for two reverts", again, err)
+	}
+	if _, err := st.EndSandboxSleep(ctx, id, uid, reserved); err != nil {
+		t.Fatal(err)
+	}
 	closeHandle(a2)
 	check(true, true)
 	closeHandle(b)

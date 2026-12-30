@@ -129,7 +129,10 @@ func Contract(t *testing.T, sandboxes Sandboxes, slow func(bool)) {
 		if err := sandboxes.GiveUp(ctx, waking); err != nil {
 			t.Fatal(err)
 		}
-		becomes(t, name, sandbox.Crashed)
+		crashed := becomes(t, name, sandbox.Crashed)
+		if again := becomes(t, name, sandbox.Crashed); !again.CrashedAt.Equal(crashed.CrashedAt) || time.Since(crashed.CrashedAt).Abs() > time.Minute {
+			t.Errorf("crashed at %v, and at %v", crashed.CrashedAt, again.CrashedAt)
+		}
 		if _, err := sandboxes.Revert(ctx, name); err != nil {
 			t.Fatal(err)
 		}

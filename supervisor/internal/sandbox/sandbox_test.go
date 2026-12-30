@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -238,7 +239,7 @@ func (c *control) ResumeActor(ctx context.Context, request *ateapi.ResumeActorRe
 		case ateapi.ActorState_ACTOR_STATE_SUSPENDED:
 			return nil, status.Error(codes.ResourceExhausted, "no worker has room")
 		case ateapi.ActorState_ACTOR_STATE_RESUMING:
-			actor.Status.State = ateapi.ActorState_ACTOR_STATE_CRASHED
+			actor.Status.State, actor.Status.Crash = ateapi.ActorState_ACTOR_STATE_CRASHED, &ateapi.ActorCrash{CrashTime: timestamppb.Now()}
 			actor.Metadata.Version++
 			return nil, status.Error(codes.Aborted, "actor crashed")
 		}
@@ -258,7 +259,7 @@ func (c *control) RevertActor(_ context.Context, request *ateapi.RevertActorRequ
 	if state := actor.GetStatus().GetState(); state != ateapi.ActorState_ACTOR_STATE_CRASHED && state != ateapi.ActorState_ACTOR_STATE_RUNNING {
 		return nil, status.Errorf(codes.FailedPrecondition, "an actor cannot be reverted from %v", state)
 	}
-	actor.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDED
+	actor.Status.State, actor.Status.Crash = ateapi.ActorState_ACTOR_STATE_SUSPENDED, nil
 	actor.Metadata.Version++
 	return &ateapi.RevertActorResponse{Actor: proto.CloneOf(actor)}, nil
 }

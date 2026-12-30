@@ -1615,11 +1615,12 @@ where s.id = @session_id and s.sandbox_uid = @uid::text and s.ended_at is null a
 
 -- name: RenewWorkerPlace :execrows
 -- Take the session lock before renewing a workspace so sleep cannot read
--- an expired lease while its renewal is committing.
+-- an expired lease while its renewal is committing. One that has not expired
+-- goes on beside a reservation: that is of a restart or a revert.
 with live as materialized (
     select p.token from worker_places p join sessions s on s.id = p.session_id and s.sandbox_uid = p.workspace_uid
     where p.token = @token and s.ended_at is null and s.sandbox_state <> 'lost'
-      and (s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())
+      and (p.expires_at > clock_timestamp() or s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())
     for update of s
 )
 update worker_places set expires_at = clock_timestamp() + make_interval(secs => @seconds::float8)
@@ -1765,10 +1766,9 @@ where sessions.id = @id and sandbox_uid = @uid::text and sessions.ended_at is nu
                 from turns where session_id = sessions.id and ended_at is null order by seq limit 1), true)
 returning sandbox_sleep_lease_until;
 
--- name: BeginSandboxRestart :one
--- As BeginSandboxSleep, but neither people nor background work keep the sandbox from it:
--- a fork looks for them first. The caller has locked the session, and found no unfinished
--- turn.
+-- name: ReserveSandbox :one
+-- As BeginSandboxSleep, but nothing that uses the sandbox keeps it from that. A restart and
+-- a fork look for that first, with the session locked.
 update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => @seconds::float8)
 where id = @id and sandbox_uid = @uid::text and sandbox_state <> 'lost'
   and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())

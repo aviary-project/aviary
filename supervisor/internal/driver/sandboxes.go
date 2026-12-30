@@ -418,17 +418,15 @@ func (d *Driver) setAside(sessionID uuid.UUID) {
 }
 
 // recover reverts a crashed sandbox so that it wakes at its last snapshot, unless somebody
-// else does so just now. It reports false if a turn that has not ended is to do it.
+// else does so just now. It reports false if a turn that has not ended is to do it, or if
+// that fails.
 func (d *Driver) recover(ctx context.Context, session store.Session, made sandbox.Sandbox) bool {
 	if !d.canRepair(ctx, session.ID) {
 		return false
 	}
-	seen, err := d.lookupActor(ctx, made.Name, session.SandboxUID)
-	if err != nil || seen.State != sandbox.Crashed || seen.Version != made.Version {
-		return true
-	}
-	if err := d.revert(ctx, session.ID, seen); err != nil && !errors.Is(err, sandbox.ErrOperating) {
+	if err := d.revert(ctx, session.ID, made); err != nil && !errors.Is(err, sandbox.ErrOperating) {
 		slog.ErrorContext(ctx, "revert crashed sandbox", "session", session.ID, "sandbox", made.Name, "error", err)
+		return false
 	}
 	return true
 }
@@ -624,7 +622,39 @@ func (d *Driver) awaitUpload(ctx context.Context, name, uid string) bool {
 // revert takes a crashed sandbox back to its last snapshot, for which nothing
 // else is a reason: that undoes what the agent did since. Whatever ran in the
 // sandbox ends with why it crashed, as far as that is known.
+//
+// Substrate reverts a sandbox that runs just as well, and several can have seen this one
+// crash. So one of them at a time has it reserved, and looks whether it is as it was seen.
+// Otherwise revert returns ErrOperating.
 func (d *Driver) revert(ctx context.Context, sessionID uuid.UUID, crashed sandbox.Sandbox) error {
+	lease := max(storeTimeout, d.lease())
+	limited, done := context.WithTimeout(ctx, lease)
+	defer done()
+	// Whoever asked for this can leave just as it commits, and has to end it all the same.
+	begin, begun := toEnd(ctx)
+	until, err := d.store.BeginRevert(begin, sessionID, crashed.UID, lease)
+	begun()
+	if err != nil {
+		return err
+	}
+	if until.IsZero() {
+		return fmt.Errorf("sandbox %s is reserved: %w", crashed.Name, sandbox.ErrOperating)
+	}
+	defer d.endSleep(ctx, sessionID, crashed.Name, crashed.UID, until)
+	limited = store.Internal(limited)
+	seen, err := d.lookupActor(limited, crashed.Name, crashed.UID)
+	if err != nil {
+		return err
+	}
+	if seen.State != sandbox.Crashed || seen.Version != crashed.Version {
+		return fmt.Errorf("sandbox %s has changed: %w", crashed.Name, sandbox.ErrOperating)
+	}
+	return d.revertReserved(limited, sessionID, seen)
+}
+
+// revertReserved is revert for whoever has the sandbox reserved, and has seen since that it
+// has crashed.
+func (d *Driver) revertReserved(ctx context.Context, sessionID uuid.UUID, crashed sandbox.Sandbox) error {
 	reason := ""
 	if crashed.OutOfMemory() {
 		reason = store.FailureOutOfMemory

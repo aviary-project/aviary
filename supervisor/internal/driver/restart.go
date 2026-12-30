@@ -165,7 +165,7 @@ func (d *Driver) towardsSleep(ctx context.Context, session store.Session) (sandb
 	case seen.State == sandbox.Asleep:
 		return seen, nil
 	case seen.State == sandbox.Crashed:
-		err = d.revert(ctx, session.ID, seen)
+		err = d.revertReserved(ctx, session.ID, seen)
 	case seen.State == sandbox.Waking && seen.Unstored:
 		// It would lose the snapshot, which only its node has.
 		_, err = d.sandboxes.Resume(ctx, seen.Name)

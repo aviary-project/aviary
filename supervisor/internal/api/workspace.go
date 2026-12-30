@@ -116,7 +116,7 @@ func workspaceRefusal(err error) error {
 		return errNoRoom
 	case errors.As(err, &crash):
 		return refusal(http.StatusServiceUnavailable, "sandbox_failed", "the session's sandbox crashed: "+crash.Message)
-	case errors.Is(err, sandbox.ErrOperating):
+	case errors.Is(err, sandbox.ErrOperating), errors.Is(err, sandbox.ErrControlUnavailable):
 		return errSandboxBusy
 	case errors.Is(err, sandbox.ErrNotFound):
 		return errNotFound
