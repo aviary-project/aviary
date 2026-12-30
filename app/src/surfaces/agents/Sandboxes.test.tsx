@@ -4,10 +4,14 @@ import { expect, test } from "vitest";
 import { tell } from "../../example/events.ts";
 import { builtins, sandboxes } from "../../example/installation.ts";
 import { sessions, turns } from "../../example/sessions.ts";
-import { open, rows } from "../../testing.tsx";
+import { open } from "../../testing.tsx";
 import { limitsFrom, sizeOf } from "./sandboxes.ts";
 
-const lines = (list: HTMLElement) => rows(list).map((row) => row.textContent);
+// What each card of the list says.
+const cards = (list: HTMLElement) =>
+  within(list)
+    .getAllByRole("listitem")
+    .map((card) => card.textContent);
 const codex = builtins.find(({ name }) => name === "codex")!;
 const digest = codex.image.replace(/.*@/, "@");
 
@@ -20,11 +24,11 @@ test("lists the built-in sandboxes with those of the space, and makes, changes a
   await user.click(tabs.getByRole("link", { name: "Sandboxes" }));
   const list = await screen.findByRole("region", { name: "Sandboxes" });
   expect(history.location.pathname).toBe("/s/payments/sandboxes");
-  expect(lines(list)).toEqual([
-    "claude-code2 CPU · 2 GiB · Built-in2 agents",
-    "codex2 CPU · 2 GiB · Built-in1 agent",
-    "codex-large4 CPU · 8 GiB · registry.example.com/aviary-harness-codex1 agent",
-    "opencode2 CPU · 2 GiB · Built-in2 agents",
+  expect(cards(list)).toEqual([
+    "claude-code2 CPU · 2 GiBBuilt-in2 agents",
+    "codex2 CPU · 2 GiBBuilt-in1 agent",
+    "codex-large4 CPU · 8 GiBaviary-harness-codex1 agent",
+    "opencode2 CPU · 2 GiBBuilt-in2 agents",
   ]);
 
   // A built-in one is only read.
@@ -85,8 +89,8 @@ test("lists the built-in sandboxes with those of the space, and makes, changes a
     resources: { limits: { cpu: "2", memory: "1.5Gi" } },
   });
   await waitFor(() =>
-    expect(lines(list)).toContain(
-      "codex-small2 CPU · 1.5 GiB · registry.example.com/aviary-harness-codexNo agents",
+    expect(cards(list)).toContain(
+      "codex-small2 CPU · 1.5 GiBaviary-harness-codexNo agents",
     ),
   );
 
@@ -128,9 +132,7 @@ test("takes an image at an address, by its digest", async () => {
   await user.type(image, `${digest}{Escape}`);
   await user.click(within(form).getByRole("button", { name: "Create" }));
   await waitFor(() =>
-    expect(lines(list)).toContain(
-      "ours1 CPU · 4 GiB · ghcr.io/example/ours:1.4No agents",
-    ),
+    expect(cards(list)).toContain("ours1 CPU · 4 GiBours:1.4No agents"),
   );
 });
 
@@ -154,15 +156,15 @@ test("has one of the space in place of a built-in one of its name, until it goes
   await user.click(within(form).getByRole("button", { name: "Create" }));
   const mine = await screen.findByRole("region", { name: "codex" });
   await waitFor(() =>
-    expect(lines(list)[1]).toBe(
-      "codex2 CPU · 4 GiB · registry.example.com/aviary-harness-codex1 agent",
+    expect(cards(list)[1]).toBe(
+      "codex2 CPU · 4 GiBaviary-harness-codex1 agent",
     ),
   );
   await user.click(within(mine).getByRole("button", { name: "Delete" }));
   const sure = await screen.findByRole("alertdialog");
   await user.click(within(sure).getByRole("button", { name: "Delete" }));
   await waitFor(() =>
-    expect(lines(list)[1]).toBe("codex2 CPU · 2 GiB · Built-in1 agent"),
+    expect(cards(list)[1]).toBe("codex2 CPU · 2 GiBBuilt-in1 agent"),
   );
 });
 

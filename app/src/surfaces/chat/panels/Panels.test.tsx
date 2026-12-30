@@ -68,7 +68,6 @@ test("separates the context window, usage totals and what the sandbox uses", asy
   const resources = within(
     await panel.findByRole("group", { name: "Resources" }),
   );
-  expect(resources.getByText("Resources")).toBeTruthy();
   expect(
     resources
       .getByRole("meter", { name: "CPU used" })

@@ -1,13 +1,7 @@
-.room {
-  container: sandboxes / inline-size;
-}
-
-.table {
-  --columns: minmax(200px, 2.6fr) minmax(144px, 1fr);
-
-  & > [role="row"]:not(:first-child) {
-    min-height: 60px;
-  }
+/* The home stands in the middle, over all that is told of it. */
+.scene {
+  justify-content: center;
+  border-radius: 14px;
 }
 
 .image {
@@ -23,11 +17,5 @@
   & button {
     flex: none;
     margin-block: -8px;
-  }
-}
-
-@container sandboxes (width < 460px) {
-  .table {
-    --columns: minmax(0, 1fr) max-content;
   }
 }

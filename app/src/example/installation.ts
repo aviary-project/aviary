@@ -118,6 +118,7 @@ const defined: Record<string, [string, string, Limits][]> = {
   platform: [
     ["codex-browser", `ghcr.io/example/codex-browser:1.4${digest}`, { cpu: "2", memory: "6Gi" }],
     ["codex-large", harness("codex"), { cpu: "4", memory: "8Gi" }],
+    ["monorepo", `ghcr.io/example/monorepo:2026.12${digest}`, { cpu: "8", memory: "16Gi" }],
     ["opencode-small", harness("opencode"), { cpu: "500m", memory: "1536Mi" }],
   ],
 };
@@ -178,9 +179,9 @@ const registered: Record<string, Registered[]> = {
     ["perf-profiler", "Profiles slow endpoints and proposes fixes", "codex-large", "gpt-5.2", ["github", "grafana"]],
     ["pr-summarizer", "", "opencode", "coder-small", ["github"]],
     ["runbook-keeper", "Keeps the runbooks in step with the systems", "claude-code", "claude-sonnet-5-5", ["github", "search"]],
-    ["schema-reviewer", "스키마 변경을 리뷰한다", "codex", "gpt-5.2", ["postgres"]],
+    ["schema-reviewer", "스키마 변경을 리뷰한다", "monorepo", "gpt-5.2", ["postgres"]],
     ["support-triager", "Sorts incoming tickets and drafts first replies", "claude-code", "claude-haiku-5-5", ["zendesk"]],
-    ["test-writer", "Writes the tests that a change is missing", "codex", "gpt-5.2", ["github"]],
+    ["test-writer", "Writes the tests that a change is missing", "monorepo", "gpt-5.2", ["github"]],
     ["ux-copy-editor", "Edits interface copy for clarity and tone", "claude-code", "claude-sonnet-5-5", []],
     ["customer-data-platform-migration-coordinator", "Coordinates the migration of customer data from the old platform to the new one, one tenant at a time", "codex", "gpt-5.2", ["github", "postgres", "bigquery", "slack"]],
   ],

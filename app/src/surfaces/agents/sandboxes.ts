@@ -1,5 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 import type { Api, Limits } from "../../client/api.ts";
+import { homeOf } from "../../ui/roosts.ts";
 
 // The sandboxes that the agents of a space can name.
 export const sandboxesQuery = (api: Api, space: string) =>
@@ -17,8 +18,10 @@ export const sandboxQuery = (api: Api, space: string, name: string) =>
     gcTime: 0,
   });
 
-// The address of an image without its digest.
+// The address of an image without its digest, and what it is called there.
 export const imageOf = (address: string) => address.replace(/@.*/, "");
+export const imageNameOf = (address: string) =>
+  imageOf(address).replace(/.*\//, "");
 
 // What is wrong with the address of an image that a form has, if anything.
 export function wrongImage(address: string): string | undefined {
@@ -60,6 +63,10 @@ export function limitsFrom(cpu: string, gib: string, was?: Limits): Limits {
 // What is wrong with a limit that a form has, if anything.
 export const wrongLimit = (text: string) =>
   Number(text) > 0 ? undefined : "Give a number above 0";
+
+// The home that a sandbox with the limits is drawn as.
+export const homeWith = (limits: Limits) =>
+  homeOf(Number(coresOf(limits)), Number(gibOf(limits)));
 
 // What a sandbox may use, in a few words.
 export const sizeOf = (limits: Limits): string =>

@@ -31,6 +31,13 @@
   outline: 0;
 }
 
+.home {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+}
+
 .name {
   min-width: 0;
   overflow: hidden;

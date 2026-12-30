@@ -1,0 +1,51 @@
+.card {
+  & p {
+    min-height: 0;
+    font-variant-numeric: tabular-nums;
+  }
+
+  & footer > span:last-child {
+    flex: none;
+  }
+
+  /* The one that is open beside the list. */
+  &:has([aria-current]) {
+    box-shadow: 0 0 0 1.75px var(--ink-1);
+  }
+}
+
+/* The birds beside the home hop up to a pointer, as an agent's does. */
+.scene > svg + svg {
+  transition: translate var(--slow) var(--spring);
+
+  .card:hover & {
+    translate: 0 -5px;
+  }
+}
+
+/* In a narrow list it is a line of it, with the home at its side. */
+@container page (width < 620px) {
+  .card {
+    & .scene {
+      flex-wrap: nowrap;
+      justify-content: center;
+      width: 92px;
+      height: auto;
+      padding: 10px 0 0;
+
+      & > svg {
+        width: auto;
+        height: 74px;
+      }
+
+      & > svg + svg {
+        display: none;
+      }
+    }
+
+    &.card > div > footer {
+      min-height: 0;
+      padding-right: 0;
+    }
+  }
+}

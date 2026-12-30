@@ -21,20 +21,23 @@ import {
   limitsFrom,
   wrongLimit,
 } from "../../agents/sandboxes.ts";
+import { SandboxScene } from "../../agents/SandboxScene.tsx";
 import { SizeFields } from "../../agents/SizeFields.tsx";
 import { useReadying, useResources } from "../events.ts";
 import { sandboxOfQuery, sessionQuery } from "../queries.ts";
 import { SandboxState } from "../SandboxState.tsx";
 import { Meter } from "./Meter.tsx";
-import styles from "./SessionInfo.module.css";
+import styles from "./SandboxInfo.module.css";
+import info from "./SessionInfo.module.css";
 
 const cores = (limits: Limits) =>
   `${coresOf(limits)} ${coresOf(limits) === "1" ? "core" : "cores"}`;
 const size = (limits: Limits) => `${cores(limits)} · ${gibOf(limits)} GiB`;
 
-// The session's sandbox: what it is made of, and how much of that is in use. The owner of
-// the session restarts it here, and gives it another size than the session's agent does if
-// they may also define sandboxes in the space.
+// The session's sandbox: what it is made of, and how much of that is in use. The bird of the
+// agent sleeps in it as long as the sandbox does, and is out while that is awake. The owner
+// of the session restarts it here, and gives it another size than the session's agent does
+// if they may also define sandboxes in the space.
 export function SandboxInfo({ session }: { session: Session }) {
   const api = useApi();
   const me = useMe();
@@ -98,34 +101,59 @@ export function SandboxInfo({ session }: { session: Session }) {
     >
       {has && (
         <>
-          <dl className={styles.facts}>
-            <dt>{has.name}</dt>
-            <dd className={styles.does}>
-              {resizes && next && (
-                <Button small tone="quiet" onClick={() => ask("resize")}>
-                  Resize
-                </Button>
-              )}
-              {owns && session.sandbox && session.sandbox !== "lost" && (
-                <Button
-                  small
-                  tone="quiet"
-                  disabled={running}
-                  // It keeps the focus meanwhile.
-                  aria-disabled={!!restarting || undefined}
-                  onClick={() => {
-                    if (restarting) return;
-                    if (does > 0) ask("restart");
-                    else void restart();
-                  }}
-                >
-                  Restart
-                </Button>
-              )}
-            </dd>
-          </dl>
+          <div className={styles.sandbox}>
+            <SandboxScene
+              name={has.name}
+              limits={has.resources.limits}
+              birds={
+                // One that is lost, or is still to come, has nobody in it.
+                session.sandbox && session.sandbox !== "lost"
+                  ? [
+                      {
+                        name: session.agent,
+                        state: !awake
+                          ? "asleep"
+                          : running && !waitingTurn(session)
+                            ? "busy"
+                            : "awake",
+                      },
+                    ]
+                  : []
+              }
+              out={awake}
+              night={!awake}
+              size={88}
+              className={styles.scene}
+            />
+            <div className={styles.about}>
+              <strong>{has.name}</strong>
+              <span>{size(has.resources.limits)}</span>
+              <span className={styles.does}>
+                {resizes && next && (
+                  <Button small onClick={() => ask("resize")}>
+                    Resize
+                  </Button>
+                )}
+                {owns && session.sandbox && session.sandbox !== "lost" && (
+                  <Button
+                    small
+                    disabled={running}
+                    // It keeps the focus meanwhile.
+                    aria-disabled={!!restarting || undefined}
+                    onClick={() => {
+                      if (restarting) return;
+                      if (does > 0) ask("restart");
+                      else void restart();
+                    }}
+                  >
+                    Restart
+                  </Button>
+                )}
+              </span>
+            </div>
+          </div>
           {refused?.about === about && !over && (
-            <p className={styles.refused} role="alert">
+            <p className={info.refused} role="alert">
               {refused.why}
             </p>
           )}
@@ -143,13 +171,7 @@ export function SandboxInfo({ session }: { session: Session }) {
               running={running}
             />
           )}
-          <dl className={styles.facts}>
-            {!awake && (
-              <>
-                <dt>Size</dt>
-                <dd>{size(has.resources.limits)}</dd>
-              </>
-            )}
+          <dl className={info.facts}>
             {awake && booted && (
               <>
                 <dt>Up since</dt>
@@ -171,6 +193,8 @@ export function SandboxInfo({ session }: { session: Session }) {
           </Confirm>
           {next && (
             <Resize
+              name={next.name}
+              agent={session.agent}
               open={asking === "resize"}
               onClose={() => ask(undefined)}
               had={next.resources.limits}
@@ -203,12 +227,16 @@ function AfterRestart({ now, next }: { now: MadeSandbox; next: MadeSandbox }) {
 // Asks for the size of the session's own. A limit that nobody changes stays as it was: that
 // of the session's agent, unless the session had one already.
 function Resize({
+  name,
+  agent,
   open,
   onClose,
   had,
   own,
   onSave,
 }: {
+  name: string;
+  agent: string;
   open: boolean;
   onClose: () => void;
   had: Limits;
@@ -239,17 +267,27 @@ function Resize({
       onConfirm={() => onSave({ ...own, ...changed })}
       onReset={own.cpu || own.memory ? () => onSave({}) : undefined}
       field={
-        <SizeFields
-          cpu={cpu}
-          memory={memory}
-          onCpu={setCpu}
-          onMemory={setMemory}
-          // An empty field is one that the person is about to fill.
-          wrong={{
-            cpu: cpu ? wrong.cpu : undefined,
-            memory: memory ? wrong.memory : undefined,
-          }}
-        />
+        <div className={styles.resize}>
+          <SandboxScene
+            name={name}
+            limits={next}
+            birds={[{ name: agent }]}
+            out
+            size={96}
+            className={styles.home}
+          />
+          <SizeFields
+            cpu={cpu}
+            memory={memory}
+            onCpu={setCpu}
+            onMemory={setMemory}
+            // An empty field is one that the person is about to fill.
+            wrong={{
+              cpu: cpu ? wrong.cpu : undefined,
+              memory: memory ? wrong.memory : undefined,
+            }}
+          />
+        </div>
       }
     />
   );
@@ -271,9 +309,8 @@ function InUse({
   const memory = resources && resources.memory.used / 1024 ** 3;
   const gib = Number(gibOf(limits));
   return (
-    <div className={styles.resources} aria-label="Resources" role="group">
-      <h3>Resources</h3>
-      <dl className={styles.facts}>
+    <div aria-label="Resources" role="group">
+      <dl className={info.facts}>
         <dt>CPU</dt>
         <dd>
           {cpu?.toFixed(2) ?? "—"} / {cores(limits)}

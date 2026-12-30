@@ -36,6 +36,7 @@ import styles from "./AgentForm.module.css";
 import { BirdPicker } from "./BirdPicker.tsx";
 import { Examples } from "./Examples.tsx";
 import { agentQuery, agentsQuery, countsQuery } from "./queries.ts";
+import { SandboxPicker } from "./SandboxPicker.tsx";
 import { sandboxesQuery } from "./sandboxes.ts";
 
 // An agent that is not registered yet, for an editor to fill in.
@@ -334,20 +335,15 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
             <BirdPicker picked={bird} worn={worn} onPick={pick} />
           </Field>
           <h2 className={styles.group}>Runtime</h2>
+          <Field name="Sandbox" group wrong={wrong.sandbox}>
+            <SandboxPicker
+              sandboxes={sandboxes}
+              value={sandbox}
+              bird={{ look: bird?.look }}
+              onChange={setSandbox}
+            />
+          </Field>
           <div className={styles.runtime}>
-            <Field name="Sandbox" group wrong={wrong.sandbox}>
-              <Select
-                label="Sandbox"
-                value={sandbox}
-                choices={[
-                  ...sandboxes.map(({ name }) => ({ value: name, name })),
-                  ...(runs
-                    ? []
-                    : [{ value: sandbox, name: `${sandbox} (missing)` }]),
-                ]}
-                onChange={setSandbox}
-              />
-            </Field>
             <Field name="Model provider" group wrong={wrong.provider}>
               <Select
                 label="Model provider"
@@ -361,21 +357,21 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
                 onChange={setProvider}
               />
             </Field>
+            <Field name="Model" wrong={tried ? wrong.model : undefined}>
+              <TextInput
+                aria-invalid={(tried && !!wrong.model) || undefined}
+                placeholder="Model ID"
+                list={listId}
+                value={model}
+                onChange={({ currentTarget }) => setModel(currentTarget.value)}
+              />
+              <datalist id={listId}>
+                {models.map((listed) => (
+                  <option key={listed} value={listed} />
+                ))}
+              </datalist>
+            </Field>
           </div>
-          <Field name="Model" wrong={tried ? wrong.model : undefined}>
-            <TextInput
-              aria-invalid={(tried && !!wrong.model) || undefined}
-              placeholder="Model ID"
-              list={listId}
-              value={model}
-              onChange={({ currentTarget }) => setModel(currentTarget.value)}
-            />
-            <datalist id={listId}>
-              {models.map((listed) => (
-                <option key={listed} value={listed} />
-              ))}
-            </datalist>
-          </Field>
           {models.length > 0 && models.length <= 8 && (
             <div className={styles.models}>
               {models.map((m) => (

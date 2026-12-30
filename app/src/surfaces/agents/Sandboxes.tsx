@@ -1,4 +1,8 @@
-import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import {
+  useQuery,
+  useQueryClient,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import {
   Link,
   linkOptions,
@@ -7,11 +11,11 @@ import {
   useNavigate,
   useParams,
 } from "@tanstack/react-router";
-import { Box } from "lucide-react";
 import { useState } from "react";
 import {
   type Agent,
   displayName,
+  type Limits,
   type Sandbox,
   type SandboxDraft,
   type Versioned,
@@ -21,21 +25,23 @@ import { changedBy, changes, editsIn } from "../../shell/roles.ts";
 import { CopyButton } from "../../ui/CopyButton.tsx";
 import { Field } from "../../ui/Field.tsx";
 import { Find } from "../../ui/Find.tsx";
-import { Icon } from "../../ui/Icon.tsx";
 import { byName, finds } from "../../ui/lists.ts";
-import { Table } from "../../ui/Table.tsx";
-import table from "../../ui/Table.module.css";
-import { Declared } from "../space/Declared.tsx";
+import type { Lives } from "../../ui/Roost.tsx";
+import { useSettled } from "../../ui/settled.ts";
 import { Directory } from "../space/Directory.tsx";
-import { Form, Used } from "../space/Form.tsx";
+import { Form } from "../space/Form.tsx";
 import { NameField } from "../space/NameField.tsx";
-import registry from "../space/Registry.module.css";
 import { misnamed, usedBy } from "../space/values.ts";
 import { Facts, View } from "../space/View.tsx";
+import { useMinute } from "../usage/useUsage.ts";
+import cardStyles from "./AgentCard.module.css";
 import { AgentTabs } from "./AgentTabs.tsx";
 import { ImageField } from "./ImageField.tsx";
-import { agentsQuery } from "./queries.ts";
+import { moodOf } from "./mood.ts";
+import { agentsQuery, byAgent, countsQuery } from "./queries.ts";
+import { SandboxCard } from "./SandboxCard.tsx";
 import styles from "./Sandboxes.module.css";
+import { SandboxScene } from "./SandboxScene.tsx";
 import {
   coresOf,
   gibOf,
@@ -43,18 +49,21 @@ import {
   limitsFrom,
   sandboxesQuery,
   sandboxQuery,
-  sizeOf,
   wrongImage,
   wrongLimit,
 } from "./sandboxes.ts";
 import { SizeFields } from "./SizeFields.tsx";
 
-// Whose a sandbox is, or its image, for a line of a list.
-const madeOf = ({ builtin, image }: Sandbox) =>
-  builtin ? "Built-in" : imageOf(image);
-
 const usersOf = (name: string, agents: Agent[]) =>
   agents.filter((agent) => agent.sandbox === name);
+
+// How the bird of an agent of the space is now: asleep as long as the sandboxes of its
+// sessions are.
+function useMoods(space: string) {
+  const counts = byAgent(useQuery(countsQuery(useApi(), space)));
+  const now = useMinute();
+  return ({ name }: Agent): Lives["state"] => moodOf(counts.get(name), now);
+}
 
 // The sandboxes that the agents of the space can run in: the installation's built-in
 // ones, and those that the space defines, each with its size and the agents that use it.
@@ -67,6 +76,7 @@ export function Sandboxes() {
   const of = useSpace()!;
   const all = useSuspenseQuery(sandboxesQuery(api, space)).data;
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
+  const mood = useMoods(space);
   const [sought, setSought] = useState("");
   // The person can lose the role while the page is open.
   if (!editsIn(me, of))
@@ -77,7 +87,7 @@ export function Sandboxes() {
       finds(sought, [
         one.name,
         one.image,
-        madeOf(one),
+        one.builtin ? "Built-in" : undefined,
         ...users.flatMap((user) => [displayName(user), user.name]),
       ]),
     )
@@ -102,47 +112,26 @@ export function Sandboxes() {
         <Find label="Find a sandbox" value={sought} onChange={setSought} />
       }
     >
-      <div className={styles.room}>
-        <Table
-          label="Sandboxes"
-          columns={[{ name: "Name" }, { name: "Used by" }]}
-          className={styles.table}
-        >
-          {shown.map(({ one, users }) => (
-            <div role="row" key={one.name} className={table.row}>
-              <span role="cell" className={table.name}>
-                <span className={registry.tile}>
-                  <Icon glyph={Box} />
-                </span>
-                <span className={table.lines}>
-                  <span className={registry.named}>
-                    <Link
-                      to="/s/$space/sandboxes/$sandbox"
-                      params={{ space, sandbox: one.name }}
-                      className={table.link}
-                      aria-current={one.name === chosen ? "true" : undefined}
-                    >
-                      {one.name}
-                    </Link>
-                    {one.declared && <Declared kind="sandboxes" />}
-                  </span>
-                  <small>
-                    {sizeOf(one.resources.limits)} · {madeOf(one)}
-                  </small>
-                </span>
-              </span>
-              <span
-                role="cell"
-                className={table.cell}
-                data-none={users.length === 0 || undefined}
-                title={users.map(displayName).join(", ")}
-              >
-                <Used agents={users} />
-              </span>
-            </div>
-          ))}
-        </Table>
-      </div>
+      <ul className={cardStyles.list}>
+        {shown.map(({ one, users }) => (
+          <li key={one.name}>
+            <SandboxCard
+              sandbox={one}
+              title={
+                <Link
+                  to="/s/$space/sandboxes/$sandbox"
+                  params={{ space, sandbox: one.name }}
+                  aria-current={one.name === chosen ? "true" : undefined}
+                >
+                  {one.name}
+                </Link>
+              }
+              agents={users}
+              stateOf={mood}
+            />
+          </li>
+        ))}
+      </ul>
     </Directory>
   );
 }
@@ -188,6 +177,7 @@ function SandboxView({ sandbox }: { sandbox: Sandbox }) {
   const navigate = useNavigate();
   const agents = useSuspenseQuery(agentsQuery(useApi(), space.name)).data;
   const { name, builtin, image, resources, updated_at } = sandbox;
+  const users = usersOf(name, agents);
   return (
     <View
       title={name}
@@ -197,9 +187,10 @@ function SandboxView({ sandbox }: { sandbox: Sandbox }) {
           params: { space: space.name },
         })
       }
-      users={usersOf(name, agents)}
+      users={users}
       at={updated_at}
       by={builtin ? "Installation" : changedBy(space, "sandboxes", sandbox)}
+      over={<Scene name={name} limits={resources.limits} users={users} />}
     >
       <dt>Image</dt>
       <dd className={styles.image}>
@@ -214,8 +205,30 @@ function SandboxView({ sandbox }: { sandbox: Sandbox }) {
   );
 }
 
-// The form of a sandbox: its image, its name, and what it may use. One that takes its image
-// from another begins with the size of that.
+// The sandbox over what is told of it, with the birds of its agents.
+function Scene({
+  name,
+  limits,
+  users,
+}: {
+  name: string;
+  limits: Limits;
+  users: Agent[];
+}) {
+  const mood = useMoods(useSpace()!.name);
+  return (
+    <SandboxScene
+      name={name}
+      limits={limits}
+      birds={users.map((user) => ({ name: user.name, state: mood(user) }))}
+      size={112}
+      className={styles.scene}
+    />
+  );
+}
+
+// The form of a sandbox: its image, its name, and what it may use, under the home that
+// these make. One that takes its image from another begins with the size of that.
 function SandboxForm({ read }: { read?: Versioned<Sandbox> }) {
   // The route found the space.
   const space = useSpace()!;
@@ -245,6 +258,8 @@ function SandboxForm({ read }: { read?: Versioned<Sandbox> }) {
     image: image.trim(),
     resources: { limits: limitsFrom(cpu, memory, had) },
   };
+  // While its name is being written it is of bare wood.
+  const settled = useSettled(draft.name, 280);
   const own = sandboxes.filter(({ builtin }) => !builtin);
   const wrong = {
     image: wrongImage(image),
@@ -297,6 +312,11 @@ function SandboxForm({ read }: { read?: Versioned<Sandbox> }) {
     >
       {(tried) => (
         <>
+          <Scene
+            name={settled === draft.name ? settled : ""}
+            limits={draft.resources.limits}
+            users={users}
+          />
           <Field name="Image" group wrong={tried ? wrong.image : undefined}>
             <ImageField
               sandboxes={sandboxes}

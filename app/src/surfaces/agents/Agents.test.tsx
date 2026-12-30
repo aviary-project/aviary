@@ -318,8 +318,13 @@ test("registers an agent with a model of a provider of its space, changes it and
   await user.click(within(form).getByRole("combobox", { name: "Sandbox" }));
   expect(
     (await screen.findAllByRole("option")).map((one) => one.textContent),
-  ).toEqual(["claude-code", "codex", "codex-large", "opencode"]);
-  await user.click(screen.getByRole("option", { name: "opencode" }));
+  ).toEqual([
+    "claude-codeBuilt-in2 CPU · 2 GiB",
+    "codexBuilt-in2 CPU · 2 GiB",
+    "codex-largeaviary-harness-codex4 CPU · 8 GiB",
+    "opencodeBuilt-in2 CPU · 2 GiB",
+  ]);
+  await user.click(screen.getByRole("option", { name: /^opencode/ }));
   await user.click(
     within(form).getByRole("combobox", { name: "Model provider" }),
   );
@@ -376,8 +381,11 @@ test("registers an agent with a model of a provider of its space, changes it and
     "/s/payments/agents/dispute-helper/edit",
   );
   expect(within(changing).queryByRole("textbox", { name: "Name" })).toBeNull();
-  await user.click(within(changing).getByRole("combobox", { name: "Sandbox" }));
-  await user.click(await screen.findByRole("option", { name: "codex-large" }));
+  const runsIn = within(changing).getByRole("combobox", { name: "Sandbox" });
+  expect(runsIn.textContent).toBe("opencodeBuilt-in2 CPU2 GiB");
+  await user.click(runsIn);
+  await user.click(await screen.findByRole("option", { name: /^codex-large/ }));
+  expect(runsIn.textContent).toBe("codex-largeaviary-harness-codex4 CPU8 GiB");
   expect(
     within(changing)
       .getByRole("switch", { name: "A2UI" })

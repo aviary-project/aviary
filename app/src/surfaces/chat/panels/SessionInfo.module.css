@@ -132,22 +132,6 @@
   }
 }
 
-.resources h3 {
-  margin: 0;
-  padding: 2px 0;
-  color: var(--ink-3);
-  font: var(--text-small);
-}
-
-/* What the owner does to the sandbox. The last name ends where the facts do. */
-.facts .does {
-  gap: 0;
-
-  & > button:last-child {
-    margin-right: -11px;
-  }
-}
-
 .refused {
   margin: 0;
   padding: 2px 0 6px;

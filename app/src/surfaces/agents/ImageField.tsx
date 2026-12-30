@@ -6,8 +6,9 @@ import { TextInput } from "../../ui/Field.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { finds } from "../../ui/lists.ts";
 import menu from "../../ui/menu.module.css";
+import { Roost } from "../../ui/Roost.tsx";
 import styles from "./ImageField.module.css";
-import { sizeOf } from "./sandboxes.ts";
+import { homeWith, sizeOf } from "./sandboxes.ts";
 
 // Where the address of an image is written, or taken from another sandbox, which what is
 // written finds.
@@ -81,6 +82,13 @@ export function ImageField({
                   className={menu.item}
                   onClick={() => onPick(sandbox)}
                 >
+                  <span className={styles.home}>
+                    <Roost
+                      name={sandbox.name}
+                      home={homeWith(sandbox.resources.limits)}
+                      size={27}
+                    />
+                  </span>
                   <span className={styles.name}>{sandbox.name}</span>
                   <span className={menu.aside}>
                     {sizeOf(sandbox.resources.limits)}

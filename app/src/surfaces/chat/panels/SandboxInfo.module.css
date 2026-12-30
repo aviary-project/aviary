@@ -1,0 +1,51 @@
+/* The sandbox as the home that it is, with what is done to it. */
+.sandbox {
+  display: flex;
+  margin: 2px 0 10px;
+  overflow: hidden;
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px var(--line-2);
+}
+
+.sandbox .scene {
+  justify-content: center;
+  width: 140px;
+  padding-inline: 6px;
+}
+
+.about {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding: 11px 12px 11px 14px;
+
+  & > strong {
+    font: var(--text);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  & > span {
+    color: var(--ink-2);
+  }
+}
+
+.does {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 8px;
+}
+
+/* The home that the size makes, over what gives it. */
+.resize {
+  display: grid;
+  gap: 18px;
+}
+
+.home {
+  justify-content: center;
+  border-radius: 12px;
+}
