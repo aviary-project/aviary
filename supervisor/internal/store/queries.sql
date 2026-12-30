@@ -148,6 +148,166 @@ where agents.id = @agent_id and agents.deleted_at is null
 for key share
 returning *;
 
+-- name: SandboxInUse :one
+-- Tells whether background work goes on in the session, and whether a person uses its
+-- sandbox, as in a terminal.
+select exists (select from working_sessions w where w.session_id = @id)::boolean as working,
+       exists (select from worker_places p join sessions s on s.id = p.session_id and s.sandbox_uid = p.workspace_uid
+               where p.session_id = @id and p.expires_at > clock_timestamp())::boolean as used;
+
+-- name: NoteFork :one
+-- Notes what the fork is made with, before it is, to be removed after the seconds unless the
+-- fork is there by then and needs it. Tells also which turn is the last that the fork copies,
+-- and why it may not if the owner cannot keep the copy.
+with noted as (
+    insert into session_cleanup (session_id, space_id, sandbox, fork, retry_at)
+    select @fork::uuid, agents.space_id, @sandbox::text, true, clock_timestamp() + make_interval(secs => @seconds::float8)
+    from sessions join agents on agents.id = sessions.agent_id where sessions.id = @source
+), said as (
+    select coalesce(max(t.seq), 0)::integer as last, coalesce(sum(s.bytes), 0)::bigint as bytes
+    from turns t left join turn_storage s on s.turn_id = t.id where t.session_id = @source
+), named as (
+    select coalesce(sum(s.metadata), 0)::bigint as metadata, coalesce(sum(s.bytes), 0)::bigint as bytes
+    from turns t join files f on f.turn_id = t.id join file_storage s on s.file_id = f.id where t.session_id = @source
+)
+select said.last,
+       aviary_allocate(@owner_id::uuid, said.bytes + named.metadata, named.bytes, @max_records::bigint, @max_files::bigint,
+                       @action_rate::bigint, @byte_rate::bigint, true)::text as refusal
+from said, named;
+
+-- name: HoldsSandbox :one
+-- Tells whether the reservation of the session's sandbox that ends then still goes on.
+select exists (select from sessions where id = @id and sandbox_sleep_lease_until = @until::timestamptz
+               and @until > clock_timestamp())::boolean;
+
+-- name: CopyFiles :many
+-- Records copies of the files that the messages of the turns name, as uploads that no
+-- message names yet.
+with named as (
+    select f.* from files f join turns t on t.id = f.turn_id where t.session_id = @source and t.seq <= @last
+), copied as (
+    insert into files (id, agent_id, name, media_type, size, uploader_id)
+    select aviary_copy(@fork::uuid, id), agent_id, name, media_type, size, @owner_id::uuid from named
+)
+select named.id as original, aviary_copy(@fork, named.id)::uuid as copy, agents.space_id
+from named join agents on agents.id = named.agent_id;
+
+-- name: NameCopiedFiles :one
+-- Gives the copies to the turns whose messages name them, and tells how many are missing.
+with named as (
+    update files copy set turn_id = aviary_copy(@fork::uuid, f.turn_id)
+    from files f join turns t on t.id = f.turn_id
+    where t.session_id = @source and t.seq <= @last and copy.id = aviary_copy(@fork, f.id) and copy.turn_id is null
+    returning copy.id
+)
+select ((select count(*) from files f join turns t on t.id = f.turn_id where t.session_id = @source and t.seq <= @last)
+        - (select count(*) from named))::bigint;
+
+-- name: ChargeFork :one
+-- Charges the owner once for all that the fork copied, and as much as it takes in the
+-- source. The items and requests have to be there by then, or they would be charged once
+-- more.
+with said as (
+    insert into turn_storage (turn_id, principal_id, bytes)
+    select aviary_copy(@fork::uuid, s.turn_id), @owner_id::uuid, s.bytes
+    from turn_storage s join turns t on t.id = s.turn_id where t.session_id = @source and t.seq <= @last
+    returning bytes
+), named as (
+    insert into file_storage (file_id, principal_id, bytes, metadata)
+    select aviary_copy(@fork, s.file_id), @owner_id, s.bytes, s.metadata
+    from file_storage s join files f on f.id = s.file_id join turns t on t.id = f.turn_id
+    where t.session_id = @source and t.seq <= @last
+    returning bytes, metadata
+)
+select aviary_allocate(@owner_id, (coalesce((select sum(bytes) from said), 0) + coalesce((select sum(metadata) from named), 0))::bigint,
+                       coalesce((select sum(bytes) from named), 0)::bigint, @max_records::bigint, @max_files::bigint,
+                       @action_rate::bigint, @byte_rate::bigint, false)::text as refusal;
+
+-- name: CapWrites :exec
+-- However much a fork copied, it uses up the writes of a minute and no more: its owner is
+-- not to wait with the next message until the rest would have been allowed.
+update storage_accounts set written = least(written, write_rate) where principal_id = @owner_id;
+
+-- name: CreateFork :one
+-- Opens a session that goes on from another, with the agent, the title and the size of
+-- that one. Returns no row if that is gone, or if the agent is deleted, as CreateSession
+-- does.
+insert into sessions (id, agent_id, owner_id, title, own_cpu, own_memory, sandbox, sandbox_uid, sandbox_state,
+                      sandbox_definition, sandbox_cpu, sandbox_memory)
+select @id::uuid, agents.id, @owner_id::uuid, source.title, source.own_cpu, source.own_memory, @sandbox::text, @uid::text, 'asleep',
+       @definition::text, @cpu::bigint, @memory::bigint
+from sessions source join agents on agents.id = source.agent_id
+where source.id = @source and agents.deleted_at is null
+for key share of agents
+returning *;
+
+-- name: CopyTurns :exec
+-- Copies the turns up to the last, which have all ended, but for which turn called for
+-- them. The newest comes first, so that the others leave the status of the session as it
+-- is.
+insert into turns (id, session_id, seq, sender_id, state, status_changed_at, created_at, dispatched_at, started_at, ended_at,
+                   waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message,
+                   record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes,
+                   stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after,
+                   replaces, replaceable,
+                   total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens)
+select aviary_copy(@fork, id), @fork, seq, sender_id, state, status_changed_at, created_at, dispatched_at, started_at, ended_at,
+       waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message,
+       record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes,
+       stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after,
+       replaces, replaceable,
+       total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+from turns t where t.session_id = @source and t.seq <= @last
+order by t.seq desc;
+
+-- name: CopyMessages :exec
+insert into turn_messages (turn_id, message)
+select aviary_copy(@fork, m.turn_id), aviary_copy_message(@fork, @source, m.message)
+from turn_messages m join turns t on t.id = m.turn_id where t.session_id = @source and t.seq <= @last;
+
+-- name: CopyItems :exec
+insert into turn_items (turn_id, seq, message_id, item, fields, revision)
+select aviary_copy(@fork, i.turn_id), i.seq, i.message_id, i.item, i.fields, i.revision
+from turn_items i join turns t on t.id = i.turn_id where t.session_id = @source and t.seq <= @last;
+
+-- name: CopyBodies :exec
+insert into turn_bodies (owner, body, start_byte, data, digest)
+select aviary_copy(@fork, b.owner), b.body, b.start_byte, b.data, b.digest
+from turn_bodies b join turns t on t.id = b.owner where t.session_id = @source and t.seq <= @last;
+
+-- name: CopyRequests :exec
+-- What a turn was never told of tells what its agent remembers: see ForgetTurnAfter.
+insert into turn_requests (turn_id, request_id, request_seq, item_seq, surface_id, tool_kind, title, description, request,
+                           answered_at, answered_by, answer_message_id, answer_hash, message, option_id, reply, resolved_seq, cancelled)
+select aviary_copy(@fork, r.turn_id), r.request_id, r.request_seq, r.item_seq, r.surface_id, r.tool_kind, r.title, r.description, r.request,
+       r.answered_at, r.answered_by, r.answer_message_id, r.answer_hash, r.message, r.option_id, r.reply, r.resolved_seq, r.cancelled
+from turn_requests r join turns t on t.id = r.turn_id where t.session_id = @source and t.seq <= @last;
+
+-- name: CopyWork :exec
+-- Copies the background work, which has all ended, with the responses that the agent
+-- began by itself.
+insert into session_work (session_id, stream_id, start_seq, id, turn_id, origin_id, parent, child, terminal_session, terminal_id,
+                          title, description, cancellable, state, stop_reason, started_at, ended_at, cancelled_by, cancel_at, confirm_by,
+                          total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens)
+select @fork, stream_id, start_seq, id, aviary_copy(@fork, turn_id), aviary_copy(@fork, origin_id), parent, child, terminal_session, terminal_id,
+       title, description, cancellable, state, stop_reason, started_at, ended_at, cancelled_by, cancel_at, confirm_by,
+       total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+from session_work w where w.session_id = @source and w.ended_at is not null;
+
+-- name: CopyWorkEvents :exec
+insert into session_events (session_id, stream_id, seq, harness_id, work, name, received_at, body, bodies)
+select @fork, stream_id, seq, harness_id, work, name, received_at, body, bodies
+from session_events e where e.session_id = @source;
+
+-- name: CopyWorkBodies :exec
+insert into session_bodies (session_id, owner, body, start_byte, data, digest)
+select @fork, owner, body, start_byte, data, digest
+from session_bodies b where b.session_id = @source;
+
+-- name: CopySessionMcpServers :exec
+insert into session_mcp_servers (session_id, mcp_server, enabled)
+select @fork, chosen.mcp_server, chosen.enabled from session_mcp_servers chosen where chosen.session_id = @source;
+
 -- name: GetSession :one
 select * from sessions where id = @id;
 
@@ -627,6 +787,8 @@ from (
            sum(t.cached_read_tokens) filter (where t.ended_at is not null) as cached
     from turns t join sessions s on s.id = t.session_id
     where s.agent_id = any(@agent_ids::uuid[]) and t.created_at >= @since and t.created_at < @until
+      -- What a fork copied was asked in another session, before it was opened.
+      and t.created_at >= s.created_at
       -- A request makes its session active, so the others need no look.
       and s.active_at >= @since
       and (not @mine::boolean or s.owner_id = @caller::uuid)
@@ -636,7 +798,7 @@ from (
            0, 0, 0, 0, sum(w.total_tokens), sum(w.input_tokens), sum(w.output_tokens), sum(w.cached_read_tokens)
     from session_work w join sessions s on s.id = w.session_id
     where s.agent_id = any(@agent_ids::uuid[]) and w.total_tokens is not null
-      and w.started_at >= @since and w.started_at < @until
+      and w.started_at >= @since and w.started_at < @until and w.started_at >= s.created_at
       and (not @mine::boolean or s.owner_id = @caller::uuid)
     group by 1, 2, 3
 ) part
@@ -689,10 +851,14 @@ where spaces.atespace = @atespace
   and not exists (select from sessions where sessions.id = @session_id and (ended_at is null or sessions.sandbox_uid = @uid));
 
 -- name: ClaimSessionCleanup :many
--- A Supervisor that stops after claiming a batch leaves it due again.
+-- A Supervisor that stops after claiming a batch leaves it due again. What a fork was
+-- made with is needed until its sandbox has slept, which it has not before it has booted.
 with batch as (
-    select id from session_cleanup
+    select id from session_cleanup c
     where retry_at <= now() and (sqlc.narg(session_id)::uuid is null or session_id = sqlc.narg(session_id))
+      and (not c.fork or not exists (
+          select from sessions s where s.id = c.session_id and s.ended_at is null
+            and (s.sandbox_state = 'awake' or s.sandbox_state = 'asleep' and s.sandbox_booted_at is null)))
     order by retry_at, id limit @max for update skip locked
 )
 update session_cleanup as c set retry_at = now() + make_interval(secs => @seconds::float8)
@@ -1574,15 +1740,16 @@ where sessions.id = @id and sandbox_uid = @uid::text and sessions.ended_at is nu
 returning sandbox_sleep_lease_until;
 
 -- name: BeginSandboxRestart :one
--- As BeginSandboxSleep, but neither people nor background work keep the sandbox from it.
--- The caller has locked the session, and found no unfinished turn.
+-- As BeginSandboxSleep, but neither people nor background work keep the sandbox from it:
+-- a fork looks for them first. The caller has locked the session, and found no unfinished
+-- turn.
 update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => @seconds::float8)
 where id = @id and sandbox_uid = @uid::text and sandbox_state <> 'lost'
   and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
 returning sandbox_sleep_lease_until;
 
 -- name: SandboxReserved :one
--- Tells whether the session's sandbox is being put to sleep or restarted.
+-- Tells whether the session's sandbox is being put to sleep, restarted or forked.
 select coalesce(sandbox_sleep_lease_until > clock_timestamp(), false)::boolean from sessions where id = @id;
 
 -- name: EndSandboxSleep :one

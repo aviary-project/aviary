@@ -142,16 +142,28 @@ func (d *Driver) bootAnew(ctx context.Context, session store.Session, made store
 // follows. The snapshot has to be stored before the sandbox changes, since one that does not
 // start then goes back to it.
 func (d *Driver) towardsBoot(ctx context.Context, session store.Session, defined sandbox.Definition) error {
-	seen, err := d.lookupActor(ctx, session.Sandbox, session.SandboxUID)
+	seen, err := d.towardsSleep(ctx, session)
 	if err != nil {
 		return err
 	}
+	if seen.Unstored {
+		return errStoring
+	}
+	_, err = d.sandboxes.Retemplate(ctx, seen, defined, true)
+	return err
+}
+
+// towardsSleep returns the session's sandbox, which is reserved, if it sleeps. Otherwise it
+// takes one step towards that, and returns ErrOperating if another follows. The sandbox
+// loses nothing by that but what a crash has cost it already.
+func (d *Driver) towardsSleep(ctx context.Context, session store.Session) (sandbox.Sandbox, error) {
+	seen, err := d.lookupActor(ctx, session.Sandbox, session.SandboxUID)
+	if err != nil {
+		return sandbox.Sandbox{}, err
+	}
 	switch {
-	case seen.State == sandbox.Asleep && !seen.Unstored:
-		_, err := d.sandboxes.Retemplate(ctx, seen, defined, true)
-		return err
 	case seen.State == sandbox.Asleep:
-		err = errStoring
+		return seen, nil
 	case seen.State == sandbox.Crashed:
 		err = d.revert(ctx, session.ID, seen)
 	case seen.State == sandbox.Waking && seen.Unstored:
@@ -167,5 +179,5 @@ func (d *Driver) towardsBoot(ctx context.Context, session store.Session, defined
 	if err == nil {
 		err = fmt.Errorf("sandbox %s does not sleep yet: %w", seen.Name, sandbox.ErrOperating)
 	}
-	return err
+	return sandbox.Sandbox{}, err
 }

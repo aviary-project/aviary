@@ -76,10 +76,14 @@ create table session_cleanup (
     file_id uuid,
     sandbox text,
     sandbox_uid text,
+    -- What a fork is made with: the tag of the name of its sandbox, and that sandbox itself
+    -- unless the fork was finished. It is written before either is made, and the tag stays
+    -- until the sandbox has stored a snapshot of its own.
+    fork boolean not null default false,
     retry_at timestamptz not null default now(),
 
     constraint session_cleanup_sandbox_identity check (
-        (sandbox is null) = (sandbox_uid is null) and sandbox_uid <> ''
+        (sandbox is null) = (sandbox_uid is null and not fork) and sandbox_uid <> ''
     ),
     constraint session_cleanup_target check ((file_id is null) <> (sandbox is null))
 );

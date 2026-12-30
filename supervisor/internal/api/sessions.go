@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
@@ -546,6 +548,42 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return a.respondSession(w, r, session)
+}
+
+// forkSession opens a session of the caller's that goes on from where one of theirs is, and
+// returns it.
+func (a *api) forkSession(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.ownedSession(r, talk)
+	if err != nil {
+		return err
+	}
+	// The server only notices that a client leaves once it has read what the client sent.
+	if _, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, maxBodyBytes)); err != nil {
+		return err
+	}
+	ctx := r.Context()
+	var forked store.Session
+	err = a.aside(ctx, func() (err error) {
+		forked, err = a.driver.Fork(ctx, session.ID, principalOf(ctx))
+		return err
+	})
+	switch {
+	case errors.Is(err, driver.ErrNotForked):
+		return refusal(http.StatusConflict, "not_forked", err.Error())
+	case errors.Is(err, store.ErrWorking):
+		return refusal(http.StatusConflict, "session_busy", "background work goes on in the session: stop it or wait for it to end")
+	case errors.Is(err, store.ErrInUse):
+		return refusal(http.StatusConflict, "session_busy", "somebody uses the session's sandbox, as in a terminal: retry once nobody does")
+	case err != nil:
+		return workspaceRefusal(err)
+	}
+	changed(r, forked, "session forked", "from", session.ID)
+	shown, err := a.sessionsShown(ctx, forked)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusCreated, shown[0])
+	return nil
 }
 
 // deleteSession deletes the record of a session that has ended: the session,

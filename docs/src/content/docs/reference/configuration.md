@@ -147,15 +147,15 @@ limit.
 
 | Value | Default | What counts |
 | --- | --- | --- |
-| `limits.storageActionsPerMinute` | `1024` | One action per new turn or file upload. |
-| `limits.storageBytesPerMinute` | `1073741824` | Bytes of new messages and uploaded files. What agents write does not count. |
+| `limits.storageActionsPerMinute` | `1024` | One action per new turn, file upload or [fork](./api/sessions.md#forks). |
+| `limits.storageBytesPerMinute` | `1073741824` | Bytes of new messages and uploaded files, and of the turns and files that a fork copies. What agents write does not count. |
 | `limits.maxRecordBytesPerSender` | `0` | Retained messages, output, requests, failures and file metadata. Includes 4 KiB per turn and 1 KiB per file for overhead. |
 | `limits.maxFileBytesPerSender` | `0` | Retained file bytes, including pending uploads. |
 
 Both rate limits allow a burst of one minute's worth of work. The
 allowances refill continuously. Deleting data does not replenish them.
 When the byte allowance is full, a single operation can exceed it.
-Aviary deducts the excess from subsequent refills.
+Aviary deducts the excess from subsequent refills, except that of a fork.
 
 Ending a session keeps its record and attachments. To free space,
 [delete the record](./api/sessions.md) after the session ends. Files

@@ -678,7 +678,8 @@ type Session struct {
 	// name of its first file, or else its first part as JSON.
 	Title     string    `json:"title"`
 	CreatedAt time.Time `json:"created_at"`
-	// ActiveAt is when the newest message arrived.
+	// ActiveAt is when the newest message arrived, or when the session opened as
+	// a fork of another.
 	ActiveAt time.Time  `json:"active_at"`
 	EndedAt  *time.Time `json:"ended_at,omitempty"`
 	// EndReason is "expired" for a session that ended because it was not

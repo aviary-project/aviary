@@ -497,6 +497,10 @@ func TestRolesInSpaces(t *testing.T) {
 	if status, _ := s.requestAs(member.token, "POST", "/v1/sessions/"+mine.ContextID+"/sandbox/restart", "", nil); status != http.StatusOK {
 		t.Errorf("%s restarts the sandbox of the session of its own: status %d", member.name, status)
 	}
+	var fork v1.Session
+	if status, _ := s.requestAs(member.token, "POST", "/v1/sessions/"+mine.ContextID+"/fork", "", &fork); status != http.StatusCreated || fork.Owner != s.whoIs(member.token) {
+		t.Errorf("%s forks the session of its own: status %d, %+v", member.name, status, fork)
+	}
 	var withTools v1.Session
 	if s.requestAs(other.token, "GET", "/v1/sessions/"+leads.ContextID, "", &withTools); !slices.Equal(withTools.McpServers, []string{"tools"}) {
 		t.Errorf("the servers that %s sees in the session of %s = %+v", other.name, lead.name, withTools.McpServers)

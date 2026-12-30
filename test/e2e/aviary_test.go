@@ -75,6 +75,7 @@ func TestAviary(t *testing.T) {
 		each("%s agent draws surfaces and waits on one", func(t *testing.T, harness string) { surfaces(t, harness, 0) })
 		each("%s session continues", continues)
 		each("a message to %s is edited", edits)
+		each("%s session is forked", forks)
 		each("%s agent uses MCP servers", mcpServers)
 		each("%s agent calls an agent", agentCalls)
 		each("%s session turns MCP servers on and off", sessionMcpServers)
@@ -222,6 +223,58 @@ func edits(t *testing.T, harness string) {
 	}
 }
 
+// A fork goes on from where the session is, in a sandbox of its own: the agent remembers what
+// was said and has its files, and nothing that ran runs again. A person can use the sandbox
+// before the fork has got a message. Neither changes the other, nor needs it any more.
+func forks(t *testing.T, harness string) {
+	agent, content := agentOf(t, harness), unique("content")
+	c := talk(t, agent)
+	said := "run cat /home/.attachments/1/notes.txt > kept.txt; touch /tmp/ran"
+	if begun := c.end(c.send(said, &a2a.Part{Content: a2a.URL(uploaded(t, agent, content))}).ID); begun.State != "completed" {
+		t.Fatalf("the first turn ended as %s %v", begun.State, begun.Failure)
+	}
+	fork := c.fork()
+	reach := `node -e "fetch(process.argv[1]).then(r => console.log('status', r.status), () => console.log('failed'))" ` +
+		"http://" + mockHost + "/healthz"
+	output, status := execute(t, fork.session, false, "sh", "-c", "cat kept.txt; test -e /tmp/ran || echo ' anew'; "+reach)
+	if output != content+" anew\nstatus 200\n" {
+		t.Errorf("in the fork's sandbox a command prints %q and ends with %s", output, status)
+	}
+	if recalled := fork.run("recall"); strings.TrimSpace(recalled.said()) != said {
+		t.Errorf("the fork recalls %q, want %q", recalled.said(), said)
+	}
+	fork.run("run printf another > kept.txt")
+	if recalled := c.run("recall"); strings.TrimSpace(recalled.said()) != said {
+		t.Errorf("the session recalls %q, want %q", recalled.said(), said)
+	}
+	if read := c.run("run cat kept.txt"); !strings.Contains(read.said(), content) {
+		t.Errorf("the session's file is %q, want %q", read.said(), content)
+	}
+	for _, path := range []string{"", "/record"} {
+		if status := request(t, "DELETE", "/v1/sessions/"+c.session+path, "", nil); status != http.StatusOK && status != http.StatusNoContent {
+			t.Fatalf("delete the session%s: status %d", path, status)
+		}
+	}
+	c.session = ""
+	if read := fork.run("run cat kept.txt"); !strings.Contains(read.said(), "another") {
+		t.Errorf("the fork's file is %q", read.said())
+	}
+	turns := fork.listed()
+	var first a2a.Message
+	if err := json.Unmarshal(turns[len(turns)-1].Message, &first); err != nil || len(turns) != 4 || len(first.Parts) != 2 {
+		t.Fatalf("the fork has %d turns, and its first message is %+v, %v", len(turns), first, err)
+	}
+	named, _ := first.Parts[1].Content.(a2a.URL)
+	if body := downloaded(t, string(named)); body != content {
+		t.Errorf("the file of the fork's first message has %q, want %q", body, content)
+	}
+	for _, turn := range turns {
+		if turn.ForgottenAt != nil {
+			t.Errorf("turn %d of the fork is marked forgotten at %s", turn.Seq, turn.ForgottenAt)
+		}
+	}
+}
+
 // A client uploads a file for a message, which the object storage keeps.
 // The message that names the file has it written into the sandbox of its
 // turn, where the agent reads it, and the client reads the file back at its
@@ -229,34 +282,50 @@ func edits(t *testing.T, harness string) {
 func files(t *testing.T) {
 	agent := agentOf(t, harnesses[0])
 	content := unique("content")
+	file := uploaded(t, agent, content)
+	c := talk(t, agent)
+	read := c.end(c.send("run cat /home/.attachments/1/notes.txt", &a2a.Part{Content: a2a.URL(file)}).ID)
+	if read.State != "completed" || !strings.Contains(read.tools(), content) {
+		t.Errorf("the turn that names the file ended as %s %v, with tool calls %s; want the file read", read.State, read.Failure, read.tools())
+	}
+	if body := downloaded(t, file); body != content {
+		t.Errorf("downloaded %q, want the file", body)
+	}
+}
+
+// uploaded uploads notes.txt with the content for a message to the agent, and returns its URL.
+func uploaded(t *testing.T, agent, content string) string {
+	t.Helper()
 	upload, err := http.NewRequestWithContext(ctx, "POST", apiURL+"/v1"+agent+"/files?name=notes.txt", strings.NewReader(content))
 	if err != nil {
 		t.Fatal(err)
 	}
 	upload.Header.Set("Content-Type", "text/plain")
-	uploaded, err := http.DefaultClient.Do(upload)
+	response, err := http.DefaultClient.Do(upload)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer response.Body.Close()
 	var file v1.File
-	err = json.NewDecoder(uploaded.Body).Decode(&file)
-	uploaded.Body.Close()
-	if uploaded.StatusCode != http.StatusCreated || err != nil || file.URL == "" {
-		t.Fatalf("upload: status %d, %+v, %v", uploaded.StatusCode, file, err)
+	if err = json.NewDecoder(response.Body).Decode(&file); response.StatusCode != http.StatusCreated || err != nil || file.URL == "" {
+		t.Fatalf("upload: status %d, %+v, %v", response.StatusCode, file, err)
 	}
-	c := talk(t, agent)
-	read := c.end(c.send("run cat /home/.attachments/1/notes.txt", &a2a.Part{Content: a2a.URL(file.URL)}).ID)
-	if read.State != "completed" || !strings.Contains(read.tools(), content) {
-		t.Errorf("the turn that names the file ended as %s %v, with tool calls %s; want the file read", read.State, read.Failure, read.tools())
-	}
-	downloaded, err := http.Get(file.URL)
+	return file.URL
+}
+
+// downloaded returns what is at the URL of a file.
+func downloaded(t *testing.T, address string) string {
+	t.Helper()
+	response, err := http.Get(address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer downloaded.Body.Close()
-	if body, err := io.ReadAll(downloaded.Body); downloaded.StatusCode != http.StatusOK || err != nil || string(body) != content {
-		t.Errorf("download: status %d, %q, %v; want the file", downloaded.StatusCode, body, err)
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if response.StatusCode != http.StatusOK || err != nil {
+		t.Fatalf("download %s: status %d, %v", address, response.StatusCode, err)
 	}
+	return string(body)
 }
 
 // Whoever watches a turn reads all of its items once, and from then on only

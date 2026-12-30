@@ -67,6 +67,9 @@ type Sandboxes interface {
 	Suspend(ctx context.Context, name string, durable bool) (sandbox.Sandbox, error)
 	Revert(ctx context.Context, name string) (sandbox.Sandbox, error)
 	Delete(ctx context.Context, name, uid string) error
+	Tag(ctx context.Context, name, fork string) error
+	Fork(ctx context.Context, name, source string, of sandbox.Definition) (sandbox.Sandbox, error)
+	DeleteTag(ctx context.Context, name string) error
 	Draining(ctx context.Context, atespaces []string) ([]sandbox.Assignment, error)
 	Runner(name string) *sandbox.Runner
 }

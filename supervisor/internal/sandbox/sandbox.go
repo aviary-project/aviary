@@ -126,6 +126,9 @@ type Sandbox struct {
 	// Unstored means that only its node has the snapshot that the sandbox
 	// sleeps with, or wakes from, which is not in object storage yet.
 	Unstored bool
+	// Borrows means that the last snapshot of the sandbox in object storage is that of
+	// the tag that it was made from.
+	Borrows bool
 	// The node can retain a local snapshot after the worker lets go. Worker is
 	// the name of its pod.
 	Node, Worker string
@@ -548,8 +551,8 @@ func (c *Client) Sandbox(ctx context.Context, id string) (Sandbox, error) {
 }
 
 // WalkSandboxes visits the sandboxes in the atespaces. It omits snapshot
-// histories, and so which sandboxes are Unstored. Only a successful walk
-// establishes which sandboxes were absent.
+// histories, and so which sandboxes are Unstored or Borrows. Only a successful
+// walk establishes which sandboxes were absent.
 func (c *Client) WalkSandboxes(ctx context.Context, atespaces []string, visit func(Sandbox)) error {
 	for _, atespace := range atespaces {
 		page := ""
@@ -613,6 +616,7 @@ func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 	if n := len(status.GetSnapshots()); n > 0 {
 		sandbox.Snapshots = make([]Snapshot, n)
 	}
+	sandbox.Borrows = borrows(actor)
 	for i, snapshot := range status.GetSnapshots() {
 		var fidelity Fidelity
 		switch snapshot.GetFidelity() {

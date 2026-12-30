@@ -224,6 +224,7 @@ type SessionCleanup struct {
 	FileID     *uuid.UUID
 	Sandbox    *string
 	SandboxUid *string
+	Fork       bool
 	RetryAt    time.Time
 }
 

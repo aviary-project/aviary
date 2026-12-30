@@ -1,11 +1,12 @@
 ---
 title: Sessions
-description: The requests that list, read and end the sessions of agents, list their turns and background work, run commands in their sandboxes, and read and change the files there.
+description: The requests that list, read, fork and end the sessions of agents, list their turns and background work, run commands in their sandboxes, and read and change the files there.
 ---
 
 A session is a conversation with an agent, which runs in a sandbox of its
 own. It begins with the first message that a client sends the agent without
-a context over [A2A](./a2a.md), and its ID is that context's.
+a context over [A2A](./a2a.md), and its ID is that context's. A
+[fork](#forks) goes on from another session.
 
 | Request | Does |
 | --- | --- |
@@ -33,6 +34,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}/sandbox` | Tells what the session's [sandbox](#sandbox) is made of. |
 | `PUT /v1/sessions/{session}/sandbox` | Gives the session a [size of its own](#sandbox), the body's `resources`, and returns its sandbox. |
 | `POST /v1/sessions/{session}/sandbox/restart` | [Restarts](#sandbox) the session's sandbox, and returns it. |
+| `POST /v1/sessions/{session}/fork` | Opens a [fork](#forks) of the session, and returns it: `201 Created`. |
 | `GET /v1/sessions/{session}/exec` | Runs a [command](#commands) in the session's sandbox over a WebSocket, such as a shell in a terminal. |
 | `GET /v1/sessions/{session}/workspace` | Lists a directory of the session's [workspace](#workspace). |
 | `GET /v1/sessions/{session}/workspace/search` | Finds the entries of the workspace whose names contain a text. |
@@ -131,7 +133,7 @@ agents, which the other lists leave out.
 | `space`, `agent` | The names of the session's agent and of its space. Another agent can have the name of a deleted one, whose sessions have ended. |
 | `title` | The title that a client gave the session. Until one does, it comes from the session's first message: the first line of its text that is not blank, or else the name of its first file, or else its first part as JSON, cut to 200 characters. The title that the harness gives the conversation comes in a [`title` event](#events). |
 | `owner` | Who opened the session: the `id`, `kind` and `name` that [`GET /v1/me`](./overview.md#who-calls) tells that caller. |
-| `active_at` | When the session last received a message. |
+| `active_at` | When the session last received a message, or opened as a [fork](#forks). |
 | `ended_at` | When the session ended, if it has. |
 | `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are, and `key_revoked` for one of a [key](../../operate/sign-in.md#keys-of-a-space) that was revoked. Empty for a session that a client ended. |
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
@@ -234,7 +236,34 @@ total. To see one agent's, pass its name as `agent`. A request counts in the
 bucket in which it came, even if it fails or reports its usage later.
 
 Deleting a session's record removes its turns from these counts.
+The turns that a [fork](#forks) copied do not count again.
 Console and other A2A clients contribute to the same counts.
+
+## Forks
+
+A session's owner can fork it. The fork is another session of theirs with the
+same agent, title, [size](#sandbox) and [MCP servers](#mcp-servers). It has
+copies of the turns, of their files and of the sandbox's `/home`, so the agent
+remembers the conversation and finds the files that it worked on. From then on
+neither session changes the other.
+
+The fork has a sandbox of its own, which starts when it is first used. Nothing
+that runs in the session's sandbox runs there. The fork's turns have IDs of
+their own, and its `usage` begins at zero.
+
+Forking puts the session's sandbox to [sleep](../../operate/storage.md#snapshots),
+and the session's next messages wait until the fork is ready. That takes longer
+the more there is in the sandbox's `/home` and memory, up to five minutes. A
+proxy in front of Aviary has to wait for as long: a request that is cut short
+makes no fork.
+
+| Status | Code | Means |
+| --- | --- | --- |
+| 409 | `session_busy` | A turn or [background work](#background-work) of the session goes on, or a [command](#commands) such as a terminal. |
+| 409 | `no_sandbox` | The session has no sandbox to copy. |
+| 409 | `not_forked` | The sandbox cannot be copied. The message says why. |
+| 429 | `storage_rate`, `storage_full` | The copy exceeds what the caller may [store](../configuration.md#storage-per-sender). |
+| 503 | `sandbox_busy` | Something else is done with the sandbox. Retry later. |
 
 ## MCP servers
 

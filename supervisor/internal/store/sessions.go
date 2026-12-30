@@ -858,8 +858,8 @@ func (s *Store) BeginRestart(ctx context.Context, sessionID uuid.UUID, uid strin
 	return until, err
 }
 
-// SandboxReserved reports whether the session's sandbox is being put to sleep or
-// restarted, for which nobody else wakes it.
+// SandboxReserved reports whether the session's sandbox is being put to sleep,
+// restarted or forked, for which nobody else wakes it.
 func (s *Store) SandboxReserved(ctx context.Context, sessionID uuid.UUID) (bool, error) {
 	return s.queries.SandboxReserved(ctx, sessionID)
 }

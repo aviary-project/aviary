@@ -33,7 +33,8 @@ var ErrRefused = errors.New("refused")
 //
 // Of the template and its twin, it goes to the one that its memory does not fit: what ran
 // in it has ended for whoever moved it before. With anew, it goes there also if it wakes as
-// it is defined already, and it is an error, ErrRefused, if it may not go.
+// it is defined already, and it is an error, ErrRefused, if it may not go. A sandbox never
+// goes to one that fits a memory that it Borrows, which is that of another session.
 //
 // It returns ErrOperating if the sandbox has changed since it was seen: a turn that
 // began meanwhile can be in its new snapshot.
@@ -58,11 +59,17 @@ func (c *Client) Retemplate(ctx context.Context, seen Sandbox, of Definition, an
 	if next == nil {
 		return Sandbox{}, fmt.Errorf("actor template %s is gone", seen.Template)
 	}
+	lent := func(template *ateapi.ActorTemplate) bool {
+		return borrows(actor) && template.GetMetadata().GetUid() == remembers(actor)
+	}
+	if lent(next) {
+		return Sandbox{}, fmt.Errorf("sandbox %s: %w: it would go on from the memory of another", seen.Name, ErrRefused)
+	}
 	moved, err := c.cross(ctx, actor, former, next)
 	if refused := err; errors.Is(refused, ErrRefused) && former != nil {
 		slog.WarnContext(ctx, "sandbox stays with its template", "sandbox", seen.Name, "template", seen.Template, "refused", next.GetMetadata().GetName(), "error", refused)
 		moved, err = actor, nil
-		if seen.Halfway {
+		if seen.Halfway && !lent(former) {
 			moved, err = c.update(ctx, actor, seen.Template, false)
 		}
 		if anew && err == nil {

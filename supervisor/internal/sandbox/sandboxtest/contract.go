@@ -21,11 +21,15 @@ type Sandboxes interface {
 	Revert(ctx context.Context, name string) (sandbox.Sandbox, error)
 	Retemplate(ctx context.Context, seen sandbox.Sandbox, of sandbox.Definition, anew bool) (sandbox.Sandbox, error)
 	GiveUp(ctx context.Context, seen sandbox.Sandbox) error
+	Tag(ctx context.Context, name, fork string) error
+	Fork(ctx context.Context, name, source string, of sandbox.Definition) (sandbox.Sandbox, error)
+	DeleteTag(ctx context.Context, name string) error
 }
 
 // Contract checks what becomes of a sandbox when a call to wake it up or to
 // put it to sleep is cut short: nothing goes on until such a call is made
-// again, or the wake is given up. The driver's tests rely on Service for this and those of
+// again, or the wake is given up. It also checks when a sandbox can be forked, and for how
+// long the fork needs the tag. The driver's tests rely on Service for this and those of
 // sandbox.Client on a stand-in for Substrate, which must not drift apart. slow
 // keeps such calls from getting to their end.
 func Contract(t *testing.T, sandboxes Sandboxes, slow func(bool)) {
@@ -146,5 +150,65 @@ func Contract(t *testing.T, sandboxes Sandboxes, slow func(bool)) {
 			t.Fatal(err)
 		}
 		becomes(t, name, sandbox.Running)
+	})
+	t.Run("forked", func(t *testing.T) {
+		source, fork := create(t), sandbox.ID(atespace, uuid.New())
+		if _, err := wake(ctx, source); err != nil {
+			t.Fatal(err)
+		}
+		if err := sandboxes.Tag(ctx, source, fork); !errors.Is(err, sandbox.ErrRefused) {
+			t.Fatal("while it is awake:", err)
+		}
+		if _, err := sleep(ctx, source); err != nil {
+			t.Fatal(err)
+		}
+		if err := sandboxes.Tag(ctx, sandbox.ID(atespace, uuid.New()), fork); err == nil {
+			t.Fatal("tagged none")
+		}
+		if _, err := sandboxes.Fork(ctx, fork, source, opencode); err == nil {
+			t.Fatal("forked without a tag")
+		}
+		if err := sandboxes.Tag(ctx, source, fork); err != nil {
+			t.Fatal(err)
+		}
+		if err := sandboxes.Tag(ctx, source, fork); err == nil || errors.Is(err, sandbox.ErrOperating) || errors.Is(err, sandbox.ErrRefused) {
+			t.Fatal("tagged again under the name:", err)
+		}
+		made, err := sandboxes.Fork(ctx, fork, source, opencode)
+		was := becomes(t, source, sandbox.Asleep)
+		if err != nil || made.Name != fork || made.UID == "" || made.UID == was.UID || made.State != sandbox.Asleep || made.Halfway || was.Borrows {
+			t.Fatalf("forked %+v, %v, from %+v", made, err, was)
+		}
+		borrows := func(when string, want bool) {
+			t.Helper()
+			if seen := becomes(t, fork, sandbox.Asleep); seen.Borrows != want {
+				t.Errorf("%s: borrows its snapshot %t, want %t", when, seen.Borrows, want)
+			}
+		}
+		borrows("before it woke", true)
+		for range 2 {
+			if _, err := wake(ctx, fork); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sandboxes.Revert(ctx, fork); err != nil {
+				t.Fatal(err)
+			}
+			borrows("back where it was made", true)
+		}
+		if _, err := wake(ctx, fork); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sleep(ctx, fork); err != nil {
+			t.Fatal(err)
+		}
+		borrows("once it slept", false)
+		for range 2 {
+			if err := sandboxes.DeleteTag(ctx, fork); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := wake(ctx, fork); err != nil {
+			t.Fatal("without the tag:", err)
+		}
 	})
 }

@@ -469,6 +469,7 @@ func TestRequestStats(t *testing.T) {
 	}
 	first, second := st.ownedSession(agents[0], ada), st.ownedSession(agents[0], bob)
 	quiet, waits := st.ownedSession(agents[1], ada), st.ownedSession(agents[1], bob)
+	storetest.Exec(t, st.database, "update sessions set created_at = $1", at(-10))
 	asked(first, "completed", -1, 1000, nil)
 	asked(first, "completed", 0, 100, 80)
 	asked(first, "failed", 25, nil, nil)

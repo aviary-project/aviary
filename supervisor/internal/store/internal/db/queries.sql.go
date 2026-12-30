@@ -506,8 +506,9 @@ type BeginSandboxRestartParams struct {
 	Uid     string
 }
 
-// As BeginSandboxSleep, but neither people nor background work keep the sandbox from it.
-// The caller has locked the session, and found no unfinished turn.
+// As BeginSandboxSleep, but neither people nor background work keep the sandbox from it:
+// a fork looks for them first. The caller has locked the session, and found no unfinished
+// turn.
 func (q *Queries) BeginSandboxRestart(ctx context.Context, arg BeginSandboxRestartParams) (*time.Time, error) {
 	row := q.db.QueryRow(ctx, beginSandboxRestart, arg.Seconds, arg.ID, arg.Uid)
 	var sandbox_sleep_lease_until *time.Time
@@ -709,6 +710,17 @@ func (q *Queries) CancelTurn(ctx context.Context, arg CancelTurnParams) (Turn, e
 	return i, err
 }
 
+const capWrites = `-- name: CapWrites :exec
+update storage_accounts set written = least(written, write_rate) where principal_id = $1
+`
+
+// However much a fork copied, it uses up the writes of a minute and no more: its owner is
+// not to wait with the next message until the rest would have been allowed.
+func (q *Queries) CapWrites(ctx context.Context, ownerID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, capWrites, ownerID)
+	return err
+}
+
 const cardRequests = `-- name: CardRequests :many
 select turn_id, request_id, surface_id, item_seq
 from (
@@ -797,6 +809,54 @@ func (q *Queries) ChangeKey(ctx context.Context, arg ChangeKeyParams) (Key, erro
 	return i, err
 }
 
+const chargeFork = `-- name: ChargeFork :one
+with said as (
+    insert into turn_storage (turn_id, principal_id, bytes)
+    select aviary_copy($6::uuid, s.turn_id), $1::uuid, s.bytes
+    from turn_storage s join turns t on t.id = s.turn_id where t.session_id = $7 and t.seq <= $8
+    returning bytes
+), named as (
+    insert into file_storage (file_id, principal_id, bytes, metadata)
+    select aviary_copy($6, s.file_id), $1, s.bytes, s.metadata
+    from file_storage s join files f on f.id = s.file_id join turns t on t.id = f.turn_id
+    where t.session_id = $7 and t.seq <= $8
+    returning bytes, metadata
+)
+select aviary_allocate($1, (coalesce((select sum(bytes) from said), 0) + coalesce((select sum(metadata) from named), 0))::bigint,
+                       coalesce((select sum(bytes) from named), 0)::bigint, $2::bigint, $3::bigint,
+                       $4::bigint, $5::bigint, false)::text as refusal
+`
+
+type ChargeForkParams struct {
+	OwnerID    uuid.UUID
+	MaxRecords int64
+	MaxFiles   int64
+	ActionRate int64
+	ByteRate   int64
+	Fork       uuid.UUID
+	Source     uuid.UUID
+	Last       int32
+}
+
+// Charges the owner once for all that the fork copied, and as much as it takes in the
+// source. The items and requests have to be there by then, or they would be charged once
+// more.
+func (q *Queries) ChargeFork(ctx context.Context, arg ChargeForkParams) (string, error) {
+	row := q.db.QueryRow(ctx, chargeFork,
+		arg.OwnerID,
+		arg.MaxRecords,
+		arg.MaxFiles,
+		arg.ActionRate,
+		arg.ByteRate,
+		arg.Fork,
+		arg.Source,
+		arg.Last,
+	)
+	var refusal string
+	err := row.Scan(&refusal)
+	return refusal, err
+}
+
 const chargeTurn = `-- name: ChargeTurn :one
 insert into turn_storage (turn_id, principal_id, bytes)
 values ($1, $2, $3::bigint +
@@ -820,13 +880,16 @@ func (q *Queries) ChargeTurn(ctx context.Context, arg ChargeTurnParams) (int64, 
 
 const claimSessionCleanup = `-- name: ClaimSessionCleanup :many
 with batch as (
-    select id from session_cleanup
+    select id from session_cleanup c
     where retry_at <= now() and ($2::uuid is null or session_id = $2)
+      and (not c.fork or not exists (
+          select from sessions s where s.id = c.session_id and s.ended_at is null
+            and (s.sandbox_state = 'awake' or s.sandbox_state = 'asleep' and s.sandbox_booted_at is null)))
     order by retry_at, id limit $3 for update skip locked
 )
 update session_cleanup as c set retry_at = now() + make_interval(secs => $1::float8)
 from batch where c.id = batch.id
-returning c.id, c.session_id, c.space_id, c.file_id, c.sandbox, c.sandbox_uid, c.retry_at
+returning c.id, c.session_id, c.space_id, c.file_id, c.sandbox, c.sandbox_uid, c.fork, c.retry_at
 `
 
 type ClaimSessionCleanupParams struct {
@@ -835,7 +898,8 @@ type ClaimSessionCleanupParams struct {
 	Max       int32
 }
 
-// A Supervisor that stops after claiming a batch leaves it due again.
+// A Supervisor that stops after claiming a batch leaves it due again. What a fork was
+// made with is needed until its sandbox has slept, which it has not before it has booted.
 func (q *Queries) ClaimSessionCleanup(ctx context.Context, arg ClaimSessionCleanupParams) ([]SessionCleanup, error) {
 	rows, err := q.db.Query(ctx, claimSessionCleanup, arg.Seconds, arg.SessionID, arg.Max)
 	if err != nil {
@@ -852,6 +916,7 @@ func (q *Queries) ClaimSessionCleanup(ctx context.Context, arg ClaimSessionClean
 			&i.FileID,
 			&i.Sandbox,
 			&i.SandboxUid,
+			&i.Fork,
 			&i.RetryAt,
 		); err != nil {
 			return nil, err
@@ -934,6 +999,228 @@ delete from session_mcp_servers where session_id = $1
 
 func (q *Queries) ClearSessionMcpServers(ctx context.Context, sessionID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, clearSessionMcpServers, sessionID)
+	return err
+}
+
+const copyBodies = `-- name: CopyBodies :exec
+insert into turn_bodies (owner, body, start_byte, data, digest)
+select aviary_copy($1, b.owner), b.body, b.start_byte, b.data, b.digest
+from turn_bodies b join turns t on t.id = b.owner where t.session_id = $2 and t.seq <= $3
+`
+
+type CopyBodiesParams struct {
+	Fork   uuid.UUID
+	Source uuid.UUID
+	Last   int32
+}
+
+func (q *Queries) CopyBodies(ctx context.Context, arg CopyBodiesParams) error {
+	_, err := q.db.Exec(ctx, copyBodies, arg.Fork, arg.Source, arg.Last)
+	return err
+}
+
+const copyFiles = `-- name: CopyFiles :many
+with named as (
+    select f.id, f.agent_id, f.turn_id, f.uploader_id, f.name, f.media_type, f.size, f.created_at, f.upload_until from files f join turns t on t.id = f.turn_id where t.session_id = $2 and t.seq <= $3
+), copied as (
+    insert into files (id, agent_id, name, media_type, size, uploader_id)
+    select aviary_copy($1::uuid, id), agent_id, name, media_type, size, $4::uuid from named
+)
+select named.id as original, aviary_copy($1, named.id)::uuid as copy, agents.space_id
+from named join agents on agents.id = named.agent_id
+`
+
+type CopyFilesParams struct {
+	Fork    uuid.UUID
+	Source  uuid.UUID
+	Last    int32
+	OwnerID uuid.UUID
+}
+
+type CopyFilesRow struct {
+	Original uuid.UUID
+	Copy     uuid.UUID
+	SpaceID  uuid.UUID
+}
+
+// Records copies of the files that the messages of the turns name, as uploads that no
+// message names yet.
+func (q *Queries) CopyFiles(ctx context.Context, arg CopyFilesParams) ([]CopyFilesRow, error) {
+	rows, err := q.db.Query(ctx, copyFiles,
+		arg.Fork,
+		arg.Source,
+		arg.Last,
+		arg.OwnerID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CopyFilesRow
+	for rows.Next() {
+		var i CopyFilesRow
+		if err := rows.Scan(&i.Original, &i.Copy, &i.SpaceID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const copyItems = `-- name: CopyItems :exec
+insert into turn_items (turn_id, seq, message_id, item, fields, revision)
+select aviary_copy($1, i.turn_id), i.seq, i.message_id, i.item, i.fields, i.revision
+from turn_items i join turns t on t.id = i.turn_id where t.session_id = $2 and t.seq <= $3
+`
+
+type CopyItemsParams struct {
+	Fork   uuid.UUID
+	Source uuid.UUID
+	Last   int32
+}
+
+func (q *Queries) CopyItems(ctx context.Context, arg CopyItemsParams) error {
+	_, err := q.db.Exec(ctx, copyItems, arg.Fork, arg.Source, arg.Last)
+	return err
+}
+
+const copyMessages = `-- name: CopyMessages :exec
+insert into turn_messages (turn_id, message)
+select aviary_copy($1, m.turn_id), aviary_copy_message($1, $2, m.message)
+from turn_messages m join turns t on t.id = m.turn_id where t.session_id = $2 and t.seq <= $3
+`
+
+type CopyMessagesParams struct {
+	Fork   uuid.UUID
+	Source uuid.UUID
+	Last   int32
+}
+
+func (q *Queries) CopyMessages(ctx context.Context, arg CopyMessagesParams) error {
+	_, err := q.db.Exec(ctx, copyMessages, arg.Fork, arg.Source, arg.Last)
+	return err
+}
+
+const copyRequests = `-- name: CopyRequests :exec
+insert into turn_requests (turn_id, request_id, request_seq, item_seq, surface_id, tool_kind, title, description, request,
+                           answered_at, answered_by, answer_message_id, answer_hash, message, option_id, reply, resolved_seq, cancelled)
+select aviary_copy($1, r.turn_id), r.request_id, r.request_seq, r.item_seq, r.surface_id, r.tool_kind, r.title, r.description, r.request,
+       r.answered_at, r.answered_by, r.answer_message_id, r.answer_hash, r.message, r.option_id, r.reply, r.resolved_seq, r.cancelled
+from turn_requests r join turns t on t.id = r.turn_id where t.session_id = $2 and t.seq <= $3
+`
+
+type CopyRequestsParams struct {
+	Fork   uuid.UUID
+	Source uuid.UUID
+	Last   int32
+}
+
+// What a turn was never told of tells what its agent remembers: see ForgetTurnAfter.
+func (q *Queries) CopyRequests(ctx context.Context, arg CopyRequestsParams) error {
+	_, err := q.db.Exec(ctx, copyRequests, arg.Fork, arg.Source, arg.Last)
+	return err
+}
+
+const copySessionMcpServers = `-- name: CopySessionMcpServers :exec
+insert into session_mcp_servers (session_id, mcp_server, enabled)
+select $1, chosen.mcp_server, chosen.enabled from session_mcp_servers chosen where chosen.session_id = $2
+`
+
+type CopySessionMcpServersParams struct {
+	Fork   uuid.UUID
+	Source uuid.UUID
+}
+
+func (q *Queries) CopySessionMcpServers(ctx context.Context, arg CopySessionMcpServersParams) error {
+	_, err := q.db.Exec(ctx, copySessionMcpServers, arg.Fork, arg.Source)
+	return err
+}
+
+const copyTurns = `-- name: CopyTurns :exec
+insert into turns (id, session_id, seq, sender_id, state, status_changed_at, created_at, dispatched_at, started_at, ended_at,
+                   waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message,
+                   record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes,
+                   stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after,
+                   replaces, replaceable,
+                   total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens)
+select aviary_copy($1, id), $1, seq, sender_id, state, status_changed_at, created_at, dispatched_at, started_at, ended_at,
+       waited, execution_id, cancel_requested_at, cancelled_by, limit_reason, limit_message,
+       record_revision, record_digest, record_incomplete, recorded_seq, last_output_seq, generated_bytes,
+       stop_reason, failure_reason, failure_message, failure_data, outcome_unknown, forgotten_at, forgotten_after,
+       replaces, replaceable,
+       total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+from turns t where t.session_id = $2 and t.seq <= $3
+order by t.seq desc
+`
+
+type CopyTurnsParams struct {
+	Fork   uuid.UUID
+	Source uuid.UUID
+	Last   int32
+}
+
+// Copies the turns up to the last, which have all ended, but for which turn called for
+// them. The newest comes first, so that the others leave the status of the session as it
+// is.
+func (q *Queries) CopyTurns(ctx context.Context, arg CopyTurnsParams) error {
+	_, err := q.db.Exec(ctx, copyTurns, arg.Fork, arg.Source, arg.Last)
+	return err
+}
+
+const copyWork = `-- name: CopyWork :exec
+insert into session_work (session_id, stream_id, start_seq, id, turn_id, origin_id, parent, child, terminal_session, terminal_id,
+                          title, description, cancellable, state, stop_reason, started_at, ended_at, cancelled_by, cancel_at, confirm_by,
+                          total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens)
+select $1, stream_id, start_seq, id, aviary_copy($1, turn_id), aviary_copy($1, origin_id), parent, child, terminal_session, terminal_id,
+       title, description, cancellable, state, stop_reason, started_at, ended_at, cancelled_by, cancel_at, confirm_by,
+       total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+from session_work w where w.session_id = $2 and w.ended_at is not null
+`
+
+type CopyWorkParams struct {
+	Fork   uuid.UUID
+	Source uuid.UUID
+}
+
+// Copies the background work, which has all ended, with the responses that the agent
+// began by itself.
+func (q *Queries) CopyWork(ctx context.Context, arg CopyWorkParams) error {
+	_, err := q.db.Exec(ctx, copyWork, arg.Fork, arg.Source)
+	return err
+}
+
+const copyWorkBodies = `-- name: CopyWorkBodies :exec
+insert into session_bodies (session_id, owner, body, start_byte, data, digest)
+select $1, owner, body, start_byte, data, digest
+from session_bodies b where b.session_id = $2
+`
+
+type CopyWorkBodiesParams struct {
+	Fork   uuid.UUID
+	Source uuid.UUID
+}
+
+func (q *Queries) CopyWorkBodies(ctx context.Context, arg CopyWorkBodiesParams) error {
+	_, err := q.db.Exec(ctx, copyWorkBodies, arg.Fork, arg.Source)
+	return err
+}
+
+const copyWorkEvents = `-- name: CopyWorkEvents :exec
+insert into session_events (session_id, stream_id, seq, harness_id, work, name, received_at, body, bodies)
+select $1, stream_id, seq, harness_id, work, name, received_at, body, bodies
+from session_events e where e.session_id = $2
+`
+
+type CopyWorkEventsParams struct {
+	Fork   uuid.UUID
+	Source uuid.UUID
+}
+
+func (q *Queries) CopyWorkEvents(ctx context.Context, arg CopyWorkEventsParams) error {
+	_, err := q.db.Exec(ctx, copyWorkEvents, arg.Fork, arg.Source)
 	return err
 }
 
@@ -1053,6 +1340,78 @@ func (q *Queries) CreateFile(ctx context.Context, arg CreateFileParams) (string,
 	var refusal string
 	err := row.Scan(&refusal)
 	return refusal, err
+}
+
+const createFork = `-- name: CreateFork :one
+insert into sessions (id, agent_id, owner_id, title, own_cpu, own_memory, sandbox, sandbox_uid, sandbox_state,
+                      sandbox_definition, sandbox_cpu, sandbox_memory)
+select $1::uuid, agents.id, $2::uuid, source.title, source.own_cpu, source.own_memory, $3::text, $4::text, 'asleep',
+       $5::text, $6::bigint, $7::bigint
+from sessions source join agents on agents.id = source.agent_id
+where source.id = $8 and agents.deleted_at is null
+for key share of agents
+returning id, agent_id, parent_id, root_id, depth, owner_id, title, created_at, active_at, ended_at, end_reason, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_definition, sandbox_cpu, sandbox_memory, sandbox_worker, sandbox_booted_at, own_cpu, own_memory, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+`
+
+type CreateForkParams struct {
+	ID         uuid.UUID
+	OwnerID    uuid.UUID
+	Sandbox    string
+	Uid        string
+	Definition string
+	Cpu        int64
+	Memory     int64
+	Source     uuid.UUID
+}
+
+// Opens a session that goes on from another, with the agent, the title and the size of
+// that one. Returns no row if that is gone, or if the agent is deleted, as CreateSession
+// does.
+func (q *Queries) CreateFork(ctx context.Context, arg CreateForkParams) (Session, error) {
+	row := q.db.QueryRow(ctx, createFork,
+		arg.ID,
+		arg.OwnerID,
+		arg.Sandbox,
+		arg.Uid,
+		arg.Definition,
+		arg.Cpu,
+		arg.Memory,
+		arg.Source,
+	)
+	var i Session
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.ParentID,
+		&i.RootID,
+		&i.Depth,
+		&i.OwnerID,
+		&i.Title,
+		&i.CreatedAt,
+		&i.ActiveAt,
+		&i.EndedAt,
+		&i.EndReason,
+		&i.Sandbox,
+		&i.SandboxUid,
+		&i.SandboxState,
+		&i.SandboxVersion,
+		&i.SandboxDefinition,
+		&i.SandboxCpu,
+		&i.SandboxMemory,
+		&i.SandboxWorker,
+		&i.SandboxBootedAt,
+		&i.OwnCpu,
+		&i.OwnMemory,
+		&i.SandboxUsedUntil,
+		&i.SandboxSleepLeaseUntil,
+		&i.TotalTokens,
+		&i.InputTokens,
+		&i.OutputTokens,
+		&i.ThoughtTokens,
+		&i.CachedReadTokens,
+		&i.CachedWriteTokens,
+	)
+	return i, err
 }
 
 const createSession = `-- name: CreateSession :one
@@ -3986,6 +4345,24 @@ func (q *Queries) HoldKey(ctx context.Context, id uuid.UUID) (uuid.UUID, error) 
 	return principal_id, err
 }
 
+const holdsSandbox = `-- name: HoldsSandbox :one
+select exists (select from sessions where id = $1 and sandbox_sleep_lease_until = $2::timestamptz
+               and $2 > clock_timestamp())::boolean
+`
+
+type HoldsSandboxParams struct {
+	ID    uuid.UUID
+	Until time.Time
+}
+
+// Tells whether the reservation of the session's sandbox that ends then still goes on.
+func (q *Queries) HoldsSandbox(ctx context.Context, arg HoldsSandboxParams) (bool, error) {
+	row := q.db.QueryRow(ctx, holdsSandbox, arg.ID, arg.Until)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const idleSandboxes = `-- name: IdleSandboxes :many
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox, coalesce(sessions.sandbox_uid, '') as sandbox_uid,
        sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker,
@@ -6542,6 +6919,31 @@ func (q *Queries) LoseSandbox(ctx context.Context, arg LoseSandboxParams) error 
 	return err
 }
 
+const nameCopiedFiles = `-- name: NameCopiedFiles :one
+with named as (
+    update files copy set turn_id = aviary_copy($3::uuid, f.turn_id)
+    from files f join turns t on t.id = f.turn_id
+    where t.session_id = $1 and t.seq <= $2 and copy.id = aviary_copy($3, f.id) and copy.turn_id is null
+    returning copy.id
+)
+select ((select count(*) from files f join turns t on t.id = f.turn_id where t.session_id = $1 and t.seq <= $2)
+        - (select count(*) from named))::bigint
+`
+
+type NameCopiedFilesParams struct {
+	Source uuid.UUID
+	Last   int32
+	Fork   uuid.UUID
+}
+
+// Gives the copies to the turns whose messages name them, and tells how many are missing.
+func (q *Queries) NameCopiedFiles(ctx context.Context, arg NameCopiedFilesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, nameCopiedFiles, arg.Source, arg.Last, arg.Fork)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const nameFiles = `-- name: NameFiles :execrows
 with available as (
     select id from files where id = any($2::uuid[]) and turn_id is null and upload_until is null
@@ -6690,6 +7092,61 @@ func (q *Queries) NextTurns(ctx context.Context, arg NextTurnsParams) ([]NextTur
 		return nil, err
 	}
 	return items, nil
+}
+
+const noteFork = `-- name: NoteFork :one
+with noted as (
+    insert into session_cleanup (session_id, space_id, sandbox, fork, retry_at)
+    select $6::uuid, agents.space_id, $7::text, true, clock_timestamp() + make_interval(secs => $8::float8)
+    from sessions join agents on agents.id = sessions.agent_id where sessions.id = $9
+), said as (
+    select coalesce(max(t.seq), 0)::integer as last, coalesce(sum(s.bytes), 0)::bigint as bytes
+    from turns t left join turn_storage s on s.turn_id = t.id where t.session_id = $9
+), named as (
+    select coalesce(sum(s.metadata), 0)::bigint as metadata, coalesce(sum(s.bytes), 0)::bigint as bytes
+    from turns t join files f on f.turn_id = t.id join file_storage s on s.file_id = f.id where t.session_id = $9
+)
+select said.last,
+       aviary_allocate($1::uuid, said.bytes + named.metadata, named.bytes, $2::bigint, $3::bigint,
+                       $4::bigint, $5::bigint, true)::text as refusal
+from said, named
+`
+
+type NoteForkParams struct {
+	OwnerID    uuid.UUID
+	MaxRecords int64
+	MaxFiles   int64
+	ActionRate int64
+	ByteRate   int64
+	Fork       uuid.UUID
+	Sandbox    string
+	Seconds    float64
+	Source     uuid.UUID
+}
+
+type NoteForkRow struct {
+	Last    int32
+	Refusal string
+}
+
+// Notes what the fork is made with, before it is, to be removed after the seconds unless the
+// fork is there by then and needs it. Tells also which turn is the last that the fork copies,
+// and why it may not if the owner cannot keep the copy.
+func (q *Queries) NoteFork(ctx context.Context, arg NoteForkParams) (NoteForkRow, error) {
+	row := q.db.QueryRow(ctx, noteFork,
+		arg.OwnerID,
+		arg.MaxRecords,
+		arg.MaxFiles,
+		arg.ActionRate,
+		arg.ByteRate,
+		arg.Fork,
+		arg.Sandbox,
+		arg.Seconds,
+		arg.Source,
+	)
+	var i NoteForkRow
+	err := row.Scan(&i.Last, &i.Refusal)
+	return i, err
 }
 
 const peopleOf = `-- name: PeopleOf :many
@@ -7512,6 +7969,8 @@ from (
            sum(t.cached_read_tokens) filter (where t.ended_at is not null) as cached
     from turns t join sessions s on s.id = t.session_id
     where s.agent_id = any($2::uuid[]) and t.created_at >= $3 and t.created_at < $4
+      -- What a fork copied was asked in another session, before it was opened.
+      and t.created_at >= s.created_at
       -- A request makes its session active, so the others need no look.
       and s.active_at >= $3
       and (not $5::boolean or s.owner_id = $6::uuid)
@@ -7521,7 +7980,7 @@ from (
            0, 0, 0, 0, sum(w.total_tokens), sum(w.input_tokens), sum(w.output_tokens), sum(w.cached_read_tokens)
     from session_work w join sessions s on s.id = w.session_id
     where s.agent_id = any($2::uuid[]) and w.total_tokens is not null
-      and w.started_at >= $3 and w.started_at < $4
+      and w.started_at >= $3 and w.started_at < $4 and w.started_at >= s.created_at
       and (not $5::boolean or s.owner_id = $6::uuid)
     group by 1, 2, 3
 ) part
@@ -8057,6 +8516,26 @@ func (q *Queries) SandboxCaller(ctx context.Context, sessionID uuid.UUID) (Sandb
 	return i, err
 }
 
+const sandboxInUse = `-- name: SandboxInUse :one
+select exists (select from working_sessions w where w.session_id = $1)::boolean as working,
+       exists (select from worker_places p join sessions s on s.id = p.session_id and s.sandbox_uid = p.workspace_uid
+               where p.session_id = $1 and p.expires_at > clock_timestamp())::boolean as used
+`
+
+type SandboxInUseRow struct {
+	Working bool
+	Used    bool
+}
+
+// Tells whether background work goes on in the session, and whether a person uses its
+// sandbox, as in a terminal.
+func (q *Queries) SandboxInUse(ctx context.Context, id uuid.UUID) (SandboxInUseRow, error) {
+	row := q.db.QueryRow(ctx, sandboxInUse, id)
+	var i SandboxInUseRow
+	err := row.Scan(&i.Working, &i.Used)
+	return i, err
+}
+
 const sandboxMade = `-- name: SandboxMade :one
 select sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_booted_at,
        coalesce(sessions.own_cpu, 0)::bigint as own_cpu, coalesce(sessions.own_memory, 0)::bigint as own_memory,
@@ -8226,7 +8705,7 @@ const sandboxReserved = `-- name: SandboxReserved :one
 select coalesce(sandbox_sleep_lease_until > clock_timestamp(), false)::boolean from sessions where id = $1
 `
 
-// Tells whether the session's sandbox is being put to sleep or restarted.
+// Tells whether the session's sandbox is being put to sleep, restarted or forked.
 func (q *Queries) SandboxReserved(ctx context.Context, id uuid.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, sandboxReserved, id)
 	var column_1 bool
