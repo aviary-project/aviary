@@ -197,6 +197,11 @@
     {"after":21, "reason":""},
     {"after":22, "reason":"replay_ahead"}
   ],
+  "conversation": {
+    "started": {"harness_session_id":"s","before":{"turns":[[1,2],[4,6]],"left":true,"waiting":"2"}},
+    "finished": {"stop_reason":"end_turn","usage":{"total_tokens":30,"input_tokens":20,"output_tokens":10},"fixed":[[2,2],[5,6]]},
+    "failed": {"reason":"harness_error","message":"no","usage":{"total_tokens":30,"input_tokens":20,"output_tokens":10}}
+  },
   "retries": [
     {"reason":"", "input":{"prompt":[{"text":"hello","type":"text"}],"instructions":"be brief","environment":{},"surfaces":true,"replaced":[[2,4],[6,6]]}},
     {"reason":"input_conflict", "input":{"prompt":[{"text":"other","type":"text"}],"instructions":"be brief","environment":{},"surfaces":true,"replaced":[[2,4],[6,6]]}},

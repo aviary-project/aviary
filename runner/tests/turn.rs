@@ -64,12 +64,13 @@ async fn a_value_that_is_too_long_ends_only_its_harness() {
     let runner = start(runner(&home)).await;
     let title = format!("title {}", "long ".repeat(600_000));
     for (seq, value) in [(1, too_long()), (2, title)] {
-        let script = format!("deaf ; say one two ; {value} ; sleep 60000");
+        let script = format!("deaf ; spend 20 10 ; say one two ; {value} ; sleep 60000");
         let execution = runner.turn(seq, &script).await;
         let log = runner.events(&execution).await;
         assert_eq!(said(&log), "one two");
         assert_eq!(ending(&log).name, "failed");
         assert_eq!(ending(&log).data["reason"], "output_limit");
+        assert_eq!(ending(&log).data["usage"]["total_tokens"], 30);
         let message = ending(&log).data["message"].as_str().unwrap();
         assert!(message.contains("too long"), "{message}");
         let seen = status(&runner, json!({"inspect":execution})).await;
@@ -296,6 +297,12 @@ async fn the_usage_of_a_turn_is_that_of_its_model_calls() {
             );
             assert_eq!(ended["context"], json!({"used": last}));
         }
+        let failed = runner.run(3, "spend 20 10 ; fail it").await;
+        assert_eq!(ending(&failed).name, "failed");
+        assert_eq!(
+            ending(&failed).data["usage"],
+            json!({"total_tokens": 30, "input_tokens": 20, "output_tokens": 10})
+        );
     }
 }
 
@@ -786,10 +793,10 @@ async fn new_runner_resumes_the_session() {
     assert_eq!(after[0].data["before"], json!({"turns": [[1, 1]]}));
 }
 
-/// A turn's started event tells the turn that the runner ran before it, if
+/// A turn's started event tells the turns that the harness had before it, if
 /// any.
 #[tokio::test(flavor = "multi_thread")]
-async fn started_tells_the_turn_before() {
+async fn started_tells_the_turns_before() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     let first = runner.run(1, "say one").await;

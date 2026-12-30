@@ -682,7 +682,7 @@ impl Runner {
     pub fn recall(&self) -> io::Result<()> {
         let mut session = self.session.lock().expect("session lock poisoned");
         if session.conversation.is_none() {
-            session.conversation = Some(Conversation::kept()?.unwrap_or_default());
+            session.conversation = Some(Conversation::kept()?);
         }
         Ok(())
     }
@@ -690,7 +690,7 @@ impl Runner {
     /// Returns what `with` makes of the conversation, which has been recalled.
     pub fn conversation<T>(&self, with: impl FnOnce(&mut Conversation) -> T) -> T {
         let mut session = self.session.lock().expect("session lock poisoned");
-        with(session.conversation.get_or_insert_default())
+        with((session.conversation.as_mut()).expect("the conversation has been recalled"))
     }
 
     /// The harness told where it can go back to before the running turn's
@@ -795,9 +795,9 @@ impl Runner {
                     surfaces::end(&turn.id);
                     turn.shown = mcp::ShowCalls::default();
                     turn.phase = Phase::Ended;
-                    let seq = turn.execution.owner.turn_seq;
-                    if conversation.as_ref().is_some_and(|had| had.fixes(seq)) {
-                        data["replaceable"] = json!(false);
+                    let fixed = conversation.as_ref().map(Conversation::fixed);
+                    if let Some(fixed) = fixed.filter(|fixed| !fixed.is_empty()) {
+                        data["fixed"] = json!(fixed);
                     }
                     self.reader.wake();
                 }
@@ -807,7 +807,7 @@ impl Runner {
                 turn.record(name, data);
             } else if !turn.push(name, &data) && turn.phase == Phase::Ended {
                 let mut failure = crate::harness::Failure::too_long().to_json();
-                for field in ["session_stream", "replaceable"] {
+                for field in ["session_stream", "fixed", "usage"] {
                     if let Some(value) = data.get_mut(field) {
                         failure[field] = value.take();
                     }

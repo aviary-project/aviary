@@ -89,6 +89,15 @@ func (s *Store) FinishTurnRecord(ctx context.Context, writer uuid.UUID, from Tur
 	if err != nil {
 		return Turn{}, err
 	}
+	if len(outcome.Fixed) != 0 {
+		fixed := db.FixTurnsParams{SessionID: row.Turn.SessionID}
+		for _, run := range outcome.Fixed {
+			fixed.Firsts, fixed.Lasts = append(fixed.Firsts, run[0]), append(fixed.Lasts, run[1])
+		}
+		if err := q.FixTurns(ctx, fixed); err != nil {
+			return Turn{}, err
+		}
+	}
 	if len(items.Seqs)+len(items.Names) != 0 {
 		items.Revision = row.Turn.RecordRevision
 		if err := q.UpsertTurnItems(ctx, items); err != nil {

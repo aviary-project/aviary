@@ -7,10 +7,11 @@
 //! control command requires its original identity. A new `/exec` connection
 //! starts another command.
 //!
-//! The harness session ID survives in the home directory. A new harness can
-//! resume the conversation even when only the files survived. The `started`
-//! event reports the previous turn and, if interrupted, its oldest open
-//! request so the Supervisor can reconcile the harness with saved history.
+//! The home directory keeps which turns the harness has, beside the harness's
+//! own files. A new harness can resume the conversation even when only the
+//! files survived. The `started` event reports those turns and, if the last was
+//! interrupted, its oldest open request, so the Supervisor can reconcile the
+//! harness with saved history.
 
 use std::convert::Infallible;
 use std::env;

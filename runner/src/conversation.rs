@@ -15,6 +15,9 @@ pub type Runs = Vec<(i32, i32)>;
 /// files, has both as they were.
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Conversation {
+    /// Where the home keeps it, if it does.
+    #[serde(skip)]
+    file: Option<PathBuf>,
     pub session: String,
     /// What the harness calls itself that had the session last.
     pub harness: String,
@@ -51,23 +54,31 @@ pub enum Forgets {
 }
 
 impl Conversation {
-    /// Returns the one that the home keeps, if it does.
-    pub fn kept() -> io::Result<Option<Self>> {
-        match fs::read_to_string(file()?) {
-            Ok(text) => Ok(Some(serde_json::from_str(&text)?)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
+    /// Returns the one that the home keeps, or that it is to keep from now on.
+    pub fn kept() -> io::Result<Self> {
+        let home = env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is not set"))?;
+        let file = PathBuf::from(home).join(".aviary/conversation");
+        let kept = match fs::read_to_string(&file) {
+            Ok(text) => serde_json::from_str(&text)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Self::default(),
+            Err(error) => return Err(error),
+        };
+        Ok(Self {
+            file: Some(file),
+            ..kept
+        })
     }
 
     /// Writes it to the home, atomically, by writing a temporary file and
     /// renaming it.
     fn write(&self) -> io::Result<()> {
-        let file = file()?;
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
         let written = file.with_extension("new");
         file.parent().map_or(Ok(()), fs::create_dir_all)?;
         fs::write(&written, json!(self).to_string())?;
-        fs::rename(&written, &file)
+        fs::rename(&written, file)
     }
 
     /// Writes a change to the home. A failure is logged: the harness can go on,
@@ -144,10 +155,11 @@ impl Conversation {
     /// the conversation.
     pub fn begin(&mut self, session: &str, harness: &str, seq: i32) -> io::Result<()> {
         let new = Self {
+            file: self.file.clone(),
             session: session.to_owned(),
             harness: harness.to_owned(),
             turns: vec![Given::new(seq)],
-            forgetting: None,
+            ..Self::default()
         };
         new.write()?;
         *self = new;
@@ -169,6 +181,23 @@ impl Conversation {
         self.change(seq, |turn| turn.cursor = Some(cursor));
     }
 
+    /// The harness cannot go back to before the turn, though it told where.
+    pub fn fix(&mut self, seq: i32) {
+        if let Some(turn) = self.turns.iter_mut().find(|turn| turn.seq == seq) {
+            turn.cursor = None;
+            self.keep();
+        }
+    }
+
+    /// The harness has summed up what it had by now. It has no more to go back
+    /// to, or may refuse to: not every harness keeps what came before.
+    pub fn compact(&mut self) {
+        for turn in &mut self.turns {
+            turn.cursor = None;
+        }
+        self.keep();
+    }
+
     /// Notes how far the harness has the turn.
     pub fn left(&mut self, seq: i32, left: bool, waiting: Option<String>) {
         self.change(seq, |turn| (turn.left, turn.waiting) = (left, waiting));
@@ -181,23 +210,18 @@ impl Conversation {
         }
     }
 
-    /// Whether the harness has the turn and cannot go back to before it.
-    pub fn fixes(&self, seq: i32) -> bool {
-        (self.turns.iter()).position(|turn| turn.seq == seq && turn.cursor.is_none()) > Some(0)
+    /// Returns the turns that the harness has and cannot go back to before. It
+    /// begins anew for the first one.
+    pub fn fixed(&self) -> Runs {
+        let later = self.turns.iter().skip(1);
+        runs(later.filter(|turn| turn.cursor.is_none()))
     }
 
     /// Returns what a turn's started event tells of the turns that the harness
     /// has before it, if any.
     pub fn told(&self) -> Option<Value> {
         let last = self.turns.last()?;
-        let mut turns = Runs::new();
-        for turn in &self.turns {
-            match turns.last_mut() {
-                Some((_, last)) if *last + 1 == turn.seq => *last = turn.seq,
-                _ => turns.push((turn.seq, turn.seq)),
-            }
-        }
-        let mut told = json!({"turns": turns});
+        let mut told = json!({"turns": runs(self.turns.iter())});
         if last.left {
             told["left"] = json!(true);
         }
@@ -206,6 +230,17 @@ impl Conversation {
         }
         Some(told)
     }
+}
+
+fn runs<'a>(turns: impl Iterator<Item = &'a Given>) -> Runs {
+    let mut runs = Runs::new();
+    for turn in turns {
+        match runs.last_mut() {
+            Some((_, last)) if *last + 1 == turn.seq => *last = turn.seq,
+            _ => runs.push((turn.seq, turn.seq)),
+        }
+    }
+    runs
 }
 
 impl Given {
@@ -217,11 +252,6 @@ impl Given {
             waiting: None,
         }
     }
-}
-
-fn file() -> io::Result<PathBuf> {
-    let home = env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is not set"))?;
-    Ok(PathBuf::from(home).join(".aviary/conversation"))
 }
 
 #[cfg(test)]
@@ -283,11 +313,14 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_without_a_cursor_is_fixed_unless_it_is_the_first() {
-        let mut had = having(&[1, 2]);
-        assert!(!had.fixes(1) && !had.fixes(2) && !had.fixes(3));
-        had.turns[1].cursor = None;
-        assert!(had.fixes(2));
+    fn nobody_goes_back_to_before_a_compaction() {
+        let mut had = having(&[1, 2, 3]);
+        assert!(had.fixed().is_empty());
+        had.compact();
+        assert_eq!(had.forgets(&[(2, 3)]), Forgets::From(2, None));
+        assert_eq!(had.forgets(&[(1, 3)]), Forgets::All);
+        had.turns.push(having(&[4, 5]).turns.remove(1));
+        assert_eq!(had.fixed(), [(2, 3)]);
     }
 
     #[test]
@@ -297,6 +330,16 @@ mod tests {
             had.refused(turns as i32, gone);
             assert_eq!(had.turns.len(), stay, "{turns} turns, gone: {gone}");
         }
+    }
+
+    #[test]
+    fn it_tells_what_the_supervisor_reads() {
+        const EXAMPLES: &str = include_str!("../../test/turn-control/examples.json");
+        let examples: Value = serde_json::from_str(EXAMPLES).unwrap();
+        let mut had = having(&[1, 2, 4, 5, 6]);
+        had.left(6, true, Some("2".to_owned()));
+        let started = &examples["conversation"]["started"];
+        assert_eq!(had.told().as_ref(), Some(&started["before"]));
     }
 
     #[test]

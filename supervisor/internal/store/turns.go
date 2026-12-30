@@ -976,19 +976,19 @@ type Outcome struct {
 	StopReason          string
 	Usage               *Usage
 	Failure             Failure
-	// Fixed means that no message can take the place of the turn's: the harness has it,
-	// and cannot go back to before it.
-	Fixed bool
+	// Fixed are the session's turns whose place no message can take, since the harness
+	// cannot go back to before them: the first and the last number of each run.
+	Fixed [][2]int32
 }
 
 func endParams(turnID, writer uuid.UUID, outcome Outcome) db.EndTurnParams {
-	params := db.EndTurnParams{ID: turnID, Writer: writer, StopReason: outcome.StopReason, Unknown: outcome.Unknown, Incomplete: outcome.Incomplete, Fixed: outcome.Fixed}
+	params := db.EndTurnParams{ID: turnID, Writer: writer, StopReason: outcome.StopReason, Unknown: outcome.Unknown, Incomplete: outcome.Incomplete}
 	if outcome.StopReason == "" || outcome.Unknown {
 		params.Reason = outcome.Failure.Reason
 		params.Message = strings.ReplaceAll(outcome.Failure.Message, "\x00", "")
 		params.Data = withoutNUL(outcome.Failure.Data)
 	}
-	if usage := outcome.Usage; outcome.StopReason != "" && usage != nil {
+	if usage := outcome.Usage; usage != nil {
 		params.TotalTokens, params.InputTokens, params.OutputTokens = &usage.TotalTokens, &usage.InputTokens, &usage.OutputTokens
 		params.ThoughtTokens, params.CachedReadTokens, params.CachedWriteTokens = usage.ThoughtTokens, usage.CachedReadTokens, usage.CachedWriteTokens
 	}

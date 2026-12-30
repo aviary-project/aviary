@@ -53,14 +53,16 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
   turns. A change to the model, instructions, MCP servers or surface
   support waits for active work to finish before restarting the harness.
   After a failed turn the runner restarts the harness and resumes the
-  session, unless the harness still runs and either background work is active or
-  an edited message takes the failed one's place.
-- **Edited messages.** To let people
-  [edit](../reference/extensions/edit/v1.md) more than the first message, a v2
-  harness announces a [cursor](https://agentclientprotocol.com/rfds/session-cursors)
+  session, unless background work is active and the harness still runs.
+- **Going back.** To let people
+  [edit](../reference/extensions/edit/v1.md) more than the first message, and
+  [fork](../reference/api/sessions.md#forks) a session at more than its last
+  answer, a v2 harness announces a
+  [cursor](https://agentclientprotocol.com/rfds/session-cursors)
   with the `rewind` capability `before` each `user_message` that it echoes, and
   takes [`session/rewind`](https://agentclientprotocol.com/rfds/session-rewind)
-  at it, also after a restart.
+  at it, also after a restart. After a completed `compaction_update`, Aviary
+  uses no cursor from before that.
 - **Events.** Send messages and thoughts as chunks, tool calls and their
   updates, plans, titles and context usage through `session/update`. Clients
   are [told of a title](../reference/api/sessions.md#events) in a turn or

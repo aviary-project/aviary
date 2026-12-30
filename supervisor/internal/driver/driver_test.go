@@ -2269,7 +2269,7 @@ func TestTheRunnerIsToldTheReplacedTurns(t *testing.T) {
 	run(uuid.Nil, 0, ends)
 	run(uuid.Nil, 1, ends)
 	for had, end := range []map[string]any{{"stop_reason": "end_turn"}, {"reason": "harness_error", "message": "no"}} {
-		end["replaceable"] = false
+		end["fixed"], end["usage"] = [][2]int{{3, had + 3}}, store.Usage{TotalTokens: 7}
 		if replaced := run(uuid.Nil, had+2, end); replaced != nil {
 			t.Errorf("a message in place of none replaces %v", replaced)
 		}
@@ -2277,6 +2277,9 @@ func TestTheRunnerIsToldTheReplacedTurns(t *testing.T) {
 		in := store.Submission{SessionID: session.ID, Message: sent("no"), Sender: store.Principal{ID: session.Owner}, Replaces: last, Latest: last}
 		if _, err := driver.Accept(ctx, in); !errors.Is(err, store.ErrNotReplaceable) {
 			t.Errorf("a message in place of one before which the harness cannot go back: %v", err)
+		}
+		if usage := i.turn(last).Usage; usage == nil || usage.TotalTokens != 7 {
+			t.Errorf("the turn took %+v, %v", usage, end)
 		}
 	}
 	refused := map[string]any{"reason": "rewind_failed", "message": "The harness could not go back in the conversation: no"}
@@ -2292,6 +2295,11 @@ func TestTheRunnerIsToldTheReplacedTurns(t *testing.T) {
 	}
 	if replaced := run(uuid.Nil, 1, ends); !slices.Equal(replaced, [][2]int{{2, 5}}) {
 		t.Errorf("the message after it is told that %v are replaced", replaced)
+	}
+	last := run(uuid.Nil, 1, map[string]any{"stop_reason": "end_turn", "fixed": [][2]int{{6, 8}}})
+	in := store.Submission{SessionID: session.ID, Message: sent("no"), Sender: store.Principal{ID: session.Owner}, Replaces: turns[5].ID, Latest: turns[7].ID}
+	if _, err := driver.Accept(ctx, in); !errors.Is(err, store.ErrNotReplaceable) {
+		t.Errorf("a message in place of one of which the harness has only a summary: %v, after %v", err, last)
 	}
 	if woken := i.service.Woken(name); woken != 1 {
 		t.Errorf("the sandbox woke %d times, although it could take every message", woken)

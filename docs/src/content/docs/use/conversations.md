@@ -48,8 +48,10 @@ it again. The agent forgets that message and all that came after it, and
 goes on with the new one, which cannot be undone. Its files stay as they are,
 and its [background work](#background-work) ends.
 
-There is no pencil while a turn runs, or beside a message that the agent's
-[harness](../operate/harness-images.md#the-acp-session) cannot go back to.
+There is no pencil while a turn runs. Except for the first message, there is
+also none where the agent cannot go back: before it last compacted the
+conversation, or anywhere if its
+[harness](../operate/harness-images.md#the-acp-session) never goes back.
 
 ## Fork a session
 
@@ -58,8 +60,8 @@ end of an answer or in the session's menu. The new session has the conversation
 up to there and a copy of the files in `/home` as they are now, but none of the
 processes in the sandbox. From then on neither session changes the other.
 
-An agent may be unable to go back to an answer from before it compacted the
-conversation. The fork then takes no message. Fork the session at a later answer.
+You can fork at the last answer, and at an earlier one if you can
+[edit](#edit-a-message) the message after it.
 
 You cannot fork a session while a turn or [background work](#background-work)
 runs, or while a [shell](#open-a-shell-in-the-sandbox) is open in its sandbox.

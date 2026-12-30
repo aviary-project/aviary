@@ -2,6 +2,7 @@
 //! one at a time.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::env;
 use std::error::Error;
 use std::ffi::OsString;
@@ -20,7 +21,7 @@ use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ClientSessionCapabilities, ContentBlock,
     InitializeRequest, InitializeResponse, McpServer, McpServerStdio, NewSessionRequest,
     NoticeCapabilities, PromptRequest, RequestPermissionRequest, ResumeSessionRequest, SessionId,
-    SessionNotification, SessionUpdate, TextContent, TokenUsageCapabilities,
+    SessionNotification, SessionUpdate, TextContent, TokenUsageCapabilities, Usage,
 };
 use agent_client_protocol::{
     AcpAgent, Agent, Builder, ByteStreams, Client, ConnectionTo, Dispatch, ErrorCode,
@@ -112,9 +113,11 @@ pub(crate) struct Failure {
     reason: &'static str,
     message: String,
     /// What the harness gave with its error, as it gave it.
-    data: Option<Value>,
+    data: Option<Box<Value>>,
     /// The runner ends the harness for it, with all that runs in it.
     cut: bool,
+    /// What the turn took until then, if the harness told.
+    spent: Option<Box<Usage>>,
 }
 
 impl Failure {
@@ -127,7 +130,7 @@ impl Failure {
     /// The harness returned an error.
     fn answered(error: agent_client_protocol::Error) -> Self {
         Self {
-            data: error.data,
+            data: error.data.map(Box::new),
             ..Self::harness(error.message)
         }
     }
@@ -142,16 +145,24 @@ impl Failure {
             "resume harness session".into()
         };
         Self {
-            data: error.data,
+            data: error.data.map(Box::new),
             ..Self::new("resume_failed", format!("{message}: {}", error.message))
         }
     }
 
-    /// The harness has messages whose place others took, and cannot go back to
-    /// before them.
-    fn not_rewound(why: impl Display) -> Self {
-        let message = format!("The harness could not go back in the conversation: {why}");
-        Self::new(REWIND_FAILED, message)
+    /// The harness has messages whose place others took, and neither it nor
+    /// another one can go back to before them. What it says of that is not for
+    /// people: it knows the point by an ID.
+    fn fixed(refusal: Option<agent_client_protocol::Error>) -> Self {
+        let message = "The agent cannot go back to that point in the conversation.";
+        Self {
+            data: refusal.map(|error| Box::new(json!(error))),
+            ..Self::new(REWIND_FAILED, message)
+        }
+    }
+
+    fn exited() -> Self {
+        Self::harness("The harness exited.")
     }
 
     /// An error of the runner itself, such as a missing variable.
@@ -165,6 +176,7 @@ impl Failure {
             message: error.to_string(),
             data: None,
             cut: false,
+            spent: None,
         }
     }
 
@@ -208,8 +220,11 @@ impl Failure {
             let encoded = data.to_string();
             failed["data"] = match encoded.len() > MOST {
                 true => json!(beginning(&encoded)),
-                false => data.clone(),
+                false => data.as_ref().clone(),
             };
+        }
+        if let Some(spent) = &self.spent {
+            failed["usage"] = event::usage(spent.as_ref().clone());
         }
         failed
     }
@@ -256,14 +271,33 @@ pub async fn run_turns(runner: &Arc<Runner>, mut orders: mpsc::UnboundedReceiver
     }
 }
 
+/// What a harness may read only when it starts.
+#[derive(PartialEq)]
+struct Setup {
+    environment: BTreeMap<String, String>,
+    instructions: String,
+    mcp_servers: Vec<crate::mcp::Server>,
+    surfaces: bool,
+}
+
+impl Setup {
+    fn of(turn: &Start) -> Self {
+        Self {
+            environment: turn.environment.clone(),
+            instructions: turn.instructions.clone(),
+            mcp_servers: turn.mcp_servers.clone(),
+            surfaces: turn.surfaces,
+        }
+    }
+}
+
 /// Starts a harness and runs turns on it, beginning with `first`, until the
-/// harness exits or a turn fails. A turn whose environment, instructions or
-/// MCP servers differ from those of `first`, or that draws surfaces where
-/// `first` does not or the other way, is returned instead of run, since a
-/// harness may read them only when it starts. So is one that begins the
-/// conversation anew once this harness has it, or the other way: a connection
-/// has one session. So is one after a failure that the harness told of itself,
-/// unless it still has work or goes back to before that.
+/// harness exits or a turn fails. A turn is returned instead of run if it needs
+/// another harness: one with another setup than `first`, and one that begins
+/// the conversation anew once this harness has it, or the other way, since a
+/// connection has one session. So is one after a failure that the harness told
+/// of itself, unless it still has work, and one before which this harness did
+/// not go back although another may.
 async fn run_harness(
     runner: &Arc<Runner>,
     mut first: Order,
@@ -278,8 +312,8 @@ async fn run_harness(
     });
     instruct(&first.start.instructions)?;
     let (stop, stopped) = AbortHandle::new_pair();
-    let surfaces = first.start.surfaces;
-    let drawing = drawing(surfaces)?;
+    let setup = Setup::of(&first.start);
+    let drawing = drawing(setup.surfaces)?;
     // Spawned here rather than by AcpAgent, to notice a harness that exits
     // between turns.
     let mut process = spawn(&first.start)?;
@@ -295,18 +329,15 @@ async fn run_harness(
             Arc::clone(&overlong),
         ),
     );
-    let ended = process.wait().fuse();
-    futures::pin_mut!(ended);
+    let exited = process.wait().fuse();
+    futures::pin_mut!(exited);
     let cwd = env::current_dir().map_err(Failure::runner)?;
-    let environment = first.start.environment.clone();
-    let instructions = first.start.instructions.clone();
-    let mcp_servers = first.start.mcp_servers.clone();
     let report = Arc::new(Report {
         runner: runner.clone(),
         titles: Titles::new(
             &env::var(MCP_TOOL_TITLE).unwrap_or_default(),
-            &mcp_servers,
-            surfaces,
+            &setup.mcp_servers,
+            setup.surfaces,
         ),
         v2: AtomicBool::new(false),
         parent: OnceLock::new(),
@@ -327,7 +358,7 @@ async fn run_harness(
         // Ending the harness must also interrupt one stuck in initialize, new
         // or resume.
         let ready = tokio::select! {
-            result = open_session(peer, &stop, resumes, cwd, drawing, &mcp_servers, &report) => result,
+            result = open_session(peer, &stop, resumes, cwd, drawing, &setup.mcp_servers, &report) => result,
             cut = first.cut() => Err(Failure::cut(cut)),
         };
         let Opened {
@@ -343,12 +374,14 @@ async fn run_harness(
         let mut next = Some(first);
         let mut failed = false;
         loop {
+            // The turn for which this harness was started.
+            let fresh = next.is_some();
             let mut order = match next.take() {
                 Some(order) => order,
                 // The harness first: a turn that comes as it exits is
                 // left to a new one.
                 None => futures::select_biased! {
-                    status = ended => {
+                    status = exited => {
                         // No turn runs on a harness between turns, so
                         // its exit fails none.
                         eprintln!("{}", Failure::harness(match status {
@@ -371,23 +404,16 @@ async fn run_harness(
             });
             // It can close its output before its exit is noticed, or still be
             // telling of something after it was given up for a new one. What
-            // failed the last turn can be that it works no more. Then it goes on
-            // only with its work, and to go back: a new one may give no point to
-            // go back to before its first message.
-            let doubted = failed && !runner.has_activity();
+            // failed the last turn can be that it works no more.
             if harness.is_closed()
                 || stop.is_aborted()
                 || goes_on != begun
-                || doubted && !matches!(forgets, Forgets::From(..))
+                || failed && !runner.has_activity()
             {
                 left = Some(order);
                 return Ok(());
             }
-            if order.start.environment != environment
-                || order.start.instructions != instructions
-                || order.start.mcp_servers != mcp_servers
-                || order.start.surfaces != surfaces
-            {
+            if Setup::of(&order.start) != setup {
                 // An edited message does not wait for the work, which ends
                 // anyway if the harness goes back.
                 if runner.has_activity() && !order.edits() {
@@ -420,15 +446,16 @@ async fn run_harness(
                 };
                 match forgot {
                     Ok(()) => {}
-                    Err(failure) if doubted && !failure.cut => {
-                        left = Some(order);
-                        return Ok(());
-                    }
-                    // It has everything as it was, and goes on with its work.
+                    // It has the conversation as it was, and goes on.
                     Err(failure) if failure.reason == REWIND_FAILED => {
                         runner.emit(FAILED, failure.to_json());
                         *assigned = false;
                         continue;
+                    }
+                    // It can have stopped to work since its last turn.
+                    Err(failure) if !fresh && !failure.cut => {
+                        left = Some(order);
+                        return Ok(());
                     }
                     Err(failure) => {
                         unready.set(Some(failure));
@@ -466,43 +493,10 @@ async fn run_harness(
                 return Err(agent_client_protocol::Error::internal_error());
             }
             begun = true;
-            report.context_told.store(false, Ordering::Relaxed);
-            *report.spent.lock().unwrap() = Spent::default();
-            let Order {
-                start, mut told, ..
-            } = order;
-            let mut prompt = start.prompt;
-            // The A2UI message that tells the agent of the action goes
-            // after the message's text.
-            if let Some(action) = &start.action {
-                let text = prompt
-                    .iter()
-                    .take_while(|block| matches!(block, ContentBlock::Text(_)))
-                    .count();
-                prompt.insert(text, ContentBlock::Text(TextContent::new(action.told())));
-            }
-            let ended = run_turn(&harness, &session_id, prompt, &mut told, &report).await;
-            if let Err(failure) = &ended
-                && report.untaken()
-                && !failure.cut
-                && !harness.is_closed()
-            {
-                runner.refused(false);
-            }
+            let ended = run_turn(&harness, &session_id, order, &report).await;
             failed = ended.is_err();
             match ended {
-                Ok(ended) => {
-                    let mut spent = std::mem::take(&mut *report.spent.lock().unwrap());
-                    if let (None, Some(usage)) = (&spent.all, ended.usage) {
-                        spent.add(usage);
-                    }
-                    let context_told = report.context_told.load(Ordering::Relaxed);
-                    let context = Some(spent.last).filter(|&last| !context_told && last > 0);
-                    runner.emit(
-                        FINISHED,
-                        event::finished(&ended.stop_reason, spent.all, context),
-                    );
-                }
+                Ok(finished) => runner.emit(FINISHED, finished),
                 // Rejecting an input or reporting idle with an error
                 // does not end independent work on this connection.
                 Err(failure)
@@ -579,21 +573,24 @@ async fn forget(
     runner: &Runner,
 ) -> Result<(), Failure> {
     let Some(cursor) = cursor else {
-        return Err(Failure::not_rewound("it gave no point to go back to."));
+        return Err(Failure::fixed(None));
     };
     // It can die before it answers.
     let before = runner.conversation(|had| had.forgetting(Some(seq)));
     if let Err(error) = harness.rewind(session, cursor).await {
         if harness.is_closed() {
-            return Err(Failure::answered(error));
+            return Err(Failure::exited());
         }
-        // It has no such point any more once it has gone back there.
-        if before != Some(seq) || error.code != ErrorCode::INVALID_PARAMS {
+        // It has the cursor no more once it has gone back there.
+        let refused = error.code == ErrorCode::INVALID_PARAMS;
+        if !refused || before != Some(seq) {
             runner.conversation(|had| had.forgetting(before));
-            return Err(Failure {
-                data: error.data,
-                ..Failure::not_rewound(error.message)
-            });
+            // No other harness would do it either.
+            if refused || error.code == ErrorCode::METHOD_NOT_FOUND {
+                runner.conversation(|had| had.fix(seq));
+                return Err(Failure::fixed(Some(error)));
+            }
+            return Err(Failure::answered(error));
         }
     }
     runner.conversation(|had| had.forgot(seq));
@@ -713,8 +710,53 @@ async fn open_session(
     })
 }
 
-/// Passes cancellations and answers to the harness in order until the prompt ends.
+/// Gives the harness the message of the turn, and returns the data of the
+/// turn's finished event.
 async fn run_turn(
+    harness: &Peer,
+    session: &SessionId,
+    order: Order,
+    report: &Arc<Report>,
+) -> Result<Value, Failure> {
+    report.context_told.store(false, Ordering::Relaxed);
+    *report.spent.lock().unwrap() = Spent::default();
+    let Order {
+        start, mut told, ..
+    } = order;
+    let mut prompt = start.prompt;
+    // The A2UI message that tells the agent of the action goes after the
+    // message's text.
+    if let Some(action) = &start.action {
+        let text = prompt
+            .iter()
+            .take_while(|block| matches!(block, ContentBlock::Text(_)))
+            .count();
+        prompt.insert(text, ContentBlock::Text(TextContent::new(action.told())));
+    }
+    let ended = converse(harness, session, prompt, &mut told, report).await;
+    let mut spent = std::mem::take(&mut *report.spent.lock().unwrap());
+    let ended = match ended {
+        Ok(ended) => ended,
+        Err(failure) => {
+            if report.untaken() && !failure.cut && !harness.is_closed() {
+                report.runner.refused(false);
+            }
+            return Err(Failure {
+                spent: spent.all.map(Box::new),
+                ..failure
+            });
+        }
+    };
+    if let (None, Some(usage)) = (&spent.all, ended.usage) {
+        spent.add(usage);
+    }
+    let context_told = report.context_told.load(Ordering::Relaxed);
+    let context = Some(spent.last).filter(|&last| !context_told && last > 0);
+    Ok(event::finished(&ended.stop_reason, spent.all, context))
+}
+
+/// Passes cancellations and answers to the harness in order until the prompt ends.
+async fn converse(
     harness: &Peer,
     session: &SessionId,
     prompt_blocks: Vec<ContentBlock>,
@@ -750,7 +792,7 @@ async fn run_turn(
         tokio::select! {
             biased;
             outcome = prompt => outcome.map_err(Failure::harness)?,
-            () = harness.closed() => Err(Failure::harness("The harness exited.")),
+            () = harness.closed() => Err(Failure::exited()),
         }
     }
     .fuse();
@@ -921,7 +963,7 @@ impl Report {
                 match origin {
                     Origin::Prompt => self.spent.lock().unwrap().add(call.usage),
                     Origin::Parent => self.spent_alone.lock().unwrap().add(call.usage),
-                    // Nothing tells yet what a subagent took.
+                    // Nobody is told yet what a subagent took.
                     Origin::Child | Origin::Untracked => {}
                 }
                 return true;

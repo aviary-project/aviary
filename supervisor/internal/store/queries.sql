@@ -1949,6 +1949,13 @@ where session_id = @session_id and seq = @seq and forgotten_at is null
   and not exists (select 1 from turn_requests r
                   where r.turn_id = turns.id and r.request_id = sqlc.narg(request) and r.resolved_seq is null);
 
+-- name: FixTurns :exec
+-- Records that the harness of the session cannot go back to before the turns from
+-- each of the first numbers to its last.
+update turns set replaceable = false
+from (select unnest(@firsts::integer[]) as first, unnest(@lasts::integer[]) as last) as fixed
+where session_id = @session_id and seq between fixed.first and fixed.last and replaceable;
+
 -- name: Waited :one
 -- Returns the seconds that the turn has waited for people, including the
 -- wait that goes on.
@@ -2025,7 +2032,6 @@ update turns set ended_at = statement_timestamp(), state = case ending.result wh
        replay_through = 0, replay_finished = false, outcome_unknown = @unknown::bool,
        record_incomplete = turns.record_incomplete or @incomplete::bool or turns.replay_through > @through::bigint,
        stop_reason = case when ending.result <> 'limited' then nullif(@stop_reason::text, '') end,
-       replaceable = not @fixed::bool,
        total_tokens = @total_tokens, input_tokens = @input_tokens, output_tokens = @output_tokens,
        thought_tokens = @thought_tokens, cached_read_tokens = @cached_read_tokens, cached_write_tokens = @cached_write_tokens,
        failure_reason = case when ending.keep_failure then turns.failure_reason

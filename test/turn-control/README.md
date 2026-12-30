@@ -69,9 +69,10 @@ replaced. So does a turn that is stopped before that.
 
 `started` tells in `before.turns` which turns the harness has then. The
 runner keeps them in the home, beside the harness's own files, so that both
-are of the same time after a restore. The last event of a turn has
-`"replaceable": false` if the harness has the turn and cannot go back to
-before it.
+are of the same time after a restore. The last event of every turn tells in
+`fixed` which of its turns the harness cannot go back to before, such as those
+from before it summed up the conversation. The first one is never among them,
+since the harness can begin anew.
 
 ## Session events
 

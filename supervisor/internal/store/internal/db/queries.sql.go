@@ -2629,21 +2629,21 @@ func (q *Queries) EndSession(ctx context.Context, arg EndSessionParams) (Session
 const endTurn = `-- name: EndTurn :one
 with parent as (
     select s.id from sessions s join turns t on t.session_id = s.id
-    where t.id = $18 for no key update of s
+    where t.id = $17 for no key update of s
 ), ending as (
     select t.id, $5::bool and t.failure_reason is not null as keep_failure,
            t.control_deadline, (t.stop_control_seq is not null)::boolean as stopping,
            case
                -- A terminal output_limit event confirms the Runner stopped itself.
-               when $15::text = 'output_limit' and $1::bigint > t.recorded_seq then 'failed'
+               when $14::text = 'output_limit' and $1::bigint > t.recorded_seq then 'failed'
                when t.limit_reason is not null and $7::text in ('', 'cancelled') then 'limited'
                when t.cancel_requested_at is not null and $7::text in ('', 'cancelled') then 'cancelled'
                when $7::text <> '' then 'completed'
                else 'failed'
            end as result
     from turns t join parent on parent.id = t.session_id
-    where t.id = $18 and t.ended_at is null and t.writer_id = $19::uuid
-      and t.recorded_seq = $20::bigint
+    where t.id = $17 and t.ended_at is null and t.writer_id = $18::uuid
+      and t.recorded_seq = $19::bigint
       -- Only a terminal event advances the checkpoint at finish.
       and case
           when $1::bigint = t.recorded_seq then true
@@ -2651,7 +2651,7 @@ with parent as (
           else $1::bigint > t.replay_through
       end
       and (t.last_output_seq = $3::bigint or t.recorded_seq < $3::bigint)
-      and t.record_revision = $21::bigint
+      and t.record_revision = $20::bigint
       and (t.state = 'running' or (t.state = 'dispatching' and $1::bigint = 0
            and $7::text = '' and not $5::bool))
     for no key update of t
@@ -2666,17 +2666,16 @@ update turns set ended_at = statement_timestamp(), state = case ending.result wh
        replay_through = 0, replay_finished = false, outcome_unknown = $5::bool,
        record_incomplete = turns.record_incomplete or $6::bool or turns.replay_through > $1::bigint,
        stop_reason = case when ending.result <> 'limited' then nullif($7::text, '') end,
-       replaceable = not $8::bool,
-       total_tokens = $9, input_tokens = $10, output_tokens = $11,
-       thought_tokens = $12, cached_read_tokens = $13, cached_write_tokens = $14,
+       total_tokens = $8, input_tokens = $9, output_tokens = $10,
+       thought_tokens = $11, cached_read_tokens = $12, cached_write_tokens = $13,
        failure_reason = case when ending.keep_failure then turns.failure_reason
                              when ending.result = 'limited' then turns.limit_reason
-                             when ending.result = 'failed' or $5::bool then $15::text end,
+                             when ending.result = 'failed' or $5::bool then $14::text end,
        failure_message = case when ending.keep_failure then turns.failure_message
                               when ending.result = 'limited' then turns.limit_message
-                              when ending.result = 'failed' or $5::bool then nullif($16::text, '') end,
+                              when ending.result = 'failed' or $5::bool then nullif($15::text, '') end,
        failure_data = case when ending.keep_failure then turns.failure_data
-                           when ending.result = 'failed' or $5::bool then $17::jsonb::json end,
+                           when ending.result = 'failed' or $5::bool then $16::jsonb::json end,
        waited = turns.waited + coalesce(extract(epoch from statement_timestamp() - turns.waiting_since), 0)::float8,
        waiting_since = null
 from ending
@@ -2692,7 +2691,6 @@ type EndTurnParams struct {
 	Unknown           bool
 	Incomplete        bool
 	StopReason        string
-	Fixed             bool
 	TotalTokens       *int64
 	InputTokens       *int64
 	OutputTokens      *int64
@@ -2725,7 +2723,6 @@ func (q *Queries) EndTurn(ctx context.Context, arg EndTurnParams) (EndTurnRow, e
 		arg.Unknown,
 		arg.Incomplete,
 		arg.StopReason,
-		arg.Fixed,
 		arg.TotalTokens,
 		arg.InputTokens,
 		arg.OutputTokens,
@@ -3344,6 +3341,25 @@ func (q *Queries) FirstWaitingRequest(ctx context.Context, turnID uuid.UUID) (Fi
 		&i.StatusChangedAt,
 	)
 	return i, err
+}
+
+const fixTurns = `-- name: FixTurns :exec
+update turns set replaceable = false
+from (select unnest($2::integer[]) as first, unnest($3::integer[]) as last) as fixed
+where session_id = $1 and seq between fixed.first and fixed.last and replaceable
+`
+
+type FixTurnsParams struct {
+	SessionID uuid.UUID
+	Firsts    []int32
+	Lasts     []int32
+}
+
+// Records that the harness of the session cannot go back to before the turns from
+// each of the first numbers to its last.
+func (q *Queries) FixTurns(ctx context.Context, arg FixTurnsParams) error {
+	_, err := q.db.Exec(ctx, fixTurns, arg.SessionID, arg.Firsts, arg.Lasts)
+	return err
 }
 
 const followedTurn = `-- name: FollowedTurn :one

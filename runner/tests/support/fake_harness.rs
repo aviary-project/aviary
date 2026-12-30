@@ -43,8 +43,8 @@
 //!   sleep <ms>         waits, unless the turn is cancelled
 //!   deaf               ignores cancellation for the rest of the turn
 //!   fail <text>        fails the prompt with the text as the error
-//!   break <text>       does so, and refuses all that comes after
-//!   spoil <text>       does so, and exits at what comes next
+//!   break <text>       says the text, and refuses all that comes after the turn
+//!   spoil <text>       does so, and exits at what comes next instead
 //!   env <name>         says the value of the environment variable
 //!   write <path>       writes a file at the path, and says "wrote" or why not
 //!   pid1               says the name of the process with the ID 1
@@ -1012,8 +1012,8 @@ impl Harness {
                 "deaf" => self.deaf = true,
                 "fail" => return Ending::Failed(rest.to_owned()),
                 "break" | "spoil" => {
+                    self.say(session, rest);
                     self.broken = Some(word == "spoil");
-                    return Ending::Failed(rest.to_owned());
                 }
                 "env" => self.say(
                     session,

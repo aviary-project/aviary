@@ -24,11 +24,14 @@ func rememberedBy(data json.RawMessage) (*store.Remembered, error) {
 }
 
 func runnerOutcome(event sandbox.Event) (*store.Outcome, json.RawMessage, error) {
-	turn := struct{ Replaceable bool }{true}
+	var turn struct {
+		Fixed [][2]int32
+		Usage *store.Usage
+	}
 	if err := json.Unmarshal(event.Data, &turn); err != nil {
 		return nil, nil, err
 	}
-	outcome := &store.Outcome{Fixed: !turn.Replaceable}
+	outcome := &store.Outcome{Fixed: turn.Fixed, Usage: turn.Usage}
 	if event.Name == "failed" {
 		if err := json.Unmarshal(event.Data, &outcome.Failure); err != nil {
 			return nil, nil, err
@@ -42,13 +45,12 @@ func runnerOutcome(event sandbox.Event) (*store.Outcome, json.RawMessage, error)
 	}
 	var told struct {
 		StopReason string `json:"stop_reason"`
-		Usage      *store.Usage
 		Context    json.RawMessage
 	}
 	if json.Unmarshal(event.Data, &told) != nil || told.StopReason == "" {
 		return nil, nil, errors.New("invalid finished event")
 	}
-	outcome.StopReason, outcome.Usage = told.StopReason, told.Usage
+	outcome.StopReason = told.StopReason
 	return outcome, told.Context, nil
 }
 

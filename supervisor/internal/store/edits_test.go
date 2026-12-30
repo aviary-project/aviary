@@ -376,7 +376,7 @@ func TestMessageThatCannotBeEdited(t *testing.T) {
 	c.start(next)
 	refused("while a turn runs", c.of(2).ID, next.ID, store.ErrSessionBusy)
 	c.editable(1, 2, 4, 5)
-	c.end(next.ID, store.Outcome{StopReason: "end_turn", Fixed: true})
+	c.end(next.ID, store.Outcome{StopReason: "end_turn", Fixed: [][2]int32{{5, 5}}})
 	c.editable(1, 2, 4)
 	refused("before which the harness cannot go back", next.ID, next.ID, store.ErrNotReplaceable)
 
@@ -391,7 +391,7 @@ func TestMessageThatCannotBeEdited(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.start(last)
-	c.end(last.ID, store.Outcome{Failure: store.Failure{Reason: store.FailureHarness}, Fixed: true})
+	c.end(last.ID, store.Outcome{Failure: store.Failure{Reason: store.FailureHarness}, Fixed: [][2]int32{{5, 5}, {7, 7}}})
 	refused("that is one with a later turn", unstarted.ID, last.ID, store.ErrNotReplaceable)
 	c.shows(1, 2, 4, 5, 6, 7)
 	c.editable(1, 2, 4)
@@ -402,6 +402,30 @@ func TestMessageThatCannotBeEdited(t *testing.T) {
 	c.edit(5)
 	c.edit(4)
 	c.shows(1, 2, 10)
+}
+
+// The harness goes back to before none of the messages of which it has only a summary, but
+// begins anew for the first. Any later turn tells so, also if nobody read the end of the one
+// in which it summed them up.
+func TestEditedMessageAfterACompaction(t *testing.T) {
+	t.Parallel()
+	c := open(t).conversation(4)
+	c.editable(1, 2, 3, 4)
+	turn, err := c.send(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.start(turn)
+	c.end(turn.ID, store.Outcome{StopReason: "end_turn", Fixed: [][2]int32{{2, 4}}})
+	c.editable(1, 5)
+	c.say()
+	c.editable(1, 5, 6)
+	c.edit(5)
+	c.editable(1, 7)
+	c.edit(1)
+	c.say()
+	c.editable(8, 9)
+	c.shows(8, 9)
 }
 
 // Of messages that come at once one takes the place, and the others find that it did.

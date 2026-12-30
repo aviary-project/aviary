@@ -11,7 +11,7 @@ use support::{
     Event, Home, Running, Session, ending, names, prompt, runner, said, start, stop_within,
 };
 use tokio::process::Command;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 fn with_v2(home: &Home) -> Command {
     let mut command = runner(home);
@@ -53,10 +53,21 @@ fn harness(log: &[Event]) -> &Value {
     &log[0].data["session_stream"]["harness_id"]
 }
 
-fn failure(log: &[Event]) -> &str {
-    assert_eq!(names(log), ["failed"]);
-    assert_eq!(ending(log).data["reason"], "rewind_failed");
-    ending(log).data["message"].as_str().unwrap()
+/// Which turns the last event tells that the harness cannot go back to before.
+fn fixed(log: &[Event]) -> Option<&Value> {
+    ending(log).data.get("fixed")
+}
+
+/// Returns the data of a turn before which the harness cannot go back.
+fn failure(log: &[Event]) -> &Value {
+    assert_eq!(names(log), ["failed"], "{log:?}");
+    let told = &ending(log).data;
+    assert_eq!(told["reason"], "rewind_failed");
+    assert_eq!(
+        told["message"],
+        "The agent cannot go back to that point in the conversation."
+    );
+    told
 }
 
 /// Changes what the home keeps of the conversation, as another runner would find it.
@@ -72,10 +83,7 @@ async fn the_harness_forgets_the_turns_whose_place_a_message_takes() {
     let home = Home::new();
     let runner = start(with_v2(&home)).await;
     let logs = talk(&runner, 4).await;
-    assert!(
-        logs.iter()
-            .all(|log| ending(log).data.get("replaceable").is_none())
-    );
+    assert!(logs.iter().all(|log| fixed(log).is_none()));
 
     let log = edit(&runner, 5, "recall", json!([[3, 4]])).await;
     assert_eq!(names(&log), ["started", "message.delta", "finished"]);
@@ -172,7 +180,7 @@ async fn a_message_that_the_harness_did_not_get_is_replaced_by_any_other() {
     assert_eq!(names(&runner.events(&failing).await), ["failed"]);
     let log = runner.run(3, "reject this").await;
     assert_eq!(names(&log), ["started", "failed"]);
-    assert_eq!(ending(&log).data.get("replaceable"), None);
+    assert_eq!(fixed(&log), None);
     drop(runner);
     let mut command = with_v2(&home);
     command.env("FAKE_HARNESS_START_MS", "500");
@@ -200,7 +208,7 @@ async fn a_session_whose_first_message_the_harness_did_not_take_begins_anew() {
         }
         let log = runner.events(&first).await;
         assert_eq!(names(&log), ["started", "failed"], "{script}: {log:?}");
-        assert_eq!(ending(&log).data.get("replaceable"), None, "{script}");
+        assert_eq!(fixed(&log), None, "{script}");
         for (seq, recalled) in [(2, "nothing"), (3, "recall")] {
             let log = runner.run(seq, "recall").await;
             assert_eq!(said(&log), recalled, "{script}: {log:?}");
@@ -229,7 +237,7 @@ async fn a_message_that_a_harness_was_gone_with_is_not_replaced() {
     talk(&runner, 1).await;
     let log = runner.run(2, "vanish").await;
     assert_eq!(names(&log), ["started", "failed"]);
-    assert_eq!(ending(&log).data["replaceable"], false);
+    assert_eq!(fixed(&log), Some(&json!([[2, 2]])));
     let log = runner.run(3, "recall").await;
     assert_eq!(said(&log), "say 1");
     assert_eq!(had(&log), &json!([[1, 2]]));
@@ -247,17 +255,14 @@ async fn a_harness_that_refuses_forgets_nothing() {
         kept["turns"][2].as_object_mut().unwrap().remove("cursor");
     });
     let runner = start(with_v2(&home)).await;
+    // What the harness says is for who looks into it.
     let log = edit(&runner, 4, "recall", json!([[2, 3]])).await;
-    assert!(
-        failure(&log).ends_with(": not a rewind position"),
-        "{log:?}"
-    );
-    assert_eq!(ending(&log).data["data"]["cursorId"], "before-nothing");
+    let told = failure(&log);
+    assert_eq!(told["data"]["message"], "not a rewind position");
+    assert_eq!(told["data"]["data"]["cursorId"], "before-nothing");
+    assert_eq!(told["fixed"], json!([[2, 3]]));
     let log = edit(&runner, 5, "recall", json!([[3, 3]])).await;
-    assert!(
-        failure(&log).ends_with(": it gave no point to go back to."),
-        "{log:?}"
-    );
+    assert_eq!(failure(&log).get("data"), None);
     let log = runner.run(6, "recall").await;
     assert_eq!(said(&log), "say 1\nsay 2\nsay 3");
     assert_eq!(had(&log), &json!([[1, 3]]));
@@ -287,38 +292,94 @@ async fn a_harness_that_refuses_keeps_its_work() {
     }
 }
 
-/// A message that failed can be sent again and again: a new harness may give no point to go
-/// back to before its first message. Any other gets a new one, as what failed can be the
-/// harness.
+/// Each time in a new harness, since what failed can be the last one.
 #[tokio::test]
-async fn a_harness_whose_turn_failed_goes_on_to_go_back() {
+async fn a_message_that_failed_can_be_replaced_again_and_again() {
     let home = Home::new();
     let runner = start(with_v2(&home)).await;
-    let first = runner.run(1, "say 1").await;
-    runner.run(2, "fail this").await;
+    talk(&runner, 1).await;
+    let mut before = runner.run(2, "fail this").await;
     for seq in 3..=4 {
         let log = edit(&runner, seq, "fail again", json!([[2, seq - 1]])).await;
         assert_eq!(names(&log), ["started", "failed"]);
-        assert_eq!(ending(&log).data.get("replaceable"), None);
-        assert_eq!(harness(&log), harness(&first));
+        assert_eq!(fixed(&log), None);
+        assert_ne!(harness(&log), harness(&before));
+        before = log;
     }
     let log = runner.run(5, "recall").await;
     assert_eq!(said(&log), "say 1\nfail again");
-    assert_ne!(harness(&log), harness(&first));
 }
 
-/// It does not go back either then, whether it says so or exits, and a new one does.
+/// It can have stopped to work since, whether it says so or exits, also after it went back.
 #[tokio::test]
-async fn a_message_that_broke_the_harness_is_replaced_in_a_new_one() {
-    for failing in ["break this", "spoil this"] {
+async fn a_harness_that_does_not_go_back_is_replaced_by_one_that_does() {
+    for (last, dies) in [("break 2", ""), ("spoil 2", ""), ("say 2", "after")] {
         let home = Home::new();
-        let runner = start(with_v2(&home)).await;
+        let mut command = with_v2(&home);
+        command.env("FAKE_HARNESS_REWIND_DIES", dies);
+        let runner = start(command).await;
         talk(&runner, 1).await;
-        runner.run(2, failing).await;
+        let before = runner.run(2, last).await;
+        assert_eq!(said(&before), "2");
         let log = edit(&runner, 3, "recall", json!([[2, 2]])).await;
-        assert_eq!(said(&log), "say 1", "{failing}");
+        assert_eq!(said(&log), "say 1", "{last}");
         assert_eq!(had(&log), &json!([[1, 1]]));
+        assert_ne!(harness(&log), harness(&before));
     }
+}
+
+/// As when an image gets a version of the harness that cannot.
+#[tokio::test]
+async fn a_harness_that_knows_no_way_back_goes_on() {
+    let home = Home::new();
+    talk(&start(with_v2(&home)).await, 2).await;
+    let runner = start(runner(&home)).await;
+    let log = edit(&runner, 3, "say no", json!([[2, 2]])).await;
+    assert_eq!(failure(&log)["data"]["code"], -32601);
+    assert_eq!(said(&runner.run(4, "recall").await), "say 1\nsay 2");
+}
+
+/// Not every harness can, and none has more than a summary of what came before.
+#[tokio::test]
+async fn nobody_goes_back_to_before_a_compaction() {
+    fn compacts(status: &str) -> String {
+        let update =
+            json!({"sessionUpdate": "compaction_update", "compactionId": "1", "status": status});
+        format!("update {update}")
+    }
+    let home = Home::new();
+    let runner = start(with_v2(&home)).await;
+    talk(&runner, 2).await;
+    let begun = compacts("in_progress");
+    let failed = compacts("failed");
+    let another = compacts("completed");
+    let log = runner
+        .run(3, &format!("{begun} ; {failed} ; on worker {another}"))
+        .await;
+    assert_eq!(fixed(&log), None);
+    let log = runner
+        .run(4, &format!("say 4 ; {}", compacts("completed")))
+        .await;
+    let before = json!([[2, 4]]);
+    assert_eq!(fixed(&log), Some(&before));
+    // Each turn tells it, whether or not it starts: nobody may have read the last.
+    assert_eq!(fixed(&runner.run(5, "say 5").await), Some(&before));
+    let log = edit(&runner, 6, "say no", json!([[4, 5]])).await;
+    assert_eq!(failure(&log)["fixed"], before);
+    let log = edit(&runner, 7, "recall", json!([[5, 6]])).await;
+    assert!(said(&log).ends_with(&compacts("completed")), "{log:?}");
+
+    // Between turns too, of which the next one to end tells.
+    runner
+        .run(8, &format!("say 8 ; after {}", compacts("completed")))
+        .await;
+    let log = runner.run(9, "say 9").await;
+    let told = fixed(&log).unwrap()[1].as_array().unwrap();
+    assert!(told[0] == 7 && told[1].as_u64() >= Some(8), "{told:?}");
+    failure(&edit(&runner, 10, "say no", json!([[8, 9]])).await);
+    // Everything can still be forgotten.
+    let log = edit(&runner, 11, "recall", json!([[1, 10]])).await;
+    assert_eq!(said(&log), "nothing");
 }
 
 /// The Supervisor learns so before anybody tries.
@@ -327,11 +388,11 @@ async fn a_turn_tells_if_the_harness_cannot_go_back_to_before_it() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     let logs = talk(&runner, 2).await;
-    assert_eq!(ending(&logs[0]).data.get("replaceable"), None);
-    assert_eq!(ending(&logs[1]).data["replaceable"], false);
+    assert_eq!(fixed(&logs[0]), None);
+    assert_eq!(fixed(&logs[1]), Some(&json!([[2, 2]])));
     let log = runner.run(3, "fail this").await;
     assert_eq!(ending(&log).name, "failed");
-    assert_eq!(ending(&log).data["replaceable"], false);
+    assert_eq!(fixed(&log), Some(&json!([[2, 3]])));
 }
 
 /// The harness has everything as it was, so the turn does not start. The next one goes on.
@@ -366,12 +427,15 @@ async fn a_turn_cancelled_while_the_harness_forgets_has_started() {
     talk(&runner, 3).await;
     let execution = runner.turn_with(4, input("say no", json!([[2, 3]]))).await;
     let kept = home.path().join(".aviary/conversation");
-    while !fs::read_to_string(&kept)
-        .unwrap()
-        .contains(r#""forgetting":2"#)
-    {
-        sleep(Duration::from_millis(1)).await;
-    }
+    let begun = async {
+        while !fs::read_to_string(&kept)
+            .unwrap()
+            .contains(r#""forgetting":2"#)
+        {
+            sleep(Duration::from_millis(1)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), begun).await.unwrap();
     runner.cancel(&execution).await;
     let log = runner.events(&execution).await;
     assert_eq!(names(&log), ["started", "finished"]);

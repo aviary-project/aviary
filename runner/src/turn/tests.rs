@@ -2,7 +2,7 @@
 //! runs here: the tests put events into the logs.
 
 use agent_client_protocol::{
-    v1::schema::SessionId,
+    v1::schema::{SessionId, StopReason},
     v2::schema::{TerminalId, ToolCallId},
 };
 
@@ -310,5 +310,38 @@ async fn only_the_turn_shows_a_command_while_it_runs() {
         terminal(json!({"terminalId":"build","exitStatus":{}}), false);
         let at_the_end = (usize::from(foreground), usize::from(!foreground));
         assert_eq!(running.after(3).await, at_the_end);
+    }
+}
+
+/// The last event of a turn as the Supervisor reads it.
+#[tokio::test(start_paused = true)]
+async fn the_end_of_a_turn_tells_what_the_supervisor_reads() {
+    const EXAMPLES: &str = include_str!("../../../test/turn-control/examples.json");
+    let examples: Value = serde_json::from_str(EXAMPLES).unwrap();
+    for name in [FINISHED, FAILED] {
+        let running = Running::new();
+        let mut had = Conversation::default();
+        for seq in [1, 2, 4, 5, 6] {
+            had.give("fake", seq);
+            if name == FAILED || seq == 4 {
+                had.cursor(seq, "before".to_owned());
+            }
+        }
+        running.with(|session| session.conversation = Some(had));
+        let spent = json!({"totalTokens": 30, "inputTokens": 20, "outputTokens": 10});
+        let spent = serde_json::from_value(spent).unwrap();
+        let data = match name {
+            FINISHED => event::finished(&StopReason::EndTurn, Some(spent), None),
+            _ => json!({"reason": "harness_error", "message": "no", "usage": event::usage(spent)}),
+        };
+        running.runner.emit(name, data);
+        let mut told: Value = running.with(|session| {
+            let log = &session.current.as_ref().unwrap().log;
+            let last = log.next(log.through() - 1).ok().flatten().unwrap();
+            assert_eq!(last.name, name);
+            serde_json::from_str(&last.data).unwrap()
+        });
+        told.as_object_mut().unwrap().remove("session_stream");
+        assert_eq!(told, examples["conversation"][name]);
     }
 }

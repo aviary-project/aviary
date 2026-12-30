@@ -206,8 +206,16 @@ func edits(t *testing.T, harness string) {
 		if next := c.run("run ls"); !strings.Contains(next.said(), file) {
 			t.Errorf("the agent's files are %q, want %s among them", next.said(), file)
 		}
-		if shown := c.turns(); !slices.Equal(shown, []int{begun.Seq, edited.Seq, edited.Seq + 1}) {
+		// Nobody goes back to before the agent has summed up the conversation.
+		c.run("/compact")
+		last := c.run("say " + unique("last"))
+		if shown := c.turns(); !slices.Equal(shown, []int{begun.Seq, edited.Seq, edited.Seq + 1, edited.Seq + 2, last.Seq}) {
 			t.Errorf("turns = %v", shown)
+		}
+		for _, turn := range c.listed() {
+			if can := turn.Seq == begun.Seq || turn.Seq == last.Seq; turn.Replaceable != can {
+				t.Errorf("after a compaction, turn %d is replaceable: %t, want %t", turn.Seq, turn.Replaceable, can)
+			}
 		}
 	}
 	anew := c.end(c.edit(begun.ID, "recall").ID)

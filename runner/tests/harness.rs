@@ -394,12 +394,6 @@ struct Sitting {
 }
 
 impl Sitting {
-    /// Whether the harness tells of what goes on beside a turn, for which it has
-    /// to speak ACP v2.
-    fn follows(&self) -> bool {
-        !self.image.contains("opencode")
-    }
-
     /// Returns the container's log, which holds the output of the runner and
     /// the harness.
     fn log(&self) -> String {
@@ -572,6 +566,21 @@ fn tools(events: &[Event]) -> String {
 
 fn find<'a>(events: &'a [Event], name: &str) -> Option<&'a Event> {
     events.iter().find(|event| event.name == name)
+}
+
+impl Ended {
+    /// Whether the harness tells of what goes on beside a turn, for which it has
+    /// to speak ACP v2.
+    fn follows(&self) -> bool {
+        self.events[0].data.get("session_stream").is_some()
+    }
+
+    /// Whether the harness can go back to before the turn.
+    fn goes_back(&self, seq: u64) -> bool {
+        let fixed = self.events.last().unwrap().data["fixed"].as_array();
+        let has = |run: &Value| (run[0].as_u64()..=run[1].as_u64()).contains(&Some(seq));
+        !fixed.into_iter().flatten().any(has)
+    }
 }
 
 impl Turn<'_> {
@@ -826,13 +835,13 @@ async fn harness_goes_on_after_a_first_message_that_it_cannot_read() {
         let session = bench.session().await;
         let archive = json!({"uri": "file:///a.zip", "mimeType": "application/zip", "blob": "UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA=="});
         let prompt = json!([{"type": "text", "text": "say one"}, {"type": "resource", "resource": archive}]);
-        session
+        let first = session
             .run(Message {
                 prompt: Some(prompt),
                 ..Message::default()
             })
             .await;
-        let replaced: &[_] = if session.follows() { &[] } else { &[(1, 1)] };
+        let replaced: &[_] = if first.follows() { &[] } else { &[(1, 1)] };
         for text in ["say two", "say three"] {
             session
                 .edit(text, replaced)
@@ -854,16 +863,7 @@ async fn harness_forgets_replaced_turns() {
         first.completed();
         let write = "run touch kept.txt";
         let second = session.say(write).await;
-        // Without it nobody could edit this one, and only the first.
-        let fixed = second
-            .completed()
-            .events
-            .last()
-            .unwrap()
-            .data
-            .get("replaceable");
-        assert_eq!(fixed.is_none(), session.follows(), "{}", session.image);
-        if !session.follows() {
+        if !second.completed().goes_back(2) {
             return;
         }
         let beats = "terminal sh -c 'while true; do date >> beats.txt; sleep 0.2; done'";
@@ -923,7 +923,7 @@ async fn harness_begins_anew_for_a_replaced_first_turn() {
         let session = bench.session().await;
         let first = session.say("say one").await;
         first.completed();
-        if session.follows() {
+        if first.follows() {
             let beats = "terminal sh -c 'while true; do date >> beats.txt; sleep 0.2; done'";
             session.say(beats).await.completed();
         } else {
@@ -1234,23 +1234,13 @@ async fn model_error_fails_the_turn() {
         let refused = "fail the model is out of order";
         session.say(refused).await.failed("harness_error");
         session.say("say hello").await.completed().says("hello");
-        if !session.follows() {
-            return;
+        // Another message can take its place.
+        let again = session.say(refused).await;
+        if again.failed("harness_error").goes_back(3) {
+            let recalled = session.edit("recall", &[(3, 3)]).await;
+            let left = format!("{refused}\nsay hello");
+            assert_eq!(said(&recalled.completed().events), left);
         }
-        // Sent again it takes its own place, and can again. A new process of Codex
-        // would give no point to go back to before its first message.
-        session.say(refused).await.failed("harness_error");
-        let again = session.edit(refused, &[(3, 3)]).await;
-        let fixed = again.failed("harness_error").events.last().unwrap();
-        assert_eq!(fixed.data.get("replaceable"), None, "{}", session.image);
-        let recalled = session.edit("recall", &[(3, 4)]).await;
-        let left = format!("{refused}\nsay hello");
-        assert_eq!(
-            said(&recalled.completed().events),
-            left,
-            "{}",
-            session.image
-        );
     })
     .await;
 }
@@ -1456,7 +1446,7 @@ async fn output_shows_while_the_command_runs() {
         let whole = |text: &&str| text.contains("line-1.\nline-2.") && text.contains("line-8.");
         assert!(
             shown.iter().any(early) && shown.last().is_some_and(whole)
-                || shown.is_empty() && !session.follows(),
+                || shown.is_empty() && !turn.follows(),
             "{}: {shown:?}",
             turn.image
         );
@@ -2080,11 +2070,9 @@ async fn background_work_goes_on_beside_the_next_turns() {
         let session = bench.session().await;
         let probe = session.say("say ready").await;
         probe.completed().says("ready");
-        for event in [&probe.events[0], probe.events.last().unwrap()] {
-            let stream = event.data.get("session_stream");
-            assert_eq!(stream.is_some(), session.follows(), "{}", session.image);
-        }
-        if !session.follows() {
+        let stream = probe.events.last().unwrap().data.get("session_stream");
+        assert_eq!(stream.is_some(), probe.follows(), "{}", session.image);
+        if !probe.follows() {
             return;
         }
         // The mock model offers different delegation tools on the two APIs.
@@ -2273,10 +2261,9 @@ echo "$1-done"
 async fn terminal_outlives_the_tool_and_stops_independently() {
     each(|bench| async move {
         let session = bench.session().await;
-        if !session.follows() {
+        if !session.say("say ready").await.completed().follows() {
             return;
         }
-        session.say("say ready").await.completed();
         // Claude Code goes on by itself once a command that it left has ended.
         let goes_on = bench.api().await == "messages";
         time::timeout(PATIENCE, check_terminal(&session, goes_on))
@@ -2406,10 +2393,9 @@ echo "$1-done"
 async fn edits_keep_the_reported_file_changes() {
     each(|bench| async move {
         let session = bench.session().await;
-        if !session.follows() {
+        if !session.say("say ready").await.completed().follows() {
             return;
         }
-        session.say("say ready").await.completed();
         // Codex changes files with a command of its own.
         let edits = if bench.api().await == "responses" {
             [

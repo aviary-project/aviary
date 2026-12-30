@@ -16,9 +16,6 @@ use super::{
 };
 use crate::turn::ReplyTo;
 
-/// The most bytes of a cursor that are kept.
-const CURSOR: usize = 1 << 10;
-
 /// What the runner says of itself to a harness, whose latest version of ACP it
 /// asks for.
 pub(super) fn hello() -> acp::InitializeRequest {
@@ -175,7 +172,7 @@ impl Parent {
         let before = matches!(&told.anchor, Some(acp::CursorAnchor::UserMessage(at))
             if at.position == acp::CursorAnchorPosition::Before
                 && self.message.as_ref() == Some(&at.message_id));
-        rewinds && before && told.cursor_id.0.len() <= CURSOR && !told.cursor_id.0.contains('\0')
+        rewinds && before
     }
 }
 
@@ -246,10 +243,7 @@ fn settle(idle: acp::IdleStateUpdate) -> Result<Ended, Failure> {
     let reason = match idle.stop_reason {
         Some(acp::StopReason::Error(reason)) => {
             return Err(match reason.error {
-                Some(e) => Failure {
-                    data: e.data,
-                    ..Failure::harness(e.message)
-                },
+                Some(e) => Failure::answered(convert(e).map_err(Failure::answered)?),
                 None => Failure::harness("The harness failed to finish the prompt."),
             });
         }
@@ -422,6 +416,12 @@ impl Updates {
                 if report.prompt.0.lock().unwrap().takes_back(&told) {
                     report.runner.cursor(told.cursor_id.0.to_string());
                 }
+                return Ok(true);
+            }
+            U::CompactionUpdate(told)
+                if parent && told.status.value() == Some(&acp::CompactionStatus::Completed) =>
+            {
+                report.runner.conversation(|had| had.compact());
                 return Ok(true);
             }
             U::StateUpdate(state) => {
