@@ -26,7 +26,7 @@ to run. The Supervisor must commit that decision before activation.
 | `adopt` | 200 status. Supply the same execution ID with the new writer's sequence. Repeating the same adoption is harmless. |
 | `stop` | 200 status. Revoke an unused reservation or request cancellation of that execution. Wait for completion if activation won. If the execution has not ended after `kill_after_milliseconds`, the Runner ends the harness with all that runs in it. Repeating a stop can bring that forward, never put it off. |
 | `confirm` | 204, empty body. The events through `through` are saved. The Runner drops them and keeps their digest. Repeating it, or confirming less, changes nothing. |
-| `stop_earlier` | 204, empty body. The turns of the session before `turn_seq` have all ended in the record. Stop what the Runner still has of them, as `stop` does. It names no writer: any Supervisor can send it, also late, since what has ended stays so. |
+| `stop_earlier` | 200 status. The body's `booted_at` is when the Runner started. The turns of the session before `turn_seq` have all ended in the record. Stop what the Runner still has of them, as `stop` does. It names no writer: any Supervisor can send it, also late, since what has ended stays so. |
 | `answer_approval`, `answer_surface` | 204, empty body. Only the matching resolution event confirms the outcome. |
 | `events` | 200 event stream, resuming strictly after the supplied position. Validate the execution and cursor before opening the stream. |
 

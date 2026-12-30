@@ -115,3 +115,36 @@ func TestMetrics(t *testing.T) {
 	documented := found(t, reference, "/metrics.md", regexp.MustCompile(metric))
 	same(t, "metric", served, documented)
 }
+
+// The dashboards chart what there is, and the Prometheus of the local cluster keeps
+// what they chart.
+func TestDashboards(t *testing.T) {
+	served := found(t, filepath.Join(supervisor, "metrics"), ".go", regexp.MustCompile(`"(aviary_[a-z_]+)"`))
+	config, err := os.ReadFile("../../hack/kind/prometheus.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []*regexp.Regexp
+	// A backslash joins the lines of a long expression.
+	joined := regexp.MustCompile(`\\\r?\n +`).ReplaceAllString(string(config), "")
+	for _, line := range regexp.MustCompile(`(?m)\[__name__\]\r?\n +regex: "?([^"\r\n]+)"?\r?$`).FindAllStringSubmatch(joined, -1) {
+		kept = append(kept, regexp.MustCompile("^(?:"+line[1]+")$"))
+	}
+	charted := found(t, "../../deploy/grafana", ".json", regexp.MustCompile(`\b([a-z][a-z_]+)\{[a-z_]+=~?\\"`))
+	if len(kept) == 0 || len(charted) == 0 {
+		t.Fatalf("found %d expressions of the metrics to keep, and %d metrics in the dashboards", len(kept), len(charted))
+	}
+	for _, series := range charted {
+		// Prometheus itself makes up, about each scrape.
+		if series == "up" {
+			continue
+		}
+		metric := regexp.MustCompile("_(bucket|count|sum)$").ReplaceAllString(series, "")
+		if strings.HasPrefix(series, "aviary_") && !slices.Contains(served, metric) {
+			t.Errorf("a dashboard charts %s, which no pod serves", series)
+		}
+		if !slices.ContainsFunc(kept, func(keep *regexp.Regexp) bool { return keep.MatchString(series) }) {
+			t.Errorf("a dashboard charts %s, which hack/kind/prometheus.yaml drops", series)
+		}
+	}
+}

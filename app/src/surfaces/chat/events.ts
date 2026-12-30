@@ -28,7 +28,7 @@ import {
 } from "./queries.ts";
 
 // A sandbox that is readied for a turn: it starts, or it wakes.
-export interface Readying {
+interface Readying {
   turn: string;
   state: "starting" | "waking";
 }
@@ -65,6 +65,8 @@ export function useSessionEvents(space: string, session: Session) {
         last = event.id ?? last;
         if (event.type === "session") {
           keepSession(queryClient, space, me, event.session);
+          // Its sandbox can be another by now, or is to be.
+          void queryClient.invalidateQueries({ queryKey: ["sandbox-of", id] });
           // The summary can stay identical as questions change. A waiting
           // task stream may already have closed while history is loading.
           const { queryKey } = turnsQuery(api, id);

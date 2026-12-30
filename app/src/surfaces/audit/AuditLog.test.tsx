@@ -92,7 +92,7 @@ test("offers the editors of a space the kinds that they build", async () => {
   await user.click(kind);
   expect(
     (await screen.findAllByRole("option")).map((one) => one.textContent),
-  ).toEqual(["All changes", "Agents", "Connections"]);
+  ).toEqual(["All changes", "Agents", "Sandboxes", "Connections"]);
 });
 
 test("whoever only uses a space has no audit log", async () => {
@@ -206,6 +206,7 @@ test("says the values of fields in words", () => {
       { begins: "avk_3bxK", expires_at: new Date(2020, 11, 30, 1, 39) },
     ]),
     valueOf("editable", ["mcp_servers", "agents"]),
+    valueOf("resources", { limits: { cpu: "1500m", memory: "4Gi" } }),
     valueOf("model", undefined),
   ]).toEqual([
     "Editor",
@@ -221,6 +222,7 @@ test("says the values of fields in words", () => {
     "https://vault.example.com secret/team-a/aviary",
     "avk_3bxK until Dec 30, 2020, 01:39",
     "MCP servers, Agents",
+    "1.5 CPU · 4 GiB",
     "None",
   ]);
 });

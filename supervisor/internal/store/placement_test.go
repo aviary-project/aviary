@@ -41,7 +41,7 @@ func TestNextTurnsSharesEachGroupBeforeLimit(t *testing.T) {
 	if err != nil || token == uuid.Nil {
 		t.Fatal(token, err)
 	}
-	got, err := st.NextTurns(ctx, 2, 0, 0)
+	got, err := st.NextTurns(ctx, 2, 0)
 	if err != nil || len(got) != 4 {
 		t.Fatalf("NextTurns = %+v, %v", got, err)
 	}
@@ -59,7 +59,7 @@ func TestNextTurnsSharesEachGroupBeforeLimit(t *testing.T) {
 	if err := st.ReleaseWorkerPlace(ctx, token); err != nil {
 		t.Fatal(err)
 	}
-	ordinary, err := st.NextTurns(ctx, 2, 0, 0)
+	ordinary, err := st.NextTurns(ctx, 2, 0)
 	if err != nil || len(ordinary) != 4 {
 		t.Fatal(ordinary, err)
 	}
@@ -86,7 +86,7 @@ func TestNextTurnsWithoutPlaces(t *testing.T) {
 	anyone := st.queue(st.session())
 	check := func(places int, want ...uuid.UUID) {
 		t.Helper()
-		next, err := st.NextTurns(ctx, 10, places, places)
+		next, err := st.NextTurns(ctx, 10, places)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,7 +103,7 @@ func TestNextTurnsWithoutPlaces(t *testing.T) {
 			t.Fatalf("%d places: %d turns, want %d", places, len(next), len(want)+2)
 		}
 	}
-	waiting, err := st.NextTurns(ctx, 10, 0, 0)
+	waiting, err := st.NextTurns(ctx, 10, 0)
 	if err != nil || len(waiting) != 3 {
 		t.Fatal(waiting, err)
 	}
@@ -124,7 +124,7 @@ func TestNextTurnsWithoutPlaces(t *testing.T) {
 	check(2, st.queue(busy).ID)
 
 	storetest.Exec(t, st.database, "update turns set waiting_since = now() where id = $1", running.ID)
-	if next, err := st.NextTurns(ctx, 10, 2, 2); err != nil || len(next) != 4 {
+	if next, err := st.NextTurns(ctx, 10, 2); err != nil || len(next) != 4 {
 		t.Fatal("with a turn that waits for her", next, err)
 	}
 	// Once that one sleeps it has no place to give.
@@ -156,7 +156,7 @@ func TestWorkerPlaceFencesAndRotation(t *testing.T) {
 	}
 	head := func() store.QueuedTurn {
 		t.Helper()
-		rows, err := other.NextTurns(ctx, 1, 0, 0)
+		rows, err := other.NextTurns(ctx, 1, 0)
 		if err != nil || len(rows) != 1 {
 			t.Fatalf("head: %+v, %v", rows, err)
 		}
@@ -359,7 +359,7 @@ func TestReclaimAndReservationExcludeEachOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.sandbox(session.ID, "warm", store.SandboxAwake)
-	next, err := st.NextTurns(ctx, 1, 0, 0)
+	next, err := st.NextTurns(ctx, 1, 0)
 	if err != nil || len(next) != 1 {
 		t.Fatal(err, next)
 	}

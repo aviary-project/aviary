@@ -38,7 +38,7 @@ export function AgentPicker({
           item.display_name,
           item.name,
           item.description,
-          item.harness,
+          item.sandbox,
           item.model,
           ...(item.mcp_servers ?? []),
         ])
@@ -78,7 +78,7 @@ export function AgentPicker({
                 <Combobox.Item
                   key={item.name}
                   value={item}
-                  title={`${displayName(item)} · ${item.harness} · ${item.model}`}
+                  title={`${displayName(item)} · ${item.sandbox} · ${item.model}`}
                   className={styles.item}
                 >
                   <Mark size={20} name={item.name} />
@@ -95,7 +95,7 @@ export function AgentPicker({
                         </span>
                       )}
                       <span className={styles.runs}>
-                        {item.harness} · {item.model}
+                        {item.sandbox} · {item.model}
                       </span>
                     </span>
                     {item.description && (

@@ -1,4 +1,4 @@
-{{- $harnesses := include "aviary.harnesses" . }}
+{{- $builtins := include "aviary.builtins" . }}
 # The Supervisors use this identity with Substrate and Kubernetes. They follow
 # the chart's resources in every namespace and report their status.
 apiVersion: v1
@@ -21,14 +21,14 @@ metadata:
     {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
 rules:
   - apiGroups: [aviary.io]
-    resources: [spaces, members, secretstores, modelproviders, mcpservers, agents]
+    resources: [spaces, members, secretstores, modelproviders, mcpservers, sandboxes, agents]
     verbs: [get, list, watch]
   # The finalizers of the Spaces and the Agents.
   - apiGroups: [aviary.io]
     resources: [spaces, agents]
     verbs: [patch]
   - apiGroups: [aviary.io]
-    resources: [spaces/status, members/status, secretstores/status, modelproviders/status, mcpservers/status, agents/status]
+    resources: [spaces/status, members/status, secretstores/status, modelproviders/status, mcpservers/status, sandboxes/status, agents/status]
     verbs: [patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -143,10 +143,12 @@ spec:
               value: {{ required "encryption.key must name the entry of encryption.secret that encrypts new secrets" .key | quote }}
             {{- end }}
             {{- end }}
-            - name: AVIARY_HARNESSES
-              value: {{ $harnesses | quote }}
+            - name: AVIARY_SANDBOX_BUILTINS
+              value: {{ $builtins | quote }}
+            - name: AVIARY_SANDBOX_REGISTRIES
+              value: {{ .Values.sandbox.registries | toJson | quote }}
             - name: AVIARY_RUNNER_IMAGE
-              value: {{ .Values.runner.image | quote }}
+              value: {{ include "aviary.runner" . | quote }}
             - name: AVIARY_RUNNER_BATCH_MILLISECONDS
               value: {{ .Values.runner.batchMilliseconds | int64 | quote }}
             - name: AVIARY_SANDBOX_ATESPACE

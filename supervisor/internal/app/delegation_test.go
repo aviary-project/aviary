@@ -191,7 +191,7 @@ func TestDelegationLimitAndRetry(t *testing.T) {
 func TestRetryThatWaitsInTheOnlyPlace(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
-	i.service.Room(2)
+	i.config.MaxActiveSessionsPerSender = 1
 	actors := authtest.New(t)
 	i.config.SandboxAPI, i.config.MaxAgentDepth = sandboxURL, 2
 	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
@@ -248,7 +248,7 @@ func (s *supervisor) delegationAgents(token string) (string, string) {
 	s.t.Helper()
 	s.createAs(token, "model-providers", `{"name":"models","url":"https://models.example.com/v1"}`)
 	agent := func(name string) string {
-		agent := s.createAs(token, "agents", `{"name":"`+name+`","harness":"opencode","model":"a-model","provider":"models"}`)
+		agent := s.createAs(token, "agents", `{"name":"`+name+`","sandbox":"opencode","model":"a-model","provider":"models"}`)
 		return agent
 	}
 	return agent("parent"), agent("child")
@@ -256,6 +256,7 @@ func (s *supervisor) delegationAgents(token string) (string, string) {
 
 func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 	i, issuer := signingIn(t)
+	i.config.MaxActiveSessionsPerSender = 1
 	i.service.Room(2)
 	actors := authtest.New(t)
 	i.config.SandboxAPI, i.config.MaxAgentDepth = sandboxURL, 2
@@ -279,7 +280,7 @@ func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 	for _, binding := range []a2a.TransportProtocol{a2a.TransportProtocolHTTPJSON, a2a.TransportProtocolJSONRPC} {
 		client := b.remoteVia(child, binding, fromSandbox{actor, httpClient.Transport})
 		waits(t, client, saying("", "blocking"), func(result *a2a.Task, err error) {
-			pending, readErr := b.store.NextTurns(t.Context(), 10, 0, 0)
+			pending, readErr := b.store.NextTurns(t.Context(), 10, 0)
 			if !errors.Is(err, a2a.ErrServerError) || codeOf(err) != "delegation_deadlock" || !strings.Contains(err.Error(), "returnImmediately") ||
 				result != nil || readErr != nil || len(pending) != 0 {
 				t.Fatalf("blocking delegation: result %v, error %v, pending %+v, read %v", result, err, pending, readErr)
@@ -296,8 +297,8 @@ func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 		t.Fatal("missing refusal metric", err)
 	}
 
-	// Asynchronous delegation keeps the original sender and cannot borrow
-	// the other user's place. It runs when the parent returns its own.
+	// Asynchronous delegation keeps the original sender, whose limit holds it
+	// back although a worker has room. It runs once the parent has ended.
 	sent := saying("", "asynchronous")
 	queued := tell(t, remote, sent)
 	if accepted := checkDelegation(t, a, queued, head, head); accepted.ExecutionID != uuid.Nil || accepted.Sender.String() != a.whoIs(alice).ID {
@@ -314,10 +315,10 @@ func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 	other := tell(t, b.remoteAs(child, token("bob")), saying("", "independent"))
 	probe := i.service.Turn(t)
 	if probe.ID != string(other.ID) {
-		t.Fatal("reserved place went to", probe.ID)
+		t.Fatal("the other place went to", probe.ID)
 	}
 	probe.Tell("started", started)
-	pending, err := a.store.NextTurns(t.Context(), 10, 0, 0)
+	pending, err := a.store.NextTurns(t.Context(), 10, 0)
 	if err != nil || len(pending) != 1 || pending[0].TurnID.String() != string(queued.ID) || pending[0].Sender.String() != a.whoIs(alice).ID {
 		t.Fatalf("pending %+v, %v", pending, err)
 	}
@@ -353,16 +354,19 @@ func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 		t.Fatal("wrong child execution", completed)
 	}
 
-	// With a third place the same default call waits for its child and
-	// returns the completed Task. The child has no exemption from the cap.
-	i.service.Room(3)
-	head = tell(t, a.remoteAs(parent, alice), saying("", "delegate again"))
+	// Where she may have two sessions at work, the same default call waits for
+	// its child and returns the completed Task.
+	third := *i
+	third.store = storetest.Open(t, i.database)
+	third.config.MaxActiveSessionsPerSender = 2
+	c := third.supervisor()
+	head = tell(t, c.remoteAs(parent, alice), saying("", "delegate again"))
 	running = i.service.Turn(t)
 	if running.ID != string(head.ID) {
 		t.Fatal("unexpected second parent", running.ID)
 	}
 	running.Tell("started", started)
-	remote = b.sandboxRemote(child, actors.Token(t, "actor/"+running.Sandbox, sandboxURL))
+	remote = c.sandboxRemote(child, actors.Token(t, "actor/"+running.Sandbox, sandboxURL))
 	done := make(chan error, 1)
 	go func() {
 		result, err := remote.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: saying("", "blocking")})
@@ -489,9 +493,7 @@ func overlappingDelegation(t *testing.T, queued bool) {
 	actors := authtest.New(t)
 	i, issuer := signingIn(t)
 	if queued {
-		i.service.Room(2)
-	} else {
-		i.service.Room(3)
+		i.config.MaxActiveSessionsPerSender = 1
 	}
 	i.config.SandboxAPI, i.config.MaxAgentDepth = sandboxURL, 2
 	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
@@ -568,7 +570,7 @@ func overlappingDelegation(t *testing.T, queued bool) {
 	if !queued {
 		return
 	}
-	pending, err := s.store.NextTurns(t.Context(), 10, 0, 0)
+	pending, err := s.store.NextTurns(t.Context(), 10, 0)
 	if err != nil || len(pending) != 1 || pending[0].TurnID.String() != string(child.ID) {
 		t.Fatal("expected just the original child", pending, err)
 	}

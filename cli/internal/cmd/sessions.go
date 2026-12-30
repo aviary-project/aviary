@@ -12,7 +12,7 @@ import (
 )
 
 func sessionsCommand(o *options) *cobra.Command {
-	command := &cobra.Command{Use: "sessions", Short: "List, title and end the sessions of agents"}
+	command := &cobra.Command{Use: "sessions", Short: "List, title and end the sessions of agents, and resize and restart their sandboxes"}
 	show := func(command *cobra.Command, value any, sessions ...v1.Session) error {
 		var rows [][]string
 		for _, s := range sessions {
@@ -92,7 +92,68 @@ func sessionsCommand(o *options) *cobra.Command {
 		},
 	}
 	update.Flags().StringVar(&title, "title", "", "the session's title, at most 200 characters")
-	command.AddCommand(list, update, readTurnCommand(o), &cobra.Command{
+	showSandbox := func(command *cobra.Command, sandbox v1.SessionSandbox) error {
+		var rows [][]string
+		add := func(when string, made *v1.MadeSandbox, up *time.Time) {
+			since := "-"
+			if up != nil {
+				since = up.Local().Format(time.DateTime)
+			}
+			rows = append(rows, []string{when, made.Name, made.Resources.Limits.CPU, made.Resources.Limits.Memory, since})
+		}
+		if sandbox.Current != nil {
+			add("now", sandbox.Current, sandbox.BootedAt)
+		}
+		if sandbox.Next != nil && (sandbox.Current == nil || *sandbox.Next != *sandbox.Current) {
+			add("after a restart", sandbox.Next, nil)
+		}
+		return o.show(command.OutOrStdout(), sandbox, []string{"WHEN", "SANDBOX", "CPU", "MEMORY", "UP SINCE"}, rows)
+	}
+	var given v1.SandboxLimits
+	resize := &cobra.Command{
+		Use:   "resize SESSION",
+		Short: "Give the sandbox of a session by its ID another size than its agent's, from when it restarts or wakes",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(command *cobra.Command, args []string) error {
+			flags := command.Flags()
+			if !flags.Changed("cpu") && !flags.Changed("memory") {
+				return errors.New("resize takes --cpu, --memory or both")
+			}
+			return o.run(command, func(ctx context.Context, api *client.Client) error {
+				sandbox, err := api.SessionSandbox(ctx, args[0])
+				if err != nil {
+					return err
+				}
+				own := sandbox.Resources.Limits
+				if flags.Changed("cpu") {
+					own.CPU = given.CPU
+				}
+				if flags.Changed("memory") {
+					own.Memory = given.Memory
+				}
+				if sandbox, err = api.ResizeSession(ctx, args[0], own); err != nil {
+					return err
+				}
+				return showSandbox(command, sandbox)
+			})
+		},
+	}
+	resize.Flags().StringVar(&given.CPU, "cpu", "", "how many cores the sandbox may use, such as 2 or 500m, or as many as the agent's if empty")
+	resize.Flags().StringVar(&given.Memory, "memory", "", "how much memory the sandbox may use, such as 8Gi, or as much as the agent's if empty")
+	command.AddCommand(list, update, resize, readTurnCommand(o), &cobra.Command{
+		Use:   "restart SESSION",
+		Short: "Restart the sandbox of a session by its ID, which keeps its home and ends what runs in it",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(command *cobra.Command, args []string) error {
+			return o.run(command, func(ctx context.Context, api *client.Client) error {
+				sandbox, err := api.RestartSandbox(ctx, args[0])
+				if err != nil {
+					return err
+				}
+				return showSandbox(command, sandbox)
+			})
+		},
+	}, &cobra.Command{
 		Use:   "get SESSION",
 		Short: "Show a session by its ID",
 		Args:  cobra.ExactArgs(1),

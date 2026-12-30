@@ -21,18 +21,100 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/driver"
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
 
-func TestHarnessesAreThoseOfTheInstallation(t *testing.T) {
+// Every space has the installation's built-in sandboxes and those that it defines itself,
+// one of which takes the place of a built-in one of its name. The turns of the agents that
+// name one are given sandboxes like that.
+func TestSandboxes(t *testing.T) {
 	t.Parallel()
-	s := install(t).supervisor()
-	var listed v1.Harnesses
-	if status := s.request("GET", "/v1/harnesses", "", &listed); status != http.StatusOK {
-		t.Fatalf("status %d", status)
+	i := install(t)
+	i.service.Pool(sandbox.Size{CPU: 4000, Memory: 8 << 30})
+	s := i.supervisor()
+	const in = "/v1/spaces/default/sandboxes"
+	builtin := func(name, image string) v1.Sandbox {
+		return v1.Sandbox{Space: "default", Name: name, Builtin: true, Image: image, Resources: v1.SandboxResources{Limits: v1.SandboxLimits{CPU: "1500m", Memory: "4Gi"}}}
 	}
-	if want := []v1.Harness{{Name: "codex"}, {Name: "opencode"}}; !reflect.DeepEqual(listed.Harnesses, want) {
-		t.Errorf("harnesses = %+v, want %+v", listed.Harnesses, want)
+	codex, opencode := builtin("codex", codexImage), builtin("opencode", opencodeImage)
+	has := func(want ...v1.Sandbox) {
+		t.Helper()
+		var listed v1.Sandboxes
+		if s.request("GET", in, "", &listed); !slices.Equal(listed.Sandboxes, want) {
+			t.Errorf("the sandboxes = %+v, want %+v", listed.Sandboxes, want)
+		}
+		for _, one := range want {
+			var read v1.Sandbox
+			if status := s.request("GET", in+"/"+one.Name, "", &read); status != http.StatusOK || read != one {
+				t.Errorf("%s: status %d, %+v, want %+v", one.Name, status, read, one)
+			}
+		}
+	}
+	define := func(name, body string, want int) v1.Sandbox {
+		t.Helper()
+		var defined v1.Sandbox
+		if status := s.request("PUT", in+"/"+name, body, &defined); status != want {
+			t.Fatalf("PUT %s: status %d, want %d", name, status, want)
+		}
+		return defined
+	}
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	runsIn := func(image string, size sandbox.Size) {
+		t.Helper()
+		given := s.service.TurnWith(t, string(tell(t, remote, saying("", "hello")).ID))
+		if of := i.service.Made()[given.Sandbox].Definition; of != (sandbox.Definition{Image: image, Size: size}) {
+			t.Errorf("the turn has a sandbox of %+v, want one of %s of %+v", of, image, size)
+		}
+		given.Tell("finished", map[string]string{"stop_reason": "end_turn"})
+	}
+	has(codex, opencode)
+	runsIn(opencodeImage, sandbox.Size{CPU: 1500, Memory: 4 << 30})
+
+	mine := define("opencode", sandboxOf(opencodeImage, "2", "6144Mi"), http.StatusCreated)
+	if mine.Space != "default" || mine.Name != "opencode" || mine.Builtin || mine.Image != opencodeImage || mine.Declared || mine.CreatedAt.IsZero() ||
+		mine.Resources.Limits != (v1.SandboxLimits{CPU: "2", Memory: "6Gi"}) {
+		t.Errorf("defined = %+v", mine)
+	}
+	another := define("another", sandboxOf("localhost:5001/ours:1.4@sha256:"+strings.Repeat("2", 64), "0.5", "512Mi"), http.StatusCreated)
+	has(another, codex, mine)
+	runsIn(opencodeImage, sandbox.Size{CPU: 2000, Memory: 6 << 30})
+	replaced := define("opencode", sandboxOf(codexImage, "4", "8Gi"), http.StatusOK)
+	if !replaced.CreatedAt.Equal(mine.CreatedAt) || !replaced.UpdatedAt.After(mine.UpdatedAt) {
+		t.Errorf("replaced = %+v", replaced)
+	}
+	runsIn(codexImage, sandbox.Size{CPU: 4000, Memory: 8 << 30})
+	for body, why := range map[string]string{
+		`{}`: "image must be the address of an image",
+		sandboxOf("registry.example.com/harness-opencode:1.4", "2", "4Gi"): "image must name a digest",
+		sandboxOf(opencodeImage, "2", "4Gi", `"name": "larger"`):           "name cannot change",
+		sandboxOf(opencodeImage, "0", "4Gi"):                               "resources.limits must have a cpu above zero and a memory of at least 1Mi",
+		sandboxOf(opencodeImage, "2", ""):                                  "resources.limits must have a cpu above zero and a memory of at least 1Mi",
+		sandboxOf(opencodeImage, "2", "8 GB"):                              "resources.limits must have a cpu above zero and a memory of at least 1Mi",
+		sandboxOf(opencodeImage, "2", "9Gi"):                               "no worker is as large as the sandbox: they have up to 4 CPU and 8Gi of memory",
+	} {
+		var refused refusal
+		if status := s.request("PUT", in+"/opencode", body, &refused); status != http.StatusBadRequest || refused.Code != "invalid_request" || !strings.Contains(refused.Message, why) {
+			t.Errorf("%s: status %d, %+v, want %q", body, status, refused, why)
+		}
+	}
+	// The built-in one is there again, and stays.
+	if status := s.request("DELETE", in+"/opencode", "", nil); status != http.StatusNoContent {
+		t.Fatalf("delete: status %d", status)
+	}
+	var refused refusal
+	if status := s.request("DELETE", in+"/opencode", "", &refused); status != http.StatusNotFound || !strings.Contains(refused.Message, "built in") {
+		t.Errorf("delete the built-in one: status %d, %+v", status, refused)
+	}
+	has(another, codex, opencode)
+	runsIn(opencodeImage, sandbox.Size{CPU: 1500, Memory: 4 << 30})
+
+	// An agent can name one that is not there. Its turns say so.
+	remote = s.remote(s.agent(`"sandbox": "large"`), a2a.TransportProtocolHTTPJSON)
+	sent := tell(t, remote, saying("", "hello"))
+	eventually(t, "the turn fails", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateFailed })
+	if said := task(t, remote, sent.ID).Status.Message.Parts[0].Text(); !strings.Contains(said, "the agent's space has no sandbox named large") {
+		t.Errorf("the task says %q", said)
 	}
 }
 
@@ -213,7 +295,7 @@ func TestReplacingWhatWasRead(t *testing.T) {
 	for path, body := range map[string]string{
 		"/v1/spaces/default/model-providers/models": `{"url": "https://models.example.com/v1"}`,
 		"/v1/spaces/default/mcp-servers/web":        `{"transport": "stdio", "command": "uvx"}`,
-		"/v1" + agent:                               `{"harness": "opencode", "model": "a-model", "provider": "models"}`,
+		"/v1" + agent:                               `{"sandbox": "opencode", "model": "a-model", "provider": "models"}`,
 	} {
 		status, read, _ := send("GET", path, "", "")
 		if status != http.StatusOK || read == "" {
@@ -280,7 +362,7 @@ func TestASpaceMadeAgainDuringARequest(t *testing.T) {
 		}
 	})
 	const agent = "/v1/spaces/team-a/agents/late"
-	body := lateBody{strings.NewReader(`{"harness": "opencode", "model": "a-model", "provider": "models"}`), again}
+	body := lateBody{strings.NewReader(`{"sandbox": "opencode", "model": "a-model", "provider": "models"}`), again}
 	request, err := http.NewRequest("PUT", s.api+agent, body)
 	if err != nil {
 		t.Fatal(err)
@@ -586,7 +668,7 @@ func TestMcpServers(t *testing.T) {
 func TestAgents(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	reviewer := s.create("agents", `{"name": "reviewer", "display_name": "The reviewer", "description": "Reviews changes", "harness": "codex",
+	reviewer := s.create("agents", `{"name": "reviewer", "display_name": "The reviewer", "description": "Reviews changes", "sandbox": "codex",
 		"instructions": "Be brief.", "provider": "models", "model": "a-model", "mcp_servers": ["web", "files"],
 		"examples": ["Review this", "뭐가 바뀌었어?"], "look": "wren"}`)
 
@@ -595,20 +677,19 @@ func TestAgents(t *testing.T) {
 		t.Fatalf("status %d", status)
 	}
 	if read.Space != "default" || read.Name != "reviewer" || read.DisplayName != "The reviewer" || read.Description != "Reviews changes" ||
-		read.Harness != "codex" || read.Instructions != "Be brief." || read.Provider != "models" || read.Model != "a-model" ||
+		read.Sandbox != "codex" || read.Instructions != "Be brief." || read.Provider != "models" || read.Model != "a-model" ||
 		!slices.Equal(read.McpServers, []string{"web", "files"}) || !slices.Equal(read.Examples, []string{"Review this", "뭐가 바뀌었어?"}) ||
 		read.Look != "wren" {
 		t.Errorf("agent = %+v", read)
 	}
 
-	// The harness does not change.
-	replaced := `"provider": "models", "model": "b-model"`
-	s.refused(http.StatusBadRequest, "PUT", "/v1"+reviewer, `{`+replaced+`, "harness": "opencode"}`)
+	// The space may have no sandbox of the name yet.
+	replaced := `{"provider": "models", "model": "b-model", "sandbox": "large"}`
 	var changed v1.Agent
-	if status := s.request("PUT", "/v1"+reviewer, `{`+replaced+`}`, &changed); status != http.StatusOK {
+	if status := s.request("PUT", "/v1"+reviewer, replaced, &changed); status != http.StatusOK {
 		t.Fatalf("replace: status %d", status)
 	}
-	if changed.Harness != "codex" || changed.Model != "b-model" || changed.DisplayName != "" || changed.Description != "" ||
+	if changed.Sandbox != "large" || changed.Model != "b-model" || changed.DisplayName != "" || changed.Description != "" ||
 		len(changed.McpServers) != 0 || len(changed.Examples) != 0 || changed.Look != "" {
 		t.Errorf("replaced agent = %+v", changed)
 	}
@@ -616,23 +697,23 @@ func TestAgents(t *testing.T) {
 	const model = `"model": "a-model", "provider": "models"`
 	for _, body := range []string{
 		`{` + model + `}`,
-		`{` + model + `, "harness": "claude-code"}`,
-		`{"harness": "opencode", "model": "a-model"}`,
-		`{"harness": "opencode", "model": "a-model", "provider": "a provider"}`,
-		`{"harness": "opencode", "provider": "models"}`,
-		`{` + model + `, "harness": "opencode", "mcp_servers": ["a server"]}`,
-		`{` + model + `, "harness": "opencode", "mcp_servers": ["files", "files"]}`,
-		`{` + model + `, "harness": "opencode", "display_name": "` + strings.Repeat("é", 101) + `"}`,
-		`{` + model + `, "harness": "opencode", "examples": ["1", "2", "3", "4", "5", "6", "7"]}`,
-		`{` + model + `, "harness": "opencode", "examples": ["Review this", " "]}`,
-		`{` + model + `, "harness": "opencode", "examples": ["` + strings.Repeat("é", 501) + `"]}`,
-		`{` + model + `, "harness": "opencode", "examples": ["a\u0000b"]}`,
-		`{` + model + `, "harness": "opencode", "look": "` + strings.Repeat("é", 33) + `"}`,
-		`{` + model + `, "harness": "opencode", "look": "\u0000"}`,
+		`{` + model + `, "sandbox": "a sandbox"}`,
+		`{"sandbox": "opencode", "model": "a-model"}`,
+		`{"sandbox": "opencode", "model": "a-model", "provider": "a provider"}`,
+		`{"sandbox": "opencode", "provider": "models"}`,
+		`{` + model + `, "sandbox": "opencode", "mcp_servers": ["a server"]}`,
+		`{` + model + `, "sandbox": "opencode", "mcp_servers": ["files", "files"]}`,
+		`{` + model + `, "sandbox": "opencode", "display_name": "` + strings.Repeat("é", 101) + `"}`,
+		`{` + model + `, "sandbox": "opencode", "examples": ["1", "2", "3", "4", "5", "6", "7"]}`,
+		`{` + model + `, "sandbox": "opencode", "examples": ["Review this", " "]}`,
+		`{` + model + `, "sandbox": "opencode", "examples": ["` + strings.Repeat("é", 501) + `"]}`,
+		`{` + model + `, "sandbox": "opencode", "examples": ["a\u0000b"]}`,
+		`{` + model + `, "sandbox": "opencode", "look": "` + strings.Repeat("é", 33) + `"}`,
+		`{` + model + `, "sandbox": "opencode", "look": "\u0000"}`,
 	} {
 		s.refused(http.StatusBadRequest, "PUT", "/v1/spaces/default/agents/a", body)
 	}
-	s.create("agents", `{"name": "auditor", `+model+`, "harness": "opencode", "display_name": "`+strings.Repeat("é", 100)+`",
+	s.create("agents", `{"name": "auditor", `+model+`, "sandbox": "opencode", "display_name": "`+strings.Repeat("é", 100)+`",
 		"examples": ["1", "2", "3", "4", "5", "`+strings.Repeat("é", 500)+`"], "look": "`+strings.Repeat("é", 32)+`"}`)
 
 	named := func(want ...string) {
@@ -654,8 +735,8 @@ func TestAgents(t *testing.T) {
 	s.refused(http.StatusNotFound, "GET", "/v1"+reviewer, "")
 	s.refused(http.StatusNotFound, "DELETE", "/v1"+reviewer, "")
 	named("auditor")
-	// The name is free for another, of another harness.
-	if status := s.request("PUT", "/v1"+reviewer, `{`+replaced+`, "harness": "opencode"}`, nil); status != http.StatusCreated {
+	// The name is free for another.
+	if status := s.request("PUT", "/v1"+reviewer, replaced, nil); status != http.StatusCreated {
 		t.Errorf("put another agent of the name: status %d, want 201", status)
 	}
 }

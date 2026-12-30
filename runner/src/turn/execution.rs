@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::Value;
 use uuid::{NonNilUuid, Uuid};
 
 use super::{Events, Phase, Runner, Session, Source, Start, Told, Turn, request_number};
@@ -13,6 +14,8 @@ use crate::control::{Command, Execution, Input, Owner, Rejection, State, Status}
 pub enum Outcome {
     Status(Status),
     Accepted,
+    /// Accepted, and since when the runner runs.
+    Since(Value),
     Events(Events),
 }
 
@@ -401,7 +404,7 @@ impl Runner {
                     }
                     self.stop(turn, kill_after_milliseconds);
                 }
-                return Ok(Outcome::Accepted);
+                return Ok(Outcome::Since(self.since.clone()));
             }
             Command::AnswerApproval {
                 execution,

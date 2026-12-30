@@ -10,19 +10,28 @@ same time. Sleeping sandboxes take no room on a worker.
 
 A sandbox must fit on a single worker. To run more sessions at once,
 [add workers](../reference/configuration.md#workers) or adjust the
-[resource limits](../reference/configuration.md#harnesses-and-sandboxes)
-of the sandboxes.
+[resource limits](../reference/configuration.md#sandboxes)
+of the sandboxes. Full workers alone are no reason to: idle sandboxes stay
+awake until others need their room. Look at how long turns wait in the
+[queue](../reference/metrics.md#turns).
+
+A space's editors can define sandboxes as large as a worker, and
+[resize](../use/conversations.md#restart-or-resize-the-sandbox) those of their own
+sessions as far, unless only [resources](./spaces.md#changes-by-hand) change the
+space's sandboxes.
 
 ## Turns
 
 Each session runs one turn at a time. A turn waits for earlier turns in
 its session and for a worker with room. Aviary takes turns among senders
-and can put idle sandboxes to sleep to make room.
+and can put idle sandboxes to sleep to make room. A large sandbox can wait
+longer, since turns of smaller ones go ahead.
 
-One sender can use only a [part](../reference/configuration.md#per-sender-limits)
-of the workers and the queue, so others can still start turns. A sender's
-turns can thus wait even when a worker has room. The app shows what a turn
-waits for.
+[Limits](../reference/configuration.md#per-sender-limits) bound how many
+sessions one sender can have at work, and how many turns in the queue. A
+sender's turns can thus wait even when a worker has room. The app shows what
+a turn waits for. One sender can still take every worker if they hold no more
+sessions than that: lower the limit to keep room for others.
 
 Turns that wait too long [expire](../reference/configuration.md#limits). To
 see how many can start in time, multiply the places on the workers by the
@@ -41,13 +50,13 @@ work.
 
 ## Idle sessions
 
-A shorter [idle timeout](../reference/configuration.md#harnesses-and-sandboxes)
+A shorter [idle timeout](../reference/configuration.md#sandboxes)
 frees room sooner. A longer one avoids waking the sandbox between messages.
 
 A session with [background work](../use/conversations.md#background-work)
 is not idle. It keeps its room until the work ends, even if other turns
 wait. To bound this, set how long a session is
-[kept without a message](../reference/configuration.md#harnesses-and-sandboxes).
+[kept without a message](../reference/configuration.md#sandboxes).
 The session then ends with its work.
 
 ## Storage

@@ -63,9 +63,26 @@ func (r *Runner) Confirm(ctx context.Context, e Execution, through int64) error 
 // StopEarlier tells the runner that the session's turns before seq have all
 // ended, and has it stop what it still runs of them, as Stop does. A snapshot
 // can bring that back. Repeating this is safe at any time, and for any
-// Supervisor, since what has ended stays so.
-func (r *Runner) StopEarlier(ctx context.Context, session uuid.UUID, seq int, killAfter time.Duration) error {
-	return r.acknowledge(ctx, command{StopEarlier: &earlierTurns{session, int32(seq), max(0, killAfter.Milliseconds())}})
+// Supervisor, since what has ended stays so. It returns when the sandbox booted.
+func (r *Runner) StopEarlier(ctx context.Context, session uuid.UUID, seq int, killAfter time.Duration) (time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, told)
+	defer cancel()
+	answer, err := r.sendControl(ctx, command{StopEarlier: &earlierTurns{session, int32(seq), max(0, killAfter.Milliseconds())}})
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer answer.Body.Close()
+	body, err := controlBody(answer)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var since struct {
+		Booted time.Time `json:"booted_at"`
+	}
+	if err := json.Unmarshal(body, &since); err != nil || since.Booted.IsZero() {
+		return time.Time{}, errInvalidControl
+	}
+	return since.Booted, nil
 }
 
 // Answers are confirmed by their resolution events, even after a successful send.

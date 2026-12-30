@@ -259,7 +259,7 @@ func TestNarrowedKeys(t *testing.T) {
 		}
 	}
 	change := func(agent, model string) {
-		s.createAs(admin, "agents", `{"name": "`+nameIn(agent)+`", "harness": "opencode", "model": "`+model+`", "provider": "models"}`)
+		s.createAs(admin, "agents", `{"name": "`+nameIn(agent)+`", "sandbox": "opencode", "model": "`+model+`", "provider": "models"}`)
 	}
 	change(outside, "another")
 	if status, _ := s.requestAs(admin, "DELETE", "/v1"+outside, "", nil); status != http.StatusNoContent {
@@ -462,7 +462,7 @@ func TestKeysGoNowhereElse(t *testing.T) {
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
 	s.createAs(admin, "model-providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token"}`)
 	s.createAs(admin, "mcp-servers", `{"name": "tools", "transport": "http", "url": "https://gateway.example.com/mcp", "auth": "user_token"}`)
-	agent := s.createAs(admin, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models", "mcp_servers": ["tools"]}`)
+	agent := s.createAs(admin, "agents", `{"name": "an-agent", "sandbox": "opencode", "model": "a-model", "provider": "models", "mcp_servers": ["tools"]}`)
 	key := s.keyAs(admin, "pipeline", `{"role": "editor"}`).Secret
 	for _, token := range []string{key, masterKey} {
 		for _, path := range []string{"model-providers/models/check", "mcp-servers/tools/check"} {

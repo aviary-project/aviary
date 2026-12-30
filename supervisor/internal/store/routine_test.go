@@ -43,9 +43,9 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	writer := uuid.New()
 	claimed, err := st.ClaimTurnWriter(ctx, followed.Checkpoint, writer)
 	must("ClaimTurnWriter", err)
-	_, err = st.SetSandbox(ctx, session, "sandbox-1", "uid-1")
+	_, err = st.SetSandbox(ctx, session, "sandbox-1", "uid-1", store.MadeOf{})
 	must("SetSandbox", err)
-	must("SetSandboxState", st.SetSandboxState(ctx, session, "uid-1", 1, store.SandboxAwake))
+	must("SetSandboxState", st.SetSandboxState(ctx, session, "uid-1", 1, store.SandboxAwake, ""))
 	_, err = st.FirstUnfinished(ctx, session)
 	must("FirstUnfinished", err)
 	_, _, err = st.PrepareSession(ctx, turn.ID, writer, "uid-1", agent.Provider, []byte("setup"))
@@ -59,7 +59,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("StartTurnRecord", err)
 	behind, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Admin.ID, 500)
 	must("CreateTurn", err)
-	_, err = st.NextTurns(ctx, 10, 0, 0)
+	_, err = st.NextTurns(ctx, 10, 0)
 	must("NextTurns", err)
 	_, err = st.ExpireTurns(ctx, time.Hour)
 	must("ExpireTurns", err)
@@ -117,6 +117,14 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("RecentSessions", err)
 	_, err = st.SandboxCounts(ctx)
 	must("SandboxCounts", err)
+	_, err = st.AwakeSandboxes(ctx)
+	must("AwakeSandboxes", err)
+	_, err = st.SandboxNames(ctx)
+	must("SandboxNames", err)
+	_, err = st.SandboxNameOf(ctx, session)
+	must("SandboxNameOf", err)
+	_, err = st.SandboxMade(ctx, session)
+	must("SandboxMade", err)
 	_, err = st.Turns(ctx, session, math.MaxInt32, 1)
 	must("Turns", err)
 	_, err = st.LastTurns(ctx, []uuid.UUID{session})
@@ -135,8 +143,6 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("ItemsOf", err)
 	_, err = st.Principals(ctx, ada)
 	must("Principals", err)
-	_, err = st.TurnHarness(ctx, turn.ID)
-	must("TurnHarness", err)
 	_, err = st.OpenWork(ctx, session)
 	must("OpenWork", err)
 	if _, err = st.LastResponse(ctx, session); !errors.Is(err, store.ErrNotFound) {
@@ -176,8 +182,8 @@ func TestRoutineSkipsEndedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	reads := indexReads(t, st, []string{"sessions", "turns"}, func(reader supervisor) { routine(t, reader, session) })
-	if reads > 530 {
-		t.Errorf("the routine read %d index entries, want at most 530", reads)
+	if reads > 540 {
+		t.Errorf("the routine read %d index entries, want at most 540", reads)
 	}
 }
 
@@ -274,7 +280,7 @@ func seedHistory(t *testing.T, database string, history int) uuid.UUID {
 	long := uuid.MustParse("80000000-0000-4000-8000-000000000001")
 	storetest.Exec(t, database, `
 		with agent as (
-			insert into agents (id, space_id, name, harness, provider, model, declared)
+			insert into agents (id, space_id, name, sandbox, provider, model, declared)
 			select gen_random_uuid(), id, 'ended', 'opencode', 'models', 'a-model', false from spaces returning id
 		), session as (
 			insert into sessions (id, agent_id, owner_id, ended_at)

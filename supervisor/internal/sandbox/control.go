@@ -218,6 +218,9 @@ const (
 	CancelUnsupported Rejection = "cancel_unsupported"
 	ReplayGap         Rejection = "replay_gap"
 	ReplayAhead       Rejection = "replay_ahead"
+	// UnfitImage means that no harness can run in the sandbox's image, for the reason in
+	// the message.
+	UnfitImage Rejection = "unfit_image"
 )
 
 func (s ExecutionStatus) CheckReplay(after int64) error {
@@ -239,9 +242,13 @@ func (s ExecutionStatus) CheckReplay(after int64) error {
 type ControlError struct {
 	Reason  Rejection  `json:"reason"`
 	Current *Execution `json:"current,omitempty"`
+	Message string     `json:"message,omitempty"`
 }
 
 func (e *ControlError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
 	return "runner refused command: " + string(e.Reason)
 }
 
@@ -262,11 +269,11 @@ func readRejection(status int, body []byte) error {
 			return errInvalidControl
 		}
 	case SessionMismatch, StaleTurn, TurnConflict, StaleControl, AdoptRequired,
-		ExecutionMismatch, InputConflict, ExecutionAborted, NotActive, CancelUnsupported, ReplayGap, ReplayAhead:
+		ExecutionMismatch, InputConflict, ExecutionAborted, NotActive, CancelUnsupported, ReplayGap, ReplayAhead, UnfitImage:
 	default:
 		return errInvalidControl
 	}
-	if status != want || (e.Reason != Busy && e.Current != nil) {
+	if status != want || (e.Reason != Busy && e.Current != nil) || (e.Reason == UnfitImage) != (e.Message != "") {
 		return errInvalidControl
 	}
 	return &e

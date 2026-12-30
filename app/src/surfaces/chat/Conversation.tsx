@@ -53,7 +53,13 @@ import {
   useTalk,
   useTerminals,
 } from "../../shell/queries.ts";
-import { actsIn, answersIn, isMe, manages } from "../../shell/roles.ts";
+import {
+  actsIn,
+  answersIn,
+  changes as mayChange,
+  isMe,
+  manages,
+} from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import {
   useArrangement,
@@ -497,6 +503,11 @@ export function Conversation() {
       .filter((turn) => turn.parent_turn)
       .map((turn) => [turn.id, turn.parent_session]),
   );
+  // The agent whose sandbox the person can change once a turn failed for it.
+  const toSandbox =
+    !session.ended_at && agent && of && mayChange(me, of, "agents", agent)
+      ? agent.name
+      : undefined;
   const given = (turn: Turn) => ({
     session: id,
     turn,
@@ -598,11 +609,11 @@ export function Conversation() {
               className={styles.agent}
               to="/s/$space/agents/$agent"
               params={{ space, agent: agent.name }}
-              title={`${agentsName} · ${agent.harness} · ${agent.model}`}
+              title={`${agentsName} · ${agent.sandbox} · ${agent.model}`}
             >
               <span>{agentsName}</span>
               <small>
-                {agent.harness} · {agent.model}
+                {agent.sandbox} · {agent.model}
               </small>
             </Link>
           )}
@@ -757,6 +768,7 @@ export function Conversation() {
                       ? again
                       : undefined
                   }
+                  toSandbox={index === shown.length - 1 ? toSandbox : undefined}
                 />
                 {after(turn)}
                 {forgotten(shown, index) > 0 && (

@@ -57,11 +57,3 @@ export function useAgentOf(of: {
   }).data?.value;
   return here ? agents?.find(({ name }) => name === of.agent) : elsewhere;
 }
-
-// The harnesses that the installation's agents can use.
-export const harnessesQuery = (api: Api) =>
-  queryOptions({
-    queryKey: ["harnesses"],
-    queryFn: ({ signal }) => api.harnesses(signal),
-    staleTime: Infinity,
-  });

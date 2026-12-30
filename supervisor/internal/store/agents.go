@@ -29,8 +29,7 @@ func (h holdings) Agents(ctx context.Context, space uuid.UUID) ([]Agent, error) 
 	return each(rows, err, agentFrom)
 }
 
-// PutAgent creates the agent in its space, or replaces the one of its name, but
-// not its harness.
+// PutAgent creates the agent in its space, or replaces the one of its name.
 func (l LockedSpace) PutAgent(ctx context.Context, agent Agent) (Agent, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -39,7 +38,7 @@ func (l LockedSpace) PutAgent(ctx context.Context, agent Agent) (Agent, error) {
 	return put(ctx, l, agent, l.agent, func() (Agent, error) {
 		return agentFrom(l.queries.PutAgent(ctx, db.PutAgentParams{
 			ID: id, SpaceID: agent.Space, Name: agent.Name, DisplayName: agent.DisplayName, Description: agent.Description,
-			Harness: agent.Harness, Instructions: agent.Instructions, Provider: agent.Provider, Model: agent.Model,
+			Sandbox: agent.Sandbox, Instructions: agent.Instructions, Provider: agent.Provider, Model: agent.Model,
 			McpServers: agent.McpServers, A2UI: agent.A2UI, Look: agent.Look, Examples: agent.Examples, Declared: agent.Declared,
 		}))
 	})
@@ -68,7 +67,7 @@ func (l LockedSpace) ReleaseAgent(ctx context.Context, space uuid.UUID, name str
 func (a Agent) Shown(space Space) v1.Agent {
 	return v1.Agent{
 		Space: space.Name, Name: a.Name, DisplayName: a.DisplayName, Description: a.Description,
-		Harness: a.Harness, Instructions: a.Instructions, Provider: a.Provider, Model: a.Model,
+		Sandbox: a.Sandbox, Instructions: a.Instructions, Provider: a.Provider, Model: a.Model,
 		McpServers: a.McpServers, A2UI: a.A2UI, Examples: a.Examples, Look: a.Look,
 		Declared: a.Declared && space.Declared, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
 	}
@@ -169,7 +168,7 @@ func agentFrom(row db.Agent, err error) (Agent, error) {
 	}
 	return Agent{
 		ID: row.ID, Space: row.SpaceID, Name: row.Name, DisplayName: row.DisplayName, Description: row.Description,
-		Harness: row.Harness, Instructions: row.Instructions, Provider: row.Provider, Model: row.Model,
+		Sandbox: row.Sandbox, Instructions: row.Instructions, Provider: row.Provider, Model: row.Model,
 		McpServers: some(row.McpServers), A2UI: row.A2UI, Look: row.Look, Examples: some(row.Examples), Declared: row.Declared,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, DeletedAt: row.DeletedAt,
 	}, err

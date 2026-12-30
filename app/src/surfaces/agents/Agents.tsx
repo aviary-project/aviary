@@ -39,6 +39,7 @@ import { UsageError } from "../usage/Usage.tsx";
 import { periodName } from "../usage/period.ts";
 import { tokenDetails, usePeriod, useUsage } from "../usage/useUsage.ts";
 import { AgentCard } from "./AgentCard.tsx";
+import { AgentTabs } from "./AgentTabs.tsx";
 import { Favorite } from "./Favorite.tsx";
 import cardStyles from "./AgentCard.module.css";
 import styles from "./Agents.module.css";
@@ -89,9 +90,9 @@ export function Agents() {
   const found = useSpace();
   const me = useMe();
   const [sought, setSought] = useState("");
-  const [harness, setHarness] = useState("");
+  const [sandbox, setSandbox] = useState("");
   const [order, setOrder] = useState<Order>("active");
-  const harnesses = [...new Set(agents.map((a) => a.harness))].sort();
+  const sandboxes = [...new Set(agents.map((a) => a.sandbox))].sort();
   const by = (row: Counted) =>
     order === "open"
       ? (row.stats?.open ?? 0)
@@ -102,12 +103,12 @@ export function Agents() {
     .filter(
       ({ agent }) =>
         (!onlyFavorites || starred.has(agent.name)) &&
-        (!harness || agent.harness === harness) &&
+        (!sandbox || agent.sandbox === sandbox) &&
         finds(sought, [
           agent.display_name,
           agent.name,
           agent.description,
-          agent.harness,
+          agent.sandbox,
           agent.model,
           ...(agent.mcp_servers ?? []),
         ]),
@@ -119,6 +120,7 @@ export function Agents() {
   return (
     <Directory
       title="Agents"
+      tabs={found && editsIn(me, found) ? <AgentTabs /> : undefined}
       kind="agent"
       none="No agents yet"
       count={agents.length}
@@ -143,21 +145,21 @@ export function Agents() {
       }
       reset={() => {
         setSought("");
-        setHarness("");
+        setSandbox("");
         setOnlyFavorites(false);
       }}
       filters={
         <>
           <Find label="Find an agent" value={sought} onChange={setSought} />
-          {harnesses.length > 1 && (
+          {sandboxes.length > 1 && (
             <Select
-              label="Filter by harness"
-              value={harness}
+              label="Filter by sandbox"
+              value={sandbox}
               choices={[
-                { value: "", name: "All harnesses" },
-                ...harnesses.map((value) => ({ value, name: value })),
+                { value: "", name: "All sandboxes" },
+                ...sandboxes.map((value) => ({ value, name: value })),
               ]}
-              onChange={setHarness}
+              onChange={setSandbox}
             />
           )}
           <Select
@@ -342,7 +344,7 @@ function Row({ row: { agent, stats, asked } }: { row: Counted }) {
         <span className={table.cell} title={agent.model}>
           {agent.model}
         </span>
-        <small>{agent.harness}</small>
+        <small>{agent.sandbox}</small>
       </span>
       <span
         role="cell"

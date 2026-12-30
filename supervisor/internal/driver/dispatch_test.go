@@ -157,7 +157,7 @@ func TestDispatchAfterStalledPlacement(t *testing.T) {
 			first := i.send(d, i.session(store.Agent{}), "needs a worker")
 			name := sandboxOf(first.SessionID)
 			if step == "lookup" {
-				if _, _, err := d.create(t.Context(), first.SessionID, atespace, "opencode", sandbox.Egress{}); err != nil {
+				if _, _, err := d.create(t.Context(), first.SessionID, atespace, sandbox.Egress{}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -210,7 +210,7 @@ type stalledPoll struct {
 func (s *stalledPoll) Sandbox(ctx context.Context, _ string) (sandbox.Sandbox, error) {
 	if !s.checked {
 		s.checked = true
-		return sandbox.Sandbox{UID: "original", State: sandbox.Asleep}, nil
+		return sandbox.Sandbox{UID: "original", State: sandbox.FallingAsleep}, nil
 	}
 	close(s.polling)
 	<-ctx.Done()
@@ -458,7 +458,7 @@ func TestDispatchRecordsQueueTime(t *testing.T) {
 	wait := followed.Clock.Dispatched.Sub(turn.CreatedAt)
 	reply := httptest.NewRecorder()
 	d.metrics.Handler().ServeHTTP(reply, httptest.NewRequest("GET", "/", nil))
-	want := `aviary_turn_queue_duration_seconds_sum{harness="opencode"} ` + strconv.FormatFloat(wait.Seconds(), 'g', -1, 64)
+	want := `aviary_turn_queue_duration_seconds_sum ` + strconv.FormatFloat(wait.Seconds(), 'g', -1, 64)
 	if !strings.Contains(reply.Body.String(), want+"\n") {
 		t.Errorf("queue time should include placement, want %s", want)
 	}
@@ -501,7 +501,7 @@ func TestSandboxThatDoesNotGoToSleep(t *testing.T) {
 			var others []string
 			for range 2 {
 				session := i.idle()
-				name, uid, err := d.create(ctx, session.ID, atespace, "opencode", sandbox.Egress{})
+				name, uid, err := d.create(ctx, session.ID, atespace, sandbox.Egress{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -514,8 +514,9 @@ func TestSandboxThatDoesNotGoToSleep(t *testing.T) {
 			d.sandboxes = hung
 			switch why {
 			case "room is needed":
-				for range others {
-					if !d.makeRoom(t.Context()) {
+				for awake := range others {
+					i.service.Room(3 - awake)
+					if !d.makeRoom(t.Context(), oldest.ID) {
 						t.Fatal("made no room")
 					}
 				}
@@ -542,7 +543,7 @@ func TestDispatchSkipsBusyIdleSandbox(t *testing.T) {
 	t.Parallel()
 	i, d, oldest := runningSandbox(t)
 	other := i.idle()
-	name, uid, err := d.create(ctx, other.ID, atespace, "opencode", sandbox.Egress{})
+	name, uid, err := d.create(ctx, other.ID, atespace, sandbox.Egress{})
 	if err != nil {
 		t.Fatal(err)
 	}

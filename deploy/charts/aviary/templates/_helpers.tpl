@@ -10,25 +10,30 @@ templates select their workers by them. */}}
 {{ dict "aviary.io/pool" .Release.Namespace | toJson }}
 {{- end }}
 
-{{/* The harnesses as the Supervisors take them, as JSON: each with its
+{{/* The built-in sandboxes as the Supervisors take them, as JSON: each with its
 image, and its resources or else the sandboxes'. */}}
-{{- define "aviary.harnesses" -}}
-{{- $harnesses := dict -}}
-{{- range $name, $harness := .Values.harnesses -}}
-{{- if not (regexMatch "@sha256:[0-9a-f]{64}$" (toString $harness.image)) -}}
-{{- fail (printf "harnesses.%s.image: %q does not name a digest, as registry.example.com/harness@sha256:... does" $name (toString $harness.image)) -}}
+{{- define "aviary.builtins" -}}
+{{- $builtins := dict -}}
+{{- range $name, $builtin := .Values.sandbox.builtins -}}
+{{- if not (regexMatch "@sha256:[0-9a-f]{64}$" (toString $builtin.image)) -}}
+{{- fail (printf "sandbox.builtins.%s.image: %q does not name a digest, as registry.example.com/harness@sha256:... does" $name (toString $builtin.image)) -}}
 {{- end -}}
-{{- $resources := mergeOverwrite (deepCopy $.Values.sandbox.resources) ($harness.resources | default dict) -}}
+{{- $resources := mergeOverwrite (deepCopy $.Values.sandbox.resources) ($builtin.resources | default dict) -}}
 {{- $limits := $resources.limits | default dict -}}
 {{- if not (and $limits.cpu $limits.memory) -}}
-{{- fail (printf "harnesses.%s.resources.limits or sandbox.resources.limits must have both cpu and memory" $name) -}}
+{{- fail (printf "sandbox.builtins.%s.resources.limits or sandbox.resources.limits must have both cpu and memory" $name) -}}
 {{- end -}}
-{{- $_ := set $harnesses $name (dict "image" $harness.image "resources" $resources) -}}
+{{- $_ := set $builtins $name (dict "image" $builtin.image "resources" $resources) -}}
 {{- end -}}
-{{- if and $harnesses (not (regexMatch "@sha256:[0-9a-f]{64}$" (toString .Values.runner.image))) -}}
-{{- fail (printf "runner.image: %q does not name a digest, as registry.example.com/aviary-runner@sha256:... does, which the harnesses need" (toString .Values.runner.image)) -}}
+{{- toJson $builtins -}}
+{{- end }}
+
+{{/* The image of the runner, which every sandbox runs. */}}
+{{- define "aviary.runner" -}}
+{{- if not (regexMatch "@sha256:[0-9a-f]{64}$" (toString .Values.runner.image)) -}}
+{{- fail (printf "runner.image: %q does not name a digest, as registry.example.com/aviary-runner@sha256:... does" (toString .Values.runner.image)) -}}
 {{- end -}}
-{{- toJson $harnesses -}}
+{{- .Values.runner.image -}}
 {{- end }}
 
 {{/* Whether the chart installs its PostgreSQL: unless database.external

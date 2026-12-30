@@ -123,7 +123,8 @@ substrate-object-storage
 {{- end }}
 
 {{- define "substrate.ateletArgs" -}}
-- --snapshot-upload-delay={{ .Values.substrate.snapshots.uploadDelay }}
+{{- /* At once, since a session does not wake before its snapshot is stored. atelet refuses zero. */ -}}
+- --snapshot-upload-delay=1ms
 - --snapshot-detach-delay={{ .Values.substrate.snapshots.detachDelay }}
 {{- if include "substrate.imageCredentialProvider" . }}
 - --image-credential-provider-config=/run/image-credential-provider/config.yaml

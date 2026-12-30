@@ -35,9 +35,11 @@ type setup struct {
 // that the installation does not let sandboxes reach.
 var errHostNotAllowed = errors.New("the installation does not let sandboxes reach the model provider at")
 
-// errNoProvider fails a turn whose agent names a model provider that its space
-// does not have.
-var errNoProvider = errors.New("the agent's space has no model provider named")
+// These fail a turn whose agent names what its space does not have.
+var (
+	errNoProvider = errors.New("the agent's space has no model provider named")
+	errNoSandbox  = errors.New("the agent's space has no sandbox named")
+)
 
 // setUp returns what the turn's harness is given: the agent's model at its
 // provider's URL, and the MCP servers on in the turn's session, with
@@ -59,6 +61,10 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	agent, err := d.store.Agent(ctx, turn.AgentID)
 	if err != nil {
 		return setup{}, fmt.Errorf("get the turn's agent: %w", err)
+	}
+	// Also for one that is awake: what the agent names is what its turns run in.
+	if _, _, err := d.madeOf(ctx, turn.SessionID); err != nil {
+		return setup{}, err
 	}
 	provider, err := d.store.Provider(ctx, agent.Space, agent.Provider)
 	if errors.Is(err, store.ErrNotFound) {

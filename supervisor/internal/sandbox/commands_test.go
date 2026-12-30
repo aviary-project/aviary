@@ -19,6 +19,7 @@ import (
 func TestRunnerControlHTTP(t *testing.T) {
 	cases := examples(t)
 	first, next := executions()
+	booted := time.Date(2026, 12, 30, 9, 0, 0, 5e6, time.UTC)
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		i := int(calls.Add(1)) - 1
@@ -46,8 +47,10 @@ func TestRunnerControlHTTP(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 			fmt.Fprint(w, ": ping\n\nid: 13\nevent: message.delta\ndata: {}\n\n")
-		case 5, 6, 8, 9:
+		case 5, 6, 8:
 			w.WriteHeader(204)
+		case 9:
+			fmt.Fprint(w, `{"booted_at":"2026-12-30T09:00:00.005Z"}`)
 		case 7:
 			w.Write(cases.Statuses[2])
 		}
@@ -84,8 +87,8 @@ func TestRunnerControlHTTP(t *testing.T) {
 	if err := r.Confirm(ctx, next, 12); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.StopEarlier(ctx, next.Owner.SessionID, 8, 15*time.Second); err != nil {
-		t.Fatal(err)
+	if at, err := r.StopEarlier(ctx, next.Owner.SessionID, 8, 15*time.Second); err != nil || !at.Equal(booted) {
+		t.Fatalf("stop earlier turns: booted at %v, %v, want %v", at, err, booted)
 	}
 }
 

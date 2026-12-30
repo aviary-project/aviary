@@ -6,6 +6,7 @@ import { mint, recount } from "./keys.ts";
 import { enroll } from "./members.ts";
 import { accessToken, issuer, provide } from "./provider.ts";
 import { register } from "./registry.ts";
+import { furnishes } from "./sandbox.ts";
 import { attend } from "./sessions.ts";
 import { introduce } from "./spaces.ts";
 import { upload } from "./uploads.ts";
@@ -20,6 +21,7 @@ const areas: Handler[] = [
   recount,
   register,
   listen,
+  furnishes,
   attend,
   converse,
   upload,

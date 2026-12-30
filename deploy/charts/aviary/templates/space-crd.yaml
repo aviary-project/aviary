@@ -57,7 +57,7 @@ spec:
                   x-kubernetes-list-type: set
                   items:
                     type: string
-                    enum: [Member, SecretStore, ModelProvider, MCPServer, Agent, Key]
+                    enum: [Member, SecretStore, ModelProvider, MCPServer, Sandbox, Agent, Key]
             status:
               {{- include "aviary.status" . | nindent 14 }}
                 atespace:

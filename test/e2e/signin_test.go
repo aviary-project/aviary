@@ -135,7 +135,7 @@ func TestSignIn(t *testing.T) {
 	provider := createAs(t, bob, "default", "model-providers", "mock", v1.Provider{URL: mockURL, APIKey: secret(mockKey)})
 	registered := func(prefix string, agent v1.Agent) string {
 		t.Helper()
-		agent.Harness, agent.Model = harnesses[0], "mock"
+		agent.Sandbox, agent.Model = harnesses[0], "mock"
 		return agentPath("default", createAs(t, bob, "default", "agents", prefix, agent))
 	}
 	agent := registered("signed-in", v1.Agent{Provider: provider})

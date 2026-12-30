@@ -17,10 +17,12 @@ type act int
 
 const (
 	// talk is to see the space and its agents, to talk to them, and everything in one's
-	// own sessions.
+	// own sessions but what build is.
 	talk act = iota
-	// build is to change its agents, model providers, MCP servers and secret stores, to
-	// see the last three, to read who changed them, and to read the sessions of everyone.
+	// build is to change its agents, sandboxes, model providers, MCP servers and secret
+	// stores, to see all but the agents, to read who changed them, to read the sessions of
+	// everyone, and to give one's own another size and other MCP servers than their agents
+	// have.
 	build
 	// run is to change its members and its keys, to read all of its audit log, to stop,
 	// end and delete the sessions of others, and to answer in those of keys.

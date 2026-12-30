@@ -232,7 +232,7 @@
     {
       "type": "stat",
       "title": "Oldest snapshot not stored",
-      "description": "Age of the oldest snapshot on a node that is not in the store yet. A healthy node stays below the upload delay plus one upload: until then, a sandbox whose node goes away loses its state since its last stored snapshot.",
+      "description": "Age of the oldest snapshot on a node that is not in the store yet. A healthy node stays at a few seconds: until then, the sandbox does not wake, and it loses its state since its last stored snapshot if its node goes away.",
       "id": 7,
       "gridPos": {"h": 4, "w": 4, "x": 20, "y": 1},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -966,7 +966,7 @@
     {
       "type": "timeseries",
       "title": "Actors waiting for an upload",
-      "description": "Actors on the nodes whose snapshot is past its upload delay and not in the store yet, by how overdue.",
+      "description": "Actors on the nodes whose snapshot is not in the store yet, by how overdue.",
       "id": 30,
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 65},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},

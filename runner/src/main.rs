@@ -30,6 +30,7 @@ use axum::routing::{get, post, put};
 use axum::serve::IncomingStream;
 use axum::{Json, Router};
 use futures::Stream;
+use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -43,6 +44,7 @@ mod event;
 mod exec;
 mod files;
 mod harness;
+mod image;
 mod mcp;
 mod proxy;
 mod resources;
@@ -78,10 +80,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// Serves the HTTP API and runs turns until the process is killed.
 async fn serve() -> Result<(), Box<dyn Error>> {
     // The harness works in the home's workspace, which a new session does
-    // not have yet.
-    let workspace = PathBuf::from(env::var("HOME")?).join("workspace");
-    fs::create_dir_all(&workspace)?;
-    env::set_current_dir(&workspace)?;
+    // not have yet. In an image that is not fit the runner only says so, and
+    // serves the files that there are.
+    if image::fit().is_ok() {
+        let workspace = PathBuf::from(env::var("HOME")?).join("workspace");
+        fs::create_dir_all(&workspace)?;
+        env::set_current_dir(&workspace)?;
+    }
     let address = env::var(ADDRESS).unwrap_or_else(|_| LISTENS.to_owned());
     let listener = TcpListener::bind(&address).await?;
     // Whoever starts the runner on port 0 reads the address from this line.
@@ -172,9 +177,14 @@ async fn from_elsewhere(
 }
 
 async fn control(State(runner): State<Arc<Runner>>, body: Bytes) -> Result<Response, Rejection> {
-    Ok(match runner.control(Command::parse(&body)?)? {
+    let command = Command::parse(&body)?;
+    if let Command::Prepare { .. } = command {
+        image::fit().map_err(|message| Rejection::UnfitImage { message })?;
+    }
+    Ok(match runner.control(command)? {
         Outcome::Status(status) => Json(status).into_response(),
         Outcome::Accepted => StatusCode::NO_CONTENT.into_response(),
+        Outcome::Since(at) => Json(json!({"booted_at": at})).into_response(),
         Outcome::Events(events) => stream(events).into_response(),
     })
 }

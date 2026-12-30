@@ -42,9 +42,10 @@ next turn wakes it as it was when it last slept: files that the agent wrote
 since are lost. Background work that ran in the sandbox ends with the same
 `stop_reason`, also while no turn ran.
 
-Have the agent do less at once, or give its harness a
-[larger sandbox](../reference/configuration.md#harnesses-and-sandboxes). To
-notice such crashes, watch
+Have the agent do less at once, or give it a
+[larger sandbox](../use/agents.md#sandboxes). An editor can also
+[resize](../use/conversations.md#restart-or-resize-the-sandbox) that of their own
+session alone. To notice such crashes, watch
 [`aviary_sandboxes_crashed_total`](../reference/metrics.md#turns).
 
 The nodes of the workers need a kernel that reports
@@ -82,12 +83,23 @@ installation allows.
 
 The harness was not ready in time. The failure's message says what the turn
 waited for, such as a worker with room or the harness image, which a worker
-pulls the first time it runs it. Raise the startup limit in
-[Limits](../reference/configuration.md#limits) if images are large.
+pulls the first time it runs it. If the nodes of the workers do not reach the
+image's registry, correct the
+[image](../use/agents.md#sandboxes). If images are large, raise the startup limit in
+[Limits](../reference/configuration.md#limits).
 
 "Waiting for session activity" means that the agent has changed while its
 [background work](../reference/api/sessions.md#background-work) goes on. Stop
 the work, or send the message again once it has ended.
+
+## Turns fail with `sandbox_failed`
+
+The session's sandbox crashed each time it started, as when the registry does
+not have its image, or no harness can run in it: see
+[what the image must provide](./harness-images.md#what-the-image-must-provide).
+The failure's message has the reason. Correct the
+[image](../use/agents.md#sandboxes) and send the message again.
+The agent's files and the conversation are kept.
 
 ## Turns fail with `stalled`
 

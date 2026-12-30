@@ -1,0 +1,21 @@
+/* The home stands in the middle, over all that is told of it. */
+.scene {
+  justify-content: center;
+  border-radius: 14px;
+}
+
+.image {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+
+  & code {
+    min-width: 0;
+  }
+
+  /* No taller than the line. */
+  & button {
+    flex: none;
+    margin-block: -8px;
+  }
+}

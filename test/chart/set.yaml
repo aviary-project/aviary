@@ -33,19 +33,21 @@ audit:
   retentionDays: 0
 stateMetrics:
   enabled: false
-harnesses:
-  opencode:
-    image: registry.example.com/aviary-harness-opencode@sha256:2222222222222222222222222222222222222222222222222222222222222222
-    resources:
-      limits: {memory: 8Gi}
-  codex:
-    image: registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333
 runner:
-  image: registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444
   batchMilliseconds: 47
 sandbox:
+  builtins:
+    opencode:
+      image: registry.example.com/aviary-harness-opencode@sha256:2222222222222222222222222222222222222222222222222222222222222222
+      resources:
+        limits: {memory: 8Gi}
+    codex:
+      image: registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333
   resources:
     limits: {cpu: "1", memory: 1Gi}
+  registries:
+    - ghcr.io/our-org
+    - registry.example.com:5000
   idleSeconds: 0
   retentionSeconds: 604800
 egress:
@@ -92,7 +94,6 @@ substrate:
     registry: mirror.example.com/substrate
   kubernetesIssuer: https://oidc.example.com/id/0123
   snapshots:
-    uploadDelay: 1m
     detachDelay: 2h
   gvisor:
     location: s3://bucket/gvisor/

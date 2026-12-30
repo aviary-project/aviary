@@ -67,6 +67,9 @@ func TestAviary(t *testing.T) {
 		each("idle %s session sleeps and recalls", sleeps)
 		run("a terminal wakes a sleeping sandbox", terminal)
 		run("a sandbox wakes from the object storage", stored)
+		run("a session gets another size and goes on", resized)
+		run("a session goes on once its image is right", putRight)
+		run("a session restarts its sandbox with more memory", restarts)
 		run("a session's workspace is read and changed", workspace)
 		run("a Space makes and deletes a space", spacesFollowDeclarations)
 		each("%s agent draws surfaces and waits on one", func(t *testing.T, harness string) { surfaces(t, harness, 0) })
@@ -118,7 +121,8 @@ func installation(t *testing.T) {
 	for _, harness := range harnesses {
 		t.Run(harness, func(t *testing.T) {
 			t.Parallel()
-			c := talk(t, agentOf(t, harness))
+			agent := agentOf(t, harness)
+			c := talk(t, agent)
 			before := metrics(t, "supervisor")
 			for deadline := time.Now().Add(5 * time.Minute); ; {
 				last := c.end(c.send("say ready").ID)
@@ -131,14 +135,22 @@ func installation(t *testing.T) {
 				t.Logf("a %s turn ended as %s %v; retrying", harness, last.State, last.Failure)
 			}
 
-			ended := `aviary_turns_ended_total{harness="` + harness + `",reason="",state="completed"}`
-			generated := `aviary_turn_generated_bytes_sum{harness="` + harness + `",state="completed"}`
-			eventually(t, soon, "the Supervisors did not report the completed turn and its output", func() bool {
+			const ended, generated = `aviary_turns_ended_total{reason="",state="completed"}`, `aviary_turn_generated_bytes_sum{state="completed"}`
+			started := `aviary_turn_startup_duration_seconds_count{sandbox="` + harness + `",space="default"}`
+			eventually(t, soon, "the Supervisors did not report the completed turn, its output and its start", func() bool {
 				after := metrics(t, "supervisor")
-				return total(after, ended) > total(before, ended) && total(after, generated) > total(before, generated)
+				return total(after, ended) > total(before, ended) && total(after, generated) > total(before, generated) && total(after, started) > total(before, started)
 			})
-			if total(metrics(t, "state-metrics"), `aviary_sandboxes{state="awake"}`) == 0 {
+			state := metrics(t, "state-metrics")
+			if total(state, `aviary_sandboxes{state="awake"}`) == 0 {
 				t.Error("no awake sandbox reported")
+			}
+			// One pod tells what the sandbox takes of its worker, and others how large
+			// that worker is.
+			_, takes, _ := strings.Cut(state, `aviary_awake_sandbox_cpu_cores{agent="`+path.Base(agent)+`",sandbox="`+harness+`",space="default",worker="`)
+			worker, _, _ := strings.Cut(takes, `"`)
+			if total(metrics(t, "supervisor"), `aviary_worker_cpu_cores{worker="`+worker+`"}`) == 0 {
+				t.Errorf("the sandbox takes CPU of the worker %q, which no Supervisor knows", worker)
 			}
 		})
 	}
@@ -569,6 +581,127 @@ func stored(t *testing.T) {
 	checkTimes(t, read)
 }
 
+// A session gets the size that its sandbox has been given the next time that it wakes, and
+// goes on with its conversation and its files.
+func resized(t *testing.T) {
+	image := imageOf(t, harnesses[0])
+	name := create(t, "default", "sandboxes", "resized", sandboxOf(image, "1Gi"))
+	agent := agentOf(t, harnesses[0], func(agent *v1.Agent) { agent.Sandbox = name })
+	takes := func(memory string) {
+		t.Helper()
+		_, taken, _ := strings.Cut(metrics(t, "state-metrics"), `aviary_awake_sandbox_memory_bytes{agent="`+path.Base(agent)+`",sandbox="`+name+`",space="default",`)
+		if _, bytes, _ := strings.Cut(taken, "} "); !strings.HasPrefix(bytes, memory+"\n") {
+			t.Errorf("the awake sandbox takes %.40q, want %s bytes", bytes, memory)
+		}
+	}
+	c := talk(t, agent)
+	content := unique("content")
+	written := "run printf " + content + " > note.txt"
+	c.run(written)
+	takes("1.073741824e+09")
+	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
+		return sessionOf(t, c.session).Sandbox == "asleep"
+	})
+	redefine(t, name, sandboxOf(image, "2Gi"))
+	if recalled := c.run("recall"); !strings.Contains(recalled.said(), written) {
+		t.Errorf("the session did not recall its turn before it got another size: said %q", recalled.said())
+	}
+	takes("2.147483648e+09")
+	if read := c.run("run cat note.txt"); !strings.Contains(read.said(), content) {
+		t.Errorf("the session does not have its file with another size: said %q", read.said())
+	}
+}
+
+// Any image can be a sandbox's. A turn in one that is no harness image says so, and the
+// session goes on once the image is right, although the first ran as another user.
+func putRight(t *testing.T) {
+	supervisor := pods(t, system, "app.kubernetes.io/name=aviary,app.kubernetes.io/component=supervisor")[0].Spec.Containers[0]
+	runner := supervisor.Env[slices.IndexFunc(supervisor.Env, func(env corev1.EnvVar) bool { return env.Name == "AVIARY_RUNNER_IMAGE" })].Value
+	name := create(t, "default", "sandboxes", "ours", sandboxOf(runner, "1Gi"))
+	c := talk(t, agentOf(t, harnesses[0], func(agent *v1.Agent) { agent.Sandbox = name }))
+	why, _ := c.end(c.send("say hello").ID).Failure["message"].(string)
+	if !strings.Contains(why, "no harness image") {
+		t.Fatalf("a turn in the runner's own image failed with %q, want it to say that this is no harness image", why)
+	}
+	eventually(t, soon, "the sandbox of the failed turn did not sleep", func() bool { return sessionOf(t, c.session).Sandbox == "asleep" })
+	redefine(t, name, sandboxOf(imageOf(t, harnesses[0]), "1Gi"))
+	content := unique("content")
+	if read := c.run("run printf " + content + " > note.txt; cat note.txt"); !strings.Contains(read.said(), content) {
+		t.Errorf("the session does not write its files with the right image: said %q", read.said())
+	}
+}
+
+// The owner of a session gives it more memory than its agent does, and restarts the sandbox
+// to have it at once. The conversation and the files of its home go on, and what ran in the
+// background ends. It boots anew also where nothing about it has changed.
+func restarts(t *testing.T) {
+	c := talk(t, agentOf(t, harnesses[0]))
+	content := unique("content")
+	written := "run printf " + content + " > note.txt; touch /tmp/note"
+	c.run(written)
+	works := declared(t, c.session) == "2"
+	if works {
+		c.run("terminal until test -e over; do sleep 0.2; done")
+	}
+	ask := func(method, path, body string) v1.SessionSandbox {
+		t.Helper()
+		var sandbox v1.SessionSandbox
+		if status := request(t, method, "/v1/sessions/"+c.session+"/sandbox"+path, body, &sandbox); status != http.StatusOK || sandbox.Current == nil || sandbox.BootedAt == nil {
+			t.Fatalf("%s %s: status %d, %+v", method, path, status, sandbox)
+		}
+		return sandbox
+	}
+	was := ask("GET", "", "")
+	ask("PUT", "", `{"resources": {"limits": {"memory": "1536Mi"}}}`)
+	is := ask("POST", "/restart", "")
+	if size := is.Current.Resources.Limits; size.Memory != "1536Mi" || size.CPU != was.Current.Resources.Limits.CPU || !is.BootedAt.After(*was.BootedAt) {
+		t.Errorf("the sandbox restarted as %+v at %s, and was %+v since %s", size, is.BootedAt, was.Current.Resources.Limits, was.BootedAt)
+	}
+	if again := ask("POST", "/restart", ""); *again.Current != *is.Current || !again.BootedAt.After(*is.BootedAt) {
+		t.Errorf("restarted once more, the sandbox is %+v since %s, and was %+v since %s", again.Current, again.BootedAt, is.Current, is.BootedAt)
+	}
+	if session := sessionOf(t, c.session); session.Sandbox != "awake" || session.Background != nil {
+		t.Errorf("after its restart the sandbox is %s, and in the background goes on %+v", session.Sandbox, session.Background)
+	}
+	if ended := workOf(t, c.session, true).Work; works && (len(ended) != 1 || ended[0].StopReason != "restarted") {
+		t.Errorf("the background work of before = %+v, want it ended by the restart", ended)
+	}
+	if recalled := c.run("recall"); !strings.Contains(recalled.said(), written) {
+		t.Errorf("the session does not recall its turn from before the restart: said %q", recalled.said())
+	}
+	read := c.run("run cat note.txt; test -e /tmp/note || echo anew; grep MemTotal /proc/meminfo").said()
+	if !strings.Contains(read, content) || !strings.Contains(read, "anew") || !strings.Contains(read, "1572864 kB") {
+		t.Errorf("in its sandbox the session reads %q, want %s, a new boot and 1536Mi of memory", read, content)
+	}
+}
+
+// sandboxOf returns a sandbox of the image, with a CPU and the memory.
+func sandboxOf(image, memory string) v1.Sandbox {
+	return v1.Sandbox{Image: image, Resources: v1.SandboxResources{Limits: v1.SandboxLimits{CPU: "1", Memory: memory}}}
+}
+
+// redefine replaces the sandbox of the name in the space default.
+func redefine(t *testing.T, name string, sandbox v1.Sandbox) {
+	t.Helper()
+	encoded, err := json.Marshal(sandbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := request(t, "PUT", "/v1/spaces/default/sandboxes/"+name, string(encoded), nil); status != http.StatusOK {
+		t.Fatalf("replace the sandbox: status %d, want 200", status)
+	}
+}
+
+// imageOf returns the address of the image of the built-in sandbox of the harness.
+func imageOf(t *testing.T, harness string) string {
+	t.Helper()
+	var builtin v1.Sandbox
+	if status := request(t, "GET", "/v1/spaces/default/sandboxes/"+harness, "", &builtin); status != http.StatusOK || !builtin.Builtin {
+		t.Fatalf("GET the built-in sandbox %s: status %d, %+v", harness, status, builtin)
+	}
+	return builtin.Image
+}
+
 // An agent uses the tools of an MCP server over HTTP, whose requests carry
 // the server's headers, and of one over stdio, which the harness runs in the
 // sandbox. The sandbox holds neither the provider's key nor the values of
@@ -890,7 +1023,7 @@ func commandLine(t *testing.T) {
 	t.Cleanup(func() { request(t, "DELETE", "/v1/spaces/"+team, "", nil) })
 	name := unique("cli")
 	aviary("providers", "create", name, "--url", mockURL, "--api-key-file", key)
-	agent := strings.TrimSpace(aviary("agents", "create", name, "--harness", harnesses[0], "--provider", name, "--model", "mock", "-o", "yaml"))
+	agent := strings.TrimSpace(aviary("agents", "create", name, "--sandbox", harnesses[0], "--provider", name, "--model", "mock", "-o", "yaml"))
 	if !strings.Contains(agent, "name: "+name) {
 		t.Fatalf("created agent = %s", agent)
 	}
@@ -1198,7 +1331,11 @@ func apply(t *testing.T, namespace, kind, name string, spec map[string]any) (rea
 // resource makes the resource of the kind in the namespace, and returns the
 // resources of its kind there.
 func resource(namespace, kind, name string, spec map[string]any) (dynamic.ResourceInterface, error) {
-	of := resources.Resource(schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: strings.ToLower(kind) + "s"}).Namespace(namespace)
+	plural := strings.ToLower(kind) + "s"
+	if kind == "Sandbox" {
+		plural = "sandboxes"
+	}
+	of := resources.Resource(schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: plural}).Namespace(namespace)
 	_, err := of.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "aviary.io/v1alpha1", "kind": kind, "metadata": map[string]any{"name": name}, "spec": spec,
 	}}, metav1.CreateOptions{})
@@ -1247,12 +1384,13 @@ func spacesFollowDeclarations(t *testing.T) {
 	name, probe := unique("team"), unique("probe")
 	becomesReady(t, "the Space", declare(t, name))
 	inSecret := func(key string) map[string]any { return map[string]any{"name": "endpoints", "key": key} }
-	spec := map[string]any{"harness": harnesses[0], "provider": "mock", "model": "mock", "mcpServers": []any{"web"}}
+	spec := map[string]any{"sandbox": "small", "provider": "mock", "model": "mock", "mcpServers": []any{"web"}}
 	ready := apply(t, name, "Agent", "reviewer", spec)
-	eventually(t, time.Minute, "the Agent did not say that its provider and its server are missing", func() bool {
+	eventually(t, time.Minute, "the Agent did not say that its sandbox, its provider and its server are missing", func() bool {
 		_, message := ready()
-		return message == "the space has no model provider mock, no MCP server web"
+		return message == "the space has no sandbox small, no model provider mock, no MCP server web"
 	})
+	apply(t, name, "Sandbox", "small", map[string]any{"image": imageOf(t, harnesses[0]), "resources": map[string]any{"limits": map[string]any{"cpu": "500m", "memory": "1Gi"}}})
 	secretIn(t, name, "endpoints", map[string]string{"model": mockKey, "authorization": "Bearer " + mockKey, "probe": probe})
 	apply(t, name, "ModelProvider", "mock", map[string]any{"url": mockURL, "apiKey": map[string]any{"secretRef": inSecret("model")}})
 	apply(t, name, "MCPServer", "web", map[string]any{"http": map[string]any{"url": "http://" + mcpHost + "/mcp", "headers": []any{
@@ -1282,7 +1420,7 @@ func spacesFollowDeclarations(t *testing.T) {
 	eventually(t, time.Minute, "the space's providers can still be changed by hand", func() bool {
 		return request(t, "PUT", "/v1/spaces/"+name+"/model-providers/by-hand", `{"url": "`+mockURL+`"}`, nil) == http.StatusConflict
 	})
-	if status := request(t, "PUT", "/v1"+agentPath(name, "by-hand"), `{"harness": "`+harnesses[0]+`", "provider": "mock", "model": "mock"}`, nil); status != http.StatusCreated {
+	if status := request(t, "PUT", "/v1"+agentPath(name, "by-hand"), `{"sandbox": "`+harnesses[0]+`", "provider": "mock", "model": "mock"}`, nil); status != http.StatusCreated {
 		t.Errorf("PUT of an agent by hand: status %d, want 201", status)
 	}
 	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {

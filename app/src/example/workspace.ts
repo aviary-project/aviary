@@ -7,6 +7,7 @@ import { actsIn } from "../shell/roles.ts";
 import { me } from "./installation.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { changed } from "./events.ts";
+import { wake } from "./sandbox.ts";
 import { sessions, turns } from "./sessions.ts";
 import { sees } from "./sight.ts";
 
@@ -316,7 +317,7 @@ export const browse: Handler = async (url, init) => {
   }
   // A request wakes the sandbox.
   if (session.sandbox === "asleep") {
-    session.sandbox = "awake";
+    wake(session);
     changed(session);
   }
   const nodes = workspaceOf(session.id);

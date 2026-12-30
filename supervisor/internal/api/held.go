@@ -14,7 +14,7 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/capacity"
-	"aviary/supervisor/internal/credentials"
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 )
@@ -34,6 +34,8 @@ type holdings interface {
 	Providers(ctx context.Context, space uuid.UUID) ([]store.Provider, error)
 	McpServer(ctx context.Context, space uuid.UUID, name string) (store.McpServer, error)
 	McpServers(ctx context.Context, space uuid.UUID) ([]store.McpServer, error)
+	Sandbox(ctx context.Context, space uuid.UUID, name string) (store.Sandbox, error)
+	Sandboxes(ctx context.Context, space uuid.UUID) ([]store.Sandbox, error)
 	AgentNamed(ctx context.Context, space uuid.UUID, name string) (store.Agent, error)
 	Agents(ctx context.Context, space uuid.UUID) ([]store.Agent, error)
 }
@@ -70,10 +72,11 @@ type held[T, S any] struct {
 	// settle completes what is given with what the store knows, or refuses to change
 	// one so, unless it is nil. had is nil to create one, and given to delete it.
 	settle func(a *api, ctx context.Context, from holdings, had, given *T) error
-	// check returns why no space can have it, if none can, and opens why its values
-	// cannot be read, if they cannot. The second is nil for a kind without values.
+	// check returns why no space can have it, if none can, and lacks why it cannot be
+	// used as things are, if it cannot, such as that its values cannot be read. The second
+	// is nil for a kind that needs nothing.
 	check func(rules spaces.Rules, given T) error
-	opens func(values *credentials.Opener, ctx context.Context, space store.Space, given T) error
+	lacks func(a *api, ctx context.Context, space store.Space, given T) error
 	put   func(locked store.LockedSpace, ctx context.Context, given T) (T, error)
 	drop  func(locked store.LockedSpace, ctx context.Context, space uuid.UUID, name string) error
 	// shown returns the ones of the space as responses show them, and listed the
@@ -82,6 +85,9 @@ type held[T, S any] struct {
 	listed func([]S) any
 	// lists lists them in place of the above, unless it is nil.
 	lists func(a *api, ctx context.Context, space store.Space, all []T) (any, error)
+	// builtins returns the ones that the installation has for every space, by name, unless
+	// it is nil. A space's own one takes the place of one of these.
+	builtins func(a *api, space store.Space) map[string]S
 	// dropped is called after one is deleted, unless it is nil.
 	dropped func(a *api, ctx context.Context, had T)
 }
@@ -112,6 +118,15 @@ func (k held[T, S]) find(ctx context.Context, from holdings, space store.Space, 
 		return nil, nil
 	}
 	return &found, err
+}
+
+// builtin returns the one of the name that the installation has for every space, if it
+// has one.
+func (k held[T, S]) builtin(a *api, space store.Space, name string) (builtin S, found bool) {
+	if k.builtins != nil {
+		builtin, found = k.builtins(a, space)[name]
+	}
+	return builtin, found
 }
 
 // list lists the ones of the space, in the order of their names.
@@ -156,6 +171,12 @@ func (k held[T, S]) get(a *api, w http.ResponseWriter, r *http.Request) error {
 	if err == nil && k.seen != nil && !k.seen(access, one) {
 		err = store.ErrNotFound
 	}
+	if errors.Is(err, store.ErrNotFound) {
+		if builtin, found := k.builtin(a, space, name); found {
+			respond(w, http.StatusOK, builtin)
+			return nil
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -187,6 +208,8 @@ func cannotHold(why error) error {
 		return why
 	case errors.Is(why, spaces.ErrHost):
 		return refusal(http.StatusBadRequest, "host_not_allowed", why.Error())
+	case errors.Is(why, sandbox.ErrRegistry):
+		return refusal(http.StatusBadRequest, "image_not_allowed", why.Error())
 	}
 	return invalid(why.Error())
 }
@@ -229,10 +252,9 @@ func (k held[T, S]) change(a *api, w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	// The values may take a while to be read, during which nothing waits for the
-	// space.
-	if k.opens != nil {
-		if err := cannotHold(k.opens(a.secrets.Values, r.Context(), space, given)); err != nil {
+	// That may take a while to tell, during which nothing waits for the space.
+	if k.lacks != nil {
+		if err := cannotHold(k.lacks(a, r.Context(), space, given)); err != nil {
 			return err
 		}
 	}
@@ -286,6 +308,9 @@ func (k held[T, S]) delete(a *api, w http.ResponseWriter, r *http.Request) error
 	var had T
 	if err := a.changeSpace(r, k.changes, func(ctx context.Context, space store.Space, locked store.LockedSpace) error {
 		if had, err = k.one(locked, ctx, space, name); err != nil {
+			if _, found := k.builtin(a, space, name); found && errors.Is(err, store.ErrNotFound) {
+				return errBuiltin
+			}
 			return err
 		}
 		if err := k.refuses(a, space, &had); err != nil && !k.byHand {

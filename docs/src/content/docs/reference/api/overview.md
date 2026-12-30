@@ -6,8 +6,8 @@ description: The conventions of the Supervisor's API, its errors, and what it do
 The Supervisors serve the API on port 8080, which the chart's Service
 `aviary-supervisor` publishes on port 80. It has two parts:
 
-- **`/v1`** registers model providers, MCP servers and agents, and lists,
-  follows and ends sessions: see [Registry](./registry.md) and
+- **`/v1`** registers model providers, MCP servers, sandboxes and agents, and
+  lists, follows and ends sessions: see [Registry](./registry.md) and
   [Sessions](./sessions.md).
 - **`/a2a/spaces/{space}/agents/{agent}`** serves each agent over the A2A
   protocol: see [A2A](./a2a.md).
@@ -132,23 +132,23 @@ key's role.
 | Request | Who may |
 | --- | --- |
 | `GET /v1/auth` | Anyone, without a credential. |
-| `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Every caller. `GET /v1/spaces` lists the spaces in which the caller has a role. |
+| `GET /v1/me`, `GET /v1/spaces` | Every caller. `GET /v1/spaces` lists the spaces in which the caller has a role. |
 | Creating and deleting spaces, and removing a space's last owner or giving it another role | Administrators. |
 | A space's members: reading, adding, changing and removing them, and finding whom to add among everyone who has signed in | The space's owners. |
 | A space's keys: all requests | The space's owners. |
 | `GET /v1/keys`, `GET /v1/tokens`, `DELETE /v1/tokens/{token}` | Administrators. |
 | Agents: reading and listing | The space's members. |
 | Agents: registering, changing and deleting | The space's editors and owners. |
-| Model providers, MCP servers and secret stores: all requests | The space's editors and owners. |
+| Model providers, MCP servers, sandboxes and secret stores: all requests | The space's editors and owners. |
 | `GET /v1/spaces/{space}/events` | The space's members, who are told what they may read. |
 | `GET /v1/spaces/{space}/audit` | The space's owners. Its editors, for what they can change. |
 | `GET /v1/audit` | Administrators. |
 | An agent's card, a message that begins a session, and uploading a file for a message | The space's members. |
 | `GET /v1/files/{file}` | Who may read the session that named the file, and before a message names it, who uploaded it. |
-| Sessions: listing and reading them, their turns, tasks and background work, and following them and reading their workspace files | The session's owner, and the space's editors and owners. |
-| Sending messages, changing the title, running commands and changing workspace files | The session's owner. |
+| Sessions: listing and reading them, their turns, tasks, background work and sandbox, and following them and reading their workspace files | The session's owner, and the space's editors and owners. |
+| Sending messages, changing the title, running commands, changing workspace files, and restarting the sandbox | The session's owner. |
 | Answering approval or Surface requests | The session's owner, and the space's owners if that is a key. |
-| Turning MCP servers on or off for a session | The session's owner, if they are an editor or an owner of the space. |
+| Turning MCP servers on or off for a session, and resizing its sandbox | The session's owner, if they are an editor or an owner of the space. |
 | Cancelling tasks, stopping background work, ending a session and deleting its record | The session's owner and the space's owners. |
 
 Administrators may do what an owner may in every space. An agent in a sandbox
@@ -186,11 +186,13 @@ for programs and a `message` for people:
 | --- | --- | --- |
 | 400 | `invalid_request` | The request is not as the API takes it. The message says why. |
 | 400 | `host_not_allowed` | A model provider's or an MCP server's URL is at a host that `egress.allowedHosts` does not allow, so sandboxes would not reach it. |
+| 400 | `image_not_allowed` | A sandbox's image is in none of the installation's [registries](../configuration.md#sandboxes). |
 | 401 | `unauthenticated` | The request has no credential that the API takes. The response's `WWW-Authenticate` asks for a bearer token. A request from a sandbox has no valid token from the egress gateway. |
 | 403 | `forbidden` | The caller may not do this: only an administrator, an owner or an editor of the space, or the session's owner may, or the request is from a sandbox and is not for an agent, the agent is not working in its session, or the person for whom it works last signed in too [long ago](../configuration.md#sign-in). |
 | 404 | `not_found` | No such resource, or none that the caller sees. |
 | 409 | `session_busy` | A turn of the session has not ended. |
 | 409 | `session_ended` | The session has ended. |
+| 409 | `not_restarted` | The session's [sandbox](./sessions.md#sandbox) goes on as it was. |
 | 409 | `cancel_unsupported` | The harness cannot stop this [background work](./sessions.md#stopping-background-work) by itself. |
 | 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |

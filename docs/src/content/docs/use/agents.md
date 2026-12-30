@@ -3,18 +3,19 @@ title: Agents
 description: Describe an agent once, and call it over A2A.
 ---
 
-An agent is a harness with a model, instructions and tools. Registering one
-gives it an address, at which it speaks A2A, and an Agent Card.
+An agent is a model with instructions and tools, and the sandbox that its
+sessions run in. Registering one gives it an address, at which it speaks A2A,
+and an Agent Card.
 
 ## Register an agent
 
 ```bash
-aviary agents create reviewer --harness codex --provider models --model gpt-5.2 \
+aviary agents create reviewer --sandbox codex --provider models --model gpt-5.2 \
   --description "Reviews changes" --instructions-file ./reviewer.md --mcp search
 ```
 
-- `--harness` is one of the harnesses that `aviary harnesses list` shows,
-  such as `opencode`, `codex` or `claude-code`. It cannot be changed later.
+- `--sandbox` names a [sandbox](#sandboxes), such as `opencode`, `codex` or
+  `claude-code`.
 - `--provider` and `--model` name a [model provider](./model-providers.md)
   and the provider's name for the model.
 - `--instructions` or `--instructions-file` give the instructions that the
@@ -36,7 +37,7 @@ aviary agents create reviewer -f reviewer.yaml
 ```
 
 ```yaml
-harness: codex
+sandbox: codex
 provider: models
 model: gpt-5.2
 instructions: |
@@ -50,6 +51,26 @@ Over the API, see [Agents](../reference/api/registry.md#agents) in the API
 reference, which also lists every field. In a
 [declared space](../operate/spaces.md#declaring-a-space), an
 [`Agent`](../reference/resources.md#agent) resource declares one.
+
+## Sandboxes
+
+A sandbox is an image with the harness that runs the agent, and a size.
+`aviary sandboxes list` shows the installation's built-in ones, which every
+space has, and those that the space defines. For another size, define one with
+the same image:
+
+```bash
+aviary sandboxes create codex-large --cpu 4 --memory 8Gi \
+  --image registry.example.com/aviary-harness-codex@sha256:…
+aviary agents update reviewer --sandbox codex-large
+```
+
+It keeps that version of the image when an upgrade gives the built-in one
+another. For another harness, see [Harness images](../operate/harness-images.md).
+
+A session goes on where it was in another sandbox, but not with another harness:
+the turns of the agent's sessions then fail with `resume_failed` until the agent
+has its former sandbox again.
 
 ## Call it
 
@@ -123,7 +144,8 @@ aviary agents update reviewer --model gpt-5.2-mini
 ```
 
 Flags change only what they name; `-f` replaces the whole agent. Sessions
-use the change from their next turn.
+use the change from their next turn, and another sandbox from the
+[next time they wake](../operate/upgrades.md#sandboxes).
 
 ## Delete it
 

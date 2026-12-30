@@ -138,6 +138,22 @@ func TestAFileThatAMessageNames(t *testing.T) {
 	}
 }
 
+// A file has nowhere to go in a sandbox whose image no harness can run in. The turn says so
+// at once.
+func TestAFileForAnUnfitImage(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	s.service.Unfit("the sandbox's image runs as root")
+	agent := s.agent()
+	_, file := s.upload(agent, "notes.txt", "text/plain", strings.NewReader("to do"), 5)
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	sent := tell(t, remote, naming("", "read the file", file.URL))
+	eventually(t, "the turn fails", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateFailed })
+	if said := task(t, remote, sent.ID).Status.Message.Parts[0].Text(); !strings.Contains(said, "the sandbox's image runs as root") {
+		t.Errorf("the task says %q", said)
+	}
+}
+
 // Files are refused without their length or above the limit, and a file that
 // no message names is deleted after a while.
 func TestTheLimitsOfFiles(t *testing.T) {

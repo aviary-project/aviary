@@ -169,7 +169,7 @@ func checkQuarantine(t *testing.T, givenUp bool) {
 	if open := i.turn(turn.ID); open.EndedAt != nil || !open.Quarantined {
 		t.Fatalf("failed end released turn: %+v", open)
 	}
-	if next, err := i.store.NextTurns(ctx, 10, 0, 0); err != nil || len(next) != 0 {
+	if next, err := i.store.NextTurns(ctx, 10, 0); err != nil || len(next) != 0 {
 		t.Fatalf("ready before commit: %+v %v", next, err)
 	}
 	storetest.Exec(t, i.database, "alter table turns drop constraint refuse_end")
@@ -183,7 +183,7 @@ func checkQuarantine(t *testing.T, givenUp bool) {
 		t.Fatalf("confirmation: %+v", ended)
 	}
 	i.left(recovered, turn.ID)
-	if next, err := i.store.NextTurns(ctx, 10, 0, 0); err != nil || len(next) != 1 || next[0].TurnID != queued.ID {
+	if next, err := i.store.NextTurns(ctx, 10, 0); err != nil || len(next) != 1 || next[0].TurnID != queued.ID {
 		t.Fatalf("ready after commit: %+v %v", next, err)
 	}
 	i.start(recovered)
@@ -362,7 +362,7 @@ func TestWakingAfterAStoppedTurn(t *testing.T) {
 		t.Run("message that is stopped as well, sandbox recorded "+recorded, func(t *testing.T) {
 			i, driver, session, _, given := stopped(t)
 			if seen := i.sessionOf(session.ID); seen.SandboxState != recorded {
-				if err := i.store.SetSandboxState(ctx, session.ID, seen.SandboxUID, seen.SandboxVersion+1, recorded); err != nil {
+				if err := i.store.SetSandboxState(ctx, session.ID, seen.SandboxUID, seen.SandboxVersion+1, recorded, ""); err != nil {
 					t.Fatal(err)
 				}
 			}

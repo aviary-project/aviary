@@ -64,7 +64,7 @@ type Agent struct {
 	Description  string
 	Look         string
 	Examples     []string
-	Harness      string
+	Sandbox      string
 	Provider     string
 	Model        string
 	McpServers   []string
@@ -161,6 +161,17 @@ type Provider struct {
 	UpdatedAt time.Time
 }
 
+type Sandbox struct {
+	SpaceID   uuid.UUID
+	Name      string
+	Image     string
+	Cpu       int64
+	Memory    int64
+	Declared  bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 type SecretStore struct {
 	SpaceID   uuid.UUID
 	Name      string
@@ -189,6 +200,13 @@ type Session struct {
 	SandboxUid             *string
 	SandboxState           *string
 	SandboxVersion         int64
+	SandboxDefinition      string
+	SandboxCpu             int64
+	SandboxMemory          int64
+	SandboxWorker          string
+	SandboxBootedAt        *time.Time
+	OwnCpu                 *int64
+	OwnMemory              *int64
 	SandboxUsedUntil       *time.Time
 	SandboxSleepLeaseUntil *time.Time
 	TotalTokens            int64

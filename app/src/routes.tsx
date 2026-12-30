@@ -45,11 +45,8 @@ import {
   AgentsFailed,
   NoSuchAgent,
 } from "./surfaces/agents/Agents.tsx";
-import {
-  agentQuery,
-  agentsQuery,
-  harnessesQuery,
-} from "./surfaces/agents/queries.ts";
+import { agentQuery, agentsQuery } from "./surfaces/agents/queries.ts";
+import { sandboxesQuery, sandboxQuery } from "./surfaces/agents/sandboxes.ts";
 import {
   ConversationFailed,
   NoSuchSession,
@@ -242,7 +239,7 @@ const sessions = createRoute({
 });
 
 // What the form of an agent reads: the space's providers, among which the
-// agent's is, its MCP servers, and the harnesses. Who does not register agents, or
+// agent's is, its MCP servers and its sandboxes. Who does not register agents, or
 // change the one, is led to the agents.
 async function forAgent(
   context: Context,
@@ -254,7 +251,7 @@ async function forAgent(
   await Promise.all([
     queryClient.ensureQueryData(providersQuery(api, space)),
     queryClient.ensureQueryData(serversQuery(api, space)),
-    queryClient.ensureQueryData(harnessesQuery(api)),
+    queryClient.ensureQueryData(sandboxesQuery(api, space)),
   ]);
 }
 
@@ -305,6 +302,56 @@ const editAgent = createRoute({
   ),
   notFoundComponent: NoSuchAgent,
   errorComponent: failed("Could not load the agent"),
+});
+
+// The sandboxes that the agents of the space run in are for its editors: the list of
+// them, and beside it the one of the address, or a new one. Others are led to the
+// agents.
+const sandboxes = createRoute({
+  getParentRoute: () => space,
+  path: "sandboxes",
+  beforeLoad: async ({ context, params }) => {
+    if (!(await mayIn(context, params.space, editsIn)))
+      throw redirect({ to: "/s/$space/agents", params, replace: true });
+  },
+  loader: ({ context: { api, queryClient }, params }) =>
+    Promise.all([
+      queryClient.ensureQueryData(sandboxesQuery(api, params.space)),
+      queryClient.ensureQueryData(agentsQuery(api, params.space)),
+    ]),
+  component: lazyRouteComponent(
+    () => import("./surfaces/agents/Sandboxes.tsx"),
+    "Sandboxes",
+  ),
+  pendingComponent: Waiting,
+  errorComponent: failed("Could not load the sandboxes"),
+});
+
+const newSandbox = createRoute({
+  getParentRoute: () => sandboxes,
+  path: "-/new",
+  loader: ({ context, params }) => editing(context, params.space, "sandboxes"),
+  component: lazyRouteComponent(
+    () => import("./surfaces/agents/Sandboxes.tsx"),
+    "NewSandbox",
+  ),
+});
+
+const sandbox = createRoute({
+  getParentRoute: () => sandboxes,
+  path: "$sandbox",
+  loader: ({ context: { api, queryClient }, params }) =>
+    found(
+      queryClient.ensureQueryData(
+        sandboxQuery(api, params.space, params.sandbox),
+      ),
+    ),
+  component: lazyRouteComponent(
+    () => import("./surfaces/agents/Sandboxes.tsx"),
+    "OneSandbox",
+  ),
+  notFoundComponent: none("No such sandbox"),
+  errorComponent: failed("Could not load the sandbox"),
 });
 
 // What a space is, and what it has registered for its agents. The app reads
@@ -604,6 +651,7 @@ const listed = {
   secret_stores: "/s/$space/manage/secret-stores",
   model_providers: "/s/$space/manage/providers",
   mcp_servers: "/s/$space/manage/mcp-servers",
+  sandboxes: "/s/$space/sandboxes",
   agents: "/s/$space/agents",
   keys: "/s/$space/manage/keys",
 } as const satisfies Record<Kind, string>;
@@ -818,6 +866,7 @@ const routeTree = root.addChildren([
     space.addChildren([
       spaceIndex,
       agents.addChildren([newAgent, agent, editAgent]),
+      sandboxes.addChildren([newSandbox, sandbox]),
       overviewOf,
       sessions,
       manage.addChildren([

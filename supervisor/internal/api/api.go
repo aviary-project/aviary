@@ -1,6 +1,6 @@
 // Package api serves the Supervisor's HTTP API: the registry of model
-// providers, MCP servers and agents under /v1, and each agent as an agent of
-// the Agent2Agent (A2A) protocol under /a2a. A sandbox's request is an
+// providers, MCP servers, sandboxes and agents under /v1, and each agent as an
+// agent of the Agent2Agent (A2A) protocol under /a2a. A sandbox's request is an
 // agent's, which may call agents over A2A and nothing else. Every other
 // request needs a credential: a token of one of the installation's identity
 // providers, if it has any, or a personal token that someone made with one, a key
@@ -99,6 +99,7 @@ func refusal(status int, code, message string) *apiError {
 
 var (
 	errNotFound    = refusal(http.StatusNotFound, "not_found", "no such resource")
+	errBuiltin     = refusal(http.StatusNotFound, "not_found", "it is built in, for every space")
 	errStorageFull = refusal(http.StatusTooManyRequests, "storage_full", "storage limit reached, free space before retrying")
 	errStorageRate = refusal(http.StatusTooManyRequests, "storage_rate", "storage creation rate reached, retry later")
 	errSessionBusy = refusal(http.StatusConflict, "session_busy", "the session has an unfinished turn")
@@ -159,7 +160,6 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.Handle("DELETE /v1/me/tokens/{name}", handler(a.revokeMyToken))
 	mux.Handle("GET /v1/tokens", handler(a.findTokens))
 	mux.Handle("DELETE /v1/tokens/{token}", handler(a.revokeToken))
-	mux.Handle("GET /v1/harnesses", handler(a.listHarnesses))
 	mux.Handle("GET /v1/spaces", handler(a.listSpaces))
 	mux.Handle("PUT /v1/spaces/{space}", handler(a.createSpace))
 	mux.Handle("DELETE /v1/spaces/{space}", handler(a.deleteSpace))
@@ -171,6 +171,7 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	serveHeld(mux, a, secretStores)
 	serveHeld(mux, a, providers)
 	serveHeld(mux, a, mcpServers)
+	serveHeld(mux, a, sandboxes)
 	serveHeld(mux, a, agents)
 	mux.Handle("POST /v1/spaces/{space}/secret-stores/{name}/check", handler(a.checkSecretStore))
 	serveChecks(mux, a, providers, func(given v1.Provider) string { return given.Name }, (*api).reachProvider)
@@ -199,6 +200,9 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.Handle("POST /v1/sessions/{session}/work/{work}/cancel", handler(a.cancelWork))
 	mux.Handle("POST /v1/sessions/{session}/approvals/{approval}", handler(a.answerApproval))
 	mux.Handle("GET /v1/sessions/{session}/events", handler(a.sessionEvents))
+	mux.Handle("GET /v1/sessions/{session}/sandbox", handler(a.getSessionSandbox))
+	mux.Handle("PUT /v1/sessions/{session}/sandbox", handler(a.resizeSession))
+	mux.Handle("POST /v1/sessions/{session}/sandbox/restart", handler(a.restartSandbox))
 	mux.Handle("GET /v1/sessions/{session}/exec", handler(a.exec))
 	mux.Handle("GET /v1/sessions/{session}/workspace", handler(a.listWorkspace))
 	mux.Handle("DELETE /v1/sessions/{session}/workspace", handler(a.deleteFromWorkspace))
@@ -226,15 +230,6 @@ func readable(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 		return nil
 	})
-}
-
-func (a *api) listHarnesses(w http.ResponseWriter, _ *http.Request) error {
-	listed := v1.Harnesses{Harnesses: []v1.Harness{}}
-	for _, name := range a.driver.Harnesses() {
-		listed.Harnesses = append(listed.Harnesses, v1.Harness{Name: name})
-	}
-	respond(w, http.StatusOK, listed)
-	return nil
 }
 
 // handler adapts a function that returns an error, which becomes the

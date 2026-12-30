@@ -87,7 +87,9 @@ pub enum Command {
     },
     /// Tells that the turns of the session before `turn_seq` have all ended,
     /// and stops what still runs of them, as when the sandbox comes back from
-    /// a snapshot. Any Supervisor may send it: what has ended stays so.
+    /// a snapshot. Any Supervisor may send it: what has ended stays so. The
+    /// answer tells since when the runner runs, which goes on from a snapshot of
+    /// its memory.
     StopEarlier {
         session_id: NonNilUuid,
         turn_seq: i32,
@@ -267,12 +269,18 @@ pub enum Rejection {
     AdoptRequired,
     ExecutionMismatch,
     InputConflict,
-    Busy { current: Execution },
+    Busy {
+        current: Execution,
+    },
     Aborted,
     NotActive,
     CancelUnsupported,
     ReplayGap,
     ReplayAhead,
+    /// No harness can run in the sandbox's image, for the reason in the message.
+    UnfitImage {
+        message: String,
+    },
 }
 
 impl Rejection {

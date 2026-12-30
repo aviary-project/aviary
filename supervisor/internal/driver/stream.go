@@ -135,7 +135,7 @@ func (d *Driver) apply(ctx context.Context, c *connection) (*store.Turn, error) 
 	}
 	turn := c.recording.owner.turn
 	if change.waited > 0 {
-		d.metrics.Approved(turn.Harness, "cancelled", change.waited)
+		d.metrics.Approved("cancelled", change.waited)
 	}
 	switch event.Name {
 	case "started":
@@ -145,7 +145,7 @@ func (d *Driver) apply(ctx context.Context, c *connection) (*store.Turn, error) 
 			default: // The periodic scan also discovers committed starts.
 			}
 		}
-		d.metrics.Started(turn.Harness, change.startup)
+		d.counted(ctx, turn.SessionID, func(in store.SandboxName) { d.metrics.Started(in, change.startup) })
 		d.readied(ctx, turn.SessionID, turn.ID, events.SandboxReady)
 	case "context.update":
 		err = d.tellContext(ctx, turn, event.Data)

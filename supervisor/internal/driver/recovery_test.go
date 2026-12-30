@@ -248,8 +248,8 @@ func TestBackgroundWorkWhoseRunnerIsOutOfReach(t *testing.T) {
 		until := *b.receiver().RecoverBy
 		time.Sleep(2 * b.config.CancelGrace)
 		stop()
-		d, _ := b.supervisor()
 		control := b.receiver().Control
+		d, _ := b.supervisor()
 		b.eventually("another Supervisor follows it", func() bool { return b.receiver().Control > control })
 		if r := b.receiver(); !r.Busy || r.RecoverBy == nil || !r.RecoverBy.Equal(until) {
 			t.Fatalf("receiver = %+v, want until %v", r, until)

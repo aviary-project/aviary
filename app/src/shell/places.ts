@@ -18,7 +18,8 @@ export function useArea(): Area {
 }
 
 // The places that a space has, one of which an address is at. What the
-// agents connect to is one place, however many pages it has. The settings of the
+// agents connect to is one place, however many pages it has, and so are the agents
+// with the sandboxes that they run in. The settings of the
 // space, with its members, its keys and its audit log, are at none of them.
 export type Place =
   "chat" | "overview" | "agents" | "sessions" | "connections" | undefined;
@@ -27,9 +28,10 @@ const settings = ["members", "keys", "audit"];
 
 export function placeOf(pathname: string): Place {
   const [, place, page] =
-    /^\/s\/[^/]+\/(chat|overview|agents|sessions|manage)(?:\/([^/]+))?/.exec(
+    /^\/s\/[^/]+\/(chat|overview|agents|sandboxes|sessions|manage)(?:\/([^/]+))?/.exec(
       pathname,
     ) ?? [];
+  if (place === "sandboxes") return "agents";
   if (place !== "manage") return place as Place;
   return page && !settings.includes(page) ? "connections" : undefined;
 }
@@ -45,7 +47,7 @@ export function usePlace(): Place {
 // beside that of the model providers.
 export function sectionOf(pathname: string): string | undefined {
   const section =
-    /^\/s\/[^/]+\/(overview|sessions|agents|manage(?:\/[^/]+)?)(\/|$)/.exec(
+    /^\/s\/[^/]+\/(overview|sessions|agents|sandboxes|manage(?:\/[^/]+)?)(\/|$)/.exec(
       pathname,
     )?.[1];
   return section === "manage/secret-stores" ? "manage/providers" : section;

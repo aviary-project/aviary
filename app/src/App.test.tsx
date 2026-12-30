@@ -58,6 +58,20 @@ test("goes to another space: to its chats from a chat, and to the same page from
   await user.click(await screen.findByRole("option", { name: /payments/ }));
   expect(await screen.findByText("ledger-auditor")).toBeTruthy();
   expect(history.location.pathname).toBe("/s/payments/agents");
+  await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+
+  // The sandboxes are a page of the agents.
+  await user.click(screen.getByRole("link", { name: "Sandboxes" }));
+  await screen.findByRole("region", { name: "Sandboxes" });
+  expect(
+    sidebar()
+      .getByRole("link", { name: "Agents" })
+      .getAttribute("aria-current"),
+  ).toBe("page");
+  await user.click(screen.getByRole("combobox", { name: /payments/ }));
+  await user.click(await screen.findByRole("option", { name: /platform/ }));
+  await screen.findByRole("combobox", { name: /platform/ });
+  expect(history.location.pathname).toBe("/s/platform/sandboxes");
 });
 
 test("puts the sessions away beside a chat, which the device keeps, and leaves the way to every page", async () => {

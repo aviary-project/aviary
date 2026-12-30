@@ -1,7 +1,7 @@
-# Agent declares an agent of the space of its namespace: a harness with a model of
-# one of the space's providers, instructions and MCP servers. Deleting an Agent ends
-# the agent's sessions and deletes their sandboxes. The CRD outlives the release, as
-# that of Space does.
+# Agent declares an agent of the space of its namespace: a model of one of the space's
+# providers with instructions and MCP servers, and the sandbox that its sessions run in.
+# Deleting an Agent ends the agent's sessions and deletes their sandboxes. The CRD outlives
+# the release, as that of Space does.
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
@@ -26,9 +26,9 @@ spec:
       subresources:
         status: {}
       additionalPrinterColumns:
-        - name: Harness
+        - name: Sandbox
           type: string
-          jsonPath: .spec.harness
+          jsonPath: .spec.sandbox
         - name: Provider
           type: string
           jsonPath: .spec.provider
@@ -50,7 +50,7 @@ spec:
           properties:
             spec:
               type: object
-              required: [harness, provider, model]
+              required: [sandbox, provider, model]
               properties:
                 displayName:
                   description: What people read in place of the agent's name.
@@ -59,10 +59,9 @@ spec:
                 description:
                   description: What the agent does, for people and for its A2A card.
                   type: string
-                harness:
-                  description: One of the installation's harnesses. That of an agent does not change.
-                  type: string
-                  minLength: 1
+                sandbox:
+                  description: The name of one of the space's sandboxes, which the agent's sessions run in.
+                  {{- include "aviary.named" 63 | nindent 18 }}
                 provider:
                   description: The name of one of the space's model providers.
                   {{- include "aviary.named" 63 | nindent 18 }}

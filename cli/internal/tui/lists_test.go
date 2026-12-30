@@ -19,7 +19,7 @@ import (
 // display names do, esc clears it, and enter opens the row that is left.
 func TestFilteringAList(t *testing.T) {
 	responses := installation()
-	writer := v1.Agent{Space: "team-a", Name: "notes", DisplayName: "Writer", Harness: "opencode", Provider: "models", Model: "small"}
+	writer := v1.Agent{Space: "team-a", Name: "notes", DisplayName: "Writer", Sandbox: "opencode", Provider: "models", Model: "small"}
 	responses["GET /v1/spaces/team-a/agents"] = v1.Agents{Agents: []v1.Agent{reviewer, writer}}
 	sessions(responses)
 	responses["GET /v1/spaces/team-a/agents/notes"] = writer
@@ -118,7 +118,7 @@ func TestAgentCountsAndRecentSessions(t *testing.T) {
 	}
 	press(t, a, "down", "enter")
 	shows(t, a, "Recent sessions", "reviewer", "Review the release notes", "failed", "just now")
-	press(t, a, "down", "down", "down", "down", "down", "enter")
+	press(t, a, "down", "down", "down", "down", "down", "down", "enter")
 	shows(t, a, "reviewer · Review the release notes")
 }
 

@@ -52,14 +52,15 @@ seconds or bytes is a whole number.
 | `encryption.secret` | `""` | A Secret in the release's namespace whose entries are the [encryption keys](../operate/installation.md#encryption-keys), each 32 random bytes in base64. Empty: the API takes no secrets, and values in plain text only. |
 | `encryption.key` | `""` | The entry that encrypts new secrets. Required with `encryption.secret`. |
 
-## Harnesses and sandboxes
+## Sandboxes
 
 | Value | Default | |
 | --- | --- | --- |
-| `harnesses` | `{}` | The harnesses that agents can use, by name, each with its `image` by digest, such as `registry.example.com/aviary-harness-opencode@sha256:…`, and optionally `resources`, which replace `sandbox.resources` for its sandboxes. Changes apply to new sessions. |
-| `runner.image` | `""` | The runner's image, by digest. Every sandbox runs the runner from it. Required with harnesses. |
+| `sandbox.builtins` | `{}` | The [sandboxes](../use/agents.md#sandboxes) that every space has, by name, each with a [harness image](../operate/harness-images.md) by digest as its `image`, such as `registry.example.com/aviary-harness-opencode@sha256:…`, and optionally `resources`, whose limits replace those of `sandbox.resources`. Changes reach a session the [next time it wakes](../operate/upgrades.md#sandboxes). |
+| `runner.image` | `""` | Required. The runner's image, by digest. Every sandbox runs the runner from it. |
 | `runner.batchMilliseconds` | `50` | Milliseconds to group text or thought fragments into one event. `0` sends each fragment as it arrives. |
-| `sandbox.resources` | `limits: {cpu: "2", memory: 2Gi}` | The size of a sandbox on its worker, by its CPU and memory limits, both required. |
+| `sandbox.resources` | `limits: {cpu: "2", memory: 2Gi}` | The size of the built-in sandboxes on their workers, by their CPU and memory limits, both required, unless their entries in `sandbox.builtins` give them another. |
+| `sandbox.registries` | `[]` | Where the sandboxes that spaces define may have their images from: registries, or paths in them such as `ghcr.io/our-org`. The repositories of the built-in sandboxes' images are always among them. Empty: anywhere. Sessions go on with the sandboxes that they have. |
 | `sandbox.idleSeconds` | `300` | Seconds before an idle sandbox can sleep, including time waiting for approval. `0` disables idle sleep. A sandbox can still sleep to free worker capacity or while waiting on a [surface](./api/a2a.md#surfaces). |
 | `sandbox.retentionSeconds` | `0` | Seconds of inactivity before a session ends and its sandbox is deleted. The period starts when the session opens and resets with each new message. Background work does not extend it. `0` disables expiration. |
 
@@ -80,7 +81,7 @@ seconds or bytes is a whole number.
 | `workers.resources` | `limits: {cpu: "8", memory: 16Gi}` | A worker's resources, in which its sandboxes fit by their limits. |
 
 The room on the workers limits how many sessions are at work at once.
-Each sender can use a [part of it](#per-sender-limits).
+[Another limit](#per-sender-limits) bounds how many of them are one sender's.
 
 ## Limits
 
@@ -135,13 +136,8 @@ work](./api/sessions.md#background-work) goes on, and while its sender has
 a terminal, a command or a file transfer open. It counts once. A session
 that waits for an approval stops counting when its sandbox sleeps.
 
-A sender with a limit also leaves some room for others: one place on the
-workers, and one place per 64 of the shared queue, rounded up. On workers
-with 8 places, a sender can have 7 sessions at work. With the limit at `0`,
-a sender can use everything.
-
-Aviary counts the places by the largest sandbox that fits on each active
-worker. A free place may still be too small for a particular harness.
+A sender with a limit on queued turns also leaves some of the shared queue
+to others: one place per 64, rounded up.
 
 ### Storage per sender
 
@@ -217,7 +213,6 @@ See [Your own database](../operate/installation.md#your-own-database).
 | `substrate.atespace` | `aviary` | The atespace that holds the templates of the sandboxes. Each space's sandboxes are in an atespace of its own. |
 | `substrate.images.registry`, `tag`, `digests` | `ghcr.io/agent-substrate/substrate`, `v1.0.1`, the release's | The release's images, each by its digest, which stays the same in a mirror. |
 | `substrate.kubernetesIssuer` | `https://kubernetes.default.svc.cluster.local` | The issuer of the cluster's service account tokens, against which Substrate's API checks the Supervisors'. On EKS, the cluster's OpenID Connect issuer. |
-| `substrate.snapshots.uploadDelay` | `5m` | How long after it is taken a snapshot is uploaded to the object storage. At most `detachDelay`. |
 | `substrate.snapshots.detachDelay` | `30m` | How long after it is taken a snapshot leaves its node. |
 | `substrate.gvisor.location` | `gs://gvisor` | Where atelet downloads the gVisor releases: see [Mirrors](../operate/mirrors.md#the-releases-of-gvisor). |
 | `substrate.serviceAccountAnnotations` | `{}` | Annotations of the service accounts of Substrate's API server and atelet, which move the snapshots: for example, an IRSA role. |

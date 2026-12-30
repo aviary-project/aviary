@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -207,6 +208,11 @@ func (d *Driver) sessionRunner(ctx context.Context, f *follower, session store.S
 	held, stop := context.WithTimeout(ctx, d.waking())
 	defer stop()
 	if seen.State != sandbox.Running {
+		// A restart puts the sandbox to sleep with its work, and ends that, or leaves it
+		// to go on here.
+		if reserved, err := d.store.SandboxReserved(setup, session.ID); err != nil || reserved {
+			return nil, cmp.Or(err, sandbox.ErrOperating)
+		}
 		var free func()
 		if held, free, err = d.usePlace(held, session.Owner, r.Session, "", true); err != nil {
 			return nil, err
@@ -215,7 +221,7 @@ func (d *Driver) sessionRunner(ctx context.Context, f *follower, session store.S
 	}
 	_, err = d.awaken(held, session.ID, seen)
 	if errors.Is(err, sandbox.ErrNoWorker) {
-		d.makeRoom(held)
+		d.makeRoom(held, session.ID)
 	}
 	if err != nil {
 		return nil, err

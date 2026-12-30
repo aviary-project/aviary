@@ -131,6 +131,10 @@ func (s McpServer) object() object {
 	return object{space: s.Space, kind: "mcp_servers", name: s.Name, shown: s.Shown(declared), hidden: hidden}
 }
 
+func (s Sandbox) object() object {
+	return object{space: s.Space, kind: "sandboxes", name: s.Name, shown: s.Shown(declared)}
+}
+
 func (a Agent) object() object {
 	return object{space: a.Space, kind: "agents", name: a.Name, shown: a.Shown(declared)}
 }

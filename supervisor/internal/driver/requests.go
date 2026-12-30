@@ -13,10 +13,10 @@ import (
 
 // Answer records an already validated choice. Only the commit that
 // closes the shared wait observes its duration, including across retries.
-func (d *Driver) Answer(ctx context.Context, turn uuid.UUID, harness string, request turnrecord.Request, answer turnrecord.Answer) error {
+func (d *Driver) Answer(ctx context.Context, turn uuid.UUID, request turnrecord.Request, answer turnrecord.Answer) error {
 	_, waited, err := d.store.AnswerTurnRequest(ctx, turn, request.ID, answer)
 	if err == nil && waited > 0 {
-		d.metrics.Approved(harness, request.AnswerKind(answer.OptionID), waited)
+		d.metrics.Approved(request.AnswerKind(answer.OptionID), waited)
 	}
 	return err
 }

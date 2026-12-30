@@ -6,12 +6,14 @@ import {
   mcpServers,
   me,
   providers,
+  sandboxes,
   secretStores,
   sequence,
   spaces,
 } from "./installation.ts";
 import { changes, keys, tokens } from "./keys.ts";
 import { members } from "./members.ts";
+import { made } from "./sandbox.ts";
 import { sessions, turns } from "./sessions.ts";
 import { uploaded } from "./uploads.ts";
 import { workspaces } from "./workspace.ts";
@@ -23,10 +25,12 @@ const initial = structuredClone({
   beside,
   changes,
   keys,
+  made,
   mcpServers,
   me,
   members,
   providers,
+  sandboxes,
   secretStores,
   sequence,
   sessions,
@@ -50,6 +54,7 @@ export async function resetExample() {
   agents.splice(0, agents.length, ...fresh.agents);
   mcpServers.splice(0, mcpServers.length, ...fresh.mcpServers);
   providers.splice(0, providers.length, ...fresh.providers);
+  sandboxes.splice(0, sandboxes.length, ...fresh.sandboxes);
   secretStores.splice(0, secretStores.length, ...fresh.secretStores);
   sessions.splice(0, sessions.length, ...fresh.sessions);
   spaces.splice(0, spaces.length, ...fresh.spaces);
@@ -57,4 +62,6 @@ export async function resetExample() {
   for (const [id, history] of fresh.turns) turns.set(id, history);
   beside.clear();
   for (const [id, had] of fresh.beside) beside.set(id, had);
+  made.clear();
+  for (const [id, had] of fresh.made) made.set(id, had);
 }

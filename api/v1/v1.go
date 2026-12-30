@@ -32,16 +32,6 @@ func ETag(updated time.Time) string {
 	return `"` + strconv.FormatInt(updated.UnixMicro(), 10) + `"`
 }
 
-// Harness is a harness that agents can use.
-type Harness struct {
-	Name string `json:"name"`
-}
-
-// Harnesses is the response that lists the harnesses.
-type Harnesses struct {
-	Harnesses []Harness `json:"harnesses"`
-}
-
 // Principal is who calls the API: who sent a turn's message, who owns a session,
 // or who cancelled a turn.
 type Principal struct {
@@ -116,7 +106,7 @@ type AuthClient struct {
 	Scopes   []string `json:"scopes,omitempty"`
 }
 
-// Space holds agents, model providers and MCP servers, and the sessions of
+// Space holds agents, sandboxes, model providers and MCP servers, and the sessions of
 // its agents.
 type Space struct {
 	Name      string    `json:"name"`
@@ -125,8 +115,8 @@ type Space struct {
 	// changed and deleted only there.
 	Declared bool `json:"declared,omitempty"`
 	// Editable are the kinds of what the space holds that its editors can change:
-	// "members", "keys", "secret_stores", "model_providers", "mcp_servers" and
-	// "agents", but for those that only resources change. Its owners change its
+	// "members", "keys", "secret_stores", "model_providers", "mcp_servers", "sandboxes"
+	// and "agents", but for those that only resources change. Its owners change its
 	// members and keys.
 	Editable []string `json:"editable"`
 	// Role is the caller's role in the space, "user", "editor" or "owner", or empty
@@ -515,8 +505,68 @@ type McpServers struct {
 	McpServers []McpServer `json:"mcp_servers"`
 }
 
-// Agent is an agent: a harness with a model, instructions and tools. Clients
-// talk to it over the A2A protocol at /a2a/spaces/{space}/agents/{name}.
+// Sandbox is what sandboxes are made of: each session of an agent that names it has one.
+type Sandbox struct {
+	// Space and Name are as for a provider.
+	Space string `json:"space"`
+	Name  string `json:"name"`
+	// Builtin is set if the installation has it for every space, which cannot change it.
+	Builtin bool `json:"builtin,omitempty"`
+	// Image is the address of the image that has the harness, by its digest.
+	Image     string           `json:"image"`
+	Resources SandboxResources `json:"resources"`
+	// Declared is set if a Sandbox resource declares it, which is then changed only
+	// through that.
+	Declared bool `json:"declared,omitempty"`
+	// CreatedAt and UpdatedAt are left out of a built-in one.
+	CreatedAt time.Time `json:"created_at,omitzero"`
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
+}
+
+// SandboxResources are what a sandbox may use of its worker.
+type SandboxResources struct {
+	Limits SandboxLimits `json:"limits"`
+}
+
+// SandboxLimits are quantities as Kubernetes writes them: "2" or "500m" for two and for
+// half a core, and "8Gi" or "512Mi" of memory.
+type SandboxLimits struct {
+	CPU    string `json:"cpu,omitempty"`
+	Memory string `json:"memory,omitempty"`
+}
+
+// SessionSandbox is what the sandbox of a session is made of.
+type SessionSandbox struct {
+	// Resources is the size that the session has of its own. A limit that it leaves out is
+	// that of the sandbox that its agent names.
+	Resources SandboxResources `json:"resources"`
+	// Current is what the sandbox is made of, or nil if the session has none, and BootedAt
+	// when it booted last: it can sleep since then, and go on from its memory. It is nil until
+	// the sandbox has booted as it is now.
+	Current  *MadeSandbox `json:"current,omitempty"`
+	BootedAt *time.Time   `json:"booted_at,omitempty"`
+	// Next is what it is made of once it restarts, or wakes with nothing in its memory that
+	// has to go on. It is nil if the space has no sandbox of the name that the agent gives,
+	// or may not have its image, and once the session has ended.
+	Next *MadeSandbox `json:"next,omitempty"`
+}
+
+// MadeSandbox is a sandbox of a space, by its name, and the size that a session has of it.
+type MadeSandbox struct {
+	Name      string           `json:"name"`
+	Resources SandboxResources `json:"resources"`
+}
+
+// Sandboxes is the response that lists the sandboxes that the agents of a space can name,
+// in the order of their names: those that the space defines, and the built-in ones that
+// have none of these names.
+type Sandboxes struct {
+	Sandboxes []Sandbox `json:"sandboxes"`
+}
+
+// Agent is an agent: a model with instructions and tools, and the sandbox that its
+// sessions run in. Clients talk to it over the A2A protocol at
+// /a2a/spaces/{space}/agents/{name}.
 type Agent struct {
 	// Space and Name are as for a provider.
 	Space string `json:"space"`
@@ -524,16 +574,16 @@ type Agent struct {
 	// DisplayName is what clients call the agent, if not its name.
 	DisplayName string `json:"display_name,omitempty"`
 	Description string `json:"description,omitempty"`
-	// Harness is the name of one of the installation's harnesses. It does
-	// not change.
-	Harness string `json:"harness"`
+	// Sandbox is the name of the sandbox that the agent's sessions run in. They get
+	// what it is by now, or another of the agent, the next time that they wake.
+	Sandbox string `json:"sandbox"`
 	// Instructions, if not empty, are given to the agent before every turn.
 	Instructions string `json:"instructions,omitempty"`
 	// Provider is the name of the model provider of the agent's model, and
 	// Model the provider's name for the model. McpServers are the names of the
 	// MCP servers that the agent uses. They are looked up in the agent's space as
-	// a turn begins, and the space may have none of a name: the turn fails
-	// without its provider, and goes on without a server.
+	// a turn begins, as is the sandbox, and the space may have none of a name: the
+	// turn fails without its sandbox or provider, and goes on without a server.
 	Provider   string   `json:"provider"`
 	Model      string   `json:"model"`
 	McpServers []string `json:"mcp_servers,omitempty"`
@@ -743,7 +793,8 @@ type Work struct {
 	State string `json:"state"`
 	// StopReason is why the harness says that a subagent or a response
 	// ended, such as "end_turn" or "cancelled". It is "out_of_memory" for any
-	// work that was lost because the sandbox ran out of memory.
+	// work that was lost because the sandbox ran out of memory, and "restarted"
+	// because someone restarted it.
 	StopReason string `json:"stop_reason,omitempty"`
 	// TurnID and TurnSeq are the turn that started the work, if it is known,
 	// or for a response the turn that it follows.
@@ -898,8 +949,8 @@ type WorkspaceMove struct {
 }
 
 // Deleted is the data of a deleted event of GET /v1/spaces/{space}/events:
-// the kind of what is gone, "space", "agent", "model_provider" or "mcp_server"
-// with its name, or "session" with its ID.
+// the kind of what is gone, "space", "agent", "model_provider", "mcp_server" or
+// "sandbox" with its name, or "session" with its ID.
 type Deleted struct {
 	Kind string `json:"kind"`
 	Name string `json:"name,omitempty"`
@@ -942,6 +993,8 @@ type Resources struct {
 		Used  uint64 `json:"used"`
 		Limit uint64 `json:"limit"`
 	} `json:"memory"`
+	// At is when the sandbox told it. One that has booted since uses something else.
+	At time.Time `json:"at"`
 }
 
 // SandboxEvent is the data of a sandbox event of GET
@@ -1187,9 +1240,10 @@ const (
 type Queued struct {
 	// WaitsFor is empty for a turn that is no longer queued.
 	WaitsFor string `json:"waits_for,omitempty"`
-	// Limit is how many sessions of one sender can be at work at once, and
-	// Sessions are the sender's that are, while the turn waits for one of
-	// them. Only the sender is told which.
+	// Limit is how many sessions of one sender can be at work at once, while
+	// the turn waits for one of them. Sessions are the sender's that are, also
+	// while it waits for a worker, if the sender has a limit. Only the sender
+	// is told which.
 	Limit    int             `json:"limit,omitempty"`
 	Sessions []ActiveSession `json:"sessions,omitempty"`
 }

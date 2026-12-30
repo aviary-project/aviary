@@ -1,6 +1,6 @@
 // Package tui is aviary tui: a terminal UI in which a person goes through
 // the spaces of an Aviary installation and what is in them, registers model
-// providers, MCP servers and agents, and talks to agents.
+// providers, MCP servers, sandboxes and agents, and talks to agents.
 package tui
 
 import (

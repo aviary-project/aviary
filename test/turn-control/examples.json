@@ -139,7 +139,8 @@
     {"status":409, "body":{"reason":"not_active"}},
     {"status":409, "body":{"reason":"cancel_unsupported"}},
     {"status":409, "body":{"reason":"replay_gap"}},
-    {"status":409, "body":{"reason":"replay_ahead"}}
+    {"status":409, "body":{"reason":"replay_ahead"}},
+    {"status":409, "body":{"reason":"unfit_image","message":"the sandbox's image runs as root"}}
   ],
   "history": [
     {"name":"started", "data":"{\"harness_session_id\":\"s-1\"}",

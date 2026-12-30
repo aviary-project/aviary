@@ -89,6 +89,9 @@ type chatScreen struct {
 	// cancelling is the turn of another person that the screen asks whether
 	// to cancel.
 	cancelling *turnBlock
+	// restarting is set while the screen asks whether to end the background work with a
+	// restart of the sandbox.
+	restarting bool
 	// sticky reports that the conversation shows its bottom as it changes,
 	// and unseen that it changed below what is shown while it did not.
 	sticky bool
@@ -455,6 +458,13 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return told("Kept the turn.")
 	}
+	if s.restarting {
+		s.restarting = false
+		if shortcut(msg) == "y" {
+			return s.restartSandbox()
+		}
+		return told("Kept the sandbox.")
+	}
 	if choices := s.choices(); len(choices) > 0 {
 		switch shortcut(msg) {
 		case "esc":
@@ -640,6 +650,8 @@ var commands = []command{
 	{"/help", "show the keys", ""},
 	{"/id", "show and copy the session's ID", ""},
 	{"/mcp", "change the session's MCP servers", ""},
+	{"/resize", "change the size of the session's sandbox", ""},
+	{"/restart", "restart the session's sandbox", ""},
 	{"/shell", "open a shell in the session's sandbox", ""},
 	{"/usage", "show the session's token usage", ""},
 	{"/title", "retitle the session: /title <text>", " "},
@@ -668,12 +680,13 @@ func (s *chatScreen) run(text string) (tea.Cmd, bool) {
 	switch {
 	case name == "/title" && !s.acts():
 		return told("Refused: only the session's owner can rename it."), true
+	case name == "/restart" && arg == "":
+		return s.restart(), true
+	case name == "/resize" && arg == "":
+		return s.size(), true
 	case name == "/shell" && arg == "":
-		switch {
-		case !s.acts():
-			return told("Refused: only the session's owner can open a shell in its sandbox."), true
-		case s.session.ID == "":
-			return told("The first message begins the session: then it has a sandbox."), true
+		if why := s.barred("open a shell in"); why != nil {
+			return why, true
 		}
 		opened := &sandboxShell{ctx: s.ctx, api: s.env.api, session: s.session.ID}
 		return tea.Exec(opened, func(err error) tea.Msg {
@@ -1229,6 +1242,9 @@ func (s *chatScreen) cancels() string {
 func (s *chatScreen) hints() []hint {
 	if s.cancelling != nil {
 		return []hint{{"y", "cancel it"}, {"any other key", "keep"}}
+	}
+	if s.restarting {
+		return []hint{{"y", "restart it"}, {"any other key", "keep"}}
 	}
 	esc := hint{"esc", "back"}
 	if len(s.choices()) > 0 {

@@ -68,19 +68,31 @@ func (s supervisor) provider(name string) store.Provider {
 	return storetest.Put(s.t, s.Store, store.LockedSpace.PutProvider, store.Provider{Space: s.space, Name: name, URL: "https://" + name + ".example.com/v1"})
 }
 
-// agentOf returns a new agent of the harness.
-func (s supervisor) agentOf(harness string) store.Agent {
+// agentOf returns a new agent in the sandbox.
+func (s supervisor) agentOf(sandbox string) store.Agent {
 	s.t.Helper()
 	return storetest.Put(s.t, s.Store, store.LockedSpace.PutAgent, store.Agent{
-		Space: s.space, Name: "agent-" + strings.ToLower(rand.Text()), Harness: harness, Provider: "models", Model: "a-model",
+		Space: s.space, Name: "agent-" + strings.ToLower(rand.Text()), Sandbox: sandbox, Provider: "models", Model: "a-model",
 	})
 }
 
-// begin returns a new session of a new agent of the harness, with its first
+// elsewhere has another space define sandboxes of the names, which agents of the tests' space
+// do not get.
+func elsewhere(t *testing.T, st *store.Store, names ...string) {
+	t.Helper()
+	another := storetest.Space(t, st, "another")
+	for _, name := range names {
+		storetest.Put(t, st, store.LockedSpace.PutSandbox, store.Sandbox{Space: another.ID, Definition: store.Definition{
+			Name: name, Image: "another@sha256:0123", Size: store.Size{CPU: 1, Memory: 1},
+		}})
+	}
+}
+
+// begin returns a new session of a new agent in the sandbox, with its first
 // turn, which is queued.
-func (s supervisor) begin(harness string) (uuid.UUID, store.Turn) {
+func (s supervisor) begin(sandbox string) (uuid.UUID, store.Turn) {
 	s.t.Helper()
-	session, turn, _, err := s.CreateSession(ctx, s.agentOf(harness).ID, uuid.New(), nil, 0, nil, store.Admin.ID)
+	session, turn, _, err := s.CreateSession(ctx, s.agentOf(sandbox).ID, uuid.New(), nil, 0, nil, store.Admin.ID)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -212,10 +224,10 @@ func (s supervisor) end(id uuid.UUID, outcome store.Outcome) store.Turn {
 func (s supervisor) sandbox(session uuid.UUID, name, state string) {
 	s.t.Helper()
 	uid := uuid.NewString()
-	if set, err := s.SetSandbox(ctx, session, name, uid); err != nil || !set {
+	if set, err := s.SetSandbox(ctx, session, name, uid, store.MadeOf{Name: "opencode"}); err != nil || !set {
 		s.t.Fatalf("SetSandbox = %t, %v", set, err)
 	}
-	if err := s.SetSandboxState(ctx, session, uid, 1, state); err != nil {
+	if err := s.SetSandboxState(ctx, session, uid, 1, state, ""); err != nil {
 		s.t.Fatal(err)
 	}
 }

@@ -122,16 +122,21 @@ async fn a_command_tells_its_outputs_and_how_it_ended() {
         finished(&mut socket).await.status,
         json!({"metadata": {}, "status": "Success"})
     );
-    // A command that does not start says why.
-    let mut socket = open(&running, "command=/nowhere/command").await;
-    let failed = finished(&mut socket).await.status;
-    assert_eq!(failed["reason"], "InternalError");
-    assert!(
-        failed["message"]
-            .as_str()
-            .unwrap()
-            .contains("/nowhere/command")
-    );
+    // A command that does not start says why, as none does in an image that is
+    // not fit, which leaves the home as it is.
+    let refused = async |running: &Session, command: &str, why: &str| {
+        let mut socket = open(running, &format!("command={command}")).await;
+        let failed = finished(&mut socket).await.status;
+        assert_eq!(failed["reason"], "InternalError");
+        assert!(failed["message"].as_str().unwrap().contains(why));
+    };
+    refused(&running, "/nowhere/command", "/nowhere/command").await;
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env_remove("AVIARY_HARNESS_COMMAND");
+    let running = start(command).await;
+    refused(&running, "true", "no harness image").await;
+    assert!(!home.path().join(".aviary").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

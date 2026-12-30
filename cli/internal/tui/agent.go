@@ -20,12 +20,11 @@ const sessionsShown = 50
 // agentScreen is an agent: what it is, and its sessions, to continue one or
 // begin another.
 type agentScreen struct {
-	env       *env
-	space     v1.Space
-	agent     v1.Agent
-	held      held
-	harnesses []string
-	sessions  []v1.Session
+	env      *env
+	space    v1.Space
+	agent    v1.Agent
+	held     held
+	sessions []v1.Session
 	// shown are the sessions in the list: those that have not ended, or all
 	// of them with ended.
 	shown []v1.Session
@@ -64,9 +63,9 @@ type endedMsg struct {
 	err    error
 }
 
-func newAgentScreen(e *env, space v1.Space, agent v1.Agent, h held, harnesses []string) *agentScreen {
+func newAgentScreen(e *env, space v1.Space, agent v1.Agent, h held) *agentScreen {
 	// The sessions are filtered by their titles.
-	return &agentScreen{env: e, space: space, agent: agent, held: h, harnesses: harnesses, list: list{by: 1}}
+	return &agentScreen{env: e, space: space, agent: agent, held: h, list: list{by: 1}}
 }
 
 func (s *agentScreen) title() string { return called(s.agent) }
@@ -193,7 +192,7 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 			if why := agentsKind.refusal(s.env.me, s.space, s.agent.Declared); why != "" {
 				return refuse(why)
 			}
-			return push(agentForm(s.env, s.space, s.held, s.harnesses, &s.agent, nil))
+			return push(agentForm(s.env, s.space, s.held, &s.agent, nil))
 		case "r":
 			return s.load()
 		}
@@ -376,7 +375,7 @@ func (s *agentScreen) hero(width int) []string {
 	if a.Description != "" {
 		lines = append(lines, " "+mutedStyle.Render(cut(a.Description, width-2)))
 	}
-	model := a.Harness + mutedStyle.Render(" · ") + s.held.modelOf(a)
+	model := s.held.sandboxOf(a) + mutedStyle.Render(" · ") + s.held.modelOf(a)
 	if len(a.McpServers) > 0 {
 		model += mutedStyle.Render(" · MCP: ") + strings.Join(s.held.serversOf(a), ", ")
 	}

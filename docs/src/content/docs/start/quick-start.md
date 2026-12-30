@@ -55,15 +55,15 @@ A model server on your machine works too, at its usual address:
 .out/aviary providers create local --url http://localhost:11434/v1
 ```
 
-Describe the agent: a harness, a model of the provider, and its
-instructions.
+Describe the agent: a model of the provider, its instructions, and the sandbox
+that it runs in, which has its harness.
 
 ```bash
-.out/aviary harnesses list
+.out/aviary sandboxes list
 ```
 
 ```bash
-.out/aviary agents create helper --harness opencode --provider models --model gpt-5.2 --instructions "Answer briefly."
+.out/aviary agents create helper --sandbox opencode --provider models --model gpt-5.2 --instructions "Answer briefly."
 ```
 
 ## Talk to it

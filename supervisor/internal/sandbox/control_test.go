@@ -225,7 +225,7 @@ func TestControlRejections(t *testing.T) {
 	reasons := []Rejection{
 		InvalidRequest, ExecutionMissing, SessionMismatch, StaleTurn, TurnConflict, StaleControl,
 		AdoptRequired, ExecutionMismatch, InputConflict, Busy, ExecutionAborted, NotActive,
-		CancelUnsupported, ReplayGap, ReplayAhead,
+		CancelUnsupported, ReplayGap, ReplayAhead, UnfitImage,
 	}
 	if len(reasons) != len(cases.Rejections) {
 		t.Fatal("rejection examples are incomplete")
@@ -239,6 +239,9 @@ func TestControlRejections(t *testing.T) {
 		if reasons[i] == Busy && (refusal.Current == nil || refusal.Current.Owner.TurnSeq != 6 || strings.Contains(err.Error(), refusal.Current.ExecutionID.String())) {
 			t.Errorf("busy did not preserve the target privately")
 		}
+		if reasons[i] == UnfitImage && err.Error() != "the sandbox's image runs as root" {
+			t.Errorf("an unfit image says %q", err)
+		}
 		if err := readRejection(500, example.Body); !errors.Is(err, errInvalidControl) {
 			t.Errorf("accepted mismatched status for %s", reasons[i])
 		}
@@ -248,7 +251,7 @@ func TestControlRejections(t *testing.T) {
 		body   string
 	}{
 		{404, "404 page not found"}, {404, `{}`}, {409, `{"reason":"future"}`}, {409, `{"reason":"busy"}`},
-		{409, `{"reason":"busy","current":{}}`}, {404, `{"reason":"execution_missing","message":"unexpected"}`},
+		{409, `{"reason":"busy","current":{}}`}, {409, `{"reason":"unfit_image"}`}, {404, `{"reason":"execution_missing","message":"unexpected"}`},
 		{404, `{"reason":"stale_turn","reason":"execution_missing"}`},
 	} {
 		if err := readRejection(bad.status, []byte(bad.body)); !errors.Is(err, errInvalidControl) {

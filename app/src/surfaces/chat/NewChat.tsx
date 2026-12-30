@@ -297,7 +297,7 @@ function Environment({ agent, space }: { agent: Agent; space: string }) {
         aria-label="Agent configuration"
       >
         <span>
-          {agent.harness} · {agent.model}
+          {agent.sandbox} · {agent.model}
         </span>
         <Icon glyph={ChevronDown} size={14} />
       </Popover.Trigger>
@@ -306,8 +306,8 @@ function Environment({ agent, space }: { agent: Agent; space: string }) {
           <Popover.Popup className={styles.config}>
             <Popover.Title>{displayName(agent)}</Popover.Title>
             <dl>
-              <dt>Harness</dt>
-              <dd>{agent.harness}</dd>
+              <dt>Sandbox</dt>
+              <dd>{agent.sandbox}</dd>
               <dt>Model</dt>
               <dd>{agent.model}</dd>
               <dt>MCP servers</dt>

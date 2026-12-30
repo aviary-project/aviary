@@ -117,7 +117,7 @@ export function plumageOf(look = ""): Plumage | undefined {
   return Object.hasOwn(birds, bird) ? plumage(bird, Number(turned)) : undefined;
 }
 
-function hash(name: string): number {
+export function hash(name: string): number {
   let sum = 7;
   for (const letter of name)
     sum = (Math.imul(sum, 31) + letter.codePointAt(0)!) >>> 0;

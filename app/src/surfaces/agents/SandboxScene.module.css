@@ -1,0 +1,54 @@
+/* All stand on the edge of what is under the scene. The birds for which there is no room
+   beside the home are on a line far enough below that edge for none to be seen, as they
+   hop up either. */
+.scene {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 24px 5px;
+  height: calc(var(--size) + 16px);
+  padding: 16px 18px 0;
+  overflow: hidden;
+  background: var(--ground);
+  transition: background var(--slow) var(--ease);
+
+  /* The sky is darker then, down to the ground, and there is a moon. */
+  &[data-night] {
+    background:
+      radial-gradient(
+        circle at calc(100% - 19px) 19px,
+        light-dark(#fffdf4, #f3e9c8) 5px,
+        light-dark(rgb(255 253 244 / 34%), rgb(243 233 200 / 12%)) 5.75px 10px,
+        transparent 10.75px
+      ),
+      linear-gradient(
+        color-mix(in oklab, var(--ground), light-dark(#8fa3c9, #15213f) 52%),
+        color-mix(in oklab, var(--ground), light-dark(#8fa3c9, #15213f) 12%)
+      );
+  }
+
+  /* A home rises as it becomes another, and a bird comes down beside it. */
+  & > svg:first-child {
+    transform-origin: 50% 100%;
+    animation: rises 460ms var(--spring);
+  }
+
+  & > svg + svg {
+    animation: comes 460ms var(--spring);
+  }
+}
+
+@keyframes rises {
+  from {
+    opacity: 0;
+    scale: 0.86;
+  }
+}
+
+@keyframes comes {
+  from {
+    opacity: 0;
+    translate: 0 -10px;
+  }
+}

@@ -334,6 +334,7 @@ func (a *api) tellChange(ctx context.Context, c change, in within) error {
 		return a.tellSpace(ctx, c.id)
 	}
 	var follow func(*watch) bool
+	ofSpace := func(watch *watch) bool { return watch.session != uuid.Nil && watch.space == space }
 	var err error
 	switch c.kind {
 	case store.KindAgent:
@@ -342,10 +343,14 @@ func (a *api) tellChange(ctx context.Context, c change, in within) error {
 		follow = func(watch *watch) bool { return watch.agent == c.id }
 	case store.KindProvider:
 		err = tellHeld(ctx, a, providers, c, space)
+	case store.KindSandbox:
+		err = tellHeld(ctx, a, sandboxes, c, space)
+		// The sandboxes of the space's sessions are to be what theirs are defined as.
+		follow = ofSpace
 	case store.KindMcpServer:
 		err = tellHeld(ctx, a, mcpServers, c, space)
 		// The sessions of the space have those of its servers that are on in them.
-		follow = func(watch *watch) bool { return watch.session != uuid.Nil && watch.space == space }
+		follow = ofSpace
 	}
 	if err != nil || follow == nil {
 		return err
@@ -373,15 +378,17 @@ func tellHeld[T, S any](ctx context.Context, a *api, kind held[T, S], c change, 
 	}
 	var event told
 	one, err := kind.find(ctx, a.store, space, c.name)
-	switch {
+	switch builtin, found := kind.builtin(a, space, c.name); {
 	case err != nil:
-	case one == nil:
-		event, err = toldAs("deleted", v1.Deleted{Kind: c.kind, Name: c.name})
-	default:
+	case one != nil:
 		var shown []S
 		if shown, err = kind.shown(a, ctx, space, []T{*one}); err == nil {
 			event, err = toldAs(c.kind, shown[0])
 		}
+	case found:
+		event, err = toldAs(c.kind, builtin)
+	default:
+		event, err = toldAs("deleted", v1.Deleted{Kind: c.kind, Name: c.name})
 	}
 	if err != nil {
 		return err

@@ -1,6 +1,6 @@
 // Package store keeps the Supervisor's records in PostgreSQL: the model
-// providers, MCP servers and agents that callers register, the sessions of
-// the agents, the turns and their records, and the audit log. `make sqlc`
+// providers, MCP servers, sandboxes and agents that callers register, the
+// sessions of the agents, the turns and their records, and the audit log. `make sqlc`
 // generates internal/db from queries.sql. items.sql and sandboxes.sql stream rows
 // directly through pgx.
 package store
@@ -81,8 +81,8 @@ const (
 	TransportStdio = "stdio"
 )
 
-// Space holds agents, model providers and MCP servers. The sessions of its
-// agents have their sandboxes in its atespace.
+// Space holds agents, and the sandboxes, model providers and MCP servers that they name.
+// The sessions of its agents have their sandboxes in its atespace.
 type Space struct {
 	ID   uuid.UUID
 	Name string
@@ -318,12 +318,13 @@ type Agent struct {
 	// DisplayName is what clients call the agent, if not its name.
 	DisplayName string
 	Description string
-	Harness     string
 	// Instructions, if not empty, are given to the agent before every turn.
 	Instructions string
-	// Provider and Model are the agent's model: the name of a provider and the
-	// provider's name for the model. McpServers are the names of the MCP servers
-	// that the agent uses. The space may have none of a name.
+	// Sandbox is the name of the sandbox that the agent's sessions run in. Provider and
+	// Model are the agent's model: the name of a provider and the provider's name for the
+	// model. McpServers are the names of the MCP servers that the agent uses. The space
+	// may have none of a name.
+	Sandbox    string
 	Provider   string
 	Model      string
 	McpServers []string
@@ -484,6 +485,16 @@ const (
 	// FailureSandboxLost means that the session's sandbox was lost with the
 	// agent's files, or crashed and went back to its last snapshot.
 	FailureSandboxLost = "sandbox_lost"
+	// FailureSandbox means that the session's sandbox did not start in several
+	// attempts, or that no harness can run in its image. Its files are kept, and
+	// the next turn tries again.
+	FailureSandbox = "sandbox_failed"
+	// FailureUndefined means that the agent's space has no sandbox of the name that the
+	// agent gives.
+	FailureUndefined = "sandbox_undefined"
+	// FailureImageNotAllowed means that the image of the sandbox that the agent names is
+	// in none of the installation's registries, and the session does not have it already.
+	FailureImageNotAllowed = "image_not_allowed"
 	// FailureOutOfMemory means that the session's sandbox crashed at its
 	// memory limit and went back to its last snapshot. Background work that
 	// ran in it ends with the same reason.
@@ -507,10 +518,13 @@ const (
 	FailureNoProvider = "no_model_provider"
 )
 
+// StopRestarted is why background work ended whose sandbox was restarted.
+const StopRestarted = "restarted"
+
 // FailureReasons are the failure reasons.
 var FailureReasons = []string{
-	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureOutOfMemory,
-	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner, FailureHostNotAllowed, FailureNoProvider,
+	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureSandbox, FailureUndefined, FailureOutOfMemory,
+	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner, FailureHostNotAllowed, FailureImageNotAllowed, FailureNoProvider,
 }
 
 // Usage is the token usage of a turn as reported by its harness. Harnesses

@@ -54,6 +54,7 @@ func TestRequestsWithoutARole(t *testing.T) {
 	agent := s.agentAs(admin)
 	s.createAs(admin, "mcp-servers", `{"name": "tools", "transport": "http", "url": "https://tools.example.com/mcp"}`)
 	s.createAs(admin, "secret-stores", `{"name": "vault", "vault": {"address": "https://vault.example.com", "path": "team", "token": {"value": "a-token"}}}`)
+	s.createAs(admin, "sandboxes", sandboxOf(opencodeImage, "2", "4Gi", `"name": "large"`))
 	s.keyAs(admin, "bot", `{"role": "user"}`)
 
 	// Mia has a session with all that one can have.
@@ -80,11 +81,12 @@ func TestRequestsWithoutARole(t *testing.T) {
 		"{work}", work.Work[0].ID, "{approval}", work.Approvals[0].ID, "{token}", uuid.NewString(),
 	)
 	anyones := []string{
-		"GET /v1/auth", "GET /v1/me", "GET /v1/me/tokens", "POST /v1/me/tokens", "DELETE /v1/me/tokens/{name}", "GET /v1/harnesses", "GET /v1/spaces",
+		"GET /v1/auth", "GET /v1/me", "GET /v1/me/tokens", "POST /v1/me/tokens", "DELETE /v1/me/tokens/{name}", "GET /v1/spaces",
 	}
 	requests := registered(t, map[string][2]string{
 		"members": {"members", "groups/users"}, "keys": {"keys", "bot"}, "secretStores": {"secret-stores", "vault"},
-		"providers": {"model-providers", "models"}, "mcpServers": {"mcp-servers", "tools"}, "agents": {"agents", nameIn(agent)},
+		"providers": {"model-providers", "models"}, "mcpServers": {"mcp-servers", "tools"}, "sandboxes": {"sandboxes", "large"},
+		"agents": {"agents", nameIn(agent)},
 	})
 	if len(requests) < 70 {
 		t.Fatalf("found only %d requests in the code: %q", len(requests), requests)

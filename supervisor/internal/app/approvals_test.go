@@ -253,7 +253,7 @@ func TestAnswersAfterStreamExpiry(t *testing.T) {
 	}
 	defer response.Body.Close()
 	exposed, err := io.ReadAll(response.Body)
-	if err != nil || !strings.Contains(string(exposed), `aviary_approval_wait_seconds_count{harness="opencode",outcome="allow_once"} 1`+"\n") {
+	if err != nil || !strings.Contains(string(exposed), `aviary_approval_wait_seconds_count{outcome="allow_once"} 1`+"\n") {
 		t.Fatalf("expected one shared wait after retries and confirmations: %v", err)
 	}
 }

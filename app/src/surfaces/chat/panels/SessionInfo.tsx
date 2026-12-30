@@ -6,7 +6,6 @@ import {
   type Context,
   displayName,
   fresh,
-  type Resources,
   type Usage,
 } from "../../../client/api.ts";
 import { Panel } from "../../../shell/Panel.tsx";
@@ -18,10 +17,11 @@ import { Mark } from "../../../ui/Mark.tsx";
 import { amount, dayAndTime } from "../../../ui/when.ts";
 import { agentsQuery } from "../../agents/queries.ts";
 import { useCaller } from "../called.ts";
-import { useContext, useReadying, useResources } from "../events.ts";
+import { useContext } from "../events.ts";
 import { sessionQuery } from "../queries.ts";
-import { SandboxState } from "../SandboxState.tsx";
 import { Servers } from "../Servers.tsx";
+import { Meter } from "./Meter.tsx";
+import { SandboxInfo } from "./SandboxInfo.tsx";
 import styles from "./SessionInfo.module.css";
 
 // What the session is and what it takes: its agent, its sandbox, its
@@ -37,8 +37,6 @@ export function SessionInfo() {
   const { usage, last_turn: last } = session;
   const servers = session.mcp_servers ?? [];
   const context = useContext(id);
-  const readying = useReadying(id);
-  const resources = useResources(id);
   // Most of what a long session takes is read from the model's cache.
   const tokens = fresh(usage);
   const caller = useCaller(session.parent_session);
@@ -54,29 +52,13 @@ export function SessionInfo() {
             <Mark name={agent.name} />
             <span>
               <strong>{displayName(agent)}</strong>
-              <small>
-                {agent.harness} · {agent.model}
-              </small>
+              <small>{agent.model}</small>
             </span>
             <Icon glyph={ChevronRight} size={14} />
           </Link>
         )}
         <div className={styles.columns}>
-          <Section
-            name="session:sandbox"
-            title="Sandbox"
-            summary={<SandboxState session={session} readying={readying} />}
-          >
-            {resources &&
-              session.sandbox === "awake" &&
-              !readying &&
-              !session.ended_at && (
-                <InUse
-                  resources={resources}
-                  running={last !== undefined && !last.ended_at}
-                />
-              )}
-          </Section>
+          <SandboxInfo key={id} session={session} />
           {(usage || context) && (
             <Section
               name="session:usage"
@@ -237,74 +219,5 @@ function Tokens({ usage }: { usage: Usage }) {
           ),
       )}
     </>
-  );
-}
-
-function Meter({
-  label,
-  used,
-  limit,
-}: {
-  label: string;
-  used: number;
-  limit: number;
-}) {
-  const fraction = limit > 0 ? Math.min(1, Math.max(0, used / limit)) : 0;
-  return (
-    <div
-      className={styles.meter}
-      role="meter"
-      aria-label={label}
-      aria-valuenow={Math.round(fraction * 100)}
-      aria-valuemin={0}
-      aria-valuemax={100}
-      data-high={fraction >= 0.85 || undefined}
-    >
-      <span style={{ width: fraction * 100 + "%" }} />
-    </div>
-  );
-}
-
-const gibibyte = 1024 ** 3;
-
-// A number with at most so many digits after the point, and no zeros at
-// its end.
-const short = (value: number, digits: number) =>
-  String(Number(value.toFixed(digits)));
-
-// How much of the sandbox's CPU and memory is in use, as the server told
-// last: it tells while a turn runs. Between turns the CPU has no value, and
-// the memory stays as the last turn left it.
-function InUse({
-  resources: { cpu, memory },
-  running,
-}: {
-  resources: Resources;
-  running: boolean;
-}) {
-  const [unit, size, digits] =
-    memory.limit >= gibibyte
-      ? (["GiB", gibibyte, 1] as const)
-      : (["MiB", gibibyte / 1024, 0] as const);
-  return (
-    <div className={styles.resources} aria-label="Resources" role="group">
-      <h3>Resources</h3>
-      <dl className={styles.facts}>
-        <dt>CPU</dt>
-        <dd>
-          {running ? cpu.used.toFixed(2) : "—"} / {short(cpu.limit, 2)}{" "}
-          {cpu.limit === 1 ? "core" : "cores"}
-        </dd>
-        {running && (
-          <Meter label="CPU used" used={cpu.used} limit={cpu.limit} />
-        )}
-        <dt>Memory</dt>
-        <dd>
-          {(memory.used / size).toFixed(digits)} /{" "}
-          {short(memory.limit / size, digits)} {unit}
-        </dd>
-        <Meter label="Memory used" used={memory.used} limit={memory.limit} />
-      </dl>
-    </div>
   );
 }

@@ -196,6 +196,11 @@ func TestDelegationDepth(t *testing.T) {
 	}
 }
 
+// roomFor has the workers hold so many sandboxes, whatever their size.
+func roomFor(sandboxes int) func(store.Occupant, []store.Occupant) bool {
+	return func(_ store.Occupant, others []store.Occupant) bool { return len(others) < sandboxes }
+}
+
 // A call that waits is refused only if nothing would be left to free a place.
 func TestDelegationThatWaits(t *testing.T) {
 	t.Parallel()
@@ -210,7 +215,7 @@ func TestDelegationThatWaits(t *testing.T) {
 	// beside has two turns run, and the first begin a task in the queue.
 	beside := func(st supervisor, other, caller uuid.UUID, limits store.Limits) (store.FollowedTurn, store.FollowedTurn, store.Turn) {
 		first, second := st.running(other), st.running(caller)
-		task, err := delegate(st, first, limits.Places > 0, limits)
+		task, err := delegate(st, first, limits.Room != nil, limits)
 		if err != nil {
 			st.t.Fatal(err)
 		}
@@ -223,55 +228,55 @@ func TestDelegationThatWaits(t *testing.T) {
 		arrange func(supervisor) store.FollowedTurn
 		refused bool
 	}{
-		{"alone", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"alone", store.Limits{Room: roomFor(2), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			return st.running(st.sessionAs(st.person("alice")))
 		}, false},
-		{"one place of its own", store.Limits{Places: 2, PlacesPerSender: 1}, func(st supervisor) store.FollowedTurn {
+		{"one place of its own", store.Limits{Room: roomFor(2), PlacesPerSender: 1}, func(st supervisor) store.FollowedTurn {
 			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
-		{"one place in all", store.Limits{Places: 1}, func(st supervisor) store.FollowedTurn {
+		{"one place in all", store.Limits{Room: roomFor(1)}, func(st supervisor) store.FollowedTurn {
 			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
-		{"beside a turn that ends", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside a turn that ends", store.Limits{Room: roomFor(2), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			st.running(st.sessionAs(st.person("alice")))
 			return st.running(st.sessionAs(st.person("alice")))
 		}, false},
-		{"beside a turn that waits", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
-			caller, _, _ := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{Places: 3, PlacesPerSender: 2})
+		{"beside a turn that waits", store.Limits{Room: roomFor(3), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+			caller, _, _ := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{Room: roomFor(3), PlacesPerSender: 2})
 			return caller
 		}, true},
-		{"beside a turn that can be waiting", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside a turn that can be waiting", store.Limits{Room: roomFor(3), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			caller, _, _ := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{})
 			return caller
 		}, true},
-		{"beside a turn whose task has ended", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside a turn whose task has ended", store.Limits{Room: roomFor(3), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			caller, _, task := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{})
 			if _, _, err := st.CancelTurn(ctx, task.ID, st.person("alice")); err != nil {
 				st.t.Fatal(err)
 			}
 			return caller
 		}, false},
-		{"beside another sender who waits", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside another sender who waits", store.Limits{Room: roomFor(3), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			caller, _, _ := beside(st, st.sessionAs(st.person("bob")), st.sessionAs(st.person("alice")), store.Limits{})
 			return caller
 		}, false},
-		{"with all others waiting", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"with all others waiting", store.Limits{Room: roomFor(2), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			caller, _, _ := beside(st, st.sessionAs(st.person("bob")), st.sessionAs(st.person("alice")), store.Limits{})
 			return caller
 		}, true},
-		{"without sign-in", store.Limits{Places: 2}, func(st supervisor) store.FollowedTurn {
-			caller, _, _ := beside(st, st.session(), st.session(), store.Limits{Places: 2})
+		{"without sign-in", store.Limits{Room: roomFor(2)}, func(st supervisor) store.FollowedTurn {
+			caller, _, _ := beside(st, st.session(), st.session(), store.Limits{Room: roomFor(2)})
 			return caller
 		}, true},
-		{"beside background work", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside background work", store.Limits{Room: roomFor(3), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			st.worksOn(st.sessionAs(st.person("alice")))
 			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
-		{"beside someone's background work", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside someone's background work", store.Limits{Room: roomFor(2), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			st.worksOn(st.sessionAs(st.person("bob")))
 			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
-		{"beside a terminal", store.Limits{Places: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside a terminal", store.Limits{Room: roomFor(2)}, func(st supervisor) store.FollowedTurn {
 			open := st.sessionAs(st.person("bob"))
 			st.sandbox(open, "terminal", store.SandboxAwake)
 			session, err := st.Session(ctx, open)
@@ -283,12 +288,12 @@ func TestDelegationThatWaits(t *testing.T) {
 			}
 			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
-		{"beside a turn whose stop is unconfirmed", store.Limits{Places: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside a turn whose stop is unconfirmed", store.Limits{Room: roomFor(2)}, func(st supervisor) store.FollowedTurn {
 			stuck := st.running(st.sessionAs(st.person("bob")))
 			storetest.Exec(st.t, st.database, "update turns set failure_reason = 'timed_out', control_deadline = now() - interval '1 second', stop_control_seq = 1 where id = $1", stuck.ID)
 			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
-		{"beside a turn that waits asleep", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside a turn that waits asleep", store.Limits{Room: roomFor(2), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			caller, waits, _ := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{})
 			storetest.Exec(st.t, st.database, "update sessions set sandbox_state = 'asleep' where id = $1", waits.SessionID)
 			return caller
@@ -317,7 +322,7 @@ func TestDelegationThatWaits(t *testing.T) {
 // although nothing else is left, unless what runs there is held up itself.
 func TestDelegationToSessionWithPlace(t *testing.T) {
 	t.Parallel()
-	limits := store.Limits{Places: 10, PlacesPerSender: 2}
+	limits := store.Limits{Room: roomFor(10), PlacesPerSender: 2}
 	for _, c := range []struct {
 		name string
 		// arrange takes a place for the target.
@@ -365,7 +370,7 @@ func TestDelegationToSessionWithPlace(t *testing.T) {
 			if c.starts != (err == nil) || !c.starts && !errors.Is(err, store.ErrDeadlock) {
 				t.Fatalf("a call that waits: %v, want it taken: %t", err, c.starts)
 			}
-			next, err := st.NextTurns(ctx, 10, limits.PlacesPerSender, limits.PlacesPerSender)
+			next, err := st.NextTurns(ctx, 10, limits.PlacesPerSender)
 			if err != nil || c.now != (len(next) == 1 && next[0].TurnID == task.ID) {
 				t.Fatalf("%+v can be dispatched, %v, want the task: %t", next, err, c.now)
 			}
@@ -388,9 +393,9 @@ func TestConcurrentDelegationsThatWait(t *testing.T) {
 		limits store.Limits
 		people int
 	}{
-		"one person":   {store.Limits{Places: 20, PlacesPerSender: places}, 1},
-		"six of them":  {store.Limits{Places: places, PlacesPerSender: 10}, places},
-		"no one known": {store.Limits{Places: places}, 0},
+		"one person":   {store.Limits{Room: roomFor(20), PlacesPerSender: places}, 1},
+		"six of them":  {store.Limits{Room: roomFor(places), PlacesPerSender: 10}, places},
+		"no one known": {store.Limits{Room: roomFor(places)}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -507,7 +512,7 @@ func TestTurnsOfASessionTakeTurns(t *testing.T) {
 	second, third := st.queue(session), st.queue(session)
 	next := func() []uuid.UUID {
 		t.Helper()
-		queued, err := st.NextTurns(ctx, 10, 0, 0)
+		queued, err := st.NextTurns(ctx, 10, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -535,7 +540,7 @@ func TestTurnsOfASessionTakeTurns(t *testing.T) {
 		t.Errorf("NextTurns while the first turn runs = %v, want none", ids)
 	}
 	ended := st.end(first.ID, store.Outcome{StopReason: "end_turn"})
-	if queued, err := st.NextTurns(ctx, 1, 0, 0); err != nil || len(queued) != 1 || !queued[0].QueuedSince.Equal(*ended.EndedAt) {
+	if queued, err := st.NextTurns(ctx, 1, 0); err != nil || len(queued) != 1 || !queued[0].QueuedSince.Equal(*ended.EndedAt) {
 		t.Errorf("next turn must wait from the end of the first: %+v, %v", queued, err)
 	}
 	if ids := next(); !slices.Equal(ids, []uuid.UUID{third.ID}) {
@@ -588,21 +593,25 @@ func TestNextTurns(t *testing.T) {
 	first, _ := st.begin("codex")
 	st.sandbox(first, "one", store.SandboxAwake)
 	second, _ := st.begin("opencode")
-	next, err := st.NextTurns(ctx, 10, 0, 0)
+	// The space has only one of the sandboxes that their agents name.
+	codex := store.Definition{Name: "codex", Image: "codex@sha256:0123", Size: store.Size{CPU: 2000, Memory: 4 << 30}}
+	storetest.Put(t, st.Store, store.LockedSpace.PutSandbox, store.Sandbox{Space: st.space, Definition: codex})
+	elsewhere(t, st.Store, "codex", "opencode")
+	next, err := st.NextTurns(ctx, 10, 0)
 	if err != nil || len(next) != 2 {
 		t.Fatalf("NextTurns = %+v, %v, want the two queued turns", next, err)
 	}
-	if next[0].SessionID != first || next[0].Harness != "codex" || next[0].Sandbox != "one" ||
+	if next[0].SessionID != first || next[0].Defined != codex || next[0].Sandbox != "one" ||
 		next[0].SandboxState != store.SandboxAwake || next[0].QueuedSince.IsZero() {
 		t.Errorf("the oldest = %+v, want the first session's, with its sandbox", next[0])
 	}
-	if next[1].SessionID != second || next[1].Harness != "opencode" || next[1].Sandbox != "" || next[1].SandboxState != "" {
+	if next[1].SessionID != second || next[1].Defined != (store.Definition{Name: "opencode"}) || next[1].Sandbox != "" || next[1].SandboxState != "" {
 		t.Errorf("the next = %+v, want the second session's, without a sandbox", next[1])
 	}
 	third, _ := st.begin("codex")
 	st.sandbox(third, "three", store.SandboxAwake)
 	st.begin("opencode")
-	limited, err := st.NextTurns(ctx, 1, 0, 0)
+	limited, err := st.NextTurns(ctx, 1, 0)
 	if err != nil || len(limited) != 2 || limited[0].SessionID != first || limited[1].SessionID != second {
 		t.Errorf("NextTurns = %+v, %v, want the oldest of each group", limited, err)
 	}
@@ -650,7 +659,7 @@ func TestFollowTurn(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{
-		Space: st.space, Name: "agent", Harness: "codex", Instructions: "Be brief.", Provider: "models", Model: "a-model",
+		Space: st.space, Name: "agent", Sandbox: "codex", Instructions: "Be brief.", Provider: "models", Model: "a-model",
 	})
 	message := json.RawMessage(`{"messageId": "m-1", "parts": [{"text": "hello,\nagent"}], "role": "ROLE_USER"}`)
 	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), message, 0, nil, store.Admin.ID)
@@ -667,7 +676,6 @@ func TestFollowTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	if followed.ID != turn.ID || followed.State != store.TurnDispatching || followed.AgentID != agent.ID ||
-		followed.Harness != "codex" ||
 		followed.Sandbox != "one" || followed.SandboxState != store.SandboxAwake || followed.Dispatched < 0 {
 		t.Errorf("followed = %+v", followed)
 	}
@@ -866,12 +874,6 @@ func TestStartTurn(t *testing.T) {
 	}
 	if _, _, err := st.another().StartTurnRecord(ctx, st.writer, turn.Checkpoint, progress(1, 1, nil), nil); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("repeated readiness: %v", err)
-	}
-	if harness, err := st.TurnHarness(ctx, turn.ID); err != nil || harness != "opencode" {
-		t.Errorf("TurnHarness = %q, %v", harness, err)
-	}
-	if _, err := st.TurnHarness(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("TurnHarness of none: %v, want ErrNotFound", err)
 	}
 }
 
@@ -1265,7 +1267,7 @@ func TestUnfinishedTurns(t *testing.T) {
 		t.Fatalf("UnfinishedTurns = %+v, %v, want three", unfinished, err)
 	}
 	slices.SortFunc(unfinished, func(a, b store.UnfinishedTurn) int { return len(a.State) - len(b.State) })
-	if got := unfinished[0]; got.State != store.TurnQueued || got.Harness != "codex" || got.Started || got.Waiting {
+	if got := unfinished[0]; got.State != store.TurnQueued || got.Started || got.Waiting {
 		t.Errorf("the queued turn = %+v", got)
 	}
 	if got := unfinished[1]; got.State != store.TurnRunning || !got.Started || !got.Waiting {
@@ -1298,7 +1300,7 @@ func TestOrigins(t *testing.T) {
 		storetest.Put(t, st.Store, store.LockedSpace.PutMcpServer, store.McpServer{Space: st.space, Name: name, Transport: store.TransportHTTP, URL: "https://" + name + ".example.com"})
 	}
 	agent := storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{
-		Space: st.space, Name: "agent", Harness: "opencode", Provider: "models", Model: "a-model", McpServers: []string{"used"},
+		Space: st.space, Name: "agent", Sandbox: "opencode", Provider: "models", Model: "a-model", McpServers: []string{"used"},
 	})
 	alone := st.running(st.session())
 	if origin, _, err := st.SandboxOrigin(ctx, alone.SessionID); err != nil || origin.TurnID != alone.ID || origin.Owner != store.Admin.ID || origin.Identity != (store.Identity{}) {

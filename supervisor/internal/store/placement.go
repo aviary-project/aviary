@@ -14,11 +14,11 @@ import (
 // ErrWorkerLimit means the sender's sandboxes hold as many places as they may.
 var ErrWorkerLimit = errors.New("sender has no more worker places")
 
-// PlacesOf returns how many places the sessions of the limited sender may hold at once, if
-// those of anyone may hold as many, and nobody's more than the most: any number if that is
-// zero, unless the sender is a key that has a number of its own.
-func (s *Store) PlacesOf(ctx context.Context, sender uuid.UUID, anyones, most int) (int, error) {
-	places, err := s.queries.PlacesOf(ctx, db.PlacesOfParams{PrincipalID: sender, Anyones: int32(anyones), Most: int32(most)})
+// PlacesOf returns how many places the sessions of the limited sender may hold at once:
+// as many as anyone's, or any number if that is zero, unless the sender is a key that has a
+// number of its own.
+func (s *Store) PlacesOf(ctx context.Context, sender uuid.UUID, anyones int) (int, error) {
+	places, err := s.queries.PlacesOf(ctx, db.PlacesOfParams{PrincipalID: sender, Anyones: int32(anyones)})
 	return int(places), err
 }
 

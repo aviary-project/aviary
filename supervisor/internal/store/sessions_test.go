@@ -772,7 +772,7 @@ func TestLateSandboxCleanupRespectsAdoption(t *testing.T) {
 		}
 	}
 	queue("adopted")
-	if ok, err := st.SetSandbox(ctx, id, "actor", "adopted"); err != nil || !ok {
+	if ok, err := st.SetSandbox(ctx, id, "actor", "adopted", store.MadeOf{}); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if _, err := st.EndSession(ctx, id, ""); err != nil {
@@ -957,16 +957,16 @@ func TestSandboxes(t *testing.T) {
 	st := open(t)
 	session := st.session()
 	// SetSandbox changes the sandbox only from what the caller read.
-	if set, err := st.SetSandbox(ctx, session, "one", "uid-1"); err != nil || !set {
+	if set, err := st.SetSandbox(ctx, session, "one", "uid-1", store.MadeOf{}); err != nil || !set {
 		t.Fatalf("SetSandbox = %t, %v", set, err)
 	}
-	if set, err := st.SetSandbox(ctx, session, "two", "uid-2"); err != nil || set {
+	if set, err := st.SetSandbox(ctx, session, "two", "uid-2", store.MadeOf{}); err != nil || set {
 		t.Errorf("SetSandbox from a sandbox that the session does not have = %t, %v, want no change", set, err)
 	}
 	if kept, err := st.Session(ctx, session); err != nil || kept.Sandbox != "one" || kept.SandboxState != store.SandboxAsleep {
 		t.Errorf("Session = %+v, %v, want the sandbox one, asleep", kept, err)
 	}
-	if err := st.SetSandboxState(ctx, session, "uid-1", 1, store.SandboxAwake); err != nil {
+	if err := st.SetSandboxState(ctx, session, "uid-1", 1, store.SandboxAwake, ""); err != nil {
 		t.Fatal(err)
 	}
 	// The state of a sandbox that the session no longer has is not recorded.
@@ -1015,6 +1015,126 @@ func TestSandboxes(t *testing.T) {
 	}
 }
 
+// A sandbox is made of what its agent named as it woke last. What goes on in its memory is
+// the turn that its runner has, as long as that has not ended, and background work.
+// What only waits for the sandbox is not there yet.
+func TestSandboxMade(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	elsewhere(t, st.Store, "opencode")
+	of := store.MadeOf{Name: "opencode", Size: store.Size{CPU: 1000, Memory: 1 << 30}}
+	defined := store.Definition{Name: "opencode"}
+	check := func(when string, session uuid.UUID, goesOn bool) {
+		t.Helper()
+		want := store.SandboxMade{MadeOf: of, Defined: defined, GoesOn: goesOn}
+		if made, err := st.SandboxMade(ctx, session); err != nil || made != want {
+			t.Errorf("%s: %+v, %v, want %+v", when, made, err, want)
+		}
+	}
+	session := st.session()
+	if set, err := st.SetSandbox(ctx, session, "one", "uid-1", of); err != nil || !set {
+		t.Fatal(set, err)
+	}
+	check("without turns or a definition", session, false)
+	defined.Image, defined.Size = "opencode@sha256:0123", store.Size{CPU: 2000, Memory: 4 << 30}
+	storetest.Put(t, st.Store, store.LockedSpace.PutSandbox, store.Sandbox{Space: st.space, Definition: defined})
+	check("once it is defined", session, false)
+	st.queue(session)
+	check("with a turn in the queue", session, false)
+	turn := st.dispatch().TurnID
+	check("with a turn that no runner has", session, false)
+	st.authorize(turn)
+	check("with a turn that its runner has", session, true)
+	storetest.Exec(t, st.database, "update turns set failure_reason = 'timed_out', control_deadline = now() - interval '1 second', stop_control_seq = 1 where id = $1", turn)
+	check("with one whose stop is unconfirmed", session, true)
+	st.end(turn, store.Outcome{Failure: store.Failure{Reason: store.FailureTimedOut}})
+	check("once it has ended", session, false)
+
+	of = store.MadeOf{Name: "opencode-large", Size: store.Size{CPU: 4000, Memory: 8 << 30}}
+	if err := st.SetSandboxMade(ctx, session, "uid-1", of); err != nil {
+		t.Fatal(err)
+	}
+	check("made of another", session, false)
+	if err := st.SetSandboxMade(ctx, session, "uid-of-a-former-one", store.MadeOf{Name: "former"}); err != nil {
+		t.Fatal(err)
+	}
+	check("whose former sandbox was made of another", session, false)
+	if cleared, err := st.ClearSandbox(ctx, session, "one", "uid-1"); err != nil || !cleared {
+		t.Fatal(cleared, err)
+	}
+	of = store.MadeOf{}
+	check("without a sandbox", session, false)
+
+	working := st.session()
+	st.worksOn(working)
+	of.Name = "opencode"
+	check("with background work", working, true)
+	if _, err := st.SandboxMade(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("of none: %v, want ErrNotFound", err)
+	}
+}
+
+// What the awake sandboxes take is told by agent, by worker and by what they were made of,
+// which can be another than what the agent names by now.
+func TestAwakeSandboxes(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	space, err := st.Space(ctx, st.space)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const gib = 1 << 30
+	awake := func(agent store.Agent, of, worker string, size store.Size) uuid.UUID {
+		t.Helper()
+		session := st.sessionOf(agent.ID)
+		uid := uuid.NewString()
+		if set, err := st.SetSandbox(ctx, session, uid, uid, store.MadeOf{Name: of, Size: size}); err != nil || !set {
+			t.Fatal(set, err)
+		}
+		if err := st.SetSandboxState(ctx, session, uid, 1, store.SandboxAwake, worker); err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	coder, writer := st.agentOf("codex"), st.agentOf("opencode")
+	awake(coder, "codex", "worker-a", store.Size{CPU: 1000, Memory: gib})
+	awake(coder, "codex", "worker-a", store.Size{CPU: 2500, Memory: 4 * gib})
+	awake(coder, "codex", "worker-b", store.Size{CPU: 1000, Memory: gib})
+	former := awake(writer, "former", "worker-a", store.Size{CPU: 500, Memory: 2 * gib})
+	// One that sleeps, and one whose session has ended.
+	st.sandbox(st.sessionOf(writer.ID), "asleep", store.SandboxAsleep)
+	if _, err := st.EndSession(ctx, awake(writer, "opencode", "worker-b", store.Size{CPU: 1000, Memory: gib}), ""); err != nil {
+		t.Fatal(err)
+	}
+	named := func(name string) store.SandboxName { return store.SandboxName{Space: space.Name, Name: name} }
+	got, err := st.AwakeSandboxes(ctx)
+	want := []store.AwakeSandboxes{
+		{SandboxName: named("codex"), Agent: coder.Name, Worker: "worker-a", Count: 2, Size: store.Size{CPU: 3500, Memory: 5 * gib}},
+		{SandboxName: named("codex"), Agent: coder.Name, Worker: "worker-b", Count: 1, Size: store.Size{CPU: 1000, Memory: gib}},
+		{SandboxName: named("former"), Agent: writer.Name, Worker: "worker-a", Count: 1, Size: store.Size{CPU: 500, Memory: 2 * gib}},
+	}
+	slices.SortFunc(got, func(a, b store.AwakeSandboxes) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Worker, b.Worker))
+	})
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("AwakeSandboxes = %+v, %v, want %+v", got, err, want)
+	}
+
+	names, err := st.SandboxNames(ctx)
+	slices.SortFunc(names, func(a, b store.SandboxName) int { return cmp.Compare(a.Name, b.Name) })
+	if want := []store.SandboxName{named("codex"), named("former"), named("opencode")}; err != nil || !slices.Equal(names, want) {
+		t.Errorf("SandboxNames = %+v, %v, want %+v", names, err, want)
+	}
+	for session, want := range map[uuid.UUID]string{former: "former", st.sessionOf(writer.ID): "opencode"} {
+		if name, err := st.SandboxNameOf(ctx, session); err != nil || name != named(want) {
+			t.Errorf("SandboxNameOf = %+v, %v, want %s", name, err, want)
+		}
+	}
+	if _, err := st.SandboxNameOf(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("SandboxNameOf none: %v, want ErrNotFound", err)
+	}
+}
+
 func TestSandboxObservationOrder(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -1026,7 +1146,7 @@ func TestSandboxObservationOrder(t *testing.T) {
 	}
 	save := func(uid string, version int64, state string) {
 		t.Helper()
-		if err := st.SetSandboxState(ctx, id, uid, version, state); err != nil {
+		if err := st.SetSandboxState(ctx, id, uid, version, state, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1050,7 +1170,7 @@ func TestSandboxObservationOrder(t *testing.T) {
 	if ok, err := st.ClearSandbox(ctx, id, "same", uid); err != nil || !ok {
 		t.Fatalf("clear: %t %v", ok, err)
 	}
-	if ok, err := st.SetSandbox(ctx, id, "same", "new"); err != nil || !ok {
+	if ok, err := st.SetSandbox(ctx, id, "same", "new", store.MadeOf{}); err != nil || !ok {
 		t.Fatalf("replace: %t %v", ok, err)
 	}
 	save("new", 1, store.SandboxAwake)
@@ -1091,6 +1211,9 @@ func TestSandboxSleepReservation(t *testing.T) {
 	if until, err := other.BeginSandboxSleep(ctx, id, uid, time.Minute); err != nil || !until.IsZero() {
 		t.Fatalf("overlapping sleep: %s %v", until, err)
 	}
+	if until, err := other.BeginRestart(ctx, id, uid, time.Minute); err != nil || !until.IsZero() {
+		t.Fatalf("restart as it falls asleep: %s %v", until, err)
+	}
 	// The first supervisor disappears, then its delayed cleanup arrives.
 	storetest.Exec(t, st.database, "update sessions set sandbox_sleep_lease_until = now() - interval '1 second' where id = $1", id)
 	next := begin(time.Hour)
@@ -1104,6 +1227,17 @@ func TestSandboxSleepReservation(t *testing.T) {
 	use(true)
 	if until, err := st.BeginSandboxSleep(ctx, id, uid, time.Minute); err != nil || !until.IsZero() {
 		t.Fatalf("sleep during use: %s %v", until, err)
+	}
+	// A person who uses it does not keep it from a restart, which nobody else begins then.
+	restart, err := st.BeginRestart(ctx, id, uid, time.Minute)
+	if err != nil || restart.IsZero() {
+		t.Fatalf("restart during use: %s %v", restart, err)
+	}
+	if until, err := other.BeginRestart(ctx, id, uid, time.Minute); err != nil || !until.IsZero() {
+		t.Fatalf("overlapping restart: %s %v", until, err)
+	}
+	if _, err := st.EndSandboxSleep(ctx, id, uid, restart); err != nil {
+		t.Fatal(err)
 	}
 	if ok, err := st.ClearSandbox(ctx, id, "same", uid); err != nil || !ok {
 		t.Fatalf("clear: %t %v", ok, err)

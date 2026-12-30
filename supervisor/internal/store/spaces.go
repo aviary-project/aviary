@@ -287,6 +287,10 @@ func (l LockedSpace) Delete(ctx context.Context, id uuid.UUID) error {
 	if err := allDeleted(ctx, l, servers, err, mcpServerFrom); err != nil {
 		return err
 	}
+	sandboxes, err := l.queries.DeleteSandboxes(ctx, id)
+	if err := allDeleted(ctx, l, sandboxes, err, sandboxFrom); err != nil {
+		return err
+	}
 	agents, err := l.queries.DeleteAgents(ctx, id)
 	if err := allDeleted(ctx, l, agents, err, agentFrom); err != nil {
 		return err

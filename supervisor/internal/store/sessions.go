@@ -442,7 +442,7 @@ func (s *Store) SessionMcpServers(ctx context.Context, sessionIDs []uuid.UUID) (
 // if there is no such session, ErrNoMcpServer if the server is not in the
 // agent's space, and ErrSessionEnded if the session has ended.
 func (s *Store) SetSessionMcpServer(ctx context.Context, sessionID uuid.UUID, server string, enabled bool) error {
-	return s.changeSessionMcpServers(ctx, sessionID, func(queries *db.Queries) error {
+	return s.changeOpenSession(ctx, sessionID, func(queries *db.Queries) error {
 		bound, err := queries.SessionMcpServerBound(ctx, db.SessionMcpServerBoundParams{SessionID: sessionID, McpServer: server})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoMcpServer
@@ -461,14 +461,14 @@ func (s *Store) SetSessionMcpServer(ctx context.Context, sessionID uuid.UUID, se
 // servers again. It returns ErrNotFound if there is no such session, and
 // ErrSessionEnded if the session has ended.
 func (s *Store) ResetSessionMcpServers(ctx context.Context, sessionID uuid.UUID) error {
-	return s.changeSessionMcpServers(ctx, sessionID, func(queries *db.Queries) error {
+	return s.changeOpenSession(ctx, sessionID, func(queries *db.Queries) error {
 		return queries.ClearSessionMcpServers(ctx, sessionID)
 	})
 }
 
-// changeSessionMcpServers makes the change to the MCP servers of the session
-// while the session is locked, so that it does not end meanwhile.
-func (s *Store) changeSessionMcpServers(ctx context.Context, sessionID uuid.UUID, change func(*db.Queries) error) error {
+// changeOpenSession makes the change while the session is locked, so that it does
+// not end meanwhile.
+func (s *Store) changeOpenSession(ctx context.Context, sessionID uuid.UUID, change func(*db.Queries) error) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -491,13 +491,75 @@ func (s *Store) changeSessionMcpServers(ctx context.Context, sessionID uuid.UUID
 	return tx.Commit(ctx)
 }
 
+// MadeOf is what the sandbox of a session was made of last: what its agent named then,
+// and the size that this had.
+type MadeOf struct {
+	Name string
+	Size Size
+}
+
 // SetSandbox attaches a newly created actor only to a session without one.
-func (s *Store) SetSandbox(ctx context.Context, sessionID uuid.UUID, name, uid string) (bool, error) {
+func (s *Store) SetSandbox(ctx context.Context, sessionID uuid.UUID, name, uid string, of MadeOf) (bool, error) {
 	if name == "" || uid == "" {
 		return false, ErrChanged
 	}
-	changed, err := s.queries.SetSandbox(ctx, db.SetSandboxParams{ID: sessionID, Name: name, Uid: uid})
+	changed, err := s.queries.SetSandbox(ctx, db.SetSandboxParams{
+		ID: sessionID, Name: name, Uid: uid, Definition: of.Name, Cpu: of.Size.CPU, Memory: of.Size.Memory,
+	})
 	return changed == 1, err
+}
+
+// SetSandboxMade records what the sandbox is made of from the next time it wakes, which
+// is as it boots anew.
+func (s *Store) SetSandboxMade(ctx context.Context, sessionID uuid.UUID, uid string, of MadeOf) error {
+	return s.queries.SetSandboxMade(ctx, db.SetSandboxMadeParams{
+		ID: sessionID, Uid: uid, Definition: of.Name, Cpu: of.Size.CPU, Memory: of.Size.Memory,
+	})
+}
+
+// SetSandboxBooted records when the sandbox booted, whose processes run since then.
+func (s *Store) SetSandboxBooted(ctx context.Context, sessionID uuid.UUID, uid string, at time.Time) error {
+	return s.queries.SetSandboxBooted(ctx, db.SetSandboxBootedParams{ID: sessionID, Uid: uid, Booted: at})
+}
+
+// ResizeSession gives the session a size of its own, in which its sandbox wakes from now
+// on, or its agent's where that is zero. It returns ErrNotFound if there is no such
+// session, and ErrSessionEnded if it has ended.
+func (s *Store) ResizeSession(ctx context.Context, sessionID uuid.UUID, own Size) error {
+	return s.changeOpenSession(ctx, sessionID, func(queries *db.Queries) error {
+		return queries.ResizeSession(ctx, db.ResizeSessionParams{ID: sessionID, Cpu: own.CPU, Memory: own.Memory})
+	})
+}
+
+// SandboxMade is what a session's sandbox is made of, and is to be.
+type SandboxMade struct {
+	// MadeOf is zero if the session has no sandbox, and BootedAt until it has booted so.
+	MadeOf
+	BootedAt time.Time
+	// Defined is what the session's agent names by now, in the size that the session has of
+	// its own. Own is that size, or zero where the session has none.
+	Defined Definition
+	Own     Size
+	// GoesOn means that a turn or background work has to go on in its memory.
+	GoesOn bool
+}
+
+// SandboxMade returns what the session's sandbox is made of, or ErrNotFound if there
+// is no such session.
+func (s *Store) SandboxMade(ctx context.Context, sessionID uuid.UUID) (SandboxMade, error) {
+	row, err := s.queries.SandboxMade(ctx, sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SandboxMade{}, ErrNotFound
+	}
+	made := SandboxMade{
+		MadeOf:  MadeOf{Name: row.SandboxDefinition, Size: Size{row.SandboxCpu, row.SandboxMemory}},
+		Defined: Definition{Name: row.Defined, Image: row.Image, Size: Size{row.Cpu, row.Memory}},
+		Own:     Size{row.OwnCpu, row.OwnMemory}, GoesOn: row.GoesOn,
+	}
+	if row.SandboxBootedAt != nil {
+		made.BootedAt = *row.SandboxBootedAt
+	}
+	return made, err
 }
 
 // ClearSandbox cannot detach an actor under a granted execution. Read the
@@ -522,11 +584,12 @@ func (s *Store) ClearSandbox(ctx context.Context, sessionID uuid.UUID, name, uid
 }
 
 // SetSandboxState records observations in Substrate's version order within a UID.
-func (s *Store) SetSandboxState(ctx context.Context, sessionID uuid.UUID, uid string, version int64, state string) error {
+// The worker is the one that has the sandbox while it is awake.
+func (s *Store) SetSandboxState(ctx context.Context, sessionID uuid.UUID, uid string, version int64, state, worker string) error {
 	if version <= 0 || (state != SandboxAwake && state != SandboxAsleep) {
 		return ErrChanged
 	}
-	return s.queries.SetSandboxState(ctx, db.SetSandboxStateParams{ID: sessionID, Uid: uid, Version: version, State: state})
+	return s.queries.SetSandboxState(ctx, db.SetSandboxStateParams{ID: sessionID, Uid: uid, Version: version, State: state, Worker: worker})
 }
 
 func (s *Store) LoseSandbox(ctx context.Context, sessionID uuid.UUID, uid string) error {
@@ -578,6 +641,59 @@ func (s *Store) SessionsWithSandbox(ctx context.Context) (map[string]SandboxSess
 	return sessions, nil
 }
 
+// SandboxName is what the agents of a space name for their sandboxes.
+type SandboxName struct {
+	Space, Name string
+}
+
+// SandboxNames returns the names of the sandboxes that agents name, and of what the
+// sandboxes of their sessions are made of.
+func (s *Store) SandboxNames(ctx context.Context) ([]SandboxName, error) {
+	rows, err := s.queries.SandboxNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]SandboxName, len(rows))
+	for i, row := range rows {
+		names[i] = SandboxName{Space: row.Space, Name: row.Sandbox}
+	}
+	return names, nil
+}
+
+// SandboxNameOf returns the name of what the session's sandbox is made of.
+func (s *Store) SandboxNameOf(ctx context.Context, session uuid.UUID) (SandboxName, error) {
+	row, err := s.queries.SandboxNameOf(ctx, session)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SandboxName{}, ErrNotFound
+	}
+	return SandboxName{Space: row.Space, Name: row.Sandbox}, err
+}
+
+// AwakeSandboxes are the awake sandboxes of an agent on a worker, and what they
+// may use together.
+type AwakeSandboxes struct {
+	SandboxName
+	Agent, Worker string
+	Count         int
+	Size          Size
+}
+
+// AwakeSandboxes returns the awake sandboxes of the sessions that have not ended.
+func (s *Store) AwakeSandboxes(ctx context.Context) ([]AwakeSandboxes, error) {
+	rows, err := s.queries.AwakeSandboxes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	awake := make([]AwakeSandboxes, len(rows))
+	for i, row := range rows {
+		awake[i] = AwakeSandboxes{
+			SandboxName: SandboxName{Space: row.Space, Name: row.Sandbox}, Agent: row.Agent, Worker: row.Worker,
+			Count: int(row.Sandboxes), Size: Size{row.Cpu, row.Memory},
+		}
+	}
+	return awake, nil
+}
+
 // SandboxCounts returns the number of sandboxes in each state, keyed by
 // state. It counts the sandboxes of the sessions that have not ended. A
 // state without sandboxes may be absent from the map.
@@ -600,6 +716,8 @@ func (s *Store) SandboxCounts(ctx context.Context) (map[string]int, error) {
 type IdleSandbox struct {
 	SessionID           uuid.UUID
 	Sandbox, SandboxUID string
+	Size                Size
+	Worker              string
 	// Idle is how long ago the session's last turn ended, or its running
 	// turn began to wait for a person, or its sandbox's use ended, whichever
 	// is latest.
@@ -629,7 +747,10 @@ func (s *Store) idleSandboxes(ctx context.Context, limit int, pressure bool, sen
 	}
 	idle := make([]IdleSandbox, len(rows))
 	for i, row := range rows {
-		idle[i] = IdleSandbox{SessionID: row.ID, Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, Idle: seconds(row.Idle)}
+		idle[i] = IdleSandbox{
+			SessionID: row.ID, Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, Idle: seconds(row.Idle),
+			Size: Size{row.SandboxCpu, row.SandboxMemory}, Worker: row.SandboxWorker,
+		}
 	}
 	return idle, nil
 }
@@ -712,6 +833,35 @@ func (s *Store) beginSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid 
 		return time.Time{}, err
 	}
 	return *until, tx.Commit(ctx)
+}
+
+// BeginRestart reserves the session's sandbox for a restart until the returned time, as
+// BeginSandboxSleep does for sleep, although people and background work use it. It
+// returns zero while another reservation goes on, ErrSessionBusy if a turn of the
+// session has not ended, and ErrSessionEnded if the session has.
+func (s *Store) BeginRestart(ctx context.Context, sessionID uuid.UUID, uid string, lease time.Duration) (until time.Time, err error) {
+	err = s.changeOpenSession(ctx, sessionID, func(queries *db.Queries) error {
+		if busy, err := queries.HasUnfinishedTurn(ctx, sessionID); err != nil {
+			return err
+		} else if busy {
+			return ErrSessionBusy
+		}
+		begun, err := queries.BeginSandboxRestart(ctx, db.BeginSandboxRestartParams{ID: sessionID, Uid: uid, Seconds: lease.Seconds()})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err == nil {
+			until = *begun
+		}
+		return err
+	})
+	return until, err
+}
+
+// SandboxReserved reports whether the session's sandbox is being put to sleep or
+// restarted, for which nobody else wakes it.
+func (s *Store) SandboxReserved(ctx context.Context, sessionID uuid.UUID) (bool, error) {
+	return s.queries.SandboxReserved(ctx, sessionID)
 }
 
 type SessionHead struct {

@@ -90,7 +90,10 @@ func TestDeleteSpace(t *testing.T) {
 	for _, space := range []uuid.UUID{st.space, team.ID} {
 		storetest.Put(t, st.Store, store.LockedSpace.PutProvider, store.Provider{Space: space, Name: "models", URL: "https://models.example.com/v1"})
 		storetest.Put(t, st.Store, store.LockedSpace.PutMcpServer, store.McpServer{Space: space, Name: "tools", Transport: store.TransportStdio, Command: "uvx"})
-		agents[space] = storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{Space: space, Name: "agent", Harness: "codex", Provider: "models", Model: "m"})
+		storetest.Put(t, st.Store, store.LockedSpace.PutSandbox, store.Sandbox{Space: space, Definition: store.Definition{
+			Name: "codex", Image: "codex@sha256:0123", Size: store.Size{CPU: 1000, Memory: 1 << 30},
+		}})
+		agents[space] = storetest.Put(t, st.Store, store.LockedSpace.PutAgent, store.Agent{Space: space, Name: "agent", Sandbox: "codex", Provider: "models", Model: "m"})
 	}
 	if err := st.LockSpace(storetest.ByAdmin(), "team", func(ctx context.Context, locked store.LockedSpace) error {
 		return locked.Delete(ctx, team.ID)
@@ -103,9 +106,11 @@ func TestDeleteSpace(t *testing.T) {
 	for space, want := range map[uuid.UUID]int{st.space: 1, team.ID: 0} {
 		providers, err := st.Providers(ctx, space)
 		servers, failure := st.McpServers(ctx, space)
+		sandboxes, wrong := st.Sandboxes(ctx, space)
 		listed, other := st.Agents(ctx, space)
-		if err := errors.Join(err, failure, other); err != nil || len(providers) != want || len(servers) != want || len(listed) != want {
-			t.Errorf("a space holds %d providers, %d servers and %d agents, %v, want %d of each", len(providers), len(servers), len(listed), err, want)
+		if err := errors.Join(err, failure, wrong, other); err != nil || len(providers) != want || len(servers) != want || len(sandboxes) != want || len(listed) != want {
+			t.Errorf("a space holds %d providers, %d servers, %d sandboxes and %d agents, %v, want %d of each",
+				len(providers), len(servers), len(sandboxes), len(listed), err, want)
 		}
 	}
 	if used, err := st.SpaceInUse(ctx, team.ID); err != nil || !used {

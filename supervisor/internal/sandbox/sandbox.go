@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,7 +28,6 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -37,8 +37,9 @@ const (
 	RunnerPort = 80
 	// home is the name of the volume mounted at /home.
 	home = "home"
-	// runnerDir is where the runner's image is mounted.
-	runnerDir = "/opt/aviary"
+	// runnerVolume is the runner's image, and runnerDir where it is mounted.
+	runnerVolume = "runner"
+	runnerDir    = "/opt/aviary"
 	// trustFile, in trustDir, holds the certificates that the sandbox
 	// trusts: the public roots and the egress gateway's, which the gateway
 	// presents for the hosts whose requests get secrets.
@@ -60,14 +61,23 @@ var (
 	// ErrNoWorker is returned when no worker in the pool has room for a
 	// sandbox being woken up.
 	ErrNoWorker = errors.New("no worker has room for the sandbox")
-	// ErrCrashed is returned when waking a sandbox that has crashed. It runs
-	// again once it is reverted to its last snapshot.
+	// ErrCrashed is returned, as a CrashError, when waking a sandbox that has crashed or
+	// that crashes then. It runs again once it is reverted to its last snapshot.
 	ErrCrashed = errors.New("the sandbox has crashed")
 	// ErrOperating means a conflicting sandbox operation can be retried.
 	ErrOperating = errors.New("another operation on the sandbox is in progress")
 	// ErrNotEmpty means that an atespace still holds sandboxes.
 	ErrNotEmpty = errors.New("the atespace still holds sandboxes")
 )
+
+// CrashError is the ErrCrashed of the sandbox of the name, and says why it crashed.
+type CrashError struct{ Name, Message string }
+
+func (e *CrashError) Error() string {
+	return fmt.Sprintf("sandbox %s: %v: %s", e.Name, ErrCrashed, e.Message)
+}
+
+func (e *CrashError) Unwrap() error { return ErrCrashed }
 
 // State is the observed state of a sandbox.
 type State string
@@ -104,11 +114,20 @@ type Sandbox struct {
 	// Message says why a Crashed or Lost sandbox is not running.
 	Message string
 	Created time.Time
+	// Template is the name of the template that the sandbox wakes from. Halfway means
+	// that it was left on its way to another one, or given up on as it woke: it finds no
+	// worker until Retemplate.
+	Template string
+	Halfway  bool
 	// LastAssignedGeneration counts snapshot assignments. Revert does not
 	// roll it back, so it cannot identify the snapshot that was restored.
 	LastAssignedGeneration int32
 	Snapshots              []Snapshot
-	// The node can retain a local snapshot after the worker lets go.
+	// Unstored means that only its node has the snapshot that the sandbox
+	// sleeps with, or wakes from, which is not in object storage yet.
+	Unstored bool
+	// The node can retain a local snapshot after the worker lets go. Worker is
+	// the name of its pod.
 	Node, Worker string
 	WorkerEpoch  int64
 }
@@ -138,14 +157,13 @@ const (
 	Memory  Fidelity = "memory"
 )
 
-// Harness is a harness as the installation configures it.
-type Harness struct {
-	// Image contains the harness. Substrate takes an image only by its
-	// digest, as in registry.example.com/harness@sha256:....
-	Image string `json:"image"`
-	// Resources sets the sandbox's size on its worker by its CPU and memory
-	// limits. Requests are ignored.
-	Resources corev1.ResourceRequirements `json:"resources"`
+// Definition is what a sandbox is made of. The zero Definition is that of one which is
+// no longer defined.
+type Definition struct {
+	// Image contains the harness. Substrate takes an image only by its digest, as in
+	// registry.example.com/harness@sha256:....
+	Image string
+	Size  Size
 }
 
 // Request describes the sandbox to create for a session.
@@ -153,7 +171,7 @@ type Request struct {
 	Session uuid.UUID
 	// Atespace holds the sandbox.
 	Atespace string
-	Harness  string
+	Definition
 	// Egress is where the sandbox may connect.
 	Egress Egress
 }
@@ -173,8 +191,6 @@ type Settings struct {
 	Atespace string
 	// Pool selects the sandboxes' workers by the labels of their pool.
 	Pool map[string]string
-	// Harnesses are the harnesses that agents can use, by name.
-	Harnesses map[string]Harness
 	// Runner is the runner's image, by digest. Sandboxes mount it, so that
 	// harness images need not contain the runner.
 	Runner string
@@ -182,16 +198,10 @@ type Settings struct {
 
 // Client manages the sandboxes of the sessions.
 type Client struct {
-	placesMu    sync.Mutex
-	pool        workerPool
-	placesErr   error
-	placesUntil time.Time
-	settings    Settings
-	conn        *grpc.ClientConn
-	control     ateapi.ControlClient
-	router      *http.Client
-	// templates are the harnesses' actor templates, by harness.
-	templates map[string]*ateapi.ActorTemplate
+	settings Settings
+	conn     *grpc.ClientConn
+	control  ateapi.ControlClient
+	router   *http.Client
 
 	mu sync.Mutex
 	// made holds the names of the templates known to exist.
@@ -204,14 +214,7 @@ func New(settings Settings) (*Client, error) {
 	if len(validation.IsDNS1123Label(settings.Atespace)) > 0 {
 		return nil, fmt.Errorf("atespace %q is not a DNS label", settings.Atespace)
 	}
-	c := &Client{settings: settings, templates: map[string]*ateapi.ActorTemplate{}, made: map[string]bool{}}
-	for name, harness := range settings.Harnesses {
-		template, err := c.template(name, harness)
-		if err != nil {
-			return nil, err
-		}
-		c.templates[name] = template
-	}
+	c := &Client{settings: settings, made: map[string]bool{}}
 	authorities, err := certificates(settings.CAFile)
 	if err != nil {
 		return nil, err
@@ -303,16 +306,14 @@ func AtespaceOf(id string) string {
 	return atespace
 }
 
-// template returns the harness's actor template. Substrate does not update
-// templates, so the name carries a hash of the definition, and a harness
-// that the installation changes gets a new template.
-func (c *Client) template(name string, harness Harness) (*ateapi.ActorTemplate, error) {
-	cpu, memory := harness.Resources.Limits.Cpu(), harness.Resources.Limits.Memory()
-	if cpu.IsZero() || memory.IsZero() {
-		return nil, fmt.Errorf("harness %s needs limits of cpu and memory", name)
-	}
-	if c.settings.Runner == "" {
-		return nil, fmt.Errorf("harness %s needs the image of the runner", name)
+// template returns the actor template of the sandboxes that are defined so. Substrate
+// does not update templates, so the name carries a hash of what is in it, and what is
+// defined otherwise gets a new template. See Retemplate for the sandboxes that have the
+// former one. Its twin is another template of the same, to which a sandbox goes that is
+// to boot anew although nothing about it has changed.
+func (c *Client) template(of Definition, twin bool) (*ateapi.ActorTemplate, error) {
+	if of.Image == "" || of.Size.CPU <= 0 || of.Size.Memory <= 0 || c.settings.Runner == "" {
+		return nil, fmt.Errorf("a sandbox needs its image, that of the runner and a size, not %+v", of)
 	}
 	env := []*ateapi.EnvVar{
 		{Name: "HOME", Value: "/home"},
@@ -323,12 +324,15 @@ func (c *Client) template(name string, harness Harness) (*ateapi.ActorTemplate, 
 	for _, variable := range []string{"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "PIP_CERT"} {
 		env = append(env, &ateapi.EnvVar{Name: variable, Value: trustFile})
 	}
+	if twin {
+		env = append(env, &ateapi.EnvVar{Name: "AVIARY_TWIN", Value: "1"})
+	}
 	template := &ateapi.ActorTemplate{
 		Metadata:       &ateapi.ResourceMetadata{Atespace: c.settings.Atespace},
 		WorkerSelector: &ateapi.Selector{MatchLabels: c.settings.Pool},
 		Containers: []*ateapi.Container{{
 			Name:    "harness",
-			Image:   harness.Image,
+			Image:   of.Image,
 			Command: []string{runnerDir + "/aviary-runner"},
 			Env:     env,
 			WakeupProbe: &ateapi.WakeupProbe{
@@ -336,40 +340,66 @@ func (c *Client) template(name string, harness Harness) (*ateapi.ActorTemplate, 
 				TimeoutSeconds: 60,
 			},
 			VolumeMounts: []*ateapi.VolumeMount{
-				{Name: home, MountPath: "/home"}, {Name: "runner", MountPath: runnerDir}, {Name: "trust", MountPath: trustDir},
+				{Name: home, MountPath: "/home"}, {Name: runnerVolume, MountPath: runnerDir}, {Name: "trust", MountPath: trustDir},
 			},
 		}},
 		Volumes: []*ateapi.Volume{
 			{Name: home, DurableDir: &ateapi.DurableDirVolumeSource{}},
-			{Name: "runner", Image: &ateapi.ImageVolumeSource{Reference: c.settings.Runner}},
+			{Name: runnerVolume, Image: &ateapi.ImageVolumeSource{Reference: c.settings.Runner}},
 			{Name: "trust", SystemInfo: &ateapi.SystemInfoVolumeSource{DataSources: []*ateapi.SystemInfoDataSource{{
 				TrustBundle: &ateapi.TrustBundleDataSource{Names: []string{"system-roots.ate.dev", "egress-mitm.ate.dev"}, Path: "ca.pem"},
 			}}}},
 		},
-		Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: cpu.MilliValue(), MemoryBytes: memory.Value()}},
+		Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: of.Size.CPU, MemoryBytes: of.Size.Memory}},
 		// Snapshots that keep the processes and their memory let a turn that
 		// was running go on when the sandbox wakes. Substrate may capture
-		// less, as under memory pressure.
-		SnapshotConfig: &ateapi.SnapshotConfig{PreferredFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY},
+		// less, as under memory pressure. A golden snapshot, which is taken
+		// once of each template, would not make sandboxes start any sooner.
+		SnapshotConfig: &ateapi.SnapshotConfig{PreferredFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, GoldenSnapshotConfig: noGolden()},
 	}
-	definition, err := proto.MarshalOptions{Deterministic: true}.Marshal(template)
+	content, err := proto.MarshalOptions{Deterministic: true}.Marshal(template)
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(definition)
-	template.Metadata.Name = name + "-" + hex.EncodeToString(sum[:])[:10]
-	if len(validation.IsDNS1123Label(template.Metadata.Name)) > 0 {
-		return nil, fmt.Errorf("harness name %q does not make a DNS label", name)
-	}
+	// A DNS label has 63 characters at most.
+	template.Metadata.Name = fmt.Sprintf("%.30s-%s", called(of.Image), digest(content))
 	return template, nil
 }
 
-// prepare creates the harness's template and its atespace unless they exist,
-// and returns the template's name.
-func (c *Client) prepare(ctx context.Context, harness string) (string, error) {
-	template, found := c.templates[harness]
-	if !found {
-		return "", fmt.Errorf("harness %s is not configured", harness)
+// called returns the name of the image at the address, without its registry, tag and
+// digest, as a DNS label has it. It tells people what a template is of.
+func called(address string) string {
+	name := path.Base(address)
+	if end := strings.IndexAny(name, ":@"); end >= 0 {
+		name = name[:end]
+	}
+	return strings.NewReplacer(".", "-", "_", "-").Replace(name)
+}
+
+// digest names what has the content: nobody finds another content of that name.
+func digest(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:16])
+}
+
+func noGolden() *ateapi.GoldenSnapshotConfig {
+	return &ateapi.GoldenSnapshotConfig{Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED}
+}
+
+// Follows reports whether the sandbox wakes as what is defined so.
+func (c *Client) Follows(seen Sandbox, of Definition) bool {
+	return slices.ContainsFunc([]bool{false, true}, func(twin bool) bool {
+		template, err := c.template(of, twin)
+		return err == nil && seen.Template == template.GetMetadata().GetName()
+	})
+}
+
+// prepare creates the template of what is defined so, or its twin, and its atespace,
+// unless they exist, and returns the template's name.
+func (c *Client) prepare(ctx context.Context, of Definition, twin bool) (string, error) {
+	template, err := c.template(of, twin)
+	if err != nil {
+		return "", err
 	}
 	name := template.Metadata.Name
 	c.mu.Lock()
@@ -381,8 +411,7 @@ func (c *Client) prepare(ctx context.Context, harness string) (string, error) {
 	if err := c.CreateAtespace(ctx, c.settings.Atespace); err != nil {
 		return "", err
 	}
-	_, err := c.control.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: template})
-	if err != nil && status.Code(err) != codes.AlreadyExists {
+	if _, err := c.control.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: template}); err != nil && status.Code(err) != codes.AlreadyExists {
 		return "", fmt.Errorf("create actor template %s: %w", name, err)
 	}
 	c.mu.Lock()
@@ -436,11 +465,11 @@ func (c *Client) DeleteAtespace(ctx context.Context, atespace string) error {
 }
 
 // Create creates the session's sandbox, asleep, with the request's egress, in
-// the request's atespace from the harness's template in the installation's.
+// the request's atespace from the definition's template in the installation's.
 // Only a newly created sandbox returns a UID, even if setting egress
 // fails. An existing sandbox keeps its egress and returns an empty UID.
 func (c *Client) Create(ctx context.Context, request Request) (string, error) {
-	template, err := c.prepare(ctx, request.Harness)
+	template, err := c.prepare(ctx, request.Definition, false)
 	if err != nil {
 		return "", err
 	}
@@ -519,7 +548,8 @@ func (c *Client) Sandbox(ctx context.Context, id string) (Sandbox, error) {
 }
 
 // WalkSandboxes visits the sandboxes in the atespaces. It omits snapshot
-// histories. Only a successful walk establishes which sandboxes were absent.
+// histories, and so which sandboxes are Unstored. Only a successful walk
+// establishes which sandboxes were absent.
 func (c *Client) WalkSandboxes(ctx context.Context, atespaces []string, visit func(Sandbox)) error {
 	for _, atespace := range atespaces {
 		page := ""
@@ -554,9 +584,10 @@ func (c *Client) summary(actor *ateapi.Actor) Sandbox {
 	sandbox := Sandbox{
 		Name: metadata.GetAtespace() + "/" + metadata.GetName(), UID: metadata.GetUid(), Version: metadata.GetVersion(),
 		Session: strings.TrimPrefix(metadata.GetName(), prefix), Created: metadata.GetCreateTime().AsTime(),
+		Template: actor.GetActorTemplate().GetName(), Halfway: actor.GetWorkerSelector().GetMatchLabels()[nowhere] != "",
 		LastAssignedGeneration: status.GetLastAssignedGeneration(),
 		Node:                   status.GetAssignedNode(),
-		Worker:                 assignment.GetWorker().GetName(),
+		Worker:                 assignment.GetWorkerPod(),
 		WorkerEpoch:            assignment.GetWorkerEpoch(),
 	}
 	switch state := status.GetState(); {
@@ -596,6 +627,10 @@ func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 			UUID: snapshot.GetUuid(), Generation: snapshot.GetGeneration(), Fidelity: fidelity,
 			Durable: snapshot.GetDurableSnapshot().GetState() == ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
 		}
+		if (sandbox.State == Asleep || sandbox.State == Waking) && snapshot.GetLocality() != "" &&
+			snapshot.GetDurableSnapshot().GetState() == ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING {
+			sandbox.Unstored = true
+		}
 	}
 	return sandbox
 }
@@ -631,6 +666,11 @@ func (c *Client) resume(ctx context.Context, name string) (Sandbox, error) {
 		return Sandbox{}, fmt.Errorf("sandbox %s: %w", name, ErrOperating)
 	case codes.FailedPrecondition:
 		return Sandbox{}, c.refused(ctx, name, err)
+	case codes.Internal:
+		// It can have crashed as it woke, such as without its image.
+		if crash := c.refused(ctx, name, err); errors.Is(crash, ErrCrashed) {
+			return Sandbox{}, crash
+		}
 	}
 	return Sandbox{}, found(name, err)
 }
@@ -641,7 +681,7 @@ func (c *Client) refused(ctx context.Context, name string, err error) error {
 	if seen, readErr := c.Sandbox(ctx, name); readErr == nil {
 		switch seen.State {
 		case Crashed:
-			return fmt.Errorf("sandbox %s: %w: %s", name, ErrCrashed, seen.Message)
+			return &CrashError{Name: name, Message: seen.Message}
 		case Waking:
 			return fmt.Errorf("sandbox %s: %w: it is not awake yet", name, ErrOperating)
 		case FallingAsleep:
@@ -676,13 +716,18 @@ func (c *Client) Suspend(ctx context.Context, name string, durable bool) (Sandbo
 }
 
 // Revert stops whatever runs in the sandbox, and puts it to sleep at its last
-// snapshot in object storage. What the sandbox did since is lost.
+// snapshot in object storage. What the sandbox did since is lost. It returns
+// ErrOperating while another operation on the sandbox is in progress, and also
+// if there is nothing to revert, such as after another Revert.
 func (c *Client) Revert(ctx context.Context, name string) (Sandbox, error) {
 	response, err := c.control.RevertActor(ctx, &ateapi.RevertActorRequest{Actor: ref(name)})
-	if err != nil {
-		return Sandbox{}, found(name, err)
+	switch status.Code(err) {
+	case codes.OK:
+		return c.seen(response.GetActor()), nil
+	case codes.Aborted, codes.FailedPrecondition:
+		return Sandbox{}, fmt.Errorf("sandbox %s: %w", name, ErrOperating)
 	}
-	return c.seen(response.GetActor()), nil
+	return Sandbox{}, found(name, err)
 }
 
 // Delete deletes the sandbox and its snapshot. With a UID it succeeds once
@@ -726,100 +771,6 @@ type Assignment struct {
 	Name, UID, Worker string
 }
 
-type workerPool struct {
-	places int
-	fits   map[string]bool
-}
-
-// WorkerPlaces counts the whole pool, including occupied places. For a
-// new sandbox it returns zero if no worker can run the requested harness.
-// Pass an empty name for existing sandboxes, whose limits may differ.
-func (c *Client) WorkerPlaces(ctx context.Context, harness string) (int, error) {
-	c.placesMu.Lock()
-	defer c.placesMu.Unlock()
-	if time.Now().After(c.placesUntil) {
-		read, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		pool, err := c.countPlaces(read)
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
-		}
-		c.pool, c.placesErr = pool, err
-		c.placesUntil = time.Now().Add(time.Second)
-	}
-	if c.templates[harness] != nil && !c.pool.fits[harness] {
-		return 0, c.placesErr
-	}
-	return c.pool.places, c.placesErr
-}
-
-func (c *Client) countPlaces(ctx context.Context) (workerPool, error) {
-	pool := workerPool{fits: make(map[string]bool)}
-	var page string
-	for {
-		listed, err := c.control.ListWorkers(ctx, &ateapi.ListWorkersRequest{Options: &ateapi.ListOptions{PageSize: pageSize, PageToken: page}})
-		if err != nil {
-			return workerPool{}, err
-		}
-		for _, worker := range listed.GetWorkers() {
-			c.countWorker(worker, &pool)
-		}
-		if page = listed.GetNextPageToken(); page == "" {
-			return pool, nil
-		}
-	}
-}
-
-func (c *Client) countWorker(worker *ateapi.Worker, pool *workerPool) {
-	status := worker.GetStatus()
-	if status.GetState() != ateapi.WorkerState_WORKER_STATE_ACTIVE {
-		return
-	}
-	for key, value := range c.settings.Pool {
-		if label, ok := worker.GetLabels()[key]; !ok || label != value {
-			return
-		}
-	}
-	classes := status.GetSandboxClasses()
-	if status.GetRegisteredEpoch() == 0 || len(classes) == 0 || classes[0].GetSandboxClass() == "" {
-		return
-	}
-	overhead := classes[0].GetDefaultRuntime().GetActorOverhead()
-	capacity := status.GetCapacity()
-	// Use the most restrictive harness that fits on this worker.
-	var places int64
-	for name, template := range c.templates {
-		n := sandboxCount(capacity, overhead, template.GetResources().GetLimits())
-		if n <= 0 {
-			continue
-		}
-		pool.fits[name] = true
-		if places == 0 || n < places {
-			places = n
-		}
-	}
-	pool.places += int(places)
-}
-
-func sandboxCount(capacity *ateapi.WorkerResources, overhead *ateapi.RuntimeOverhead, limits *ateapi.Resources) int64 {
-	n := int64(capacity.GetActors())
-	if cpu := capacity.GetCpuMillicores(); cpu > 0 {
-		n = min(n, cpu/limits.GetCpuMillicores())
-	}
-	if memory := capacity.GetMemoryBytes(); memory > 0 {
-		// Substrate charges a fixed overhead plus a rate per GiB.
-		// The rate is at most one GiB. Split before multiplying.
-		const gib = 1 << 30
-		size, rate := limits.GetMemoryBytes(), overhead.GetMemoryBytesPerGib()
-		extra := size/gib*rate + (size%gib)*rate/gib
-		if size > memory-overhead.GetMemoryBytes()-extra {
-			return 0
-		}
-		n = min(n, memory/(size+overhead.GetMemoryBytes()+extra))
-	}
-	return n
-}
-
 // Draining returns the sandboxes in the atespaces that run on workers that are
 // going away. Each is to be put to sleep, durably, before its worker goes.
 func (c *Client) Draining(ctx context.Context, atespaces []string) ([]Assignment, error) {
@@ -834,7 +785,7 @@ func (c *Client) Draining(ctx context.Context, atespaces []string) ([]Assignment
 			if worker.GetStatus().GetState() != ateapi.WorkerState_WORKER_STATE_DRAINING {
 				continue
 			}
-			hosted, err := c.hosted(ctx, worker.GetMetadata().GetName(), atespaces)
+			hosted, err := c.hosted(ctx, worker, atespaces)
 			if err != nil {
 				return nil, err
 			}
@@ -846,13 +797,13 @@ func (c *Client) Draining(ctx context.Context, atespaces []string) ([]Assignment
 	}
 }
 
-// hosted returns the sandboxes in the atespaces that the named worker hosts.
-func (c *Client) hosted(ctx context.Context, worker string, atespaces []string) ([]Assignment, error) {
+// hosted returns the sandboxes in the atespaces that the worker hosts.
+func (c *Client) hosted(ctx context.Context, worker *ateapi.Worker, atespaces []string) ([]Assignment, error) {
 	var assignments []Assignment
 	page := ""
 	for {
 		listed, err := c.control.ListWorkerActorAssignments(ctx, &ateapi.ListWorkerActorAssignmentsRequest{
-			Worker: &ateapi.ObjectRef{Name: worker}, Options: &ateapi.ListOptions{PageSize: pageSize, PageToken: page},
+			Worker: &ateapi.ObjectRef{Name: worker.GetMetadata().GetName()}, Options: &ateapi.ListOptions{PageSize: pageSize, PageToken: page},
 		})
 		if err != nil {
 			return nil, err
@@ -863,7 +814,7 @@ func (c *Client) hosted(ctx context.Context, worker string, atespaces []string) 
 				// Substrate names the assignment after the actor UID.
 				assignments = append(assignments, Assignment{
 					Name: actor.GetAtespace() + "/" + actor.GetName(),
-					UID:  assigned.GetMetadata().GetName(), Worker: worker,
+					UID:  assigned.GetMetadata().GetName(), Worker: worker.GetWorkerPod(),
 				})
 			}
 		}

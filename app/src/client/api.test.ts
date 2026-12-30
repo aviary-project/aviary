@@ -89,7 +89,7 @@ test("lists the agents of a space", async () => {
     {
       space: "team a",
       name: "reviewer",
-      harness: "codex",
+      sandbox: "codex",
       provider: "models",
       model: "gpt-5.2",
       created_at: "2026-12-01T09:00:00Z",
@@ -447,7 +447,7 @@ test("registers, checks and deletes what a space holds", async () => {
   await api.mcpServers("team-a").checkDraft(server);
   await api.mcpServers("team-a").check("shell");
   const agent = { name: "reviewer", provider: "models", model: "gpt-5.2" };
-  await api.agents("team-a").register({ ...agent, harness: "codex" });
+  await api.agents("team-a").register({ ...agent, sandbox: "codex" });
   await api.agents("team-a").delete("reviewer");
   expect(
     sending.requests.map(
@@ -470,12 +470,16 @@ test("registers, checks and deletes what a space holds", async () => {
   expect(await sending.requests[0]!.json()).toEqual(provider);
 });
 
-test("lists the harnesses, and tells where an agent is called over A2A", async () => {
-  const listing = answering(() =>
-    Response.json({ harnesses: [{ name: "codex" }, { name: "opencode" }] }),
-  );
+test("lists the sandboxes of a space, and tells where an agent is called over A2A", async () => {
+  const listed = {
+    sandboxes: [{ name: "codex", builtin: true, image: "codex@sha256:0123" }],
+  };
+  const listing = answering(() => Response.json(listed));
   const api = new Api("http://api.test", listing.send);
-  expect(await api.harnesses()).toEqual(["codex", "opencode"]);
+  expect(await api.sandboxes("team a").list()).toEqual(listed.sandboxes);
+  expect(listing.requests[0]!.url).toBe(
+    "http://api.test/v1/spaces/team%20a/sandboxes",
+  );
   expect(
     api.agentAddress(agentPath({ space: "team-a", agent: "reviewer" })),
   ).toBe("http://api.test/a2a/spaces/team-a/agents/reviewer");

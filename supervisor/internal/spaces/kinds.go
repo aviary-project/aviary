@@ -26,6 +26,7 @@ var (
 	SecretStores   = declaring("secretstores")
 	ModelProviders = declaring("modelproviders")
 	McpServers     = declaring("mcpservers")
+	Sandboxes      = declaring("sandboxes")
 	Agents         = declaring("agents")
 )
 
@@ -34,7 +35,7 @@ func declaring(plural string) schema.GroupVersionResource {
 }
 
 // kinds are the kinds of what spaces hold.
-var kinds = []kind{members, secretStores, modelProviders, mcpServers, agents}
+var kinds = []kind{members, secretStores, modelProviders, mcpServers, sandboxes, agents}
 
 // Kind names a kind of what spaces hold: by the kind of its resources, as in
 // "ModelProvider", and as the API lists it, as in "model_providers".
@@ -111,6 +112,7 @@ type holder interface {
 	SecretStores(ctx context.Context, space uuid.UUID) ([]store.SecretStore, error)
 	Providers(ctx context.Context, space uuid.UUID) ([]store.Provider, error)
 	McpServers(ctx context.Context, space uuid.UUID) ([]store.McpServer, error)
+	Sandboxes(ctx context.Context, space uuid.UUID) ([]store.Sandbox, error)
 	Agents(ctx context.Context, space uuid.UUID) ([]store.Agent, error)
 }
 
@@ -124,10 +126,8 @@ type kindOf[T any] struct {
 	// declares returns what the resource declares in the space, or why it cannot be
 	// read.
 	declares func(space store.Space, resource *unstructured.Unstructured) (T, error)
-	// check returns why no space can have it, if none can, and fits why the space
-	// cannot, which has had of its name or nothing. Any can that fits is nil for.
+	// check returns why no space can have it, if none can.
 	check func(rules Rules, declared T) error
-	fits  func(rules Rules, had *T, declared T) error
 	// holds returns what the space holds of the kind.
 	holds func(holds holder, ctx context.Context, space store.Space) ([]T, error)
 	// facts returns the name of a T, and whether a resource declared it.
@@ -215,13 +215,6 @@ func (k kindOf[T]) compare(ctx context.Context, rules Rules, holds holder, space
 				name = declares
 				_, found = had[name]
 			}
-		}
-		if err == nil && k.fits != nil {
-			var replaced *T
-			if before, found := had[name]; found {
-				replaced = &before
-			}
-			err = k.fits(rules, replaced, given)
 		}
 		// What an earlier declaration of the resource made goes with it, too.
 		if k.deletes != nil && !marked(resource) && (err == nil || declared) {
@@ -461,13 +454,57 @@ var mcpServers = kindOf[store.McpServer]{
 	},
 }
 
+// SandboxSpec is the spec of a Sandbox, and how the installation defines the sandboxes that
+// every space has.
+type SandboxSpec struct {
+	Image     string `json:"image"`
+	Resources struct {
+		Limits struct {
+			CPU    limit `json:"cpu"`
+			Memory limit `json:"memory"`
+		} `json:"limits"`
+	} `json:"resources"`
+}
+
+// limit is a limit as resources and values have it: a text, or a number.
+type limit string
+
+func (l *limit) UnmarshalJSON(encoded []byte) error {
+	*l = limit(strings.Trim(string(encoded), `"`))
+	return nil
+}
+
+// Definition returns what the spec defines for the name.
+func (s SandboxSpec) Definition(name string) store.Definition {
+	limits := s.Resources.Limits
+	return store.Definition{Name: name, Image: s.Image, Size: SizeOf(string(limits.CPU), string(limits.Memory))}
+}
+
+var sandboxes = kindOf[store.Sandbox]{
+	of: Sandboxes, kind: Kind{"Sandbox", "sandboxes"}, names: CheckHeldName, check: Rules.CheckSandbox,
+	declares: func(space store.Space, resource *unstructured.Unstructured) (store.Sandbox, error) {
+		var spec SandboxSpec
+		err := specOf(resource, &spec)
+		return store.Sandbox{Space: space.ID, Definition: spec.Definition(resource.GetName()), Declared: true}, err
+	},
+	holds: func(holds holder, ctx context.Context, space store.Space) ([]store.Sandbox, error) {
+		return holds.Sandboxes(ctx, space.ID)
+	},
+	facts: func(sandbox store.Sandbox) (string, bool) { return sandbox.Name, sandbox.Declared },
+	put:   store.LockedSpace.PutSandbox, drop: store.LockedSpace.DeleteSandbox,
+	needs: func(ctx context.Context, rules Rules, _ *credentials.Opener, _ holder, _ store.Space) (func(store.Sandbox) error, error) {
+		fits := rules.Fits(ctx)
+		return func(sandbox store.Sandbox) error { return fits(sandbox.Size) }, nil
+	},
+}
+
 var agents = kindOf[store.Agent]{
-	of: Agents, kind: Kind{"Agent", "agents"}, names: CheckHeldName, check: Rules.CheckAgent, fits: Rules.CheckHarness,
+	of: Agents, kind: Kind{"Agent", "agents"}, names: CheckHeldName, check: Rules.CheckAgent,
 	declares: func(space store.Space, resource *unstructured.Unstructured) (store.Agent, error) {
 		var spec struct {
 			DisplayName  string   `json:"displayName"`
 			Description  string   `json:"description"`
-			Harness      string   `json:"harness"`
+			Sandbox      string   `json:"sandbox"`
 			Instructions string   `json:"instructions"`
 			Provider     string   `json:"provider"`
 			Model        string   `json:"model"`
@@ -479,7 +516,7 @@ var agents = kindOf[store.Agent]{
 		err := specOf(resource, &spec)
 		return store.Agent{
 			Space: space.ID, Name: resource.GetName(), DisplayName: strings.TrimSpace(spec.DisplayName), Description: spec.Description,
-			Harness: spec.Harness, Instructions: spec.Instructions, Provider: spec.Provider, Model: spec.Model, McpServers: spec.McpServers,
+			Sandbox: spec.Sandbox, Instructions: spec.Instructions, Provider: spec.Provider, Model: spec.Model, McpServers: spec.McpServers,
 			A2UI: spec.A2UI, Examples: spec.Examples, Look: spec.Look, Declared: true,
 		}, err
 	},
@@ -489,6 +526,10 @@ var agents = kindOf[store.Agent]{
 	facts: func(agent store.Agent) (string, bool) { return agent.Name, agent.Declared },
 	put:   store.LockedSpace.PutAgent, drop: store.LockedSpace.ReleaseAgent, deletes: store.LockedSpace.DeleteAgent,
 	needs: func(ctx context.Context, rules Rules, _ *credentials.Opener, holds holder, space store.Space) (func(store.Agent) error, error) {
+		sandboxes, err := holds.Sandboxes(ctx, space.ID)
+		if err != nil {
+			return nil, err
+		}
 		providers, err := holds.Providers(ctx, space.ID)
 		if err != nil {
 			return nil, err
@@ -498,11 +539,10 @@ var agents = kindOf[store.Agent]{
 			return nil, err
 		}
 		return func(agent store.Agent) error {
-			// It had it once, since no new agent can have one that is not there.
-			if !slices.Contains(rules.Harnesses, agent.Harness) {
-				return errors.New("the installation has no harness " + agent.Harness)
-			}
 			var missing []string
+			if !slices.ContainsFunc(sandboxes, func(sandbox store.Sandbox) bool { return sandbox.Name == agent.Sandbox }) && !rules.Builtin(agent.Sandbox) {
+				missing = append(missing, "sandbox "+agent.Sandbox)
+			}
 			if !slices.ContainsFunc(providers, func(provider store.Provider) bool { return provider.Name == agent.Provider }) {
 				missing = append(missing, "model provider "+agent.Provider)
 			}

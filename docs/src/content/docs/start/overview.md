@@ -6,9 +6,9 @@ description: What Aviary does, how you build your service on it, who it is for a
 Aviary runs AI agent harnesses, such as OpenCode, Codex and Claude Code, on
 Kubernetes, and serves each agent over the
 [Agent2Agent (A2A) protocol](https://a2a-protocol.org). You describe an
-agent once: a harness, a model at one of your providers, and its
-instructions and MCP servers. Each conversation with it is a session, which
-runs in a sandbox of its own: an
+agent once: a sandbox with a harness in it, a model at one of your
+providers, and its instructions and MCP servers. Each conversation with it is
+a session, which runs in a sandbox of its own: an
 [Agent Substrate](https://github.com/agent-substrate/substrate) actor that
 runs the harness in gVisor and keeps the conversation and its files between
 messages.
@@ -46,8 +46,8 @@ a client to its sandbox and back.
 ## Build your service on it
 
 Install Aviary as the platform of your agents, and connect your own
-applications to it. They register agents, model providers and MCP servers
-over `/v1`, call the agents over A2A, and follow each turn as it runs. Around
+applications to it. They register agents, sandboxes, model providers and MCP
+servers over `/v1`, call the agents over A2A, and follow each turn as it runs. Around
 that, your application gives its users what they need, such as their
 accounts, their teams and the screens they work in. See
 [Building on the core](../operate/building-on-the-core.md).
@@ -71,13 +71,13 @@ an installation and talks to its agents from a terminal.
 
 | Term | Means |
 | --- | --- |
-| Space | A group of agents, model providers and MCP servers, with its own members. |
-| Agent | A harness with a model, instructions and MCP servers, served over A2A. |
+| Space | A group of agents, sandboxes, model providers and MCP servers, with its own members. |
+| Agent | A model with instructions and MCP servers, and the sandbox that its sessions run in, served over A2A. |
 | Harness | The agent program, such as OpenCode, Codex or Claude Code, packaged in an image. |
 | Model provider | An endpoint of models, with the key and headers that its requests carry. |
 | Session | A conversation with an agent, in a sandbox of its own. An A2A context. |
 | Turn | One message to a session and the agent's work on it. An A2A task. |
-| Sandbox | Where a session's harness runs: an Agent Substrate actor in gVisor. It sleeps as a snapshot while the session is idle. |
+| Sandbox | An image with a harness, and a size. Every session runs in one of its own: an Agent Substrate actor in gVisor, which sleeps as a snapshot while the session is idle. |
 | Worker | A pod that holds awake sandboxes. |
 
 ## Status

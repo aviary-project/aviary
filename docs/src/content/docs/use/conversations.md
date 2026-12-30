@@ -71,7 +71,25 @@ stops all of it. Over the API, see
 A session with no running turn or background work is put to sleep after five
 minutes by default, or sooner when another session needs its room. A snapshot holds its
 sandbox, which then uses no CPU or memory. The next message wakes it, and
-the harness continues where it left off.
+the harness continues where it left off. Have the agent keep what it needs in
+`/home`: after a restart, an upgrade, or a change of its [sandbox](./agents.md#sandboxes),
+nothing else is there.
+
+## Restart or resize the sandbox
+
+```bash
+aviary sessions resize 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4 --memory 8Gi
+aviary sessions restart 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4
+```
+
+A session has the size of its agent's sandbox, unless you give it one of its own.
+A sandbox that is awake keeps its size until it restarts, or sleeps and wakes.
+`--memory=` goes back to the agent's.
+
+A restart keeps the conversation and `/home`, and ends background work and
+shells. The app has both in the **Session** panel. Only the session owner can
+restart the sandbox, and resize it if they can also
+[define sandboxes](./agents.md#sandboxes) in the space.
 
 ## Open a shell in the sandbox
 

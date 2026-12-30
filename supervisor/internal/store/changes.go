@@ -15,6 +15,7 @@ const (
 	KindAgent     = "agent"
 	KindProvider  = "model_provider"
 	KindMcpServer = "mcp_server"
+	KindSandbox   = "sandbox"
 	KindSession   = "session"
 	KindWork      = "work"
 	KindApproval  = "approval"
@@ -25,10 +26,11 @@ const changesChannel = "aviary_changes"
 
 // Change is what a transaction changed: a space, an agent, a session, or
 // background work or an approval request of a session, by its ID, or a model
-// provider or an MCP server, by its name in the space. A change to a turn's
-// status or a session's MCP servers is the session's. Space is the space of what
-// changed, and uuid.Nil for a session, unless the session is gone, whose owner and
-// agent Owner and Agent are then. Session is set for work and approval requests.
+// provider, an MCP server or the definition of a sandbox, by its name in the space. A
+// change to a turn's status or a session's MCP servers is the session's. Space is the
+// space of what changed, and uuid.Nil for a session, unless the session is gone, whose
+// owner and agent Owner and Agent are then. Session is set for work and approval
+// requests.
 type Change struct {
 	Kind    string    `json:"kind"`
 	ID      uuid.UUID `json:"id"`

@@ -61,8 +61,9 @@
 //!
 //! FAKE_HARNESS_START_MS delays its start, and FAKE_HARNESS_STOP_MS its stop
 //! after a cancellation. FAKE_HARNESS_MCP lists the transports of the MCP
-//! servers that it takes besides stdio, such as "http,sse". A call of show is
-//! a tool call titled as AVIARY_MCP_TOOL_TITLE says.
+//! servers that it takes besides stdio, such as "http,sse". FAKE_HARNESS_NAME is
+//! what it calls itself. A call of show is a tool call titled as
+//! AVIARY_MCP_TOOL_TITLE says.
 
 use std::collections::HashSet;
 use std::env;
@@ -368,10 +369,11 @@ impl Harness {
             Some("initialize") => {
                 thread::sleep(pause("FAKE_HARNESS_START_MS"));
                 self.v2 = params["protocolVersion"] == 2;
+                let name = env::var("FAKE_HARNESS_NAME").ok();
                 if self.v2 {
                     return answer(
                         id,
-                        json!({"protocolVersion":2,"info":{"name":"fake","version":"1"},"capabilities":{"session":{"mcp":{"stdio":{}}}}}),
+                        json!({"protocolVersion":2,"info":{"name":name.unwrap_or("fake".into()),"version":"1"},"capabilities":{"session":{"mcp":{"stdio":{}}}}}),
                     );
                 }
                 self.subagents = params["clientCapabilities"]["subagents"].is_object();
@@ -387,6 +389,7 @@ impl Harness {
                     id,
                     json!({
                         "protocolVersion": version,
+                        "agentInfo": name.map(|name| json!({"name": "fake", "title": name, "version": "1"})),
                         "agentCapabilities": {
                             "mcpCapabilities": {"http": takes("http"), "sse": takes("sse")},
                         },

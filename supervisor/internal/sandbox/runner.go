@@ -163,7 +163,8 @@ var ErrNoRoom = errors.New("the sandbox has no room for the file")
 // PutFile has the runner write a file of a message, of size bytes, at the
 // path below the home's files, in place of a file there, and returns the
 // file's URI in the sandbox. The path is relative, with slashes between its
-// elements. It returns ErrNoRoom if the sandbox has no room for the file.
+// elements. It returns ErrNoRoom if the sandbox has no room for the file, and a
+// ControlError if no harness can run in its image.
 func (r *Runner) PutFile(ctx context.Context, path string, file io.Reader, size int64) (string, error) {
 	elements := strings.Split(path, "/")
 	for i, element := range elements {
@@ -184,6 +185,12 @@ func (r *Runner) PutFile(ctx context.Context, path string, file io.Reader, size 
 	switch {
 	case answer.StatusCode == http.StatusInsufficientStorage:
 		return "", ErrNoRoom
+	case answer.StatusCode == http.StatusConflict:
+		body, err := controlBody(answer)
+		if err != nil {
+			return "", err
+		}
+		return "", readRejection(answer.StatusCode, body)
 	case answer.StatusCode < 200 || answer.StatusCode > 299:
 		return "", refused(answer, http.MethodPut+" "+asked)
 	}

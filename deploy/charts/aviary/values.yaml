@@ -117,20 +117,11 @@ stateMetrics:
     requests: {cpu: 10m, memory: 64Mi}
     limits: {memory: 128Mi}
 
-# The harnesses that agents can use, by name. Substrate takes an image only by
-# its digest. Each harness overrides only the fields of sandbox.resources
-# that it sets in resources. Changes apply to new sessions. For example:
-#   opencode:
-#     image: registry.example.com/aviary-harness-opencode@sha256:...
-#     resources:
-#       limits: {cpu: "2", memory: 4Gi}
-harnesses: {}
-
 runner:
   # The runner image, by its digest, such as
-  # registry.example.com/aviary-runner@sha256:... Every sandbox runs the
-  # runner from it, so the harness images do not contain it. Required with
-  # harnesses. Changes apply to new sessions.
+  # registry.example.com/aviary-runner@sha256:... Required: every sandbox runs
+  # the runner from it, so the harness images do not contain it. Changes reach
+  # a session the next time it wakes.
   image: ""
   # Milliseconds for which the runner gathers what an agent says or thinks
   # before it reports it as one event, so that an agent that says a letter at
@@ -141,10 +132,24 @@ runner:
 # Each session runs in a sandbox of its own: a Substrate actor that runs the
 # agent's harness in gVisor, with its own home at /home.
 sandbox:
-  # The size of a sandbox on its worker, by its CPU and memory limits, both
-  # required.
+  # The sandboxes that every space has, by name: harness images, which Substrate
+  # takes only by their digests, and their sizes. Each overrides only the fields
+  # of the resources below that it sets. Changes reach a session the next time it
+  # wakes. For example:
+  #   opencode:
+  #     image: registry.example.com/aviary-harness-opencode@sha256:...
+  #     resources:
+  #       limits: {cpu: "2", memory: 4Gi}
+  builtins: {}
+  # The size of those above on their workers, by their CPU and memory limits, both
+  # required, unless their entries give them another.
   resources:
     limits: {cpu: "2", memory: 2Gi}
+  # Where the sandboxes that spaces define may have their images from: registries,
+  # or paths in them such as ghcr.io/our-org, besides the repositories of the
+  # images above. Empty: anywhere. Sessions go on with the sandboxes that they
+  # have.
+  registries: []
   # Seconds without a running turn or background work after which a session is
   # put to sleep: its sandbox leaves its worker, and a snapshot keeps its
   # processes, their memory and its files. The next turn wakes it on a worker
@@ -192,9 +197,8 @@ limits:
   # Sessions that the workers hold for one sender at once, who is a person who
   # signed in or a key of a space that does not say how many itself: those
   # with a running turn, background work or an open terminal. Later turns
-  # wait in the queue. The sender also leaves the last place on the workers
-  # to others. 0 disables both, as for an application that sends the
-  # messages of all its users with one service token.
+  # wait in the queue. 0 disables the limit, as for an application that
+  # sends the messages of all its users with one service token.
   maxActiveSessionsPerSender: 10
   # Queued turns across all Supervisors, and of one such sender, who
   # also leaves one place per 64 (rounded up) of the shared queue to others.
@@ -242,9 +246,8 @@ limits:
   maxAgentDepth: 3
 
 # One PostgreSQL database for Agent Substrate and Aviary, each with a schema
-# of its own: substrate and aviary. It keeps the registered agents, providers
-# and MCP servers, and the sessions and their turns, but not what is said in
-# them.
+# of its own: substrate and aviary. It keeps the agents, sandboxes, providers
+# and MCP servers of the spaces, and the sessions with what is said in them.
 database:
   # An existing PostgreSQL, 13 or later, prepared once with the scripts that
   # the chart package has in files/. Empty: the chart's PostgreSQL below.
@@ -373,9 +376,6 @@ substrate:
   # cluster, such as kind. On EKS, it is the cluster's OpenID Connect issuer.
   kubernetesIssuer: https://kubernetes.default.svc.cluster.local
   snapshots:
-    # How long after it is taken a snapshot is uploaded. At most detachDelay,
-    # or atelet does not start.
-    uploadDelay: 5m
     # How long after it is taken a snapshot leaves its node. Until then, the
     # sandbox wakes on that node if a worker there has room.
     detachDelay: 30m

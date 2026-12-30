@@ -1,0 +1,45 @@
+.group {
+  position: relative;
+
+  & > input {
+    padding-right: 34px;
+  }
+
+  & > button {
+    position: absolute;
+    inset: 0 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: 34px;
+    border: 0;
+    background: none;
+    color: var(--ink-3);
+  }
+}
+
+.over {
+  z-index: 1;
+  outline: 0;
+}
+
+.popup.popup {
+  width: var(--anchor-width);
+  max-height: min(400px, var(--available-height));
+}
+
+.list {
+  outline: 0;
+}
+
+.home {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

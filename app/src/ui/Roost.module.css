@@ -1,0 +1,24 @@
+.roost {
+  display: block;
+  flex: none;
+  overflow: visible;
+}
+
+.line {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.eggs {
+  fill: light-dark(#b5d0d0, #93b1b1);
+
+  & > :last-child {
+    fill: light-dark(#cbe0de, #a9c4c2);
+  }
+}
+
+/* What is seen through the bars. */
+.air {
+  fill: light-dark(rgb(255 255 255 / 60%), rgb(255 255 255 / 8%));
+}

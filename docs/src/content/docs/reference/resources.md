@@ -94,6 +94,17 @@ spec:
 `auth: UserToken` beside `url`, in place of an `authorization` header, has the
 requests carry the token of the turn's sender.
 
+## Sandbox
+
+Declares a [sandbox](./api/registry.md#sandboxes).
+
+```yaml
+spec:
+  image: registry.example.com/aviary-harness-codex@sha256:…
+  resources:
+    limits: {cpu: "4", memory: 8Gi}
+```
+
 ## Agent
 
 Declares an [agent](./api/registry.md#agents).
@@ -102,7 +113,7 @@ Declares an [agent](./api/registry.md#agents).
 spec:
   displayName: Code reviewer # optional
   description: Reviews changes # optional
-  harness: codex # that of an agent does not change
+  sandbox: codex
   provider: openai
   model: gpt-5.2
   instructions: | # optional
@@ -134,7 +145,7 @@ the reason, and a message that says more:
 | Reason | |
 | --- | --- |
 | `Invalid` | The installation cannot take the declaration. What the resource declared before stays in use. |
-| `DependencyNotReady` | What is declared is in use, but it names something that is not there or cannot be read. The resource becomes ready by itself once that is. |
+| `DependencyNotReady` | What is declared is in use, but it names something that is not there or cannot be read, or a size that no worker has. The resource becomes ready by itself once that is. |
 | `NoSpace` | The namespace has no Space, so the resource declares nothing. |
 | `Failed` | Something else failed. The Supervisors try again. |
 

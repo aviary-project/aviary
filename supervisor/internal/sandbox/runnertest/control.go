@@ -77,6 +77,9 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 		rn.runners.activations++
 		rn.runners.mu.Unlock()
 	}
+	if op == "prepare" && rn.runners.refuses(w) {
+		return
+	}
 	var stream *Turn
 	rn.mu.Lock()
 	defer func() {
@@ -92,7 +95,7 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 			conflict("session_mismatch")
 			return
 		}
-		w.WriteHeader(204)
+		answer(w, 200, map[string]time.Time{"booted_at": rn.booted})
 		return
 	}
 	if c.session != "" && c.session != cmd.Owner.Session {

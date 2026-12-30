@@ -181,7 +181,7 @@ func TestCallersSignIn(t *testing.T) {
 	}
 
 	s.createAs(alice, "model-providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"value": "sk-a-key"}}}`)
-	agent := s.createAs(alice, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+	agent := s.createAs(alice, "agents", `{"name": "an-agent", "sandbox": "opencode", "model": "a-model", "provider": "models"}`)
 	var card a2a.AgentCard
 	if s.requestAs(alice, "GET", "/a2a"+agent+"/.well-known/agent-card.json", "", &card); len(card.SecuritySchemes) != 2 || len(card.SecurityRequirements) != 2 {
 		t.Errorf("the card's security = %+v, %+v, want a key or the issuer", card.SecuritySchemes, card.SecurityRequirements)
@@ -363,7 +363,7 @@ func TestRolesInSpaces(t *testing.T) {
 	}
 
 	s.createAs(lead.token, "model-providers", `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1"}`)
-	agent := s.createAs(lead.token, "agents", `{"space": "team-a", "name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+	agent := s.createAs(lead.token, "agents", `{"space": "team-a", "name": "an-agent", "sandbox": "opencode", "model": "a-model", "provider": "models"}`)
 	if status, code := s.refusedAs(lead.token, "PUT", "/v1/spaces/default/model-providers/others", `{"url": "https://models.example.com/v1"}`); status != http.StatusNotFound || code != "not_found" {
 		t.Errorf("%s puts a provider into another space: %d %s, want 404 not_found", lead.name, status, code)
 	}
@@ -469,10 +469,12 @@ func TestRolesInSpaces(t *testing.T) {
 	// Session overrides require both ownership and edit access to the space.
 	s.createAs(lead.token, "mcp-servers", `{"space": "team-a", "name": "tools", "transport": "stdio", "command": "uvx"}`)
 	turnOn := "/v1/sessions/" + mine.ContextID + "/mcp-servers/tools"
+	const larger = `{"resources": {"limits": {"memory": "6Gi"}}}`
 	for _, test := range []struct {
 		caller
 		method, path, body string
 	}{
+		{member, "PUT", "/v1/sessions/" + mine.ContextID + "/sandbox", larger},
 		{member, "PUT", turnOn, `{"enabled": true}`},
 		{member, "DELETE", "/v1/sessions/" + mine.ContextID + "/mcp-servers", ""},
 		{lead, "PUT", turnOn, `{"enabled": true}`},
@@ -488,6 +490,12 @@ func TestRolesInSpaces(t *testing.T) {
 	answered(leads)
 	if status, _ := s.requestAs(lead.token, "PUT", "/v1/sessions/"+leads.ContextID+"/mcp-servers/tools", `{"enabled": true}`, nil); status != http.StatusOK {
 		t.Errorf("%s turns a server on in the session of its own: status %d", lead.name, status)
+	}
+	if status, _ := s.requestAs(lead.token, "PUT", "/v1/sessions/"+leads.ContextID+"/sandbox", larger, nil); status != http.StatusOK {
+		t.Errorf("%s resizes the session of its own: status %d", lead.name, status)
+	}
+	if status, _ := s.requestAs(member.token, "POST", "/v1/sessions/"+mine.ContextID+"/sandbox/restart", "", nil); status != http.StatusOK {
+		t.Errorf("%s restarts the sandbox of the session of its own: status %d", member.name, status)
 	}
 	var withTools v1.Session
 	if s.requestAs(other.token, "GET", "/v1/sessions/"+leads.ContextID, "", &withTools); !slices.Equal(withTools.McpServers, []string{"tools"}) {
@@ -576,7 +584,7 @@ func TestSessionAnswersAndCancellation(t *testing.T) {
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
 	reader := issuer.TokenWith(t, map[string]any{"sub": "max", "groups": []string{"team-a"}})
 	s.createAs(admin, "model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
-	agent := s.createAs(admin, "agents", `{"name": "an-agent", "harness": "opencode", "a2ui": true, "model": "a-model", "provider": "models"}`)
+	agent := s.createAs(admin, "agents", `{"name": "an-agent", "sandbox": "opencode", "a2ui": true, "model": "a-model", "provider": "models"}`)
 	administering, owning := s.remoteAs(agent, admin, activity), s.remoteAs(agent, owner)
 	first := tell(t, owning, showing("", "draft a mail"))
 	given := s.service.TurnWith(t, string(first.ID))
@@ -766,7 +774,7 @@ func TestUserTokens(t *testing.T) {
 		"auth": "user_token", "headers": [{"name": "x-region", "value": "eu"}]}`, &server); status != http.StatusCreated || server.Auth != v1.AuthUserToken {
 		t.Fatalf("an MCP server of the user's token: status %d, %+v", status, server)
 	}
-	agent := s.createAs(admin, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models", "mcp_servers": ["tools"]}`)
+	agent := s.createAs(admin, "agents", `{"name": "an-agent", "sandbox": "opencode", "model": "a-model", "provider": "models", "mcp_servers": ["tools"]}`)
 
 	// The endpoints of each turn get the token of the latest message of the
 	// turn's sender, until it expires.
@@ -831,7 +839,7 @@ func TestNewerTokensForWork(t *testing.T) {
 	admin := token("ada", "token", 0, 900)
 	s.createAs(admin, "model-providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token"}`)
 	register := func(name string) string {
-		return s.createAs(admin, "agents", `{"name": "`+name+`", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+		return s.createAs(admin, "agents", `{"name": "`+name+`", "sandbox": "opencode", "model": "a-model", "provider": "models"}`)
 	}
 	parent, child := register("parent"), register("child")
 	begin := func(token string) (*a2a.Task, string) {
@@ -914,7 +922,7 @@ func TestKeptTokenThatIsNoLongerTaken(t *testing.T) {
 	}
 	other := issued(0, "another")
 	s.createAs(other, "model-providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token"}`)
-	agent := s.createAs(other, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+	agent := s.createAs(other, "agents", `{"name": "an-agent", "sandbox": "opencode", "model": "a-model", "provider": "models"}`)
 	sent := tell(t, s.remoteAs(agent, other), saying("", "work for hours"))
 	given := i.service.TurnWith(t, string(sent.ID))
 	given.Tell("started", started)
@@ -1002,7 +1010,7 @@ func TestSessionOwnerAcrossSignInChanges(t *testing.T) {
 	admin := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
 	s := i.supervisor()
 	s.createAs(admin, "model-providers", `{"name":"models","url":"https://gateway.example.com/v1","auth":"user_token"}`)
-	agent := s.createAs(admin, "agents", `{"name":"caller","harness":"opencode","model":"a-model","provider":"models"}`)
+	agent := s.createAs(admin, "agents", `{"name":"caller","sandbox":"opencode","model":"a-model","provider":"models"}`)
 	key := gateway.ModelKey(host)
 	for _, signedIn := range []bool{true, false} {
 		token := admin
@@ -1099,7 +1107,7 @@ func TestTaskQuarantineScope(t *testing.T) {
 	private := storetest.Space(t, i.store, "private")
 	const visible, hidden = "/spaces/default/agents/agent", "/spaces/private/agents/agent"
 	for _, space := range []uuid.UUID{i.space("default").ID, private.ID} {
-		storetest.Put(t, i.store, store.LockedSpace.PutAgent, store.Agent{Space: space, Name: "agent", Harness: "opencode", Provider: "models", Model: "model"})
+		storetest.Put(t, i.store, store.LockedSpace.PutAgent, store.Agent{Space: space, Name: "agent", Sandbox: "opencode", Provider: "models", Model: "model"})
 	}
 	s := i.supervisor()
 	member := issuer.TokenWith(t, map[string]any{"sub": "member", "groups": []string{"members"}})

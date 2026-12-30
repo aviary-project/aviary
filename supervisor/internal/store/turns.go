@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,9 +54,22 @@ type Submission struct {
 // limited sender. Zero is no limit.
 type Limits struct {
 	Queued, QueuedPerSender int
-	// Places are the sandboxes that the workers hold at once. Only a
-	// submission that another turn waits for is checked against them.
-	Places, PlacesPerSender int
+	// PlacesPerSender are how many sandboxes of a sender the workers hold at
+	// once, and Room reports whether they have room for that of the target when
+	// only the others are left. Only a submission that another turn waits for is
+	// checked against them, and it needs Room.
+	PlacesPerSender int
+	Room            func(target Occupant, others []Occupant) bool
+}
+
+// Occupant is a session as one that takes room on a worker.
+type Occupant struct {
+	// Defined is what the session's agent names for its sandbox, and Made what the one
+	// that it has was made of, or zero without any.
+	Defined Definition
+	Made    MadeOf
+	// Worker is empty unless the sandbox is awake.
+	Worker string
 }
 
 // A request can have this many delegated turns that have not ended, and go
@@ -289,16 +303,42 @@ func (s *Store) CanStart(ctx context.Context, sender, waiter, target uuid.UUID, 
 }
 
 // One place that is free, or is held by a turn that ends by itself, lets
-// the turns in the queue run one after the other. The place that a session
-// has already lets its own turns do so. None of them starts before a turn
-// of that session that waits for it has ended.
+// the turns in the queue run one after the other, if each has room there. The
+// place that a session has already lets its own turns do so. None of them starts
+// before a turn of that session that waits for it has ended.
 func canStart(ctx context.Context, queries *db.Queries, sender, waiter, target uuid.UUID, limits Limits) (bool, error) {
 	if waiter == target {
 		return false, nil
 	}
-	stuck, err := queries.StuckWorkerPlaces(ctx, db.StuckWorkerPlacesParams{SenderID: sender, Waiter: waiter, Target: target})
-	return stuck.TargetGoesOn || stuck.Total < int64(limits.Places) &&
-		(limits.PlacesPerSender == 0 || stuck.BySender < int64(limits.PlacesPerSender)), err
+	rows, err := queries.StuckWorkerPlaces(ctx, db.StuckWorkerPlacesParams{SenderID: sender, Waiter: waiter, Target: target})
+	if err != nil {
+		return false, err
+	}
+	var next, stuck []Occupant
+	own := 0
+	for _, row := range rows {
+		each := Occupant{
+			Defined: Definition{Name: row.Defined, Image: row.Image, Size: Size{row.Cpu, row.Memory}},
+			Made:    MadeOf{Name: row.SandboxDefinition, Size: Size{row.SandboxCpu, row.SandboxMemory}}, Worker: row.SandboxWorker,
+		}
+		// Any other that is stuck has a place, and what it waits for is awaited too.
+		if row.Awaited && !row.GoesOn && (row.ID == target || !row.Stuck) {
+			next = append(next, each)
+		}
+		if row.Stuck {
+			stuck = append(stuck, each)
+		}
+		if row.BySender {
+			own++
+		}
+	}
+	if len(next) == 0 {
+		return true, nil
+	}
+	if limits.PlacesPerSender > 0 && own >= limits.PlacesPerSender {
+		return false, nil
+	}
+	return !slices.ContainsFunc(next, func(one Occupant) bool { return !limits.Room(one, stuck) }), nil
 }
 
 // AgentTurn returns the turn of the agent, and its session. It does not publish a
@@ -461,9 +501,11 @@ type QueuedTurn struct {
 	// Agent is whom the message is to, in Space, and SentAt when it was sent.
 	Agent, Space uuid.UUID
 	SentAt       time.Time
-	Harness      string
+	// Defined is what the session's agent names for its sandbox.
+	Defined Definition
 	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox, SandboxUID, SandboxState string
+	Made                              MadeOf
 	// Atespace holds the sandboxes of the agent's space.
 	Atespace string
 	// QueuedSince is the later of the message and the end of earlier
@@ -474,18 +516,20 @@ type QueuedTurn struct {
 // NextTurns returns queued turns that are next in their sessions,
 // in rounds by sender. The limit applies separately to awake sandboxes and all others.
 // It leaves out turns for which their senders have no place left, as PlacesOf counts
-// them, unless the most is zero.
-func (s *Store) NextTurns(ctx context.Context, limit, anyones, most int) ([]QueuedTurn, error) {
-	rows, err := s.queries.NextTurns(ctx, db.NextTurnsParams{Max: int32(limit), Anyones: int32(anyones), Most: int32(most), Unlimited: Admin.ID})
+// them.
+func (s *Store) NextTurns(ctx context.Context, limit, anyones int) ([]QueuedTurn, error) {
+	rows, err := s.queries.NextTurns(ctx, db.NextTurnsParams{Max: int32(limit), Anyones: int32(anyones), Unlimited: Admin.ID})
 	if err != nil {
 		return nil, err
 	}
 	turns := make([]QueuedTurn, len(rows))
 	for i, row := range rows {
 		turns[i] = QueuedTurn{
-			Sender: row.SenderID, TurnID: row.TurnID, SessionID: row.SessionID, Harness: row.Harness,
-			Agent: row.AgentID, Space: row.SpaceID, SentAt: row.SentAt,
+			Sender: row.SenderID, TurnID: row.TurnID, SessionID: row.SessionID,
+			Defined: Definition{Name: row.Defined, Image: row.Image, Size: Size{row.Cpu, row.Memory}},
+			Agent:   row.AgentID, Space: row.SpaceID, SentAt: row.SentAt,
 			Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, SandboxState: row.SandboxState,
+			Made:     MadeOf{Name: row.SandboxDefinition, Size: Size{row.SandboxCpu, row.SandboxMemory}},
 			Atespace: row.Atespace, QueuedSince: row.QueuedSince,
 		}
 	}
@@ -547,8 +591,6 @@ func (s *Store) DispatchedTurns(ctx context.Context) ([]DispatchedTurn, error) {
 
 // UnfinishedTurn is a turn that has not ended, as the state metrics count it.
 type UnfinishedTurn struct {
-	// Harness is the harness of the session's agent.
-	Harness string
 	// State is TurnQueued, TurnDispatching or TurnRunning.
 	State string
 	// Started reports whether the turn has started: its harness was ready for
@@ -572,8 +614,7 @@ func (s *Store) UnfinishedTurns(ctx context.Context) ([]UnfinishedTurn, error) {
 	turns := make([]UnfinishedTurn, len(rows))
 	for i, row := range rows {
 		turns[i] = UnfinishedTurn{
-			Harness: row.Harness, State: row.State, Started: row.Started, Waiting: row.Waiting,
-			Quarantined: row.Quarantined, Age: seconds(row.Age),
+			State: row.State, Started: row.Started, Waiting: row.Waiting, Quarantined: row.Quarantined, Age: seconds(row.Age),
 		}
 	}
 	return turns, nil
@@ -586,8 +627,6 @@ type FollowedTurn struct {
 	Checkpoint TurnCheckpoint
 	Clock      TurnClock
 	AgentID    uuid.UUID
-	// Harness is that of the session's agent.
-	Harness string
 	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox      string
 	SandboxUID   string
@@ -627,7 +666,7 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 	}
 	followed := FollowedTurn{Clock: clockOf(row.Turn),
 		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount)),
-		Turn:       turn, AgentID: row.AgentID, Harness: row.Harness,
+		Turn:       turn, AgentID: row.AgentID,
 		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
 	}
 	if row.Sandbox != nil {
@@ -838,16 +877,6 @@ func (s *Store) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (origin 
 		origin.Owner, origin.Identity, origin.Key = row.OwnerID, Identity{Issuer: row.Issuer, Subject: row.Subject}, row.KeyName
 	}
 	return origin, row.Held, nil
-}
-
-// TurnHarness returns the harness of the turn's agent, or ErrNotFound if
-// there is no such turn.
-func (s *Store) TurnHarness(ctx context.Context, turnID uuid.UUID) (string, error) {
-	harness, err := s.queries.GetTurnHarness(ctx, turnID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrNotFound
-	}
-	return harness, err
 }
 
 // Waited returns how long the turn has waited for people in all, including

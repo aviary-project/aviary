@@ -74,6 +74,7 @@ pub fn uses_v2() -> bool {
 
 use crate::confine;
 use crate::event;
+use crate::image::HARNESS_COMMAND;
 use crate::mcp::Titles;
 use crate::show;
 use crate::surfaces;
@@ -81,7 +82,6 @@ use crate::turn::{
     Cut, FAILED, FINISHED, OUTPUT_LIMIT, Order, Origin, Runner, STARTED, Start, Told,
 };
 
-const HARNESS_COMMAND: &str = "AVIARY_HARNESS_COMMAND";
 const INSTRUCTIONS_FILE: &str = "AVIARY_INSTRUCTIONS_FILE";
 const MCP_TOOL_TITLE: &str = "AVIARY_MCP_TOOL_TITLE";
 /// The directory in which the harness reads skills, if the image says.
@@ -117,15 +117,19 @@ impl Failure {
         }
     }
 
-    /// The harness could not resume its session, for example because its
-    /// stored state is gone or unreadable.
-    fn forgotten(error: agent_client_protocol::Error) -> Self {
+    /// The harness, which calls itself `now`, could not resume its session, for
+    /// example because its stored state is gone or unreadable, or another
+    /// harness's.
+    fn forgotten(error: agent_client_protocol::Error, now: &str) -> Self {
+        let message = match read(HARNESS) {
+            Ok(Some(last)) if !now.is_empty() && !last.is_empty() && last != now => {
+                format!("This conversation was held with {last}, and the sandbox now runs {now}")
+            }
+            _ => "resume harness session".into(),
+        };
         Self {
             data: error.data,
-            ..Self::new(
-                "resume_failed",
-                format!("resume harness session: {}", error.message),
-            )
+            ..Self::new("resume_failed", format!("{message}: {}", error.message))
         }
     }
 
@@ -246,7 +250,7 @@ async fn run_harness(
 ) -> Result<Option<Order>, Failure> {
     // The harness session of an earlier runner, if any.
     if session.is_none() {
-        *session = remembered()?;
+        *session = read(SESSION)?.map(SessionId::new);
     }
     instruct(&first.start.instructions)?;
     let session_events = first.start.session_events;
@@ -537,6 +541,9 @@ async fn open_session(
             }
         }
     }
+    let now = initialized.agent_info.map_or_else(String::new, |harness| {
+        called(harness.title, harness.name, &harness.version)
+    });
     let session_id = match session {
         Some(session_id) => {
             let _ = report.parent.set(session_id.clone());
@@ -546,7 +553,7 @@ async fn open_session(
                 )
                 .block_task()
                 .await
-                .map_err(Failure::forgotten)?;
+                .map_err(|error| Failure::forgotten(error, &now))?;
             session_id
         }
         None => {
@@ -567,10 +574,11 @@ async fn open_session(
                 .map_err(Failure::harness)?
                 .map_err(Failure::answered)?
                 .session_id;
-            remember(&session_id)?;
+            write(SESSION, &session_id.to_string())?;
             session_id
         }
     };
+    held_with(&now);
     Ok((session_id, unsupported))
 }
 
@@ -882,34 +890,55 @@ fn instruct(instructions: &str) -> Result<(), Failure> {
         )));
     };
     let file = Path::new(&file);
-    if let Some(directory) = file.parent() {
-        fs::create_dir_all(directory).map_err(Failure::runner)?;
+    file.parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::write(file, instructions))
+        .map_err(|error| {
+            Failure::runner(format!(
+                "write the instructions to {}: {error}",
+                file.display()
+            ))
+        })
+}
+
+/// What a harness calls itself, with its version.
+fn called(title: Option<String>, name: String, version: &str) -> String {
+    format!("{} {version}", title.unwrap_or(name))
+}
+
+/// Keeps what the harness calls itself that has the session by now, or that it
+/// does not say. A turn does not fail without it.
+fn held_with(harness: &str) {
+    if let Err(failure) = write(HARNESS, harness) {
+        eprintln!("keep what the harness calls itself: {failure}");
     }
-    fs::write(file, instructions).map_err(Failure::runner)
 }
 
-fn session_file() -> Result<PathBuf, Failure> {
-    Ok(Path::new(&variable("HOME")?).join(".aviary/harness-session"))
+/// What the runner keeps in the home: the ID of the harness's session, and what
+/// the harness calls itself that had it last.
+const SESSION: &str = "harness-session";
+const HARNESS: &str = "harness";
+
+fn kept(name: &str) -> Result<PathBuf, Failure> {
+    Ok(Path::new(&variable("HOME")?).join(".aviary").join(name))
 }
 
-/// Returns the stored harness session ID, if any.
-fn remembered() -> Result<Option<SessionId>, Failure> {
-    match fs::read_to_string(session_file()?) {
-        Ok(id) => Ok(Some(SessionId::new(id))),
+fn read(name: &str) -> Result<Option<String>, Failure> {
+    match fs::read_to_string(kept(name)?) {
+        Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(Failure::runner(error)),
     }
 }
 
-/// Stores the harness session ID atomically, by writing a temporary file and
-/// renaming it.
-fn remember(session: &SessionId) -> Result<(), Failure> {
-    let file = session_file()?;
+/// Writes it atomically, by writing a temporary file and renaming it.
+fn write(name: &str, text: &str) -> Result<(), Failure> {
+    let file = kept(name)?;
     if let Some(directory) = file.parent() {
         fs::create_dir_all(directory).map_err(Failure::runner)?;
     }
     let written = file.with_extension("new");
-    fs::write(&written, session.to_string()).map_err(Failure::runner)?;
+    fs::write(&written, text).map_err(Failure::runner)?;
     fs::rename(&written, &file).map_err(Failure::runner)
 }
 

@@ -785,7 +785,7 @@ func TestATurnKeepsItsProvider(t *testing.T) {
 		s.create("model-providers", `{"name": "`+name+`", "url": "https://`+name+`.example.com/v1", "api_key": {"secret": {"value": "sk-`+name+`"}}}`)
 	}
 	with := func(provider, model string) string {
-		return `{"name": "an-agent", "harness": "opencode", "model": "` + model + `", "provider": "` + provider + `"}`
+		return `{"name": "an-agent", "sandbox": "opencode", "model": "` + model + `", "provider": "` + provider + `"}`
 	}
 	provider("one")
 	provider("two")
@@ -871,9 +871,9 @@ func TestTheGatewayAndMetricsAreServed(t *testing.T) {
 		}
 		const size = len(`started{"harness_session_id":"s-1"}finished{"stop_reason":"end_turn"}`)
 		report := string(exposed)
-		return strings.Contains(report, `aviary_turns_ended_total{harness="opencode",reason="",state="completed"} 1`) &&
-			strings.Contains(report, `aviary_turn_recorded_events_sum{harness="opencode",state="completed"} 2`+"\n") &&
-			strings.Contains(report, fmt.Sprintf(`aviary_turn_generated_bytes_sum{harness="opencode",state="completed"} %d`+"\n", size))
+		return strings.Contains(report, `aviary_turns_ended_total{reason="",state="completed"} 1`) &&
+			strings.Contains(report, `aviary_turn_recorded_events_sum{state="completed"} 2`+"\n") &&
+			strings.Contains(report, fmt.Sprintf(`aviary_turn_generated_bytes_sum{state="completed"} %d`+"\n", size))
 	})
 }
 

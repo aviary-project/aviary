@@ -36,7 +36,7 @@ to the Supervisor over A2A and uses `/v1` to manage agents and sessions.
 
 | What | Where | For how long |
 | --- | --- | --- |
-| Agents, model providers and MCP servers | PostgreSQL | Until deleted |
+| Agents, sandbox definitions, model providers and MCP servers | PostgreSQL | Until deleted |
 | Messages, answers and agent activity | PostgreSQL | Until the session record is deleted |
 | Live output and session updates | Valkey or Redis | Until the [stream expires](../reference/configuration.md#event-log) |
 | The agent's memory and files | The sandbox and its [snapshots](../operate/storage.md#snapshots) | Until the sandbox and its snapshots are deleted |

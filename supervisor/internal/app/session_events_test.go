@@ -183,7 +183,7 @@ func TestSessionEvents(t *testing.T) {
 	member := issuer.TokenWith(t, map[string]any{"sub": "max", "groups": []string{"team-a"}})
 	stranger := issuer.TokenWith(t, map[string]any{"sub": "sam"})
 	s.createAs(admin, "model-providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
-	agent := s.createAs(admin, "agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`)
+	agent := s.createAs(admin, "agents", `{"name": "an-agent", "sandbox": "opencode", "model": "a-model", "provider": "models"}`)
 	owning, administering := s.remoteAs(agent, owner), s.remoteAs(agent, admin, activity)
 	first := tell(t, owning, saying("", "hello"))
 	given := s.service.TurnWith(t, string(first.ID))
@@ -327,6 +327,7 @@ func TestSessionEventsTellTheResources(t *testing.T) {
 	var first, second v1.Resources
 	first.CPU.Used, first.CPU.Limit, first.Memory.Used, first.Memory.Limit = 0.42, 2, 1288490188, 2147483648
 	second.CPU.Used, second.CPU.Limit, second.Memory.Used, second.Memory.Limit = 1.5, 2, 1610612736, 2147483648
+	first.At, second.At = time.UnixMilli(1733480000123).UTC(), time.UnixMilli(1733480002123).UTC()
 	for _, resources := range []v1.Resources{first, second} {
 		given.Tell("resources.update", resources)
 		if event := nextEvent(t, told); event.name != "resources" || event.resources != resources {

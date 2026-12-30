@@ -4,6 +4,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -11,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -27,6 +27,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/distribution/reference"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	credprovider "go.ate.dev/substrate/api/credprovider/v1"
 	"google.golang.org/grpc"
@@ -60,7 +61,8 @@ const (
 	eventsRetention    = "AVIARY_EVENTS_RETENTION_SECONDS"
 	filesLocation      = "AVIARY_FILES_LOCATION"
 	apiURL             = "AVIARY_API_URL"
-	harnesses          = "AVIARY_HARNESSES"
+	sandboxBuiltins    = "AVIARY_SANDBOX_BUILTINS"
+	sandboxRegistries  = "AVIARY_SANDBOX_REGISTRIES"
 	runnerImage        = "AVIARY_RUNNER_IMAGE"
 	runnerBatch        = "AVIARY_RUNNER_BATCH_MILLISECONDS"
 	maxQueuedTurns     = "AVIARY_MAX_QUEUED_TURNS"
@@ -200,13 +202,8 @@ func Run(ctx context.Context, args []string) error {
 	return errors.New("usage: aviary-supervisor [migrate [<version>] | state-metrics | master-key]")
 }
 
-// serveState serves the state metrics, which need the database and the names
-// of the harnesses.
+// serveState serves the state metrics, which need only the database.
 func serveState(ctx context.Context, stop context.CancelCauseFunc, database string) error {
-	configured, err := harnessSettings()
-	if err != nil {
-		return err
-	}
 	st, err := store.Open(ctx, database)
 	if err != nil {
 		return err
@@ -216,13 +213,13 @@ func serveState(ctx context.Context, stop context.CancelCauseFunc, database stri
 	if err != nil {
 		return err
 	}
-	return serveStateOn(ctx, stop, on, st, slices.Sorted(maps.Keys(configured)))
+	return serveStateOn(ctx, stop, on, st)
 }
 
 // serveStateOn serves the state metrics on the listener until ctx is done.
-func serveStateOn(ctx context.Context, stop context.CancelCauseFunc, on net.Listener, st *store.Store, harnesses []string) error {
+func serveStateOn(ctx context.Context, stop context.CancelCauseFunc, on net.Listener, st *store.Store) error {
 	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", metrics.NewState(st, harnesses).Handler())
+	mux.Handle("GET /metrics", metrics.NewState(st).Handler())
 	server := newHTTPServer(mux)
 	failed := make(chan error, 1)
 	var serving sync.WaitGroup
@@ -288,7 +285,7 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 	if config.Objects, err = objects.Open(ctx, location); err != nil {
 		return err
 	}
-	settings, err := sandboxSettings(config.Harnesses)
+	settings, err := sandboxSettings()
 	if err != nil {
 		return err
 	}
@@ -483,13 +480,15 @@ type sandboxes interface {
 // are nil if the installation has no encryption key.
 func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *store.Store, ev *events.Streams, sandboxes sandboxes, config driver.Config,
 	address string, secured *tls.Config, callers api.Callers, making spaceSettings, keys *secret.Keys, reach *http.Client) error {
-	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
+	m := metrics.New(st.SandboxNames)
 	m.DatabaseWait(st.DatabaseWait)
+	m.Workers(sandboxes.Workers)
 	config.MayStart = api.MayStart(st, callers)
 	dr := driver.New(config, sandboxes, st, ev, m)
 	registry := spaces.New(st, sandboxes, dr, spacesEvery)
 	rules := spaces.Rules{
-		Harnesses: dr.Harnesses(), Localhost: dr.Localhost(), Allows: dr.Allows,
+		Builtin: func(name string) bool { return config.Builtins[name].Image != "" }, Fits: dr.Fits, Registries: config.Registries,
+		Localhost: dr.Localhost(), Allows: dr.Allows,
 		SignIn: callers.People != nil, Encrypts: keys != nil, UserTokenHosts: making.tokenHosts,
 	}
 	values := credentials.New(keys, st, making.cluster, reach)
@@ -603,35 +602,64 @@ func apiAddress() (string, error) {
 	return strings.TrimSuffix(address, "/"), nil
 }
 
-func harnessSettings() (map[string]sandbox.Harness, error) {
-	encoded, err := env(harnesses)
+// builtinSettings reads the sandboxes that every space has, by name.
+func builtinSettings() (map[string]store.Definition, error) {
+	encoded, err := env(sandboxBuiltins)
 	if err != nil {
 		return nil, err
 	}
-	var configured map[string]sandbox.Harness
-	if err := json.Unmarshal([]byte(encoded), &configured); err != nil {
-		return nil, fmt.Errorf("%s: %w", harnesses, err)
+	var specs map[string]spaces.SandboxSpec
+	if err := json.Unmarshal([]byte(encoded), &specs); err != nil {
+		return nil, fmt.Errorf("%s: %w", sandboxBuiltins, err)
 	}
-	for name, harness := range configured {
-		if harness.Image == "" {
-			return nil, fmt.Errorf("%s: harness %s has no image", harnesses, name)
+	builtins := map[string]store.Definition{}
+	for name, spec := range specs {
+		builtins[name] = spec.Definition(name)
+		if err := cmp.Or(spaces.CheckHeldName(name), spaces.Rules{}.CheckSandbox(store.Sandbox{Definition: builtins[name]})); err != nil {
+			return nil, fmt.Errorf("%s: %s: %w", sandboxBuiltins, name, err)
 		}
 	}
-	return configured, nil
+	return builtins, nil
+}
+
+// registriesOf reads where the sandboxes that spaces define have their images from, a JSON
+// list such as ["ghcr.io/our-org"], or an empty one for anywhere. The images of the built-in
+// ones are among them, so that a space can have one of another size.
+func registriesOf(builtins map[string]store.Definition) (sandbox.Registries, error) {
+	encoded, err := env(sandboxRegistries)
+	if err != nil {
+		return nil, err
+	}
+	var registries sandbox.Registries
+	if err := json.Unmarshal([]byte(encoded), &registries); err != nil {
+		return nil, fmt.Errorf("%s: %w", sandboxRegistries, err)
+	}
+	if len(registries) == 0 {
+		return nil, nil
+	}
+	for i, registry := range registries {
+		if registries[i], err = sandbox.RegistryOf(registry); err != nil {
+			return nil, fmt.Errorf("%s: %w", sandboxRegistries, err)
+		}
+	}
+	for _, builtin := range builtins {
+		image, err := reference.ParseNormalizedNamed(builtin.Image)
+		if err != nil {
+			return nil, err
+		}
+		registries = append(registries, image.Name())
+	}
+	return registries, nil
 }
 
 // sandboxSettings reads the settings of the sandboxes and of the Substrate
 // that runs them.
-func sandboxSettings(harnesses map[string]sandbox.Harness) (sandbox.Settings, error) {
-	// An installation without harnesses needs no runner.
-	settings := sandbox.Settings{Harnesses: harnesses, Runner: os.Getenv(runnerImage)}
-	if len(harnesses) > 0 && settings.Runner == "" {
-		return settings, fmt.Errorf("%s is not set", runnerImage)
-	}
+func sandboxSettings() (sandbox.Settings, error) {
+	var settings sandbox.Settings
 	var err error
 	for name, value := range map[string]*string{
-		sandboxAtespace: &settings.Atespace,
-		substrateAPI:    &settings.API, substrateAuthority: &settings.Authority, substrateToken: &settings.TokenFile, substrateCA: &settings.CAFile,
+		sandboxAtespace: &settings.Atespace, runnerImage: &settings.Runner,
+		substrateAPI: &settings.API, substrateAuthority: &settings.Authority, substrateToken: &settings.TokenFile, substrateCA: &settings.CAFile,
 		substrateRouter: &settings.Router, routerName: &settings.RouterName, substrateIdentity: &settings.IdentityFile,
 	} {
 		if *value, err = env(name); err != nil {
@@ -743,7 +771,10 @@ func gatewayTLS() (*tls.Config, error) {
 func driverConfig() (driver.Config, error) {
 	var config driver.Config
 	var err error
-	if config.Harnesses, err = harnessSettings(); err != nil {
+	if config.Builtins, err = builtinSettings(); err != nil {
+		return config, err
+	}
+	if config.Registries, err = registriesOf(config.Builtins); err != nil {
 		return config, err
 	}
 	if config.Hosts, err = sandboxHostsOf(); err != nil {

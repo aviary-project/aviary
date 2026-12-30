@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // TestSubstrateRestore runs only in the disposable cluster from make e2e-up.
@@ -42,27 +41,47 @@ func TestSubstrateRestore(t *testing.T) {
 		}
 	}
 	check(json.Unmarshal([]byte(os.Getenv("AVIARY_SANDBOX_POOL")), &settings.Pool))
-	check(json.Unmarshal([]byte(os.Getenv("AVIARY_HARNESSES")), &settings.Harnesses))
-	// Two of these cannot share one of the two 8-CPU workers. This lets
-	// the test force a cross-node resume without draining a worker.
-	name := os.Getenv("AVIARY_TEST_HARNESS")
-	h, ok := settings.Harnesses[name]
-	if !ok {
-		t.Fatalf("no installed harness named %q", name)
+	var builtins map[string]struct {
+		Image     string                      `json:"image"`
+		Resources corev1.ResourceRequirements `json:"resources"`
 	}
-	h.Resources.Limits[corev1.ResourceCPU] = resource.MustParse("5")
-	settings.Harnesses = map[string]Harness{"memory": h, "files": h}
+	check(json.Unmarshal([]byte(os.Getenv("AVIARY_SANDBOX_BUILTINS")), &builtins))
+	name := os.Getenv("AVIARY_TEST_BUILTIN")
+	builtin, ok := builtins[name]
+	if !ok {
+		t.Fatalf("no installed builtin named %q", name)
+	}
 	c, err := New(settings)
 	check(err)
 	defer c.Close()
-	template := c.templates["memory"]
-	template.Volumes = append(template.Volumes, &ateapi.Volume{Name: "model", Image: &ateapi.ImageVolumeSource{Reference: model}})
-	container := template.Containers[0]
-	container.VolumeMounts = append(container.VolumeMounts, &ateapi.VolumeMount{Name: "model", MountPath: "/opt/model"})
-	container.Command = []string{"/bin/sh", "-c", "MOCK_LLM_API_KEY=mock-llm-key /opt/model/mock-llm & exec /opt/aviary/aviary-runner"}
-	c.templates["files"].SnapshotConfig.PreferredFidelity = ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES
 	ctx := t.Context()
 	check(c.CreateAtespace(ctx, settings.Atespace))
+	// Two of these cannot share one of the two 8-CPU workers. This lets
+	// the test force a cross-node resume without draining a worker.
+	memory := builtin.Resources.Limits.Memory().Value()
+	restored = map[string]Definition{
+		"memory": {Image: builtin.Image, Size: Size{CPU: 5000, Memory: memory}},
+		"files":  {Image: builtin.Image, Size: Size{CPU: 5001, Memory: memory}},
+	}
+	// The templates have the names that the client looks for, but more in them.
+	for kind, change := range map[string]func(*ateapi.ActorTemplate){
+		"memory": func(template *ateapi.ActorTemplate) {
+			template.Volumes = append(template.Volumes, &ateapi.Volume{Name: "model", Image: &ateapi.ImageVolumeSource{Reference: model}})
+			container := template.Containers[0]
+			container.VolumeMounts = append(container.VolumeMounts, &ateapi.VolumeMount{Name: "model", MountPath: "/opt/model"})
+			container.Command = []string{"/bin/sh", "-c", "MOCK_LLM_API_KEY=mock-llm-key /opt/model/mock-llm & exec /opt/aviary/aviary-runner"}
+		},
+		"files": func(template *ateapi.ActorTemplate) {
+			template.SnapshotConfig.PreferredFidelity = ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES
+		},
+	} {
+		template, err := c.template(restored[kind], false)
+		check(err)
+		change(template)
+		_, err = c.control.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: template})
+		check(err)
+		c.made[template.Metadata.Name] = true
+	}
 	defer func() {
 		for name := range c.made {
 			if _, err := c.control.DeleteActorTemplate(ctx, &ateapi.DeleteActorTemplateRequest{ActorTemplate: &ateapi.ObjectRef{Atespace: settings.Atespace, Name: name}}); err != nil {
@@ -108,12 +127,16 @@ type restoreCase struct {
 	last   Sandbox
 }
 
-func restoreActor(t *testing.T, c *Client, harness string) *restoreCase {
+// restored is what the sandboxes of the test are made of, by what their snapshots keep.
+// Their sizes differ a little, so that they have templates of their own.
+var restored map[string]Definition
+
+func restoreActor(t *testing.T, c *Client, kind string) *restoreCase {
 	t.Helper()
 	id := uuid.New()
 	a := &restoreCase{t: t, c: c, id: ID(c.settings.Atespace, id), owner: Owner{SessionID: id, TurnID: uuid.New(), TurnSeq: 1, ControlSeq: 1}}
 	a.runner = c.Runner(a.id)
-	_, err := c.Create(t.Context(), Request{Session: id, Atespace: c.settings.Atespace, Harness: harness})
+	_, err := c.Create(t.Context(), Request{Session: id, Atespace: c.settings.Atespace, Definition: restored[kind]})
 	a.check(err)
 	t.Cleanup(func() {
 		if err := c.Delete(context.Background(), a.id, ""); err != nil {
@@ -234,7 +257,7 @@ func testReservationRestore(t *testing.T, c *Client) {
 		t.Fatal("reservation not revoked")
 	}
 	a.check(c.Delete(ctx, a.id, after.UID))
-	_, err := c.Create(ctx, Request{Session: a.owner.SessionID, Atespace: c.settings.Atespace, Harness: "memory"})
+	_, err := c.Create(ctx, Request{Session: a.owner.SessionID, Atespace: c.settings.Atespace, Definition: restored["memory"]})
 	a.check(err)
 	a.last = Sandbox{}
 	if a.resume().UID == initial.UID {

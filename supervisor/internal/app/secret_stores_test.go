@@ -146,7 +146,7 @@ func TestSecretStores(t *testing.T) {
 	if s.request("GET", "/v1"+made, "", &read); read.APIKey == nil || read.APIKey.StoreRef == nil || *read.APIKey.StoreRef != (v1.KeyRef{Name: "vault", Key: "openai"}) {
 		t.Errorf("the provider = %+v, want its key named in the store", read)
 	}
-	given := s.turnOf(s.create("agents", `{"name": "an-agent", "harness": "opencode", "model": "a-model", "provider": "models"}`))
+	given := s.turnOf(s.create("agents", `{"name": "an-agent", "sandbox": "opencode", "model": "a-model", "provider": "models"}`))
 	if key, err := s.keyFor(given, url); err != nil || key != "sk-from-the-store" {
 		t.Errorf("the key = %q, %v, want the value in the store without the end of its line", key, err)
 	}

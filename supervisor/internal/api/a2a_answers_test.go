@@ -36,7 +36,7 @@ func recordedTurnIn(t *testing.T, database string) (context.Context, *store.Stor
 	st := storetest.Open(t, database)
 	space := storetest.Space(t, st, "default").ID
 	storetest.Put(t, st, store.LockedSpace.PutProvider, store.Provider{Space: space, Name: "provider", URL: "https://api.example.com/v1"})
-	agent := storetest.Put(t, st, store.LockedSpace.PutAgent, store.Agent{Space: space, Name: "agent", Harness: "opencode", Provider: "provider", Model: "model"})
+	agent := storetest.Put(t, st, store.LockedSpace.PutAgent, store.Agent{Space: space, Name: "agent", Sandbox: "opencode", Provider: "provider", Model: "model"})
 	ctx = context.WithValue(context.WithValue(ctx, agentKey{}, agent), agentPathKey{}, "/a2a/spaces/default/agents/agent")
 	turn, cp := runningTurn(t, ctx, st)
 	return ctx, st, turn, cp
@@ -52,7 +52,7 @@ func runningTurn(t *testing.T, ctx context.Context, st *store.Store) (store.Turn
 		t.Fatal(at, err)
 	}
 	grant := store.Grant{SessionID: session.ID, Sandbox: session.ID.String(), SandboxUID: uuid.NewString(), ExecutionID: uuid.New()}
-	if ok, err := st.SetSandbox(ctx, session.ID, grant.Sandbox, grant.SandboxUID); err != nil || !ok {
+	if ok, err := st.SetSandbox(ctx, session.ID, grant.Sandbox, grant.SandboxUID, store.MadeOf{}); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	saved, err := st.FollowTurn(ctx, turn.ID)

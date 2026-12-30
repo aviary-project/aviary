@@ -112,7 +112,7 @@ func TestATurnGoesOnAfterItsSandboxWasLeftInBetween(t *testing.T) {
 		// If it is recorded that the sandbox has a worker, the turn is
 		// dispatched without waking it.
 		if seen := i.sessionOf(session.ID); seen.SandboxState != store.SandboxAwake {
-			if err := i.store.SetSandboxState(ctx, session.ID, seen.SandboxUID, seen.SandboxVersion+1, store.SandboxAwake); err != nil {
+			if err := i.store.SetSandboxState(ctx, session.ID, seen.SandboxUID, seen.SandboxVersion+1, store.SandboxAwake, ""); err != nil {
 				t.Fatal(err)
 			}
 		}

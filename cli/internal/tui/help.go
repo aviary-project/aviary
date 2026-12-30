@@ -71,6 +71,7 @@ func chatHelp() helpSection {
 		{"ctrl+r", "read more items and full fields"}, {"pgup pgdn", "scroll the conversation"}, {"ctrl+x", "cancel your running turn, or else your newest queued message"},
 		{"1 2 3 …", "answer an approval request by the option's number"}, {"↑ ↓ enter", "or choose an option and answer"},
 		{"/mcp", "change the MCP servers of the session's next turns"}, {"/shell", "open a shell in the session's sandbox"},
+		{"/restart", "restart the sandbox, which keeps its home and ends what runs in it"}, {"/resize", "change its CPU and memory, from when it restarts or wakes"},
 		{"/help", "show these keys"},
 		{"esc", "back: the turn goes on"},
 	}}

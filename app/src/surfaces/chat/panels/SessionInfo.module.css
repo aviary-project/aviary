@@ -132,11 +132,15 @@
   }
 }
 
-.resources h3 {
+.refused {
   margin: 0;
-  padding: 2px 0;
-  color: var(--ink-3);
-  font: var(--text-small);
+  padding: 2px 0 6px;
+  color: var(--red-ink);
+  overflow-wrap: anywhere;
+
+  &::first-letter {
+    text-transform: uppercase;
+  }
 }
 
 .servers {

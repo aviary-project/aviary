@@ -21,6 +21,9 @@ use serde_json::json;
 use tokio::task;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 
+use crate::control::Rejection;
+use crate::image;
+
 /// The directory of the files, relative to the home.
 pub(crate) const DIRECTORY: &str = ".attachments";
 
@@ -32,9 +35,27 @@ fn directory() -> Option<PathBuf> {
 /// Writes the request body to the file at `path`, relative to the directory
 /// of the files, and answers with the file's URI. An existing file is
 /// replaced, so the request can be retried. A full volume is reported as 507
-/// Insufficient Storage.
+/// Insufficient Storage. An image that takes no turn takes no file of one.
 pub async fn receive(Named(path): Named<String>, request: Request) -> Response {
-    let Some(path) = below(&path) else {
+    let body = request.into_body().into_data_stream();
+    let mut file = SyncIoBridge::new(Box::pin(StreamReader::new(body.map_err(io::Error::other))));
+    let answer = task::spawn_blocking(move || {
+        let answer = take(&mut file, &path);
+        // The connection closes on what is not read, and the answer can be lost
+        // with it.
+        let _ = io::copy(&mut file, &mut io::sink());
+        answer
+    });
+    answer
+        .await
+        .unwrap_or_else(|panicked| refuse(StatusCode::INTERNAL_SERVER_ERROR, panicked))
+}
+
+fn take(file: impl Read, path: &str) -> Response {
+    if let Err(message) = image::fit() {
+        return Rejection::UnfitImage { message }.into_response();
+    }
+    let Some(path) = below(path) else {
         return refuse(
             StatusCode::BAD_REQUEST,
             "the path names no file below the directory of the files",
@@ -44,12 +65,9 @@ pub async fn receive(Named(path): Named<String>, request: Request) -> Response {
         return refuse(StatusCode::INTERNAL_SERVER_ERROR, "HOME is not set");
     };
     let to = directory.join(path);
-    let uri = address(&to);
-    let body = request.into_body().into_data_stream();
-    let file = SyncIoBridge::new(Box::pin(StreamReader::new(body.map_err(io::Error::other))));
-    match task::spawn_blocking(move || write(file, &to)).await {
-        Ok(Ok(())) => Json(json!({"uri": uri})).into_response(),
-        Ok(Err(error)) => {
+    match write(file, &to) {
+        Ok(()) => Json(json!({"uri": address(&to)})).into_response(),
+        Err(error) => {
             eprintln!("write a file: {error}");
             let full = matches!(
                 error.kind(),
@@ -62,7 +80,6 @@ pub async fn receive(Named(path): Named<String>, request: Request) -> Response {
             };
             refuse(status, error)
         }
-        Err(panicked) => refuse(StatusCode::INTERNAL_SERVER_ERROR, panicked),
     }
 }
 

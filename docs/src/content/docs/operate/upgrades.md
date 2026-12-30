@@ -65,6 +65,24 @@ that need a newer version than the target.
 [Database migrations](../contribute/database-migrations.md) has the rules
 that keep a migration safe for the release before it.
 
+## Sandboxes
+
+After a change of a sandbox's image or size, or an upgrade that brings
+another runner, a session gets the new ones the next time its sandbox wakes.
+The sandbox starts anew then. Its `/home` and the conversation stay. What the
+agent put elsewhere, such as in `/tmp`, is gone. A sandbox that is awake stays
+as it is until it sleeps or is
+[restarted](../use/conversations.md#restart-or-resize-the-sandbox), and one that
+sleeps during a turn or background work until that is over.
+
+Sandboxes that spaces define keep the images that they name, so keep those in
+the registry.
+
+If a new version does not start, or cannot read the conversations, turns fail
+with [`sandbox_failed`](./troubleshooting.md#turns-fail-with-sandbox_failed) or
+`resume_failed`. Correct the image or roll back, and send the message again:
+the sessions go on where they were.
+
 ## Agent Substrate
 
 The chart installs the Substrate release that it was built with, and an

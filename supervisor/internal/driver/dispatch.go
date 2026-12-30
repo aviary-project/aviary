@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,8 +20,8 @@ import (
 func (d *Driver) dispatching(ctx context.Context) {
 	ticker := time.NewTicker(recheck)
 	defer ticker.Stop()
-	placed := make(chan bool, 1)
-	var current, sender uuid.UUID
+	placed := make(chan refusal, 1)
+	var current uuid.UUID
 	var waiting []store.QueuedTurn
 	var retry, revisit bool
 	d.Wake()
@@ -30,15 +31,11 @@ func (d *Driver) dispatching(ctx context.Context) {
 			waiting = d.dispatchAwake(ctx, current)
 		case <-ticker.C:
 			waiting = d.dispatchAwake(ctx, current)
-		case room := <-placed:
+		case refused := <-placed:
 			current = uuid.Nil
-			if !room {
-				if !store.Limited(sender) {
-					waiting = nil
-				} else {
-					waiting = slices.DeleteFunc(waiting, func(t store.QueuedTurn) bool { return t.Sender == sender })
-				}
-				// Finish trying other senders before rereading. An
+			if refused != nil {
+				waiting = slices.DeleteFunc(waiting, refused)
+				// Finish trying the others before rereading. An
 				// immediate wake can make two full senders spin.
 				revisit = revisit || retry
 			}
@@ -62,7 +59,6 @@ func (d *Driver) dispatching(ctx context.Context) {
 		turn := waiting[0]
 		waiting = waiting[1:]
 		current = turn.TurnID
-		sender = turn.Sender
 		retry = false
 		d.inflight.Go(func() { placed <- d.placeAndDispatch(ctx, turn) })
 	}
@@ -72,11 +68,7 @@ func (d *Driver) dispatching(ctx context.Context) {
 // dispatched elsewhere while another sandbox is being prepared.
 func (d *Driver) dispatchAwake(ctx context.Context, current uuid.UUID) []store.QueuedTurn {
 	d.expire(ctx)
-	var room int
-	if total, err := d.sandboxes.WorkerPlaces(ctx, ""); err == nil {
-		room = most(total)
-	}
-	next, err := d.store.NextTurns(ctx, nextTurns, d.config.MaxActiveSessionsPerSender, room)
+	next, err := d.store.NextTurns(ctx, nextTurns, d.config.MaxActiveSessionsPerSender)
 	if err != nil {
 		slog.ErrorContext(ctx, "read queued turns", "error", err)
 		return nil
@@ -93,7 +85,7 @@ func (d *Driver) dispatchAwake(ctx context.Context, current uuid.UUID) []store.Q
 			continue
 		}
 		if turn.SandboxState == store.SandboxAwake {
-			if !d.tryDispatch(ctx, turn, false) {
+			if d.tryDispatch(ctx, turn, false) != nil {
 				// An idle user wait may be reclaimable. Keep the suspend
 				// RPC off the loop that dispatches awake sandboxes.
 				waiting = append(waiting, turn)
@@ -106,29 +98,36 @@ func (d *Driver) dispatchAwake(ctx context.Context, current uuid.UUID) []store.Q
 	return waiting
 }
 
-// A refusal skips the rest of this sender's candidates in this pass.
-func (d *Driver) placeAndDispatch(ctx context.Context, turn store.QueuedTurn) bool {
+// A refusal tells which other turns to leave alone in this pass, since they
+// would be refused as well.
+type refusal func(store.QueuedTurn) bool
+
+func (d *Driver) placeAndDispatch(ctx context.Context, turn store.QueuedTurn) refusal {
 	return d.tryDispatch(ctx, turn, true)
 }
 
-func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim bool) bool {
+// tryDispatch returns nil once the turn is dispatched, or no longer in the queue.
+func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim bool) refusal {
+	sender := func(t store.QueuedTurn) bool { return t.Sender == turn.Sender }
 	p, err := d.reserve(ctx, turn.Sender, turn.SessionID, &turn, "")
 	switch {
-	case errors.Is(err, store.ErrChanged), errors.Is(err, sandbox.ErrNoWorker):
-		// Another session of this sender may use a smaller harness.
-		return true
+	case errors.Is(err, store.ErrChanged):
+		return nil
 	case errors.Is(err, store.ErrWorkerLimit):
-		if reclaim && d.makeRoomFor(ctx, turn.Sender) {
+		if reclaim && d.freePlaceOf(ctx, turn.Sender) {
 			d.Wake()
 		}
-		return false
+		return sender
 	case err != nil:
 		slog.ErrorContext(ctx, "reserve worker place", "turn", turn.TurnID, "error", err)
-		return false
+		return sender
 	}
 	if may, err := d.mayStart(ctx, turn); !may {
 		d.releasePlace(ctx, p)
-		return err == nil
+		if err != nil {
+			return sender
+		}
+		return nil
 	}
 	var token *uuid.UUID
 	if p != nil {
@@ -137,7 +136,17 @@ func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim
 	awake := turn.SandboxState == store.SandboxAwake
 	if !awake && !d.place(ctx, turn) {
 		d.releasePlace(ctx, p)
-		return false
+		// Its size is as awaken recorded it: it can have to wake as it was.
+		made, err := d.store.SandboxMade(ctx, turn.SessionID)
+		if err != nil {
+			slog.ErrorContext(ctx, "read the size of a sandbox", "turn", turn.TurnID, "error", err)
+			return sender
+		}
+		return func(t store.QueuedTurn) bool {
+			// One that cannot have the sandbox that its agent names needs no room to fail.
+			_, err := d.definition(t.Defined, t.Made.Name)
+			return err == nil && d.size(t.Defined, t.Made, t.SandboxState == store.SandboxAwake).AsLarge(sandbox.Size(made.Size))
+		}
 	}
 	at, err := d.store.DispatchReserved(ctx, turn.TurnID, awake, token)
 	if p != nil {
@@ -146,14 +155,14 @@ func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim
 	}
 	if err != nil {
 		slog.ErrorContext(ctx, "dispatch turn", "turn", turn.TurnID, "error", err)
-		return false
+		return sender
 	}
 	if !at.IsZero() {
-		d.metrics.Dispatched(turn.Harness, at.Sub(turn.QueuedSince))
+		d.metrics.Dispatched(at.Sub(turn.QueuedSince))
 		// If following fails here, a sweep takes the turn over.
 		d.follow(ctx, turn.TurnID)
 	}
-	return true
+	return nil
 }
 
 // mayStart reports whether the turn may start, and cancels it if whoever sent it may no
@@ -174,11 +183,13 @@ func (d *Driver) mayStart(ctx context.Context, turn store.QueuedTurn) (bool, err
 }
 
 // place wakes the queued turn's sandbox on a worker, creating it if the
-// session has none, and reports whether a worker had room for it. Idle
-// sandboxes are put to sleep, the longest idle first, until one has. A
-// sandbox that cannot be created, or fails to wake up for another reason
-// such as a crash, is left to the turn's follower.
+// session has none, and reports whether a worker had room for it, or could be
+// given room. A sandbox that cannot be what the agent names or cannot be created, or fails
+// to wake up for another reason such as a crash, is left to the turn's follower.
 func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
+	if _, err := d.definition(turn.Defined, turn.Made.Name); err != nil {
+		return true
+	}
 	id, uid := turn.Sandbox, turn.SandboxUID
 	// The turn's follower replaces a lost sandbox with a new one.
 	state := events.SandboxWaking
@@ -188,7 +199,7 @@ func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 	setup, cancel := context.WithTimeout(ctx, placing)
 	defer cancel()
 	if id == "" {
-		created, createdUID, err := d.create(setup, turn.SessionID, turn.Atespace, turn.Harness, sandbox.Egress{})
+		created, createdUID, err := d.create(setup, turn.SessionID, turn.Atespace, sandbox.Egress{})
 		if err != nil {
 			// The reply may have been lost. The follower retries with
 			// the same session-derived name and checks the recorded UID.
@@ -197,10 +208,7 @@ func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 		}
 		id, uid = created, createdUID
 	}
-	err := d.wakeUp(ctx, turn.SessionID, id, uid)
-	for errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx) {
-		err = d.wakeUp(ctx, turn.SessionID, id, uid)
-	}
+	err := d.withRoom(ctx, turn.SessionID, func() error { return d.wakeUp(ctx, turn.SessionID, id, uid) })
 	if errors.Is(err, sandbox.ErrNoWorker) {
 		return false
 	}
@@ -301,16 +309,103 @@ func (d *Driver) wakeUp(ctx context.Context, sessionID uuid.UUID, id, uid string
 	}
 }
 
-// Try the longest idle sandboxes first. Substrate can still be busy
-// with one of them, or its node can hang. Bound the number of attempts per
-// placement retry.
-func (d *Driver) makeRoom(ctx context.Context) bool {
-	return d.makeRoomFor(ctx, uuid.Nil)
+// candidates bounds how many sandboxes are put to sleep at once to make room, for
+// the sake of their node, and how often that is tried. One can be in use again,
+// Substrate busy with it, or its node hang, and others can take the room.
+const candidates = 8
+
+// withRoom has wake wake the session's sandbox up, and makes room for it as long as
+// no worker has any.
+func (d *Driver) withRoom(ctx context.Context, sessionID uuid.UUID, wake func() error) error {
+	err := wake()
+	for tries := 0; tries < candidates && errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx, sessionID); tries++ {
+		err = wake()
+	}
+	return err
 }
 
-// makeRoomFor makes room with a sandbox of the sender, or of anyone for uuid.Nil.
-func (d *Driver) makeRoomFor(ctx context.Context, sender uuid.UUID) bool {
-	const candidates = 8
+// makeRoom puts idle sandboxes to sleep so that a worker has room for that of the
+// session, unless one has by now. It reports whether to try to place that one
+// again. Its size is as awaken recorded it, which can have changed it just now.
+func (d *Driver) makeRoom(ctx context.Context, sessionID uuid.UUID) bool {
+	made, err := d.store.SandboxMade(ctx, sessionID)
+	if err != nil {
+		slog.ErrorContext(ctx, "read the size of a sandbox", "session", sessionID, "error", err)
+		return false
+	}
+	idle, err := d.store.ReclaimableSandboxes(ctx, lulled, uuid.Nil)
+	if err != nil {
+		slog.ErrorContext(ctx, "list idle sandboxes", "error", err)
+		return false
+	}
+	workers, err := d.sandboxes.Workers(ctx)
+	if err != nil {
+		slog.ErrorContext(ctx, "list the workers", "error", err)
+		return false
+	}
+	for range candidates {
+		some, enough := inTheWay(workers, idle, sandbox.Size(made.Size))
+		if !enough {
+			return false
+		}
+		if len(some) == 0 {
+			// Substrate's scheduler can learn of that room a moment later.
+			select {
+			case <-time.After(booking):
+			case <-ctx.Done():
+			}
+			return true
+		}
+		some = some[:min(len(some), candidates)]
+		errs := make([]error, len(some))
+		var all sync.WaitGroup
+		for i, each := range some {
+			all.Go(func() { errs[i] = d.putToSleep(ctx, each, true) })
+		}
+		all.Wait()
+		if slices.Contains(errs, nil) {
+			return true
+		}
+		idle = slices.DeleteFunc(idle, func(i store.IdleSandbox) bool { return slices.Contains(some, i) })
+	}
+	return false
+}
+
+// inTheWay returns the idle sandboxes, given the longest idle first, that have to
+// sleep for a worker to have room for one of the size, and whether one has room
+// then. It chooses the worker where they are the fewest, which can be none, and
+// then the one with the longest idle.
+func inTheWay(workers []sandbox.Worker, idle []store.IdleSandbox, size sandbox.Size) (fewest []store.IdleSandbox, enough bool) {
+	for _, w := range workers {
+		takes, free := w.Takes(size), w.Free
+		var some []store.IdleSandbox
+		for _, each := range idle {
+			if free.Holds(takes) {
+				break
+			}
+			if each.Worker == w.Name {
+				some, free = append(some, each), free.Plus(w.Takes(sandbox.Size(each.Size)))
+			}
+		}
+		if !free.Holds(takes) {
+			continue
+		}
+		// A larger one can make up for others that were idle for longer.
+		for i := len(some) - 1; i >= 0; i-- {
+			if less := free.Less(w.Takes(sandbox.Size(some[i].Size))); less.Holds(takes) {
+				some, free = slices.Delete(some, i, i+1), less
+			}
+		}
+		if !enough || len(some) < len(fewest) || len(some) == len(fewest) && len(some) > 0 && some[0].Idle > fewest[0].Idle {
+			fewest, enough = some, true
+		}
+	}
+	return fewest, enough
+}
+
+// freePlaceOf puts one of the sender's own sandboxes to sleep, so that another of
+// theirs may take its place.
+func (d *Driver) freePlaceOf(ctx context.Context, sender uuid.UUID) bool {
 	idle, err := d.store.ReclaimableSandboxes(ctx, candidates, sender)
 	if err != nil {
 		slog.ErrorContext(ctx, "list idle sandboxes", "error", err)

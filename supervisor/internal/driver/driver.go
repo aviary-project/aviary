@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -29,7 +28,8 @@ const (
 	recheck = 5 * time.Second
 	// nextTurns bounds each of the two groups read for dispatch.
 	nextTurns = 1000
-	// lulled caps idle suspensions per sweep.
+	// lulled caps how many idle sandboxes are read at once, to put them to
+	// sleep.
 	lulled = 1000
 	// sleeping is how long a sandbox has to go to sleep before the next one is
 	// put to sleep beside it: one whose node hangs does not.
@@ -55,9 +55,12 @@ const (
 // Sandboxes manages the sandbox of each session. It is implemented by
 // *sandbox.Client.
 type Sandboxes interface {
-	WorkerPlaces(ctx context.Context, harness string) (int, error)
+	Workers(ctx context.Context) ([]sandbox.Worker, error)
 	Create(ctx context.Context, request sandbox.Request) (string, error)
 	SetEgress(ctx context.Context, name string, egress sandbox.Egress) error
+	Follows(seen sandbox.Sandbox, of sandbox.Definition) bool
+	Retemplate(ctx context.Context, seen sandbox.Sandbox, of sandbox.Definition, anew bool) (sandbox.Sandbox, error)
+	GiveUp(ctx context.Context, seen sandbox.Sandbox) error
 	Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error)
 	WalkSandboxes(ctx context.Context, atespaces []string, visit func(sandbox.Sandbox)) error
 	Resume(ctx context.Context, name string) (sandbox.Sandbox, error)
@@ -69,8 +72,11 @@ type Sandboxes interface {
 }
 
 type Config struct {
-	// Harnesses are the harnesses that agents can use, by name.
-	Harnesses map[string]sandbox.Harness
+	// Builtins are the sandboxes that every space has, by name. A space's own one takes the
+	// place of one of these.
+	Builtins map[string]store.Definition
+	// Registries are where the sandboxes that spaces define have their images from.
+	Registries sandbox.Registries
 	// Hosts are the hosts that sandboxes may reach, besides the host that
 	// Localhost names: a model provider or an MCP server at another host is
 	// not reached.
@@ -116,8 +122,7 @@ type Config struct {
 	MaxQueuedTurns, MaxQueuedTurnsPerSender int
 	// MaxActiveSessionsPerSender limits the sandboxes that the work of one
 	// limited sender keeps on the workers at once, unless the sender is a key
-	// with a limit of its own. The sender then also leaves the last place to
-	// others. Zero means no limit.
+	// with a limit of its own. Zero means no limit.
 	MaxActiveSessionsPerSender int
 	// Storage limits new work by creation rate and retained bytes per sender.
 	Storage store.StorageLimits
@@ -163,6 +168,10 @@ type Driver struct {
 	mu        sync.Mutex
 	following map[uuid.UUID]*follower
 	inflight  sync.WaitGroup
+	// running ends with Run, for what outlives the request or the command that
+	// began it.
+	running   context.Context
+	stop      context.CancelFunc
 	nextProbe time.Time
 	// sandboxTold is how this Supervisor told that the sandbox of each turn
 	// is readied, for the turns that are queued or that it follows.
@@ -183,22 +192,15 @@ func New(config Config, sandboxes Sandboxes, st *store.Store, ev *events.Streams
 	if config.SurfaceAwake == 0 {
 		config.SurfaceAwake = SurfaceAwake
 	}
+	running, stop := context.WithCancel(context.Background())
 	return &Driver{
-		config: config, sandboxes: sandboxes, store: st.WithStorageLimits(config.Storage), events: ev, metrics: m,
+		config: config, sandboxes: sandboxes, store: st.WithStorageLimits(config.Storage), events: ev, metrics: m, running: running, stop: stop,
 		receive: make(chan uuid.UUID, 64), wake: make(chan struct{}, 1), following: map[uuid.UUID]*follower{}, sandboxTold: map[uuid.UUID]string{},
 	}
 }
 
-// HasHarness reports whether the named harness is configured.
-func (d *Driver) HasHarness(name string) bool {
-	_, found := d.config.Harnesses[name]
-	return found
-}
-
-// Harnesses returns the names of the configured harnesses, sorted.
-func (d *Driver) Harnesses() []string {
-	return slices.Sorted(maps.Keys(d.config.Harnesses))
-}
+// Builtins returns the sandboxes that every space has, by name.
+func (d *Driver) Builtins() map[string]store.Definition { return d.config.Builtins }
 
 // Localhost returns the host that sandboxes reach in place of localhost or a
 // loopback address in an endpoint's URL, or "" if the installation names
@@ -247,12 +249,13 @@ func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, e
 	if err != nil {
 		return store.Turn{}, err
 	}
-	limits := store.Limits{Queued: d.config.MaxQueuedTurns, QueuedPerSender: d.config.MaxQueuedTurnsPerSender}
+	var limits store.Limits
 	if in.Waiter != uuid.Nil {
-		if limits.Places, limits.PlacesPerSender, err = d.places(ctx, in.Sender.ID, ""); err != nil {
+		if limits, err = d.limitsOfWait(ctx, in.Sender.ID); err != nil {
 			return store.Turn{}, err
 		}
 	}
+	limits.Queued, limits.QueuedPerSender = d.config.MaxQueuedTurns, d.config.MaxQueuedTurnsPerSender
 	_, turn, queued, err := d.store.Submit(ctx, id, in, limits)
 	if err != nil {
 		return store.Turn{}, err
@@ -424,6 +427,7 @@ func (d *Driver) Ready() bool {
 // turns queued while no Supervisor ran. It also takes over turns whose
 // Supervisor is gone.
 func (d *Driver) Run(ctx context.Context) {
+	defer d.stop()
 	var loops sync.WaitGroup
 	loops.Go(func() {
 		d.events.WatchCancels(ctx, func(turnID uuid.UUID) {
@@ -564,17 +568,15 @@ func (d *Driver) ended(ctx context.Context, turn store.Turn, writer uuid.UUID) {
 	if turn.StartedAt == nil {
 		d.readied(ctx, turn.SessionID, turn.ID, events.SandboxEnded)
 	}
+	if turn.State == store.TurnFailed && turn.StartedAt == nil {
+		d.inflight.Go(func() { d.setAside(turn.SessionID) })
+	}
 	if writer != uuid.Nil {
 		if err := d.events.PublishLast(ctx, turn, writer, turn.LastOutputSeq, d.cancellerOf(ctx, turn)); err != nil {
 			slog.WarnContext(ctx, "publish turn end", "turn", turn.ID, "error", err)
 		}
 	}
-	harness, err := d.store.TurnHarness(ctx, turn.ID)
-	if err != nil {
-		slog.ErrorContext(ctx, "read turn harness", "turn", turn.ID, "error", err)
-		return
-	}
-	d.metrics.Ended(harness, turn)
+	d.counted(ctx, turn.SessionID, func(in store.SandboxName) { d.metrics.Ended(in, turn) })
 }
 
 // cancellerOf returns who cancelled the turn, if the turn ended cancelled at

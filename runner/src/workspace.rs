@@ -290,7 +290,16 @@ pub async fn list(Query(asked): Query<Listed>) -> Result<Json<Listing>, Refused>
 }
 
 fn listing(asked: &Listed) -> Result<Listing, Refused> {
-    let root = root()?;
+    let root = match root() {
+        // A new session has none in an image that is not fit.
+        Err(Refused::NotFound) if asked.path.is_empty() => {
+            return Ok(Listing {
+                entries: Vec::new(),
+                next: None,
+            });
+        }
+        root => root?,
+    };
     let directory = find(&root, &asked.path)?;
     let after = match asked.after.as_str() {
         "" => None,

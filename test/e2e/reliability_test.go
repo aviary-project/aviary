@@ -76,7 +76,7 @@ func handoff(t *testing.T) {
 
 	var owner *corev1.Pod
 	for _, pod := range pods(t, system, supervisors) {
-		count := total(podMetrics(t, pod.Name), "aviary_turns_followed{")
+		count := total(podMetrics(t, pod.Name), "aviary_turns_followed ")
 		if count == 0 {
 			continue
 		}
@@ -238,10 +238,15 @@ func hung(t *testing.T, harness string) {
 	}
 }
 
-// Only Substrate's words tell that a sandbox crashed at its memory limit.
+// Only Substrate's words tell that a sandbox crashed at its memory limit. The
+// session goes back to when it last slept, even if that was just before.
 func outOfMemory(t *testing.T) {
-	const series = `aviary_sandboxes_crashed_total{reason="out_of_memory"}`
+	series := `aviary_sandboxes_crashed_total{reason="out_of_memory",sandbox="` + harnesses[0] + `",space="default"}`
 	c := talk(t, agentOf(t, harnesses[0]))
+	c.run("run echo kept > kept.txt")
+	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
+		return sessionOf(t, c.session).Sandbox == "asleep"
+	})
 	before := total(metrics(t, "supervisor"), series)
 	failed := c.end(c.send(`run python3 -c "import time; held = b'x' * (3 << 30); time.sleep(600)"`).ID)
 	if failed.State != "failed" || failed.Failure["reason"] != "out_of_memory" {
@@ -250,5 +255,10 @@ func outOfMemory(t *testing.T) {
 	if after := total(metrics(t, "supervisor"), series); after <= before {
 		t.Errorf("%s = %v, and %v before the crash", series, after, before)
 	}
-	c.run("say again")
+	if next := c.run("recall"); !strings.Contains(next.said(), "kept.txt") {
+		t.Errorf("the session recalls %q after the crash", next.said())
+	}
+	if output, status := execute(t, c.session, false, "cat", "kept.txt"); output != "kept\n" {
+		t.Errorf("the file from before the session slept is %q, %s", output, status)
+	}
 }

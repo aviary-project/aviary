@@ -865,7 +865,7 @@ func TestRetireSleepingReceiver(t *testing.T) {
 	if err != nil || until.IsZero() {
 		t.Fatal(until, err)
 	}
-	if err := s.SetSandboxState(ctx, session, turn.SandboxUID, 2, store.SandboxAsleep); err != nil {
+	if err := s.SetSandboxState(ctx, session, turn.SandboxUID, 2, store.SandboxAsleep, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.EndSandboxSleep(ctx, session, turn.SandboxUID, until); err != nil {

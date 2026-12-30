@@ -26,6 +26,12 @@ create table session_receivers (
 
 create index session_receivers_listening on session_receivers (session_id) where listening;
 
+-- The sessions with background work, or with something of it to be received. It is
+-- in the memory of their sandboxes.
+create view working_sessions as
+    select session_id from session_receivers
+    where busy or greatest(tail_until, model_until) > now() or recover_by is not null or listening and through < required_through;
+
 create table session_events (
     session_id uuid not null references sessions (id) on delete cascade,
     stream_id uuid not null,
@@ -227,4 +233,5 @@ drop table session_work;
 drop table session_children;
 drop table session_bodies;
 drop table session_events;
+drop view working_sessions;
 drop table session_receivers;

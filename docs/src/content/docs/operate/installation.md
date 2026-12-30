@@ -107,16 +107,16 @@ auth:
     - url: https://idp.example.com/realms/company
       audiences: [aviary]
   admins:
-    - claim: groups
-      values: [aviary-admins]
+    groups: [aviary-admins]
 egress:
   allowedHosts:
     - https://registry.npmjs.org
     - https://pypi.org
     - https://files.pythonhosted.org
-harnesses:
-  opencode:
-    image: registry.example.com/aviary-harness-opencode@sha256:…
+sandbox:
+  builtins:
+    opencode:
+      image: registry.example.com/aviary-harness-opencode@sha256:…
 runner:
   image: registry.example.com/aviary-runner@sha256:…
 workers:
@@ -211,9 +211,10 @@ the runner by digest:
 ```yaml
 supervisor:
   image: registry.example.com/aviary-supervisor:0.1.0
-harnesses:
-  opencode:
-    image: registry.example.com/aviary-harness-opencode@sha256:…
+sandbox:
+  builtins:
+    opencode:
+      image: registry.example.com/aviary-harness-opencode@sha256:…
 runner:
   image: registry.example.com/aviary-runner@sha256:…
 substrate:
@@ -221,11 +222,14 @@ substrate:
     image: registry.example.com/aviary-substrate-keys:0.1.0
 ```
 
-Substrate pulls sandbox images itself, from a registry that it reaches
-without credentials, or with the kubelet image credential provider that
-`substrate.atelet.imageCredentialProvider` names. To run another harness,
-see [Harness images](./harness-images.md). If your network does not reach
-the public registries, see [Mirrors](./mirrors.md).
+Substrate pulls sandbox images itself over HTTPS, from a registry that it
+reaches without credentials, or with the kubelet image credential provider that
+`substrate.atelet.imageCredentialProvider` names. With that provider, whoever
+defines a sandbox in a space can run every image that the provider can pull:
+name the registries for spaces to use in
+[`sandbox.registries`](../reference/configuration.md#sandboxes). To run another
+harness, see [Harness images](./harness-images.md). If your network does not
+reach the public registries, see [Mirrors](./mirrors.md).
 
 ## Reaching the API
 

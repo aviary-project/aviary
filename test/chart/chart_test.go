@@ -183,8 +183,9 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_AUDIT_RETENTION_SECONDS":        "31536000",
 			"AVIARY_AUTH_USER_TOKEN_HOSTS":          "[]",
 			"AVIARY_AUTH_CLI":                       `{"clientId":"","issuer":"","scopes":["openid","offline_access"]}`,
-			"AVIARY_HARNESSES":                      "{}",
-			"AVIARY_RUNNER_IMAGE":                   "",
+			"AVIARY_SANDBOX_BUILTINS":               "{}",
+			"AVIARY_SANDBOX_REGISTRIES":             "[]",
+			"AVIARY_RUNNER_IMAGE":                   "registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444",
 			"AVIARY_RUNNER_BATCH_MILLISECONDS":      "50",
 			"AVIARY_SANDBOX_ATESPACE":               "aviary",
 			"AVIARY_SANDBOX_POOL":                   `{"aviary.io/pool":"aviary-system"}`,
@@ -223,12 +224,13 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_AUTH_USER_TOKEN_HOSTS":   `["https://ai-gateway.example.com"]`,
 			"AVIARY_AUTH_CLI":                `{"clientId":"aviary-cli","issuer":"https://idp.example.com/realms/company","scopes":["openid","offline_access"]}`,
 			"AVIARY_ENCRYPTION_KEY":          "k2",
-			// A harness without resources has the sandboxes', and one with
+			// A built-in one without resources has the sandboxes', and one with
 			// some has the rest of the sandboxes'.
-			"AVIARY_HARNESSES": `{"codex":{"image":"registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333",` +
+			"AVIARY_SANDBOX_BUILTINS": `{"codex":{"image":"registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333",` +
 				`"resources":{"limits":{"cpu":"1","memory":"1Gi"}}},` +
 				`"opencode":{"image":"registry.example.com/aviary-harness-opencode@sha256:2222222222222222222222222222222222222222222222222222222222222222",` +
 				`"resources":{"limits":{"cpu":"1","memory":"8Gi"}}}}`,
+			"AVIARY_SANDBOX_REGISTRIES":             `["ghcr.io/our-org","registry.example.com:5000"]`,
 			"AVIARY_RUNNER_IMAGE":                   "registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444",
 			"AVIARY_RUNNER_BATCH_MILLISECONDS":      "47",
 			"AVIARY_SANDBOX_ATESPACE":               "team-a",
@@ -527,15 +529,15 @@ func TestFiles(t *testing.T) {
 // installation's values.
 func TestSubstrate(t *testing.T) {
 	for _, test := range []struct {
-		values, registry, location, upload, detach, storageSecret, gvisor string
-		storage                                                           map[string]string
-		registryReplacement, credentialProvider                           bool
+		values, registry, location, detach, storageSecret, gvisor string
+		storage                                                   map[string]string
+		registryReplacement, credentialProvider                   bool
 	}{
-		{values: "default", registry: "ghcr.io/agent-substrate/substrate", location: "s3://aviary/", upload: "5m", detach: "30m",
+		{values: "default", registry: "ghcr.io/agent-substrate/substrate", location: "s3://aviary/", detach: "30m",
 			storageSecret: "aviary-store", gvisor: "gs://gvisor/",
 			storage: map[string]string{"AWS_REGION": "us-east-1", "AWS_ENDPOINT_URL": "http://aviary-store.aviary-system.svc:7070", "AWS_S3_USE_PATH_STYLE": "true",
 				"AWS_ACCESS_KEY_ID": "secret aviary-store accessKeyId", "AWS_SECRET_ACCESS_KEY": "secret aviary-store secretAccessKey"}},
-		{values: "set", registry: "mirror.example.com/substrate", location: "s3://bucket/aviary/", upload: "1m", detach: "2h",
+		{values: "set", registry: "mirror.example.com/substrate", location: "s3://bucket/aviary/", detach: "2h",
 			storageSecret: "substrate-object-storage", gvisor: "s3://bucket/gvisor/",
 			storage: map[string]string{"AWS_REGION": "eu-west-1", "AWS_ENDPOINT_URL": "http://s3.example.com:9000", "AWS_S3_USE_PATH_STYLE": "true",
 				"AWS_ACCESS_KEY_ID": "secret substrate-object-storage accessKeyId", "AWS_SECRET_ACCESS_KEY": "secret substrate-object-storage secretAccessKey"},
@@ -580,7 +582,7 @@ func TestSubstrate(t *testing.T) {
 		}
 		atelet := find(objects, "DaemonSet", "atelet")
 		flags := args(container(atelet, "atelet"))
-		for _, want := range []string{"--snapshot-upload-delay=" + test.upload, "--snapshot-detach-delay=" + test.detach} {
+		for _, want := range []string{"--snapshot-upload-delay=1ms", "--snapshot-detach-delay=" + test.detach} {
 			if !slices.Contains(flags, want) {
 				t.Errorf("%s: atelet args = %v, want %s", test.values, flags, want)
 			}
@@ -662,7 +664,7 @@ func TestSubstrate(t *testing.T) {
 // there.
 func TestSpaces(t *testing.T) {
 	objects := chart(t, "default")
-	declaring := []any{"spaces", "members", "secretstores", "modelproviders", "mcpservers", "agents"}
+	declaring := []any{"spaces", "members", "secretstores", "modelproviders", "mcpservers", "sandboxes", "agents"}
 	var statuses []any
 	for _, resource := range declaring {
 		definition := find(objects, "CustomResourceDefinition", fmt.Sprint(resource, ".aviary.io"))
