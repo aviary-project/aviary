@@ -399,8 +399,8 @@ impl Runner {
                 {
                     // Nobody records the rest, so the next turn tells how far
                     // the harness had this one.
-                    if matches!(turn.phase, Phase::Starting | Phase::Running) {
-                        turn.left = Some(turn.before());
+                    if turn.phase == Phase::Running {
+                        turn.over = true;
                     }
                     self.stop(turn, kill_after_milliseconds);
                 }

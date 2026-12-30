@@ -2,10 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::env;
 use std::fmt::Write;
-use std::fs;
-use std::path::PathBuf;
+use std::io;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -27,6 +25,7 @@ use tokio::time::Instant;
 use uuid::NonNilUuid;
 
 use crate::control::{Execution, Input, Rejection, SessionWriter};
+use crate::conversation::{Conversation, Runs};
 use crate::event;
 use crate::mcp;
 use crate::resources;
@@ -117,33 +116,20 @@ pub struct Start {
     /// message's text.
     #[serde(default)]
     pub action: Option<Acted>,
+    /// The turns whose place other messages took, also this one's. The harness
+    /// forgets those that it has before it gets the message.
+    #[serde(default)]
+    pub replaced: Runs,
 }
 
 /// A started turn, on its way to the harness loop.
 pub struct Order {
+    /// The turn's number in the session.
+    pub seq: i32,
     pub start: Start,
     pub told: mpsc::UnboundedReceiver<Told>,
-    /// The turn that the runner ran before, which the turn's started event
-    /// tells.
-    pub before: Option<Before>,
-}
-
-/// The turn that the runner ran before the current one, which the current
-/// turn's started event tells, so that the Supervisor learns what the
-/// harness remembers of the session. The runner keeps it in memory and in
-/// the home, beside the harness session, so that a sandbox that goes back to
-/// a snapshot, or comes back with only its files, has it as the harness has
-/// its conversation.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Before {
-    pub turn: String,
-    /// The harness remembers only part of this turn, as when the sandbox
-    /// came back with just the files of a turn that was still running.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub left: bool,
-    /// The oldest unanswered approval or surface request then, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting: Option<String>,
+    /// The turn was told to stop before the harness got its message.
+    pub stopped: bool,
 }
 
 /// Why the runner ends the harness of a turn that has not ended.
@@ -211,6 +197,8 @@ pub struct Runner {
 #[derive(Default)]
 struct Session {
     current: Option<Turn>,
+    /// What the harness has, once a harness was to start.
+    conversation: Option<Conversation>,
     activity: Option<activity::Activity>,
     // A reservation leaves the previous execution available for replay.
     pending: Option<Reservation>,
@@ -236,8 +224,9 @@ struct Turn {
     phase: Phase,
     /// Sends cancellations and answers to the harness loop in order.
     tell: mpsc::UnboundedSender<Told>,
-    /// Where a restored turn was interrupted, before cleanup closes its requests.
-    left: Option<Before>,
+    /// The turn has ended for the Supervisor, as when its sandbox comes back from
+    /// a snapshot, and the harness still has it as it was then.
+    over: bool,
     /// How long text is gathered before it is reported, if at all.
     batch: Duration,
     /// The text that is gathered, until it is reported.
@@ -430,6 +419,16 @@ impl Session {
             turn.stalled = Duration::ZERO;
         }
     }
+
+    /// Notes how far the harness has the turn.
+    fn note(&mut self) {
+        if let (Some(turn), Some(conversation)) = (&self.current, &mut self.conversation)
+            && !turn.over
+        {
+            let left = turn.phase != Phase::Ended;
+            conversation.left(turn.execution.owner.turn_seq, left, turn.asks());
+        }
+    }
 }
 
 impl cut::Ahead for Turn {
@@ -460,7 +459,7 @@ impl Turn {
             scratch: String::new(),
             phase: Phase::Starting,
             tell,
-            left: None,
+            over: false,
             batch: Duration::from_millis(start.batch_milliseconds),
             gathered: None,
             draws: start.surfaces,
@@ -603,21 +602,12 @@ impl Turn {
         true
     }
 
-    fn before(&self) -> Before {
-        if let Some(left) = &self.left {
-            return left.clone();
-        }
+    /// Returns the oldest request that waits for an answer, if any.
+    fn asks(&self) -> Option<String> {
         let approval = self.approvals.keys().next().copied();
         let surface = self.waiting.as_ref().map(|call| call.request);
-        Before {
-            turn: self.id.clone(),
-            left: self.phase != Phase::Ended,
-            waiting: approval
-                .into_iter()
-                .chain(surface)
-                .min()
-                .map(|id| id.to_string()),
-        }
+        let oldest = approval.into_iter().chain(surface).min();
+        oldest.map(|id| id.to_string())
     }
 
     fn cancel_approval(&mut self, id: u64) {
@@ -667,17 +657,8 @@ impl Runner {
         execution: Execution,
         input: Input,
     ) -> &'a Turn {
-        let before = match session.current.take() {
-            Some(turn) => Some(turn.before()),
-            None => kept(),
-        };
         let Input { start, fingerprint } = input;
         let id = execution.owner.turn_id.to_string();
-        keep(&Before {
-            turn: id.clone(),
-            left: true,
-            waiting: None,
-        });
         if start.sample_milliseconds > 0 {
             let every = Duration::from_millis(start.sample_milliseconds);
             tokio::spawn(resources::sample(Arc::clone(self), id, every));
@@ -687,12 +668,57 @@ impl Runner {
             .current
             .insert(Turn::new(execution, fingerprint, &start, tell));
         let _ = self.orders.unbounded_send(Order {
+            seq: execution.owner.turn_seq,
             start,
             told,
-            before,
+            stopped: false,
         });
         self.changed.send_replace(());
         turn
+    }
+
+    /// Reads what the harness has of the conversation, unless the runner knows
+    /// it since an earlier harness.
+    pub fn recall(&self) -> io::Result<()> {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        if session.conversation.is_none() {
+            session.conversation = Some(Conversation::kept()?.unwrap_or_default());
+        }
+        Ok(())
+    }
+
+    /// Returns what `with` makes of the conversation, which has been recalled.
+    pub fn conversation<T>(&self, with: impl FnOnce(&mut Conversation) -> T) -> T {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        with(session.conversation.get_or_insert_default())
+    }
+
+    /// The harness told where it can go back to before the running turn's
+    /// message.
+    pub fn cursor(&self, cursor: String) {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        if let Session {
+            current: Some(turn),
+            conversation: Some(conversation),
+            ..
+        } = &mut *session
+        {
+            conversation.cursor(turn.execution.owner.turn_seq, cursor);
+        }
+    }
+
+    /// The harness did not take the running turn's message, or was gone before
+    /// it said so.
+    pub fn refused(&self, gone: bool) {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        if let Session {
+            current: Some(turn),
+            conversation: Some(conversation),
+            ..
+        } = &mut *session
+        {
+            conversation.refused(turn.execution.owner.turn_seq, gone);
+        }
     }
 
     /// The harness told of what the agent, or something that it started, does.
@@ -734,7 +760,10 @@ impl Runner {
     pub fn emit(self: &Arc<Self>, name: &'static str, mut data: Value) {
         let mut session = self.session.lock().expect("session lock poisoned");
         let Session {
-            current, activity, ..
+            current,
+            conversation,
+            activity,
+            ..
         } = &mut *session;
         if let Some(turn) = current.as_mut().filter(|turn| turn.phase != Phase::Ended) {
             if turn.too_long && !matches!(name, FINISHED | FAILED) {
@@ -766,7 +795,10 @@ impl Runner {
                     surfaces::end(&turn.id);
                     turn.shown = mcp::ShowCalls::default();
                     turn.phase = Phase::Ended;
-                    keep(&turn.before());
+                    let seq = turn.execution.owner.turn_seq;
+                    if conversation.as_ref().is_some_and(|had| had.fixes(seq)) {
+                        data["replaceable"] = json!(false);
+                    }
                     self.reader.wake();
                 }
                 _ => {}
@@ -775,11 +807,16 @@ impl Runner {
                 turn.record(name, data);
             } else if !turn.push(name, &data) && turn.phase == Phase::Ended {
                 let mut failure = crate::harness::Failure::too_long().to_json();
-                if let Some(position) = data.get_mut("session_stream") {
-                    failure["session_stream"] = position.take();
+                for field in ["session_stream", "replaceable"] {
+                    if let Some(value) = data.get_mut(field) {
+                        failure[field] = value.take();
+                    }
                 }
                 turn.settle(FAILED, &failure);
             }
+        }
+        if matches!(name, FINISHED | FAILED) {
+            session.note();
         }
         drop(session);
         self.changed.send_replace(());
@@ -860,7 +897,7 @@ impl Runner {
             let approval = turn.approvals.remove(&id).unwrap();
             return approval.cancel().map(|_| true);
         }
-        keep(&turn.before());
+        session.note();
         self.changed.send_replace(());
         Ok(true)
     }
@@ -878,7 +915,7 @@ impl Runner {
             turn.report();
             let _ = turn.approvals.remove(&id).unwrap().cancel();
             turn.cancel_approval(id);
-            keep(&turn.before());
+            session.note();
             self.changed.send_replace(());
         }
     }
@@ -919,7 +956,7 @@ impl Runner {
         } else {
             turn.cancel_approval(id);
         }
-        keep(&turn.before());
+        session.note();
         self.changed.send_replace(());
         sent
     }
@@ -981,9 +1018,10 @@ impl Runner {
                     answer,
                 });
                 turn.push(SURFACE_WAITING, &data);
-                keep(&turn.before());
+                let turn = turn.id.clone();
+                session.note();
                 Shown::Waiting {
-                    turn: turn.id.clone(),
+                    turn,
                     request,
                     answered,
                 }
@@ -1029,7 +1067,7 @@ impl Runner {
             turn.waiting = Some(waited);
             turn.cancel_surface("The answer is too long.");
         }
-        keep(&turn.before());
+        session.note();
         self.changed.send_replace(());
     }
 
@@ -1048,7 +1086,7 @@ impl Runner {
         }
         turn.report();
         turn.cancel_surface("The call was cancelled.");
-        keep(&turn.before());
+        session.note();
         self.changed.send_replace(());
     }
 
@@ -1090,7 +1128,7 @@ impl Runner {
         }
         turn.report();
         let sent = turn.cancel_pending("The turn was stopped.");
-        keep(&turn.before());
+        session.note();
         self.changed.send_replace(());
         sent
     }
@@ -1226,34 +1264,6 @@ fn piece<'a>(name: &str, data: &'a Value) -> Option<(&'a str, Option<&'a Value>)
 pub fn now() -> Value {
     let now = OffsetDateTime::now_utc().truncate_to_millisecond();
     json!(now.format(&Rfc3339).expect("format the time"))
-}
-
-/// Returns the file in the home that keeps the runner's last turn.
-fn turn_file() -> Option<PathBuf> {
-    Some(PathBuf::from(env::var_os("HOME")?).join(".aviary/turn"))
-}
-
-/// Returns the runner's last turn as the home keeps it, if it does.
-fn kept() -> Option<Before> {
-    serde_json::from_str(&fs::read_to_string(turn_file()?).ok()?).ok()
-}
-
-/// Keeps the runner's last turn in the home, atomically, by writing a
-/// temporary file and renaming it. A failure is logged: the Supervisor may
-/// then take the agent to have forgotten what it remembers.
-fn keep(last: &Before) {
-    let Some(file) = turn_file() else {
-        return;
-    };
-    let written = file.with_extension("new");
-    let kept = file
-        .parent()
-        .map_or(Ok(()), fs::create_dir_all)
-        .and_then(|()| fs::write(&written, json!(last).to_string()))
-        .and_then(|()| fs::rename(&written, &file));
-    if let Err(error) = kept {
-        eprintln!("keep the last turn: {error}");
-    }
 }
 
 #[cfg(test)]

@@ -278,6 +278,8 @@ type Turn struct {
 	OutcomeUnknown    bool
 	ForgottenAt       *time.Time
 	ForgottenAfter    *string
+	Replaces          *int32
+	Replaceable       bool
 	TotalTokens       *int64
 	InputTokens       *int64
 	OutputTokens      *int64

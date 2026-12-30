@@ -577,15 +577,12 @@ async fn another_start_does_not_cancel_a_turn() {
     assert_eq!(said(&rest), "once");
     assert_eq!(ending(&rest).data["stop_reason"], "end_turn");
     let next = runner.run(2, "say two").await;
-    assert_eq!(
-        next[0].data["before"],
-        json!({"turn": owner(1,1)["turn_id"]})
-    );
+    assert_eq!(next[0].data["before"], json!({"turns": [[1, 1]]}));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_left_while_it_waited_tells_the_request() {
-    let left = json!({"turn": owner(1,1)["turn_id"], "left": true, "waiting": "1"});
+    let left = json!({"turns": [[1, 1]], "left": true, "waiting": "1"});
     let home = Home::new();
     let first = start(runner(&home)).await;
     let execution = first.turn(1, "ask").await;
@@ -786,10 +783,7 @@ async fn new_runner_resumes_the_session() {
         before[0].data["harness_session_id"]
     );
     // The new runner tells the turn before from the home.
-    assert_eq!(
-        after[0].data["before"],
-        json!({"turn": owner(1,1)["turn_id"]})
-    );
+    assert_eq!(after[0].data["before"], json!({"turns": [[1, 1]]}));
 }
 
 /// A turn's started event tells the turn that the runner ran before it, if
@@ -802,15 +796,9 @@ async fn started_tells_the_turn_before() {
     assert_eq!(first[0].data.get("before"), None);
     // The harness exits after this turn, and the next one gets a new harness.
     let leaving = runner.run(2, "say two ; leave").await;
-    assert_eq!(
-        leaving[0].data["before"],
-        json!({"turn": owner(1,1)["turn_id"]})
-    );
+    assert_eq!(leaving[0].data["before"], json!({"turns": [[1, 1]]}));
     let next = runner.run(3, "say three").await;
-    assert_eq!(
-        next[0].data["before"],
-        json!({"turn": owner(2,1)["turn_id"]})
-    );
+    assert_eq!(next[0].data["before"], json!({"turns": [[1, 2]]}));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1527,10 +1515,7 @@ async fn the_turn_resolves_approvals_the_harness_left_open() {
             rest
         );
         let next = runner.run(2, "say ok").await;
-        assert_eq!(
-            next[0].data["before"],
-            json!({"turn": owner(1,1)["turn_id"]})
-        );
+        assert_eq!(next[0].data["before"], json!({"turns": [[1, 1]]}));
     }
 }
 
@@ -1671,7 +1656,7 @@ async fn turn_cancelled_before_prompt_is_not_sent() {
     let execution = runner.turn(1, "say Hello").await;
     runner.cancel(&execution).await;
     let events = runner.events(&execution).await;
-    assert_eq!(names(&events), ["started", "finished"]);
+    assert_eq!(names(&events), ["finished"]);
     assert_eq!(ending(&events).data, json!({"stop_reason": "cancelled"}));
     assert_eq!(said(&runner.run(2, "recall").await), "nothing");
 }

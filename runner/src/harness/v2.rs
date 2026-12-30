@@ -10,17 +10,23 @@ use agent_client_protocol::v2::{ConnectionTo, Responder, schema as acp};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
-    Agent, Arc, ContentBlock, Ended, Failure, MatchDispatch, McpServer, Ordering, Origin, PathBuf,
-    ProtocolVersion, Report, SESSION, SessionId, SessionNotification, Value, called, dispatch,
-    held_with, json, oneshot, write,
+    Agent, Arc, ContentBlock, Ended, Failure, MatchDispatch, McpServer, Opened, Ordering, Origin,
+    PathBuf, Peer, ProtocolVersion, Report, SessionId, SessionNotification, Value, called,
+    dispatch, json, oneshot,
 };
 use crate::turn::ReplyTo;
+
+/// The most bytes of a cursor that are kept.
+const CURSOR: usize = 1 << 10;
 
 /// What the runner says of itself to a harness, whose latest version of ACP it
 /// asks for.
 pub(super) fn hello() -> acp::InitializeRequest {
     let runner = acp::Implementation::new("aviary", env!("CARGO_PKG_VERSION"));
+    let session =
+        acp::ClientSessionCapabilities::new().rewind(acp::SessionRewindCapabilities::new());
     acp::InitializeRequest::new(ProtocolVersion::V2, runner)
+        .capabilities(acp::ClientCapabilities::new().session(session))
 }
 
 // Both schemas use the same wire representation for content blocks, usage,
@@ -32,14 +38,14 @@ fn convert<T: DeserializeOwned>(value: impl Serialize) -> Result<T, Error> {
 }
 
 pub(super) async fn open(
-    peer: &ConnectionTo<Agent>,
+    peer: ConnectionTo<Agent>,
     chosen: Value,
-    session: Option<SessionId>,
+    resumes: Option<(SessionId, String)>,
     cwd: PathBuf,
     drawing: Option<McpServer>,
     servers: &[crate::mcp::Server],
     report: &Arc<Report>,
-) -> Result<(SessionId, Vec<Value>), Failure> {
+) -> Result<Opened, Failure> {
     let initialized: acp::InitializeResponse = convert(chosen).map_err(Failure::answered)?;
     let Some(takes) = initialized.capabilities.session else {
         return Err(Failure::harness("The harness has no ACP sessions."));
@@ -86,15 +92,19 @@ pub(super) async fn open(
         }
         list.push(convert(value).map_err(Failure::answered)?);
     }
-    if let Some(id) = session {
+    if let Some((id, last)) = resumes {
         let _ = report.parent.set(id.clone());
         // No replay cursor. The Supervisor already owns the confirmed history.
         peer.send_request(acp::ResumeSessionRequest::new(id.0.clone(), cwd).mcp_servers(list))
             .block_task()
             .await
-            .map_err(|error| Failure::forgotten(error, &now))?;
-        held_with(&now);
-        return Ok((id, unsupported));
+            .map_err(|error| Failure::forgotten(error, &last, &now))?;
+        return Ok(Opened {
+            peer: Peer::V2(peer),
+            session: id,
+            called: now,
+            unsupported,
+        });
     }
     let (send, recv) = oneshot::channel();
     let parent = report.clone();
@@ -109,16 +119,24 @@ pub(super) async fn open(
             Ok(())
         })
         .map_err(Failure::answered)?;
-    let id = SessionId::new(
-        recv.await
-            .map_err(Failure::harness)?
-            .map_err(Failure::answered)?
-            .session_id
-            .0,
-    );
-    write(SESSION, &id.to_string())?;
-    held_with(&now);
-    Ok((id, unsupported))
+    let opened = recv.await.map_err(Failure::harness)?;
+    Ok(Opened {
+        peer: Peer::V2(peer),
+        session: SessionId::new(opened.map_err(Failure::answered)?.session_id.0),
+        called: now,
+        unsupported,
+    })
+}
+
+/// Has the harness forget the message that the cursor is before, with all that
+/// came after it. It stops the work that goes on in the background first.
+pub(super) async fn rewind(
+    peer: &ConnectionTo<Agent>,
+    session: &SessionId,
+    cursor: String,
+) -> Result<(), Error> {
+    let request = acp::RewindSessionRequest::new(session.0.clone(), cursor);
+    peer.send_request(request).block_task().await.map(drop)
 }
 
 type Completion = oneshot::Sender<Result<Ended, Failure>>;
@@ -146,9 +164,28 @@ impl Parent {
             report.in_prompt.store(self.running, Ordering::Release);
         }
     }
+
+    /// Whether the harness can go back at the cursor to before the message that it
+    /// inserted last.
+    fn takes_back(&self, told: &acp::CursorUpdate) -> bool {
+        let rewinds = told
+            .capabilities
+            .value()
+            .is_some_and(|c| c.rewind.is_some());
+        let before = matches!(&told.anchor, Some(acp::CursorAnchor::UserMessage(at))
+            if at.position == acp::CursorAnchorPosition::Before
+                && self.message.as_ref() == Some(&at.message_id));
+        rewinds && before && told.cursor_id.0.len() <= CURSOR && !told.cursor_id.0.contains('\0')
+    }
 }
 
 impl Report {
+    /// Whether the harness has not said that it took the last prompt. In ACP v1
+    /// it does not say so.
+    pub(super) fn untaken(&self) -> bool {
+        self.v2.load(Ordering::Acquire) && self.prompt.0.lock().unwrap().message.is_none()
+    }
+
     /// The parent does something: if a prompt still waits to be inserted, it
     /// runs by itself.
     fn does(&self, session: &SessionId) -> bool {
@@ -379,6 +416,12 @@ impl Updates {
                     .lock()
                     .unwrap()
                     .inserted(report, chunk.message_id);
+                return Ok(true);
+            }
+            U::CursorUpdate(told) if parent => {
+                if report.prompt.0.lock().unwrap().takes_back(&told) {
+                    report.runner.cursor(told.cursor_id.0.to_string());
+                }
                 return Ok(true);
             }
             U::StateUpdate(state) => {

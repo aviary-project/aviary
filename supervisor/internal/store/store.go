@@ -477,6 +477,9 @@ const (
 	// because its saved conversation is missing or unreadable. The session
 	// keeps its harness session, and its next turn tries again.
 	FailureResume = "resume_failed"
+	// FailureRewind means that the harness could not go back to before the message whose
+	// place the turn's was to take. The conversation goes on as if that had not been sent.
+	FailureRewind = "rewind_failed"
 	// FailureTimedOut means that the turn ran longer than a turn may.
 	FailureTimedOut = "timed_out"
 	// FailureStalled means that the turn went longer without progress than a
@@ -523,7 +526,7 @@ const StopRestarted = "restarted"
 
 // FailureReasons are the failure reasons.
 var FailureReasons = []string{
-	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureSandbox, FailureUndefined, FailureOutOfMemory,
+	FailureHarness, FailureStartup, FailureResume, FailureRewind, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureSandbox, FailureUndefined, FailureOutOfMemory,
 	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner, FailureHostNotAllowed, FailureImageNotAllowed, FailureNoProvider,
 }
 

@@ -48,7 +48,7 @@ func TestStartTurnRecord(t *testing.T) {
 		t.Fatalf("read back start: %+v", saved)
 	}
 	for _, cp := range []store.TurnCheckpoint{from, next} {
-		if _, _, err := other.StartTurnRecord(ctx, st.writer, cp, store.TurnProgress{Through: 4, LastOutput: 4, GeneratedBytes: 4}, &store.Remembered{Turn: before.ID}); !errors.Is(err, store.ErrChanged) {
+		if _, _, err := other.StartTurnRecord(ctx, st.writer, cp, store.TurnProgress{Through: 4, LastOutput: 4, GeneratedBytes: 4}, &store.Remembered{Turns: [][2]int32{{1, 1}}}); !errors.Is(err, store.ErrChanged) {
 			t.Fatalf("repeated start: %v", err)
 		}
 	}
@@ -62,13 +62,13 @@ func TestStartTurnRecordIgnoresNonPredecessors(t *testing.T) {
 	for _, future := range []bool{false, true} {
 		st := open(t)
 		turn := st.running(st.session())
-		id := turn.ID
+		last := turn.Turn
 		if future {
-			id = st.queue(turn.SessionID).ID
+			last = st.queue(turn.SessionID)
 		}
-		_, _, err := st.StartTurnRecord(ctx, st.writer, turn.Checkpoint, store.TurnProgress{Through: 1, LastOutput: 1, GeneratedBytes: 1}, &store.Remembered{Turn: id, Left: true, Waiting: "1"})
-		if err != nil || st.turn(id).ForgottenAt != nil {
-			t.Fatalf("invalid memory report %s: %v", id, err)
+		_, _, err := st.StartTurnRecord(ctx, st.writer, turn.Checkpoint, store.TurnProgress{Through: 1, LastOutput: 1, GeneratedBytes: 1}, &store.Remembered{Turns: [][2]int32{{int32(last.Seq), int32(last.Seq)}}, Left: true, Waiting: "1"})
+		if err != nil || st.turn(turn.ID).ForgottenAt != nil || st.turn(last.ID).ForgottenAt != nil {
+			t.Fatalf("invalid memory report of turn %d: %v", last.Seq, err)
 		}
 	}
 }

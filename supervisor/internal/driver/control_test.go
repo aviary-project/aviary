@@ -345,7 +345,7 @@ func TestWakingAfterAStoppedTurn(t *testing.T) {
 		given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "cancelled"})
 		given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
 		after := i.service.Turn(t)
-		after.Tell("started", map[string]any{"harness_session_id": "s-1", "before": map[string]any{"turn": turn.ID, "left": true, "waiting": "1"}})
+		after.Tell("started", map[string]any{"harness_session_id": "s-1", "before": map[string]any{"turns": [][2]int{{1, 1}}, "left": true, "waiting": "1"}})
 		after.Tell("finished", finished)
 		if got := i.ended(next.ID); after.ID != next.ID.String() || got.State != store.TurnCompleted {
 			t.Errorf("next turn = %+v", got)

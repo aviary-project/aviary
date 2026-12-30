@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -381,6 +382,9 @@ func change(t *testing.T, agent string, with func(*v1.Agent)) {
 // Aviary records it.
 const activity = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md"
 
+// editing is the URI of Aviary's edit extension.
+const editing = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/edit/v1.md"
+
 // extending sends requests that ask for the activity extension, with the
 // token, or as the administrator if there is none.
 type extending struct {
@@ -534,6 +538,32 @@ func (c *conversation) tell(message *a2a.Message) *a2a.Task {
 	}
 	c.session = task.ContextID
 	return task
+}
+
+// edit sends the message in place of the one that began the turn and of all after it.
+func (c *conversation) edit(turn, text string) *a2a.Task {
+	c.t.Helper()
+	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(text))
+	message.Metadata = map[string]any{editing: map[string]any{"replaces": turn, "latest": c.listed()[0].ID}}
+	return c.tell(message)
+}
+
+// turns returns the numbers of the session's turns.
+func (c *conversation) turns() []int {
+	c.t.Helper()
+	var turns []int
+	for _, turn := range slices.Backward(c.listed()) {
+		turns = append(turns, turn.Seq)
+	}
+	return turns
+}
+
+// listed returns the session's turns, newest first.
+func (c *conversation) listed() []v1.Turn {
+	c.t.Helper()
+	var listed v1.Turns
+	request(c.t, "GET", "/v1/sessions/"+c.session+"/turns", "", &listed)
+	return listed.Turns
 }
 
 // end waits for the turn of the task to end, and returns it.

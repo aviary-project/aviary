@@ -29,9 +29,10 @@ and its description, and lists the address with its bindings: at the
 installation's `supervisor.url`, or else at the address of the request. The
 agent has one skill, itself, whose ID is the agent's name, with the agent's
 [examples](./registry.md#agents). Its capabilities say that it streams, that
-it asks for approvals with the Structured Input extension, and that it tells
-what it does with the
-[activity extension](../extensions/activity/v1.md). The card of an agent
+it asks for approvals with the Structured Input extension, that it tells
+what it does with the [activity extension](../extensions/activity/v1.md), and
+that messages can be edited with the
+[edit extension](../extensions/edit/v1.md). The card of an agent
 that draws [surfaces](#surfaces) declares the A2A extension of A2UI too. A
 deleted agent has no card.
 
@@ -67,7 +68,8 @@ on which it waits.
   agent, and the task's `contextId` is the session's ID. A message with the
   `contextId` of a session of the agent is the session's next message: if
   a turn of the session has not ended, the new task waits for it as
-  `TASK_STATE_SUBMITTED`. Only the session's
+  `TASK_STATE_SUBMITTED`. A message can also take the place of an earlier
+  one, with the [edit extension](../extensions/edit/v1.md). Only the session's
   [owner](../../operate/sign-in.md#sessions) can send messages and answer
   requests, which the space's owners also answer for a
   [key](../../operate/sign-in.md#keys-of-a-space). An

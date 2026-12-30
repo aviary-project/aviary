@@ -319,7 +319,7 @@ its [long values](#long-values) is. For live output, subscribe to the task.
 
 | Field | |
 | --- | --- |
-| `seq` | The turn's number in its session, from 1. |
+| `seq` | The turn's number in its session, from 1. [Replaced](../extensions/edit/v1.md) turns leave gaps. |
 | `state` | `queued`, `running`, `completed`, `failed`, `cancelled`, or `expired`, for a turn that waited in the queue for too long. |
 | `execution` | [Execution status](#execution) for a turn that is stopping or ended unsuccessfully. |
 | `waiting` | Whether the turn can accept an answer. Only unanswered requests need input. |
@@ -518,6 +518,10 @@ back to it, the agent remembers the turn up to the approval request, whose
 `id` the turn has in `forgotten_after`: it forgot the answer and what came
 after it.
 
+An agent also forgets the turns that an
+[edited message](../extensions/edit/v1.md) replaced, which the session's turns
+no longer include.
+
 ## Calls
 
 When a session's agent [calls another agent](../../operate/egress.md#agents-that-call-agents),
@@ -580,7 +584,9 @@ A turn after a change of the agent's model, instructions or MCP servers needs
 a new harness, and so does one from a client that shows
 [surfaces](./a2a.md#surfaces) after one that does not, or the other way. It
 waits until the background work has ended, and fails with `startup_timed_out`
-after `limits.maxStartupSeconds`.
+after `limits.maxStartupSeconds`. An
+[edited message](../extensions/edit/v1.md) ends the work instead, if the agent
+has something to forget.
 
 A session's `background` counts what goes on:
 

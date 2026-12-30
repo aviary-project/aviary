@@ -32,7 +32,7 @@ import (
 var (
 	a2aCapabilities = a2a.AgentCapabilities{
 		Streaming:  true,
-		Extensions: []a2a.AgentExtension{structuredinput.NewExtension(structuredinput.DefaultDraft), activitySupport},
+		Extensions: []a2a.AgentExtension{structuredinput.NewExtension(structuredinput.DefaultDraft), activitySupport, editSupport},
 	}
 	a2aModes = []string{"text/plain", "application/json"}
 )
@@ -161,6 +161,12 @@ func refused(err error) error {
 		return errNotOwnContext
 	case errors.Is(err, store.ErrKeyRevoked):
 		return coded(a2a.ErrUnauthenticated, errKeyRevoked.body.Message, errKeyRevoked.body.Code)
+	case errors.Is(err, store.ErrOutdated):
+		return coded(a2a.ErrUnsupportedOperation, "the context has other tasks by now; read it again", "context_changed")
+	case errors.Is(err, store.ErrSessionBusy):
+		return coded(a2a.ErrUnsupportedOperation, "the context has a task that has not ended", errSessionBusy.body.Code)
+	case errors.Is(err, store.ErrNotReplaceable):
+		return coded(a2a.ErrUnsupportedOperation, "the agent cannot go back to before the task", "not_replaceable")
 	case errors.Is(err, store.ErrSessionEnded):
 		return coded(a2a.ErrUnsupportedOperation, "the context has ended", errSessionOver.body.Code)
 	case errors.Is(err, store.ErrAgentDeleted):
@@ -255,6 +261,8 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 		return store.Turn{}, nil, a2a.NewError(a2a.ErrInvalidParams, "message.messageId is required")
 	case len(message.ID) > 256:
 		return store.Turn{}, nil, a2a.NewError(a2a.ErrInvalidParams, "message.messageId must be at most 256 bytes")
+	case message.TaskID != "" && message.Metadata[editExtension] != nil:
+		return store.Turn{}, nil, a2a.NewError(a2a.ErrInvalidParams, "an edited message begins a task of its own, so it has no message.taskId")
 	}
 	if message.TaskID != "" {
 		if _, err := uuid.Parse(string(message.TaskID)); err != nil {
@@ -297,6 +305,10 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 	if err := h.acted(ctx, message, session); err != nil {
 		return store.Turn{}, nil, err
 	}
+	replaces, latest, err := h.replacedBy(ctx, message, session)
+	if err != nil {
+		return store.Turn{}, nil, err
+	}
 	// A missing context is a request to open a session. Keep it distinct
 	// from the ID of the session that the server assigns.
 	sender := principalOf(ctx)
@@ -305,17 +317,17 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 	key := sha256.Sum256(scope)
 	in := store.Submission{
 		AgentID: agent, SessionID: session, ParentSession: parentSession, Title: titleOf(message),
-		Delegation: callerOf(ctx).delegation, Sender: sender, Key: key[:],
+		Delegation: callerOf(ctx).delegation, Sender: sender, Key: key[:], Replaces: replaces, Latest: latest,
 	}
 	if wait && fromSandbox {
 		in.Waiter = calling.ID
 	}
 	turn, err := h.submit(ctx, &in, message, calling.ID)
-	// A retry can reach a limit or find an upload already claimed
-	// before the transaction gets to the unique key.
+	// A retry can reach a limit, find an upload already claimed, or find the context
+	// gone on with the message itself before the transaction gets to the unique key.
 	switch err {
 	case store.ErrSubmitted, store.ErrDelegation, store.ErrDelegationDepth, errNoFile, store.ErrSessionEnded,
-		store.ErrStorageRate, store.ErrStorageFull:
+		store.ErrStorageRate, store.ErrStorageFull, store.ErrOutdated, store.ErrSessionBusy, store.ErrNotReplaceable:
 		turn, err = h.previousSubmission(ctx, in, message, err)
 	}
 	if err != nil {

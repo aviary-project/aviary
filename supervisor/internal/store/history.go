@@ -38,6 +38,20 @@ func (s *Store) TurnSeq(ctx context.Context, session, id uuid.UUID) (int, error)
 	return int(seq), err
 }
 
+// ShownTurnSeq is TurnSeq for a turn that is still part of the conversation. If an edited
+// message took its place, it returns ErrNotFound too.
+func (s *Store) ShownTurnSeq(ctx context.Context, session, id uuid.UUID) (int, error) {
+	seq, err := s.TurnSeq(ctx, session, id)
+	if err != nil {
+		return 0, err
+	}
+	replaced, err := s.queries.TurnReplaced(ctx, db.TurnReplacedParams{SessionID: session, Seq: int32(seq)})
+	if err == nil && replaced {
+		err = ErrNotFound
+	}
+	return seq, err
+}
+
 // HistoryQuery selects a page of task previews, newest first.
 type HistoryQuery struct {
 	Before, Limit            int

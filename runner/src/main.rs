@@ -40,6 +40,7 @@ use crate::turn::{Events, Next, Outcome, Runner};
 mod a2ui;
 mod confine;
 mod control;
+mod conversation;
 mod event;
 mod exec;
 mod files;

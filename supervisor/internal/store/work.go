@@ -151,8 +151,9 @@ func (s *Store) LastResponse(ctx context.Context, session uuid.UUID) (Work, erro
 // goes on between turns, or nil before a turn has started.
 func (s *Store) TracksWork(ctx context.Context, session uuid.UUID) (*bool, error) {
 	var tracks *bool
-	err := s.pool.QueryRow(ctx, `select case when r.stream_id is not null then true when t.started_at is not null then false end
-		from session_receivers r left join turns t on t.id = r.turn_id where r.session_id = $1`, session).Scan(&tracks)
+	err := s.pool.QueryRow(ctx, `select case when r.stream_id is not null then true
+		when exists (select from turns t where t.session_id = r.session_id and t.started_at is not null) then false end
+		from session_receivers r where r.session_id = $1`, session).Scan(&tracks)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}

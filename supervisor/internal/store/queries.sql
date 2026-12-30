@@ -725,11 +725,11 @@ from sessions where sessions.id = @session_id;
 -- Returns no row if the session does not exist or has ended, or its agent is
 -- deleted, with which it is about to end.
 with queued as (
-    insert into turns (id, session_id, seq, state, sender_id, parent_turn_id, root_turn_id, depth)
+    insert into turns (id, session_id, seq, state, sender_id, parent_turn_id, root_turn_id, depth, replaces)
     select @id::uuid, sessions.id,
            (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
            'queued', sessions.owner_id,
-           sqlc.narg(parent_turn_id)::uuid, sqlc.narg(root_turn_id)::uuid, @depth
+           sqlc.narg(parent_turn_id)::uuid, sqlc.narg(root_turn_id)::uuid, @depth, sqlc.narg(replaces)::integer
     from sessions where sessions.id = @session_id and sessions.ended_at is null
       and exists (select from agents where agents.id = sessions.agent_id and agents.deleted_at is null)
     returning *
@@ -739,6 +739,28 @@ with queued as (
     from queued where sqlc.narg(message)::jsonb is not null
 )
 select * from queued;
+
+-- name: TurnToReplace :one
+-- Tells of the session's turn what decides whether an edited message can take its
+-- place, with the session locked, so that none of its turns begins meanwhile. The
+-- harness goes back to before the first that it has from this one on, if any.
+select t.seq,
+       exists (select from edits e where e.session_id = t.session_id and t.seq >= e.replaces and t.seq < e.seq) as replaced,
+       exists (select from turns u where u.session_id = t.session_id and u.ended_at is null) as busy,
+       (select u.id from turns u where u.session_id = t.session_id order by u.seq desc limit 1)::uuid as latest,
+       coalesce((select u.replaceable from turns u
+                 where u.session_id = t.session_id and u.seq >= t.seq and u.started_at is not null
+                   and (u.forgotten_at is null or u.forgotten_after is not null)
+                 order by u.seq limit 1), true)::boolean as replaceable
+from turns t where t.id = @id and t.session_id = @session_id;
+
+-- name: ReplacedTurns :many
+-- Returns the first and the last number of each run of the session's turns whose place
+-- other messages took, up to that of the turn @seq.
+select lower(run)::integer as first, upper(run)::integer - 1 as last
+from (select unnest(range_agg(int4range(replaces, seq))) as run
+      from edits where session_id = @session_id and seq <= @seq) as runs
+order by first;
 
 -- name: DelegationDepth :one
 -- Returns how deep a turn that the authenticated parent begins would be,
@@ -1217,8 +1239,12 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        parent.session_id as parent_session_id
 from (
     select page.* from unnest(@session_ids::uuid[]) as listed(session_id)
-    cross join lateral (select * from turns where turns.session_id = listed.session_id
-                        and turns.seq < @before::bigint order by turns.seq desc limit @count::int) as page
+    cross join lateral (select * from turns where turns.session_id = listed.session_id and turns.seq < @before::bigint
+                        -- Replaced turns are tasks that were done, and no part of the conversation.
+                        and (sqlc.arg(tasks)::boolean or not exists (
+                            select from edits e where e.session_id = turns.session_id and turns.seq >= e.replaces and turns.seq < e.seq
+                        ))
+                        order by turns.seq desc limit @count::int) as page
     union all
     select * from turns where turns.id = any(@task_ids::uuid[])
 ) t
@@ -1709,12 +1735,17 @@ returning turns.session_id, turns.seq, turns.record_revision,
 -- Returns the sequence number of the session's turn.
 select seq from turns where id = @id and session_id = @session_id;
 
+-- name: TurnReplaced :one
+-- Reports whether an edited message took the place of the session's turn.
+select exists (select from edits where session_id = @session_id and @seq::integer >= replaces and @seq < seq);
+
 -- name: ForgetTurns :exec
--- Records that the agent of the session no longer remembers the turns that
--- its harness had between the sequence numbers, also those of which it
+-- Records that the agent of the session no longer remembers the turns that its
+-- harness had from each of the first numbers to its last, also those of which it
 -- remembered a part.
 update turns set forgotten_at = coalesce(forgotten_at, now()), forgotten_after = null
-where session_id = @session_id and seq > @after::integer and seq < @before::integer
+from (select unnest(@firsts::integer[]) as first, unnest(@lasts::integer[]) as last) as lost
+where session_id = @session_id and seq between lost.first and lost.last
   and started_at is not null and (forgotten_at is null or forgotten_after is not null);
 
 -- name: ForgetTurnAfter :exec
@@ -1723,9 +1754,9 @@ where session_id = @session_id and seq > @after::integer and seq < @before::inte
 -- already forgotten the turn. A turn that ended before the request had an
 -- outcome never went on from there.
 update turns set forgotten_at = now(), forgotten_after = sqlc.narg(request)
-where id = @id and forgotten_at is null
+where session_id = @session_id and seq = @seq and forgotten_at is null
   and not exists (select 1 from turn_requests r
-                  where r.turn_id = @id and r.request_id = sqlc.narg(request) and r.resolved_seq is null);
+                  where r.turn_id = turns.id and r.request_id = sqlc.narg(request) and r.resolved_seq is null);
 
 -- name: Waited :one
 -- Returns the seconds that the turn has waited for people, including the
@@ -1803,6 +1834,7 @@ update turns set ended_at = statement_timestamp(), state = case ending.result wh
        replay_through = 0, replay_finished = false, outcome_unknown = @unknown::bool,
        record_incomplete = turns.record_incomplete or @incomplete::bool or turns.replay_through > @through::bigint,
        stop_reason = case when ending.result <> 'limited' then nullif(@stop_reason::text, '') end,
+       replaceable = not @fixed::bool,
        total_tokens = @total_tokens, input_tokens = @input_tokens, output_tokens = @output_tokens,
        thought_tokens = @thought_tokens, cached_read_tokens = @cached_read_tokens, cached_write_tokens = @cached_write_tokens,
        failure_reason = case when ending.keep_failure then turns.failure_reason

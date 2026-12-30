@@ -74,6 +74,7 @@ func TestAviary(t *testing.T) {
 		run("a Space makes and deletes a space", spacesFollowDeclarations)
 		each("%s agent draws surfaces and waits on one", func(t *testing.T, harness string) { surfaces(t, harness, 0) })
 		each("%s session continues", continues)
+		each("a message to %s is edited", edits)
 		each("%s agent uses MCP servers", mcpServers)
 		each("%s agent calls an agent", agentCalls)
 		each("%s session turns MCP servers on and off", sessionMcpServers)
@@ -180,6 +181,35 @@ func continues(t *testing.T, harness string) {
 	checkTimes(t, third)
 	if fourth := c.run("find " + word); !strings.Contains(fourth.said(), "present") {
 		t.Errorf("the model was not sent the agent's instructions: said %q", fourth.said())
+	}
+}
+
+// An edited message takes the place of an earlier one and of what came after it. The agent
+// forgets them, and its files stay. Every harness can begin anew for the first message.
+func edits(t *testing.T, harness string) {
+	c := talk(t, agentOf(t, harness))
+	first, file := "say "+unique("first"), unique("kept")+".txt"
+	begun := c.run(first)
+	second := c.run("run touch " + file)
+	c.run("say " + unique("third"))
+	if tracks(harness) {
+		edited := c.end(c.edit(second.ID, "recall").ID)
+		if edited.State != "completed" || edited.said() != first {
+			t.Errorf("the turn of the edited message ended as %s %v, and recalled %q, want %q", edited.State, edited.Failure, edited.said(), first)
+		}
+		if next := c.run("run ls"); !strings.Contains(next.said(), file) {
+			t.Errorf("the agent's files are %q, want %s among them", next.said(), file)
+		}
+		if shown := c.turns(); !slices.Equal(shown, []int{begun.Seq, edited.Seq, edited.Seq + 1}) {
+			t.Errorf("turns = %v", shown)
+		}
+	}
+	anew := c.end(c.edit(begun.ID, "recall").ID)
+	if anew.State != "completed" || anew.said() != "nothing" {
+		t.Errorf("the turn of the edited first message ended as %s %v, and recalled %q", anew.State, anew.Failure, anew.said())
+	}
+	if shown := c.turns(); !slices.Equal(shown, []int{anew.Seq}) {
+		t.Errorf("turns = %v, want %d", shown, anew.Seq)
 	}
 }
 

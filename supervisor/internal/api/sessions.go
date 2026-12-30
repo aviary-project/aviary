@@ -582,7 +582,7 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 		if err != nil || r.URL.Query().Has("before") {
 			return invalid("specify a turn ID without before")
 		}
-		seq, err := a.store.TurnSeq(r.Context(), session.ID, id)
+		seq, err := a.store.ShownTurnSeq(r.Context(), session.ID, id)
 		if err != nil {
 			return err
 		}

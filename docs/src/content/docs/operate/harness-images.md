@@ -36,7 +36,7 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
   version that the harness chooses, v1 or v2. A harness that chooses v1 gets
   `initialize` again, for v1. Then the runner sends `session/new` in
   `/home/workspace`. When it restarts the harness, it sends `session/resume`
-  with the ID kept in `/home/.aviary/harness-session`. If the harness
+  with the ID kept in `/home/.aviary/conversation`. If the harness
   cannot resume, the turn fails with `resume_failed`. Give the harness's
   name and version in `agentInfo`: where another harness held the
   conversation before, the failure names both.
@@ -54,6 +54,12 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
   support waits for active work to finish before restarting the harness.
   After a failed turn the runner restarts the harness and resumes the
   session, unless background work is active and the harness still runs.
+- **Edited messages.** To let people
+  [edit](../reference/extensions/edit/v1.md) more than the first message, a v2
+  harness announces a [cursor](https://agentclientprotocol.com/rfds/session-cursors)
+  with the `rewind` capability `before` each `user_message` that it echoes, and
+  takes [`session/rewind`](https://agentclientprotocol.com/rfds/session-rewind)
+  at it, also after a restart.
 - **Events.** Send messages and thoughts as chunks, tool calls and their
   updates, plans, titles and context usage through `session/update`. Clients
   are [told of a title](../reference/api/sessions.md#events) in a turn or

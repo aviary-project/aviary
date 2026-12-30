@@ -529,7 +529,7 @@ async fn a_turn_left_while_a_call_waits_tells_the_request() {
     let events = run(&again, 2, "say hi", true).await;
     assert_eq!(
         events[0].data["before"],
-        json!({"turn": owner(1,1)["turn_id"], "left": true, "waiting": "1"})
+        json!({"turns": [[1, 1]], "left": true, "waiting": "1"})
     );
 }
 

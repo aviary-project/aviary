@@ -113,6 +113,10 @@ type Turn struct {
 	// the turn's message reports one, which the agent is told after the
 	// message's text.
 	Action *Action `json:"action,omitempty"`
+	// Replaced are the first and the last number of each run of the session's
+	// turns whose place other messages took. The harness forgets those that it
+	// has before it gets the message, and the turn does not start if it cannot.
+	Replaced [][2]int32 `json:"replaced,omitempty"`
 }
 
 // Action is the action of a button on a surface: its name, with its context.

@@ -38,7 +38,8 @@ var (
 // new prompt's authority: once its stream is lost, the turn needs a fresh
 // harness, and only a loss after this one holds the turn back. From now on the
 // harness's requests get the values of the model provider, also those of the
-// background work that earlier turns left.
+// background work that earlier turns left. A turn with another setup waits for
+// that work, unless its harness goes back first, which ends the work anyway.
 func (s *Store) PrepareSession(ctx context.Context, turn, writer uuid.UUID, uid, provider string, setup []byte) (ready, fresh bool, err error) {
 	err = s.pool.QueryRow(ctx, `insert into session_receivers as r(session_id, turn_id, setup, provider, listening, sandbox_uid)
 		select t.session_id, t.id, $3, $5, false, $4 from turns t
@@ -46,7 +47,10 @@ func (s *Store) PrepareSession(ctx context.Context, turn, writer uuid.UUID, uid,
 		on conflict (session_id) do update set setup = $3, provider = $5, lost_at = null,
 		stream_id = case when r.lost_at is null then r.stream_id end,
 		harness_id = case when r.lost_at is null then r.harness_id end
-		where (r.setup = $3 or (not r.busy and greatest(r.tail_until, r.model_until, '-infinity') <= now()))
+		where (r.setup = $3 or (not r.busy and greatest(r.tail_until, r.model_until, '-infinity') <= now())
+			or exists (select from turns edited join turns t on t.session_id = edited.session_id
+				and t.seq >= edited.replaces and t.seq < edited.seq
+				where edited.id = $1 and t.started_at is not null))
 		and (not r.listening or r.through >= r.required_through)
 		returning stream_id is null`, turn, writer, setup, uid, provider).Scan(&fresh)
 	if errors.Is(err, pgx.ErrNoRows) {

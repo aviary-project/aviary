@@ -59,6 +59,20 @@ record has ended since. Whoever wakes one sends `stop_earlier` before
 anything uses it. The next `started` event then tells how far the harness
 had that turn: up to its oldest open request, if it had one.
 
+## Replaced turns
+
+`replaced` in the input has the numbers of the session's turns whose place
+other messages took, as the first and the last of each run. The harness
+forgets the first of its turns among them, and all after it, before it gets
+the message. If it cannot, the turn ends without `started`, and nothing is
+replaced. So does a turn that is stopped before that.
+
+`started` tells in `before.turns` which turns the harness has then. The
+runner keeps them in the home, beside the harness's own files, so that both
+are of the same time after a restore. The last event of a turn has
+`"replaceable": false` if the harness has the turn and cannot go back to
+before it.
+
 ## Session events
 
 A harness that speaks ACP v2 tells of what goes on beside a turn, for which

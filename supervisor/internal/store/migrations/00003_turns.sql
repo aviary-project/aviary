@@ -61,6 +61,12 @@ create table turns (
     forgotten_at timestamptz,
     forgotten_after text,
 
+    -- An edited message takes the place of the session's turns from this number on.
+    replaces integer,
+    -- Whether one can take the place of this turn: false once the harness has it and
+    -- cannot go back to before it.
+    replaceable boolean not null default true,
+
     total_tokens bigint,
     input_tokens bigint,
     output_tokens bigint,
@@ -101,7 +107,8 @@ create table turns (
     constraint turns_replay_range check (
         replay_through = 0 or (state = 'running' and replay_through > recorded_seq)
     ),
-    constraint turns_replay_terminal check (not replay_finished or replay_through > recorded_seq)
+    constraint turns_replay_terminal check (not replay_finished or replay_through > recorded_seq),
+    constraint turns_replaces check (replaces between 1 and seq - 1)
 );
 
 create unique index turns_dispatched_per_session on turns (session_id) where ended_at is null and state <> 'queued';
@@ -119,6 +126,15 @@ create index turns_task_status on turns (session_id, status_changed_at, seq);
 create index turns_delegated on turns (root_turn_id, ended_at) where root_turn_id is not null;
 create index turns_last_dispatch on turns (sender_id, dispatched_awake, dispatched_at desc)
     where dispatched_awake is not null;
+create index turns_replacing on turns (session_id, seq) where replaces is not null;
+
+-- The messages that take the place of their session's turns from the number replaces up
+-- to their own. One whose turn ended before it started does not: the harness forgot
+-- nothing for it.
+create view edits as
+    select session_id, seq, replaces from turns
+    where replaces is not null and (started_at is not null or ended_at is null);
 
 -- +goose Down
+drop view edits;
 drop table turns;

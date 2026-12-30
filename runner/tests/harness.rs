@@ -129,6 +129,8 @@ struct Message<'a> {
     /// The press of a button on a surface of an earlier turn that the
     /// message reports.
     action: Option<&'a Value>,
+    /// The turns whose place other messages took.
+    replaced: &'a [(u32, u32)],
 }
 
 impl Bench {
@@ -437,6 +439,7 @@ impl Sitting {
             "mcp_servers": message.mcp_servers,
             "surfaces": message.surfaces,
             "action": message.action,
+            "replaced": message.replaced,
         });
         let execution = reserve(
             &self.runner,
@@ -466,6 +469,16 @@ impl Sitting {
             ..Message::default()
         };
         self.run(text).await
+    }
+
+    /// Runs a turn after others have been replaced.
+    async fn edit(&self, text: &str, replaced: &[(u32, u32)]) -> Ended {
+        self.run(Message {
+            text,
+            replaced,
+            ..Message::default()
+        })
+        .await
     }
 
     /// Lists the files in the session's workspace.
@@ -510,6 +523,14 @@ impl Sitting {
                      [ \"$parent\" != 1 ] || kill \"$pid\"; done";
         docker(&["exec", &self.harness, "sh", "-c", ended]).await;
         time::sleep(Duration::from_millis(500)).await;
+    }
+
+    /// Reports whether nothing writes to the workspace file for a second.
+    async fn quiet(&self, file: &str) -> bool {
+        let sizes = format!("cd /home/workspace; wc -c {file}; sleep 1; wc -c {file}; true");
+        let sizes = docker(&["exec", &self.harness, "sh", "-c", &sizes]).await;
+        let mut sizes = sizes.lines();
+        sizes.next() == sizes.next()
     }
 
     /// Returns the CPU seconds that the container has used.
@@ -791,6 +812,136 @@ async fn session_resumes_in_a_new_sandbox() {
             .await
             .completed()
             .says(&content);
+    })
+    .await;
+}
+
+// A harness can refuse a file that it cannot read. Then nothing is kept of a session without
+// another message. One that speaks ACP v1 can keep the file and stumble over it from then on,
+// until another message takes the place of that one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn harness_goes_on_after_a_first_message_that_it_cannot_read() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let archive = json!({"uri": "file:///a.zip", "mimeType": "application/zip", "blob": "UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA=="});
+        let prompt = json!([{"type": "text", "text": "say one"}, {"type": "resource", "resource": archive}]);
+        session
+            .run(Message {
+                prompt: Some(prompt),
+                ..Message::default()
+            })
+            .await;
+        let replaced: &[_] = if session.follows() { &[] } else { &[(1, 1)] };
+        for text in ["say two", "say three"] {
+            session
+                .edit(text, replaced)
+                .await
+                .completed()
+                .says(text.strip_prefix("say ").unwrap());
+        }
+    })
+    .await;
+}
+
+// What the harness remembers is what it sends to the model.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn harness_forgets_replaced_turns() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let first = session.say("say one").await;
+        first.completed();
+        let write = "run touch kept.txt";
+        let second = session.say(write).await;
+        // Without it nobody could edit this one, and only the first.
+        let fixed = second
+            .completed()
+            .events
+            .last()
+            .unwrap()
+            .data
+            .get("replaceable");
+        assert_eq!(fixed.is_none(), session.follows(), "{}", session.image);
+        if !session.follows() {
+            return;
+        }
+        let beats = "terminal sh -c 'while true; do date >> beats.txt; sleep 0.2; done'";
+        session.say(beats).await.completed();
+        let mut stopped = session
+            .start(Message {
+                text: "run sleep 60",
+                ..Message::default()
+            })
+            .await;
+        stopped
+            .until("the command", |log| find(log, "tool.call").is_some())
+            .await;
+        stopped.cancel().await;
+        assert_eq!(stopped.end().await.stopped(), Some("cancelled"));
+
+        // The work that a remaining turn began ends too, and the files stay.
+        let recalled = session.edit("recall", &[(4, 4)]).await;
+        let said_so = said(&recalled.completed().events);
+        assert_eq!(
+            said_so,
+            format!("say one\n{write}\n{beats}"),
+            "{}",
+            session.image
+        );
+        assert_eq!(recalled.session(), first.session(), "{}", session.image);
+        let (_, mut stream) = session.activity(&recalled).await;
+        while !stream.until("terminal.update").await.data["data"]["exitStatus"].is_object() {}
+        assert!(session.quiet("beats.txt").await, "{}", session.image);
+        assert!(session.files().await.contains("kept.txt"));
+
+        // In a new sandbox, at a cursor of the old one, and once more.
+        let later = bench.again(session).await;
+        for replaced in [[(3, 5)], [(2, 6)]] {
+            let recalled = later.edit("recall", &replaced).await;
+            let left = match replaced {
+                [(3, _)] => format!("say one\n{write}"),
+                _ => "say one".to_owned(),
+            };
+            assert_eq!(said(&recalled.completed().events), left, "{}", later.image);
+        }
+        let next = later.edit("recall", &[(2, 6)]).await;
+        assert_eq!(
+            said(&next.completed().events),
+            "say one\nrecall",
+            "{}",
+            later.image
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn harness_begins_anew_for_a_replaced_first_turn() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let first = session.say("say one").await;
+        first.completed();
+        if session.follows() {
+            let beats = "terminal sh -c 'while true; do date >> beats.txt; sleep 0.2; done'";
+            session.say(beats).await.completed();
+        } else {
+            session.say("say two").await.completed();
+        }
+        let anew = session.edit("recall", &[(1, 2)]).await;
+        anew.completed().says("nothing");
+        assert_ne!(anew.session(), first.session(), "{}", session.image);
+        assert!(session.quiet("beats.txt").await, "{}", session.image);
+        let later = bench.again(session).await;
+        let recalled = later.edit("recall", &[(1, 2)]).await;
+        assert_eq!(
+            said(&recalled.completed().events),
+            "recall",
+            "{}",
+            later.image
+        );
+        assert_eq!(recalled.session(), anew.session(), "{}", later.image);
     })
     .await;
 }

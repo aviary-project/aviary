@@ -69,6 +69,11 @@ func TestDelegationAcrossContexts(t *testing.T) {
 	sent := saying(first.ContextID, "follow up")
 	next := tell(t, remote, sent)
 	checkDelegation(t, s, next, child, first)
+	// An agent does not take back what a person said.
+	instead := &a2a.SendMessageRequest{Message: editing(first.ContextID, first.ID, next.ID, "start over")}
+	if _, err := remote.SendMessage(t.Context(), instead); !errors.Is(err, a2a.ErrUnauthorized) || codeOf(err) != "forbidden" {
+		t.Errorf("an agent edits a message: %v", err)
+	}
 
 	// Each session lists what its own agent began, by the calling turn, also
 	// in a session that was open before.

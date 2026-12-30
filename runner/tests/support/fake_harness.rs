@@ -59,12 +59,17 @@
 //!   leave              exits after answering the prompt
 //!
 //! Sessions are stored in .fake-harness in the working directory, so a
-//! session can only be resumed in the same home.
+//! session can only be resumed in the same home, and only once it has had a
+//! prompt. Each prompt has a line, which begins with the cursor before it. In ACP
+//! v2 the harness tells of that, but for the first prompt, and goes back to it.
 //!
 //! FAKE_HARNESS_ACP is the latest version of ACP that it speaks, which is 1 if
 //! that is not set. With FAKE_HARNESS_ONCE it refuses to be initialized again.
 //! FAKE_HARNESS_START_MS delays its start, and FAKE_HARNESS_STOP_MS its stop
-//! after a cancellation. FAKE_HARNESS_MCP lists the transports of the MCP
+//! after a cancellation. FAKE_HARNESS_REWIND_MS delays going back to a cursor,
+//! and FAKE_HARNESS_REWIND_DIES has it exit "before" or "after" it has. With
+//! FAKE_HARNESS_QUITS it reads nothing once it has a session, and exits soon.
+//! FAKE_HARNESS_MCP lists the transports of the MCP
 //! servers that it takes besides stdio, such as "http,sse". FAKE_HARNESS_NAME is
 //! what it calls itself. A call of show is a tool call titled as
 //! AVIARY_MCP_TOOL_TITLE says.
@@ -88,14 +93,20 @@ const OWN: &str = "aviary";
 
 fn main() {
     let (lines, incoming) = mpsc::channel();
+    let quits = env::var_os("FAKE_HARNESS_QUITS").is_some();
     thread::spawn(move || {
         for line in io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             let Ok(message) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
+            let quits = quits && message["method"] == "session/new";
             if lines.send(message).is_err() {
                 break;
+            }
+            if quits {
+                thread::sleep(Duration::from_millis(200));
+                process::exit(1);
             }
         }
     });
@@ -111,6 +122,8 @@ fn main() {
         initialized: false,
         notices: false,
         v2: false,
+        rewinds: false,
+        cursor: String::new(),
         refused_stop: false,
         turns: 0,
         parent: String::new(),
@@ -143,6 +156,10 @@ struct Harness {
     /// Whether the client takes notices.
     notices: bool,
     v2: bool,
+    /// Whether the client takes that the harness goes back to a cursor.
+    rewinds: bool,
+    /// The cursor before the current prompt.
+    cursor: String,
     refused_stop: bool,
     /// The turns so far. What the agent says in each is a message.
     turns: u32,
@@ -355,6 +372,14 @@ fn refuse(id: &Value, message: &str) {
     send(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": message}}));
 }
 
+/// Returns a cursor that no other is like.
+fn cursor() -> String {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    format!("before-{}", since.as_nanos())
+}
+
 fn pause(variable: &str) -> Duration {
     Duration::from_millis(
         env::var(variable)
@@ -384,6 +409,7 @@ impl Harness {
                 let version = asked.min(latest.parse().unwrap());
                 self.v2 = version == 2;
                 let name = env::var("FAKE_HARNESS_NAME").ok();
+                self.rewinds = params["capabilities"]["session"]["rewind"].is_object();
                 if self.v2 {
                     return answer(
                         id,
@@ -409,9 +435,7 @@ impl Harness {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default();
                 let session = format!("session-{}-{}", process::id(), since.as_nanos());
-                if fs::create_dir_all(SESSIONS).is_err()
-                    || fs::write(session_file(&session), "").is_err()
-                {
+                if fs::create_dir_all(SESSIONS).is_err() {
                     return refuse(id, "cannot store session");
                 }
                 self.mcp = servers(params);
@@ -428,9 +452,33 @@ impl Harness {
                     refuse(id, "unknown session");
                 }
             }
+            Some("session/rewind") => {
+                let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
+                self.wait(pause("FAKE_HARNESS_REWIND_MS"));
+                let stored = fs::read_to_string(session_file(&session)).unwrap_or_default();
+                let cursor = params["cursorId"].as_str().unwrap();
+                let Some(at) = stored.find(&format!("{cursor} ")) else {
+                    return send(json!({"jsonrpc": "2.0", "id": id, "error": {
+                        "code": -32602, "message": "not a rewind position", "data": {"cursorId": cursor},
+                    }}));
+                };
+                let dies = env::var("FAKE_HARNESS_REWIND_DIES").unwrap_or_default();
+                if dies != "before" {
+                    let _ = fs::write(session_file(&session), &stored[..at]);
+                }
+                if !dies.is_empty() {
+                    process::exit(1);
+                }
+                self.update(
+                    &session,
+                    json!({"sessionUpdate": "session_rewound", "cursorId": cursor}),
+                );
+                answer(id, json!({}));
+            }
             Some("session/prompt") => {
                 let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
                 self.parent.clone_from(&session);
+                self.cursor = cursor();
                 let text = params["prompt"][0]["text"].as_str().unwrap_or_default();
                 self.blocks = blocks(&params["prompt"]);
                 self.texts = params["prompt"]
@@ -467,6 +515,11 @@ impl Harness {
                         refuse(id, "not inserted");
                         return;
                     }
+                    match script {
+                        "vanish" => process::exit(1),
+                        "hang" => thread::sleep(Duration::from_secs(60)),
+                        _ => {}
+                    }
                     if !late {
                         answer(id, json!({"messageId":"input"}));
                     }
@@ -474,6 +527,14 @@ impl Harness {
                         &session,
                         json!({"sessionUpdate":"user_message","messageId":"input"}),
                     );
+                    let first = fs::read(session_file(&session)).map_or(true, |s| s.is_empty());
+                    if self.rewinds && !first {
+                        self.update(&session, json!({
+                            "sessionUpdate": "cursor_update", "cursorId": self.cursor,
+                            "capabilities": {"fork": {}, "rewind": {}},
+                            "anchor": {"type": "user_message", "messageId": "input", "position": "before"},
+                        }));
+                    }
                     if !joined && !early {
                         // The old idle snapshot may be repeated on acceptance.
                         self.update(&session, idle);
@@ -769,8 +830,15 @@ impl Harness {
     }
 
     fn turn(&mut self, session: &str, text: &str) -> Ending {
-        let before = fs::read_to_string(session_file(session)).unwrap_or_default();
-        let _ = fs::write(session_file(session), format!("{before}{text}\n"));
+        let stored = fs::read_to_string(session_file(session)).unwrap_or_default();
+        let _ = fs::write(
+            session_file(session),
+            format!("{stored}{} {text}\n", self.cursor),
+        );
+        let before: Vec<&str> = stored
+            .lines()
+            .filter_map(|line| Some(line.split_once(' ')?.1))
+            .collect();
         self.deaf = false;
         self.turns += 1;
         // Cancellations of an earlier turn do not apply.
@@ -926,13 +994,8 @@ impl Harness {
                 }
                 "instructions" => self.say(session, &instructions()),
                 "instructed" => self.say(session, &self.instructed.clone()),
-                "recall" => self.say(
-                    session,
-                    match before.trim_end() {
-                        "" => "nothing",
-                        before => before,
-                    },
-                ),
+                "recall" if before.is_empty() => self.say(session, "nothing"),
+                "recall" => self.say(session, &before.join("\n")),
                 "sleep" => {
                     let until = Instant::now() + Duration::from_millis(rest.parse().unwrap_or(0));
                     while Instant::now() < until && !self.stopping() {

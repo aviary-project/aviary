@@ -7,7 +7,6 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::fmt::{self, Display};
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::str::FromStr;
@@ -24,8 +23,8 @@ use agent_client_protocol::v1::schema::{
     SessionNotification, SessionUpdate, TextContent, TokenUsageCapabilities,
 };
 use agent_client_protocol::{
-    AcpAgent, Agent, Builder, ByteStreams, Client, ConnectionTo, Dispatch, HandleDispatchFrom,
-    Handled, UntypedMessage, V1, V2,
+    AcpAgent, Agent, Builder, ByteStreams, Client, ConnectionTo, Dispatch, ErrorCode,
+    HandleDispatchFrom, Handled, UntypedMessage, V1, V2,
 };
 use futures::channel::{mpsc, oneshot};
 use futures::future::{AbortHandle, Abortable};
@@ -56,6 +55,17 @@ impl Peer {
         }
     }
 
+    async fn rewind(
+        &self,
+        session: &SessionId,
+        cursor: String,
+    ) -> Result<(), agent_client_protocol::Error> {
+        match self {
+            Peer::V1(_) => Err(agent_client_protocol::Error::method_not_found()),
+            Peer::V2(c) => v2::rewind(c, session, cursor).await,
+        }
+    }
+
     /// Waits until the harness has closed its output and all of it is handled.
     async fn closed(&self) {
         match self {
@@ -73,6 +83,7 @@ impl Peer {
 }
 
 use crate::confine;
+use crate::conversation::Forgets;
 use crate::event;
 use crate::image::HARNESS_COMMAND;
 use crate::mcp::Titles;
@@ -91,6 +102,9 @@ const SKILLS_DIR: &str = "AVIARY_SKILLS_DIR";
 /// Names the MCP servers of a turn whose transport the harness does not
 /// support.
 const UNSUPPORTED: &str = "mcp.unsupported";
+
+/// The reason of a turn whose harness could not go back, and is as it was.
+const REWIND_FAILED: &str = "rewind_failed";
 
 /// The reason a turn failed, as reported in its failed event.
 #[derive(Debug)]
@@ -118,20 +132,26 @@ impl Failure {
         }
     }
 
-    /// The harness, which calls itself `now`, could not resume its session, for
-    /// example because its stored state is gone or unreadable, or another
-    /// harness's.
-    fn forgotten(error: agent_client_protocol::Error, now: &str) -> Self {
-        let message = match read(HARNESS) {
-            Ok(Some(last)) if !now.is_empty() && !last.is_empty() && last != now => {
-                format!("This conversation was held with {last}, and the sandbox now runs {now}")
-            }
-            _ => "resume harness session".into(),
+    /// The harness, which calls itself `now`, could not resume the session of
+    /// `last`, for example because its stored state is gone or unreadable, or
+    /// another harness's.
+    fn forgotten(error: agent_client_protocol::Error, last: &str, now: &str) -> Self {
+        let message = if !now.is_empty() && !last.is_empty() && last != now {
+            format!("This conversation was held with {last}, and the sandbox now runs {now}")
+        } else {
+            "resume harness session".into()
         };
         Self {
             data: error.data,
             ..Self::new("resume_failed", format!("{message}: {}", error.message))
         }
+    }
+
+    /// The harness has messages whose place others took, and cannot go back to
+    /// before them.
+    fn not_rewound(why: impl Display) -> Self {
+        let message = format!("The harness could not forget the replaced messages: {why}");
+        Self::new(REWIND_FAILED, message)
     }
 
     /// An error of the runner itself, such as a missing variable.
@@ -207,7 +227,6 @@ impl Error for Failure {}
 /// was running fails, if it was running one, and the next turn starts a new
 /// harness that resumes the session.
 pub async fn run_turns(runner: &Arc<Runner>, mut orders: mpsc::UnboundedReceiver<Order>) {
-    let mut session = None;
     // A turn that the last harness left to a new one.
     let mut left = None;
     loop {
@@ -219,7 +238,7 @@ pub async fn run_turns(runner: &Arc<Runner>, mut orders: mpsc::UnboundedReceiver
             },
         };
         let mut assigned = true;
-        let result = run_harness(runner, order, &mut orders, &mut session, &mut assigned).await;
+        let result = run_harness(runner, order, &mut orders, &mut assigned).await;
         runner.detach(match &result {
             Err(failure) if failure.reason == OUTPUT_LIMIT => OUTPUT_LIMIT,
             _ => "disconnected",
@@ -241,18 +260,21 @@ pub async fn run_turns(runner: &Arc<Runner>, mut orders: mpsc::UnboundedReceiver
 /// harness exits or a turn fails. A turn whose environment, instructions or
 /// MCP servers differ from those of `first`, or that draws surfaces where
 /// `first` does not or the other way, is returned instead of run, since a
-/// harness may read them only when it starts.
+/// harness may read them only when it starts. So is one that begins the
+/// conversation anew once this harness has it, or the other way: a connection
+/// has one session.
 async fn run_harness(
     runner: &Arc<Runner>,
     mut first: Order,
     orders: &mut mpsc::UnboundedReceiver<Order>,
-    session: &mut Option<SessionId>,
     assigned: &mut bool,
 ) -> Result<Option<Order>, Failure> {
-    // The harness session of an earlier runner, if any.
-    if session.is_none() {
-        *session = read(SESSION)?.map(SessionId::new);
-    }
+    runner.recall().map_err(Failure::runner)?;
+    let resumes = runner.conversation(|had| {
+        let forgets = had.forgets(&first.start.replaced);
+        let session = SessionId::new(had.resumes(&forgets)?);
+        Some((session, had.harness.clone()))
+    });
     instruct(&first.start.instructions)?;
     let (stop, stopped) = AbortHandle::new_pair();
     let surfaces = first.start.surfaces;
@@ -299,35 +321,27 @@ async fn run_harness(
     let unready = Cell::new(None);
 
     let serve = async |peer: ConnectionTo<Agent>| {
-        // Cancellation before a prompt still reports the session. Ending the
-        // harness must also interrupt one stuck in initialize, new or resume.
-        let mut cancelled = false;
+        // Whether the harness has the conversation, rather than a new session.
+        let mut begun = resumes.is_some();
+        // Ending the harness must also interrupt one stuck in initialize, new
+        // or resume.
         let ready = tokio::select! {
-            result = open_session(peer, &stop, session.clone(), cwd, drawing, &mcp_servers, &report) => result,
-            cut = async {
-                loop {
-                    match first.told.next().await {
-                        Some(Told::End(cut)) => break cut,
-                        Some(Told::Stop) => cancelled = true,
-                        Some(_) => {}
-                        None => break Cut::Unstopped,
-                    }
-                }
-            } => Err(Failure::cut(cut)),
+            result = open_session(peer, &stop, resumes, cwd, drawing, &mcp_servers, &report) => result,
+            cut = first.cut() => Err(Failure::cut(cut)),
         };
-        let (harness, session_id, unsupported) = ready.map_err(|failure| {
+        let Opened {
+            peer: harness,
+            session: session_id,
+            called,
+            unsupported,
+        } = ready.map_err(|failure| {
             unready.set(Some(failure));
             agent_client_protocol::Error::internal_error()
         })?;
         runner.connected(harness.clone());
         let mut next = Some(first);
-        *session = Some(session_id.clone());
         loop {
-            let Order {
-                start,
-                mut told,
-                before,
-            } = match next.take() {
+            let mut order = match next.take() {
                 Some(order) => order,
                 // The harness first: a turn that comes as it exits is
                 // left to a new one.
@@ -348,62 +362,101 @@ async fn run_harness(
                 },
             };
             *assigned = true;
+            let (forgets, goes_on) = runner.conversation(|had| {
+                let forgets = had.forgets(&order.start.replaced);
+                let goes_on = had.resumes(&forgets).is_some();
+                (forgets, goes_on)
+            });
             // It can close its output before its exit is noticed, or still be
             // telling of something after it was given up for a new one.
-            if harness.is_closed() || stop.is_aborted() {
-                left = Some(Order {
-                    start,
-                    told,
-                    before,
-                });
+            if harness.is_closed() || stop.is_aborted() || goes_on != begun {
+                left = Some(order);
                 return Ok(());
             }
-            if start.environment != environment
-                || start.instructions != instructions
-                || start.mcp_servers != mcp_servers
-                || start.surfaces != surfaces
+            if order.start.environment != environment
+                || order.start.instructions != instructions
+                || order.start.mcp_servers != mcp_servers
+                || order.start.surfaces != surfaces
             {
-                if runner.has_activity() {
+                // An edited message does not wait for the work, which ends
+                // anyway if the harness goes back.
+                if runner.has_activity() && !order.edits() {
                     let failure =
                         Failure::new("harness_busy", "Cannot replace a harness with active work.");
                     runner.emit(FAILED, failure.to_json());
                     *assigned = false;
                     continue;
                 }
-                left = Some(Order {
-                    start,
-                    told,
-                    before,
-                });
+                left = Some(order);
                 return Ok(());
             }
             // Again for every turn, since the agent can change the file.
-            if let Err(failure) = instruct(&start.instructions) {
+            if let Err(failure) = instruct(&order.start.instructions) {
                 unready.set(Some(failure));
                 return Err(agent_client_protocol::Error::internal_error());
             }
+            // A turn cancelled before its prompt is sent is never sent: a
+            // harness may fail if it is cancelled just as it receives the
+            // prompt. It has not started, and the harness forgets nothing.
+            if order.is_stopped() {
+                runner.emit(FINISHED, json!({"stop_reason": "cancelled"}));
+                *assigned = false;
+                continue;
+            }
+            if let Forgets::From(seq, cursor) = forgets {
+                let forgot = tokio::select! {
+                    forgot = forget(&harness, &session_id, seq, cursor, runner) => forgot,
+                    cut = order.cut() => Err(Failure::cut(cut)),
+                };
+                match forgot {
+                    Ok(()) => {}
+                    // It has everything as it was, and goes on with its work.
+                    Err(failure) if failure.reason == REWIND_FAILED => {
+                        runner.emit(FAILED, failure.to_json());
+                        *assigned = false;
+                        continue;
+                    }
+                    Err(failure) => {
+                        unready.set(Some(failure));
+                        return Err(agent_client_protocol::Error::internal_error());
+                    }
+                }
+            }
             let mut started = json!({"harness_session_id": session_id.to_string()});
-            if let Some(before) = &before {
-                started["before"] = json!(before);
+            if begun {
+                started["before"] = runner.conversation(|had| {
+                    had.settle();
+                    json!(had.told())
+                });
             }
             runner.emit(STARTED, started);
             // Every turn of the harness goes without them, and says so.
             if !unsupported.is_empty() {
                 runner.emit(UNSUPPORTED, json!({"servers": unsupported}));
             }
-            // A turn cancelled before its prompt is sent is never sent: a
-            // harness may fail if it is cancelled just as it receives the
-            // prompt.
-            while let Ok(told) = told.try_recv() {
-                cancelled |= matches!(told, Told::Stop | Told::End(_));
-            }
-            if std::mem::take(&mut cancelled) {
+            // It can have been cancelled since, while the harness went back.
+            if order.is_stopped() {
                 runner.emit(FINISHED, json!({"stop_reason": "cancelled"}));
                 *assigned = false;
                 continue;
             }
+            let given = runner.conversation(|had| {
+                if begun {
+                    had.give(&called, order.seq);
+                    return Ok(());
+                }
+                had.begin(&session_id.0, &called, order.seq)
+            });
+            if let Err(error) = given {
+                unready.set(Some(Failure::runner(error)));
+                return Err(agent_client_protocol::Error::internal_error());
+            }
+            begun = true;
             report.context_told.store(false, Ordering::Relaxed);
             *report.spent.lock().unwrap() = Spent::default();
+            let Order {
+                start, mut told, ..
+            } = order;
             let mut prompt = start.prompt;
             // The A2UI message that tells the agent of the action goes
             // after the message's text.
@@ -414,7 +467,15 @@ async fn run_harness(
                     .count();
                 prompt.insert(text, ContentBlock::Text(TextContent::new(action.told())));
             }
-            match run_turn(&harness, &session_id, prompt, &mut told, &report).await {
+            let ended = run_turn(&harness, &session_id, prompt, &mut told, &report).await;
+            if let Err(failure) = &ended
+                && report.untaken()
+                && !failure.cut
+                && !harness.is_closed()
+            {
+                runner.refused(false);
+            }
+            match ended {
                 Ok(ended) => {
                     let mut spent = std::mem::take(&mut *report.spent.lock().unwrap());
                     if let (None, Some(usage)) = (&spent.all, ended.usage) {
@@ -450,7 +511,12 @@ async fn run_harness(
         updates: v2::Updates::default(),
     };
     let connection = Builder::new_with(Client, receiver).connect_with(harness, serve);
-    match Abortable::new(connection, stopped).await {
+    let connection = Abortable::new(connection, stopped).await;
+    // It can also break off while the harness still gets a message.
+    if !matches!(connection, Ok(Ok(()))) && report.untaken() {
+        runner.refused(true);
+    }
+    match connection {
         Ok(result) => result.map_err(|error| match unready.take() {
             _ if overlong.load(Ordering::Relaxed) => Failure::overlong(),
             Some(failure) => failure,
@@ -462,16 +528,86 @@ async fn run_harness(
     Ok(left)
 }
 
-/// Opens the session in the version of ACP that the harness chooses.
+impl Order {
+    /// Whether the turn was told to stop by now.
+    fn is_stopped(&mut self) -> bool {
+        while let Ok(told) = self.told.try_recv() {
+            self.stopped |= matches!(told, Told::Stop | Told::End(_));
+        }
+        self.stopped
+    }
+
+    /// Waits until the harness is to be ended, and notes if the turn is told to
+    /// stop meanwhile.
+    async fn cut(&mut self) -> Cut {
+        loop {
+            match self.told.next().await {
+                Some(Told::End(cut)) => return cut,
+                Some(Told::Stop) => self.stopped = true,
+                Some(_) => {}
+                None => return Cut::Unstopped,
+            }
+        }
+    }
+
+    /// Whether the turn's own message takes the place of others.
+    fn edits(&self) -> bool {
+        (self.start.replaced.last()).is_some_and(|&(_, last)| last == self.seq - 1)
+    }
+}
+
+/// Has the harness forget the turn and what came after it.
+async fn forget(
+    harness: &Peer,
+    session: &SessionId,
+    seq: i32,
+    cursor: Option<String>,
+    runner: &Runner,
+) -> Result<(), Failure> {
+    let Some(cursor) = cursor else {
+        return Err(Failure::not_rewound("it gave no point to go back to."));
+    };
+    // It can die before it answers.
+    let before = runner.conversation(|had| had.forgetting(Some(seq)));
+    if let Err(error) = harness.rewind(session, cursor).await {
+        if harness.is_closed() {
+            return Err(Failure::answered(error));
+        }
+        // It has no such point any more once it has gone back there.
+        if before != Some(seq) || error.code != ErrorCode::INVALID_PARAMS {
+            runner.conversation(|had| had.forgetting(before));
+            return Err(Failure {
+                data: error.data,
+                ..Failure::not_rewound(error.message)
+            });
+        }
+    }
+    runner.conversation(|had| had.forgot(seq));
+    Ok(())
+}
+
+/// A connection with a session.
+struct Opened {
+    peer: Peer,
+    session: SessionId,
+    /// What the harness calls itself.
+    called: String,
+    /// The MCP servers whose transport the harness does not support.
+    unsupported: Vec<Value>,
+}
+
+/// Opens the session in the version of ACP that the harness chooses: a new one,
+/// or the one to resume, which comes with what the harness called itself that
+/// had it last.
 async fn open_session(
     peer: ConnectionTo<Agent>,
     stop: &AbortHandle,
-    session: Option<SessionId>,
+    resumes: Option<(SessionId, String)>,
     cwd: PathBuf,
     drawing: Option<McpServer>,
     mcp_servers: &[crate::mcp::Server],
     report: &Arc<Report>,
-) -> Result<(Peer, SessionId, Vec<Value>), Failure> {
+) -> Result<Opened, Failure> {
     let hello = UntypedMessage::new("initialize", v2::hello()).map_err(Failure::answered)?;
     let chosen = peer.send_request(hello).block_task().await;
     let chosen = chosen.map_err(Failure::answered)?;
@@ -481,9 +617,7 @@ async fn open_session(
             report.v2.store(true, Ordering::Release);
             report.runner.attach(stop.clone());
             let peer = peer.into_protocol::<V2>().map_err(Failure::answered)?;
-            let (session_id, unsupported) =
-                v2::open(&peer, chosen, session, cwd, drawing, mcp_servers, report).await?;
-            return Ok((Peer::V2(peer), session_id, unsupported));
+            return v2::open(peer, chosen, resumes, cwd, drawing, mcp_servers, report).await;
         }
         _ => {
             return Err(Failure::harness(format!(
@@ -526,8 +660,8 @@ async fn open_session(
     let now = initialized.agent_info.map_or_else(String::new, |harness| {
         called(harness.title, harness.name, &harness.version)
     });
-    let session_id = match session {
-        Some(session_id) => {
+    let session_id = match resumes {
+        Some((session_id, last)) => {
             let _ = report.parent.set(session_id.clone());
             harness
                 .send_request(
@@ -535,7 +669,7 @@ async fn open_session(
                 )
                 .block_task()
                 .await
-                .map_err(|error| Failure::forgotten(error, &now))?;
+                .map_err(|error| Failure::forgotten(error, &last, &now))?;
             session_id
         }
         None => {
@@ -551,17 +685,18 @@ async fn open_session(
                     Ok(())
                 })
                 .map_err(Failure::answered)?;
-            let session_id = recv
-                .await
+            recv.await
                 .map_err(Failure::harness)?
                 .map_err(Failure::answered)?
-                .session_id;
-            write(SESSION, &session_id.to_string())?;
-            session_id
+                .session_id
         }
     };
-    held_with(&now);
-    Ok((Peer::V1(harness), session_id, unsupported))
+    Ok(Opened {
+        peer: Peer::V1(harness),
+        session: session_id,
+        called: now,
+        unsupported,
+    })
 }
 
 /// Passes cancellations and answers to the harness in order until the prompt ends.
@@ -937,42 +1072,6 @@ fn instruct(instructions: &str) -> Result<(), Failure> {
 /// What a harness calls itself, with its version.
 fn called(title: Option<String>, name: String, version: &str) -> String {
     format!("{} {version}", title.unwrap_or(name))
-}
-
-/// Keeps what the harness calls itself that has the session by now, or that it
-/// does not say. A turn does not fail without it.
-fn held_with(harness: &str) {
-    if let Err(failure) = write(HARNESS, harness) {
-        eprintln!("keep what the harness calls itself: {failure}");
-    }
-}
-
-/// What the runner keeps in the home: the ID of the harness's session, and what
-/// the harness calls itself that had it last.
-const SESSION: &str = "harness-session";
-const HARNESS: &str = "harness";
-
-fn kept(name: &str) -> Result<PathBuf, Failure> {
-    Ok(Path::new(&variable("HOME")?).join(".aviary").join(name))
-}
-
-fn read(name: &str) -> Result<Option<String>, Failure> {
-    match fs::read_to_string(kept(name)?) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(Failure::runner(error)),
-    }
-}
-
-/// Writes it atomically, by writing a temporary file and renaming it.
-fn write(name: &str, text: &str) -> Result<(), Failure> {
-    let file = kept(name)?;
-    if let Some(directory) = file.parent() {
-        fs::create_dir_all(directory).map_err(Failure::runner)?;
-    }
-    let written = file.with_extension("new");
-    fs::write(&written, text).map_err(Failure::runner)?;
-    fs::rename(&written, &file).map_err(Failure::runner)
 }
 
 fn variable(name: &str) -> Result<String, Failure> {

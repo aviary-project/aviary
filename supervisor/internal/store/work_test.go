@@ -43,6 +43,19 @@ func TestWork(t *testing.T) {
 	if tracks, err := s.TracksWork(ctx, quiet); err != nil || tracks != nil {
 		t.Fatal("told of a harness that has not started", tracks, err)
 	}
+	// The first turn is stopped before it starts, and the harness of the next tells of no work.
+	s.end(s.running(quiet).ID, store.Outcome{StopReason: "cancelled"})
+	if tracks, err := s.TracksWork(ctx, quiet); err != nil || tracks != nil {
+		t.Fatal("told of a harness that got no message", tracks, err)
+	}
+	started := s.running(quiet)
+	if _, _, err := s.StartTurnRecord(ctx, s.writer, started.Checkpoint, progress(1, 1, nil), nil); err != nil {
+		t.Fatal(err)
+	}
+	s.end(started.ID, store.Outcome{StopReason: "end_turn"})
+	if tracks, err := s.TracksWork(ctx, quiet); err != nil || tracks == nil || *tracks {
+		t.Fatal("told of work without a stream", tracks, err)
+	}
 	session, r, turn := s.asked(alice)
 	if tracks, err := s.TracksWork(ctx, session); err != nil || tracks == nil || !*tracks {
 		t.Fatal(tracks, err)

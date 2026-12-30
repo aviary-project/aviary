@@ -66,7 +66,7 @@ func executions() (Execution, Execution) {
 func TestControlCommands(t *testing.T) {
 	cases := examples(t)
 	first, next := executions()
-	input := Turn{Prompt: said("hello"), Instructions: "be brief", Environment: map[string]string{}, Surfaces: true}
+	input := Turn{Prompt: said("hello"), Instructions: "be brief", Environment: map[string]string{}, Surfaces: true, Replaced: [][2]int32{{2, 4}, {6, 6}}}
 	commands := []command{
 		{Prepare: &preparation{first.Owner, input, false}},
 		{Activate: &first},
