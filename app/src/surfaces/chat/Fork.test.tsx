@@ -15,14 +15,17 @@ const at = (session: Session) => `/s/${session.space}/chat/${session.id}`;
 
 // Opens the session in a window whose forks wait to be released, and are then
 // refused for as long as there is a why. asked has the titles that they came
-// with.
+// with, and turns those that they were to go on from.
 async function openSession(session: Session, refusal: { why?: string } = {}) {
   const { pending, release } = hold();
   const asked: string[] = [];
+  const from: string[] = [];
   const { history } = open(at(session), {
     send: async (input, init) => {
       if (!String(input).endsWith("/fork")) return exampleFetch(input, init);
-      asked.push(JSON.parse(String(init!.body)).title);
+      const { title, turn } = JSON.parse(String(init!.body));
+      asked.push(title);
+      from.push(turn);
       await pending;
       const { why: message } = refusal;
       return message
@@ -31,8 +34,15 @@ async function openSession(session: Session, refusal: { why?: string } = {}) {
     },
   });
   const region = await screen.findByRole("region", { name: session.title });
-  return { region: within(region), history, asked, release };
+  return { region: within(region), history, asked, from, release };
 }
+
+const turnOf = (button: HTMLElement) =>
+  button.closest<HTMLElement>("[data-turn]")!.dataset.turn;
+
+// What forks the session at the end of its last answer.
+const lastFork = async (region: ReturnType<typeof within>) =>
+  (await region.findAllByRole("button", fork)).at(-1)!;
 
 const fork = { name: "Fork" };
 const inMenu = { name: /^Fork/ };
@@ -62,12 +72,9 @@ test("a session forks at the end of its last answer", async () => {
   const said = turns.get(session.id)!.length;
   const { region, history, asked, release } = await openSession(session);
   await user.type(composer(session), "Not yet");
-  const [button, ...others] = await region.findAllByRole("button", fork);
-  expect(others).toEqual([]);
-  expect(button!.closest<HTMLElement>("[data-turn]")!.dataset.turn).toBe(
-    session.last_turn!.id,
-  );
-  await user.dblClick(button!);
+  const button = await lastFork(region);
+  expect(turnOf(button)).toBe(session.last_turn!.id);
+  await user.dblClick(button);
 
   // The window stays where it is, with what was written there.
   await region.findByRole("img", { name: "Forking…" });
@@ -75,7 +82,8 @@ test("a session forks at the end of its last answer", async () => {
   expect(paused(session)).toBe(true);
   expect(composer(session).value).toBe("Not yet");
   expect(region.queryByRole("button", { name: "Send" })).toBeNull();
-  expect(document.activeElement).toBe(region.getByRole("button", fork));
+  expect(document.activeElement).toBe(button);
+  expect(button.getAttribute("aria-disabled")).toBe("true");
   release();
 
   const title = `(fork) ${session.title}`;
@@ -93,6 +101,36 @@ test("a session forks at the end of its last answer", async () => {
   await forked.findByText(/You said: “And incident 35\?”/);
   expect(turns.get(named(title).id)).toHaveLength(said + 1);
   expect(turns.get(session.id)).toHaveLength(said);
+});
+
+test("a session forks from an earlier answer that the agent can go back to", async () => {
+  const user = userEvent.setup();
+  const session = incidents();
+  const said = turns.get(session.id)!;
+  const [before, chosen, after] = [30, 31, 32].map((at) => said[at]!);
+  // It cannot go back to before the last one of these.
+  said[33]!.replaceable = false;
+  const { region, asked, from, release } = await openSession(session);
+  const buttons = await region.findAllByRole("button", fork);
+  expect(buttons.map(turnOf)).not.toContain(after!.id);
+  await user.click(buttons.find((button) => turnOf(button) === chosen!.id)!);
+  release();
+  const title = `(fork) ${session.title}`;
+  const forked = within(await screen.findByRole("region", { name: title }));
+  expect(asked).toEqual([title]);
+  expect(from).toEqual([chosen!.id]);
+  const shown = (turn: typeof before) =>
+    forked.queryByText(turn!.message.parts[0]!.text!);
+  await forked.findByText(chosen!.message.parts[0]!.text!);
+  expect(shown(before)).toBeTruthy();
+  expect(shown(after)).toBeNull();
+  await user.type(composer(named(title)), "What else?{Enter}");
+  await forked.findByText(/You said: “What else\?”/);
+  // The agent has turns up to the 34th, so the numbers go on after that.
+  const { id } = sessions.find((session) => session.title === title)!;
+  expect(turns.get(id)!.at(-1)).toMatchObject({ seq: 35, replaces: 33 });
+  expect(shown(before)).toBeTruthy();
+  expect(said).toHaveLength(34);
 });
 
 test("a session forked from the list shows until its fork does", async () => {
@@ -130,7 +168,7 @@ test("a fork does not take a person from what they write", async () => {
   const session = incidents();
   const title = `(fork) ${session.title}`;
   const { region, history, release } = await openSession(session);
-  await user.click(await region.findByRole("button", fork));
+  await user.click(await lastFork(region));
   const menu = await menuIn(user, region);
   await user.click(menu.getByRole("menuitem", { name: /^Rename/ }));
   const field = region.getByRole("textbox", { name: "Title" });
@@ -149,7 +187,7 @@ test("a fork does not take the place of the session that a question is about", a
   const session = incidents();
   const title = `(fork) ${session.title}`;
   const { region, history, release } = await openSession(session);
-  await user.click(await region.findByRole("button", fork));
+  await user.click(await lastFork(region));
   const menu = await menuIn(user, region);
   await user.click(menu.getByRole("menuitem", { name: /^End session/ }));
   const asks = await screen.findByRole("alertdialog");
@@ -175,14 +213,14 @@ test("tells why a session was not forked until the session goes on", async () =>
   const opened = await openSession(session, refusal);
   const { region, history, asked, release } = opened;
   await user.type(composer(session), "Then here.");
-  await user.click(await region.findByRole("button", fork));
+  await user.click(await lastFork(region));
   // It was asked for before another client went on with the session.
   say(session.id, "From elsewhere.", ada);
   await region.findByText(/You said: “From elsewhere\.”/);
   release();
   const told = await region.findByRole("alert");
   expect(told.textContent).toBe(`Not forked: ${why}`);
-  await user.click(await region.findByRole("button", fork));
+  await user.click(await lastFork(region));
   await waitFor(() => expect(asked).toHaveLength(2));
   expect(await region.findByRole("alert")).toBeTruthy();
   expect(history.location.pathname).toBe(at(session));
@@ -193,10 +231,10 @@ test("tells why a session was not forked until the session goes on", async () =>
   expect(region.queryByRole("alert")).toBeNull();
 
   // Nor does it come back once the session was forked after all.
-  await user.click(await region.findByRole("button", fork));
+  await user.click(await lastFork(region));
   await region.findByRole("alert");
   delete refusal.why;
-  await user.click(region.getByRole("button", fork));
+  await user.click(await lastFork(region));
   await screen.findByRole("region", { name: `(fork) ${session.title}` });
   await user.click(await listed(session.title));
   await screen.findByRole("region", { name: session.title });

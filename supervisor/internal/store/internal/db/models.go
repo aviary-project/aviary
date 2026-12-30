@@ -207,6 +207,7 @@ type Session struct {
 	SandboxBootedAt        *time.Time
 	OwnCpu                 *int64
 	OwnMemory              *int64
+	ForkedSeq              int32
 	SandboxUsedUntil       *time.Time
 	SandboxSleepLeaseUntil *time.Time
 	TotalTokens            int64

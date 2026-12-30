@@ -193,7 +193,7 @@ for programs and a `message` for people:
 | 409 | `session_busy` | A turn of the session has not ended, or something else goes on that keeps it from a [fork](./sessions.md#forks). |
 | 409 | `session_ended` | The session has ended. |
 | 409 | `not_restarted` | The session's [sandbox](./sessions.md#sandbox) goes on as it was. |
-| 409 | `not_forked` | The session's sandbox cannot be copied for a [fork](./sessions.md#forks). |
+| 409 | `not_forked` | The session cannot be [forked](./sessions.md#forks), or not from that turn. |
 | 409 | `cancel_unsupported` | The harness cannot stop this [background work](./sessions.md#stopping-background-work) by itself. |
 | 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |

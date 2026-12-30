@@ -1,6 +1,5 @@
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
-import { useCallback } from "react";
 import type { Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { Fork } from "../../ui/glyphs.tsx";
@@ -46,15 +45,19 @@ function engaged(): boolean {
   );
 }
 
-// What forks the session, as a menu has it. The window shows the session until
-// the fork is there, and then the fork, unless the person is at something else.
-export function useFork(space: string, session: Session): Action {
+// What forks the session, as a menu has it, and from which turn on another does.
+// The window shows the session until the fork is there, and then the fork,
+// unless the person is at something else.
+export function useFork(
+  space: string,
+  session: Session,
+): Action & { from: (turn?: string) => void } {
   const api = useApi();
   const me = useMe();
   const client = useQueryClient();
   const router = useRouter();
   const { forking } = useForkOf(session);
-  const run = useCallback(async () => {
+  const from = async (turn?: string) => {
     const { id } = session;
     const at = (session: string) =>
       ({ to: "/s/$space/chat/$session", params: { space, session } }) as const;
@@ -71,7 +74,7 @@ export function useFork(space: string, session: Session): Action {
     tell({});
     if (!shows()) void router.navigate(at(id));
     try {
-      const fork = await api.fork(id, forkTitle(session));
+      const fork = await api.fork(id, forkTitle(session), turn);
       keepSession(client, space, me, fork);
       // It is read first, to show as soon as the session is let go.
       if (shows() && !engaged()) await router.preloadRoute(at(fork.id));
@@ -82,13 +85,14 @@ export function useFork(space: string, session: Session): Action {
         client.getQueryData(sessionQuery(api, id).queryKey) ?? session;
       tell({ refused: { why: said(error), after: now.last_turn?.id } });
     }
-  }, [api, me, client, router, space, session]);
+  };
   return {
     name: "Fork",
     glyph: Fork,
     key: "F",
     disabled: forking || !forkable(session),
-    run,
+    run: () => void from(),
+    from: (turn) => void from(turn),
   };
 }
 

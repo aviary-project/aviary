@@ -1,9 +1,7 @@
 import { fresh, type Usage } from "../../../client/api.ts";
-import { Fork } from "../../../ui/glyphs.tsx";
-import { Icon } from "../../../ui/Icon.tsx";
-import { Tooltip } from "../../../ui/Tooltip.tsx";
 import { amount, dayAndTime, lasted, when } from "../../../ui/when.ts";
 import { CopyAnswer } from "./CopyAnswer.tsx";
+import { ForkAnswer } from "./ForkAnswer.tsx";
 import styles from "./TurnView.module.css";
 
 // The end of an answer: what copies what the agent said last, what forks the
@@ -14,34 +12,20 @@ export function Foot({
   from,
   to,
   usage,
-  onFork,
-  forking,
+  forks,
 }: {
   answer?: string;
   from: string;
   to: string;
   usage?: Usage;
-  onFork?: () => void;
-  forking?: boolean;
+  // The turn from which the session can be forked, if it is this one.
+  forks?: string;
 }) {
   const tokens = fresh(usage);
   return (
     <p className={styles.foot}>
       {answer && <CopyAnswer answer={answer} />}
-      {onFork && (
-        <Tooltip label="Fork">
-          <button
-            type="button"
-            className={styles.act}
-            aria-label="Fork"
-            // It keeps the keyboard, unlike one that is disabled.
-            aria-disabled={forking || undefined}
-            onClick={onFork}
-          >
-            <Icon glyph={Fork} size={14} />
-          </button>
-        </Tooltip>
-      )}
+      {forks && <ForkAnswer turn={forks} />}
       <span title={spent(usage)}>
         {lasted(from, to)}
         {tokens !== undefined && ` · ${amount(tokens)} tokens`}

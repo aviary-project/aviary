@@ -76,8 +76,7 @@ export const TurnView = memo(function TurnView({
   unsent,
   onEdit,
   editor,
-  onFork,
-  forking,
+  forks = false,
   reviewed = false,
   onReview,
   toSandbox,
@@ -123,9 +122,8 @@ export const TurnView = memo(function TurnView({
   // Has the person edit the message, and where they do, in its place.
   onEdit?: (turn: Turn) => Promise<void>;
   editor?: ReactNode;
-  // Forks the session at the end of the turn, and whether that goes on.
-  onFork?: () => void;
-  forking?: boolean;
+  // Whether the session can be forked from the turn.
+  forks?: boolean;
   reviewed?: boolean;
   onReview?: (turn: string) => void;
   // The agent whose sandbox the person can change.
@@ -408,8 +406,7 @@ export const TurnView = memo(function TurnView({
               from={turn.started_at}
               to={turn.ended_at}
               usage={turn.usage}
-              onFork={onFork}
-              forking={forking}
+              forks={forks ? turn.id : undefined}
             />
           )}
       </div>
@@ -419,8 +416,7 @@ export const TurnView = memo(function TurnView({
           turn={turn}
           all={followUps!}
           answer={answer}
-          onFork={onFork}
-          forking={forking}
+          forks={forks}
         />
       )}
     </article>

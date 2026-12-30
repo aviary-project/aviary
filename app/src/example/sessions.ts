@@ -551,6 +551,10 @@ function timedSince(from: string, items: Item[]): [Item[], string] {
 // The turns of each session, by its ID, oldest first.
 export const turns = new Map<string, Turn[]>();
 
+// The highest number of a turn that the agent of a fork can have from the
+// session that it was made of, by the fork's ID. Its own turns go on after it.
+export const forkedSeq = new Map<string, number>();
+
 // A session uses its agent's MCP servers that the space has, until it turns
 // others on or some of those off, while it has not ended.
 export function serversOf(agent: Agent): Pick<Session, "mcp_servers"> {
@@ -827,10 +831,15 @@ export const attend: Handler = (url, init) => {
       return refused(409, "session_busy", "something goes on in the session");
     if (!session.sandbox)
       return refused(409, "no_sandbox", "the session has no sandbox");
-    const { title } = JSON.parse(String(init?.body)) as { title: string };
+    const { title, turn } = JSON.parse(String(init?.body)) as {
+      title: string;
+      turn?: string;
+    };
+    if (turn && !standing(turns.get(session.id)!).some(({ id }) => id === turn))
+      return notFound("no such turn");
     // As long as it takes to put a sandbox to sleep and to copy it.
     return pause(900).then(() =>
-      Response.json(forkOf(session, title), { status: 201 }),
+      Response.json(forkOf(session, title, turn), { status: 201 }),
     );
   }
   if (method === "DELETE" && !part) {
@@ -865,10 +874,15 @@ export const attend: Handler = (url, init) => {
   return null;
 };
 
-// Opens a session under the title with copies of the session's turns, which
-// have IDs of their own wherever a message names them, and no caller.
-function forkOf(session: Session, title: string): Session {
-  const said = turns.get(session.id)!;
+// Opens a session under the title with copies of the session's turns up to the
+// one with the ID, or else of all, which have IDs of their own wherever a
+// message names them, and no caller.
+function forkOf(session: Session, title: string, last?: string): Session {
+  const all = turns.get(session.id)!;
+  const said = all.slice(
+    0,
+    all.findIndex(({ id }) => id === last) + 1 || undefined,
+  );
   const copied = said.reduce(
     (text, turn) => text.replaceAll(turn.id, id(8, 0, sequence.opened++)),
     JSON.stringify(said),
@@ -890,8 +904,20 @@ function forkOf(session: Session, title: string): Session {
     delete turn.parent_turn;
   }
   turns.set(fork.id, told);
-  fork.last_turn = { ...session.last_turn!, id: told.at(-1)!.id };
-  delete fork.last_turn.parent_turn;
+  forkedSeq.set(
+    fork.id,
+    Math.max(all.at(-1)!.seq, forkedSeq.get(session.id) ?? 0),
+  );
+  const {
+    id: newest,
+    seq,
+    state,
+    created_at,
+    started_at,
+    ended_at,
+  } = told.at(-1)!;
+  fork.last_turn = { id: newest, seq, state, created_at, started_at, ended_at };
+  fork.turns = standing(told).length;
   sessions.push(fork);
   changed(fork);
   return fork;

@@ -2277,7 +2277,7 @@ func TestTheRunnerIsToldTheReplacedTurns(t *testing.T) {
 			t.Errorf("a message in place of one before which the harness cannot go back: %v", err)
 		}
 	}
-	refused := map[string]any{"reason": "rewind_failed", "message": "The harness could not forget the replaced messages: no"}
+	refused := map[string]any{"reason": "rewind_failed", "message": "The harness could not go back in the conversation: no"}
 	if replaced := run(turns[1].ID, 4, refused); !slices.Equal(replaced, [][2]int{{2, 4}}) {
 		t.Errorf("a message in place of the second replaces %v", replaced)
 	}

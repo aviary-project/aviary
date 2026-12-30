@@ -576,10 +576,16 @@ func (a *api) forkSession(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
+	var turn uuid.UUID
+	if body.Turn != "" {
+		if turn, err = uuid.Parse(body.Turn); err != nil || turn == uuid.Nil {
+			return errNotFound
+		}
+	}
 	ctx := r.Context()
 	var forked store.Session
 	err = a.aside(ctx, func() (err error) {
-		forked, err = a.driver.Fork(ctx, session.ID, principalOf(ctx), body.Title)
+		forked, err = a.driver.Fork(ctx, session.ID, turn, principalOf(ctx), body.Title)
 		return err
 	})
 	switch {

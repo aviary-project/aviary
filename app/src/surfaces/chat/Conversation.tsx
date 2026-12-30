@@ -906,10 +906,12 @@ export function Conversation() {
                   }
                   editor={editor(turn)}
                   toSandbox={index === shown.length - 1 ? toSandbox : undefined}
-                  onFork={
-                    forks && index === shown.length - 1 ? fork.run : undefined
+                  forks={
+                    // The agent has to go back to before the turn after it.
+                    forks &&
+                    (index === shown.length - 1 ||
+                      shown[index + 1]!.replaceable)
                   }
-                  forking={forking && index === shown.length - 1}
                 />
                 {after(turn)}
                 {forgotten(shown, index) > 0 && (

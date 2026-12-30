@@ -30,6 +30,9 @@ create table sessions (
     -- The size that the session has of its own, in place of the definition's.
     own_cpu bigint check (own_cpu > 0),
     own_memory bigint check (own_memory > 0),
+    -- The highest number of the turns that the harness of a fork can have from the home that
+    -- the fork was made with. Its own turns go on after that.
+    forked_seq integer not null default 0,
     -- Workspace users can keep the sandbox awake between turns.
     sandbox_used_until timestamptz,
     sandbox_sleep_lease_until timestamptz,

@@ -31,18 +31,19 @@ var (
 	errBorrows = errors.New("the sandbox has no snapshot of its own")
 )
 
-// Fork opens a session of the owner's that goes on from where the session is, with a copy of
-// its turns, of the files that their messages name, and of the files in its sandbox's home,
-// where the harness has what it remembers. It has the title, or that of the session if this is
-// empty. What runs in the sandbox does not come along: that of the new session boots the first
-// time that it wakes, as what the agent names by now. The session's own sandbox sleeps
-// afterwards, with its memory, and what is sent to it meanwhile waits. Fork stops when ctx
-// ends, and there is no new session then.
+// Fork opens a session of the owner's that goes on from the turn of the session, or from its
+// last one if that is uuid.Nil. It has copies of the turns up to there, of the files that their
+// messages name, and of the files in the sandbox's home as they are by now, where the harness
+// has what it remembers. That goes back to the turn once the fork gets its first message. The
+// fork has the title, or that of the session if this is empty. What runs in the sandbox does
+// not come along: that of the new session boots the first time that it wakes, as what the agent
+// names by now. The session's own sandbox sleeps afterwards, with its memory, and what is sent
+// to it meanwhile waits. Fork stops when ctx ends, and there is no new session then.
 //
 // It returns the errors of store.BeginFork, ErrNoSandbox if the session has none or it never
 // slept, sandbox.ErrOperating if something else is done with it, and ErrNotForked with the
 // reason for people.
-func (d *Driver) Fork(ctx context.Context, sessionID uuid.UUID, owner store.Principal, title string) (store.Session, error) {
+func (d *Driver) Fork(ctx context.Context, sessionID, turn uuid.UUID, owner store.Principal, title string) (store.Session, error) {
 	session, err := d.store.Session(ctx, sessionID)
 	switch {
 	case err != nil:
@@ -60,7 +61,7 @@ func (d *Driver) Fork(ctx context.Context, sessionID uuid.UUID, owner store.Prin
 	if err != nil {
 		return store.Session{}, fmt.Errorf("%w: %w", ErrNotForked, err)
 	}
-	fork := store.Fork{Source: sessionID, Owner: owner, Title: title, Made: store.MadeOf{Name: made.Defined.Name, Size: store.Size(defined.Size)}}
+	fork := store.Fork{Source: sessionID, Turn: turn, Owner: owner, Title: title, Made: store.MadeOf{Name: made.Defined.Name, Size: store.Size(defined.Size)}}
 	if fork.ID, err = uuid.NewV7(); err != nil {
 		return store.Session{}, err
 	}
@@ -78,7 +79,9 @@ func (d *Driver) Fork(ctx context.Context, sessionID uuid.UUID, owner store.Prin
 			return sandbox.ErrOperating
 		}
 		return err
-	}); err != nil {
+	}); errors.Is(err, store.ErrNotReplaceable) {
+		return store.Session{}, fmt.Errorf("%w: the agent cannot go back to that turn", ErrNotForked)
+	} else if err != nil {
 		return store.Session{}, err
 	}
 	defer d.endSleep(ctx, sessionID, session.Sandbox, session.SandboxUID, fork.Until)

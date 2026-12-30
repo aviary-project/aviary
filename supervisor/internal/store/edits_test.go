@@ -42,7 +42,9 @@ func (s supervisor) conversation(turns int) *conversation {
 	return c
 }
 
-func (c *conversation) of(seq int) store.Turn { return c.turns[seq-1] }
+func (c *conversation) of(seq int) store.Turn {
+	return c.turns[slices.IndexFunc(c.turns, func(turn store.Turn) bool { return turn.Seq == seq })]
+}
 
 // send queues a message, which takes the place of the turn replaces and what came after
 // it if that is not 0.
@@ -162,6 +164,9 @@ func (c *conversation) shows(want ...int) {
 	c.t.Helper()
 	if got := c.shown(); !slices.Equal(got, want) {
 		c.t.Errorf("shown = %v, want %v", got, want)
+	}
+	if last, err := c.LastTurns(ctx, []uuid.UUID{c.session}); err != nil || last[c.session].Turns != len(want) {
+		c.t.Errorf("the session has %d turns, %v, want %d", last[c.session].Turns, err, len(want))
 	}
 }
 

@@ -548,12 +548,12 @@ func (c *conversation) edit(turn, text string) *a2a.Task {
 	return c.tell(message)
 }
 
-// fork returns a conversation that goes on from where this one is.
-func (c *conversation) fork() *conversation {
+// fork returns a conversation that goes on from the turn, or from where this one is without one.
+func (c *conversation) fork(turn string) *conversation {
 	c.t.Helper()
 	var made v1.Session
 	began := time.Now()
-	if status := request(c.t, "POST", "/v1/sessions/"+c.session+"/fork", "", &made); status != http.StatusCreated {
+	if status := request(c.t, "POST", "/v1/sessions/"+c.session+"/fork", `{"turn": "`+turn+`"}`, &made); status != http.StatusCreated {
 		c.t.Fatalf("fork the session: status %d", status)
 	}
 	c.t.Logf("forked in %v", time.Since(began).Round(time.Millisecond))

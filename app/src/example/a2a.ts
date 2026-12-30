@@ -26,7 +26,7 @@ import { asks, forgetWork, giveWork, takeWork } from "./background.ts";
 import { changed, happened, inUse } from "./events.ts";
 import { ada, agentOf, id, me, sequence } from "./installation.ts";
 import { wake } from "./sandbox.ts";
-import { serversOf, sessions, turns } from "./sessions.ts";
+import { forkedSeq, serversOf, sessions, turns } from "./sessions.ts";
 import { answers, sees, stops } from "./sight.ts";
 import { work } from "./work.ts";
 
@@ -321,9 +321,13 @@ function begin(
     turns.set(session.id, []);
   }
   const told = turns.get(session.id)!;
+  const last = told.at(-1)?.seq ?? 0;
+  const forked = forkedSeq.get(session.id) ?? 0;
+  // The first turn of a fork takes the place of those that it was made without.
+  const place = edited ? placeOf(edited) : forked > last ? last + 1 : undefined;
   const turn: Turn = {
     id: id(8, 0, sequence.opened++),
-    seq: (told.at(-1)?.seq ?? 0) + 1,
+    seq: Math.max(last, forked) + 1,
     state: "queued",
     created_at: now(),
     sender,
@@ -341,7 +345,7 @@ function begin(
       ...(referenceTaskIds?.length && { referenceTaskIds }),
     },
     items: [],
-    ...(edited && { replaces: placeOf(edited) }),
+    ...(place && { replaces: place }),
   };
   told.push(turn);
   keep(turn);

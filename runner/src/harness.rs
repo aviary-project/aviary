@@ -150,7 +150,7 @@ impl Failure {
     /// The harness has messages whose place others took, and cannot go back to
     /// before them.
     fn not_rewound(why: impl Display) -> Self {
-        let message = format!("The harness could not forget the replaced messages: {why}");
+        let message = format!("The harness could not go back in the conversation: {why}");
         Self::new(REWIND_FAILED, message)
     }
 

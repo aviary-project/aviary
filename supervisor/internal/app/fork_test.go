@@ -117,8 +117,26 @@ func TestForkingASession(t *testing.T) {
 	}
 	s.refused(http.StatusNotFound, "POST", at+"/fork", "")
 
-	// It can have a title of its own.
+	// It can go on from an earlier turn, and has as many tasks as that leaves.
 	again := "/v1/sessions/" + fork.ID + "/fork"
+	var earlier v1.Session
+	if status := s.request("POST", again, `{"turn": "`+fork.LastTurn.ID+`"}`, &earlier); status != http.StatusCreated || earlier.Turns != 1 {
+		t.Fatalf("fork at the first turn: status %d, %+v", status, earlier)
+	}
+	run(saying(earlier.ID, "And before that?"))
+	if got, want := texts(earlier.ID), []string{"Read it.", "It is short.", "And before that?", "It is short."}; !slices.Equal(got, want) {
+		t.Errorf("in the fork at the first turn was said %q, want %q", got, want)
+	}
+	if tasks, err := remote.ListTasks(t.Context(), &a2a.ListTasksRequest{ContextID: earlier.ID}); err != nil || tasks.TotalSize != 2 {
+		t.Errorf("the fork at the first turn has %d tasks, %v", tasks.TotalSize, err)
+	}
+	for _, turn := range []string{"first", uuid.Nil.String(), earlier.LastTurn.ID} {
+		if code := s.refused(http.StatusNotFound, "POST", again, `{"turn": "`+turn+`"}`); code != "not_found" {
+			t.Errorf("fork at the turn %q: %s", turn, code)
+		}
+	}
+
+	// It can have a title of its own.
 	var titled v1.Session
 	if status := s.request("POST", again, `{"title": "What if"}`, &titled); status != http.StatusCreated || titled.Title != "What if" {
 		t.Errorf("fork under a title: status %d, %+v", status, titled)

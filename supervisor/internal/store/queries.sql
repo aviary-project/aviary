@@ -158,17 +158,18 @@ select exists (select from working_sessions w where w.session_id = @id)::boolean
 -- name: NoteFork :one
 -- Notes what the fork is made with, before it is, to be removed after the seconds unless the
 -- fork is there by then and needs it. Tells also which turn is the last that the fork copies,
--- and why it may not if the owner cannot keep the copy.
+-- of those up to @last, and why it may not if the owner cannot keep the copy.
 with noted as (
     insert into session_cleanup (session_id, space_id, sandbox, fork, retry_at)
     select @fork::uuid, agents.space_id, @sandbox::text, true, clock_timestamp() + make_interval(secs => @seconds::float8)
     from sessions join agents on agents.id = sessions.agent_id where sessions.id = @source
 ), said as (
     select coalesce(max(t.seq), 0)::integer as last, coalesce(sum(s.bytes), 0)::bigint as bytes
-    from turns t left join turn_storage s on s.turn_id = t.id where t.session_id = @source
+    from turns t left join turn_storage s on s.turn_id = t.id where t.session_id = @source and t.seq <= @last
 ), named as (
     select coalesce(sum(s.metadata), 0)::bigint as metadata, coalesce(sum(s.bytes), 0)::bigint as bytes
-    from turns t join files f on f.turn_id = t.id join file_storage s on s.file_id = f.id where t.session_id = @source
+    from turns t join files f on f.turn_id = t.id join file_storage s on s.file_id = f.id
+    where t.session_id = @source and t.seq <= @last
 )
 select said.last,
        aviary_allocate(@owner_id::uuid, said.bytes + named.metadata, named.bytes, @max_records::bigint, @max_files::bigint,
@@ -206,10 +207,17 @@ select ((select count(*) from files f join turns t on t.id = f.turn_id where t.s
 -- name: ChargeFork :one
 -- Charges the owner once for all that the fork copied, and as much as it takes in the
 -- source. The items and requests have to be there by then, or they would be charged once
--- more.
-with said as (
+-- more. What the work did once a later turn ran is charged to that one, which the fork goes
+-- without, so its last turn takes that over.
+with later as (
+    select e.stream_id, e.body, e.bodies from session_events e where e.session_id = @fork::uuid
+      and e.received_at >= (select min(l.dispatched_at) from turns l where l.session_id = @source and l.seq > @last)
+), said as (
     insert into turn_storage (turn_id, principal_id, bytes)
-    select aviary_copy(@fork::uuid, s.turn_id), @owner_id::uuid, s.bytes
+    select aviary_copy(@fork, s.turn_id), @owner_id::uuid, s.bytes + case when t.seq < @last then 0 else
+               (select coalesce(sum(octet_length(later.body)), 0) from later)
+               + (select coalesce(sum(octet_length(b.data)), 0) from session_bodies b where b.session_id = @fork and (b.owner, b.body) in (
+                   select later.stream_id, named ->> 'body' from later, jsonb_array_elements(later.bodies) named)) end
     from turn_storage s join turns t on t.id = s.turn_id where t.session_id = @source and t.seq <= @last
     returning bytes
 ), named as (
@@ -233,9 +241,10 @@ update storage_accounts set written = least(written, write_rate) where principal
 -- with its title unless it has one of its own. Returns no row if that is gone, or if the
 -- agent is deleted, as CreateSession does.
 insert into sessions (id, agent_id, owner_id, title, own_cpu, own_memory, sandbox, sandbox_uid, sandbox_state,
-                      sandbox_definition, sandbox_cpu, sandbox_memory)
+                      sandbox_definition, sandbox_cpu, sandbox_memory, forked_seq)
 select @id::uuid, agents.id, @owner_id::uuid, coalesce(nullif(@title::text, ''), source.title), source.own_cpu, source.own_memory,
-       @sandbox::text, @uid::text, 'asleep', @definition::text, @cpu::bigint, @memory::bigint
+       @sandbox::text, @uid::text, 'asleep', @definition::text, @cpu::bigint, @memory::bigint,
+       greatest(source.forked_seq, (select max(t.seq) from turns t where t.session_id = source.id))
 from sessions source join agents on agents.id = source.agent_id
 where source.id = @source and agents.deleted_at is null
 for key share of agents
@@ -284,25 +293,31 @@ select aviary_copy(@fork, r.turn_id), r.request_id, r.request_seq, r.item_seq, r
 from turn_requests r join turns t on t.id = r.turn_id where t.session_id = @source and t.seq <= @last;
 
 -- name: CopyWork :exec
--- Copies the background work, which has all ended, with the responses that the agent
--- began by itself.
+-- Copies the background work of the turns, which has all ended, with the responses that the
+-- agent began by itself after them.
 insert into session_work (session_id, stream_id, start_seq, id, turn_id, origin_id, parent, child, terminal_session, terminal_id,
                           title, description, cancellable, state, stop_reason, started_at, ended_at, cancelled_by, cancel_at, confirm_by,
                           total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens)
 select @fork, stream_id, start_seq, id, aviary_copy(@fork, turn_id), aviary_copy(@fork, origin_id), parent, child, terminal_session, terminal_id,
        title, description, cancellable, state, stop_reason, started_at, ended_at, cancelled_by, cancel_at, confirm_by,
        total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
-from session_work w where w.session_id = @source and w.ended_at is not null;
+from session_work w where w.session_id = @source and w.ended_at is not null
+  and exists (select from turns t where t.id = w.origin_id and t.seq <= @last);
 
 -- name: CopyWorkEvents :exec
+-- Copies the events of the work that has been copied.
 insert into session_events (session_id, stream_id, seq, harness_id, work, name, received_at, body, bodies)
-select @fork, stream_id, seq, harness_id, work, name, received_at, body, bodies
-from session_events e where e.session_id = @source;
+select @fork, e.stream_id, e.seq, e.harness_id, e.work, e.name, e.received_at, e.body, e.bodies
+from session_events e join session_work w on w.session_id = @fork and w.stream_id = e.stream_id and w.start_seq = e.work
+where e.session_id = @source;
 
 -- name: CopyWorkBodies :exec
+-- Copies the bodies that the copied events name.
 insert into session_bodies (session_id, owner, body, start_byte, data, digest)
-select @fork, owner, body, start_byte, data, digest
-from session_bodies b where b.session_id = @source;
+select @fork, b.owner, b.body, b.start_byte, b.data, b.digest
+from session_bodies b where b.session_id = @source and (b.owner, b.body) in (
+    select e.stream_id, named ->> 'body' from session_events e, jsonb_array_elements(e.bodies) named where e.session_id = @fork
+);
 
 -- name: CopySessionMcpServers :exec
 insert into session_mcp_servers (session_id, mcp_server, enabled)
@@ -889,14 +904,16 @@ from sessions where sessions.id = @session_id;
 
 -- name: CreateTurn :one
 -- Returns no row if the session does not exist or has ended, or its agent is
--- deleted, with which it is about to end.
-with queued as (
+-- deleted, with which it is about to end. The first turn of a fork takes the place
+-- of those that it was made without, which its harness may have.
+with last as (
+    select coalesce(max(t.seq), 0) as seq from turns t where t.session_id = @session_id
+), queued as (
     insert into turns (id, session_id, seq, state, sender_id, parent_turn_id, root_turn_id, depth, replaces)
-    select @id::uuid, sessions.id,
-           (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
-           'queued', sessions.owner_id,
-           sqlc.narg(parent_turn_id)::uuid, sqlc.narg(root_turn_id)::uuid, @depth, sqlc.narg(replaces)::integer
-    from sessions where sessions.id = @session_id and sessions.ended_at is null
+    select @id::uuid, sessions.id, greatest(last.seq, sessions.forked_seq) + 1, 'queued', sessions.owner_id,
+           sqlc.narg(parent_turn_id)::uuid, sqlc.narg(root_turn_id)::uuid, @depth,
+           coalesce(sqlc.narg(replaces)::integer, case when sessions.forked_seq > last.seq then last.seq + 1 end)
+    from sessions, last where sessions.id = @session_id and sessions.ended_at is null
       and exists (select from agents where agents.id = sessions.agent_id and agents.deleted_at is null)
     returning *
 ), sent as (
@@ -916,6 +933,13 @@ select coalesce((select e.replaces from edits e where e.session_id = t.session_i
        (select u.id from turns u where u.session_id = t.session_id order by u.seq desc limit 1)::uuid as latest,
        aviary_replaceable(t.session_id, t.seq) as replaceable
 from turns t where t.id = @id and t.session_id = @session_id;
+
+-- name: TurnToFork :one
+-- Returns the number of the session's turn, and whether the agent can go back to where it
+-- was after that. Returns no row if another message took the turn's place.
+select t.seq, aviary_replaceable(t.session_id, t.seq + 1) as replaceable
+from turns t where t.id = @id and t.session_id = @session_id
+  and not exists (select from edits e where e.session_id = t.session_id and t.seq >= e.replaces and t.seq < e.seq);
 
 -- name: ReplacedTurns :many
 -- Returns the first and the last number of each run of the session's turns whose place
@@ -1285,16 +1309,17 @@ from due where t.id = due.id;
 -- The scope has the sessions of the agent that Viewer.Sees tells of. Each way to
 -- find them has an index of its own.
 with scope as (
-    select s.id from sessions s where @all_contexts::boolean and sqlc.narg(owner_id)::uuid is null and s.agent_id = @agent_id::uuid
+    select s.id, s.forked_seq from sessions s
+        where @all_contexts::boolean and sqlc.narg(owner_id)::uuid is null and s.agent_id = @agent_id::uuid
     union all
-    select s.id from sessions s where @all_contexts::boolean and sqlc.narg(caller_id)::uuid is null
+    select s.id, s.forked_seq from sessions s where @all_contexts::boolean and sqlc.narg(caller_id)::uuid is null
         and s.agent_id = @agent_id::uuid and s.owner_id = sqlc.narg(owner_id)::uuid
     union all
-    select s.id from sessions s where @all_contexts::boolean
+    select s.id, s.forked_seq from sessions s where @all_contexts::boolean
         and (s.id = sqlc.narg(root_id)::uuid or s.root_id = sqlc.narg(root_id)::uuid or s.parent_id = sqlc.narg(caller_id)::uuid)
         and s.agent_id = @agent_id::uuid and s.owner_id = sqlc.narg(owner_id)::uuid
     union all
-    select s.id from sessions s where not @all_contexts::boolean and s.id = @session_id::uuid and s.agent_id = @agent_id::uuid
+    select s.id, s.forked_seq from sessions s where not @all_contexts::boolean and s.id = @session_id::uuid and s.agent_id = @agent_id::uuid
         and (sqlc.narg(owner_id)::uuid is null or s.owner_id = sqlc.narg(owner_id)::uuid)
         and (sqlc.narg(caller_id)::uuid is null or s.id = sqlc.narg(root_id)::uuid or s.root_id = sqlc.narg(root_id)::uuid
              or s.parent_id = sqlc.narg(caller_id)::uuid)
@@ -1326,8 +1351,9 @@ with scope as (
     union all
     select * from tasks t where t.session_id = @session_id::uuid and t.ended_at is not null and t.state <> 'completed'
 )
--- Session sequences are contiguous. Use the partial indexes to count
--- exceptions and to find less common states without scanning successes.
+-- The turns of a session are as many as the number of its last one, unless it
+-- is a fork, which can skip some. Use the partial indexes to count exceptions
+-- and to find less common states without scanning successes.
 select case when @all_contexts::boolean or @includes_completed::boolean then array(
            select id from candidates
            order by status_changed_at desc, session_id desc, seq desc limit (1 + @count::int)
@@ -1335,10 +1361,10 @@ select case when @all_contexts::boolean or @includes_completed::boolean then arr
            select id from exceptions where matches and remaining
            order by status_changed_at desc, seq desc limit (1 + @count::int)
        ) end::uuid[] as ids,
-       case when @all_contexts::boolean and sqlc.narg(states)::text[] is null and sqlc.narg(since)::timestamptz is null then
-           (select coalesce(sum((select max(t.seq) from turns t where t.session_id = s.id)), 0) from scope s)
-       when not @all_contexts::boolean and @includes_completed::boolean and sqlc.narg(since)::timestamptz is null then
-           (select coalesce(max(t.seq), 0) from turns t where t.session_id = @session_id::uuid)
+       case when sqlc.narg(since)::timestamptz is null and
+                 case when @all_contexts::boolean then sqlc.narg(states)::text[] is null else @includes_completed::boolean end then
+           (select coalesce(sum(case s.forked_seq when 0 then (select max(t.seq) from turns t where t.session_id = s.id)
+                                else (select count(*) from turns t where t.session_id = s.id) end), 0) from scope s)
            - (select count(*) from exceptions where sqlc.narg(states)::text[] is not null and not matches)
        when not @all_contexts::boolean and not @includes_completed::boolean then
            (select count(*) from exceptions where matches)

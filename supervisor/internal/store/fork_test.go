@@ -26,6 +26,8 @@ type source struct {
 	file  uuid.UUID
 	turns []store.Turn
 	uid   string
+	// at is the turn that its forks go on from, or uuid.Nil for the last one.
+	at uuid.UUID
 }
 
 func (s supervisor) source() source {
@@ -79,7 +81,7 @@ func (s supervisor) source() source {
 			where t.session_id = $1 and t.seq = 1`,
 		`insert into session_work (session_id, stream_id, start_seq, id, turn_id, origin_id, parent, child, terminal_session, terminal_id, title, description, cancellable, state, stop_reason,
 			started_at, ended_at, cancelled_by, cancel_at, confirm_by, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens)
-			select t.session_id, $3, w.at, gen_random_uuid(), t.id, t.id, w.parent, w.child, w.terminal, w.terminal, 'make', 'Build it', true, 'idle', 'end_turn', $2, $2, $3, $2, $2, 6, 1, 2, 3, 4, 5
+			select t.session_id, $3, w.at, gen_random_uuid(), case when w.parent is null then t.id end, t.id, w.parent, w.child, w.terminal, w.terminal, 'make', 'Build it', true, 'idle', 'end_turn', $2, $2, $3, $2, $2, 6, 1, 2, 3, 4, 5
 			from turns t, (values (1, 'p', null, null), (2, null, 'c', null), (3, null, null, 't')) w (at, parent, child, terminal) where t.session_id = $1 and t.seq = 2`,
 		`insert into session_events (session_id, stream_id, seq, harness_id, work, name, received_at, body, bodies) select $1, $3, at, $3, 1, 'message.delta', $2, '{}', '[{"at":"/text","body":"b","end":1}]'
 			from generate_series(1, 2) at`,
@@ -106,7 +108,7 @@ func (s source) session() store.Session {
 // begin begins a fork for the owner.
 func (s source) begin(owner store.Principal) (store.Fork, error) {
 	id := uuid.New()
-	fork := store.Fork{ID: id, Source: s.id, Owner: owner, Sandbox: "default/session-" + id.String()}
+	fork := store.Fork{ID: id, Source: s.id, Turn: s.at, Owner: owner, Sandbox: "default/session-" + id.String()}
 	begun, err := s.BeginFork(ctx, &fork, s.uid, time.Minute, time.Hour)
 	if err == nil && !begun {
 		err = errors.New("the sandbox is reserved")
@@ -276,6 +278,275 @@ func TestForkCopies(t *testing.T) {
 	}
 }
 
+// A fork that goes on from an earlier turn has what is of that one and of those before it.
+func TestForkCopiesUpToATurn(t *testing.T) {
+	t.Parallel()
+	s := open(t).source()
+	first, second := s.turns[0].ID, s.turns[1].ID
+	// The second turn has something of everything too.
+	for _, statement := range []string{
+		`insert into turn_items select (jsonb_populate_record(r, jsonb_build_object('turn_id', $2::uuid))).* from turn_items r where turn_id = $1`,
+		`insert into turn_bodies select (jsonb_populate_record(r, jsonb_build_object('owner', $2::uuid))).* from turn_bodies r where owner = $1`,
+		`insert into turn_requests select (jsonb_populate_record(r, jsonb_build_object('turn_id', $2::uuid))).* from turn_requests r where turn_id = $1`,
+		`insert into files select (jsonb_populate_record(r, jsonb_build_object('id', $2::uuid, 'turn_id', $2))).* from files r where turn_id = $1`,
+		`insert into file_storage select (jsonb_populate_record(r, jsonb_build_object('file_id', $2::uuid))).* from file_storage r where $1::uuid is not null`,
+		`update session_work set origin_id = $1 where origin_id = $2 and start_seq = 1`,
+		// It went on while the second turn ran.
+		`update session_events set received_at = (select dispatched_at from turns where id = $2) + interval '1 second' where seq = 2 and $1::uuid is not null`,
+		`insert into session_events select (jsonb_populate_record(r, jsonb_build_object('seq', seq + 2, 'work', case seq when 1 then 2 end, 'bodies', replace(bodies::text, '"b"', '"c"')::jsonb))).* from session_events r where $1 <> $2`,
+		`insert into session_bodies select (jsonb_populate_record(r, '{"body": "c"}')).* from session_bodies r where $1 <> $2`,
+	} {
+		storetest.Exec(t, s.database, statement, first, second)
+	}
+	const of = "(select id from turns where session_id = $1 and seq = 1)"
+	tables := map[string]string{
+		"turns": "id in " + of, "turn_messages": "turn_id in " + of, "turn_items": "turn_id in " + of, "turn_bodies": "owner in " + of,
+		"turn_requests": "turn_id in " + of, "turn_storage": "turn_id in " + of, "files": "turn_id in " + of,
+		"file_storage": "file_id in (select id from files where turn_id in " + of + ")",
+		"session_work": "session_id = $1 and start_seq = 1", "session_events": "session_id = $1 and work = 1", "session_bodies": "session_id = $1 and body = 'b'",
+	}
+	count := func(table, where string, of ...any) int {
+		t.Helper()
+		found, err := strconv.Atoi(rows(t, s.database, "select count(*)::text from "+table+" where "+where, of...)[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	before := make(map[string]int)
+	for table := range tables {
+		before[table] = count(table, "true")
+	}
+	s.at = first
+	bob := storetest.Person(t, s.Store, "bob")
+	// What there is room for is that alone.
+	unlimited, small := s.Store, store.StorageLimits{FileBytes: 5000, RecordBytes: 0}
+	if err := json.Unmarshal([]byte(rows(t, s.database, `select ((select sum(bytes) from turn_storage where turn_id = $1) + (select sum(metadata) from file_storage where file_id = $2) + 100)::text`, first, s.file)[0]), &small.RecordBytes); err != nil {
+		t.Fatal(err)
+	}
+	s.Store = unlimited.WithStorageLimits(small)
+	fork := s.fork(bob)
+	s.Store = unlimited
+	for table, where := range tables {
+		want := count(table, where, s.id)
+		if want == 0 || want == before[table] {
+			t.Errorf("the first turn has %d of the %d rows of %s, so nobody can tell whether a fork has only those", want, before[table], table)
+		}
+		if got, all := count(table, where, fork.ID), count(table, "true")-before[table]; got != want || all != want {
+			t.Errorf("the fork has %d rows of %s, and %d of the first turn, want %d", all, table, got, want)
+		}
+	}
+	// Its owner pays for as much as that takes in the session, where the second turn has what the
+	// work did while it ran: an event of 2 bytes that names a body of 2. A fork of the fork takes
+	// no more, whatever goes on in that by then.
+	paid := func(when, want string) {
+		t.Helper()
+		if got := rows(t, s.database, `select concat_ws(' ', a.files - (select sum(bytes) from file_storage where file_id = $3),
+			a.records - (select sum(bytes) from turn_storage where turn_id = $2) - (select sum(metadata) from file_storage where file_id = $3))
+			from storage_accounts a where principal_id = $1`, bob.ID, first, s.file); got[0] != want {
+			t.Errorf("%s: the owner pays for %s more than the first turn takes, want %s", when, got[0], want)
+		}
+	}
+	paid("a fork", "0 4")
+	storetest.Exec(t, s.database, `insert into turns (id, session_id, seq, state, sender_id, created_at, dispatched_at, ended_at)
+		select gen_random_uuid(), $1, n, 'completed', $2, now(), case n when 5 then now() + interval '1 hour' end, now() from generate_series(4, 5) n`, fork.ID, bob.ID)
+	again := source{supervisor: s.supervisor, id: fork.ID, uid: fork.SandboxUID}
+	again.at = uuid.MustParse(rows(t, s.database, "select id::text from turns where session_id = $1 and seq = 1", fork.ID)[0])
+	storetest.Exec(t, s.database, "delete from storage_accounts where principal_id = $1", bob.ID)
+	again.fork(bob)
+	paid("a fork of the fork", "0 4")
+}
+
+// What is sent to a session while it is forked is no part of the fork, and changes nothing of
+// what that takes.
+func TestForkOfASessionThatIsWrittenTo(t *testing.T) {
+	t.Parallel()
+	s := open(t).source()
+	bob := storetest.Person(t, s.Store, "bob")
+	takes := func(owner store.Principal) string {
+		return rows(t, s.database, "select concat_ws(' ', records, files) from storage_accounts where principal_id = $1", owner.ID)[0]
+	}
+	want := takes(s.alice)
+	fork, err := s.begin(bob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.queue(s.id)
+	if _, err := s.CopyFiles(ctx, fork); err != nil {
+		t.Fatal(err)
+	}
+	made, err := s.FinishFork(ctx, fork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last, err := s.LastTurns(ctx, []uuid.UUID{made.ID}); err != nil || last[made.ID].Seq != 3 || takes(bob) != want {
+		t.Errorf("the fork ends with turn %d, %v, and takes %s, want turn 3 and %s", last[made.ID].Seq, err, takes(bob), want)
+	}
+}
+
+// fork returns a fork of the session that goes on from the turn, or from the last one if that
+// is 0, in a sandbox whose harness remembers what the session's does.
+func (c *conversation) fork(seq int) *conversation {
+	c.t.Helper()
+	of := source{supervisor: c.supervisor, id: c.session}
+	of.uid = of.session().SandboxUID
+	if seq != 0 {
+		of.at = c.of(seq).ID
+	}
+	c.sleep()
+	forked := &conversation{supervisor: c.supervisor, session: of.fork(store.Admin).ID, has: c.snapshot, snapshot: c.snapshot}
+	cards, err := c.Cards(ctx, forked.session, 1<<30, 100, nil)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	for _, card := range slices.Backward(cards) {
+		forked.turns = append(forked.turns, card.Turn)
+	}
+	return forked
+}
+
+// A fork that goes on from an earlier turn shows nothing of what came after that. Its harness
+// remembers that until the first message, and nothing of it from then on, wherever its
+// sandbox comes back from. Each start checks that.
+func TestForkGoesOnFromATurn(t *testing.T) {
+	t.Parallel()
+	for name, play := range map[string]func(*conversation){
+		"beside the session": func(c *conversation) {
+			f := c.fork(2)
+			f.shows(1, 2)
+			c.say()
+			f.say()
+			f.shows(1, 2, 5)
+			c.say()
+			f.say()
+			f.shows(1, 2, 5, 6)
+			c.shows(1, 2, 3, 4, 5, 6)
+		},
+		"and crashes": func(c *conversation) {
+			f := c.fork(2)
+			f.say()
+			f.crash()
+			f.say()
+			f.sleep()
+			f.say()
+			f.crash()
+			f.say()
+			f.shows(1, 2, 5, 6, 7, 8)
+		},
+		"with an edited message": func(c *conversation) {
+			f := c.fork(3)
+			f.edit(2)
+			f.shows(1, 5)
+			f.crash()
+			f.say()
+			f.shows(1, 5, 6)
+		},
+		"with one that does not start": func(c *conversation) {
+			f := c.fork(2)
+			turn, err := f.send(0)
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			f.cancel(turn)
+			f.shows(1, 2, 5)
+			f.fork(2).say()
+			f.say()
+			f.edit(5)
+			f.shows(1, 2, 7)
+		},
+		"that others replaced turns before": func(c *conversation) {
+			c.edit(2)
+			c.say()
+			c.edit(6)
+			c.shows(1, 5, 7)
+			f := c.fork(5)
+			f.say()
+			f.shows(1, 5, 8)
+			f.edit(5)
+			f.shows(1, 9)
+		},
+		"that others replaced turns after": func(c *conversation) {
+			c.edit(3)
+			f := c.fork(2)
+			f.say()
+			f.shows(1, 2, 6)
+		},
+		"of a fork that nobody has written to": func(c *conversation) {
+			f := c.fork(3)
+			first, all := f.fork(1), f.fork(0)
+			first.shows(1)
+			first.say()
+			first.shows(1, 5)
+			all.say()
+			all.shows(1, 2, 3, 5)
+		},
+		"of a fork that went on": func(c *conversation) {
+			f := c.fork(2)
+			f.say()
+			f.say()
+			for seq, want := range map[int][]int{1: {1, 7}, 2: {1, 2, 7}, 5: {1, 2, 5, 7}, 6: {1, 2, 5, 6, 7}} {
+				again := f.fork(seq)
+				again.say()
+				again.shows(want...)
+			}
+			f.say()
+			f.shows(1, 2, 5, 6, 7)
+		},
+		"of a fork that crashed": func(c *conversation) {
+			f := c.fork(2)
+			f.say()
+			f.crash()
+			again := f.fork(1)
+			again.say()
+			again.shows(1, 6)
+		},
+		"that is the last": func(c *conversation) {
+			storetest.Exec(c.t, c.database, "update turns set replaceable = false where session_id = $1", c.session)
+			f := c.fork(4)
+			f.say()
+			f.shows(1, 2, 3, 4, 5)
+			if last := f.of(5); last.Replaces != 0 {
+				f.t.Errorf("the message takes the place of turns from %d on", last.Replaces)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			play(open(t).conversation(4))
+		})
+	}
+}
+
+// The tasks of a fork are as many as it has turns, whatever their numbers.
+func TestForkCountsItsTasks(t *testing.T) {
+	t.Parallel()
+	c := open(t).conversation(4)
+	f := c.fork(2)
+	session, err := c.Session(ctx, c.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := func(when string, in uuid.UUID, want int, states ...string) {
+		t.Helper()
+		list := &store.TaskList{Viewer: everyone, AgentID: session.AgentID, States: states}
+		page, err := c.History(ctx, in, store.HistoryQuery{Limit: 1, Tasks: list})
+		if err != nil || page.Total != want || page.More != (want > 1) {
+			t.Errorf("%s: %d tasks, more %t, %v, want %d", when, page.Total, page.More, err, want)
+		}
+	}
+	total("in the fork", f.session, 2)
+	f.say()
+	turn, err := f.send(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.cancel(turn)
+	total("once it goes on", f.session, 4)
+	total("completed", f.session, 3, store.TurnCompleted)
+	total("in the session", c.session, 4)
+	total("in both", uuid.Nil, 8)
+}
+
 // What a fork would leave out, or take that is not its owner's to have, keeps it from being
 // made. Nothing is reserved or noted then.
 func TestForkRefusals(t *testing.T) {
@@ -304,6 +575,14 @@ func TestForkRefusals(t *testing.T) {
 	bob := storetest.Person(t, s.Store, "bob")
 	refused("without room for the files", store.ErrStorageFull, bob, store.StorageLimits{FileBytes: files - 1})
 	refused("without room for the turns", store.ErrStorageFull, bob, store.StorageLimits{RecordBytes: records() - 1})
+	s.at = s.turns[1].ID
+	refused("at a turn that another message replaced", store.ErrNotFound, bob, store.StorageLimits{})
+	s.at = s.conversation(1).of(1).ID
+	refused("at a turn of another session", store.ErrNotFound, bob, store.StorageLimits{})
+	s.at = s.turns[0].ID
+	storetest.Exec(t, s.database, "update turns set started_at = now(), replaceable = false where session_id = $1", s.id)
+	refused("at a turn that the agent cannot go back to", store.ErrNotReplaceable, bob, store.StorageLimits{})
+	s.at = uuid.Nil
 	turn := s.queue(s.id)
 	refused("with a message in the queue", store.ErrSessionBusy, bob, store.StorageLimits{})
 	if _, _, err := s.CancelTurn(ctx, turn.ID, uuid.Nil); err != nil {

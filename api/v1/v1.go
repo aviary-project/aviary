@@ -1290,6 +1290,9 @@ type Turns struct {
 type Fork struct {
 	// Title is that of the fork, or empty for the title of the session.
 	Title string `json:"title,omitempty"`
+	// Turn is the ID of the last turn that the fork has of the session, or
+	// empty for all of them.
+	Turn string `json:"turn,omitempty"`
 }
 
 // FollowUps is the response that lists earlier responses that an agent began

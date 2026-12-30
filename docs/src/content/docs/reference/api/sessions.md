@@ -242,11 +242,17 @@ Console and other A2A clients contribute to the same counts.
 ## Forks
 
 A session's owner can fork it. The fork is another session of theirs with the
-same agent, title, [size](#sandbox) and [MCP servers](#mcp-servers). The
-request needs no body. `{"title": "..."}` gives the fork a title of its own, of
-at most 200 characters. The fork has copies of the turns, of their files and of
-the sandbox's `/home`, so the agent remembers the conversation and finds the
-files that it worked on. From then on neither session changes the other.
+same agent, title, [size](#sandbox) and [MCP servers](#mcp-servers). It has
+copies of the turns, of their files and of the sandbox's `/home`, so the agent
+remembers the conversation and finds the files that it worked on. From then on
+neither session changes the other.
+
+The request needs no body, and can have one with these fields:
+
+| Field | |
+| --- | --- |
+| `title` | Another title for the fork, of at most 200 characters. |
+| `turn` | The ID of the last [turn](#turns) that the fork is to have. The agent forgets what came after it, but `/home` is as it is now. The next turn, if there is one, has to be `replaceable`. |
 
 The fork has a sandbox of its own, which starts when it is first used. Nothing
 that runs in the session's sandbox runs there. The fork's turns have IDs of
@@ -262,7 +268,7 @@ makes no fork.
 | --- | --- | --- |
 | 409 | `session_busy` | A turn or [background work](#background-work) of the session goes on, or a [command](#commands) such as a terminal. |
 | 409 | `no_sandbox` | The session has no sandbox to copy. |
-| 409 | `not_forked` | The sandbox cannot be copied. The message says why. |
+| 409 | `not_forked` | The sandbox cannot be copied, or the agent cannot go back to the turn. The message says why. |
 | 429 | `storage_rate`, `storage_full` | The copy exceeds what the caller may [store](../configuration.md#storage-per-sender). |
 | 503 | `sandbox_busy` | Something else is done with the sandbox. Retry later. |
 
@@ -351,8 +357,8 @@ its [long values](#long-values) is. For live output, subscribe to the task.
 
 | Field | |
 | --- | --- |
-| `seq` | The turn's number in its session, from 1. [Replaced](../extensions/edit/v1.md) turns leave gaps. |
-| `replaces` | The number of the first turn that the message [replaced](../extensions/edit/v1.md), with all from there to this one. |
+| `seq` | The turn's number in its session, from 1. [Replaced](../extensions/edit/v1.md) turns leave gaps, and so do those that a [fork](#forks) was made without. |
+| `replaces` | The number of the first turn that the message [replaced](../extensions/edit/v1.md), with all from there to this one. The first message of a [fork](#forks) replaces those that the fork was made without. |
 | `replaceable` | `true` if a message can [replace](../extensions/edit/v1.md) this turn and those after it, once none of them goes on. |
 | `state` | `queued`, `running`, `completed`, `failed`, `cancelled`, or `expired`, for a turn that waited in the queue for too long. |
 | `execution` | [Execution status](#execution) for a turn that is stopping or ended unsuccessfully. |

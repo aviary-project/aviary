@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,10 +21,11 @@ var (
 	ErrInUse = errors.New("the session's sandbox is in use")
 )
 
-// Fork is a session of the Owner's, in the making, that goes on from where the Source is.
+// Fork is a session of the Owner's, in the making, that goes on from the Turn of the Source, or
+// from its last one if that is uuid.Nil.
 type Fork struct {
-	ID, Source uuid.UUID
-	Owner      Principal
+	ID, Source, Turn uuid.UUID
+	Owner            Principal
 	// Title is its title, or empty for that of the Source.
 	Title string
 	// Sandbox is the name of its sandbox, and of the tag that this is made from.
@@ -33,7 +35,7 @@ type Fork struct {
 	Made       MadeOf
 	// Until is when the reservation of the source's sandbox runs out.
 	Until time.Time
-	// last is the number of the source's last turn.
+	// last is the number of the last turn that it has of the source.
 	last int32
 }
 
@@ -42,13 +44,27 @@ type Fork struct {
 // notes that what the fork is made with is to be removed after leftover, by when the fork can no
 // longer be finished, and reports false while another reservation goes on. It returns
 // ErrSessionBusy if a turn of the source has not ended, ErrWorking, ErrInUse, ErrSessionEnded,
-// and ErrStorageFull or ErrStorageRate if the owner may not keep the copy.
+// ErrNotFound if the source does not show such a turn, ErrNotReplaceable if the agent cannot go
+// back to it, and ErrStorageFull or ErrStorageRate if the owner may not keep the copy.
 func (s *Store) BeginFork(ctx context.Context, fork *Fork, uid string, reserved, leftover time.Duration) (begun bool, err error) {
 	err = s.changeOpenSession(ctx, fork.Source, func(queries *db.Queries) error {
 		if busy, err := queries.HasUnfinishedTurn(ctx, fork.Source); err != nil {
 			return err
 		} else if busy {
 			return ErrSessionBusy
+		}
+		last := int32(math.MaxInt32)
+		if fork.Turn != uuid.Nil {
+			turn, err := queries.TurnToFork(ctx, db.TurnToForkParams{ID: fork.Turn, SessionID: fork.Source})
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+				return ErrNotFound
+			case err != nil:
+				return err
+			case !turn.Replaceable:
+				return ErrNotReplaceable
+			}
+			last = turn.Seq
 		}
 		use, err := queries.SandboxInUse(ctx, fork.Source)
 		switch {
@@ -67,7 +83,7 @@ func (s *Store) BeginFork(ctx context.Context, fork *Fork, uid string, reserved,
 			return err
 		}
 		noted, err := queries.NoteFork(ctx, db.NoteForkParams{
-			Fork: fork.ID, Source: fork.Source, Sandbox: fork.Sandbox, Seconds: leftover.Seconds(), OwnerID: fork.Owner.ID,
+			Fork: fork.ID, Source: fork.Source, Last: last, Sandbox: fork.Sandbox, Seconds: leftover.Seconds(), OwnerID: fork.Owner.ID,
 			MaxRecords: s.storage.RecordBytes, MaxFiles: s.storage.FileBytes,
 			ActionRate: s.storage.ActionsPerMinute, ByteRate: s.storage.BytesPerMinute,
 		})
@@ -86,7 +102,7 @@ type CopiedFile struct {
 	Original, Copy, SpaceID uuid.UUID
 }
 
-// CopyFiles records copies of the files that the source's messages name, whose bytes the caller
+// CopyFiles records copies of the files that the messages of the turns name, whose bytes the caller
 // copies. No message names them until the fork is finished, and they are deleted as such files
 // are if it never is.
 func (s *Store) CopyFiles(ctx context.Context, fork Fork) ([]CopiedFile, error) {
@@ -130,15 +146,15 @@ func (s *Store) FinishFork(ctx context.Context, fork Fork) (Session, error) {
 		return Session{}, err
 	}
 	turns := db.CopyTurnsParams{Fork: fork.ID, Source: fork.Source, Last: fork.last}
-	work := db.CopyWorkParams{Fork: fork.ID, Source: fork.Source}
+	work := db.CopyWorkEventsParams{Fork: fork.ID, Source: fork.Source}
 	for _, copied := range []func() error{
 		func() error { return queries.CopyTurns(ctx, turns) },
 		func() error { return queries.CopyMessages(ctx, db.CopyMessagesParams(turns)) },
 		func() error { return queries.CopyItems(ctx, db.CopyItemsParams(turns)) },
 		func() error { return queries.CopyBodies(ctx, db.CopyBodiesParams(turns)) },
 		func() error { return queries.CopyRequests(ctx, db.CopyRequestsParams(turns)) },
-		func() error { return queries.CopyWork(ctx, work) },
-		func() error { return queries.CopyWorkEvents(ctx, db.CopyWorkEventsParams(work)) },
+		func() error { return queries.CopyWork(ctx, db.CopyWorkParams(turns)) },
+		func() error { return queries.CopyWorkEvents(ctx, work) },
 		func() error { return queries.CopyWorkBodies(ctx, db.CopyWorkBodiesParams(work)) },
 		func() error { return queries.CopySessionMcpServers(ctx, db.CopySessionMcpServersParams(work)) },
 	} {

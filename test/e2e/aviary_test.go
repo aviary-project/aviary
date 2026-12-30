@@ -225,7 +225,8 @@ func edits(t *testing.T, harness string) {
 
 // A fork goes on from where the session is, in a sandbox of its own: the agent remembers what
 // was said and has its files, and nothing that ran runs again. A person can use the sandbox
-// before the fork has got a message. Neither changes the other, nor needs it any more.
+// before the fork has got a message. Neither changes the other, nor needs it any more. A fork
+// can go on from an earlier turn too, and then the agent remembers nothing of what came after.
 func forks(t *testing.T, harness string) {
 	agent, content := agentOf(t, harness), unique("content")
 	c := talk(t, agent)
@@ -233,7 +234,7 @@ func forks(t *testing.T, harness string) {
 	if begun := c.end(c.send(said, &a2a.Part{Content: a2a.URL(uploaded(t, agent, content))}).ID); begun.State != "completed" {
 		t.Fatalf("the first turn ended as %s %v", begun.State, begun.Failure)
 	}
-	fork := c.fork()
+	fork := c.fork("")
 	reach := `node -e "fetch(process.argv[1]).then(r => console.log('status', r.status), () => console.log('failed'))" ` +
 		"http://" + mockHost + "/healthz"
 	output, status := execute(t, fork.session, false, "sh", "-c", "cat kept.txt; test -e /tmp/ran || echo ' anew'; "+reach)
@@ -249,6 +250,11 @@ func forks(t *testing.T, harness string) {
 	}
 	if read := c.run("run cat kept.txt"); !strings.Contains(read.said(), content) {
 		t.Errorf("the session's file is %q, want %q", read.said(), content)
+	}
+	var earlier *conversation
+	if tracks(harness) {
+		c.run("run printf later > kept.txt")
+		earlier = c.fork(c.listed()[3].ID)
 	}
 	for _, path := range []string{"", "/record"} {
 		if status := request(t, "DELETE", "/v1/sessions/"+c.session+path, "", nil); status != http.StatusOK && status != http.StatusNoContent {
@@ -272,6 +278,18 @@ func forks(t *testing.T, harness string) {
 		if turn.ForgottenAt != nil {
 			t.Errorf("turn %d of the fork is marked forgotten at %s", turn.Seq, turn.ForgottenAt)
 		}
+	}
+	if earlier == nil {
+		return
+	}
+	if recalled := earlier.run("recall"); strings.TrimSpace(recalled.said()) != said {
+		t.Errorf("the fork at the first turn recalls %q, want %q", recalled.said(), said)
+	}
+	if read := earlier.run("run cat kept.txt"); !strings.Contains(read.said(), "later") {
+		t.Errorf("the file of the fork at the first turn is %q, want it as it was by the last", read.said())
+	}
+	if shown := earlier.turns(); !slices.Equal(shown, []int{1, 5, 6}) {
+		t.Errorf("the turns of the fork at the first turn are %v", shown)
 	}
 }
 
