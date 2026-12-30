@@ -26,7 +26,7 @@ export async function openFiles(
     ...options
   }: { title?: string } & Parameters<typeof open>[1] = {},
 ) {
-  open("/s/platform/chat/new", options);
+  const { history } = open("/s/platform/chat/new", options);
   await user.click(await screen.findByRole("link", { name: RegExp(title) }));
   const session = await screen.findByRole("region", { name: title });
   expect(screen.queryByRole("region", { name: "Files" })).toBeNull();
@@ -34,6 +34,7 @@ export async function openFiles(
   return {
     id: sessions.find((other) => other.title === title)!.id,
     session,
+    history,
     files: await screen.findByRole("region", { name: "Files" }),
   };
 }

@@ -1,7 +1,14 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { exampleFetch } from "../../../example/fetch.ts";
+import { sessions } from "../../../example/sessions.ts";
 import { device, listWhich, listWhose, open } from "../../../testing.tsx";
 import { openFiles, there } from "./testing.ts";
 
@@ -237,6 +244,40 @@ test("uploads files and folders to a session's sandbox, and makes, renames and d
   await user.click(within(sure).getByRole("button", { name: "Delete" }));
   await waitFor(() => expect(line("one.txt")).toBeNull());
   expect(line("second.txt")).toBeTruthy();
+});
+
+test("what it asks about a file is of the session that shows, as another has one of the name", async () => {
+  const user = userEvent.setup();
+  const title = "Rotate the staging DB credentials";
+  const other = sessions.find((one) => one.title === title)!;
+  const { id, files, history } = await openFiles(user);
+  const has = async (session: string) =>
+    (await there.entries(session, "")).entries.some(
+      ({ name }) => name === "go.mod",
+    );
+  const chosen = async (action: string) => {
+    await user.click(
+      await within(files).findByRole("button", { name: "More for go.mod" }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: action }));
+  };
+  const field = () =>
+    within(files).queryByRole("textbox", { name: "Name of go.mod" });
+  await chosen("Rename");
+  await waitFor(() => expect(field()).toBeTruthy());
+  act(() => history.push(`/s/platform/chat/${other.id}`));
+  await screen.findByRole("region", { name: title });
+  await within(files).findByRole("button", { name: "go.mod" });
+  expect(field()).toBeNull();
+
+  await chosen("Delete");
+  await screen.findByRole("alertdialog", { name: "Delete “go.mod”?" });
+  act(() => history.back());
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  act(() => history.forward());
+  await screen.findByRole("region", { name: title });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(await Promise.all([id, other.id].map(has))).toEqual([true, true]);
 });
 
 test("moves what a session's sandbox has to another directory, as its line is dragged there", async () => {
