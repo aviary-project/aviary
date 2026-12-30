@@ -188,9 +188,20 @@ func (c *control) RevertActor(_ context.Context, request *ateapi.RevertActorRequ
 func (c *control) SuspendActor(ctx context.Context, request *ateapi.SuspendActorRequest) (*ateapi.SuspendActorResponse, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	was := c.actors[request.GetActor().GetName()].GetStatus().GetState()
 	actor, err := c.move(ctx, request.GetActor().GetName(),
 		ateapi.ActorState_ACTOR_STATE_RUNNING, ateapi.ActorState_ACTOR_STATE_SUSPENDING, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
 	c.durable = request.GetOptions().GetMode() == ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS
+	if err == nil && was != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
+		stored := c.actors[request.GetActor().GetName()]
+		stored.Status.Snapshots = []*ateapi.Snapshot{{
+			Generation: stored.Status.GetLastAssignedGeneration() + 1, Fidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+			ActorTemplateUid: c.templates[stored.GetActorTemplate().GetName()].GetMetadata().GetUid(),
+			DurableSnapshot:  &ateapi.SnapshotStorage{State: ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED},
+		}}
+		stored.Status.LastAssignedGeneration++
+		actor = proto.CloneOf(stored)
+	}
 	return &ateapi.SuspendActorResponse{Actor: actor}, err
 }
 
@@ -452,6 +463,13 @@ func TestCreate(t *testing.T) {
 	}
 }
 
+// Template returns the name of the template that new sandboxes have which are defined so,
+// or none if there can be none.
+func (c *Client) Template(of Definition) string {
+	template, _ := c.template(of, false)
+	return template.GetMetadata().GetName()
+}
+
 // What is defined otherwise gets a template of another name, since Substrate does not
 // update templates.
 func TestTemplateName(t *testing.T) {
@@ -555,7 +573,15 @@ func TestResume(t *testing.T) {
 	if _, err := c.Resume(ctx, id); !errors.Is(err, ErrCrashed) || !strings.Contains(err.Error(), "out of memory") {
 		t.Errorf("Resume of a crashed sandbox = %v, want ErrCrashed with its message", err)
 	}
+	api.resume = status.Error(codes.Internal, "workflow failed: actor crashed")
+	if _, err := c.Resume(ctx, id); !errors.Is(err, ErrCrashed) || !strings.Contains(err.Error(), "out of memory") {
+		t.Errorf("Resume of a sandbox that crashes then = %v, want ErrCrashed with its message", err)
+	}
 	api.actors[name].Status = &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
+	api.resume = status.Error(codes.Internal, "the store is not there")
+	if _, err := c.Resume(ctx, id); err == nil || errors.Is(err, ErrCrashed) || !strings.Contains(err.Error(), "the store") {
+		t.Errorf("Resume that fails for another reason = %v, want that", err)
+	}
 	if resumed, err := c.Resume(ctx, id); err != nil || resumed.State != Running || resumed.Version != api.actors[name].Metadata.Version || resumed.UID != api.actors[name].Metadata.Uid {
 		t.Fatalf("resumed = %+v, %v", resumed, err)
 	}

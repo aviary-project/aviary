@@ -438,6 +438,92 @@ func TestTheMcpServersOfTheSession(t *testing.T) {
 	}
 }
 
+// /restart asks before the background work of the sandbox ends, and /resize gives the
+// session a size of its own. Both are for its owner, and the second only if they may also
+// define sandboxes in the space.
+func TestTheSandboxOfTheSession(t *testing.T) {
+	const restart, sandbox = "POST /v1/sessions/s1/sandbox/restart", " /v1/sessions/s1/sandbox"
+	begin := func(space v1.Space, session v1.Session) (*api, *app) {
+		responses := installation()
+		sessions(responses)
+		responses["GET /v1/spaces"] = v1.Spaces{Spaces: []v1.Space{space}}
+		responses["GET /v1/sessions/s1/events"] = sessionSaid(t, session)
+		made := v1.SessionSandbox{Resources: limits("", "8Gi"), Current: &v1.MadeSandbox{Name: "opencode", Resources: limits("1", "3Gi")},
+			Next: &v1.MadeSandbox{Name: "opencode", Resources: limits("1", "8Gi")}}
+		responses["GET"+sandbox], responses["PUT"+sandbox], responses[restart] = made, made, made
+		fake, a := atReviewer(t, responses, newFakeAgent(nil))
+		press(t, a, "enter")
+		return fake, a
+	}
+	command := func(a *app, name string) {
+		typing(t, a, name)
+		press(t, a, "enter")
+	}
+	session := v1.Session{Owner: ada, ID: "s1", Agent: "reviewer", Sandbox: "awake"}
+	fake, a := begin(team, session)
+	command(a, "/restart")
+	shows(t, a, "The sandbox restarted.")
+	if !fake.called(restart) {
+		t.Error("the sandbox was not restarted")
+	}
+	command(a, "/resize")
+	// The session follows its agent's CPU, and has memory of its own.
+	shows(t, a, "Size of the sandbox", "CPU", "Memory", "8Gi")
+	typing(t, a, "a lot")
+	press(t, a, "enter")
+	shows(t, a, "give a quantity above zero")
+	press(t, a, "backspace", "backspace", "backspace", "backspace", "backspace")
+	typing(t, a, "2")
+	press(t, a, "enter", "backspace", "backspace", "backspace")
+	shows(t, a, "the agent's")
+	press(t, a, "enter")
+	shows(t, a, "The sandbox has this size once it restarts or wakes.")
+	if sent := strings.TrimSpace(fake.body("PUT" + sandbox)); sent != `{"resources":{"limits":{"cpu":"2"}}}` {
+		t.Errorf("the request for the size = %s, want the CPU alone", sent)
+	}
+
+	session.Background = &v1.Background{Running: 1, Responding: true}
+	fake, a = begin(team, session)
+	command(a, "/restart")
+	shows(t, a, "Restart the sandbox? 2 background tasks end. y restarts, any other key keeps")
+	press(t, a, "n")
+	shows(t, a, "Kept the sandbox.")
+	if fake.called(restart) {
+		t.Error("the sandbox was restarted before the person confirmed it")
+	}
+	command(a, "/restart")
+	press(t, a, "y")
+	shows(t, a, "The sandbox restarted.")
+
+	member, locked := team, team
+	member.Role, locked.Editable = "user", []string{"agents"}
+	for why, space := range map[string]v1.Space{
+		"Refused: only the space's editors register and change its sandboxes.": member,
+		"Refused: only Sandbox resources change the space's sandboxes.":        locked,
+	} {
+		fake, a = begin(space, session)
+		command(a, "/resize")
+		shows(t, a, why)
+		command(a, "/restart")
+		shows(t, a, "Restart the sandbox?")
+		if fake.called("GET" + sandbox) {
+			t.Errorf("the size was read, although %s", why)
+		}
+	}
+
+	session.Owner = v1.Principal{ID: "grace", Kind: v1.KindPerson, Name: "grace"}
+	fake, a = begin(team, session)
+	for _, name := range []string{"/restart", "/resize"} {
+		cmd, _ := a.top().(*chatScreen).run(name)
+		if status, ok := cmd().(statusMsg); !ok || !strings.Contains(status.text, "only the session's owner") {
+			t.Errorf("%s in someone else's session: %+v, want it refused", name, status)
+		}
+	}
+	if fake.called(restart) || fake.called("GET"+sandbox) {
+		t.Error("someone else's sandbox was asked about")
+	}
+}
+
 // To a member of the space, /mcp names the MCP servers of the session, which
 // the space's editors change.
 func TestTheMcpServersOfTheSessionForAMember(t *testing.T) {

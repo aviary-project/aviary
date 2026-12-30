@@ -18,6 +18,7 @@ import { after, ended, type TurnEvent, unanswered } from "../client/turn.ts";
 import { asks, giveWork, takeWork } from "./background.ts";
 import { changed, happened, inUse } from "./events.ts";
 import { ada, agentOf, id, me, sequence } from "./installation.ts";
+import { wake } from "./sandbox.ts";
 import { serversOf, sessions, turns } from "./sessions.ts";
 import { answers, sees, stops } from "./sight.ts";
 import { work } from "./work.ts";
@@ -241,10 +242,9 @@ function keep(turn: Turn): Turn {
   told[told.findIndex((other) => other.id === turn.id)] = turn;
   const newest = told.at(-1)!;
   session.active_at = newest.created_at;
-  session.sandbox =
-    session.background || told.some((other) => other.state === "running")
-      ? "awake"
-      : "asleep";
+  if (session.background || told.some((other) => other.state === "running"))
+    wake(session);
+  else session.sandbox = "asleep";
   const { message: _, items: __, sender: ___, ...last } = newest;
   session.last_turn = last;
   const waiting = told.find((other) => other.waiting && !ended(other));
@@ -523,7 +523,7 @@ async function run(turn: string, said: string, before?: Promise<void>) {
     state: stopped.has(turn) ? "ended" : "ready",
   });
   // The turn tells how much of the sandbox is in use while it runs.
-  if (!stopped.has(turn)) happened(session.id, "resources", inUse);
+  if (!stopped.has(turn)) happened(session.id, "resources", inUse(session));
   const steps: [string, TurnEvent["data"]][] = [
     ["turn.started", {}],
     ["thought.delta", { text: "The person wants an answer", begins: true }],

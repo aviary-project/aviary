@@ -61,14 +61,23 @@ var (
 	// ErrNoWorker is returned when no worker in the pool has room for a
 	// sandbox being woken up.
 	ErrNoWorker = errors.New("no worker has room for the sandbox")
-	// ErrCrashed is returned when waking a sandbox that has crashed. It runs
-	// again once it is reverted to its last snapshot.
+	// ErrCrashed is returned, as a CrashError, when waking a sandbox that has crashed or
+	// that crashes then. It runs again once it is reverted to its last snapshot.
 	ErrCrashed = errors.New("the sandbox has crashed")
 	// ErrOperating means a conflicting sandbox operation can be retried.
 	ErrOperating = errors.New("another operation on the sandbox is in progress")
 	// ErrNotEmpty means that an atespace still holds sandboxes.
 	ErrNotEmpty = errors.New("the atespace still holds sandboxes")
 )
+
+// CrashError is the ErrCrashed of the sandbox of the name, and says why it crashed.
+type CrashError struct{ Name, Message string }
+
+func (e *CrashError) Error() string {
+	return fmt.Sprintf("sandbox %s: %v: %s", e.Name, ErrCrashed, e.Message)
+}
+
+func (e *CrashError) Unwrap() error { return ErrCrashed }
 
 // State is the observed state of a sandbox.
 type State string
@@ -300,8 +309,9 @@ func AtespaceOf(id string) string {
 // template returns the actor template of the sandboxes that are defined so. Substrate
 // does not update templates, so the name carries a hash of what is in it, and what is
 // defined otherwise gets a new template. See Retemplate for the sandboxes that have the
-// former one.
-func (c *Client) template(of Definition) (*ateapi.ActorTemplate, error) {
+// former one. Its twin is another template of the same, to which a sandbox goes that is
+// to boot anew although nothing about it has changed.
+func (c *Client) template(of Definition, twin bool) (*ateapi.ActorTemplate, error) {
 	if of.Image == "" || of.Size.CPU <= 0 || of.Size.Memory <= 0 || c.settings.Runner == "" {
 		return nil, fmt.Errorf("a sandbox needs its image, that of the runner and a size, not %+v", of)
 	}
@@ -313,6 +323,9 @@ func (c *Client) template(of Definition) (*ateapi.ActorTemplate, error) {
 	// variables.
 	for _, variable := range []string{"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "PIP_CERT"} {
 		env = append(env, &ateapi.EnvVar{Name: variable, Value: trustFile})
+	}
+	if twin {
+		env = append(env, &ateapi.EnvVar{Name: "AVIARY_TWIN", Value: "1"})
 	}
 	template := &ateapi.ActorTemplate{
 		Metadata:       &ateapi.ResourceMetadata{Atespace: c.settings.Atespace},
@@ -373,20 +386,18 @@ func noGolden() *ateapi.GoldenSnapshotConfig {
 	return &ateapi.GoldenSnapshotConfig{Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED}
 }
 
-// Template returns the name of the template that new sandboxes have which are defined so,
-// or none if there can be none.
-func (c *Client) Template(of Definition) string {
-	template, err := c.template(of)
-	if err != nil {
-		return ""
-	}
-	return template.GetMetadata().GetName()
+// Follows reports whether the sandbox wakes as what is defined so.
+func (c *Client) Follows(seen Sandbox, of Definition) bool {
+	return slices.ContainsFunc([]bool{false, true}, func(twin bool) bool {
+		template, err := c.template(of, twin)
+		return err == nil && seen.Template == template.GetMetadata().GetName()
+	})
 }
 
-// prepare creates the template of what is defined so, and its atespace, unless they
-// exist, and returns the template's name.
-func (c *Client) prepare(ctx context.Context, of Definition) (string, error) {
-	template, err := c.template(of)
+// prepare creates the template of what is defined so, or its twin, and its atespace,
+// unless they exist, and returns the template's name.
+func (c *Client) prepare(ctx context.Context, of Definition, twin bool) (string, error) {
+	template, err := c.template(of, twin)
 	if err != nil {
 		return "", err
 	}
@@ -458,7 +469,7 @@ func (c *Client) DeleteAtespace(ctx context.Context, atespace string) error {
 // Only a newly created sandbox returns a UID, even if setting egress
 // fails. An existing sandbox keeps its egress and returns an empty UID.
 func (c *Client) Create(ctx context.Context, request Request) (string, error) {
-	template, err := c.prepare(ctx, request.Definition)
+	template, err := c.prepare(ctx, request.Definition, false)
 	if err != nil {
 		return "", err
 	}
@@ -655,6 +666,11 @@ func (c *Client) resume(ctx context.Context, name string) (Sandbox, error) {
 		return Sandbox{}, fmt.Errorf("sandbox %s: %w", name, ErrOperating)
 	case codes.FailedPrecondition:
 		return Sandbox{}, c.refused(ctx, name, err)
+	case codes.Internal:
+		// It can have crashed as it woke, such as without its image.
+		if crash := c.refused(ctx, name, err); errors.Is(crash, ErrCrashed) {
+			return Sandbox{}, crash
+		}
 	}
 	return Sandbox{}, found(name, err)
 }
@@ -665,7 +681,7 @@ func (c *Client) refused(ctx context.Context, name string, err error) error {
 	if seen, readErr := c.Sandbox(ctx, name); readErr == nil {
 		switch seen.State {
 		case Crashed:
-			return fmt.Errorf("sandbox %s: %w: %s", name, ErrCrashed, seen.Message)
+			return &CrashError{Name: name, Message: seen.Message}
 		case Waking:
 			return fmt.Errorf("sandbox %s: %w: it is not awake yet", name, ErrOperating)
 		case FallingAsleep:

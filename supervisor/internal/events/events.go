@@ -113,8 +113,8 @@ type SandboxTold struct {
 }
 
 // ResourcesTold is the data of a SessionResources event: how much of the CPU
-// and memory of the session's sandbox is in use, of what the sandbox has:
-// CPUs, of which 0.5 is half of one, and bytes of memory.
+// and memory of the session's sandbox was in use at that time, of what the sandbox
+// has: CPUs, of which 0.5 is half of one, and bytes of memory.
 type ResourcesTold struct {
 	CPU struct {
 		Used  float64 `json:"used"`
@@ -124,6 +124,7 @@ type ResourcesTold struct {
 		Used  uint64 `json:"used"`
 		Limit uint64 `json:"limit"`
 	} `json:"memory"`
+	At time.Time `json:"at"`
 }
 
 // TellSession tells the session's stream that the turn was queued.

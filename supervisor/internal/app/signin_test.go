@@ -469,10 +469,12 @@ func TestRolesInSpaces(t *testing.T) {
 	// Session overrides require both ownership and edit access to the space.
 	s.createAs(lead.token, "mcp-servers", `{"space": "team-a", "name": "tools", "transport": "stdio", "command": "uvx"}`)
 	turnOn := "/v1/sessions/" + mine.ContextID + "/mcp-servers/tools"
+	const larger = `{"resources": {"limits": {"memory": "6Gi"}}}`
 	for _, test := range []struct {
 		caller
 		method, path, body string
 	}{
+		{member, "PUT", "/v1/sessions/" + mine.ContextID + "/sandbox", larger},
 		{member, "PUT", turnOn, `{"enabled": true}`},
 		{member, "DELETE", "/v1/sessions/" + mine.ContextID + "/mcp-servers", ""},
 		{lead, "PUT", turnOn, `{"enabled": true}`},
@@ -488,6 +490,12 @@ func TestRolesInSpaces(t *testing.T) {
 	answered(leads)
 	if status, _ := s.requestAs(lead.token, "PUT", "/v1/sessions/"+leads.ContextID+"/mcp-servers/tools", `{"enabled": true}`, nil); status != http.StatusOK {
 		t.Errorf("%s turns a server on in the session of its own: status %d", lead.name, status)
+	}
+	if status, _ := s.requestAs(lead.token, "PUT", "/v1/sessions/"+leads.ContextID+"/sandbox", larger, nil); status != http.StatusOK {
+		t.Errorf("%s resizes the session of its own: status %d", lead.name, status)
+	}
+	if status, _ := s.requestAs(member.token, "POST", "/v1/sessions/"+mine.ContextID+"/sandbox/restart", "", nil); status != http.StatusOK {
+		t.Errorf("%s restarts the sandbox of the session of its own: status %d", member.name, status)
 	}
 	var withTools v1.Session
 	if s.requestAs(other.token, "GET", "/v1/sessions/"+leads.ContextID, "", &withTools); !slices.Equal(withTools.McpServers, []string{"tools"}) {

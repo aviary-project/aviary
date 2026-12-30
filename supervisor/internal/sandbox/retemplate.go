@@ -16,9 +16,9 @@ import (
 // nowhere is a label that no pool of workers has. A sandbox that selects it is Halfway.
 const nowhere = "aviary.io/nowhere"
 
-// errRefused means that Substrate does not let the sandbox go to the template, however
+// ErrRefused means that Substrate does not let the sandbox go to the template, however
 // often it is asked.
-var errRefused = errors.New("refused")
+var ErrRefused = errors.New("refused")
 
 // Retemplate has the sandbox, which was seen asleep, wake as it is defined now, and
 // returns it. That boots it anew with its home: what else its snapshot has fits only the
@@ -31,16 +31,13 @@ var errRefused = errors.New("refused")
 // Halfway for the next one. One that may not go stays with its template, as does one
 // that is no longer defined, and is not Halfway any more.
 //
+// Of the template and its twin, it goes to the one that its memory does not fit: what ran
+// in it has ended for whoever moved it before. With anew, it goes there also if it wakes as
+// it is defined already, and it is an error, ErrRefused, if it may not go.
+//
 // It returns ErrOperating if the sandbox has changed since it was seen: a turn that
 // began meanwhile can be in its new snapshot.
-func (c *Client) Retemplate(ctx context.Context, seen Sandbox, of Definition) (Sandbox, error) {
-	name := seen.Template
-	if of != (Definition{}) {
-		var err error
-		if name, err = c.prepare(ctx, of); err != nil {
-			return Sandbox{}, err
-		}
-	}
+func (c *Client) Retemplate(ctx context.Context, seen Sandbox, of Definition, anew bool) (Sandbox, error) {
 	actor, err := c.asSeen(ctx, seen, Asleep)
 	if err != nil {
 		return Sandbox{}, err
@@ -49,25 +46,58 @@ func (c *Client) Retemplate(ctx context.Context, seen Sandbox, of Definition) (S
 	if err != nil {
 		return Sandbox{}, err
 	}
-	next, err := c.lookupTemplate(ctx, name)
-	if err != nil {
-		return Sandbox{}, err
+	next := former
+	if of != (Definition{}) && (anew || former == nil || !c.Follows(seen, of)) {
+		if next, err = c.templateOf(ctx, of, false); err == nil && next.GetMetadata().GetUid() == remembers(actor) {
+			next, err = c.templateOf(ctx, of, true)
+		}
+		if err != nil {
+			return Sandbox{}, err
+		}
 	}
 	if next == nil {
-		return Sandbox{}, fmt.Errorf("actor template %s is gone", name)
+		return Sandbox{}, fmt.Errorf("actor template %s is gone", seen.Template)
 	}
 	moved, err := c.cross(ctx, actor, former, next)
-	if errors.Is(err, errRefused) && former != nil {
-		slog.WarnContext(ctx, "sandbox stays with its template", "sandbox", seen.Name, "template", seen.Template, "refused", name, "error", err)
-		if !seen.Halfway {
-			return seen, nil
+	if refused := err; errors.Is(refused, ErrRefused) && former != nil {
+		slog.WarnContext(ctx, "sandbox stays with its template", "sandbox", seen.Name, "template", seen.Template, "refused", next.GetMetadata().GetName(), "error", refused)
+		moved, err = actor, nil
+		if seen.Halfway {
+			moved, err = c.update(ctx, actor, seen.Template, false)
 		}
-		moved, err = c.update(ctx, actor, seen.Template, false)
+		if anew && err == nil {
+			err = refused
+		}
 	}
 	if err != nil {
 		return Sandbox{}, err
 	}
 	return c.seen(moved), nil
+}
+
+// templateOf returns the template of what is defined so, or its twin, as Substrate has it.
+func (c *Client) templateOf(ctx context.Context, of Definition, twin bool) (*ateapi.ActorTemplate, error) {
+	name, err := c.prepare(ctx, of, twin)
+	if err != nil {
+		return nil, err
+	}
+	template, err := c.lookupTemplate(ctx, name)
+	if err == nil && template == nil {
+		err = fmt.Errorf("actor template %s is gone", name)
+	}
+	return template, err
+}
+
+// remembers returns the UID of the template with which the actor, which sleeps, would go
+// on from the memory in its last snapshot, or none if it has no snapshot.
+func remembers(actor *ateapi.Actor) string {
+	var last *ateapi.Snapshot
+	for _, snapshot := range actor.GetStatus().GetSnapshots() {
+		if snapshot.GetGeneration() >= last.GetGeneration() {
+			last = snapshot
+		}
+	}
+	return last.GetActorTemplateUid()
 }
 
 // cross takes the actor from its template, if that is there, to the next one.
@@ -77,7 +107,7 @@ func (c *Client) cross(ctx context.Context, actor *ateapi.Actor, former, next *a
 		return c.update(ctx, actor, name, false)
 	}
 	if !sameVolumes(withRunnerOf(former, next), next) {
-		return nil, fmt.Errorf("%w: its volumes differ from those of %s", errRefused, name)
+		return nil, fmt.Errorf("%w: its volumes differ from those of %s", ErrRefused, name)
 	}
 	bridge := proto.CloneOf(former)
 	// Nobody else has a template of this name, so it can go again. One that is left over
@@ -99,7 +129,7 @@ func (c *Client) cross(ctx context.Context, actor *ateapi.Actor, former, next *a
 		return nil, fmt.Errorf("delete actor template %s: %w", bridge.Metadata.Name, err)
 	}
 	moved, err := c.update(ctx, actor, name, false)
-	if errors.Is(err, errRefused) {
+	if errors.Is(err, ErrRefused) {
 		// Another client that takes the sandbox across has made the bridge again.
 		return nil, fmt.Errorf("%w: %v", ErrOperating, err)
 	}
@@ -155,7 +185,7 @@ func (c *Client) update(ctx context.Context, actor *ateapi.Actor, template strin
 	case codes.Aborted:
 		return nil, fmt.Errorf("sandbox %s: %w", id, ErrOperating)
 	case codes.FailedPrecondition:
-		return nil, fmt.Errorf("sandbox %s: %w: %v", id, errRefused, err)
+		return nil, fmt.Errorf("sandbox %s: %w: %v", id, ErrRefused, err)
 	}
 	return updated, found(id, err)
 }

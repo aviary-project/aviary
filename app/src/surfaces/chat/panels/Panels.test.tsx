@@ -35,7 +35,8 @@ test("tells of a session in a panel beside its conversation, which closes and op
       .getAttribute("href"),
   ).toMatch(/^\/s\/payments\/agents\//);
   expect(within(panel).getByText("ledger-auditor")).toBeTruthy();
-  expect(within(panel).getByText("codex · gpt-5.2")).toBeTruthy();
+  // Its sandbox has the name of the agent's.
+  expect(within(panel).getByText("gpt-5.2")).toBeTruthy();
   expect(within(panel).getByText("Jiwoo Han")).toBeTruthy();
   expect(
     within(panel).getByText("0193a8b0-0004-7000-8000-000200000001"),
@@ -72,14 +73,14 @@ test("separates the context window, usage totals and what the sandbox uses", asy
     resources
       .getByRole("meter", { name: "CPU used" })
       .getAttribute("aria-valuenow"),
-  ).toBe("21");
-  expect(resources.getByText("0.42 / 2 cores")).toBeTruthy();
+  ).toBe("11");
+  expect(resources.getByText("0.42 / 4 cores")).toBeTruthy();
   expect(
     resources
       .getByRole("meter", { name: "Memory used" })
       .getAttribute("aria-valuenow"),
-  ).toBe("60");
-  expect(resources.getByText("1.2 / 2 GiB")).toBeTruthy();
+  ).toBe("15");
+  expect(resources.getByText("1.2 / 8 GiB")).toBeTruthy();
   await user.click(panel.getByRole("button", { name: "Manage MCP servers" }));
   const dialog = await screen.findByRole("dialog", { name: "MCP servers" });
   expect(

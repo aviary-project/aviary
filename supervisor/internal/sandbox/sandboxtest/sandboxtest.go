@@ -45,6 +45,8 @@ type Service struct {
 	keeps bool
 	// held keeps the snapshots of sandboxes that go to sleep on their nodes.
 	held bool
+	// refuses keeps the sandboxes with the templates that they have.
+	refuses bool
 	// atespaces are the atespaces of spaces that exist.
 	atespaces map[string]bool
 }
@@ -130,9 +132,20 @@ func (s *Service) Create(_ context.Context, request sandbox.Request) (string, er
 // Template returns another name for each definition.
 func (s *Service) Template(of sandbox.Definition) string { return fmt.Sprint(of) }
 
+func (s *Service) Follows(seen sandbox.Sandbox, of sandbox.Definition) bool {
+	return seen.Template == s.Template(of)
+}
+
+// Refuse has Substrate let no sandbox go to another template, or not any more.
+func (s *Service) Refuse(refuses bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refuses = refuses
+}
+
 // Retemplate has the sandbox, which sleeps, wake as it is defined now, with a runner that
 // has no turn, or as it was if it is no longer defined.
-func (s *Service) Retemplate(ctx context.Context, seen sandbox.Sandbox, of sandbox.Definition) (sandbox.Sandbox, error) {
+func (s *Service) Retemplate(ctx context.Context, seen sandbox.Sandbox, of sandbox.Definition, anew bool) (sandbox.Sandbox, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	name := seen.Name
@@ -146,7 +159,10 @@ func (s *Service) Retemplate(ctx context.Context, seen sandbox.Sandbox, of sandb
 	}
 	m.version++
 	m.halfway = false
-	if of != (sandbox.Definition{}) {
+	if s.refuses && anew {
+		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrRefused)
+	}
+	if of != (sandbox.Definition{}) && (anew || m.of != of) && !s.refuses {
 		m.of, m.runner = of, s.Runners.Runner(name)
 	}
 	return s.seen(name, m), nil
@@ -291,7 +307,7 @@ func (s *Service) Resume(ctx context.Context, name string) (sandbox.Sandbox, err
 	m.version++
 	if why := s.broken[m.of.Image]; why != "" {
 		m.state, m.message = sandbox.Crashed, why
-		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %s", name, why)
+		return sandbox.Sandbox{}, &sandbox.CrashError{Name: name, Message: why}
 	}
 	m.state = sandbox.Running
 	return s.seen(name, m), nil
@@ -312,7 +328,7 @@ func (s *Service) take(ctx context.Context, name string, m *made) error {
 		m.operating--
 		why = sandbox.ErrOperating
 	case m.state == sandbox.Crashed:
-		why = sandbox.ErrCrashed
+		return &sandbox.CrashError{Name: name, Message: m.message}
 	case m.state == sandbox.Lost:
 		why = errors.New("it is being deleted")
 	default:

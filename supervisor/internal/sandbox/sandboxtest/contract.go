@@ -19,7 +19,7 @@ type Sandboxes interface {
 	Resume(ctx context.Context, name string) (sandbox.Sandbox, error)
 	Suspend(ctx context.Context, name string, durable bool) (sandbox.Sandbox, error)
 	Revert(ctx context.Context, name string) (sandbox.Sandbox, error)
-	Retemplate(ctx context.Context, seen sandbox.Sandbox, of sandbox.Definition) (sandbox.Sandbox, error)
+	Retemplate(ctx context.Context, seen sandbox.Sandbox, of sandbox.Definition, anew bool) (sandbox.Sandbox, error)
 	GiveUp(ctx context.Context, seen sandbox.Sandbox) error
 }
 
@@ -130,10 +130,10 @@ func Contract(t *testing.T, sandboxes Sandboxes, slow func(bool)) {
 		if _, err := wake(ctx, name); !errors.Is(err, sandbox.ErrNoWorker) || !asleep.Halfway {
 			t.Fatalf("halfway: %+v, %v, want ErrNoWorker", asleep, err)
 		}
-		if _, err := sandboxes.Retemplate(ctx, waking, opencode); !errors.Is(err, sandbox.ErrOperating) {
+		if _, err := sandboxes.Retemplate(ctx, waking, opencode, false); !errors.Is(err, sandbox.ErrOperating) {
 			t.Fatal("as it was seen before:", err)
 		}
-		if there, err := sandboxes.Retemplate(ctx, asleep, opencode); err != nil || there.Halfway {
+		if there, err := sandboxes.Retemplate(ctx, asleep, opencode, false); err != nil || there.Halfway {
 			t.Fatalf("on its way again: %+v, %v", there, err)
 		}
 		if _, err := wake(ctx, name); err != nil {

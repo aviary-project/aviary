@@ -394,6 +394,26 @@ func (c *Client) ResetSessionMcpServers(ctx context.Context, session string) (v1
 	return reset, c.do(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(session)+"/mcp-servers", nil, &reset)
 }
 
+// SessionSandbox returns what the session's sandbox is made of, and is to be.
+func (c *Client) SessionSandbox(ctx context.Context, session string) (v1.SessionSandbox, error) {
+	var sandbox v1.SessionSandbox
+	return sandbox, c.do(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(session)+"/sandbox", nil, &sandbox)
+}
+
+// ResizeSession gives the session the limits of its own that own has, from the next time
+// that its sandbox restarts or wakes, and those of its agent's sandbox for the others.
+func (c *Client) ResizeSession(ctx context.Context, session string, own v1.SandboxLimits) (v1.SessionSandbox, error) {
+	var sandbox v1.SessionSandbox
+	return sandbox, c.do(ctx, http.MethodPut, "/v1/sessions/"+url.PathEscape(session)+"/sandbox",
+		v1.SessionSandbox{Resources: v1.SandboxResources{Limits: own}}, &sandbox)
+}
+
+// RestartSandbox boots the session's sandbox anew, which ends all that runs in it.
+func (c *Client) RestartSandbox(ctx context.Context, session string) (v1.SessionSandbox, error) {
+	var sandbox v1.SessionSandbox
+	return sandbox, c.do(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(session)+"/sandbox/restart", nil, &sandbox)
+}
+
 // EndSession ends the session and returns it.
 func (c *Client) EndSession(ctx context.Context, id string) (v1.Session, error) {
 	var session v1.Session

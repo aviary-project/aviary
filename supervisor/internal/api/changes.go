@@ -334,6 +334,7 @@ func (a *api) tellChange(ctx context.Context, c change, in within) error {
 		return a.tellSpace(ctx, c.id)
 	}
 	var follow func(*watch) bool
+	ofSpace := func(watch *watch) bool { return watch.session != uuid.Nil && watch.space == space }
 	var err error
 	switch c.kind {
 	case store.KindAgent:
@@ -344,10 +345,12 @@ func (a *api) tellChange(ctx context.Context, c change, in within) error {
 		err = tellHeld(ctx, a, providers, c, space)
 	case store.KindSandbox:
 		err = tellHeld(ctx, a, sandboxes, c, space)
+		// The sandboxes of the space's sessions are to be what theirs are defined as.
+		follow = ofSpace
 	case store.KindMcpServer:
 		err = tellHeld(ctx, a, mcpServers, c, space)
 		// The sessions of the space have those of its servers that are on in them.
-		follow = func(watch *watch) bool { return watch.session != uuid.Nil && watch.space == space }
+		follow = ofSpace
 	}
 	if err != nil || follow == nil {
 		return err

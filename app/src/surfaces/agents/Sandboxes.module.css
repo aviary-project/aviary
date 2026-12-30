@@ -26,12 +26,6 @@
   }
 }
 
-.size {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-}
-
 @container sandboxes (width < 460px) {
   .table {
     --columns: minmax(0, 1fr) max-content;

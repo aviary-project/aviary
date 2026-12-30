@@ -15,8 +15,10 @@ of the sandboxes. Full workers alone are no reason to: idle sandboxes stay
 awake until others need their room. Look at how long turns wait in the
 [queue](../reference/metrics.md#turns).
 
-A space's editors can define sandboxes as large as a worker, unless only
-[resources](./spaces.md#changes-by-hand) do.
+A space's editors can define sandboxes as large as a worker, and
+[resize](../use/conversations.md#restart-or-resize-the-sandbox) those of their own
+sessions as far, unless only [resources](./spaces.md#changes-by-hand) change the
+space's sandboxes.
 
 ## Turns
 

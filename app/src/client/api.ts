@@ -352,6 +352,25 @@ export interface Sandbox extends Omit<Registered, "created_at" | "updated_at"> {
 
 export type SandboxDraft = Pick<Sandbox, "name" | "image" | "resources">;
 
+// A sandbox of a space, by its name, and the size that a session has of it.
+export interface MadeSandbox {
+  name: string;
+  resources: { limits: Limits };
+}
+
+// What the sandbox of a session is made of.
+export interface SessionSandbox {
+  // The size that the session has of its own. A limit that it leaves out is that of the
+  // sandbox that its agent names.
+  resources: { limits: Partial<Limits> };
+  // What it is made of, if the session has one, and when it booted so, if it has.
+  current?: MadeSandbox;
+  booted_at?: string;
+  // What it is made of once it restarts, or wakes with nothing in its memory that has to go
+  // on, unless the space has none of the name that the agent gives.
+  next?: MadeSandbox;
+}
+
 // An agent: a model with instructions and MCP servers, and the sandbox that its sessions
 // run in.
 export interface Agent extends Registered {
@@ -912,11 +931,12 @@ export interface Context {
   size?: number;
 }
 
-// How much of the CPU and memory of a session's sandbox is in use, of what
-// the sandbox has: CPUs, of which 0.5 is half of one, and bytes of memory.
+// How much of the CPU and memory of a session's sandbox was in use at a time, of what
+// the sandbox had: CPUs, of which 0.5 is half of one, and bytes of memory.
 export interface Resources {
   cpu: { used: number; limit: number };
   memory: { used: number; limit: number };
+  at: string;
 }
 
 // What the server tells of a session that is followed: the session as it
@@ -1659,6 +1679,25 @@ export class Api {
     );
   }
 
+  // What the session's sandbox is made of, and is to be.
+  sandboxOf(session: string, signal?: AbortSignal): Promise<SessionSandbox> {
+    return this.#get(sandboxPath(session), signal);
+  }
+
+  // Gives the session a size of its own, which its sandbox has from the next time that it
+  // restarts or wakes: the limits that are there, in place of its agent's.
+  resize(session: string, limits: Partial<Limits>): Promise<SessionSandbox> {
+    return this.#send("PUT", sandboxPath(session), {
+      body: { resources: { limits } },
+    });
+  }
+
+  // Boots the session's sandbox anew, which ends all that runs in it. The API refuses
+  // while a turn of the session has not ended.
+  restart(session: string): Promise<SessionSandbox> {
+    return this.#send("POST", `${sandboxPath(session)}/restart`);
+  }
+
   // Keeps the file for a message to the agent of the path to name. The API
   // refuses a file that is larger than the installation allows. While it has too
   // much to do, or the person has sent it a lot at once, the file goes again.
@@ -2023,6 +2062,10 @@ export function turnPath(session: string, turn: string): string {
 export function approvalPath(session: string, approval: string): string {
   return `/v1/sessions/${encodeURIComponent(session)}/approvals/${encodeURIComponent(approval)}`;
 }
+
+// The path of the requests about the session's sandbox.
+const sandboxPath = (session: string): string =>
+  `/v1/sessions/${encodeURIComponent(session)}/sandbox`;
 
 // The path of the requests about a work of the session.
 export function workOf(session: string, work: string): string {

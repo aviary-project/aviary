@@ -39,7 +39,7 @@ export const beside = new Map<string, Beside>();
 
 const none: Beside = { kept: [], approvals: [], tracked: false };
 const test = import.meta.env.MODE === "test";
-const pause = (ms: number) =>
+export const pause = (ms: number) =>
   new Promise((resolve) => setTimeout(resolve, test ? 0 : ms));
 const now = () => new Date().toISOString();
 
@@ -839,6 +839,23 @@ async function stopped(session: Session, turns: Turn[], kept: Kept) {
   await pause(900);
   end(session, kept, kept.work.kind === "terminal" ? undefined : "cancelled");
   listed(session.id, turns);
+}
+
+// Loses what goes on beside the session's turns, with the sandbox that it ran in.
+export function lose(session: Session, reason: string) {
+  const of = beside.get(session.id) ?? none;
+  for (const approval of of.approvals.splice(0)) {
+    approval.outcome = "cancelled";
+    happened(session.id, "approval", approval);
+  }
+  for (const { work } of of.kept) {
+    if (work.ended_at) continue;
+    work.state = "unknown";
+    work.stop_reason = reason;
+    work.ended_at = now();
+    delete work.cancellable;
+    told(session, { work, events: [] });
+  }
 }
 
 function end(session: Session, { work }: Kept, reason?: string) {

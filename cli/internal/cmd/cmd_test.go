@@ -47,6 +47,9 @@ var (
 	}
 )
 
+// booted is when the sandbox of the session s1 booted.
+var booted = time.UnixMicro(1733480000123456).UTC()
+
 // registry is a fake API that keeps what it is sent, the queries of the
 // lists that it is asked for, and the conditions of the last PUT.
 type registry struct {
@@ -107,6 +110,18 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}})
 	case "GET /v1/sessions/s1":
 		json.NewEncoder(w).Encode(v1.Session{ID: "s1", ActiveAt: time.UnixMicro(1733480000123456).UTC()})
+	case "GET /v1/sessions/s1/sandbox", "PUT /v1/sessions/s1/sandbox", "POST /v1/sessions/s1/sandbox/restart":
+		made := v1.MadeSandbox{Name: "opencode", Resources: v1.SandboxResources{Limits: v1.SandboxLimits{CPU: "1500m", Memory: "4Gi"}}}
+		sandbox := v1.SessionSandbox{Resources: v1.SandboxResources{Limits: v1.SandboxLimits{CPU: "3"}}, Current: &made, Next: &made, BootedAt: &booted}
+		if request.Method == http.MethodPut {
+			body, _ := io.ReadAll(request.Body)
+			r.mu.Lock()
+			r.sent[request.URL.Path] = body
+			r.mu.Unlock()
+			json.Unmarshal(body, &sandbox)
+			sandbox.Next = &v1.MadeSandbox{Name: "opencode", Resources: sandbox.Resources}
+		}
+		json.NewEncoder(w).Encode(sandbox)
 	case "PUT /v1/sessions/s1":
 		body, _ := io.ReadAll(request.Body)
 		r.mu.Lock()
@@ -287,6 +302,49 @@ func TestTitlingASession(t *testing.T) {
 	}
 	if _, err := run(t, server.URL, "sessions", "update", "s1"); err == nil || !strings.Contains(err.Error(), "--title") {
 		t.Errorf("sessions update without --title: %v", err)
+	}
+}
+
+// resize changes only the limits of the session's own that its flags give, and restart
+// tells what the sandbox is made of by then.
+func TestTheSandboxOfASession(t *testing.T) {
+	fake := &registry{sent: map[string]json.RawMessage{}}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	since := booted.Local().Format(time.DateTime)
+	row := func(out, when string) []string {
+		for line := range strings.Lines(out) {
+			if rest, found := strings.CutPrefix(line, when); found {
+				return strings.Fields(rest)
+			}
+		}
+		return nil
+	}
+	for _, test := range []struct {
+		flags []string
+		sent  v1.SandboxLimits
+	}{
+		{[]string{"--memory", "8Gi"}, v1.SandboxLimits{CPU: "3", Memory: "8Gi"}},
+		{[]string{"--cpu", "", "--memory", "8Gi"}, v1.SandboxLimits{Memory: "8Gi"}},
+	} {
+		out, err := run(t, server.URL, append([]string{"sessions", "resize", "s1"}, test.flags...)...)
+		if err != nil {
+			t.Fatal(test.flags, err)
+		}
+		var sent v1.SessionSandbox
+		if json.Unmarshal(fake.body("/v1/sessions/s1/sandbox"), &sent); sent.Resources.Limits != test.sent {
+			t.Errorf("resize %q sent %+v, want %+v", test.flags, sent.Resources.Limits, test.sent)
+		}
+		if now := row(out, "now"); !slices.Equal(now, append([]string{"opencode", "1500m", "4Gi"}, strings.Fields(since)...)) || row(out, "after a restart") == nil {
+			t.Errorf("resize %q prints\n%s", test.flags, out)
+		}
+	}
+	if _, err := run(t, server.URL, "sessions", "resize", "s1"); err == nil || !strings.Contains(err.Error(), "--cpu") {
+		t.Errorf("resize without a size: %v", err)
+	}
+	out, err := run(t, server.URL, "sessions", "restart", "s1")
+	if err != nil || row(out, "now") == nil || strings.Contains(out, "after a restart") {
+		t.Errorf("restart prints\n%s%v", out, err)
 	}
 }
 

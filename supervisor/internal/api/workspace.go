@@ -106,6 +106,7 @@ func entryPath(r *http.Request) (string, error) {
 // workspaceRefusal returns the refusal for an error of a workspace, or the
 // error as it is.
 func workspaceRefusal(err error) error {
+	var crash *sandbox.CrashError
 	switch {
 	case errors.Is(err, driver.ErrNoSandbox):
 		return errNoSandbox
@@ -113,7 +114,9 @@ func workspaceRefusal(err error) error {
 		return errSenderFull
 	case errors.Is(err, sandbox.ErrNoWorker):
 		return errNoRoom
-	case errors.Is(err, sandbox.ErrCrashed), errors.Is(err, sandbox.ErrOperating):
+	case errors.As(err, &crash):
+		return refusal(http.StatusServiceUnavailable, "sandbox_failed", "the session's sandbox crashed: "+crash.Message)
+	case errors.Is(err, sandbox.ErrOperating):
 		return errSandboxBusy
 	case errors.Is(err, sandbox.ErrNotFound):
 		return errNotFound

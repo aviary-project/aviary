@@ -198,10 +198,11 @@ caller's token, and its roles.
 
 ## Sessions
 
-Only the session owner can send messages, answer requests, run commands
-and change workspace files. The owners of its space can also cancel tasks,
-stop background work, end sessions and delete their records. In the sessions of
-a [key](#keys-of-a-space), they can also answer requests.
+Only the session owner can send messages, answer requests, run commands,
+change workspace files, and restart the sandbox. The owners of its
+space can also cancel tasks, stop background work, end sessions and delete
+their records. In the sessions of a [key](#keys-of-a-space), they can also
+answer requests.
 
 A space's editors and owners can read and follow all sessions in the space, and
 its users only their own. This includes files and output that an agent fetched

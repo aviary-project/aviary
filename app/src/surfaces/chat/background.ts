@@ -74,6 +74,8 @@ export function unsure(work: Work): string {
   switch (work.stop_reason) {
     case "out_of_memory":
       return "Out of memory";
+    case "restarted":
+      return "Sandbox restarted";
     case "output_limit":
       return "Told too much at once";
   }

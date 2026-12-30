@@ -531,8 +531,30 @@ type SandboxResources struct {
 // SandboxLimits are quantities as Kubernetes writes them: "2" or "500m" for two and for
 // half a core, and "8Gi" or "512Mi" of memory.
 type SandboxLimits struct {
-	CPU    string `json:"cpu"`
-	Memory string `json:"memory"`
+	CPU    string `json:"cpu,omitempty"`
+	Memory string `json:"memory,omitempty"`
+}
+
+// SessionSandbox is what the sandbox of a session is made of.
+type SessionSandbox struct {
+	// Resources is the size that the session has of its own. A limit that it leaves out is
+	// that of the sandbox that its agent names.
+	Resources SandboxResources `json:"resources"`
+	// Current is what the sandbox is made of, or nil if the session has none, and BootedAt
+	// when it booted last: it can sleep since then, and go on from its memory. It is nil until
+	// the sandbox has booted as it is now.
+	Current  *MadeSandbox `json:"current,omitempty"`
+	BootedAt *time.Time   `json:"booted_at,omitempty"`
+	// Next is what it is made of once it restarts, or wakes with nothing in its memory that
+	// has to go on, or nil if the agent's space has no sandbox of the name that the agent
+	// gives.
+	Next *MadeSandbox `json:"next,omitempty"`
+}
+
+// MadeSandbox is a sandbox of a space, by its name, and the size that a session has of it.
+type MadeSandbox struct {
+	Name      string           `json:"name"`
+	Resources SandboxResources `json:"resources"`
 }
 
 // Sandboxes is the response that lists the sandboxes that the agents of a space can name,
@@ -771,7 +793,8 @@ type Work struct {
 	State string `json:"state"`
 	// StopReason is why the harness says that a subagent or a response
 	// ended, such as "end_turn" or "cancelled". It is "out_of_memory" for any
-	// work that was lost because the sandbox ran out of memory.
+	// work that was lost because the sandbox ran out of memory, and "restarted"
+	// because someone restarted it.
 	StopReason string `json:"stop_reason,omitempty"`
 	// TurnID and TurnSeq are the turn that started the work, if it is known,
 	// or for a response the turn that it follows.
@@ -970,6 +993,8 @@ type Resources struct {
 		Used  uint64 `json:"used"`
 		Limit uint64 `json:"limit"`
 	} `json:"memory"`
+	// At is when the sandbox told it. One that has booted since uses something else.
+	At time.Time `json:"at"`
 }
 
 // SandboxEvent is the data of a sandbox event of GET

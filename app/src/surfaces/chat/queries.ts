@@ -182,6 +182,14 @@ export const sessionQuery = (api: Api, id: string) =>
     queryFn: ({ signal }) => api.session(id, signal),
   });
 
+// What the session's sandbox is made of, and is to be. The session's stream tells when that
+// may have changed.
+export const sandboxOfQuery = (api: Api, session: string) =>
+  queryOptions({
+    queryKey: ["sandbox-of", session],
+    queryFn: ({ signal }) => api.sandboxOf(session, signal),
+  });
+
 // Sessions of the space, each as sessionQuery has it. Those that are read at
 // the same moment share a request. One that its answer lacks is read alone,
 // which tells whether it is gone.
@@ -345,6 +353,7 @@ export function dropSession(queryClient: QueryClient, id: string) {
     "far-turn",
     "sought-turn",
     "waiting",
+    "sandbox-of",
     "background",
     "ended-work",
     "output",

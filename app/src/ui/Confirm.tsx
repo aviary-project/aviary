@@ -9,7 +9,8 @@ import type { Tone } from "./looks.ts";
 // that does it. It
 // closes once that is done, and says why if it was not, after failed. field is
 // what the person fills in first, until which it is not ready, and tone that of
-// the button where it does nothing dangerous.
+// the button where it does nothing dangerous. onReset does without what they
+// filled in, where there is a way back.
 export function Confirm({
   open,
   onClose,
@@ -17,6 +18,7 @@ export function Confirm({
   action,
   failed,
   onConfirm,
+  onReset,
   field,
   ready = true,
   tone = "danger",
@@ -26,8 +28,9 @@ export function Confirm({
   onClose: () => void;
   title: string;
   action: string;
-  failed: string;
+  failed?: string;
   onConfirm: () => Promise<unknown>;
+  onReset?: () => Promise<unknown>;
   field?: ReactNode;
   ready?: boolean;
   tone?: Tone;
@@ -35,11 +38,11 @@ export function Confirm({
 }) {
   const [doing, setDoing] = useState(false);
   const [refused, setRefused] = useState<string>();
-  const confirm = async () => {
+  const run = async (act: () => Promise<unknown>) => {
     setDoing(true);
     setRefused(undefined);
     try {
-      await onConfirm();
+      await act();
       onClose();
     } catch (error) {
       setRefused(error instanceof Error ? error.message : String(error));
@@ -70,16 +73,28 @@ export function Confirm({
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              if (ready && !doing) void confirm();
+              if (ready && !doing) void run(onConfirm);
             }}
           >
             {field && <div className={styles.field}>{field}</div>}
             {refused && (
               <p className={styles.refused} role="alert">
-                {failed}: {refused}
+                {failed && `${failed}: `}
+                {refused}
               </p>
             )}
             <div className={styles.actions}>
+              {onReset && (
+                <span className={styles.reset}>
+                  <Button
+                    tone="quiet"
+                    disabled={doing}
+                    onClick={() => void run(onReset)}
+                  >
+                    Reset
+                  </Button>
+                </span>
+              )}
               <AlertDialog.Close render={<Button />}>Cancel</AlertDialog.Close>
               <Button tone={tone} type="submit" disabled={doing || !ready}>
                 {action}

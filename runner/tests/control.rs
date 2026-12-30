@@ -6,9 +6,10 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::{
-    Event, Home, confirm, ending, names, on, open_call, prepare, refused, reserve, runner, said,
-    sent, start, status, stop, stop_earlier, stop_within, whole,
+    Event, Home, at, confirm, ending, names, on, open_call, prepare, refused, reserve, runner,
+    said, sent, start, status, stop, stop_earlier, stop_within, whole,
 };
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 fn handoff(execution: &Value, writer: i64) -> Value {
@@ -360,9 +361,12 @@ async fn a_late_start_or_wrong_target_never_stops_another_execution() {
     assert_eq!(current["waiting"], json!(["1"]));
 
     // The turns before the second have ended, and then the second has too.
+    let mut booted = Vec::new();
     for ended_before in [2, 3] {
         let response = runner.control(stop_earlier(&second, ended_before)).await;
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(response.status(), StatusCode::OK);
+        let told: Value = response.json().await.unwrap();
+        booted.push(at(&told["booted_at"]));
         // The harness can have stopped by the time that this asks.
         let states: &[&str] = match ended_before {
             2 => &["active"],
@@ -371,6 +375,7 @@ async fn a_late_start_or_wrong_target_never_stops_another_execution() {
         let seen = status(&runner, json!({"inspect":second})).await;
         assert!(states.contains(&seen["state"].as_str().unwrap()), "{seen}");
     }
+    assert!(booted[0] == booted[1] && booted[0] <= OffsetDateTime::now_utc());
     let stopping = status(&runner, stop(&second)).await;
     assert_eq!(stopping["waiting"], json!([]));
     status(&runner, stop(&second)).await;

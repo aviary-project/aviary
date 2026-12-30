@@ -58,8 +58,8 @@ type Sandboxes interface {
 	Workers(ctx context.Context) ([]sandbox.Worker, error)
 	Create(ctx context.Context, request sandbox.Request) (string, error)
 	SetEgress(ctx context.Context, name string, egress sandbox.Egress) error
-	Template(of sandbox.Definition) string
-	Retemplate(ctx context.Context, seen sandbox.Sandbox, of sandbox.Definition) (sandbox.Sandbox, error)
+	Follows(seen sandbox.Sandbox, of sandbox.Definition) bool
+	Retemplate(ctx context.Context, seen sandbox.Sandbox, of sandbox.Definition, anew bool) (sandbox.Sandbox, error)
 	GiveUp(ctx context.Context, seen sandbox.Sandbox) error
 	Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error)
 	WalkSandboxes(ctx context.Context, atespaces []string, visit func(sandbox.Sandbox)) error

@@ -30,6 +30,9 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session and its background work as they change, its turns as they are queued, how full its harness's context is, the title that its harness gives the conversation, how its sandbox is readied for a turn, and how much of the sandbox's CPU and memory is in use. |
 | `PUT /v1/sessions/{session}/mcp-servers/{server}` | Turns an [MCP server](#mcp-servers) of the agent's space on, with the body `{"enabled": true}`, or off, with `{"enabled": false}`, for the session's next turns, and returns the session. |
 | `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
+| `GET /v1/sessions/{session}/sandbox` | Tells what the session's [sandbox](#sandbox) is made of. |
+| `PUT /v1/sessions/{session}/sandbox` | Gives the session a [size of its own](#sandbox), the body's `resources`, and returns its sandbox. |
+| `POST /v1/sessions/{session}/sandbox/restart` | [Restarts](#sandbox) the session's sandbox, and returns it. |
 | `GET /v1/sessions/{session}/exec` | Runs a [command](#commands) in the session's sandbox over a WebSocket, such as a shell in a terminal. |
 | `GET /v1/sessions/{session}/workspace` | Lists a directory of the session's [workspace](#workspace). |
 | `GET /v1/sessions/{session}/workspace/search` | Finds the entries of the workspace whose names contain a text. |
@@ -246,6 +249,39 @@ agent's space. Other readers can see which servers
 are on. Attempts to change them return `403 forbidden`. A name that no server
 of the agent's space has returns `404 not_found`. An ended session returns
 `409 session_ended`.
+
+## Sandbox
+
+```json
+{
+  "resources": {"limits": {"memory": "8Gi"}},
+  "current": {"name": "codex", "resources": {"limits": {"cpu": "2", "memory": "4Gi"}}},
+  "booted_at": "2026-12-01T09:00:02Z",
+  "next": {"name": "codex", "resources": {"limits": {"cpu": "2", "memory": "8Gi"}}}
+}
+```
+
+| Field | |
+| --- | --- |
+| `resources` | The size that the session has of its own. A limit that it leaves out is that of the [sandbox](./registry.md#sandboxes) that the agent names. |
+| `current` | The name and the size of the sandbox that the session has. |
+| `booted_at` | When that sandbox last started anew. Sleep does not change it. Left out until it has started. |
+| `next` | What the session has once its sandbox restarts, or wakes with no turn or background work to go on with. Left out if the space has no sandbox of the name that the agent gives. |
+
+Only the session's owner can restart its sandbox. Changing its size also requires
+edit access to the agent's space, and returns `409 declared` where only
+[resources](../../operate/spaces.md#changes-by-hand) change the space's sandboxes.
+A `PUT` of `{"resources": {}}` goes back to the agent's size.
+
+A restart keeps the conversation and `/home`. What runs in the sandbox ends:
+[background work](#background-work), shells and commands. The sandbox is awake
+after it, or without `booted_at` if no worker has room: it then starts when it
+next wakes.
+
+A restart is refused with `409 session_busy` while a turn has not ended, and with
+`409 no_sandbox` before the session has a sandbox. After `409 not_restarted` the
+sandbox goes on as it was. `503 sandbox_failed` means that it does not start: the
+message says why.
 
 ## Turns
 
@@ -589,7 +625,7 @@ work, and absent before the session's first turn starts.
 | `kind` | `terminal` for a command, `subagent`, or `response` for a [follow-up](#follow-ups), which this list leaves out. |
 | `title`, `description` | The command, or the harness's title and description of a subagent, cut to 300 characters each. |
 | `state` | `running`, `waiting` while a subagent waits for an answer, `ended`, or `unknown`. Unknown work with an `ended_at` was lost with its harness or its sandbox. |
-| `stop_reason` | Why a subagent or a follow-up ended, such as `end_turn` or `cancelled`, if the harness says. Of any work that was lost, `out_of_memory` if the sandbox [ran out of memory](../../operate/troubleshooting.md#turns-fail-with-out_of_memory), and `output_limit` if the harness sent [too much at once](../configuration.md#output). |
+| `stop_reason` | Why a subagent or a follow-up ended, such as `end_turn` or `cancelled`, if the harness says. Of any work that was lost, `out_of_memory` if the sandbox [ran out of memory](../../operate/troubleshooting.md#turns-fail-with-out_of_memory), `restarted` if someone [restarted it](#sandbox), and `output_limit` if the harness sent [too much at once](../configuration.md#output). |
 | `turn_id`, `turn_seq` | The turn that started the work, if the harness says, or the turn that a follow-up comes after. |
 | `subagent_id` | The harness's ID of a subagent, by which its messages and the [turn that gave it work](../extensions/activity/v1.md#the-events-of-a-stream) name it. |
 | `terminal_id` | The harness's ID of a command, by which the `content` of the tool call that ran it names it. |
@@ -796,8 +832,9 @@ A `resources` event tells how much of the sandbox's CPU and memory is in
 use. The sandbox reports every two seconds while a turn runs. Reports
 pause while an approval or a surface awaits an answer. `cpu` gives the
 number of CPUs in use (`used`) and the maximum (`limit`). A value of
-`0.5` means half a CPU. `memory` gives both in bytes. A new client gets
-the latest `resources` event after the first `session` event.
+`0.5` means half a CPU. `memory` gives both in bytes, and `at` is when that
+was. A new client gets the latest `resources` event after the first `session`
+event.
 
 To reconnect, send the last event ID in `Last-Event-ID`. The stream
 starts with the current session and its background work, then returns
@@ -885,6 +922,7 @@ upload may take longer.
 | 503 | `no_room` | No worker has room for the sandbox. |
 | 503 | `sender_worker_full` | Your other sessions at work use all the places that [one sender](../configuration.md#per-sender-limits) may have. |
 | 503 | `sandbox_busy` | The sandbox cannot be woken now. |
+| 503 | `sandbox_failed` | The sandbox crashed. The message says why. |
 | 507 | `storage_full` | The sandbox has no room for the file. |
 
 ## Commands

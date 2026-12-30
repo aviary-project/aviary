@@ -179,7 +179,11 @@ test("tells what happens in a session: the turns that are queued, how its sandbo
     { type: "task", id: told[0]!.id, task: turn.id, seq: turn.seq, sender: by },
     { type: "sandbox", id: told[1]!.id, task: turn.id, state: "waking" },
     { type: "sandbox", id: told[2]!.id, task: turn.id, state: "ready" },
-    { type: "resources", id: told[3]!.id, resources: inUse },
+    {
+      type: "resources",
+      id: told[3]!.id,
+      resources: { ...inUse(session), at: expect.any(String) },
+    },
     {
       type: "context",
       id: told[4]!.id,

@@ -74,6 +74,7 @@ In a conversation:
   for the next turn.
 - `/shell` opens a [shell](./conversations.md#open-a-shell-in-the-sandbox)
   in the session's sandbox, in place of the conversation until it exits.
+- `/restart` and `/resize` [restart or resize the sandbox](./conversations.md#restart-or-resize-the-sandbox).
 - `/usage` shows the session's token usage.
 - `/help` lists the keys of a conversation.
 

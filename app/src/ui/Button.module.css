@@ -37,7 +37,8 @@
     scale: 0.975;
   }
 
-  &:disabled {
+  &:disabled,
+  &[aria-disabled] {
     opacity: 0.42;
   }
 

@@ -207,6 +207,8 @@ pub struct Runner {
     orders: mpsc::UnboundedSender<Order>,
     /// Who reads the harness, while there is no room for more.
     reader: AtomicWaker,
+    /// When the sandbox booted, and the runner with it.
+    since: Value,
 }
 
 #[derive(Default)]
@@ -659,6 +661,7 @@ impl Runner {
             changed: watch::Sender::new(()),
             orders,
             reader: AtomicWaker::new(),
+            since: now(),
         };
         (Arc::new(runner), ordered)
     }
@@ -1231,7 +1234,7 @@ fn piece<'a>(name: &str, data: &'a Value) -> Option<(&'a str, Option<&'a Value>)
 }
 
 /// The time now, to the millisecond.
-fn now() -> Value {
+pub fn now() -> Value {
     let now = OffsetDateTime::now_utc().truncate_to_millisecond();
     json!(now.format(&Rfc3339).expect("format the time"))
 }

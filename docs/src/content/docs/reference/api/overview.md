@@ -145,10 +145,10 @@ key's role.
 | `GET /v1/audit` | Administrators. |
 | An agent's card, a message that begins a session, and uploading a file for a message | The space's members. |
 | `GET /v1/files/{file}` | Who may read the session that named the file, and before a message names it, who uploaded it. |
-| Sessions: listing and reading them, their turns, tasks and background work, and following them and reading their workspace files | The session's owner, and the space's editors and owners. |
-| Sending messages, changing the title, running commands and changing workspace files | The session's owner. |
+| Sessions: listing and reading them, their turns, tasks, background work and sandbox, and following them and reading their workspace files | The session's owner, and the space's editors and owners. |
+| Sending messages, changing the title, running commands, changing workspace files, and restarting the sandbox | The session's owner. |
 | Answering approval or Surface requests | The session's owner, and the space's owners if that is a key. |
-| Turning MCP servers on or off for a session | The session's owner, if they are an editor or an owner of the space. |
+| Turning MCP servers on or off for a session, and resizing its sandbox | The session's owner, if they are an editor or an owner of the space. |
 | Cancelling tasks, stopping background work, ending a session and deleting its record | The session's owner and the space's owners. |
 
 Administrators may do what an owner may in every space. An agent in a sandbox
@@ -192,6 +192,7 @@ for programs and a `message` for people:
 | 404 | `not_found` | No such resource, or none that the caller sees. |
 | 409 | `session_busy` | A turn of the session has not ended. |
 | 409 | `session_ended` | The session has ended. |
+| 409 | `not_restarted` | The session's [sandbox](./sessions.md#sandbox) goes on as it was. |
 | 409 | `cancel_unsupported` | The harness cannot stop this [background work](./sessions.md#stopping-background-work) by itself. |
 | 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |

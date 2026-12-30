@@ -518,6 +518,9 @@ const (
 	FailureNoProvider = "no_model_provider"
 )
 
+// StopRestarted is why background work ended whose sandbox was restarted.
+const StopRestarted = "restarted"
+
 // FailureReasons are the failure reasons.
 var FailureReasons = []string{
 	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureSandbox, FailureUndefined, FailureOutOfMemory,

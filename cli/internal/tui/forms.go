@@ -683,6 +683,14 @@ func sizeOf(s v1.Sandbox) string {
 	return s.Resources.Limits.CPU + " CPU · " + s.Resources.Limits.Memory
 }
 
+// quantity returns what is wrong with the text as how much a sandbox may use, if anything.
+func quantity(text string) error {
+	if limit, err := resource.ParseQuantity(strings.TrimSpace(text)); err != nil || limit.Sign() <= 0 {
+		return errors.New("give a quantity above zero, such as 2 cores or 8Gi of memory")
+	}
+	return nil
+}
+
 // sandboxForm returns the form that defines a sandbox in the space, or changes had. Its
 // image is that of one of all, or at an address that is typed.
 func sandboxForm(e *env, space v1.Space, all []v1.Sandbox, had *v1.Sandbox) *formScreen {
@@ -712,10 +720,7 @@ func sandboxForm(e *env, space v1.Space, all []v1.Sandbox, had *v1.Sandbox) *for
 	}
 	limit := func(title, description string, value *string, usual func() string) *huh.Input {
 		return huh.NewInput().Title(title).Description(description).Value(value).PlaceholderFunc(usual, &a.chosen).Validate(func(text string) error {
-			if limit, err := resource.ParseQuantity(cmp.Or(strings.TrimSpace(text), usual())); err != nil || limit.Sign() <= 0 {
-				return errors.New("give a quantity above zero, such as 2 cores or 8Gi of memory")
-			}
-			return nil
+			return quantity(cmp.Or(strings.TrimSpace(text), usual()))
 		})
 	}
 	cpu, memory := func() string { return from().Resources.Limits.CPU }, func() string { return from().Resources.Limits.Memory }

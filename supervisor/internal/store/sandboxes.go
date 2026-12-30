@@ -75,12 +75,16 @@ func (s Sandbox) Shown(space Space) v1.Sandbox {
 	}
 }
 
-// Shown returns the size as responses show it.
+// Shown returns the size as responses show it, without a limit that is zero.
 func (s Size) Shown() v1.SandboxResources {
-	return v1.SandboxResources{Limits: v1.SandboxLimits{
-		CPU:    resource.NewMilliQuantity(s.CPU, resource.DecimalSI).String(),
-		Memory: resource.NewQuantity(s.Memory, resource.BinarySI).String(),
-	}}
+	var limits v1.SandboxLimits
+	if s.CPU > 0 {
+		limits.CPU = resource.NewMilliQuantity(s.CPU, resource.DecimalSI).String()
+	}
+	if s.Memory > 0 {
+		limits.Memory = resource.NewQuantity(s.Memory, resource.BinarySI).String()
+	}
+	return v1.SandboxResources{Limits: limits}
 }
 
 func sandboxFrom(row db.Sandbox, err error) (Sandbox, error) {

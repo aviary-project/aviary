@@ -161,22 +161,31 @@ order by sessions.id desc;
 -- name: SetSessionTitle :exec
 update sessions set title = @title where id = @id;
 
+-- name: SetSandboxBooted :exec
+update sessions set sandbox_booted_at = @booted::timestamptz
+where id = @id and sandbox_uid = @uid::text and sandbox_booted_at is distinct from @booted::timestamptz;
+
+-- name: ResizeSession :exec
+update sessions set own_cpu = nullif(@cpu::bigint, 0), own_memory = nullif(@memory::bigint, 0) where id = @id;
+
 -- name: SetSandbox :execrows
 update sessions set sandbox = @name::text, sandbox_uid = @uid::text, sandbox_state = 'asleep',
     sandbox_definition = @definition, sandbox_cpu = @cpu, sandbox_memory = @memory
 where id = @id and sandbox is null and ended_at is null;
 
 -- name: SetSandboxMade :exec
-update sessions set sandbox_definition = @definition, sandbox_cpu = @cpu, sandbox_memory = @memory
+-- It boots anew then.
+update sessions set sandbox_definition = @definition, sandbox_cpu = @cpu, sandbox_memory = @memory, sandbox_booted_at = null
 where id = @id and sandbox_uid = @uid::text;
 
 -- name: SandboxMade :one
 -- Tells what the session's sandbox is made of, what its agent names for it by now, and
 -- whether something in its memory has to go on: a turn that its runner has, or
 -- background work.
-select sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory,
+select sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_booted_at,
+       coalesce(sessions.own_cpu, 0)::bigint as own_cpu, coalesce(sessions.own_memory, 0)::bigint as own_memory,
        agents.sandbox as defined, coalesce(sandboxes.image, '') as image,
-       coalesce(sandboxes.cpu, 0)::bigint as cpu, coalesce(sandboxes.memory, 0)::bigint as memory,
+       coalesce(sessions.own_cpu, sandboxes.cpu, 0)::bigint as cpu, coalesce(sessions.own_memory, sandboxes.memory, 0)::bigint as memory,
        (exists (select from turns where turns.session_id = sessions.id and turns.state = 'running' and turns.ended_at is null)
         or exists (select from working_sessions w where w.session_id = sessions.id))::boolean as goes_on
 from sessions
@@ -186,7 +195,8 @@ where sessions.id = @id;
 
 -- name: ClearSandbox :execrows
 update sessions set sandbox = null, sandbox_uid = null, sandbox_state = null, sandbox_version = 0,
-    sandbox_definition = '', sandbox_cpu = 0, sandbox_memory = 0, sandbox_worker = '', sandbox_used_until = null, sandbox_sleep_lease_until = null
+    sandbox_definition = '', sandbox_cpu = 0, sandbox_memory = 0, sandbox_worker = '', sandbox_booted_at = null, sandbox_used_until = null,
+    sandbox_sleep_lease_until = null
 where sessions.id = @id and sandbox = @name::text and sandbox_uid = @uid::text
   and not exists (select 1 from turns where session_id = sessions.id and state = 'running' and ended_at is null);
 
@@ -1276,8 +1286,9 @@ from used_worker_places where principal_id = @principal_id::uuid;
 -- next turn can run, and those of turns that hold up what comes after them:
 -- the waiter's, one whose stop is unconfirmed, and one that can be waiting for
 -- a turn it began. Also lists the awaited ones: the target, and whoever runs
--- what turns of an awaited one can be waiting for. A session goes on if it has
--- a place in which nothing holds up its next turn.
+-- what turns of an awaited one can be waiting for. A session goes on if its
+-- sandbox is awake and nothing there holds up its next turn: one that a place is
+-- only reserved for may find no room.
 with recursive awaited(session_id) as (
     select @target::uuid
     union
@@ -1300,9 +1311,10 @@ with recursive awaited(session_id) as (
 )
 select sessions.id, sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_worker,
        agents.sandbox as defined, coalesce(sandboxes.image, '') as image,
-       coalesce(sandboxes.cpu, 0)::bigint as cpu, coalesce(sandboxes.memory, 0)::bigint as memory,
+       coalesce(sessions.own_cpu, sandboxes.cpu, 0)::bigint as cpu, coalesce(sessions.own_memory, sandboxes.memory, 0)::bigint as memory,
        (sessions.id in (select session_id from awaited))::boolean as awaited,
-       coalesce(held.stuck, false)::boolean as stuck, coalesce(held.goes_on, false)::boolean as goes_on,
+       coalesce(held.stuck, false)::boolean as stuck,
+       coalesce(held.goes_on and sessions.sandbox_state = 'awake', false)::boolean as goes_on,
        coalesce(held.by_sender, false)::boolean as by_sender
 from listed
 join sessions on sessions.id = listed.session_id
@@ -1427,7 +1439,8 @@ with used as materialized (
 ), eligible as (
     select turns.id as turn_id, turns.session_id, agents.sandbox as defined, coalesce(sessions.sandbox, '') as sandbox,
            coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
-           sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, spaces.atespace, next.since::timestamptz as queued_since, turns.created_at as sent_at, sessions.agent_id, agents.space_id,
+           sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.own_cpu, sessions.own_memory,
+           spaces.atespace, next.since::timestamptz as queued_since, turns.created_at as sent_at, sessions.agent_id, agents.space_id,
            turns.sender_id, coalesce(sessions.sandbox_state = 'awake', false) as awake,
            -- Dispatch skips a sender after a refusal. Try its reusable places first.
            row_number() over (
@@ -1463,7 +1476,7 @@ with used as materialized (
 )
 select turn_id, session_id, sender_id, agent_id, ranked.space_id, sent_at, sandbox, sandbox_uid, sandbox_state,
        sandbox_definition, sandbox_cpu, sandbox_memory, atespace, queued_since, defined, coalesce(sandboxes.image, '') as image,
-       coalesce(sandboxes.cpu, 0)::bigint as cpu, coalesce(sandboxes.memory, 0)::bigint as memory
+       coalesce(own_cpu, sandboxes.cpu, 0)::bigint as cpu, coalesce(own_memory, sandboxes.memory, 0)::bigint as memory
 from ranked
 left join sandboxes on sandboxes.space_id = ranked.space_id and sandboxes.name = defined
 where position <= @max::int
@@ -1523,6 +1536,18 @@ where sessions.id = @id and sandbox_uid = @uid::text and sessions.ended_at is nu
                                    for no key update skip locked)
                 from turns where session_id = sessions.id and ended_at is null order by seq limit 1), true)
 returning sandbox_sleep_lease_until;
+
+-- name: BeginSandboxRestart :one
+-- As BeginSandboxSleep, but neither people nor background work keep the sandbox from it.
+-- The caller has locked the session, and found no unfinished turn.
+update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => @seconds::float8)
+where id = @id and sandbox_uid = @uid::text and sandbox_state <> 'lost'
+  and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
+returning sandbox_sleep_lease_until;
+
+-- name: SandboxReserved :one
+-- Tells whether the session's sandbox is being put to sleep or restarted.
+select coalesce(sandbox_sleep_lease_until > clock_timestamp(), false)::boolean from sessions where id = @id;
 
 -- name: EndSandboxSleep :one
 -- An answer can commit after this snapshot and still see the reservation.

@@ -2366,10 +2366,11 @@ func TestTheResourcesGoToTheSession(t *testing.T) {
 	var told []string
 	for _, event := range held {
 		if event.Type == events.SessionResources {
-			told = append(told, event.Data)
+			use, _, _ := strings.Cut(event.Data, `,"at":`)
+			told = append(told, use)
 		}
 	}
-	if !slices.Equal(told, []string{`{"cpu":{"used":0.42,"limit":2},"memory":{"used":1288490188,"limit":2147483648}}`}) {
+	if !slices.Equal(told, []string{`{"cpu":{"used":0.42,"limit":2},"memory":{"used":1288490188,"limit":2147483648}`}) {
 		t.Errorf("the session's resources events = %q", told)
 	}
 }

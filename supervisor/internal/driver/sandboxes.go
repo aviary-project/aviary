@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -243,15 +244,17 @@ func (d *Driver) letGo(ctx context.Context, sessionID uuid.UUID, seen sandbox.Sa
 }
 
 // definition returns what the sandboxes are made of that a space defines so, or if it
-// defines none of the name, those of the built-in one. It returns why a session can have
-// none. The one that it has already, by its name, goes on wherever its image is from.
+// defines none of the name, those of the built-in one, in the size of which of has its
+// own. It returns why a session can have none. The one that it has already, by its name,
+// goes on wherever its image is from.
 func (d *Driver) definition(of store.Definition, has string) (sandbox.Definition, error) {
 	if of.Image == "" {
 		builtin, found := d.config.Builtins[of.Name]
 		if !found {
 			return sandbox.Definition{}, fmt.Errorf("%w %s", errNoSandbox, of.Name)
 		}
-		of = builtin
+		of.Image = builtin.Image
+		of.Size = store.Size{CPU: cmp.Or(of.Size.CPU, builtin.Size.CPU), Memory: cmp.Or(of.Size.Memory, builtin.Size.Memory)}
 	} else if of.Name != has {
 		if err := d.config.Registries.Check(of.Image); err != nil {
 			return sandbox.Definition{}, err
@@ -269,6 +272,20 @@ func (d *Driver) madeOf(ctx context.Context, sessionID uuid.UUID) (sandbox.Defin
 	}
 	defined, err := d.definition(made.Defined, made.Name)
 	return defined, store.MadeOf{Name: made.Defined.Name, Size: store.Size(defined.Size)}, err
+}
+
+// SandboxOf returns what the session's sandbox is made of, and what it is to be the next
+// time that it restarts or wakes, or nil if its agent names none that it can have.
+func (d *Driver) SandboxOf(ctx context.Context, sessionID uuid.UUID) (store.SandboxMade, *store.MadeOf, error) {
+	made, err := d.store.SandboxMade(ctx, sessionID)
+	if err != nil {
+		return store.SandboxMade{}, nil, err
+	}
+	defined, err := d.definition(made.Defined, made.Name)
+	if err != nil {
+		return made, nil, nil
+	}
+	return made, &store.MadeOf{Name: made.Defined.Name, Size: store.Size(defined.Size)}, nil
 }
 
 // Fits returns what tells why no worker can have a sandbox of the size, if none can. That
@@ -329,7 +346,14 @@ func (d *Driver) awaken(ctx context.Context, sessionID uuid.UUID, seen sandbox.S
 	if err := d.recordSandbox(ctx, sessionID, uid, seen); err != nil {
 		return sandbox.Sandbox{}, err
 	}
-	return seen, d.endEarlier(ctx, sessionID, name)
+	booted, err := d.endEarlier(ctx, sessionID, name)
+	if err != nil {
+		return seen, err
+	}
+	if err := d.store.SetSandboxBooted(ctx, sessionID, uid, booted); err != nil {
+		slog.ErrorContext(ctx, "record when a sandbox booted", "session", sessionID, "error", err)
+	}
+	return seen, nil
 }
 
 // retemplate has a sandbox that is about to wake do so with the image and the size that
@@ -346,12 +370,9 @@ func (d *Driver) retemplate(ctx context.Context, sessionID uuid.UUID, seen sandb
 	if err != nil {
 		return err
 	}
-	template := seen.Template
 	defined, undefined := d.definition(made.Defined, made.Name)
-	if undefined == nil {
-		template = d.sandboxes.Template(defined)
-	}
-	if seen.Template != template || seen.Halfway {
+	follows := func() bool { return undefined != nil || d.sandboxes.Follows(seen, defined) }
+	if !follows() || seen.Halfway {
 		if !seen.Halfway && (seen.Unstored || made.GoesOn) {
 			return nil
 		}
@@ -363,11 +384,11 @@ func (d *Driver) retemplate(ctx context.Context, sessionID uuid.UUID, seen sandb
 			return fmt.Errorf("sandbox %s wakes from a former template: %w", seen.Name, sandbox.ErrOperating)
 		}
 		former := seen.Template
-		if seen, err = d.sandboxes.Retemplate(ctx, seen, defined); err != nil || seen.Template != template {
+		if seen, err = d.sandboxes.Retemplate(ctx, seen, defined, false); err != nil || !follows() {
 			return err
 		}
-		if former != template {
-			slog.InfoContext(ctx, "sandbox changes with its definition", "session", sessionID, "sandbox", seen.Name, "from", former, "to", template)
+		if former != seen.Template {
+			slog.InfoContext(ctx, "sandbox changes with its definition", "session", sessionID, "sandbox", seen.Name, "from", former, "to", seen.Template)
 		}
 	}
 	// Whoever makes room for it reads the size. An earlier attempt can have failed to
@@ -533,22 +554,9 @@ func (d *Driver) sleepSandbox(ctx context.Context, sessionID uuid.UUID, name, ui
 	// Nobody else can use the sandbox until this is over, so from here on it
 	// does not stand in line for the database.
 	sleep = store.Internal(sleep)
-	endSleep := func() {
-		release, done := toEnd(ctx)
-		defer done()
-		if next, err := d.store.EndSandboxSleep(release, sessionID, uid, until); err != nil {
-			slog.ErrorContext(ctx, "release sandbox sleep reservation", "sandbox", name, "error", err)
-		} else if next.State == store.TurnQueued {
-			d.Wake()
-		} else if next.State == store.TurnRunning {
-			if err := d.events.AnnounceAnswer(release, next.ID); err != nil {
-				slog.WarnContext(ctx, "check input after sleep", "turn", next.ID, "error", err)
-			}
-		}
-	}
 	seen, err := d.fallAsleep(sleep, sessionID, name, uid)
 	if err != nil || !seen.Unstored {
-		endSleep()
+		d.endSleep(ctx, sessionID, name, uid, until)
 		return err
 	}
 	go func() {
@@ -561,9 +569,24 @@ func (d *Driver) sleepSandbox(ctx context.Context, sessionID uuid.UUID, name, ui
 		if !stored {
 			slog.WarnContext(ctx, "sandbox may wake before its snapshot is stored", "session", sessionID, "sandbox", name)
 		}
-		endSleep()
+		d.endSleep(ctx, sessionID, name, uid, until)
 	}()
 	return nil
+}
+
+// endSleep gives up the reservation of the sandbox, with what waited for that.
+func (d *Driver) endSleep(ctx context.Context, sessionID uuid.UUID, name, uid string, until time.Time) {
+	release, done := toEnd(ctx)
+	defer done()
+	if next, err := d.store.EndSandboxSleep(release, sessionID, uid, until); err != nil {
+		slog.ErrorContext(ctx, "release sandbox sleep reservation", "sandbox", name, "error", err)
+	} else if next.State == store.TurnQueued {
+		d.Wake()
+	} else if next.State == store.TurnRunning {
+		if err := d.events.AnnounceAnswer(release, next.ID); err != nil {
+			slog.WarnContext(ctx, "check input after sleep", "turn", next.ID, "error", err)
+		}
+	}
 }
 
 func (d *Driver) fallAsleep(ctx context.Context, sessionID uuid.UUID, name, uid string) (sandbox.Sandbox, error) {

@@ -71,8 +71,9 @@ After a change of a sandbox's image or size, or an upgrade that brings
 another runner, a session gets the new ones the next time its sandbox wakes.
 The sandbox starts anew then. Its `/home` and the conversation stay. What the
 agent put elsewhere, such as packages that it installed, is gone. A sandbox
-that is awake stays as it is until it sleeps, and one that sleeps during a
-turn or background work until that is over.
+that is awake stays as it is until it sleeps or is
+[restarted](../use/conversations.md#restart-or-resize-the-sandbox), and one that
+sleeps during a turn or background work until that is over.
 
 Sandboxes that spaces define keep the images that they name, so keep those in
 the registry.

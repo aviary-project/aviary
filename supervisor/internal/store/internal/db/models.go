@@ -204,6 +204,9 @@ type Session struct {
 	SandboxCpu             int64
 	SandboxMemory          int64
 	SandboxWorker          string
+	SandboxBootedAt        *time.Time
+	OwnCpu                 *int64
+	OwnMemory              *int64
 	SandboxUsedUntil       *time.Time
 	SandboxSleepLeaseUntil *time.Time
 	TotalTokens            int64

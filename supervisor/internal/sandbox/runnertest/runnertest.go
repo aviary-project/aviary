@@ -82,7 +82,7 @@ func (rs *Runners) refuses(w http.ResponseWriter) bool {
 
 // Runner returns a new runner for the named sandbox.
 func (rs *Runners) Runner(sandbox string) *Runner {
-	return &Runner{runners: rs, sandbox: sandbox}
+	return &Runner{runners: rs, sandbox: sandbox, booted: time.Now()}
 }
 
 // Turn waits for the next turn given to any of the runners and returns it.
@@ -137,6 +137,7 @@ func (rs *Runners) Given() []string {
 type Runner struct {
 	runners *Runners
 	sandbox string
+	booted  time.Time
 	mu      sync.Mutex
 	// turn is the last turn given to the runner.
 	turn    *Turn

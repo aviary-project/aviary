@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::turn::Runner;
+use crate::turn::{Runner, now};
 
 /// The event that reports how much of the sandbox's CPU and memory is in use.
 pub const UPDATE: &str = "resources.update";
@@ -37,10 +37,10 @@ fn busy() -> Option<(u64, Instant)> {
 }
 
 /// Returns the resources in use: the CPUs that were busy between the two
-/// readings, of those that the sandbox has, and the memory in bytes, of what
-/// it has.
-fn used(before: Option<(u64, Instant)>, now: Option<(u64, Instant)>) -> Option<Value> {
-    let ((before, since), (now, at)) = (before?, now?);
+/// readings, of those that the sandbox has, the memory in bytes, of what it
+/// has, and the time now.
+fn used(before: Option<(u64, Instant)>, after: Option<(u64, Instant)>) -> Option<Value> {
+    let ((before, since), (after, at)) = (before?, after?);
     let seconds = at.duration_since(since).as_secs_f64();
     if seconds <= 0.0 {
         return None;
@@ -50,7 +50,7 @@ fn used(before: Option<(u64, Instant)>, now: Option<(u64, Instant)>) -> Option<V
     if second <= 0 {
         return None;
     }
-    let cpus = now.saturating_sub(before) as f64 / second as f64 / seconds;
+    let cpus = after.saturating_sub(before) as f64 / second as f64 / seconds;
     let (memory, of) = memory(&fs::read_to_string("/proc/meminfo").ok()?)?;
     Some(json!({
         "cpu": {
@@ -58,6 +58,7 @@ fn used(before: Option<(u64, Instant)>, now: Option<(u64, Instant)>) -> Option<V
             "limit": thread::available_parallelism().map_or(1, usize::from),
         },
         "memory": {"used": memory, "limit": of},
+        "at": now(),
     }))
 }
 

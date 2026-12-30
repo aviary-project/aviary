@@ -87,7 +87,9 @@ pub enum Command {
     },
     /// Tells that the turns of the session before `turn_seq` have all ended,
     /// and stops what still runs of them, as when the sandbox comes back from
-    /// a snapshot. Any Supervisor may send it: what has ended stays so.
+    /// a snapshot. Any Supervisor may send it: what has ended stays so. The
+    /// answer tells since when the runner runs, which goes on from a snapshot of
+    /// its memory.
     StopEarlier {
         session_id: NonNilUuid,
         turn_seq: i32,

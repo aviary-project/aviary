@@ -43,8 +43,9 @@ since are lost. Background work that ran in the sandbox ends with the same
 `stop_reason`, also while no turn ran.
 
 Have the agent do less at once, or give it a
-[larger sandbox](../use/agents.md#sandboxes). To notice such crashes,
-watch
+[larger sandbox](../use/agents.md#sandboxes). An editor can also
+[resize](../use/conversations.md#restart-or-resize-the-sandbox) that of their own
+session alone. To notice such crashes, watch
 [`aviary_sandboxes_crashed_total`](../reference/metrics.md#turns).
 
 The nodes of the workers need a kernel that reports

@@ -132,7 +132,7 @@ func TestRetemplate(t *testing.T) {
 				} else {
 					api.cutBefore = at
 				}
-				seen, err := c.Retemplate(ctx, look(t, c, id), defined)
+				seen, err := c.Retemplate(ctx, look(t, c, id), defined, false)
 				if err != nil {
 					if at == 0 {
 						t.Fatalf("%s: %v", what, err)
@@ -142,7 +142,7 @@ func TestRetemplate(t *testing.T) {
 					if between.Template != former.Template(opencode) && between.Template != want && !between.Halfway {
 						t.Errorf("%s, cut at %d: left with %q", what, at, between.Template)
 					}
-					if seen, err = c.Retemplate(ctx, between, defined); err != nil {
+					if seen, err = c.Retemplate(ctx, between, defined, false); err != nil {
 						t.Errorf("%s, cut at %d: again: %v", what, at, err)
 					}
 				}
@@ -159,6 +159,71 @@ func TestRetemplate(t *testing.T) {
 	}
 }
 
+// A sandbox that is to boot anew never gets the template that its memory fits, however
+// often it is asked to and whatever has changed.
+func TestBootsAnew(t *testing.T) {
+	c, api := served(t)
+	if err := c.CreateAtespace(ctx, space); err != nil {
+		t.Fatal(err)
+	}
+	session := uuid.New()
+	if _, err := c.Create(ctx, Request{Session: session, Atespace: space, Definition: opencode}); err != nil {
+		t.Fatal(err)
+	}
+	id := ID(space, session)
+	boots := func(when string, defined Definition) string {
+		t.Helper()
+		seen, err := c.Retemplate(ctx, look(t, c, id), defined, true)
+		if err != nil || !c.Follows(seen, defined) || api.templates[seen.Template].GetMetadata().GetUid() == remembers(api.actors["session-"+session.String()]) {
+			t.Errorf("%s: %+v, %v, want a template of %+v that its memory does not fit", when, seen, err, defined)
+		}
+		return seen.Template
+	}
+	runs := func() {
+		t.Helper()
+		if _, err := c.Resume(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Suspend(ctx, id, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	boots("before it ever ran", opencode)
+	runs()
+	first := boots("as it was defined", opencode)
+	if again := boots("before it woke", opencode); again != first {
+		t.Errorf("asked again before it woke, it goes from %s to %s", first, again)
+	}
+	runs()
+	// One that was left halfway goes on from its memory, whichever of the two that fits.
+	seen := look(t, c, id)
+	if _, err := c.update(ctx, api.actors["session-"+session.String()], seen.Template, true); err != nil {
+		t.Fatal(err)
+	}
+	if on, err := c.Retemplate(ctx, look(t, c, id), opencode, false); err != nil || on.Halfway || on.Template != first {
+		t.Errorf("halfway in %s: %+v, %v, want it there again", first, on, err)
+	}
+	if back := boots("once more", opencode); back == first {
+		t.Errorf("it stays in %s", back)
+	}
+	runs()
+	larger := opencode
+	larger.Size.Memory *= 2
+	boots("in another size", larger)
+	// Its memory of before does not come back as it is defined as then again.
+	if back, err := c.Retemplate(ctx, look(t, c, id), opencode, false); err != nil || !c.Follows(back, opencode) ||
+		api.templates[back.Template].GetMetadata().GetUid() == remembers(api.actors["session-"+session.String()]) {
+		t.Errorf("back in its size before it woke: %+v, %v, want the template that its memory does not fit", back, err)
+	}
+	boots("in another size again", larger)
+	runs()
+	c, _ = c.changed(larger, changes["the runner"])
+	boots("with another runner", larger)
+	if seen := look(t, c, id); c.Follows(seen, opencode) {
+		t.Errorf("%s is a template of the former size too", seen.Template)
+	}
+}
+
 // Nobody can wake a sandbox on the bridge.
 func TestBridge(t *testing.T) {
 	former, api := served(t)
@@ -172,7 +237,7 @@ func TestBridge(t *testing.T) {
 	// Another client is about to delete the bridge as well.
 	api.remove = status.Error(codes.Aborted, "another operation is in progress for this template")
 	c, _ := former.changed(opencode, changes["the runner"])
-	if _, err := c.Retemplate(ctx, look(t, former, ID(space, session)), opencode); !errors.Is(err, ErrOperating) {
+	if _, err := c.Retemplate(ctx, look(t, former, ID(space, session)), opencode, false); !errors.Is(err, ErrOperating) {
 		t.Fatal("on the bridge that another client deletes:", err)
 	}
 	seen := look(t, former, ID(space, session))
@@ -200,7 +265,7 @@ func TestFormerTemplateStays(t *testing.T) {
 		}
 		seen := look(t, former, ID(space, session))
 		c, _ := former.changed(named, changes["the runner"])
-		moved, err := c.Retemplate(ctx, seen, named)
+		moved, err := c.Retemplate(ctx, seen, named, false)
 		if err != nil || seen.Halfway || moved.Halfway || moved.Template != c.Template(named) {
 			t.Errorf("%s: from %+v to %+v, %v", name, seen, moved, err)
 		}
@@ -237,23 +302,23 @@ func TestRetemplateLeavesAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Retemplate(ctx, awake, opencode); !errors.Is(err, ErrOperating) {
+	if _, err := c.Retemplate(ctx, awake, opencode, false); !errors.Is(err, ErrOperating) {
 		t.Errorf("awake: %v, want ErrOperating", err)
 	}
 	if _, err := c.Suspend(ctx, id, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Retemplate(ctx, asleep, opencode); !errors.Is(err, ErrOperating) || look(t, c, id).Template != had {
+	if _, err := c.Retemplate(ctx, asleep, opencode, false); !errors.Is(err, ErrOperating) || look(t, c, id).Template != had {
 		t.Errorf("asleep again: %v, want ErrOperating", err)
 	}
 	another := look(t, c, id)
 	another.UID = uuid.NewString()
-	if _, err := c.Retemplate(ctx, another, opencode); !errors.Is(err, ErrOperating) || look(t, c, id).Template != had {
+	if _, err := c.Retemplate(ctx, another, opencode, false); !errors.Is(err, ErrOperating) || look(t, c, id).Template != had {
 		t.Errorf("another of the same name: %v, want ErrOperating", err)
 	}
 	kept := proto.CloneOf(api.templates[had])
 	api.templates[had].Containers[0].VolumeMounts[0].MountPath = "/somewhere/else"
-	if seen, err := c.Retemplate(ctx, look(t, c, id), opencode); err != nil || seen.Template != had {
+	if seen, err := c.Retemplate(ctx, look(t, c, id), opencode, false); err != nil || seen.Template != had {
 		t.Errorf("with another home: %q, %v, want it to stay with %s", seen.Template, err, had)
 	}
 	if len(api.templates) != 2 {
@@ -261,15 +326,15 @@ func TestRetemplateLeavesAlone(t *testing.T) {
 	}
 	api.templates[had] = kept
 	api.elsewhere = true
-	if seen, err := c.Retemplate(ctx, look(t, c, id), opencode); err != nil || seen.Template != had || seen.Halfway {
+	if seen, err := c.Retemplate(ctx, look(t, c, id), opencode, false); err != nil || seen.Template != had || seen.Halfway {
 		t.Errorf("with snapshots elsewhere: %+v, %v, want it to stay with %s", seen, err, had)
 	}
 	api.actors["session-"+session.String()].WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{nowhere: "true"}}
-	if seen, err := c.Retemplate(ctx, look(t, c, id), opencode); err != nil || seen.Template != had || seen.Halfway {
+	if seen, err := c.Retemplate(ctx, look(t, c, id), opencode, false); err != nil || seen.Template != had || seen.Halfway {
 		t.Errorf("after it was given up on: %+v, %v, want it to stay with %s and wake", seen, err, had)
 	}
 	api.actors["session-"+session.String()].WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{nowhere: "true"}}
-	if seen, err := c.Retemplate(ctx, look(t, c, id), Definition{}); err != nil || seen.Template != had || seen.Halfway {
+	if seen, err := c.Retemplate(ctx, look(t, c, id), Definition{}, false); err != nil || seen.Template != had || seen.Halfway {
 		t.Errorf("once it is no longer defined: %+v, %v, want it to stay with %s and wake", seen, err, had)
 	}
 }

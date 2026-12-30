@@ -19,7 +19,7 @@ import {
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { changedBy, changes, editsIn } from "../../shell/roles.ts";
 import { CopyButton } from "../../ui/CopyButton.tsx";
-import { Field, TextInput } from "../../ui/Field.tsx";
+import { Field } from "../../ui/Field.tsx";
 import { Find } from "../../ui/Find.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { byName, finds } from "../../ui/lists.ts";
@@ -47,6 +47,7 @@ import {
   wrongImage,
   wrongLimit,
 } from "./sandboxes.ts";
+import { SizeFields } from "./SizeFields.tsx";
 
 // Whose a sandbox is, or its image, for a line of a list.
 const madeOf = ({ builtin, image }: Sandbox) =>
@@ -320,26 +321,13 @@ function SandboxForm({ read }: { read?: Versioned<Sandbox> }) {
               }
             />
           )}
-          <div className={styles.size}>
-            <Field name="CPU" wrong={tried ? wrong.cpu : undefined}>
-              <TextInput
-                inputMode="decimal"
-                aria-invalid={(tried && !!wrong.cpu) || undefined}
-                placeholder="2"
-                value={cpu}
-                onChange={({ currentTarget }) => setCpu(currentTarget.value)}
-              />
-            </Field>
-            <Field name="Memory (GiB)" wrong={tried ? wrong.memory : undefined}>
-              <TextInput
-                inputMode="decimal"
-                aria-invalid={(tried && !!wrong.memory) || undefined}
-                placeholder="4"
-                value={memory}
-                onChange={({ currentTarget }) => setMemory(currentTarget.value)}
-              />
-            </Field>
-          </div>
+          <SizeFields
+            cpu={cpu}
+            memory={memory}
+            onCpu={setCpu}
+            onMemory={setMemory}
+            wrong={tried ? wrong : {}}
+          />
           {was && <Facts users={users} at={was.updated_at!} />}
         </>
       )}

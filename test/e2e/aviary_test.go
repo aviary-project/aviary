@@ -69,6 +69,7 @@ func TestAviary(t *testing.T) {
 		run("a sandbox wakes from the object storage", stored)
 		run("a session gets another size and goes on", resized)
 		run("a session goes on once its image is right", putRight)
+		run("a session restarts its sandbox with more memory", restarts)
 		run("a session's workspace is read and changed", workspace)
 		run("a Space makes and deletes a space", spacesFollowDeclarations)
 		each("%s agent draws surfaces and waits on one", func(t *testing.T, harness string) { surfaces(t, harness, 0) })
@@ -627,6 +628,50 @@ func putRight(t *testing.T) {
 	content := unique("content")
 	if read := c.run("run printf " + content + " > note.txt; cat note.txt"); !strings.Contains(read.said(), content) {
 		t.Errorf("the session does not write its files with the right image: said %q", read.said())
+	}
+}
+
+// The owner of a session gives it more memory than its agent does, and restarts the sandbox
+// to have it at once. The conversation and the files of its home go on, and what ran in the
+// background ends. It boots anew also where nothing about it has changed.
+func restarts(t *testing.T) {
+	c := talk(t, agentOf(t, harnesses[0]))
+	content := unique("content")
+	written := "run printf " + content + " > note.txt; touch /tmp/note"
+	c.run(written)
+	works := declared(t, c.session) == "2"
+	if works {
+		c.run("terminal until test -e over; do sleep 0.2; done")
+	}
+	ask := func(method, path, body string) v1.SessionSandbox {
+		t.Helper()
+		var sandbox v1.SessionSandbox
+		if status := request(t, method, "/v1/sessions/"+c.session+"/sandbox"+path, body, &sandbox); status != http.StatusOK || sandbox.Current == nil || sandbox.BootedAt == nil {
+			t.Fatalf("%s %s: status %d, %+v", method, path, status, sandbox)
+		}
+		return sandbox
+	}
+	was := ask("GET", "", "")
+	ask("PUT", "", `{"resources": {"limits": {"memory": "1536Mi"}}}`)
+	is := ask("POST", "/restart", "")
+	if size := is.Current.Resources.Limits; size.Memory != "1536Mi" || size.CPU != was.Current.Resources.Limits.CPU || !is.BootedAt.After(*was.BootedAt) {
+		t.Errorf("the sandbox restarted as %+v at %s, and was %+v since %s", size, is.BootedAt, was.Current.Resources.Limits, was.BootedAt)
+	}
+	if again := ask("POST", "/restart", ""); *again.Current != *is.Current || !again.BootedAt.After(*is.BootedAt) {
+		t.Errorf("restarted once more, the sandbox is %+v since %s, and was %+v since %s", again.Current, again.BootedAt, is.Current, is.BootedAt)
+	}
+	if session := sessionOf(t, c.session); session.Sandbox != "awake" || session.Background != nil {
+		t.Errorf("after its restart the sandbox is %s, and in the background goes on %+v", session.Sandbox, session.Background)
+	}
+	if ended := workOf(t, c.session, true).Work; works && (len(ended) != 1 || ended[0].StopReason != "restarted") {
+		t.Errorf("the background work of before = %+v, want it ended by the restart", ended)
+	}
+	if recalled := c.run("recall"); !strings.Contains(recalled.said(), written) {
+		t.Errorf("the session does not recall its turn from before the restart: said %q", recalled.said())
+	}
+	read := c.run("run cat note.txt; test -e /tmp/note || echo anew; grep MemTotal /proc/meminfo").said()
+	if !strings.Contains(read, content) || !strings.Contains(read, "anew") || !strings.Contains(read, "1572864 kB") {
+		t.Errorf("in its sandbox the session reads %q, want %s, a new boot and 1536Mi of memory", read, content)
 	}
 }
 

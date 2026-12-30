@@ -75,7 +75,7 @@ func TestSubstrateRestore(t *testing.T) {
 			template.SnapshotConfig.PreferredFidelity = ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES
 		},
 	} {
-		template, err := c.template(restored[kind])
+		template, err := c.template(restored[kind], false)
 		check(err)
 		change(template)
 		_, err = c.control.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: template})

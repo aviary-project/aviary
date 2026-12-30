@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
+
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store/storetest"
@@ -28,8 +30,9 @@ var all = []string{"members", "secret_stores", "model_providers", "mcp_servers",
 
 // A Space says which kinds of what its space holds can also be changed by hand. The
 // others are changed only by resources: also nothing that a request gives is
-// checked, but what is there is. What was made by hand before stays, and the Space
-// names what a resource could declare of it.
+// checked, but what is there is, and no session gets another size than its agent's
+// sandbox. What was made by hand before stays, and the Space names what a resource could
+// declare of it.
 func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 	t.Parallel()
 	i, client := declaring(t)
@@ -40,6 +43,13 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 		t.Errorf("a Space that says nothing has %v changed by hand, want all", got)
 	}
 	agent := s.agent(`"space": "team-a"`)
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	sent := tell(t, remote, saying("", "hello"))
+	turn := s.service.TurnWith(t, string(sent.ID))
+	turn.Tell("started", started)
+	turn.Tell("finished", finished)
+	eventually(t, "the turn ends", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
+	sandbox := "/v1/sessions/" + sent.ContextID + "/sandbox"
 	var bot v1.Key
 	for _, name := range []string{"ci", "bot"} {
 		if status := s.request("PUT", "/v1/spaces/team-a/keys/"+name, `{"role": "user"}`, &bot); status != http.StatusCreated {
@@ -57,6 +67,7 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 		{"POST", in + "model-providers/check", models},
 		{"PUT", in + "mcp-servers/web", `{"transport": "stdio", "command": "uvx"}`},
 		{"PUT", in + "sandboxes/more", sandboxOf(opencodeImage, "2", "4Gi")},
+		{"PUT", sandbox, `{"resources": {"limits": {"memory": "6Gi"}}}`},
 		{"POST", in + "mcp-servers/check", `{"transport": "http", "url": "https://tools.example.com/mcp"}`},
 		{"PUT", in + "secret-stores/vault", `{"vault": {"address": "https://vault.example.com", "path": "a", "token": {"value": "a"}}}`},
 		{"PUT", in + "keys/more", `{"role": "user"}`},
@@ -71,6 +82,7 @@ func TestOnlyResourcesChangeSomeKinds(t *testing.T) {
 		{"PUT", "/v1" + agent, `{"sandbox": "opencode", "provider": "models", "model": "another"}`},
 		{"PUT", in + "members/groups/leads", asRole("editor")},
 		{"POST", in + "model-providers/models/check", ""},
+		{"POST", sandbox + "/restart", ""},
 		// No resource declares a key, and one can always be revoked.
 		{"DELETE", in + "keys/ci", ""},
 	} {

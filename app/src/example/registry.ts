@@ -17,7 +17,7 @@ import {
 } from "../client/api.ts";
 import { stopped } from "./a2a.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
-import { tell } from "./events.ts";
+import { happened, tell } from "./events.ts";
 import {
   agents,
   builtins,
@@ -260,8 +260,15 @@ export const register: Handler = (url, init) => {
     return found instanceof Response ? found : Response.json(found);
   }
   if (locked) return locked;
-  const told = (event: string, data: object) =>
-    kind.ofSpace ? tell(space, "space", of) : tell(space, event, data);
+  const told = (event: string, data: object) => {
+    if (kind.ofSpace) return tell(space, "space", of);
+    tell(space, event, data);
+    // Its sessions follow their agents, with the servers and the sandboxes of those.
+    if (listed === "model_providers") return;
+    for (const session of sessions)
+      if (session.space === space && !session.ended_at)
+        happened(session.id, "session", session);
+  };
   if (method === "PUT") {
     if (had && conditions.get("if-none-match") === "*") {
       return refused(412, "exists", "there is one of the name already");

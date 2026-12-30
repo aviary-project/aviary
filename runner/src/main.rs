@@ -30,6 +30,7 @@ use axum::routing::{get, post, put};
 use axum::serve::IncomingStream;
 use axum::{Json, Router};
 use futures::Stream;
+use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -183,6 +184,7 @@ async fn control(State(runner): State<Arc<Runner>>, body: Bytes) -> Result<Respo
     Ok(match runner.control(command)? {
         Outcome::Status(status) => Json(status).into_response(),
         Outcome::Accepted => StatusCode::NO_CONTENT.into_response(),
+        Outcome::Since(at) => Json(json!({"booted_at": at})).into_response(),
         Outcome::Events(events) => stream(events).into_response(),
     })
 }

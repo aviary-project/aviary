@@ -103,7 +103,7 @@ func (d *Driver) prepare(ctx context.Context, r *run, runner *sandbox.Runner, ge
 		if errors.As(err, &refusal) {
 			switch refusal.Reason {
 			case sandbox.Busy:
-				if err := d.endEarlier(ctx, r.turn.SessionID, r.turn.Sandbox); err != nil {
+				if _, err := d.endEarlier(ctx, r.turn.SessionID, r.turn.Sandbox); err != nil {
 					return nil, err
 				}
 			case sandbox.StaleTurn, sandbox.StaleControl, sandbox.InputConflict:
@@ -153,11 +153,12 @@ func (d *Driver) activate(ctx context.Context, r *run, runner *sandbox.Runner, g
 }
 
 // endEarlier has the runner stop what it still runs of the session's turns that
-// have ended: see awaken. The harness then has as long to stop as for any stop.
-func (d *Driver) endEarlier(ctx context.Context, sessionID uuid.UUID, name string) error {
+// have ended: see awaken. The harness then has as long to stop as for any stop. It
+// returns when the sandbox booted.
+func (d *Driver) endEarlier(ctx context.Context, sessionID uuid.UUID, name string) (time.Time, error) {
 	next, err := d.store.FirstUnfinished(ctx, sessionID)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	return d.sandboxes.Runner(name).StopEarlier(ctx, sessionID, next, d.config.CancelGrace/2)
 }

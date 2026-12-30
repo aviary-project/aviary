@@ -113,14 +113,16 @@ func TestWorkerRoomForDifferentSandboxes(t *testing.T) {
 
 // A turn whose sandbox finds no room lets those of smaller sandboxes go ahead, and
 // puts none to sleep until that makes enough room. So does one whose harness is smaller
-// by now, but whose sandbox has to wake as it was.
+// by now, but whose sandbox has to wake as it was, and one whose session has a larger size
+// of its own.
 func TestNoRoomForALargeSandbox(t *testing.T) {
 	t.Parallel()
-	t.Run("of a large harness", func(t *testing.T) { noRoomForALargeSandbox(t, false) })
-	t.Run("that has to stay large", func(t *testing.T) { noRoomForALargeSandbox(t, true) })
+	t.Run("of a large harness", func(t *testing.T) { noRoomForALargeSandbox(t, false, false) })
+	t.Run("that has to stay large", func(t *testing.T) { noRoomForALargeSandbox(t, true, false) })
+	t.Run("of the session's own size", func(t *testing.T) { noRoomForALargeSandbox(t, false, true) })
 }
 
-func noRoomForALargeSandbox(t *testing.T, stays bool) {
+func noRoomForALargeSandbox(t *testing.T, stays, own bool) {
 	t.Parallel()
 	i := install(t, func(c *Config) { c.Sweep = Sweep })
 	smaller, larger := i.sized()
@@ -129,9 +131,18 @@ func noRoomForALargeSandbox(t *testing.T, stays bool) {
 	send := func(agent store.Agent, session uuid.UUID) store.Turn {
 		return i.send(d, &store.Session{ID: session, AgentID: agent.ID, Owner: store.Admin.ID}, "hello")
 	}
-	asleep := i.awakeAndIdle(d, larger)
+	of := larger
+	if own {
+		of = smaller
+	}
+	asleep := i.awakeAndIdle(d, of)
 	if err := d.suspend(ctx, asleep.ID, asleep.Sandbox, asleep.SandboxUID); err != nil {
 		t.Fatal(err)
+	}
+	if own {
+		if err := i.store.ResizeSession(ctx, asleep.ID, store.Size(large)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if stays {
 		storetest.Exec(t, i.database, `insert into session_receivers (session_id, turn_id, stream_id, harness_id, busy)
@@ -148,7 +159,7 @@ func noRoomForALargeSandbox(t *testing.T, stays bool) {
 	d.dispatch(ctx)
 	works := i.given(busy)
 
-	without, next := send(larger, asleep.ID), send(smaller, uuid.Nil)
+	without, next := send(of, asleep.ID), send(smaller, uuid.Nil)
 	d.dispatch(ctx)
 	if state := i.turn(without.ID).State; state != store.TurnQueued {
 		t.Fatal("the turn without room is", state)
@@ -312,6 +323,19 @@ func TestWhoMayWaitForALargeSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("for one that can be waiting for a large one", asked.SessionID, false)
+	// That one has no room either while a Supervisor looks for some.
+	var place uuid.UUID
+	i.eventually("the large one is being placed", func() bool {
+		next, err := i.store.NextTurns(ctx, 1, 0)
+		if err == nil && len(next) == 1 {
+			place, err = i.store.ReserveWorkerPlace(ctx, next[0].Sender, next[0].SessionID, &next[0], 0, time.Minute)
+		}
+		return err == nil && place != uuid.Nil
+	})
+	check("for one that can be waiting for a large one, which is being placed", asked.SessionID, false)
+	if err := i.store.ReleaseWorkerPlace(ctx, place); err != nil {
+		t.Fatal(err)
+	}
 	i.service.Pool(large, large)
 	check("for a large one that has another worker", toLarge, true)
 	check("for one that waits for that", asked.SessionID, true)

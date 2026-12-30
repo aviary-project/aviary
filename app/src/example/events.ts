@@ -20,11 +20,16 @@ export function resetEvents() {
   numbered = 0;
 }
 
-// How much of a sandbox's CPU and memory is in use, as a turn tells it.
-export const inUse = {
+// How much of a sandbox's CPU and memory is in use, as a turn that runs tells it, or
+// told it at its end.
+export const inUse = (
+  { last_turn: last }: Session,
+  at = last?.ended_at ?? new Date().toISOString(),
+) => ({
   cpu: { used: 0.42, limit: 2 },
   memory: { used: 1_288_490_188, limit: 2 * 1024 ** 3 },
-};
+  at,
+});
 
 // Keeps since when the session waits for an answer, for as long as it does.
 export function timed(session: Session, at = new Date().toISOString()) {
@@ -83,7 +88,7 @@ export function follow(
       }
       // A sandbox that is awake has told how much of it is in use.
       if (session.sandbox === "awake" && !session.ended_at) {
-        tell("resources", inUse);
+        tell("resources", inUse(session));
       }
       streams.add(tell);
       signal?.addEventListener("abort", () => {
