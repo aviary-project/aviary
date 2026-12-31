@@ -22,17 +22,17 @@ func TestURIs(t *testing.T) {
 		}
 	}
 	for _, wrong := range []string{
-		"https://aviary.io/default/model/https:api.example.com:443/key",
+		"https://aviary-project.dev/default/model/https:api.example.com:443/key",
 		"ate-secret://other.example.com/default/model/https:api.example.com:443/key",
-		"ate-secret://aviary.io/tenant/model/https:api.example.com:443/key",
-		"ate-secret://aviary.io/default/model/key",
-		"ate-secret://aviary.io/default/model//key",
-		"ate-secret://aviary.io/default/model/https:api.example.com:443",
-		"ate-secret://aviary.io/default/model/https:api.example.com:443/headers/",
-		"ate-secret://aviary.io/default/model/https:api.example.com:443/key/more",
-		"ate-secret://aviary.io/default/model/https:api.example.com:443/headers/x-a/b",
-		"ate-secret://aviary.io/default/model/headers/x-team",
-		"ate-secret://aviary.io/default/mcp-server/http:model.example.com:8000/headers/authorization",
+		"ate-secret://aviary-project.dev/tenant/model/https:api.example.com:443/key",
+		"ate-secret://aviary-project.dev/default/model/key",
+		"ate-secret://aviary-project.dev/default/model//key",
+		"ate-secret://aviary-project.dev/default/model/https:api.example.com:443",
+		"ate-secret://aviary-project.dev/default/model/https:api.example.com:443/headers/",
+		"ate-secret://aviary-project.dev/default/model/https:api.example.com:443/key/more",
+		"ate-secret://aviary-project.dev/default/model/https:api.example.com:443/headers/x-a/b",
+		"ate-secret://aviary-project.dev/default/model/headers/x-team",
+		"ate-secret://aviary-project.dev/default/mcp-server/http:model.example.com:8000/headers/authorization",
 	} {
 		if got, err := parse(wrong); err == nil {
 			t.Errorf("parse(%q) = %+v, want an error", wrong, got)

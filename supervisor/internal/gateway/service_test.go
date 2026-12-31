@@ -275,7 +275,7 @@ func TestFetchSecret(t *testing.T) {
 		"without TLS":             {ModelKey(sandbox.Host{Name: "api.example.com", Port: 443}), codes.PermissionDenied},
 		"a header that it lacks":  {ModelHeader(at, "x-none"), codes.NotFound},
 		"what is no value's URI":  {"ate-secret://k8s.io/default/secrets/x", codes.NotFound},
-		"an MCP server's headers": {"ate-secret://aviary.io/default/mcp-server/https:mcp.example.com:443/headers/authorization", codes.NotFound},
+		"an MCP server's headers": {"ate-secret://aviary-project.dev/default/mcp-server/https:mcp.example.com:443/headers/authorization", codes.NotFound},
 	} {
 		if value, err := in.fetch(test.uri); status.Code(err) != test.code || value != "" {
 			t.Errorf("%s: %q, %v, want %s", name, value, err, test.code)

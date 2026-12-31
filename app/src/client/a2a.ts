@@ -26,8 +26,7 @@ import { ended, type TurnEvent } from "./turn.ts";
 
 // The extension with which an agent tells a turn as the server records it:
 // what it thinks and does, beside what it says.
-const ACTIVITY =
-  "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md";
+const ACTIVITY = "https://aviary-project.dev/reference/extensions/activity/v1";
 
 // The extension with which a client answers what an agent asks a person:
 // here, which of a request's options the person chose.
@@ -36,8 +35,7 @@ const STRUCTURED_INPUT =
 
 // The extension with which a message takes the place of an earlier one of its
 // session, and of all after that.
-const EDIT =
-  "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/edit/v1.md";
+const EDIT = "https://aviary-project.dev/reference/extensions/edit/v1";
 
 // The media type of a part that carries A2UI messages.
 const A2UI = "application/a2ui+json";

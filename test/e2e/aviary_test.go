@@ -1459,9 +1459,9 @@ func resource(namespace, kind, name string, spec map[string]any) (dynamic.Resour
 	if kind == "Sandbox" {
 		plural = "sandboxes"
 	}
-	of := resources.Resource(schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: plural}).Namespace(namespace)
+	of := resources.Resource(schema.GroupVersionResource{Group: "aviary-project.dev", Version: "v1alpha1", Resource: plural}).Namespace(namespace)
 	_, err := of.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "aviary.io/v1alpha1", "kind": kind, "metadata": map[string]any{"name": name}, "spec": spec,
+		"apiVersion": "aviary-project.dev/v1alpha1", "kind": kind, "metadata": map[string]any{"name": name}, "spec": spec,
 	}}, metav1.CreateOptions{})
 	return of, err
 }
@@ -1535,7 +1535,7 @@ func spacesFollowDeclarations(t *testing.T) {
 		t.Errorf("DELETE of the declared agent: status %d, want 409", status)
 	}
 	// People change by hand only what the Space leaves to them.
-	spaces := resources.Resource(schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: "spaces"}).Namespace(name)
+	spaces := resources.Resource(schema.GroupVersionResource{Group: "aviary-project.dev", Version: "v1alpha1", Resource: "spaces"}).Namespace(name)
 	for editable, refused := range map[string]bool{`["agents"]`: true, `["Agent"]`: false} {
 		if _, err := spaces.Patch(ctx, "space", types.MergePatchType, []byte(`{"spec": {"editable": `+editable+`}}`), metav1.PatchOptions{}); apierrors.IsInvalid(err) != refused {
 			t.Fatalf("a Space with editable %s: %v, want it refused: %t", editable, err, refused)

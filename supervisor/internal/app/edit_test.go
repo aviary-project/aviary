@@ -15,7 +15,7 @@ import (
 )
 
 // edit is the URI of Aviary's edit extension.
-const edit = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/edit/v1.md"
+const edit = "https://aviary-project.dev/reference/extensions/edit/v1"
 
 // editing returns a message in place of those of the tasks from replaces up to latest.
 func editing(context string, replaces, latest a2a.TaskID, text string) *a2a.Message {

@@ -124,7 +124,7 @@ func TestDeclaredSpaces(t *testing.T) {
 // A client that names an extension of A2A as the Supervisor does not is not understood, and
 // is not told.
 func TestExtensions(t *testing.T) {
-	const at = `https://github\.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/([a-z]+/v[0-9]+)\.md`
+	const at = `https://aviary-project\.dev/reference/extensions/([a-z]+/v[0-9]+)`
 	served := found(t, filepath.Join(supervisor, "api"), ".go", regexp.MustCompile(`"`+at+`"`))
 	same(t, "extension", served, found(t, filepath.Join(reference, "extensions"), ".md", regexp.MustCompile("URI \\| `"+at+"`")))
 	if used := found(t, "../../app/src/client", "/a2a.ts", regexp.MustCompile(`"`+at+`"`)); !slices.Equal(used, served) {

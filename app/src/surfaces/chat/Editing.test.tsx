@@ -11,8 +11,7 @@ import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
 import { hold, open, sidebar } from "../../testing.tsx";
 
-const EDIT =
-  "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/edit/v1.md";
+const EDIT = "https://aviary-project.dev/reference/extensions/edit/v1";
 
 const named = (title: string) => sessions.find((one) => one.title === title)!;
 const of = (session: string, seq: number) => turns.get(session)![seq - 1]!;

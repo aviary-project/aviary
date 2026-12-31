@@ -33,7 +33,7 @@ job=$("${k[@]}" get deployment aviary-supervisor -o json |
     {apiVersion:"batch/v1",kind:"Job",metadata:{generateName:"restore-"},
     spec:{backoffLimit:0,activeDeadlineSeconds:600,template:{
         metadata:{labels:$template.metadata.labels},
-        spec:{restartPolicy:"Never",readinessGates:[{conditionType:"aviary.io/restore-test"}],
+        spec:{restartPolicy:"Never",readinessGates:[{conditionType:"aviary-project.dev/restore-test"}],
         serviceAccountName:$spec.serviceAccountName,automountServiceAccountToken:false,
         securityContext:$spec.securityContext,
         containers:[{

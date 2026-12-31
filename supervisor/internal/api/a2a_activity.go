@@ -19,7 +19,7 @@ import (
 // thinks, the tools that it calls and its plan. The task of a turn has the
 // turn's record in its metadata, and the events of a stream have the turn's
 // events in theirs, each under the extension's URI.
-const activityExtension = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md"
+const activityExtension = "https://aviary-project.dev/reference/extensions/activity/v1"
 
 // activitySupport is how an agent's card declares the extension.
 var activitySupport = a2a.AgentExtension{

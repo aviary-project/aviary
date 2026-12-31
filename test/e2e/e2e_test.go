@@ -380,10 +380,10 @@ func change(t *testing.T, agent string, with func(*v1.Agent)) {
 
 // activity is the URI of the extension with which an agent tells a turn as
 // Aviary records it.
-const activity = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md"
+const activity = "https://aviary-project.dev/reference/extensions/activity/v1"
 
 // editing is the URI of Aviary's edit extension.
-const editing = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/edit/v1.md"
+const editing = "https://aviary-project.dev/reference/extensions/edit/v1"
 
 // extending sends requests that ask for the activity extension, with the
 // token, or as the administrator if there is none.

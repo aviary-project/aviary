@@ -76,7 +76,7 @@ patches:
         path: /spec/template/spec/containers/0/args/-
         value: --ingress-allowed-spiffe-ids=AVIARY_VALUE_ingressAllowedSpiffeIds
 
-  # The Supervisors are the egress gateway's credential provider aviary.io.
+  # The Supervisors are the egress gateway's credential provider aviary-project.dev.
   - target: {kind: Deployment, name: atenet-egress}
     patch: |-
       - op: test
@@ -84,7 +84,7 @@ patches:
         value: ext-proc
       - op: add
         path: /spec/template/spec/containers/1/args/-
-        value: --credential-provider-name=aviary.io
+        value: --credential-provider-name=aviary-project.dev
       - op: add
         path: /spec/template/spec/containers/1/args/-
         value: --credential-provider-address=AVIARY_VALUE_credentialProviderAddress

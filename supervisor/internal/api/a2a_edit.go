@@ -12,7 +12,7 @@ import (
 // The edit extension has a message take the place of an earlier one of its context and of
 // what came after that. The message's metadata names their tasks, under the extension's
 // URI: the first in replaces, and the last in latest.
-const editExtension = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/edit/v1.md"
+const editExtension = "https://aviary-project.dev/reference/extensions/edit/v1"
 
 // editSupport is how an agent's card declares the extension.
 var editSupport = a2a.AgentExtension{

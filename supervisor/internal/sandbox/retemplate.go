@@ -14,7 +14,7 @@ import (
 )
 
 // nowhere is a label that no pool of workers has. A sandbox that selects it is Halfway.
-const nowhere = "aviary.io/nowhere"
+const nowhere = "aviary-project.dev/nowhere"
 
 // ErrRefused means that Substrate does not let the sandbox go to the template, however
 // often it is asked.

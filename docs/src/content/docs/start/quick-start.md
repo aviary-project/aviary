@@ -21,7 +21,7 @@ use the sandbox `opencode` in place of `codex` below.
 ## Install Aviary
 
 ```bash
-git clone https://github.com/baleian/aviary
+git clone https://github.com/aviary-project/aviary
 ```
 
 ```bash
