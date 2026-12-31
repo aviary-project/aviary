@@ -12,13 +12,13 @@ cluster of your own. Aviary has been tested only on a local cluster: see
 
 ## The chart
 
-`make chart` packages the chart as `.out/aviary-<version>.tgz`. It builds
+`make chart` packages the chart as `.out/aviary-0.0.0.tgz`. It builds
 part of the chart from the Substrate release's manifests, which it
 downloads and checks against a pinned checksum: Substrate's control plane,
 its CRDs and its database setup script. Install the package with your values:
 
 ```bash
-helm upgrade --install aviary .out/aviary-0.1.0.tgz --namespace aviary-system --create-namespace \
+helm upgrade --install aviary .out/aviary-0.0.0.tgz --namespace aviary-system --create-namespace \
   --values my-values.yaml --wait --timeout 10m
 ```
 

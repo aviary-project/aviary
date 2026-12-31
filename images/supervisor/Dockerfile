@@ -12,9 +12,12 @@ COPY api api
 COPY supervisor supervisor
 
 FROM source AS build
+# The release that this is.
+ARG VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath -o /aviary-supervisor ./supervisor
+    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X aviary/supervisor/internal/app.version=$VERSION" \
+        -o /aviary-supervisor ./supervisor
 
 # The build context project is the repository.
 FROM source AS notices
@@ -28,7 +31,7 @@ FROM go AS kubectl-ate
 WORKDIR /src
 COPY --from=substrate . .
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -mod=vendor -trimpath -o /kubectl-ate ./cmd/kubectl-ate
+    CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags "-s -w" -o /kubectl-ate ./cmd/kubectl-ate
 RUN --mount=type=bind,from=project,source=images/licenses,target=/gather \
     sh /gather/go.sh ./cmd/kubectl-ate /src/vendor /licenses/kubectl-ate && \
     cp LICENSE /licenses/kubectl-ate/

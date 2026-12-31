@@ -136,6 +136,9 @@ type ports struct {
 	api, gateway, metrics net.Listener
 }
 
+// version is the release that the Supervisor is of, which the build of one sets.
+var version = "dev"
+
 // Main runs the Supervisor with the command-line arguments until SIGINT or
 // SIGTERM, and exits with status 1 if it fails.
 func Main() {
@@ -172,8 +175,13 @@ func containerMemory() {
 // "state-metrics", it instead serves the state metrics of the installation
 // until ctx is done, and with "master-key" it makes the installation's master key
 // unless there is one. With "substrate-keys" and the keys that Substrate needs, as
-// makeSubstrateKeys takes them, it makes those that there are not.
+// makeSubstrateKeys takes them, it makes those that there are not. With "--version", it tells
+// which release this is.
 func Run(ctx context.Context, args []string) error {
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Println("aviary-supervisor version " + version)
+		return nil
+	}
 	if len(args) == 1 && args[0] == "master-key" {
 		return createMasterKey(ctx)
 	}
@@ -203,7 +211,7 @@ func Run(ctx context.Context, args []string) error {
 			return serveState(ctx, stop, database)
 		})
 	}
-	return errors.New("usage: aviary-supervisor [migrate [<version>] | state-metrics | master-key | substrate-keys <namespace>/<name>=<type>...]")
+	return errors.New("usage: aviary-supervisor [--version | migrate [<version>] | state-metrics | master-key | substrate-keys <namespace>/<name>=<type>...]")
 }
 
 // serveState serves the state metrics, which need only the database.
@@ -540,7 +548,7 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	workers.Go(func() { registry.Run(ctx) })
 	workers.Go(func() { reconciler.Run(ctx) })
 	slog.Info("listening", "api", on.api.Addr().String(), "gateway", on.gateway.Addr().String(),
-		"metrics", on.metrics.Addr().String())
+		"metrics", on.metrics.Addr().String(), "version", version)
 
 	var err error
 	select {

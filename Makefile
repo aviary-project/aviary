@@ -22,6 +22,10 @@ SUBSTRATE_REPO ?= https://github.com/agent-substrate/substrate
 # sandboxes run in from it.
 STORAGE_GOOGLEAPIS_COM ?= https://storage.googleapis.com
 
+# The release that is built, such as v0.1.0, which the programs and the chart tell.
+VERSION ?= dev
+export VERSION
+
 CLUSTER ?= aviary
 KIND_CONFIG ?= hack/kind/cluster.yaml
 # A directory on this machine where the local cluster keeps its volumes, so
@@ -85,7 +89,7 @@ HOST_ARCH := $(patsubst x86_64,amd64,$(patsubst aarch64,arm64,$(shell uname -m))
 # DEB_DEBIAN_ORG for http://deb.debian.org and DL_CDN_ALPINELINUX_ORG for
 # https://dl-cdn.alpinelinux.org. The build context project is the repository, from which
 # an image takes the licenses that go with it.
-BUILD := docker build --build-context project=. $(addprefix --build-arg ,DOCKER_IO GCR_IO GHCR_IO GOPROXY NPM_CONFIG_REGISTRY CRATES_IO DEB_DEBIAN_ORG DL_CDN_ALPINELINUX_ORG)
+BUILD := docker build --build-context project=. $(addprefix --build-arg ,DOCKER_IO GCR_IO GHCR_IO GOPROXY NPM_CONFIG_REGISTRY CRATES_IO DEB_DEBIAN_ORG DL_CDN_ALPINELINUX_ORG VERSION)
 # With CRATES_IO, Cargo takes crates.io packages from that registry. It runs
 # in runner/, whose rust-toolchain.toml names the toolchain.
 CARGO := cargo$(if $(CRATES_IO), --config 'source.crates-io.replace-with="mirror"' --config 'source.mirror.registry="$(CRATES_IO)"')
@@ -260,7 +264,8 @@ $(CHART)/files/substrate-setup.sql: $(SUBSTRATE_OUT)/source/go.mod
 # Builds the aviary command for this machine as .out/aviary. Copied onto the
 # PATH as kubectl-aviary, it is also kubectl aviary.
 cli:
-	$(call GO,--env CGO_ENABLED=0 --env GOOS=$(HOST_OS) --env GOARCH=$(HOST_ARCH)) build -trimpath -o .out/aviary ./cli
+	$(call GO,--env CGO_ENABLED=0 --env GOOS=$(HOST_OS) --env GOARCH=$(HOST_ARCH)) build -trimpath \
+		-ldflags '-s -w -X aviary/cli/internal/cmd.version=$(VERSION)' -o .out/aviary ./cli
 	@echo "Built .out/aviary"
 
 # Packs the aviary command, for this machine or for HOST_OS and HOST_ARCH, with the
@@ -353,7 +358,7 @@ app-image:
 # Packages the chart, with Substrate, as .out/aviary-<version>.tgz.
 chart: $(CHART_SUBSTRATE)
 	cp LICENSE NOTICE $(CHART)
-	helm package $(CHART) --destination .out
+	helm package $(CHART) --destination .out $(if $(filter v%,$(VERSION)),--version $(VERSION:v%=%) --app-version $(VERSION))
 
 # Makes the local cluster, unless it exists. The nodes answer ARP for the
 # addresses they route, which gVisor needs on kind, pull the images of a
