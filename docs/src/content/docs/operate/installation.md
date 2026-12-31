@@ -10,10 +10,31 @@ cluster on your machine; this page describes what the chart needs in a cluster
 of your own. Aviary has been tested only on a local cluster: see
 [Limitations](../start/overview.md#limitations).
 
+## What the cluster needs
+
+- **Kubernetes 1.37 or later**, for its pod certificates and cluster trust
+  bundles. Substrate issues certificates to its components and the Supervisors
+  as the former, and publishes its authorities as the latter.
+- **Room.** Without values, the pods request about 3 CPUs and 3 GiB of memory,
+  and their volumes 40 GiB of the default storage class.
+- **Trusted nodes.** `atelet` runs as root on every node, and the workers run
+  the sandboxes in gVisor as root with added capabilities.
+- **Memory pressure (PSI)** in the kernel of the workers' nodes, so that a
+  sandbox that runs out of memory
+  [ends without its neighbors](./troubleshooting.md#turns-fail-with-out_of_memory).
+- **Network policies** that the cluster's network plugin enforces: the
+  chart and Substrate restrict what reaches their parts with them.
+- **The service account token issuer**, in `substrate.kubernetesIssuer`.
+  Substrate's API checks the Supervisors' tokens against it. On EKS, it is
+  the cluster's OpenID Connect issuer.
+- **The gVisor releases.** `atelet` downloads them from the public bucket
+  `gs://gvisor`, or from the object storage: see
+  [Mirrors](./mirrors.md#the-releases-of-gvisor).
+
 ## The chart
 
-Install a [version](https://github.com/aviary-project/aviary/releases) with your
-values:
+With Helm 4, install a [version](https://github.com/aviary-project/aviary/releases)
+with your values:
 
 ```bash
 helm upgrade --install aviary oci://ghcr.io/aviary-project/charts/aviary --version <version> \
@@ -37,8 +58,8 @@ before applying any must skip that check for the resources that use them.
 The chart refuses unknown values, so a misspelled key does not go
 unnoticed. [Configuration](../reference/configuration.md) lists them all.
 
-An installation begins without a [space](./spaces.md) for agents. Create one,
-or declare it:
+An installation begins without a [space](./spaces.md) for agents. Declare one, or
+create it with the [`aviary` command](../reference/cli.md):
 
 ```bash
 aviary spaces create default
@@ -58,25 +79,6 @@ aviary spaces create default
 
 The chart's PostgreSQL and Valkey are for evaluation: they use fixed
 passwords, guarded only by network policies. Use your own for anything else.
-
-## What the cluster needs
-
-- **Kubernetes 1.37 or later**, for its pod certificates and cluster trust
-  bundles. Substrate issues certificates to its components and the Supervisors
-  as the former, and publishes its authorities as the latter.
-- **Trusted nodes.** `atelet` runs as root on every node, and the workers run
-  the sandboxes in gVisor as root with added capabilities.
-- **Memory pressure (PSI)** in the kernel of the workers' nodes, so that a
-  sandbox that runs out of memory
-  [ends without its neighbors](./troubleshooting.md#turns-fail-with-out_of_memory).
-- **Network policies** that the cluster's network plugin enforces: the
-  chart and Substrate restrict what reaches their parts with them.
-- **The service account token issuer**, in `substrate.kubernetesIssuer`.
-  Substrate's API checks the Supervisors' tokens against it. On EKS, it is
-  the cluster's OpenID Connect issuer.
-- **The gVisor releases.** `atelet` downloads them from the public bucket
-  `gs://gvisor`, or from the object storage: see
-  [Mirrors](./mirrors.md#the-releases-of-gvisor).
 
 ## Values to start from
 
@@ -178,7 +180,8 @@ The [secrets](../reference/api/registry.md#values) that the API takes, such as
 provider keys, are stored encrypted. The chart creates the Secret
 `aviary-encryption` in the release's namespace with a random key in the entry
 `k1`, unless it exists. **Back it up with the database: without it, the stored
-secrets cannot be read.** To use a Secret of yours, name it in
+secrets cannot be read.** Before you install the chart with a database that has
+been in use, put the Secret back. To use a Secret of yours, name it in
 `encryption.secret`. Each of its entries is a key, 32 random bytes in base64, as
 `openssl rand -base64 32` makes one.
 
@@ -202,10 +205,11 @@ harness, see [Harness images](./harness-images.md).
 
 ## The app
 
-The app is a web UI for agents and conversations. Each release has its manifest:
+The app is a web UI for agents and conversations. Install that of the chart's
+version:
 
 ```bash
-kubectl apply --filename https://github.com/aviary-project/aviary/releases/latest/download/aviary-app.yaml
+kubectl apply --filename https://github.com/aviary-project/aviary/releases/download/v<version>/aviary-app.yaml
 ```
 
 The Service `aviary-app` in `aviary-system` serves it, and passes requests under
@@ -225,3 +229,35 @@ you open the API to others, have them [sign in](./sign-in.md) with your identity
 provider, or put something in front of it that authenticates them, such as an
 API gateway that adds the key. Set `supervisor.url` to the address at which
 clients reach the API, which the agents' cards name.
+
+## Remove Aviary
+
+Remove the workers first, and wait until they are gone. They store what their
+sandboxes have, for which they need the rest of the installation. Then remove that,
+and the [app](#the-app) with `kubectl delete` and its manifest:
+
+```bash
+kubectl --namespace aviary-runtime delete workerpools.ate.dev --all
+kubectl --namespace aviary-runtime wait pods --all --for delete --timeout 10m
+kubectl delete sandboxconfigs.ate.dev --all
+helm uninstall aviary --namespace aviary-system --wait
+```
+
+The volumes, the Secrets with the keys and the definitions of the resources stay.
+With them, another installation in the namespace goes on where this one stopped.
+To delete these too, with all conversations, begin with the
+[declared spaces](./spaces.md#deleting-a-space), and end with:
+
+```bash
+kubectl delete namespace aviary-system
+kubectl get crds --output name | grep -E '\.(aviary-project|ate)\.dev$' | xargs kubectl delete
+```
+
+If `helm uninstall` came first, the workers wait for an hour, and the SandboxConfig
+stays. This ends that, but loses what the sandboxes had not stored:
+
+```bash
+kubectl --namespace aviary-runtime delete pods --all --force
+kubectl label namespace aviary-runtime removed=true  # Kubernetes then looks at it again.
+kubectl patch sandboxconfigs.ate.dev gvisor-default --type merge --patch '{"metadata": {"finalizers": null}}'
+```

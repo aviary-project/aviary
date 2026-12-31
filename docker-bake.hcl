@@ -75,7 +75,7 @@ function "description" {
 # sources of what is in the images are.
 function "labels" {
   params = [image]
-  result = REGISTRY == "" ? {} : {
+  result = REGISTRY == "" ? {} : merge({
     "org.opencontainers.image.title"       = "aviary-${image}"
     "org.opencontainers.image.description" = description(image)
     "org.opencontainers.image.url"         = "https://github.com/aviary-project/aviary"
@@ -83,9 +83,8 @@ function "labels" {
     "org.opencontainers.image.version"     = VERSION
     "org.opencontainers.image.revision"    = REVISION
     "org.opencontainers.image.created"     = CREATED
-    "org.opencontainers.image.licenses"    = "Apache-2.0"
     "dev.aviary-project.sources"           = "${REGISTRY}/aviary-sources:${VERSION}"
-  }
+  }, image == "sources" ? {} : { "org.opencontainers.image.licenses" = "Apache-2.0" })
 }
 
 # What the images have in common: _<name> has it for each.

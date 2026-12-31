@@ -34,7 +34,7 @@ version may change, and [Releasing](./releasing.md) how one is published.
   candidate's commit becomes `v0.2.0`, and the branch `release-0.2` starts
   there.
 - **Patch versions**, such as `v0.2.1`, are tagged on that branch. A fix goes
-  into `main` first, and from there to the branch with `git cherry-pick -x`.
+  into `main` first, and [from there to the branch](./releasing.md#patch-a-version).
   Only the latest minor version gets patches.
 
 A tag never moves. If a release has a fault, a patch follows.

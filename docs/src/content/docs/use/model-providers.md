@@ -73,12 +73,13 @@ from the next request.
 ## A model on the local machine
 
 The sandboxes of a kind cluster reach a model server on your machine once Aviary
-has the address that Docker gives containers for it:
+has the address that Docker gives containers for it. `helm list --namespace aviary-system`
+shows the version that you have, without which Helm would install the latest one:
 
 ```bash
 address=$(docker run --rm --add-host host:host-gateway alpine getent ahostsv4 host | awk 'NR == 1 { print $1 }')
-helm upgrade aviary oci://ghcr.io/aviary-project/charts/aviary --namespace aviary-system \
-  --reuse-values --set egress.localhost=$address --wait
+helm upgrade aviary oci://ghcr.io/aviary-project/charts/aviary --version <version> \
+  --namespace aviary-system --reuse-values --set egress.localhost=$address --wait
 ```
 
 Then register the server at its usual address:

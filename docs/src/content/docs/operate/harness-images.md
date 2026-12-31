@@ -163,7 +163,7 @@ Environment variables that start with `AVIARY_` are reserved for Aviary.
    `examples/claude-code` are examples.
 
    ```dockerfile
-   FROM ghcr.io/aviary-project/aviary-harness-base:v0.1.0
+   FROM ghcr.io/aviary-project/aviary-harness-base:v<version>
    USER root
    RUN npm install --global my-harness-acp
    COPY --chmod=755 my-harness-aviary /usr/local/bin/my-harness-aviary
@@ -187,8 +187,15 @@ push it to a registry of yours:
 
 ```bash
 docker buildx build --push --tag registry.example.com/opencode:1 \
-  --build-context aviary-harness-base:dev=docker-image://ghcr.io/aviary-project/aviary-harness-base:v0.1.0 \
-  https://github.com/aviary-project/aviary.git#v0.1.0:examples/opencode
+  --build-context aviary-harness-base:dev=docker-image://ghcr.io/aviary-project/aviary-harness-base:v<version> \
+  https://github.com/aviary-project/aviary.git#v<version>:examples/opencode
+```
+
+Then define its sandbox by the digest that this prints:
+
+```bash
+aviary sandboxes create opencode --cpu 2 --memory 2Gi \
+  --image registry.example.com/opencode@sha256:…
 ```
 
 In a checkout, this builds it and installs it beside Codex in the

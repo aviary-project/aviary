@@ -31,5 +31,7 @@ done < images.yaml
 
 chart=$(echo aviary-*.tgz)
 version=${chart#aviary-}
+# Helm puts the time of the file into what it pushes, whose digest would be another each time.
+touch --date "$(git log -1 --format=%cI)" "$chart"
 digest=$(helm push "$chart" "oci://$registry/charts" 2>&1 | tee /dev/stderr | sed -n 's/^Digest: //p')
 published "$registry/charts/aviary:${version%.tgz}" "$digest"

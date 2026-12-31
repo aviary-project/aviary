@@ -40,7 +40,8 @@ mirrors:
 
 `files/images.yaml` in the chart's package lists the images. Name the mirrors
 even if containerd on your nodes has them: Substrate pulls the images of the
-sandboxes itself.
+sandboxes itself. The manifest of the [app](./installation.md#the-app) names its
+image, so change it there.
 
 ## The releases of gVisor
 

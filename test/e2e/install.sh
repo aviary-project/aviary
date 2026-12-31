@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Does with a release what the quick start has people do: installs the package of its chart,
-# without any value, has a conversation with an agent through its command, and opens its app:
+# without any value, has a conversation with an agent through its command, and opens its app.
+# Then it removes the installation as operate/installation.md does:
 #
 #     install.sh <package of the chart> <archive of the command> <manifest of the app>
 #
@@ -37,4 +38,9 @@ kubectl --namespace aviary-system rollout status deployment/aviary-app --timeout
 served=/api/v1/namespaces/aviary-system/services/aviary-app:http/proxy
 kubectl get --raw $served/ | grep '<title>Aviary</title>'
 kubectl get --raw $served/v1/auth | grep '"issuers"'
-echo "$version is installed, and the agent and the app answer."
+
+kubectl --namespace aviary-runtime delete workerpools.ate.dev --all
+kubectl --namespace aviary-runtime wait pods --all --for delete --timeout 10m
+kubectl delete sandboxconfigs.ate.dev --all
+helm uninstall aviary --namespace aviary-system --wait
+echo "$version was installed, the agent and the app answered, and it is gone."

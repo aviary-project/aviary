@@ -2,6 +2,8 @@ apiVersion: v2
 name: aviary
 description: Aviary runs AI agents on Kubernetes, each conversation in a sandbox of its own on Agent Substrate, and lets clients talk to them over A2A.
 type: application
+# For its pod certificates and cluster trust bundles.
+kubeVersion: ">=1.37.0-0"
 home: https://aviary-project.dev
 sources: [https://github.com/aviary-project/aviary]
 # make chart sets both to the release that it packages.

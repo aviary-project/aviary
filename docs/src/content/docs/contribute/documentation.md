@@ -13,7 +13,7 @@ make docs       # build the site into docs/dist
 
 https://aviary-project.dev has the pages of the latest version. A change on
 `main` gets there with the next version, or as a
-[correction](./releasing.md#correct-the-documentation).
+[correction](./releasing.md#patch-a-version).
 
 ## Pages
 

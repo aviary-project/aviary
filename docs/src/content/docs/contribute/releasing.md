@@ -1,6 +1,6 @@
 ---
 title: Releasing
-description: How maintainers rehearse, publish and try out a release.
+description: How maintainers publish a version, try it out, patch it and correct its documentation.
 ---
 
 Pushing a tag makes a release. The
@@ -11,10 +11,20 @@ waits: nothing is published until a maintainer approves.
 [Changes and releases](./workflow.md#releases) says which commit gets which
 version.
 
-## Rehearse
+## Before the first candidate
 
-On a branch, the workflow makes and tests everything, and stops there. Run it
-on `main` before you tag a version:
+Update the images that the Dockerfiles and the chart's `files/images.yaml` name by
+digest, since security updates come with them. This prints the digest of one:
+
+```bash
+docker buildx imagetools inspect node:26-trixie-slim --format '{{.Manifest.Digest}}'
+```
+
+Keep the major version of PostgreSQL: the next one does not read the data of an
+installation.
+
+If the way to make a release has changed, try it without a tag. On a branch, the
+workflow makes and tests everything, and stops there:
 
 ```bash
 gh workflow run release.yml --ref main
@@ -32,22 +42,28 @@ gh workflow run release.yml --ref main
 
 2. Wait until the run stops at `publish`, and edit the notes of the
    [draft](https://github.com/aviary-project/aviary/releases). Begin with what
-   people have to do when they upgrade.
+   people have to do when they upgrade, which the pull requests have under
+   "Upgrade notes".
 3. Choose **Review deployments** in the run, and approve. The images get their
    tags, the chart is pushed, and the release becomes public. Unless it is a
    candidate, its documentation replaces that at https://aviary-project.dev.
 
-If a job fails for a reason outside Aviary, run the failed jobs again. If
-Aviary is at fault, fix it on `main` and tag the next candidate.
+A run can fail for these reasons:
 
-GitHub makes the package of a new image private, and the run fails, since it
-pulls the images without an account. Make the package public in its settings,
-and run the failed jobs again.
+- **A test that passes the next time.** Open an issue for it, and run the failed
+  jobs again.
+- **A fault in Aviary.** Fix it on `main` and tag the next candidate, or the next
+  patch if the tag was not of a candidate. A tag never moves.
+- **A private package.** GitHub makes that of a new image or chart private, and the
+  run pulls them without an account. Make it public in its settings, and run the
+  failed jobs again.
+- **The documentation alone.** Publish it by hand:
+  `gh workflow run docs.yml --ref v0.2.0`.
+
+If you find a fault once the release is public, say so at the top of its notes, and
+publish a patch.
 
 ## From a candidate to a version
-
-Before the first candidate, update the base images, which the Dockerfiles name
-by digest. Security updates come with them.
 
 The tests use a mock model server and a new installation. Try the rest with
 the candidate:
@@ -69,14 +85,45 @@ git branch release-0.2 v0.2.0-rc.1
 git push origin release-0.2 v0.2.0
 ```
 
-A patch needs no candidate: `git tag v0.2.1 origin/release-0.2`.
+## Patch a version
 
-## Correct the documentation
+Fix it on `main` first. Then bring the commit to the branch of the version, in a
+pull request, since the notes list those:
 
-A mistake in the documentation of the latest version needs no patch. Correct it
-on `main`, bring the commit to the branch of the version with
-`git cherry-pick -x`, and publish the pages of the branch:
+```bash
+git fetch origin
+git switch --create fix/session-title-0.2 origin/release-0.2
+git cherry-pick -x <commit>
+git push --set-upstream origin fix/session-title-0.2
+gh pr create --base release-0.2
+```
+
+Once it is merged, tag the branch. A patch needs no candidate:
+
+```bash
+git fetch origin
+git tag v0.2.1 origin/release-0.2
+git push origin v0.2.1
+```
+
+A mistake in the documentation needs no patch. Bring its correction to the branch in
+the same way, and publish the pages of the branch:
 
 ```bash
 gh workflow run docs.yml --ref release-0.2
 ```
+
+## What GitHub has to have
+
+These settings are not in the repository:
+
+- The environment `release`, with the maintainers as required reviewers, who may
+  approve their own runs. Without it, the workflow drafts nothing.
+- GitHub Pages, with GitHub Actions as its source and the domain
+  `aviary-project.dev`, and the environment `github-pages`, to which the tags `v*`
+  and the branches `release-*` may deploy.
+- Immutable releases, so that a public release and its tag stay as they are, but
+  for the notes.
+- Rules for `main` and `release-*`: changes come in pull requests, and their check
+  `ok` has passed.
+- In the organization, that members may make packages public.

@@ -78,6 +78,8 @@ behind this, and follows a message from a client to the sandbox and back.
 
 ## Quick start
 
+With Docker, [kind](https://kind.sigs.k8s.io) 0.33 or later, `kubectl` and Helm 4:
+
 ```sh
 kind create cluster
 helm install aviary oci://ghcr.io/aviary-project/charts/aviary \

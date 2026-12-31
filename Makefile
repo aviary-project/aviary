@@ -224,6 +224,7 @@ test-chart: $(CHART_SUBSTRATE)
 	$(RENDER) --set objectStorage.files.location=s3://files/ --set objectStorage.files.region=ap-northeast-2 \
 		--set objectStorage.files.accessKeyId=AKIA1111 --set objectStorage.files.secretAccessKey=another \
 		> .out/chart/files.yaml
+	! $(RENDER) --kube-version 1.36 > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.files.location=gs://files/ > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.files.location=s3://files/ --set objectStorage.files.accessKeyId=AKIA1111 > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.store.volume.accessMode=ReadOnlyMany > /dev/null 2>&1
