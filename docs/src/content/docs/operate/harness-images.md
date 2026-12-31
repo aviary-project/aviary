@@ -7,7 +7,7 @@ A harness is the agent program, such as Codex or OpenCode, that runs a
 session's turns. A harness image packages one harness, and
 [sandboxes](../use/agents.md#sandboxes) name the images that agents can use.
 This page is for building an image for a harness that Aviary has no image of,
-such as [Claude Code](#claude-code).
+such as [OpenCode](#opencode) or [Claude Code](#claude-code).
 
 ## How a session runs the image
 
@@ -157,9 +157,9 @@ Environment variables that start with `AVIARY_` are reserved for Aviary.
 ## Add a harness
 
 1. **Build the image** from `images/harness-base`, which has Node.js,
-   Python, Git, `npx`, `uvx` and the user `agent`. Install the harness and
-   its ACP adapter, and a script that starts it with the model of the
-   environment. `images/harness-codex`, `images/harness-opencode` and
+   Python, Git, `npx`, `uvx`, `jq`, `rg` and the user `agent`. Install the
+   harness and its ACP adapter, and a script that starts it with the model of
+   the environment. `images/harness-codex`, `examples/opencode` and
    `examples/claude-code` are examples.
 
    ```dockerfile
@@ -173,34 +173,40 @@ Environment variables that start with `AVIARY_` are reserved for Aviary.
    ```
 
 2. **Test it without a cluster.** `make test-harness HARNESSES=<name>`
-   builds `images/harness-<name>` and runs the harness tests on it against
+   builds `examples/<name>` and runs the harness tests on it against
    the mock model server. Add the name to `HARNESSES` in the `Makefile` to
    build and test it with the others.
 3. **Use it.** Push the image, and define a
    [sandbox](../use/agents.md#sandboxes) with its address, or add it to
    `sandbox.builtins` in the chart's values for every space, by digest.
 
-## Claude Code
+## OpenCode
 
-Claude Code is not open source, so Aviary publishes no image with it. Build
-one for your organization from `examples/claude-code`:
+OpenCode works with a model provider that serves Chat Completions. Build its
+image from `examples/opencode`:
 
 ```bash
 make build
 ```
 
 ```bash
-docker build --tag registry.example.com/claude-code:1 examples/claude-code
+docker build --tag registry.example.com/opencode:1 examples/opencode
 ```
+
+For the [local cluster](../contribute/development.md#the-local-cluster), this
+builds and installs it beside Codex:
+
+```bash
+make images deploy HARNESSES="codex opencode"
+```
+
+## Claude Code
+
+Claude Code is not open source, so Aviary publishes no image with it. Build
+one for your organization from `examples/claude-code`, as you would
+[OpenCode's](#opencode).
 
 [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance)
 apply to the image and its use. Keep it in a registry of your organization,
 and read their conditions before you offer Claude Code to anyone outside it.
 Its agents need a model provider that serves Anthropic's Messages API.
-
-For the [local cluster](../contribute/development.md#the-local-cluster), this
-builds and installs it with the other harnesses:
-
-```bash
-make images deploy HARNESSES="codex opencode claude-code"
-```

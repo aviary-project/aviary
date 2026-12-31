@@ -4,8 +4,10 @@
 FROM aviary-harness-base:dev
 USER root
 ARG NPM_CONFIG_REGISTRY
+COPY package.json package-lock.json .npmrc /usr/local/lib/harness/
 RUN --mount=type=cache,target=/root/.npm \
-    npm install --global @agentclientprotocol/claude-agent-acp@0.120.1
+    cd /usr/local/lib/harness && npm ci && \
+    ln -s "$PWD/node_modules/.bin/claude-agent-acp" /usr/local/bin/
 # Every session starts in bypassPermissions mode, in which Claude Code acts
 # without asking, except for what only a person can answer, such as approving
 # a plan. WebFetch does not check a host with api.anthropic.com first: the

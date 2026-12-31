@@ -16,7 +16,8 @@ has three nodes and uses about 8 GiB of memory with a few conversations.
 You also need a model: an endpoint with OpenAI's Responses API and its key,
 such as OpenAI's own, an AI gateway, or a model server on your machine such as
 [Ollama](https://ollama.com). For an endpoint that has only Chat Completions,
-use the sandbox `opencode` in place of `codex` below.
+install [OpenCode](../operate/harness-images.md#opencode) too, and use its
+sandbox `opencode` in place of `codex` below.
 
 ## Install Aviary
 

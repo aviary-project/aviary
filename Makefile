@@ -69,10 +69,10 @@ RUNNER_IMAGE := aviary-runner:dev
 # The A2UI agent SDK, bundled for the runner.
 RUNNER_A2UI := runner/a2ui/dist/a2ui.js
 HARNESS_BASE_IMAGE := aviary-harness-base:dev
-# The harnesses whose images make builds, as aviary-harness-<name>:dev: those of a
-# release, in images/harness-<name>, and for the tests also the example of one whose image
-# we may not publish, in examples/<name>.
-HARNESSES ?= codex opencode$(if $(E2E)$(filter test-harness,$(MAKECMDGOALS)), claude-code)
+# The harnesses whose images make builds, as aviary-harness-<name>:dev: that of a
+# release, in images/harness-<name>, and for the tests also the examples, in
+# examples/<name>.
+HARNESSES ?= codex$(if $(E2E)$(filter test-harness,$(MAKECMDGOALS)), opencode claude-code)
 HARNESS_IMAGES := $(addprefix aviary-harness-,$(addsuffix :dev,$(HARNESSES)))
 # The system and architecture of this machine, for which make cli builds.
 HOST_OS := $(shell uname -s | tr '[:upper:]' '[:lower:]')

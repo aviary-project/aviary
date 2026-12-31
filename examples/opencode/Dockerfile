@@ -1,11 +1,13 @@
+# An image that runs OpenCode. See "OpenCode" in
+# docs/src/content/docs/operate/harness-images.md.
 FROM aviary-harness-base:dev
 USER root
-RUN apt-get update && \
-    apt-get install --yes --no-install-recommends ripgrep && \
-    rm -rf /var/lib/apt/lists/*
 ARG NPM_CONFIG_REGISTRY
+COPY package.json package-lock.json .npmrc /usr/local/lib/harness/
+# OpenCode's install script puts the program itself where a launcher in Node.js is.
 RUN --mount=type=cache,target=/root/.npm \
-    npm install --global opencode-ai@1.19.5
+    cd /usr/local/lib/harness && npm ci --ignore-scripts=false && \
+    ln -s "$PWD/node_modules/.bin/opencode" /usr/local/bin/
 # The configuration allows what OpenCode would otherwise ask about: files
 # outside the workspace, secret files such as .env, and the same tool call
 # repeated again and again. So the agent acts without asking.
