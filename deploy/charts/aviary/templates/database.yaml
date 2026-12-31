@@ -175,7 +175,7 @@ spec:
         - podSelector:
             matchExpressions:
               - {key: app.kubernetes.io/name, operator: In, values: [aviary]}
-              - {key: app.kubernetes.io/component, operator: In, values: [supervisor, state-metrics]}
+              - {key: app.kubernetes.io/component, operator: In, values: [supervisor, state-metrics, removal]}
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: ate-system

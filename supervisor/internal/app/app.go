@@ -350,9 +350,6 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 	if err != nil {
 		return err
 	}
-	if err := checkKeys(ctx, st, keys); err != nil {
-		return err
-	}
 	// The hosts of the endpoints that may get the users' tokens.
 	if encoded := os.Getenv(userTokenHosts); encoded != "" {
 		if making.tokenHosts, err = hostsOf(userTokenHosts, encoded); err != nil {
@@ -395,17 +392,28 @@ func encryption() (*secret.Keys, error) {
 }
 
 // checkKeys returns an error if the database knows another key by the name of one of the keys,
-// which would open none of the secrets that are there.
+// which would open none of the secrets that are there. Otherwise, the database knows the
+// current key from then on.
 func checkKeys(ctx context.Context, st *store.Store, keys *secret.Keys) error {
+	check := func() error {
+		proofs, err := st.EncryptionKeys(ctx)
+		if err != nil {
+			return fmt.Errorf("read what the encryption keys sealed: %w", err)
+		}
+		return keys.Check(proofs)
+	}
+	if err := check(); err != nil {
+		return err
+	}
 	name, proof, err := keys.Proof()
 	if err != nil {
 		return err
 	}
-	proofs, err := st.NoteEncryptionKey(ctx, name, proof)
-	if err != nil {
-		return fmt.Errorf("read what the encryption keys sealed: %w", err)
+	if err := st.NoteEncryptionKey(ctx, name, proof); err != nil {
+		return fmt.Errorf("note the encryption key: %w", err)
 	}
-	return keys.Check(proofs)
+	// Another Supervisor may have noted another key of the name first.
+	return check()
 }
 
 // signIn reads how callers sign in: the identity providers whose tokens the
@@ -512,6 +520,9 @@ type sandboxes interface {
 // who calls it, and making how spaces are made. keys seal and open secrets.
 func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *store.Store, ev *events.Streams, sandboxes sandboxes, config driver.Config,
 	address string, secured *tls.Config, callers api.Callers, making spaceSettings, keys *secret.Keys, reach *http.Client) error {
+	if err := checkKeys(ctx, st, keys); err != nil {
+		return err
+	}
 	m := metrics.New(st.SandboxNames)
 	m.DatabaseWait(st.DatabaseWait)
 	m.Workers(sandboxes.Workers)

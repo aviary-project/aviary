@@ -174,8 +174,10 @@ func TestWhatWasRead(t *testing.T) {
 			t.Errorf("the secret without the key was read %d times in %s", times, time.Since(began))
 		}
 		open("beside a key that is not there", "token", "two")
+		change(map[string]string{"token": "two", "added": "a\nb"})
+		open("as the key is added with a value that no header can have", "added", "")
 		change(map[string]string{"token": "two", "added": "three"})
-		open("as the key is added", "added", "three")
+		open("as the value is corrected", "added", "three")
 
 		strictly := func(why string) {
 			t.Helper()

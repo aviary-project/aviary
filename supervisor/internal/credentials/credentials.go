@@ -284,13 +284,20 @@ func (r reading) holds(key string) bool {
 }
 
 // refuses reports whether what has the secret answered that it has nothing under
-// the key, or nothing for the Supervisors.
+// the key that a header can have, or nothing for the Supervisors.
 func (r reading) refuses(key string) bool {
 	if r.err != nil {
 		return errors.As(r.err, &refusal{})
 	}
-	_, found := r.values[key]
-	return key != "" && !found
+	_, usable := inHeader(r.values[key])
+	return key != "" && !usable
+}
+
+// inHeader returns the value as a header has it, and whether one can.
+func inHeader(value string) (string, bool) {
+	// What is written into a file often ends its last line.
+	value = strings.TrimSpace(value)
+	return value, value != "" && httpguts.ValidHeaderFieldValue(value)
 }
 
 // value returns the value under the key of the secret, which is called of, for a
@@ -304,9 +311,8 @@ func (o *Opener) value(ctx context.Context, at source, of, key string) (string, 
 	if !found {
 		return "", fmt.Errorf("%s has no key %s", of, key)
 	}
-	// What is written into a file often ends its last line.
-	value = strings.TrimSpace(value)
-	if value == "" || !httpguts.ValidHeaderFieldValue(value) {
+	value, usable := inHeader(value)
+	if !usable {
 		return "", fmt.Errorf("the key %s of %s is not the value of an HTTP header", key, of)
 	}
 	return value, nil

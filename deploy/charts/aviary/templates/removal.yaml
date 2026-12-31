@@ -1,5 +1,5 @@
-# Removes the workers before helm uninstall removes the rest at once. They store what their
-# sandboxes have as they end, for which they need Substrate.
+# Removes the workers before helm uninstall removes the rest at once. What their sandboxes have
+# is stored as they end, which takes the Supervisors, Substrate and the store.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -69,12 +69,16 @@ subjects:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: aviary-removal
+  # A Job's template cannot change, so another image needs a new Job where Helm does not
+  # apply the chart.
+  name: aviary-removal-{{ printf "%s %s" .Chart.Version (include "aviary.supervisor" .) | sha256sum | trunc 8 }}
   labels:
     {{- include "aviary.labels" (list $ "removal") | nindent 4 }}
   annotations:
     helm.sh/hook: pre-delete
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    # One that is left after a failure could remove the workers of a later installation.
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
+    helm.sh/hook-output-log-policy: hook-failed
 spec:
   template:
     metadata:
@@ -89,6 +93,14 @@ spec:
         - name: removal
           image: {{ include "aviary.supervisor" . }}
           args: [remove-workers, aviary-runtime/aviary, gvisor-default]
+          env:
+            # An installation that lacks the Secret has never worked, and can be removed, too.
+            - name: AVIARY_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "aviary.databaseSecret" . }}
+                  key: aviary
+                  optional: true
           resources:
             requests: {cpu: 10m, memory: 32Mi}
             limits: {memory: 128Mi}

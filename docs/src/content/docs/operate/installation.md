@@ -239,14 +239,15 @@ clients reach the API, which the agents' cards name.
 helm uninstall aviary --namespace aviary-system --wait
 ```
 
-This first has the workers store what their sandboxes have, and removes nothing else
-until they are done. If that takes longer than `--timeout`, 5 minutes by default, run
-it again. `kubectl delete` with its manifest removes the [app](#the-app).
+This first has the Supervisors store what the sandboxes have, and removes nothing else
+until that is done. If it takes longer than `--timeout`, 5 minutes by default, run it
+again. `kubectl delete` with its manifest removes the [app](#the-app).
 
 If another tool than Helm applied the chart, or the cluster cannot pull Aviary's
 images, do the first part yourself: delete the WorkerPool `aviary` in
-`aviary-runtime`, wait until no pods are left there, and delete the SandboxConfig
-`gvisor-default`. Then remove the rest, in Helm with `--no-hooks`.
+`aviary-runtime`, wait until no pods are left there and a minute more for the last
+snapshots, and delete the SandboxConfig `gvisor-default`. Then remove the rest, in
+Helm with `--no-hooks`. That also ends a `helm uninstall` that was interrupted.
 
 The volumes, the Secrets with the keys and the definitions of the resources stay.
 With them, another installation in the namespace goes on where this one stopped.

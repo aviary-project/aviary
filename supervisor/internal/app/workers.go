@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
+
+	"aviary/supervisor/internal/store"
 )
 
 var (
@@ -20,10 +23,10 @@ var (
 	workerPods     = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
 )
 
-// removeWorkers removes the workers of the pool, which is <namespace>/<name>, and then the
-// SandboxConfig that they use. A worker stores what its sandboxes have before it ends, and
-// Substrate frees a SandboxConfig that no pool uses. Helm runs this before it uninstalls the
-// chart, since it removes Substrate at the same time as these otherwise.
+// removeWorkers removes the workers of the pool, which is <namespace>/<name>, waits until the
+// Supervisors have stored what their sandboxes had, and removes the SandboxConfig that they
+// used. Helm runs this before it uninstalls the chart, since it removes the Supervisors,
+// Substrate and the store at the same time as these otherwise.
 func removeWorkers(ctx context.Context, pool, sandboxConfig string) error {
 	config, err := rest.InClusterConfig()
 	if err != nil {
@@ -33,10 +36,21 @@ func removeWorkers(ctx context.Context, pool, sandboxConfig string) error {
 	if err != nil {
 		return err
 	}
-	return removeWorkersOf(ctx, cluster, pool, sandboxConfig)
+	unstored := func() (int, error) { return 0, nil }
+	opening, done := context.WithTimeout(ctx, 10*time.Second)
+	defer done()
+	if st, err := store.Open(opening, os.Getenv(databaseURL)); err == nil {
+		defer st.Close()
+		unstored = func() (int, error) { return st.UnstoredSandboxes(ctx) }
+	} else {
+		// An installation whose database never worked has nothing to store.
+		slog.WarnContext(ctx, "the database does not tell whether all is stored, so nothing waits for that", "error", err)
+	}
+	return removeWorkersOf(ctx, cluster, unstored, pool, sandboxConfig)
 }
 
-func removeWorkersOf(ctx context.Context, cluster dynamic.Interface, pool, sandboxConfig string) error {
+// unstored returns how many sandboxes have something that may not be stored yet.
+func removeWorkersOf(ctx context.Context, cluster dynamic.Interface, unstored func() (int, error), pool, sandboxConfig string) error {
 	namespace, name, _ := strings.Cut(pool, "/")
 	if namespace == "" || name == "" {
 		return fmt.Errorf("invalid pool %q: want <namespace>/<name>", pool)
@@ -60,7 +74,7 @@ func removeWorkersOf(ctx context.Context, cluster dynamic.Interface, pool, sandb
 	if err := pools.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete the WorkerPool %s: %w", pool, err)
 	}
-	err := awaitNone(ctx, "workers store what their sandboxes have", func() (int, error) {
+	err := awaitNone(ctx, "the Supervisors have put the sandboxes to sleep, and the workers are gone", func() (int, error) {
 		left, err := cluster.Resource(workerPods).Namespace(namespace).List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return 0, fmt.Errorf("list the workers: %w", err)
@@ -68,6 +82,10 @@ func removeWorkersOf(ctx context.Context, cluster dynamic.Interface, pool, sandb
 		return len(left.Items), nil
 	})
 	if err != nil {
+		return err
+	}
+	// A worker ends once its sandboxes sleep, and their last snapshots are stored after that.
+	if err := awaitNone(ctx, "the last snapshots are stored", unstored); err != nil {
 		return err
 	}
 	if err := configs.Delete(ctx, sandboxConfig, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {

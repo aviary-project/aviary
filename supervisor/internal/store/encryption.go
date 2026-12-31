@@ -7,10 +7,12 @@ import (
 )
 
 // NoteEncryptionKey keeps what the encryption key of the name has sealed, unless something of
-// a key of that name is kept, and returns what is kept of all keys.
-func (s *Store) NoteEncryptionKey(ctx context.Context, name string, sealed []byte) ([][]byte, error) {
-	if err := s.queries.NoteEncryptionKey(ctx, db.NoteEncryptionKeyParams{Name: name, Sealed: sealed}); err != nil {
-		return nil, err
-	}
+// a key of that name is kept.
+func (s *Store) NoteEncryptionKey(ctx context.Context, name string, sealed []byte) error {
+	return s.queries.NoteEncryptionKey(ctx, db.NoteEncryptionKeyParams{Name: name, Sealed: sealed})
+}
+
+// EncryptionKeys returns what NoteEncryptionKey has kept.
+func (s *Store) EncryptionKeys(ctx context.Context) ([][]byte, error) {
 	return s.queries.EncryptionKeys(ctx)
 }

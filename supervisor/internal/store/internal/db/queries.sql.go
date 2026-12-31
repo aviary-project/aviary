@@ -1273,6 +1273,21 @@ func (q *Queries) CountSandboxes(ctx context.Context) ([]CountSandboxesRow, erro
 	return items, nil
 }
 
+const countUnstoredSandboxes = `-- name: CountUnstoredSandboxes :one
+select count(*) from sessions
+where sandbox is not null and ended_at is null
+  and (sandbox_state = 'awake' or sandbox_state = 'asleep' and sandbox_reserved_until > clock_timestamp())
+`
+
+// Counts the sandboxes of the sessions that have not ended that are awake, or that fell asleep
+// so lately that their last snapshot may not be in object storage yet.
+func (q *Queries) CountUnstoredSandboxes(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countUnstoredSandboxes)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createFile = `-- name: CreateFile :one
 with decision as (
     select aviary_allocate($1::uuid,
