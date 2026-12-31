@@ -18,6 +18,9 @@ sandbox:
 workers:
   replicas: 2
   resources:
+    # What they reserve. Without it they reserve their limits, for which the nodes of a
+    # small machine have no room.
+    requests: {cpu: 500m, memory: 1Gi}
     limits: {cpu: "4", memory: 8Gi}
 database:
   postgres:

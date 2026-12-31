@@ -92,3 +92,10 @@ recover, run them in the cluster of `make e2e-up`:
 ```bash
 make e2e-reliability
 ```
+
+## Pull requests
+
+GitHub runs the same `make` targets for every pull request and on `main`, all
+but `make e2e-reliability`: see `.github/workflows/ci.yml`. A pull request can be
+merged once its check `ok` passes. When the e2e fails, its run keeps the logs
+of the cluster as `e2e-logs`.

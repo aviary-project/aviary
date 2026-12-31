@@ -105,7 +105,9 @@ GO_PACKAGES := $(addprefix ./,$(addsuffix /...,$(GO_DIRS)))
 IN_GO = docker run --rm --user $$(id -u):$$(id -g) --env HOME=/tmp --env GOCACHE=/go/cache --env GOPROXY \
 	--volume aviary-go:/go --volume $(CURDIR):/src --workdir /src $(1) $(GO_IMAGE)
 GO = $(call IN_GO,$(1)) go
-GO_TEST := test -race -shuffle=on -count=1 -timeout 2m
+# How long the tests of a package may take: longer on a machine with few CPUs.
+GO_TEST_TIMEOUT ?= 2m
+GO_TEST := test -race -shuffle=on -count=1 -timeout $(GO_TEST_TIMEOUT)
 SQLC := docker run --rm --user $$(id -u):$$(id -g) \
 	--volume $(CURDIR)/supervisor:/src --workdir /src $(SQLC_IMAGE)
 RENDER := helm template aviary $(CHART) --namespace aviary-system \

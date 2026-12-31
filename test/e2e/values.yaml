@@ -29,6 +29,8 @@ egress:
 workers:
   replicas: 2
   resources:
+    # So that they also run on a machine with fewer CPUs, such as one of GitHub's.
+    requests: {cpu: 500m, memory: 1Gi}
     limits: {cpu: "8", memory: 12Gi}
 database:
   postgres:
