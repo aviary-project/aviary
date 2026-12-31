@@ -29,6 +29,7 @@ const fileLinks = ({ fileURL }) => {
 };
 
 export default defineConfig({
+  site: "https://aviary-project.dev",
   markdown: { processor: satteri({ mdastPlugins: [fileLinks] }) },
   integrations: [
     starlight({

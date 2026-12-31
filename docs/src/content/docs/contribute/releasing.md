@@ -34,7 +34,8 @@ gh workflow run release.yml --ref main
    [draft](https://github.com/aviary-project/aviary/releases). Begin with what
    people have to do when they upgrade.
 3. Choose **Review deployments** in the run, and approve. The images get their
-   tags, the chart is pushed, and the release becomes public.
+   tags, the chart is pushed, and the release becomes public. Unless it is a
+   candidate, its documentation replaces that at https://aviary-project.dev.
 
 If a job fails for a reason outside Aviary, run the failed jobs again. If
 Aviary is at fault, fix it on `main` and tag the next candidate.
@@ -69,3 +70,13 @@ git push origin release-0.2 v0.2.0
 ```
 
 A patch needs no candidate: `git tag v0.2.1 origin/release-0.2`.
+
+## Correct the documentation
+
+A mistake in the documentation of the latest version needs no patch. Correct it
+on `main`, bring the commit to the branch of the version with
+`git cherry-pick -x`, and publish the pages of the branch:
+
+```bash
+gh workflow run docs.yml --ref release-0.2
+```
