@@ -798,7 +798,7 @@ func restarts(t *testing.T) {
 	if recalled := c.run("recall"); !strings.Contains(recalled.said(), written) {
 		t.Errorf("the session does not recall its turn from before the restart: said %q", recalled.said())
 	}
-	read := c.run("run cat note.txt; test -e /tmp/note || echo anew; grep MemTotal /proc/meminfo").said()
+	read := c.run("run cat note.txt; test -e /tmp/note || echo anew; head -n 1 /proc/meminfo").said()
 	if !strings.Contains(read, content) || !strings.Contains(read, "anew") || !strings.Contains(read, "1572864 kB") {
 		t.Errorf("in its sandbox the session reads %q, want %s, a new boot and 1536Mi of memory", read, content)
 	}
