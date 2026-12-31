@@ -9,8 +9,8 @@ You need the tools that the
 [quick start](../start/quick-start.md#before-you-start) lists. Go runs in a
 container, so the host needs no Go toolchain. `make lint`, `make test` and
 `make test-harness` also need Rust, which rustup installs at the version in
-`runner/rust-toolchain.toml`, and the documentation and the app need
-Node.js.
+`runner/rust-toolchain.toml`, and Node.js, as the documentation and the app
+do.
 
 In a network that does not reach the public registries, see
 [Mirrors](../operate/mirrors.md).

@@ -33,6 +33,8 @@ CLI and the Go tests.
   checkout, and see your changes in it.
 - [Testing](./testing.md): what each level of tests checks, how to run
   them, and where a new test goes.
+- [Changes and releases](./workflow.md): how a change is merged, and how
+  versions are released.
 - [Database migrations](./database-migrations.md): the rules for changing
   the schema.
 - [Documentation](./documentation.md): how these pages are written and

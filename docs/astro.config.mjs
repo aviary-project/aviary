@@ -103,6 +103,7 @@ export default defineConfig({
             "contribute/overview",
             "contribute/development",
             "contribute/testing",
+            "contribute/workflow",
             "contribute/database-migrations",
             "contribute/documentation",
           ],

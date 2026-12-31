@@ -113,7 +113,7 @@ agent over A2A, with any A2A SDK: see
   [Harness images](docs/src/content/docs/operate/harness-images.md) ·
   [Building on the core](docs/src/content/docs/operate/building-on-the-core.md)
 - **Contribute:**
-  [Contributing](docs/src/content/docs/contribute/overview.md) ·
+  [Contributing](CONTRIBUTING.md) ·
   [Development environment](docs/src/content/docs/contribute/development.md) ·
   [Testing](docs/src/content/docs/contribute/testing.md)
 - **Reference:**

@@ -1,69 +1,48 @@
 ---
 title: Upgrades and rollbacks
-description: How a release migrates the database, and how to go back to an earlier release.
+description: What a new version can change, how to upgrade to it, and when you can go back.
 ---
 
-Use a separate installation for development builds. Start with an empty
-Aviary schema, a fresh event log and new sandboxes. Do not restore
-snapshots from incompatible builds.
+An upgrade keeps your agents, conversations and files. A patch version, such
+as 0.1.1, has only fixes. A minor version, such as 0.2.0, can also change the
+API, the chart's values, the database and the release of Agent Substrate.
 
-For compatible releases, run `helm upgrade`. The chart applies database
-migrations before the new Supervisors start.
+Run builds of `main` in an installation of their own. A release may not be able
+to use their database.
 
-If the migrations fail with `start with an empty Aviary schema`, the release
-cannot use the database: an earlier build made it. Helm refuses values that
-the chart no longer has, so remove them first.
+## Upgrade
 
-## How the migrations run
+Before you upgrade to another minor version:
 
-`aviary-supervisor migrate` applies the migrations that the database does
-not have yet. Every Supervisor pod and the state metrics pod run it in a
-container before they start, and wait for the database to take connections
-for up to five minutes. Two that run at once take turns: the migrations hold
-a lock in the database. If the migrations fail, the new pods do not start,
-and those of the previous release keep running.
+1. Back up the database and the object storage.
+2. Apply Substrate's CRDs from the new chart, since Helm installs them only the
+   first time:
 
-Supervisors do not change the schema. When it starts, a Supervisor checks
-that:
+   ```bash
+   helm show crds .out/aviary-0.2.0.tgz |
+     kubectl apply --server-side --force-conflicts --filename -
+   ```
 
-- the schema is at least as new as the Supervisor needs, and
-- the Supervisor is at least as new as the schema allows: the table
-  `schema_floor` holds the oldest schema version that a Supervisor may be
-  built for.
+3. Remove the values that the chart no longer has. Helm refuses them.
 
-If either check fails, the Supervisor does not start. This lets Supervisors
-of two releases run on one database: during a rollout, after a rollback, and
-in a blue-green deployment. On a schema newer than the release,
-`aviary-supervisor migrate` changes nothing, and fails if the floor excludes
-the release.
+Then run `helm upgrade` with the new chart, as for the
+[installation](./installation.md#the-chart).
 
-## Rolling back
+The new pods migrate the database before their Supervisors start, while the
+earlier Supervisors go on. If a migration fails, the new pods do not start, and
+the earlier ones stay.
 
-**To the previous release:** roll back with `helm rollback`, or install the
-older chart over the newer one. The schema stays as it is, and the older
-Supervisors run on it. Nothing is lost.
+## Roll back
 
-**Further back:** the same, as long as the floor allows it. If it does not,
-the older release's pods do not start, and the running ones stay.
-
-**Undoing a schema change:** `aviary-supervisor migrate <version>` migrates
-the schema to that version, forward or back. Migrating back drops what the
-newer migrations added, with its data. It needs the image of the newer
-release, which has those migrations. Use the last migration number of the
-target release.
+Patch versions of the same minor version have the same database schema, so you
+can go back from one to another:
 
 ```bash
-url=$(kubectl --namespace aviary-system get secret aviary-database --output jsonpath='{.data.aviary}' | base64 --decode)
-kubectl --namespace aviary-system run aviary-migrate --rm --attach --restart=Never \
-  --labels=app.kubernetes.io/name=aviary,app.kubernetes.io/component=state-metrics \
-  --image=<image of the newer release> --env=AVIARY_DATABASE_URL="$url" -- migrate <target version>
+helm rollback aviary --namespace aviary-system --wait
 ```
 
-The labels let the pod reach the chart's database. First stop the Supervisors
-that need a newer version than the target.
-
-[Database migrations](../contribute/database-migrations.md) has the rules
-that keep a migration safe for the release before it.
+Going back to an earlier minor version is not supported. Its Supervisors may
+not start on the migrated database.
 
 ## Sandboxes
 
@@ -82,9 +61,3 @@ If a new version does not start, or cannot read the conversations, turns fail
 with [`sandbox_failed`](./troubleshooting.md#turns-fail-with-sandbox_failed) or
 `resume_failed`. Correct the image or roll back, and send the message again:
 the sessions go on where they were.
-
-## Agent Substrate
-
-The chart installs the Substrate release that it was built with, and an
-upgrade of the chart upgrades Substrate with it. Sessions keep their
-sandboxes across an upgrade, as Substrate keeps its records and snapshots.
