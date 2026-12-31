@@ -57,10 +57,11 @@ WORKDIR /sources/alpine
 COPY --from=alpine-list /PACKAGES .
 # A package lists the commit of Alpine's package tree that it was built from. That has its
 # build script and patches, and names the archives that they go with, with their checksums.
+# The tree is from its mirror on GitHub: Alpine's GitLab refuses GitHub's machines.
 RUN mkdir /aports && archive=https://distfiles.alpinelinux.org/distfiles/v$(cut -d . -f 1,2 /etc/alpine-release) && \
     while read -r package commit; do \
-        wget -q -O - "https://gitlab.alpinelinux.org/alpine/aports/-/archive/$commit/aports-$commit.tar.gz?path=main/$package" | \
-            tar -xz -C /aports --strip-components 2 && cp -r "/aports/$package" . && \
+        wget -q -O - "https://github.com/alpinelinux/aports/archive/$commit.tar.gz" | \
+            tar -xz -C /aports --strip-components 2 "aports-$commit/main/$package" && cp -r "/aports/$package" . && \
         (cd "/aports/$package" && SRCDEST=/sources/alpine/$package DISTFILES_MIRROR=$archive abuild -F fetch verify) || exit 1; \
     done < PACKAGES
 

@@ -30,11 +30,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # GitHub promises 14 GB of disk, and the build takes 15.
-      - name: Make room
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
-          df --human-readable /
       - name: Make a builder for amd64 and arm64
         run: |
           docker run --rm --privileged docker.io/tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64

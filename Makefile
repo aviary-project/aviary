@@ -736,7 +736,7 @@ e2e-logs:
 	mkdir -p $(E2E_OUT)
 	-$(KUBECTL) get pods,jobs,workerpools.ate.dev --all-namespaces --output wide > $(E2E_OUT)/pods.txt 2>&1
 	-$(KUBECTL) get events --all-namespaces --sort-by .lastTimestamp > $(E2E_OUT)/events.txt 2>&1
-	-for namespace in aviary-system aviary-runtime ate-system podcertificate-controller-system; do \
+	-for namespace in aviary-system aviary-runtime ate-system podcertificate-controller-system aviary-e2e; do \
 		for pod in $$($(KUBECTL) --namespace $$namespace get pods --output name); do \
 			$(KUBECTL) --namespace $$namespace logs $$pod --all-containers --prefix --tail -1 > $(E2E_OUT)/$${pod#pod/}.log 2>&1; \
 		done; \

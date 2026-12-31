@@ -25,7 +25,7 @@ Most images are pulled by digests that the repository pins, so a mirror must
 serve its registry's images unchanged. rustup takes the Rust toolchain from
 the server in its own variable, `RUSTUP_DIST_SERVER`. `make release` also gets
 the sources of the packages in the images, from `snapshot.debian.org`,
-`gitlab.alpinelinux.org` and `distfiles.alpinelinux.org`.
+`github.com` and `distfiles.alpinelinux.org`.
 
 ## The images of the chart
 
