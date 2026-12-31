@@ -39,13 +39,16 @@ DATA ?=
 E2E_CLUSTER ?= aviary-e2e
 E2E_OUT := .out/e2e/$(E2E_CLUSTER)
 E2E_KUBECONFIG := $(CURDIR)/$(E2E_OUT)/host.kubeconfig
-E2E := $(filter e2e e2e-up e2e-run e2e-signin e2e-reliability e2e-logs e2e-restore e2e-down,$(MAKECMDGOALS))
+E2E := $(filter e2e e2e-up e2e-run e2e-signin e2e-reliability e2e-logs e2e-restore e2e-install e2e-down,$(MAKECMDGOALS))
 ifneq ($(E2E),)
 CLUSTER := $(E2E_CLUSTER)
 KIND_CONFIG := hack/kind/e2e-cluster.yaml
 override DATA :=
 export KUBECONFIG := $(E2E_KUBECONFIG)
 endif
+# A package of the chart, such as that of make release, which the e2e installs with the images
+# that it has, in place of the chart and the images of this checkout.
+PACKAGE ?=
 KEPT := $(abspath $(patsubst ~/%,$(HOME)/%,$(DATA)))
 NODE_IMAGE := $(DOCKER_IO)/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 # The Agent Substrate release that the chart installs, and whose kubectl-ate the
@@ -75,9 +78,9 @@ RUNNER_IMAGE := aviary-runner:dev
 # The A2UI agent SDK, bundled for the runner.
 RUNNER_A2UI := runner/a2ui/dist/a2ui.js
 # The harnesses whose images make builds, as aviary-harness-<name>:dev: that of a
-# release, in images/harness-<name>, and for the tests also the examples, in
-# examples/<name>.
-HARNESSES ?= codex$(if $(E2E)$(filter test-harness,$(MAKECMDGOALS)), opencode claude-code)
+# release, in images/harness-<name>, and for the tests of this checkout also the
+# examples, in examples/<name>.
+HARNESSES ?= codex$(if $(PACKAGE),,$(if $(E2E)$(filter test-harness,$(MAKECMDGOALS)), opencode claude-code))
 HARNESS_IMAGES := $(addprefix aviary-harness-,$(addsuffix :dev,$(HARNESSES)))
 HARNESS_BUILDS := $(addprefix build-harness-,$(HARNESSES))
 # How many images are built at a time. A build can take a few GiB of memory.
@@ -138,7 +141,7 @@ NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^/]*\/\(nginx[^ ]*\).*/\1/p'
 APP_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/app/compose.yaml --project-name aviary-test-app-$(CHECKOUT)
 AMONG_APP_SERVERS := --network aviary-test-app-$(CHECKOUT)_default --env AVIARY_TEST_APP=1 --network-alias api.test
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-images test-runner test-harness test-docs docs docs-dev app app-image app-dev app-lint app-test app-test-server cli cli-archive cli-archives chart cluster-up cluster-stop cluster-start cluster-down build build-supervisor build-runner build-mock-llm build-harness-base $(HARNESS_BUILDS) images release deploy space gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-build e2e-run e2e-signin e2e-reliability e2e-logs e2e-restore e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-images test-runner test-harness test-docs docs docs-dev app app-image app-dev app-lint app-test app-test-server cli cli-archive cli-archives chart cluster-up cluster-stop cluster-start cluster-down build build-supervisor build-runner build-mock-llm build-harness-base $(HARNESS_BUILDS) images release deploy space gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-build e2e-run e2e-signin e2e-reliability e2e-install e2e-logs e2e-restore e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -514,13 +517,12 @@ ENCRYPTION_KEY = { [ -s '$(KEPT)/encryption.key' ] || openssl rand -base64 32 > 
 ENCRYPTION = $(if $(KEPT),$(KUBECTL) --namespace aviary-system get secret aviary-encryption > /dev/null 2>&1 || \
 	$(KUBECTL) --namespace aviary-system create secret generic aviary-encryption --from-literal=k1="$$($(ENCRYPTION_KEY))")
 
-# Installs the chart. The image ID annotation restarts the pods that run the
-# Supervisor image when the image changes.
-INSTALL = image=$$(docker image inspect --format '{{.Id}}' $(SUPERVISOR_IMAGE)) && \
-	$(HELM) upgrade --install aviary $(CHART) --namespace aviary-system --wait --timeout 10m \
-		--set supervisor.image=$(SUPERVISOR_IMAGE) \
-		--set-string 'supervisor.podAnnotations.aviary-project\.dev/image-id='$$image \
-		--set-string 'stateMetrics.podAnnotations.aviary-project\.dev/image-id='$$image
+# Installs the chart, or PACKAGE.
+INSTALL = $(HELM) upgrade --install aviary $(or $(PACKAGE),$(CHART)) --namespace aviary-system --wait --timeout 10m $(if $(PACKAGE),,$(BUILT_SUPERVISOR))
+# The image ID annotation restarts the pods that run the Supervisor image when the image
+# changes.
+BUILT_SUPERVISOR = --set supervisor.image=$(SUPERVISOR_IMAGE) $(foreach pods,supervisor stateMetrics, \
+	--set-string '$(pods).podAnnotations.aviary-project\.dev/image-id='$$(docker image inspect --format '{{.Id}}' $(SUPERVISOR_IMAGE)))
 
 # Creates the space default with the installation's master key, unless only Space
 # resources make spaces. curl reads the key from its input, so that no command line
@@ -604,7 +606,7 @@ gvisor:
 START_KEYCLOAK = $(KUBECTL) apply -f hack/kind/keycloak.yaml
 ENABLE_SIGN_IN = $(KUBECTL) --namespace localhost rollout status deployment/keycloak --timeout 300s && \
 	$(KUBECTL) apply -f hack/kind/keycloak-space.yaml && \
-	$(HELM) upgrade aviary $(CHART) --namespace aviary-system --reuse-values \
+	$(HELM) upgrade aviary $(or $(PACKAGE),$(CHART)) --namespace aviary-system --reuse-values \
 		--values hack/kind/keycloak-values.yaml --wait --timeout 10m
 
 # Installs Keycloak, with the realm of hack/kind/keycloak.yaml, at
@@ -670,7 +672,7 @@ E2E_HARNESSES ?= $(HARNESSES)
 # .out/e2e/<cluster>:
 # KUBECONFIG=.out/e2e/aviary-e2e/host.kubeconfig kubectl get pods --all-namespaces
 # make e2e-up e2e-run installs a change there and runs the tests again, and
-# make e2e-down deletes the cluster.
+# make e2e-down deletes the cluster. PACKAGE tests a release in place of this checkout.
 e2e:
 	$(MAKE) e2e-down
 	$(MAKE) e2e-up || { $(MAKE) e2e-logs; exit 1; }
@@ -690,7 +692,7 @@ SCHEMA = $$(cat supervisor/internal/store/migrations/*.sql | cksum | cut -d ' ' 
 e2e-up: $(CHART_SUBSTRATE)
 	mkdir -p $(E2E_OUT)
 	# With BUILD_JOBS, the cluster is made and the tests are compiled beside the images.
-	$(BUILD_IMAGES) cluster-up build e2e-build CLUSTER=$(CLUSTER) KIND_CONFIG=$(KIND_CONFIG) DATA=
+	$(BUILD_IMAGES) cluster-up $(if $(PACKAGE),build-mock-llm,build) e2e-build CLUSTER=$(CLUSTER) KIND_CONFIG=$(KIND_CONFIG) DATA=
 	$(KUBECTL) create namespace aviary-system --dry-run=client --output yaml | $(KUBECTL) apply -f -
 	schema=$(SCHEMA) && \
 	had=$$($(KUBECTL) get namespace aviary-system --output jsonpath='{.metadata.annotations.aviary-project\.dev/schema}') && \
@@ -698,12 +700,12 @@ e2e-up: $(CHART_SUBSTRATE)
 		echo "The migrations have changed since the cluster $(CLUSTER) was made: run make e2e-down first." >&2; exit 1; \
 	fi && \
 	$(KUBECTL) annotate --overwrite namespace aviary-system aviary-project.dev/schema=$$schema
-	$(LOAD_IMAGES)
+	$(if $(PACKAGE),kind load docker-image --name $(CLUSTER) $(MOCK_LLM_IMAGE),$(LOAD_IMAGES))
 	$(KUBECTL) apply --filename test/e2e/mock-llm.yaml
 	$(KUBECTL) --namespace aviary-e2e rollout restart deployment/mock-llm
 	$(MAKE) openbao CLUSTER=$(CLUSTER)
 	$(KUBECTL) apply --filename hack/kind/api.yaml
-	$(INSTALL) --values test/e2e/values.yaml --values $(HARNESS_VALUES)
+	$(INSTALL) --values test/e2e/values.yaml $(if $(PACKAGE),,--values $(HARNESS_VALUES))
 	$(CREATE_SPACE)
 	$(MAKE) gvisor CLUSTER=$(CLUSTER) DATA=
 	$(KUBECTL) --namespace aviary-e2e rollout status deployment/mock-llm --timeout 120s
@@ -747,6 +749,18 @@ e2e-signin: $(CHART_SUBSTRATE)
 	$(START_KEYCLOAK)
 	{ $(ENABLE_SIGN_IN); } || { $(MAKE) e2e-logs; exit 1; }
 	$(MAKE) e2e-run
+
+# Installs PACKAGE as people do who follow the documentation, without any value and in a new
+# cluster that kind makes by itself, and has a conversation there with the command of the same
+# release, whose archive is beside the package. After a failure, it keeps what make e2e keeps.
+e2e-install: build-mock-llm
+	$(MAKE) e2e-down
+	mkdir -p $(E2E_OUT)
+	kind create cluster --name $(CLUSTER) --wait 2m
+	kind load docker-image --name $(CLUSTER) $(MOCK_LLM_IMAGE)
+	$(KUBECTL) apply --filename test/e2e/mock-llm.yaml
+	bash test/e2e/install.sh $(PACKAGE) $(dir $(PACKAGE))aviary_$(HOST_OS)_$(HOST_ARCH).tar.gz || { $(MAKE) e2e-logs; exit 1; }
+	$(MAKE) e2e-down
 
 # Run the control client in the isolated two-worker cluster from e2e-up.
 e2e-restore:
