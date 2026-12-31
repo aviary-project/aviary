@@ -11,18 +11,18 @@ step each, applied in the order of their numbers. They are in
 The queries are in `supervisor/internal/store/queries.sql`, from which
 `make sqlc` generates Go code.
 
-[Upgrades and rollbacks](../operate/upgrades.md) describes how a release
-applies the migrations, and how Supervisors of two releases run on one
-database.
+The pods of a new release run `aviary-supervisor migrate` before their
+Supervisors start, while those of the previous release go on. A Supervisor
+runs on a schema that is newer than its own, unless the table `schema_floor`
+asks for a later version than the one that it was built for.
 
 ## Rules for a migration
 
 1. **Do not change the Up part of a released migration.** Write a new
    migration, numbered after the last one.
 2. **Only add.** The Supervisor of the previous release must work on the new
-   schema, because it runs on it during the rollout and after a rollback. New
-   tables, new indexes, and new columns that are nullable or have a default
-   are fine.
+   schema, because it runs on it during the rollout. New tables, new indexes,
+   and new columns that are nullable or have a default are fine.
 3. **Remove things in a later release, and raise the floor.** Dropping or
    renaming a column or a table, or tightening a constraint, breaks the
    Supervisors that still use the old form. Do it in two releases:
@@ -33,8 +33,9 @@ database.
 
    Supervisors from before the first release then refuse to start on this
    database, which makes the removal safe.
-4. **Write the Down part.** It undoes the Up part. In a migration that
-   raised the floor, the Down part restores the previous value.
+4. **Write the Down part.** It undoes the Up part, for
+   `aviary-supervisor migrate <version>`. In a migration that raised the
+   floor, the Down part restores the previous value.
 5. **Keep it quick.** A release waits for its migrations. Move the data of a
    large table in batches, in a separate job, not in a migration.
 6. **Do not queue behind locks.** A schema change that waits for a lock on a
@@ -46,6 +47,8 @@ database.
 7. **Name no schema.** The Supervisor's tables are in the schema that its
    connection selects, the one named as its user, and Substrate's are in
    another schema of the same database.
+8. **Keep it out of patch versions**, so that people can
+   [roll back](../operate/upgrades.md#roll-back) from one to another.
 
 After adding a migration or changing a query, run `make sqlc`, and commit
 the generated code with them: `make lint` checks that it is up to date.
