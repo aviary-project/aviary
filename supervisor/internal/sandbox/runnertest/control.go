@@ -81,13 +81,17 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var stream *Turn
+	var cuts int
 	rn.mu.Lock()
 	defer func() {
 		rn.mu.Unlock()
 		if stream != nil {
-			stream.stream(w, r, cmd.After)
+			stream.stream(w, r, cmd.After, cuts)
 		}
 	}()
+	if rn.gone {
+		panic(http.ErrAbortHandler)
+	}
 	c := &rn.control
 	conflict := func(reason string) { answer(w, 409, map[string]string{"reason": reason}) }
 	if op == "stop_earlier" {
@@ -196,7 +200,7 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 				conflict("replay_ahead")
 				return
 			}
-			stream = t
+			stream, cuts = t, t.cuts
 			return
 		case "confirm":
 			if cmd.Through > through {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -890,10 +891,27 @@ func TestSandboxSnapshotObservations(t *testing.T) {
 type workerList struct {
 	ateapi.ControlClient
 	workers []*ateapi.Worker
+	takes   time.Duration
 }
 
-func (l workerList) ListWorkers(context.Context, *ateapi.ListWorkersRequest, ...grpc.CallOption) (*ateapi.ListWorkersResponse, error) {
-	return &ateapi.ListWorkersResponse{Workers: l.workers}, nil
+func (l workerList) ListWorkers(ctx context.Context, _ *ateapi.ListWorkersRequest, _ ...grpc.CallOption) (*ateapi.ListWorkersResponse, error) {
+	select {
+	case <-time.After(l.takes):
+		return &ateapi.ListWorkersResponse{Workers: l.workers}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// An agent's call to another fails if the workers cannot be listed.
+func TestWorkersOfABusySubstrate(t *testing.T) {
+	for takes, want := range map[time.Duration]error{3 * time.Second: nil, time.Minute: context.DeadlineExceeded} {
+		synctest.Test(t, func(t *testing.T) {
+			if _, err := (&Client{control: workerList{takes: takes}}).Workers(t.Context()); !errors.Is(err, want) {
+				t.Errorf("workers that take %s to list: %v, want %v", takes, err, want)
+			}
+		})
+	}
 }
 
 // A worker has the room that Substrate would find: what its capacity leaves
