@@ -3,24 +3,13 @@
 # name that make deploy gives this machine, so that a model provider at
 # localhost reaches a model server on it, and egress.allowAnyHttpPort lets
 # agents call the other HTTP services of this machine by that name. make
-# deploy makes the Secret of the encryption key. make gvisor copies the gVisor
-# releases into the chart's store at substrate.gvisor.location, under their
-# names at storage.googleapis.com.
+# gvisor copies the gVisor releases into the chart's store at
+# substrate.gvisor.location, under their names at storage.googleapis.com.
 egress:
   localhost: host.aviary-system.svc.cluster.local
   allowAnyHttpPort: true
-encryption:
-  secret: aviary-encryption
-  key: k1
-sandbox:
-  resources:
-    limits: {cpu: "2", memory: 2Gi}
 workers:
-  replicas: 2
   resources:
-    # What they reserve. Without it they reserve their limits, for which the nodes of a
-    # small machine have no room.
-    requests: {cpu: 500m, memory: 1Gi}
     limits: {cpu: "4", memory: 8Gi}
 database:
   postgres:

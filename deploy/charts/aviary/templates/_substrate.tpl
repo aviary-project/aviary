@@ -6,11 +6,7 @@ AVIARY_VALUE_<name> or AVIARY_INCLUDE_<name>.
 
 {{/* A release image by its name: (list $ "atelet"). */}}
 {{- define "substrate.image" -}}
-{{- $root := index . 0 -}}
-{{- $name := index . 1 -}}
-{{- $images := $root.Values.substrate.images -}}
-{{- $digest := required (printf "substrate.images.digests.%s is required" $name) (index $images.digests $name) -}}
-{{- printf "%s/%s:%s@%s" $images.registry $name $images.tag $digest -}}
+{{- include "aviary.image" (append . "") -}}
 {{- end }}
 
 {{/* The host of the Supervisors, which are the credential provider aviary-project.dev. */}}

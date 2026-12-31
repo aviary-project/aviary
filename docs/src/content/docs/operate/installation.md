@@ -77,7 +77,7 @@ passwords, guarded only by network policies. Use your own for anything else.
 ## Values to start from
 
 A values file for an installation that uses its own database, event log and
-bucket, signs callers in, and keeps secrets encrypted:
+bucket, and signs callers in:
 
 ```yaml
 supervisor:
@@ -97,9 +97,6 @@ substrate:
   kubernetesIssuer: https://oidc.eks.eu-west-1.amazonaws.com/id/EXAMPLE
   serviceAccountAnnotations:
     eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/aviary-snapshots
-encryption:
-  secret: aviary-encryption
-  key: k1
 auth:
   issuers:
     - url: https://idp.example.com/realms/company
@@ -119,12 +116,15 @@ runner:
   image: registry.example.com/aviary-runner@sha256:…
 workers:
   replicas: 4
+  resources:
+    requests: {cpu: "8", memory: 16Gi}
 ```
 
 The sections below describe each part: the Secrets that it names, the
-database, the event log and the bucket, the encryption key and the images.
+database, the event log and the bucket, and the images.
 [Sign-in](./sign-in.md) and [Network and egress](./egress.md) describe
-`auth` and `egress`.
+`auth` and `egress`, and [Capacity](./capacity.md#workers-and-sandboxes) the
+workers.
 
 ## Your own database
 
@@ -178,33 +178,24 @@ which `substrate.serviceAccountAnnotations` can give a role. See
 
 ## Encryption keys
 
-The API accepts [secrets](../reference/api/registry.md#values), such as
-provider keys, only if the installation has an encryption key. The keys are
-the entries of a Secret in the release's namespace, each 32 random bytes in
-base64:
-
-```bash
-kubectl create secret generic aviary-encryption --namespace aviary-system \
-  --from-literal=k1="$(openssl rand -base64 32)"
-```
-
-```yaml
-encryption:
-  secret: aviary-encryption
-  key: k1
-```
+The [secrets](../reference/api/registry.md#values) that the API takes, such as
+provider keys, are stored encrypted. The chart creates the Secret
+`aviary-encryption` in the release's namespace with a random key in the entry
+`k1`, unless it exists. **Back it up with the database: without it, the stored
+secrets cannot be read.** To use a Secret of yours, name it in
+`encryption.secret`. Each of its entries is a key, 32 random bytes in base64, as
+`openssl rand -base64 32` makes one.
 
 `encryption.key` names the entry that encrypts new secrets. To rotate, add an
 entry, wait about a minute for the Supervisors to see it, and name it in
 `encryption.key`. Keep the old entries: secrets encrypted with them open only
-with them. Back up the Secret with the database: without it, the stored
-secrets cannot be read.
+with them.
 
 ## Images
 
-`make build` builds the images of this repository. Push them to a registry
-that your cluster pulls from, and name them in your values, each harness and
-the runner by digest:
+`make build` builds the images of this repository, which the package of
+`make chart` does not name. Push them to a registry that your cluster pulls from,
+and name them in your values, each harness and the runner by digest:
 
 ```yaml
 supervisor:

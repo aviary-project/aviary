@@ -74,8 +74,7 @@ type api struct {
 
 // Secrets are what the API keeps the secrets that requests give with.
 type Secrets struct {
-	// Keys seal the values of secrets, or are nil if the installation has no
-	// encryption key.
+	// Keys seal the values of secrets.
 	Keys *secret.Keys
 	// Values opens the values of the model providers and the MCP servers.
 	Values *credentials.Opener

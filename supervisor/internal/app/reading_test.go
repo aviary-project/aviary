@@ -455,8 +455,7 @@ func TestAgentsActForWhoSignedIn(t *testing.T) {
 	i.config.SandboxAPI = sandboxURL
 	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
 	i.allow("default", store.RoleUser, "users")
-	// Nothing keeps anyone's token.
-	i.keys, i.signedInFor = nil, 48*time.Hour
+	i.signedInFor = 48 * time.Hour
 	s := i.supervisor()
 	as := func(name, group string, minutesAgo int) string {
 		return issuer.TokenWith(t, map[string]any{"sub": name, "groups": []string{group}, "iat": time.Now().Add(-time.Duration(minutesAgo) * time.Minute).Unix()})

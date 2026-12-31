@@ -104,7 +104,7 @@ spec:
         {{- include "aviary.migrate" . | nindent 8 }}
       containers:
         - name: supervisor
-          image: {{ .Values.supervisor.image }}
+          image: {{ include "aviary.supervisor" . }}
           env:
             {{- include "aviary.databaseEnv" . | nindent 12 }}
             - name: AVIARY_EVENTS_URL
@@ -135,14 +135,10 @@ spec:
               value: {{ .Values.spaces.editable | quote }}
             - name: AVIARY_AUDIT_RETENTION_SECONDS
               value: {{ mul .Values.audit.retentionDays 86400 | quote }}
-            {{- with .Values.encryption }}
-            {{- if .secret }}
             - name: AVIARY_ENCRYPTION_KEYS
               value: /var/run/aviary/encryption
             - name: AVIARY_ENCRYPTION_KEY
-              value: {{ required "encryption.key must name the entry of encryption.secret that encrypts new secrets" .key | quote }}
-            {{- end }}
-            {{- end }}
+              value: {{ .Values.encryption.key | quote }}
             - name: AVIARY_SANDBOX_BUILTINS
               value: {{ $builtins | quote }}
             - name: AVIARY_SANDBOX_REGISTRIES
@@ -266,11 +262,9 @@ spec:
             - name: master-keys
               mountPath: /var/run/aviary/master-keys
               readOnly: true
-            {{- if .Values.encryption.secret }}
             - name: encryption
               mountPath: /var/run/aviary/encryption
               readOnly: true
-            {{- end }}
       volumes:
         # The token for Substrate's API. The kubelet renews it.
         - name: substrate-token
@@ -311,18 +305,14 @@ spec:
                     matchLabels:
                       podcert.ate.dev/canarying: live
                   path: trust-bundle.pem
-        # The master keys, which the kubelet updates when the Secret changes. The
-        # pod waits until the Secret is there.
+        # The master keys and the encryption keys, which the kubelet updates when
+        # their Secrets change. The pod waits until the Secrets are there.
         - name: master-keys
           secret:
             secretName: {{ include "aviary.masterKeySecret" . }}
-        {{- if .Values.encryption.secret }}
-        # The encryption keys, which the kubelet updates when the Secret
-        # changes.
         - name: encryption
           secret:
-            secretName: {{ .Values.encryption.secret }}
-        {{- end }}
+            secretName: {{ include "aviary.encryptionSecret" . }}
 {{- if gt (int .Values.supervisor.replicas) 1 }}
 ---
 apiVersion: policy/v1

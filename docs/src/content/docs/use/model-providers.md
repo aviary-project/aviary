@@ -39,8 +39,7 @@ Each key or header value is stored in one of three ways:
 
 - **A secret**, encrypted with the installation's
   [key](../operate/installation.md#encryption-keys). The API never shows it
-  again. `--api-key-file` and `--header-file` send secrets. The API takes
-  secrets only if the installation has an encryption key.
+  again. `--api-key-file` and `--header-file` send secrets.
 - **Plain text**, which the API shows to anyone who can read the provider.
   Use it only for values that are not secret.
 - **A key of a [secret store](../operate/spaces.md#secret-stores)** of the

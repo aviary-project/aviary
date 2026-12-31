@@ -118,8 +118,7 @@ GO_TEST_TIMEOUT ?= 2m
 GO_TEST := test -race -shuffle=on -count=1 -timeout $(GO_TEST_TIMEOUT)
 SQLC := docker run --rm --user $$(id -u):$$(id -g) \
 	--volume $(CURDIR)/supervisor:/src --workdir /src $(SQLC_IMAGE)
-RENDER := helm template aviary $(CHART) --namespace aviary-system \
-	--set runner.image=registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444
+RENDER := helm template aviary .out/aviary-0.0.0-test.tgz --namespace aviary-system
 # A number for this checkout. The services that its tests start are named
 # with it, so that checkouts on one machine can run their tests at the same
 # time.
@@ -200,16 +199,21 @@ test-images: TESTS ?= ./test/images/...
 test-images:
 	$(call GO) $(GO_TEST) $(TESTS)
 
-# Lints and renders the chart with the default values and with each values
-# file in test/chart, checks the output, and checks that invalid values are
-# refused.
+# Lints the chart, packages it as that of a release, renders it without values and
+# with each values file in test/chart, checks the output, and checks that invalid
+# values are refused.
 test-chart: TESTS ?= ./test/chart/...
 test-chart: $(CHART_SUBSTRATE)
 	helm lint --strict --quiet $(CHART)
+	helm template aviary $(CHART) 2>&1 | grep -q 'the chart has no image aviary-supervisor of its own'
+	$(MAKE) --no-print-directory chart VERSION=v0.0.0-test CHART_IMAGES=test/chart/images.yaml
 	mkdir -p .out/chart
+	tar --extract --gzip --to-stdout --file .out/aviary-0.0.0-test.tgz aviary/files/images.yaml > .out/chart/images.yaml
 	$(RENDER) > .out/chart/default.yaml
 	$(RENDER) --values test/chart/set.yaml > .out/chart/set.yaml
 	$(RENDER) --values test/chart/external.yaml > .out/chart/external.yaml
+	$(RENDER) --set 'mirrors.docker\.io=mirror.example.com/docker-hub' --set 'mirrors.ghcr\.io=mirror.example.com:5000' > .out/chart/mirrored.yaml
+	$(RENDER) --set encryption.key=k2 > .out/chart/rotated.yaml
 	$(RENDER) --set objectStorage.store.volume.existingClaim=objects \
 		--set objectStorage.store.volume.accessMode=ReadWriteMany > .out/chart/claim.yaml
 	$(RENDER) --set objectStorage.files.location=s3://files/ --set objectStorage.files.region=ap-northeast-2 \
@@ -219,14 +223,16 @@ test-chart: $(CHART_SUBSTRATE)
 	! $(RENDER) --set objectStorage.files.location=s3://files/ --set objectStorage.files.accessKeyId=AKIA1111 > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.store.volume.accessMode=ReadOnlyMany > /dev/null 2>&1
 	! $(RENDER) --set sandbox.builtins.opencode.image=aviary-harness-opencode:dev > /dev/null 2>&1
+	! $(RENDER) --set sandbox.builtins.another.resources.limits.cpu=1 > /dev/null 2>&1
 	! $(RENDER) --set runner.image=aviary-runner:dev > /dev/null 2>&1
+	! $(RENDER) --set 'mirrors.quay\.io=mirror.example.com' > /dev/null 2>&1
+	! $(RENDER) --set 'mirrors.ghcr\.io=https://mirror.example.com' > /dev/null 2>&1
 	! $(RENDER) --set database.external.aviary=postgresql://aviary@db.example.com/aviary > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.location=gs://bucket/ > /dev/null 2>&1
 	! $(RENDER) --set substrate.gvisor.location=https://mirror.example.com/gvisor > /dev/null 2>&1
 	! $(RENDER) --set events.retentionSeconds=0 > /dev/null 2>&1
 	! $(RENDER) --set supervisor.unknown=1 > /dev/null 2>&1
 	! $(RENDER) --set 'auth.issuers[0].url=idp.example.com' > /dev/null 2>&1
-	! $(RENDER) --set encryption.secret=keys > /dev/null 2>&1
 	$(call GO,--env AVIARY_TEST_RENDERED=/src/.out/chart) $(GO_TEST) $(TESTS)
 
 $(SUBSTRATE_SOURCE):
@@ -355,10 +361,16 @@ app: app-image
 app-image:
 	$(BUILD) --file images/app/Dockerfile --tag $(APP_IMAGE) .
 
-# Packages the chart, with Substrate, as .out/aviary-<version>.tgz.
+# Packages the chart, with Substrate, as .out/aviary-<version>.tgz. CHART_IMAGES names a
+# file with Aviary's own images, as test/chart/images.yaml has them, for the chart of a
+# release, which is installed without naming them.
+CHART_IMAGES ?=
 chart: $(CHART_SUBSTRATE)
-	cp LICENSE NOTICE $(CHART)
-	helm package $(CHART) --destination .out $(if $(filter v%,$(VERSION)),--version $(VERSION:v%=%) --app-version $(VERSION))
+	rm -rf .out/package && mkdir -p .out/package
+	cp -R $(CHART) .out/package
+	cp LICENSE NOTICE .out/package/aviary
+	$(if $(CHART_IMAGES),cat $(CHART_IMAGES) >> .out/package/aviary/files/images.yaml)
+	helm package .out/package/aviary --destination .out $(if $(filter v%,$(VERSION)),--version $(VERSION:v%=%) --app-version $(VERSION))
 
 # Makes the local cluster, unless it exists. The nodes answer ARP for the
 # addresses they route, which gVisor needs on kind, pull the images of a
@@ -442,7 +454,7 @@ kind load docker-image --name $(CLUSTER) --nodes $(CLUSTER)-control-plane $(HARN
 mkdir -p .out
 registry=$$($(KUBECTL) --namespace registry get service registry --output jsonpath='{.spec.clusterIP}'):5000 && \
 ctr="docker exec $(CLUSTER)-control-plane ctr --namespace k8s.io" && \
-printf 'sandbox:\n  builtins:\n' > $(HARNESS_VALUES).new && \
+printf 'sandbox:\n  builtins:\n$(if $(filter codex,$(HARNESSES)),,    codex: null\n)' > $(HARNESS_VALUES).new && \
 for image in $(HARNESS_IMAGES) $(RUNNER_IMAGE); do \
 	$$ctr images tag --force docker.io/library/$$image $$registry/$$image > /dev/null && \
 	$$ctr images push --plain-http $$registry/$$image > /dev/null && \
@@ -461,17 +473,18 @@ images:
 	$(BUILD_IMAGES) build
 	$(LOAD_IMAGES)
 
-# Makes the Secret aviary-encryption, whose key k1 encrypts the secrets that
-# the API takes, unless the cluster has it. With DATA, the key is kept there,
-# with the database whose secrets it encrypts.
-ENCRYPTION_KEY = $(if $(KEPT),{ [ -s '$(KEPT)/encryption.key' ] || openssl rand -base64 32 > '$(KEPT)/encryption.key'; } && cat '$(KEPT)/encryption.key',openssl rand -base64 32)
-ENCRYPTION = $(KUBECTL) --namespace aviary-system get secret aviary-encryption > /dev/null 2>&1 || \
-	$(KUBECTL) --namespace aviary-system create secret generic aviary-encryption --from-literal=k1="$$($(ENCRYPTION_KEY))"
+# With DATA, the encryption key is kept there, with the database whose secrets it
+# encrypts. The Secret is made of it, unless the cluster has it, before the chart makes
+# one with another key.
+ENCRYPTION_KEY = { [ -s '$(KEPT)/encryption.key' ] || openssl rand -base64 32 > '$(KEPT)/encryption.key'; } && cat '$(KEPT)/encryption.key'
+ENCRYPTION = $(if $(KEPT),$(KUBECTL) --namespace aviary-system get secret aviary-encryption > /dev/null 2>&1 || \
+	$(KUBECTL) --namespace aviary-system create secret generic aviary-encryption --from-literal=k1="$$($(ENCRYPTION_KEY))")
 
 # Installs the chart. The image ID annotation restarts the pods that run the
 # Supervisor image when the image changes.
 INSTALL = image=$$(docker image inspect --format '{{.Id}}' $(SUPERVISOR_IMAGE)) && \
 	$(HELM) upgrade --install aviary $(CHART) --namespace aviary-system --wait --timeout 10m \
+		--set supervisor.image=$(SUPERVISOR_IMAGE) \
 		--set-string 'supervisor.podAnnotations.aviary-project\.dev/image-id='$$image \
 		--set-string 'stateMetrics.podAnnotations.aviary-project\.dev/image-id='$$image
 
@@ -655,7 +668,6 @@ e2e-up: $(CHART_SUBSTRATE)
 	$(KUBECTL) apply --filename test/e2e/mock-llm.yaml
 	$(KUBECTL) --namespace aviary-e2e rollout restart deployment/mock-llm
 	$(MAKE) openbao CLUSTER=$(CLUSTER)
-	$(ENCRYPTION)
 	$(KUBECTL) apply --filename hack/kind/api.yaml
 	$(INSTALL) --values test/e2e/values.yaml --values $(HARNESS_VALUES)
 	$(CREATE_SPACE)

@@ -31,7 +31,7 @@ spec:
         {{- include "aviary.migrate" . | nindent 8 }}
       containers:
         - name: state-metrics
-          image: {{ .Values.supervisor.image }}
+          image: {{ include "aviary.supervisor" . }}
           args: ["state-metrics"]
           env:
             {{- include "aviary.databaseEnv" . | nindent 12 }}

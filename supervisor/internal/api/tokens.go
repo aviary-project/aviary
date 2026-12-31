@@ -56,7 +56,7 @@ func (k *keptTokens) replaces(person uuid.UUID, token auth.Caller) bool {
 func (a *api) keepTokens(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		who := callerOf(r.Context())
-		if brings := who.person != nil && who.person.Token != "" && a.secrets.Keys != nil; brings && a.kept.replaces(who.principal.ID, *who.person) {
+		if brings := who.person != nil && who.person.Token != ""; brings && a.kept.replaces(who.principal.ID, *who.person) {
 			ctx, cancel := context.WithTimeout(r.Context(), keepWait)
 			if err := a.keepToken(ctx); err != nil {
 				slog.WarnContext(ctx, "keep the token of a request", "error", err)

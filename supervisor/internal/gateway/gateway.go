@@ -133,8 +133,7 @@ type Service struct {
 
 // Sources are where the values that the gateway puts into requests come from.
 type Sources struct {
-	// Keys open the users' tokens, or are nil if the installation has no
-	// encryption key.
+	// Keys open the users' tokens.
 	Keys *secret.Keys
 	// Tokens supplies session owners' tokens while sign-in is enabled.
 	Tokens Tokens
@@ -156,7 +155,7 @@ func New(st *store.Store, localhost string, sources Sources) *Service {
 // sealedToken returns the session owner's token, or the reason for which a
 // request cannot carry it.
 func (s *Service) sealedToken(ctx context.Context, origin store.Origin) ([]byte, error) {
-	if origin.Identity == (store.Identity{}) || s.Tokens == nil || s.Keys == nil {
+	if origin.Identity == (store.Identity{}) || s.Tokens == nil {
 		return nil, status.Error(codes.PermissionDenied, "the endpoint takes the token of a person who signed in, and the turn has no such sender: a key is not passed on")
 	}
 	sealed, found, err := s.Tokens.Token(ctx, origin.Owner)

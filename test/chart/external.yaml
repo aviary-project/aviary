@@ -1,5 +1,9 @@
 # An installation with a database, an event log and object storage of its
-# own, whose credentials are in Secrets that it made.
+# own, whose credentials are in Secrets that it made, and without a built-in
+# sandbox.
+sandbox:
+  builtins:
+    codex: null
 database:
   external:
     secret: database

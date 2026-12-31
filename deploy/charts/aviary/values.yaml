@@ -1,7 +1,15 @@
+# The images are those of the release, which files/images.yaml in the chart lists by
+# their digests, unless a value below names another. Where the cluster does not reach a
+# registry that they are in, name its mirror: a registry, with a path if the mirror has
+# one, such as mirror.example.com/docker-hub, that has them at the same paths.
+mirrors:
+  docker.io: ""
+  ghcr.io: ""
+
 # The Supervisors: the API, which registers agents and talks to them over A2A,
 # and what runs their turns in sandboxes. Any replica serves any request.
 supervisor:
-  image: aviary-supervisor:dev
+  image: ""
   replicas: 1
   podAnnotations: {}
   resources:
@@ -100,12 +108,13 @@ audit:
 encryption:
   # A Secret in the release's namespace, each of whose entries is a key of
   # 32 random bytes in base64, as `openssl rand -base64 32` makes one. Empty:
-  # the API takes no secrets, and values in plain text only.
+  # the Secret aviary-encryption, which the chart makes with a random key
+  # unless it exists. Back it up with the database.
   secret: ""
   # The entry that encrypts new secrets. To change keys, add an entry and
   # name it here. Keep the entries before it: the secrets that they
   # encrypted open only with them.
-  key: ""
+  key: k1
 
 # The installation's state metrics, such as the number of sandboxes in each
 # state. A pod of its own serves them from the database, since each
@@ -119,9 +128,9 @@ stateMetrics:
 
 runner:
   # The runner image, by its digest, such as
-  # registry.example.com/aviary-runner@sha256:... Required: every sandbox runs
-  # the runner from it, so the harness images do not contain it. Changes reach
-  # a session the next time it wakes.
+  # registry.example.com/aviary-runner@sha256:... Every sandbox runs the runner
+  # from it, so the harness images do not contain it. Changes reach a session
+  # the next time it wakes.
   image: ""
   # Milliseconds for which the runner gathers what an agent says or thinks
   # before it reports it as one event, so that an agent that says a letter at
@@ -134,13 +143,15 @@ runner:
 sandbox:
   # The sandboxes that every space has, by name: harness images, which Substrate
   # takes only by their digests, and their sizes. Each overrides only the fields
-  # of the resources below that it sets. Changes reach a session the next time it
-  # wakes. For example:
-  #   codex:
-  #     image: registry.example.com/aviary-harness-codex@sha256:...
+  # of the resources below that it sets. codex has the release's image, and null in
+  # its place removes it. Changes reach a session the next time it wakes. For
+  # example:
+  #   our-harness:
+  #     image: registry.example.com/our-harness@sha256:...
   #     resources:
   #       limits: {cpu: "2", memory: 4Gi}
-  builtins: {}
+  builtins:
+    codex: {}
   # The size of those above on their workers, by their CPU and memory limits, both
   # required, unless their entries give them another.
   resources:
@@ -189,8 +200,10 @@ egress:
 # not how many exist.
 workers:
   replicas: 2
-  image: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.1@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a
   resources:
+    # Little, so that they start on a small machine too. Where the workers have nodes
+    # of their own, request the limits, so that no node gets more than it has room for.
+    requests: {cpu: 500m, memory: 1Gi}
     limits: {cpu: "8", memory: 16Gi}
 
 limits:
@@ -264,7 +277,7 @@ database:
   # and network policies admit only the Supervisors and Substrate's API
   # server.
   postgres:
-    image: postgres:18.7@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
+    image: ""
     # A node whose sandboxes take all of its CPU leaves next to none to a pod that
     # requests none, and everything else waits for the database.
     resources:
@@ -289,7 +302,7 @@ events:
   # The chart's Valkey, which keeps the events in memory only. A network
   # policy admits only the Supervisors.
   valkey:
-    image: valkey/valkey:9.1.3@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7
+    image: ""
     resources:
       requests: {cpu: 100m, memory: 256Mi}
 
@@ -338,7 +351,7 @@ objectStorage:
   # kind of volume, such as a disk or a network file system. Only Substrate,
   # and the Supervisors for files, reach it.
   store:
-    image: versity/versitygw:v1.11.0@sha256:8319a530d08d537426e2f855bae5280709795dc73a3f0c347973ef915d6343c5
+    image: ""
     replicas: 1
     resources:
       requests: {cpu: 100m}
@@ -361,20 +374,6 @@ substrate:
   # The atespace that holds the templates of the sandboxes. The sandboxes
   # are in the atespaces of their spaces.
   atespace: aviary
-  # The release's images, each pinned by its digest, which stays the same in
-  # a mirror of the registry.
-  images:
-    registry: ghcr.io/agent-substrate/substrate
-    tag: v1.0.1
-    digests:
-      ate-idp-server: sha256:5d9302255998a3f376cbea8d8860488d20b6c030417c0c3ea7fba53a67f2c9f7
-      ateapi: sha256:5d9f6da2e1446766a48908764891cc3c66cc6ff657279415c0d3839d5e9476ee
-      atecontroller: sha256:b63519a821f4c702a689caf5b1ff549a8d6134ac3da94def30c71f914a70d614
-      atelet: sha256:f6707957b470d8a8529e65a4ec3eb1ad5182a607b313b6b1628c7fe6c0e5a9e6
-      atenet: sha256:ccfa3265be2f45d5ffa7d86ffbe32fa0976426eb1fe1bb28dffbce451c1ea5d7
-      envoy-dataplane: sha256:6f59332e4e45da4b1600cf1f0c2104c595d875b661be86b4b8c5b16603ad8191
-      objectstore-plugin: sha256:311cc9cfb9ee8c344f3ebc3e4d5cafb88468840023b62d1c47c6338ed32b0352
-      podcertcontroller: sha256:46aa01a624053c23080da41ea37937afc5b544cecf77088ab2196b4ffb734b4f
   # The issuer of the cluster's service account tokens, against which the API
   # server checks its callers' tokens. The default is that of a kubeadm
   # cluster, such as kind. On EKS, it is the cluster's OpenID Connect issuer.

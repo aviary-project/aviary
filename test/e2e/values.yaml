@@ -1,7 +1,6 @@
 # Values for the e2e: replicated components, small sandboxes, and the mock
 # model and MCP servers as the only hosts that sandboxes reach. make e2e-up
-# adds the harness and runner images, and makes the Secret of the encryption
-# key.
+# adds the harness and runner images.
 supervisor:
   replicas: 2
 sandbox:
@@ -10,9 +9,6 @@ sandbox:
     limits: {cpu: "1", memory: 1Gi}
   # Short, so that the tests see sessions sleep without a long wait.
   idleSeconds: 15
-encryption:
-  secret: aviary-encryption
-  key: k1
 # The mock model server and MCP server take the users' tokens where callers
 # sign in, after make keycloak.
 auth:
@@ -27,10 +23,7 @@ egress:
   # would on an installation that names its own machine.
   localhost: mock-llm.aviary-e2e.svc.cluster.local
 workers:
-  replicas: 2
   resources:
-    # So that they also run on a machine with fewer CPUs, such as one of GitHub's.
-    requests: {cpu: 500m, memory: 1Gi}
     limits: {cpu: "8", memory: 12Gi}
 database:
   postgres:

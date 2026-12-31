@@ -1,0 +1,74 @@
+{{- /* The installation's own keys whose Secrets the values do not name, each as the Secret, the entry
+and what kind of key it is. */ -}}
+{{- $keys := list -}}
+{{- if not .Values.auth.masterKey.secret -}}
+{{- $keys = append $keys (printf "%s/key=master" (include "aviary.masterKeySecret" .)) -}}
+{{- end -}}
+{{- if not .Values.encryption.secret -}}
+{{- $keys = append $keys (printf "%s/%s=encryption" (include "aviary.encryptionSecret" .) .Values.encryption.key) -}}
+{{- end -}}
+{{- if $keys -}}
+# Creates the Secrets of the installation's own keys, each with a random key, unless they
+# exist, so that an upgrade keeps the keys.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aviary-keys
+  labels:
+    {{- include "aviary.labels" (list $ "keys") | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aviary-keys
+  labels:
+    {{- include "aviary.labels" (list $ "keys") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aviary-keys
+  labels:
+    {{- include "aviary.labels" (list $ "keys") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aviary-keys
+subjects:
+  - kind: ServiceAccount
+    name: aviary-keys
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # A Job's template cannot change, so another image or other keys need a new Job.
+  name: aviary-keys-{{ printf "%s %s %s" .Chart.Version (include "aviary.supervisor" .) $keys | sha256sum | trunc 8 }}
+  labels:
+    {{- include "aviary.labels" (list $ "keys") | nindent 4 }}
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      labels:
+        {{- include "aviary.labels" (list $ "keys") | nindent 8 }}
+    spec:
+      serviceAccountName: aviary-keys
+      restartPolicy: Never
+      securityContext:
+        {{- include "aviary.podSecurity" . | nindent 8 }}
+      containers:
+        - name: keys
+          image: {{ include "aviary.supervisor" . }}
+          args:
+            - keys
+            {{- toYaml $keys | nindent 12 }}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            {{- include "aviary.containerSecurity" . | nindent 12 }}
+{{- end }}

@@ -40,10 +40,9 @@ type Rules struct {
 	// Allows reports whether the installation lets sandboxes reach the host.
 	Allows func(sandbox.Host) bool
 	// The users' tokens go only to the endpoints at UserTokenHosts, and only where
-	// callers sign in and the installation has an encryption key, with which the
-	// tokens are kept.
-	SignIn, Encrypts bool
-	UserTokenHosts   []sandbox.Host
+	// callers sign in.
+	SignIn         bool
+	UserTokenHosts []sandbox.Host
 }
 
 const (
@@ -404,11 +403,8 @@ func (r Rules) reached(address string) (sandbox.Host, error) {
 // UserTokens returns why the endpoint at the URL cannot get the tokens of the
 // turns' senders, if it cannot.
 func (r Rules) UserTokens(address string) error {
-	switch {
-	case !r.SignIn:
+	if !r.SignIn {
 		return errors.New("an endpoint cannot get the users' tokens: callers do not sign in")
-	case !r.Encrypts:
-		return errors.New("an endpoint cannot get the users' tokens: the installation has no encryption key, with which they are kept")
 	}
 	host, err := r.reached(address)
 	if err != nil {

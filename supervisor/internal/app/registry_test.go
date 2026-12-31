@@ -496,18 +496,6 @@ func TestAnotherAgentOfTheName(t *testing.T) {
 	}
 }
 
-// An installation without an encryption key takes no secrets, and values in
-// plain text.
-func TestSecretsNeedAnEncryptionKey(t *testing.T) {
-	t.Parallel()
-	i := install(t)
-	i.keys = nil
-	s := i.supervisor()
-	s.refused(http.StatusBadRequest, "PUT", "/v1/spaces/default/model-providers/models", `{"url": "https://models.example.com/v1",
-		"api_key": {"secret": {"value": "sk-a-key"}}}`)
-	s.create("model-providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": {"value": "sk-a-key"}}`)
-}
-
 func TestInvalidProvidersAreRefused(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()

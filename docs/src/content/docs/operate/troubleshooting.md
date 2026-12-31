@@ -133,11 +133,6 @@ as `models.llm.svc.cluster.local`, and a host by name, not by IP address.
   package registry's host. A server that takes too long to start is left out
   of the turn.
 
-## The API refuses secrets
-
-The installation has no encryption key: see
-[Encryption keys](./installation.md#encryption-keys).
-
 ## The agent forgot earlier turns
 
 A turn that failed with `sandbox_lost` lost its sandbox, and the agent

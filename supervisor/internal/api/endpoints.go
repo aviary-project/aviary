@@ -61,11 +61,8 @@ func (a *api) credentialOf(given v1.Credential, at, place string, had store.Cred
 	if err := spaces.CheckValue(at, value); err != nil {
 		return store.Credential{}, invalid(err.Error())
 	}
-	switch {
-	case given.Secret == nil:
+	if given.Secret == nil {
 		return value, nil
-	case a.secrets.Keys == nil:
-		return store.Credential{}, invalid(at + ".secret cannot be stored: the installation has no encryption key, so give the value in plain text")
 	}
 	sealed, err := a.secrets.Keys.Seal(value.Plain, place)
 	return store.Credential{Sealed: sealed}, err

@@ -1,0 +1,4 @@
+# Aviary's own images, as those of a release, which make chart adds to the chart's.
+aviary-supervisor: ghcr.io/aviary-project/aviary-supervisor:v0.0.0-test@sha256:1111111111111111111111111111111111111111111111111111111111111111
+aviary-runner: ghcr.io/aviary-project/aviary-runner:v0.0.0-test@sha256:4444444444444444444444444444444444444444444444444444444444444444
+aviary-harness-codex: ghcr.io/aviary-project/aviary-harness-codex:v0.0.0-test@sha256:3333333333333333333333333333333333333333333333333333333333333333

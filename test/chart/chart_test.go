@@ -4,17 +4,21 @@
 package chart
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // chart returns the objects rendered from the named values.
@@ -95,6 +99,40 @@ func named(list any, name string) any {
 	return nil
 }
 
+// images returns the images that the objects run, each once, in order.
+func images(t *testing.T, objects []map[string]any) []string {
+	t.Helper()
+	found := map[string]bool{}
+	var look func(value any)
+	look = func(value any) {
+		switch value := value.(type) {
+		case []any:
+			for _, item := range value {
+				look(item)
+			}
+		case map[string]any:
+			for name, item := range value {
+				if image, ok := item.(string); ok && (name == "image" || name == "workerImage") {
+					found[image] = true
+				}
+				look(item)
+			}
+		}
+	}
+	for _, object := range objects {
+		look(object)
+	}
+	// The Supervisors have those of the sandboxes.
+	settings := variables(container(find(objects, "Deployment", "aviary-supervisor"), "supervisor"))
+	var builtins map[string]any
+	if err := json.Unmarshal([]byte(settings["AVIARY_SANDBOX_BUILTINS"]), &builtins); err != nil {
+		t.Fatal(err)
+	}
+	look(builtins)
+	found[settings["AVIARY_RUNNER_IMAGE"]] = true
+	return slices.Sorted(maps.Keys(found))
+}
+
 // container returns the container or init container of a workload by name.
 func container(workload map[string]any, name string) any {
 	pod := at(workload, "spec", "template", "spec")
@@ -127,6 +165,79 @@ func variables(container any) map[string]string {
 		}
 	}
 	return list
+}
+
+// The chart of a release runs the images that it lists, all of them by their digests, and
+// takes them from the mirrors of their registries where the values name some.
+func TestImages(t *testing.T) {
+	list, err := os.ReadFile(filepath.Join(os.Getenv("AVIARY_TEST_RENDERED"), "images.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed map[string]string
+	if err := yaml.Unmarshal(list, &listed); err != nil {
+		t.Fatal(err)
+	}
+	digest := regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+	for name, image := range listed {
+		if !digest.MatchString(image) {
+			t.Errorf("the image %s is listed as %s, without its digest", name, image)
+		}
+	}
+	mirror := strings.NewReplacer("docker.io/", "mirror.example.com/docker-hub/", "ghcr.io/", "mirror.example.com:5000/")
+	for values, at := range map[string]*strings.Replacer{"default": strings.NewReplacer(), "mirrored": mirror} {
+		var want []string
+		for _, image := range listed {
+			want = append(want, at.Replace(image))
+		}
+		slices.Sort(want)
+		if got := images(t, chart(t, values)); !slices.Equal(got, want) {
+			t.Errorf("%s: the chart runs\n%s\nwant those listed\n%s", values, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+}
+
+// Without values, all pods fit on one node with 4 CPUs and 8 GiB of memory, of which the
+// cluster's own take one CPU and a GiB.
+func TestFitsOnASmallMachine(t *testing.T) {
+	// asked returns what each of the containers requests, in thousandths.
+	asked := func(containers any, name string) []int64 {
+		requests := []int64{0}
+		items, _ := containers.([]any)
+		for _, container := range items {
+			if request := at(container, "resources", "requests", name); request != nil {
+				quantity := resource.MustParse(fmt.Sprint(request))
+				requests = append(requests, quantity.MilliValue())
+			}
+		}
+		return requests
+	}
+	for name, most := range map[string]int64{"cpu": 3, "memory": 7 << 30} {
+		var total int64
+		for _, object := range chart(t, "default") {
+			pod := at(object, "spec", "template", "spec")
+			switch object["kind"] {
+			case "WorkerPool":
+				pod = map[string]any{"containers": []any{at(object, "spec", "template")}}
+			case "Deployment", "StatefulSet", "DaemonSet":
+			default:
+				continue
+			}
+			replicas, given := at(object, "spec", "replicas").(int)
+			if !given {
+				replicas = 1
+			}
+			// The first containers of a pod run before the others, one at a time.
+			var together int64
+			for _, request := range asked(at(pod, "containers"), name) {
+				together += request
+			}
+			total += int64(replicas) * max(together, slices.Max(asked(at(pod, "initContainers"), name)))
+		}
+		if total == 0 || total > most*1000 {
+			t.Errorf("the pods request %s %d, want at most %d", name, total/1000, most)
+		}
+	}
 }
 
 func TestSupervisorAvailability(t *testing.T) {
@@ -183,9 +294,11 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_AUDIT_RETENTION_SECONDS":        "31536000",
 			"AVIARY_AUTH_USER_TOKEN_HOSTS":          "[]",
 			"AVIARY_AUTH_CLI":                       `{"clientId":"","issuer":"","scopes":["openid","offline_access"]}`,
-			"AVIARY_SANDBOX_BUILTINS":               "{}",
+			"AVIARY_ENCRYPTION_KEYS":                "/var/run/aviary/encryption",
+			"AVIARY_ENCRYPTION_KEY":                 "k1",
+			"AVIARY_SANDBOX_BUILTINS":               `{"codex":{"image":"ghcr.io/aviary-project/aviary-harness-codex:v0.0.0-test@sha256:3333333333333333333333333333333333333333333333333333333333333333","resources":{"limits":{"cpu":"2","memory":"2Gi"}}}}`,
 			"AVIARY_SANDBOX_REGISTRIES":             "[]",
-			"AVIARY_RUNNER_IMAGE":                   "registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+			"AVIARY_RUNNER_IMAGE":                   "ghcr.io/aviary-project/aviary-runner:v0.0.0-test@sha256:4444444444444444444444444444444444444444444444444444444444444444",
 			"AVIARY_RUNNER_BATCH_MILLISECONDS":      "50",
 			"AVIARY_SANDBOX_ATESPACE":               "aviary",
 			"AVIARY_SANDBOX_POOL":                   `{"aviary-project.dev/pool":"aviary-system"}`,
@@ -224,14 +337,14 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_AUTH_USER_TOKEN_HOSTS":   `["https://ai-gateway.example.com"]`,
 			"AVIARY_AUTH_CLI":                `{"clientId":"aviary-cli","issuer":"https://idp.example.com/realms/company","scopes":["openid","offline_access"]}`,
 			"AVIARY_ENCRYPTION_KEY":          "k2",
-			// A built-in one without resources has the sandboxes', and one with
-			// some has the rest of the sandboxes'.
-			"AVIARY_SANDBOX_BUILTINS": `{"codex":{"image":"registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333",` +
+			// One more leaves the release's. One without resources has the sandboxes',
+			// and one with some has the rest of the sandboxes'.
+			"AVIARY_SANDBOX_BUILTINS": `{"codex":{"image":"ghcr.io/aviary-project/aviary-harness-codex:v0.0.0-test@sha256:3333333333333333333333333333333333333333333333333333333333333333",` +
 				`"resources":{"limits":{"cpu":"1","memory":"1Gi"}}},` +
 				`"opencode":{"image":"registry.example.com/aviary-harness-opencode@sha256:2222222222222222222222222222222222222222222222222222222222222222",` +
 				`"resources":{"limits":{"cpu":"1","memory":"8Gi"}}}}`,
 			"AVIARY_SANDBOX_REGISTRIES":             `["ghcr.io/our-org","registry.example.com:5000"]`,
-			"AVIARY_RUNNER_IMAGE":                   "registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+			"AVIARY_RUNNER_IMAGE":                   "registry.example.com/aviary-runner@sha256:5555555555555555555555555555555555555555555555555555555555555555",
 			"AVIARY_RUNNER_BATCH_MILLISECONDS":      "47",
 			"AVIARY_SANDBOX_ATESPACE":               "team-a",
 			"AVIARY_SANDBOX_IDLE_SECONDS":           "0",
@@ -255,8 +368,9 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_UNNAMED_FILE_SECONDS":           "43",
 		}},
 		{values: "external", want: map[string]string{
-			"AVIARY_DATABASE_URL": "secret database aviary",
-			"AVIARY_EVENTS_URL":   "secret events uri",
+			"AVIARY_DATABASE_URL":     "secret database aviary",
+			"AVIARY_EVENTS_URL":       "secret events uri",
+			"AVIARY_SANDBOX_BUILTINS": "{}",
 		}},
 	} {
 		objects := chart(t, test.values)
@@ -274,18 +388,9 @@ func TestSupervisorSettings(t *testing.T) {
 		}
 	}
 
-	// Without encryption keys, the Supervisors take no secrets.
-	if settings := variables(container(find(chart(t, "default"), "Deployment", "aviary-supervisor"), "supervisor")); settings["AVIARY_ENCRYPTION_KEYS"] != "" {
-		t.Errorf("the Supervisors have encryption keys at %s, which the values do not name", settings["AVIARY_ENCRYPTION_KEYS"])
-	}
 	objects := chart(t, "set")
 	if replicas := at(find(objects, "Deployment", "aviary-supervisor"), "spec", "replicas"); replicas != 3 {
 		t.Errorf("Supervisor replicas = %v, want 3", replicas)
-	}
-	supervisor := find(objects, "Deployment", "aviary-supervisor")
-	if keys := named(at(supervisor, "spec", "template", "spec", "volumes"), "encryption"); at(keys, "secret", "secretName") != "keys" ||
-		at(named(at(container(supervisor, "supervisor"), "volumeMounts"), "encryption"), "mountPath") != "/var/run/aviary/encryption" {
-		t.Errorf("the encryption keys = %v, want the Secret keys at /var/run/aviary/encryption", keys)
 	}
 	if find(objects, "Deployment", "aviary-state-metrics") != nil {
 		t.Error("the state metrics are served although the values turn them off")
@@ -297,38 +402,56 @@ func TestSupervisorSettings(t *testing.T) {
 	}
 }
 
-// The Supervisors read the master keys of the Secret that the values name, or else of
-// the one that a Job creates in the release's namespace. The Job can do nothing else.
-func TestMasterKey(t *testing.T) {
-	for values, secret := range map[string]string{"default": "aviary-master-key", "set": "master-keys"} {
-		objects := chart(t, values)
+// The Supervisors read the master keys and the encryption keys in the Secrets that the
+// values name, or else in those that a Job creates in the release's namespace. The Job can
+// do nothing else, and has another name if it is to create others, since a Job does not
+// change.
+func TestOwnKeys(t *testing.T) {
+	jobs := map[string]bool{}
+	for _, test := range []struct {
+		values, master, encryption string
+		made                       []string
+	}{
+		{"default", "aviary-master-key", "aviary-encryption", []string{"aviary-master-key/key=master", "aviary-encryption/k1=encryption"}},
+		{"rotated", "aviary-master-key", "aviary-encryption", []string{"aviary-master-key/key=master", "aviary-encryption/k2=encryption"}},
+		{"set", "master-keys", "keys", nil},
+	} {
+		objects := chart(t, test.values)
 		supervisor := find(objects, "Deployment", "aviary-supervisor")
-		volume := named(at(supervisor, "spec", "template", "spec", "volumes"), "master-keys")
-		mount := named(at(container(supervisor, "supervisor"), "volumeMounts"), "master-keys")
-		if at(volume, "secret", "secretName") != secret || at(mount, "readOnly") != true ||
-			at(mount, "mountPath") != variables(container(supervisor, "supervisor"))["AVIARY_MASTER_KEYS"] {
-			t.Errorf("%s: the master keys = %v at %v, want the Secret %s", values, volume, mount, secret)
+		settings := variables(container(supervisor, "supervisor"))
+		for name, want := range map[string]struct{ secret, path string }{
+			"master-keys": {test.master, settings["AVIARY_MASTER_KEYS"]}, "encryption": {test.encryption, settings["AVIARY_ENCRYPTION_KEYS"]},
+		} {
+			volume := named(at(supervisor, "spec", "template", "spec", "volumes"), name)
+			mount := named(at(container(supervisor, "supervisor"), "volumeMounts"), name)
+			if at(volume, "secret", "secretName") != want.secret || at(mount, "readOnly") != true || at(mount, "mountPath") != want.path {
+				t.Errorf("%s: %s = %v at %v, want the Secret %s at %s", test.values, name, volume, mount, want.secret, want.path)
+			}
 		}
 		var job map[string]any
 		for _, object := range objects {
-			if name, _ := at(object, "metadata", "name").(string); object["kind"] == "Job" && strings.HasPrefix(name, "aviary-master-key-") {
+			if name, _ := at(object, "metadata", "name").(string); object["kind"] == "Job" && strings.HasPrefix(name, "aviary-keys-") {
 				job = object
+				if jobs[name] {
+					t.Errorf("%s: the Job %s has the name of one that creates others", test.values, name)
+				}
+				jobs[name] = true
 			}
 		}
-		if values == "set" {
-			if job != nil || find(objects, "Role", "aviary-master-key") != nil {
-				t.Error("the chart makes a master key although the values name a Secret of them")
+		if test.made == nil {
+			if job != nil || find(objects, "Role", "aviary-keys") != nil {
+				t.Errorf("%s: the chart makes keys although the values name their Secrets", test.values)
 			}
 			continue
 		}
-		creates := container(job, "master-key")
-		if !slices.Equal(args(creates), []string{"master-key"}) || at(creates, "image") != at(container(supervisor, "supervisor"), "image") ||
-			at(job, "spec", "template", "spec", "serviceAccountName") != "aviary-master-key" {
-			t.Errorf("the Job of the master key = %v", job)
+		creates := container(job, "keys")
+		if !slices.Equal(args(creates), append([]string{"keys"}, test.made...)) || at(creates, "image") != at(container(supervisor, "supervisor"), "image") ||
+			at(job, "spec", "template", "spec", "serviceAccountName") != "aviary-keys" {
+			t.Errorf("%s: the Job of the keys = %v", test.values, job)
 		}
-		rules := at(find(objects, "Role", "aviary-master-key", release), "rules")
+		rules := at(find(objects, "Role", "aviary-keys", release), "rules")
 		if !reflect.DeepEqual(rules, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"create"}}}) {
-			t.Errorf("the Job of the master key may %v, want only to create Secrets", rules)
+			t.Errorf("%s: the Job of the keys may %v, want only to create Secrets", test.values, rules)
 		}
 	}
 }
@@ -546,40 +669,21 @@ func TestEveryPodRequestsCPU(t *testing.T) {
 // installation's values.
 func TestSubstrate(t *testing.T) {
 	for _, test := range []struct {
-		values, registry, location, detach, storageSecret, gvisor string
-		storage                                                   map[string]string
-		registryReplacement, credentialProvider                   bool
+		values, location, detach, storageSecret, gvisor string
+		storage                                         map[string]string
+		registryReplacement, credentialProvider         bool
 	}{
-		{values: "default", registry: "ghcr.io/agent-substrate/substrate", location: "s3://aviary/", detach: "30m",
+		{values: "default", location: "s3://aviary/", detach: "30m",
 			storageSecret: "aviary-store", gvisor: "gs://gvisor/",
 			storage: map[string]string{"AWS_REGION": "us-east-1", "AWS_ENDPOINT_URL": "http://aviary-store.aviary-system.svc:7070", "AWS_S3_USE_PATH_STYLE": "true",
 				"AWS_ACCESS_KEY_ID": "secret aviary-store accessKeyId", "AWS_SECRET_ACCESS_KEY": "secret aviary-store secretAccessKey"}},
-		{values: "set", registry: "mirror.example.com/substrate", location: "s3://bucket/aviary/", detach: "2h",
+		{values: "set", location: "s3://bucket/aviary/", detach: "2h",
 			storageSecret: "substrate-object-storage", gvisor: "s3://bucket/gvisor/",
 			storage: map[string]string{"AWS_REGION": "eu-west-1", "AWS_ENDPOINT_URL": "http://s3.example.com:9000", "AWS_S3_USE_PATH_STYLE": "true",
 				"AWS_ACCESS_KEY_ID": "secret substrate-object-storage accessKeyId", "AWS_SECRET_ACCESS_KEY": "secret substrate-object-storage secretAccessKey"},
 			registryReplacement: true, credentialProvider: true},
 	} {
 		objects := chart(t, test.values)
-		for _, object := range objects {
-			if at(object, "metadata", "namespace") != "ate-system" && at(object, "metadata", "namespace") != "podcertificate-controller-system" {
-				continue
-			}
-			switch object["kind"] {
-			case "Deployment", "DaemonSet":
-				pod := at(object, "spec", "template", "spec")
-				for _, list := range []string{"containers", "initContainers"} {
-					items, _ := at(pod, list).([]any)
-					for _, item := range items {
-						image := at(item, "image").(string)
-						if !strings.HasPrefix(image, test.registry+"/") || !strings.Contains(image, ":v1.0.1@sha256:") {
-							t.Errorf("%s: %v %v runs %s, want an image of the release at %s by digest",
-								test.values, object["kind"], at(object, "metadata", "name"), image, test.registry)
-						}
-					}
-				}
-			}
-		}
 		if location := at(find(objects, "ConfigMap", "ate-api-server-envvars"), "data", "ATE_API_SNAPSHOT_LOCATION"); location != test.location {
 			t.Errorf("%s: snapshot location = %v, want %s", test.values, location, test.location)
 		}

@@ -38,7 +38,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   # A Job's template cannot change, so a new image needs a new Job.
-  name: substrate-keys-{{ printf "%s %s" .Chart.Version .Values.supervisor.image | sha256sum | trunc 8 }}
+  name: substrate-keys-{{ printf "%s %s" .Chart.Version (include "aviary.supervisor" .) | sha256sum | trunc 8 }}
   namespace: ate-system
 spec:
   backoffLimit: 10
@@ -52,7 +52,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: keys
-          image: {{ .Values.supervisor.image }}
+          image: {{ include "aviary.supervisor" . }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:

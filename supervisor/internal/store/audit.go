@@ -140,7 +140,7 @@ func (a Agent) object() object {
 }
 
 // withoutValue returns the credential without its value in plain text, which can
-// be a secret too: an installation without an encryption key takes no other.
+// be a secret too.
 func (c Credential) withoutValue() Credential {
 	if c.Plain != "" {
 		c.Plain = leftOut
