@@ -7,6 +7,8 @@ COPY app/package.json app/package-lock.json app/.npmrc ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY app .
 RUN npm run build
+# The SBOM of the image takes the bundled packages from this one. npm makes none without a version.
+RUN npm pkg set version=0.0.0 && npm sbom --omit=dev --sbom-format=spdx > /app.spdx.json
 
 FROM ${DOCKER_IO}/nginx/nginx-unprivileged:1.30.9-alpine-slim@sha256:724b24441f3c0fd23b91bfcdb046038729a8662826745c1ef6e450fea87573c9 AS server
 
@@ -24,6 +26,8 @@ RUN --mount=type=bind,from=project,source=images/licenses,target=/gather \
 # the server's configuration and the app's settings from the templates and
 # the environment.
 FROM server
+LABEL org.opencontainers.image.title="Aviary app" \
+    org.opencontainers.image.description="The web app of Aviary, in which people set up agents and talk to them."
 # The API that the server passes the requests under /v1 and /a2a on to, such
 # as http://aviary-supervisor.aviary-system. The app calls the API at its own
 # address, so without it something in front of the server has to route
@@ -44,3 +48,4 @@ COPY --from=build /src/dist /usr/share/nginx/html
 COPY --from=project LICENSE NOTICE /licenses/
 COPY --from=notices /licenses /licenses
 COPY --from=build /src/dist/licenses.md /licenses/app.md
+COPY --from=build /app.spdx.json /licenses/app.spdx.json

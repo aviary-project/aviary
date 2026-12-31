@@ -12,10 +12,11 @@ cluster of your own. Aviary has been tested only on a local cluster: see
 
 ## The chart
 
-`make chart` packages the chart as `.out/aviary-0.0.0.tgz`. It builds
-part of the chart from the Substrate release's manifests, which it
-downloads and checks against a pinned checksum: Substrate's control plane,
-its CRDs and its database setup script. Install the package with your values:
+`make chart` packages the chart, with [the images](#images) that you push, as
+`.out/aviary-0.0.0.tgz`. It builds part of the chart from the Substrate
+release's manifests, which it downloads and checks against a pinned checksum:
+Substrate's control plane, its CRDs and its database setup script. Install the
+package with your values:
 
 ```bash
 helm upgrade --install aviary .out/aviary-0.0.0.tgz --namespace aviary-system --create-namespace \
@@ -81,7 +82,6 @@ bucket, and signs callers in:
 
 ```yaml
 supervisor:
-  image: registry.example.com/aviary-supervisor:0.1.0
   replicas: 2
   url: https://aviary.example.com
 database:
@@ -108,23 +108,16 @@ egress:
     - https://registry.npmjs.org
     - https://pypi.org
     - https://files.pythonhosted.org
-sandbox:
-  builtins:
-    codex:
-      image: registry.example.com/aviary-harness-codex@sha256:…
-runner:
-  image: registry.example.com/aviary-runner@sha256:…
 workers:
   replicas: 4
   resources:
     requests: {cpu: "8", memory: 16Gi}
 ```
 
-The sections below describe each part: the Secrets that it names, the
-database, the event log and the bucket, and the images.
-[Sign-in](./sign-in.md) and [Network and egress](./egress.md) describe
-`auth` and `egress`, and [Capacity](./capacity.md#workers-and-sandboxes) the
-workers.
+The sections below describe the database, the event log and the bucket, with
+the Secrets that it names. [Sign-in](./sign-in.md) and
+[Network and egress](./egress.md) describe `auth` and `egress`, and
+[Capacity](./capacity.md#workers-and-sandboxes) the workers.
 
 ## Your own database
 
@@ -193,20 +186,15 @@ with them.
 
 ## Images
 
-`make build` builds the images of this repository, which the package of
-`make chart` does not name. Push them to a registry that your cluster pulls from,
-and name them in your values, each harness and the runner by digest:
+Build the images, push them to a registry that your cluster pulls from, and
+package the chart with their digests:
 
-```yaml
-supervisor:
-  image: registry.example.com/aviary-supervisor:0.1.0
-sandbox:
-  builtins:
-    codex:
-      image: registry.example.com/aviary-harness-codex@sha256:…
-runner:
-  image: registry.example.com/aviary-runner@sha256:…
+```bash
+make push-images push-index chart REGISTRY=registry.example.com/aviary CHART_IMAGES=.out/pushed/images.yaml
 ```
+
+The images are for the architecture of the machine that builds them. Docker's own
+builder cannot push images so. `docker buildx create --use` makes one that can.
 
 Substrate pulls sandbox images itself over HTTPS, from a registry that it
 reaches without credentials, or with the kubelet image credential provider that

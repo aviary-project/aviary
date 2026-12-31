@@ -39,6 +39,8 @@ RUN --mount=type=bind,from=project,source=images/licenses,target=/gather \
 # Provides what a static binary lacks: a non-root user, and the CA
 # certificates for its TLS connections.
 FROM ${GCR_IO}/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
+LABEL org.opencontainers.image.title="Aviary Supervisor" \
+    org.opencontainers.image.description="The API of Aviary, which registers agents and runs their turns in sandboxes on Kubernetes."
 COPY --from=build /aviary-supervisor /aviary-supervisor
 COPY --from=kubectl-ate /kubectl-ate /usr/local/bin/kubectl-ate
 COPY --from=project LICENSE NOTICE /licenses/

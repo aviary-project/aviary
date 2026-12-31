@@ -4,6 +4,8 @@ ARG GHCR_IO=ghcr.io
 FROM ${GHCR_IO}/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 
 FROM ${DOCKER_IO}/library/node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc
+LABEL org.opencontainers.image.title="Aviary harness base" \
+    org.opencontainers.image.description="What the harness images of Aviary are built from: Node.js, Python with uv, Git, ripgrep and jq."
 # DEB_DEBIAN_ORG replaces the Debian archive with a mirror, also for the
 # images built from this one. The image has no CA certificates until this
 # step installs them, so apt cannot verify the certificate of a mirror here;
