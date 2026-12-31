@@ -1,11 +1,17 @@
 # Licenses
 
-`gather.sh` puts the licenses and notices of what is in an image, or in the archive of the
-CLI, into it when it is built. `go.sh` and `alpine.sh` list the packages of a Go program and
-of an Alpine image for it.
+These scripts put the licenses and notices of what is in an image, or in the archive of the
+CLI, into it when it is built: `gather.sh` those of the packages that it is given, `go.sh`
+those of a Go program, with `gather.sh`, and `alpine.sh` those of an Alpine image.
 
-The directories have the licenses of packages that come without them, each as it is in the
-project's source at the version that Aviary uses:
+A dependency has to be under Apache-2.0, MIT, BSD, ISC, MPL-2.0 or Zlib, by the text that it
+comes with. The build fails if it is not, or if there is no text. If Aviary may have the
+package all the same, put its license into a directory of its name here. The list for what
+is bundled into the app is in `app/vite.config.ts`. The packages of the Linux distributions
+in the images are under more licenses, the GPL among them, and are not checked.
+
+These are the licenses of packages that come without them, each as it is in the project's
+source at the version that Aviary uses:
 
 | Package | From |
 | --- | --- |

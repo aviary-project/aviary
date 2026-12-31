@@ -49,7 +49,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=bind,from=project,source=images/licenses,target=/gather \
     cargo tree --locked --edges normal --prefix none --format '{p}' > /tmp/crates && \
     grep -v -e '(proc-macro)' -e '^aviary-runner ' /tmp/crates | sort -u | sed 's/ v/ /' | \
-        while read -r name version _; do echo "$name $(ls -d "$CARGO_HOME"/registry/src/*/"$name-$version")"; done | \
+        while read -r name version _; do echo "$name $(ls -d "$CARGO_HOME"/registry/src/*/"$name-$version" | head -n 1)"; done | \
         sh /gather/gather.sh /licenses/aviary-runner && \
     cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /licenses/aviary-runner/rust.html && \
     printf '%s\n' bubblewrap libcap musl | sh /gather/gather.sh /licenses/bwrap

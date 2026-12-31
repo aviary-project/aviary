@@ -128,9 +128,11 @@ export default defineConfig(({ command, mode }) => {
   };
 });
 
-// Checks that every package in licenses.md has the text of its license, and
-// adds that of a package that keeps it elsewhere than Vite looks for it.
+// Checks that every package in licenses.md is under a license that is allowed,
+// as images/licenses/gather.sh does for the images, and has its text. It adds
+// that of a package that keeps it elsewhere than Vite looks for it.
 function licenses(): Plugin {
+  const allowed = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "OFL-1.1"];
   const elsewhere: Record<string, string> = {
     pretendard: "dist/LICENSE.txt",
   };
@@ -143,12 +145,16 @@ function licenses(): Plugin {
         const file = bundle["licenses.md"];
         if (file?.type !== "asset") this.error("There is no licenses.md.");
         const [head, ...packages] = String(file.source).split(/^(?=## )/m);
+        if (!packages.length) this.error("licenses.md has no packages.");
         file.source = [
           head,
           ...packages.map((section) => {
             const [title, ...text] = section.trim().split("\n");
+            const [, name, license] = /^## (\S+) - \S+ \((.*)\)$/.exec(title)!;
+            if (!allowed.includes(license)) {
+              this.error(`${name} is under ${license}, which is not allowed.`);
+            }
             if (text.join("").trim()) return section;
-            const name = /^## (\S+)/.exec(title)![1];
             const at = elsewhere[name];
             if (!at) this.error(`${name} comes without its license.`);
             const own = readFileSync(`node_modules/${name}/${at}`, "utf8");

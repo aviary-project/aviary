@@ -7,11 +7,12 @@
 # VENDOR is the directory that go mod vendor has made.
 set -eu
 here=$(dirname "$0")
-modules=$(go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{end}}{{end}}' "$1")
+# Each module by its path, and by that and the version of what is there in its place.
+modules=$(go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{with .Replace}}{{.Path}}@{{.Version}}{{else}}{{.Path}}@{{.Version}}{{end}}{{end}}{{end}}' "$1")
 modules=$(echo "$modules" | sort -u)
 echo "$modules" | while read -r path _; do
 	echo "$path $2/$path"
 done | sh "$here/gather.sh" "$3"
-echo "$modules" | sed 's|^\(.*\) \(.*\)$|https://pkg.go.dev/\1@\2|' > "$3/modules.txt"
+echo "$modules" | sed 's|^.* |https://pkg.go.dev/|' > "$3/modules.txt"
 mkdir -p "$3/go"
 cp "$(go env GOROOT)/LICENSE" "$3/go/"

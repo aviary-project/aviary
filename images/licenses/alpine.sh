@@ -15,6 +15,7 @@ awk -v RS= '{
 	for (i = split($0, lines, "\n"); i > 0; i--) of[substr(lines[i], 1, 1)] = substr(lines[i], 3)
 	print of["o"] "\t" of["P"] "\t" of["V"] "\t" of["L"] "\t" of["U"]
 }' "$2" | sort > "$1/packages.txt"
+[ -s "$1/packages.txt" ] || { echo "$2 lists no packages" >&2; exit 1; }
 while IFS='	' read -r origin _ _ license _; do
 	own=
 	for dir in "$texts/$origin" "/usr/share/licenses/$origin"; do
