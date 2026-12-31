@@ -3,8 +3,8 @@ title: Resources
 description: The Kubernetes resources that declare a space and what it holds, with their fields and conditions.
 ---
 
-The resources of `aviary.io/v1alpha1` in a namespace with a `Space` declare
-the space of the namespace's name and what it holds: see
+The resources of `aviary-project.dev/v1alpha1` in a namespace with a `Space`
+declare the space of the namespace's name and what it holds: see
 [Declaring a space](../operate/spaces.md#declaring-a-space). A resource
 declares what has its name, but for a Member, which names whom it declares.
 The fields mean what those of the [API](./api/registry.md) do, with the same

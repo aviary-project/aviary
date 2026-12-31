@@ -49,8 +49,8 @@ func TestEgressRules(t *testing.T) {
 	tools := Host{TLS: true, Name: "tools.example.com", Port: 443}
 	supervisor := Host{Name: "aviary-supervisor.aviary.svc.cluster.local", Port: 80}
 	const audience = "http://aviary-supervisor.aviary.svc.cluster.local"
-	const key, team = "ate-secret://aviary.io/default/model/https:api.example.com:443/key", "ate-secret://aviary.io/default/model/https:api.example.com:443/headers/x-team"
-	const token = "ate-secret://aviary.io/default/model/http:model.example.com:8000/headers/x-token"
+	const key, team = "ate-secret://aviary-project.dev/default/model/https:api.example.com:443/key", "ate-secret://aviary-project.dev/default/model/https:api.example.com:443/headers/x-team"
+	const token = "ate-secret://aviary-project.dev/default/model/http:model.example.com:8000/headers/x-token"
 	egress := Egress{
 		Hosts: []Host{AnyHTTP, {Name: "pypi.example.com", Port: 80}, {TLS: true, Name: "*", Port: 443}, api, model, tools},
 		Secrets: []Secret{

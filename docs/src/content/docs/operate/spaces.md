@@ -29,14 +29,14 @@ kind: Namespace
 metadata:
   name: team-a
 ---
-apiVersion: aviary.io/v1alpha1
+apiVersion: aviary-project.dev/v1alpha1
 kind: Space
 metadata:
   name: space
   namespace: team-a
 spec: {}
 ---
-apiVersion: aviary.io/v1alpha1
+apiVersion: aviary-project.dev/v1alpha1
 kind: ModelProvider
 metadata:
   name: openai
@@ -46,7 +46,7 @@ spec:
   apiKey:
     secretRef: {name: openai, key: api-key}
 ---
-apiVersion: aviary.io/v1alpha1
+apiVersion: aviary-project.dev/v1alpha1
 kind: Agent
 metadata:
   name: reviewer
@@ -169,7 +169,7 @@ it from their next token.
 `Member` resources declare the members of a declared space, in its namespace:
 
 ```yaml
-apiVersion: aviary.io/v1alpha1
+apiVersion: aviary-project.dev/v1alpha1
 kind: Member
 metadata:
   name: leads

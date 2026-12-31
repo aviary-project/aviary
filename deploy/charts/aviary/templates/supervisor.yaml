@@ -20,14 +20,14 @@ metadata:
   labels:
     {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
 rules:
-  - apiGroups: [aviary.io]
+  - apiGroups: [aviary-project.dev]
     resources: [spaces, members, secretstores, modelproviders, mcpservers, sandboxes, agents]
     verbs: [get, list, watch]
   # The finalizers of the Spaces and the Agents.
-  - apiGroups: [aviary.io]
+  - apiGroups: [aviary-project.dev]
     resources: [spaces, agents]
     verbs: [patch]
-  - apiGroups: [aviary.io]
+  - apiGroups: [aviary-project.dev]
     resources: [spaces/status, members/status, secretstores/status, modelproviders/status, mcpservers/status, sandboxes/status, agents/status]
     verbs: [patch]
 ---

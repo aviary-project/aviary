@@ -43,7 +43,7 @@ import (
 
 // Class names the Supervisor as a credential provider of the egress gateway.
 // It is the host of the values' URIs.
-const Class = "aviary.io"
+const Class = "aviary-project.dev"
 
 // Placeholder is what a sandbox sends in place of a key or a header value.
 const Placeholder = "aviary"

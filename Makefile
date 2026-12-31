@@ -319,7 +319,7 @@ app: app-image
 	$(KUBECTL) apply --filename hack/kind/app.yaml
 	image=$$(docker image inspect --format '{{.Id}}' $(APP_IMAGE)) && \
 	$(KUBECTL) --namespace aviary-system patch deployment aviary-app --type merge \
-		--patch '{"spec": {"template": {"metadata": {"annotations": {"aviary.io/image-id": "'$$image'"}}}}}'
+		--patch '{"spec": {"template": {"metadata": {"annotations": {"aviary-project.dev/image-id": "'$$image'"}}}}}'
 	$(KUBECTL) --namespace aviary-system rollout status deployment/aviary-app --timeout 120s
 	@echo "The app is at http://localhost:8082"
 
@@ -431,8 +431,8 @@ ENCRYPTION = $(KUBECTL) --namespace aviary-system get secret aviary-encryption >
 # Supervisor image when the image changes.
 INSTALL = image=$$(docker image inspect --format '{{.Id}}' $(SUPERVISOR_IMAGE)) && \
 	$(HELM) upgrade --install aviary $(CHART) --namespace aviary-system --wait --timeout 10m \
-		--set-string 'supervisor.podAnnotations.aviary\.io/image-id='$$image \
-		--set-string 'stateMetrics.podAnnotations.aviary\.io/image-id='$$image
+		--set-string 'supervisor.podAnnotations.aviary-project\.dev/image-id='$$image \
+		--set-string 'stateMetrics.podAnnotations.aviary-project\.dev/image-id='$$image
 
 # Creates the space default with the installation's master key, unless only Space
 # resources make spaces. curl reads the key from its input, so that no command line
@@ -475,7 +475,7 @@ deploy: $(CHART_SUBSTRATE)
 SPACE_HOLDS := Member SecretStore ModelProvider MCPServer Sandbox Agent
 space:
 	@[ -n "$(FILE)" ] || { echo "Name the file: make space FILE=hack/kind/example-space.yaml" >&2; exit 1; }
-	$(KUBECTL) apply --filename $(FILE) $(if $(filter 1,$(PRUNE)),--prune --all $(SPACE_HOLDS:%=--prune-allowlist=aviary.io/v1alpha1/%))
+	$(KUBECTL) apply --filename $(FILE) $(if $(filter 1,$(PRUNE)),--prune --all $(SPACE_HOLDS:%=--prune-allowlist=aviary-project.dev/v1alpha1/%))
 
 # Copies the gVisor releases that the cluster's SandboxConfig locates in the
 # chart's store, for the nodes' architectures, from the same paths under
@@ -563,7 +563,7 @@ grafana:
 	for app in prometheus loki alloy; do \
 		version=$$($(KUBECTL) --namespace monitoring get configmap $$app --output jsonpath='{.metadata.resourceVersion}') && \
 		$(KUBECTL) --namespace monitoring patch deployment $$app --type merge \
-			--patch '{"spec": {"template": {"metadata": {"annotations": {"aviary.io/config-version": "'$$version'"}}}}}' || exit 1; \
+			--patch '{"spec": {"template": {"metadata": {"annotations": {"aviary-project.dev/config-version": "'$$version'"}}}}}' || exit 1; \
 	done
 	$(KUBECTL) --namespace monitoring rollout restart deployment/grafana
 	for app in prometheus loki alloy grafana; do \
@@ -602,11 +602,11 @@ e2e-up: $(CHART_SUBSTRATE)
 	$(MAKE) cluster-up CLUSTER=$(CLUSTER) KIND_CONFIG=$(KIND_CONFIG) DATA=
 	$(KUBECTL) create namespace aviary-system --dry-run=client --output yaml | $(KUBECTL) apply -f -
 	schema=$(SCHEMA) && \
-	had=$$($(KUBECTL) get namespace aviary-system --output jsonpath='{.metadata.annotations.aviary\.io/schema}') && \
+	had=$$($(KUBECTL) get namespace aviary-system --output jsonpath='{.metadata.annotations.aviary-project\.dev/schema}') && \
 	if [ "$${had:-$$schema}" != "$$schema" ]; then \
 		echo "The migrations have changed since the cluster $(CLUSTER) was made: run make e2e-down first." >&2; exit 1; \
 	fi && \
-	$(KUBECTL) annotate --overwrite namespace aviary-system aviary.io/schema=$$schema
+	$(KUBECTL) annotate --overwrite namespace aviary-system aviary-project.dev/schema=$$schema
 	$(MAKE) images CLUSTER=$(CLUSTER) DATA= HARNESSES="$(HARNESSES)"
 	$(KUBECTL) apply --filename test/e2e/mock-llm.yaml
 	$(KUBECTL) --namespace aviary-e2e rollout restart deployment/mock-llm

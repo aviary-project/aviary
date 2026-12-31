@@ -12,7 +12,7 @@ metadata:
   name: example
 ---
 # The space. This resource is always named space.
-apiVersion: aviary.io/v1alpha1
+apiVersion: aviary-project.dev/v1alpha1
 kind: Space
 metadata:
   name: space
@@ -24,7 +24,7 @@ spec:
 ---
 # Where the models are: an endpoint with OpenAI's Responses API, here Ollama. For the
 # local cluster, localhost is the machine that it runs on.
-apiVersion: aviary.io/v1alpha1
+apiVersion: aviary-project.dev/v1alpha1
 kind: ModelProvider
 metadata:
   name: ollama
@@ -33,7 +33,7 @@ spec:
   url: http://localhost:11434/v1
 ---
 # An MCP server, whose tools the agents can use.
-apiVersion: aviary.io/v1alpha1
+apiVersion: aviary-project.dev/v1alpha1
 kind: MCPServer
 metadata:
   name: wiki
@@ -43,7 +43,7 @@ spec:
     url: http://localhost:8000/mcp
 ---
 # An agent, which names what it uses of the space.
-apiVersion: aviary.io/v1alpha1
+apiVersion: aviary-project.dev/v1alpha1
 kind: Agent
 metadata:
   name: helper

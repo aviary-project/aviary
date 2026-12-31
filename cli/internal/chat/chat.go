@@ -27,7 +27,7 @@ import (
 
 // Activity is the URI of Aviary's activity extension, with which an agent
 // tells what it does in a turn besides what it says.
-const Activity = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md"
+const Activity = "https://aviary-project.dev/reference/extensions/activity/v1"
 
 // noteWidth is the most characters of a note's text that are shown.
 const noteWidth = 100

@@ -36,7 +36,7 @@ const Name = "space"
 // deleted its space or its agent, with the conversations. Only that deletes one,
 // and not that nothing declares it any more: the cluster may be a new one with the
 // database of another, or a Supervisor's copy of the resources may be behind.
-const Finalizer = "aviary.io/registry"
+const Finalizer = "aviary-project.dev/registry"
 
 // applying limits how long a Supervisor holds a space to read what is declared
 // and to write that, and how long it takes then to let go what is deleted.

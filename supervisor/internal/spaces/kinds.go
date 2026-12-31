@@ -31,7 +31,7 @@ var (
 )
 
 func declaring(plural string) schema.GroupVersionResource {
-	return schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: plural}
+	return schema.GroupVersionResource{Group: "aviary-project.dev", Version: "v1alpha1", Resource: plural}
 }
 
 // kinds are the kinds of what spaces hold.

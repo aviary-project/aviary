@@ -45,11 +45,11 @@ export default defineConfig({
         {
           icon: "github",
           label: "GitHub",
-          href: "https://github.com/baleian/aviary",
+          href: "https://github.com/aviary-project/aviary",
         },
       ],
       editLink: {
-        baseUrl: "https://github.com/baleian/aviary/edit/main/docs/",
+        baseUrl: "https://github.com/aviary-project/aviary/edit/main/docs/",
       },
       customCss: [
         "@fontsource-variable/plus-jakarta-sans",

@@ -30,11 +30,9 @@ import { forkedSeq, serversOf, sessions, turns } from "./sessions.ts";
 import { answers, sees, stops } from "./sight.ts";
 import { work } from "./work.ts";
 
-const ACTIVITY =
-  "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md";
+const ACTIVITY = "https://aviary-project.dev/reference/extensions/activity/v1";
 const A2UI = "https://a2ui.org/a2a-extension/a2ui/v1.0";
-const EDIT =
-  "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/edit/v1.md";
+const EDIT = "https://aviary-project.dev/reference/extensions/edit/v1";
 
 // How long an agent takes between two things that it tells, in
 // milliseconds, whether its turns are held before they start or before they

@@ -13,7 +13,7 @@ AVIARY_VALUE_<name> or AVIARY_INCLUDE_<name>.
 {{- printf "%s/%s:%s@%s" $images.registry $name $images.tag $digest -}}
 {{- end }}
 
-{{/* The host of the Supervisors, which are the credential provider aviary.io. */}}
+{{/* The host of the Supervisors, which are the credential provider aviary-project.dev. */}}
 {{- define "substrate.supervisor" -}}
 {{- printf "aviary-supervisor.%s.svc" .Release.Namespace -}}
 {{- end }}

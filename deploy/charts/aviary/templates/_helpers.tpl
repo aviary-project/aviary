@@ -7,7 +7,7 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{/* The labels of the sandboxes' worker pool, as JSON. The sandboxes'
 templates select their workers by them. */}}
 {{- define "aviary.pool" -}}
-{{ dict "aviary.io/pool" .Release.Namespace | toJson }}
+{{ dict "aviary-project.dev/pool" .Release.Namespace | toJson }}
 {{- end }}
 
 {{/* The built-in sandboxes as the Supervisors take them, as JSON: each with its

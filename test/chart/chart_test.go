@@ -188,7 +188,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_RUNNER_IMAGE":                   "registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444",
 			"AVIARY_RUNNER_BATCH_MILLISECONDS":      "50",
 			"AVIARY_SANDBOX_ATESPACE":               "aviary",
-			"AVIARY_SANDBOX_POOL":                   `{"aviary.io/pool":"aviary-system"}`,
+			"AVIARY_SANDBOX_POOL":                   `{"aviary-project.dev/pool":"aviary-system"}`,
 			"AVIARY_SANDBOX_IDLE_SECONDS":           "300",
 			"AVIARY_SANDBOX_RETENTION_SECONDS":      "0",
 			"AVIARY_SANDBOX_HOSTS":                  `["https://*","http://*"]`,
@@ -291,7 +291,7 @@ func TestSupervisorSettings(t *testing.T) {
 		t.Error("the state metrics are served although the values turn them off")
 	}
 	pool := find(objects, "WorkerPool", "aviary", "aviary-runtime")
-	if at(pool, "spec", "replicas") != 5 || at(pool, "metadata", "labels", "aviary.io/pool") != "aviary-system" ||
+	if at(pool, "spec", "replicas") != 5 || at(pool, "metadata", "labels", "aviary-project.dev/pool") != "aviary-system" ||
 		at(pool, "spec", "template", "resources", "limits", "memory") != "64Gi" {
 		t.Errorf("worker pool = %v", pool)
 	}
@@ -628,7 +628,7 @@ func TestSubstrate(t *testing.T) {
 			t.Errorf("%s: API server args = %v, want the Supervisors as owners", test.values, owners)
 		}
 		egress := args(container(find(objects, "Deployment", "atenet-egress"), "ext-proc"))
-		for _, want := range []string{"--credential-provider-name=aviary.io",
+		for _, want := range []string{"--credential-provider-name=aviary-project.dev",
 			"--credential-provider-address=aviary-supervisor.aviary-system.svc:50051",
 			"--credential-provider-server-name=aviary-supervisor.aviary-system.svc"} {
 			if !slices.Contains(egress, want) {
@@ -684,7 +684,7 @@ func TestSpaces(t *testing.T) {
 	declaring := []any{"spaces", "members", "secretstores", "modelproviders", "mcpservers", "sandboxes", "agents"}
 	var statuses []any
 	for _, resource := range declaring {
-		definition := find(objects, "CustomResourceDefinition", fmt.Sprint(resource, ".aviary.io"))
+		definition := find(objects, "CustomResourceDefinition", fmt.Sprint(resource, ".aviary-project.dev"))
 		names := at(definition, "spec", "versions", 0, "schema", "openAPIV3Schema", "x-kubernetes-validations", 0, "rule")
 		if at(definition, "metadata", "annotations", "helm.sh/resource-policy") != "keep" || at(definition, "spec", "scope") != "Namespaced" ||
 			(names == nil) != (resource == "members") {
@@ -698,9 +698,9 @@ func TestSpaces(t *testing.T) {
 	}
 	for name, want := range map[string][]any{
 		"aviary-supervisor": {
-			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": declaring, "verbs": []any{"get", "list", "watch"}},
-			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces", "agents"}, "verbs": []any{"patch"}},
-			map[string]any{"apiGroups": []any{"aviary.io"}, "resources": statuses, "verbs": []any{"patch"}},
+			map[string]any{"apiGroups": []any{"aviary-project.dev"}, "resources": declaring, "verbs": []any{"get", "list", "watch"}},
+			map[string]any{"apiGroups": []any{"aviary-project.dev"}, "resources": []any{"spaces", "agents"}, "verbs": []any{"patch"}},
+			map[string]any{"apiGroups": []any{"aviary-project.dev"}, "resources": statuses, "verbs": []any{"patch"}},
 		},
 		"aviary-secrets": {map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"get"}}},
 	} {

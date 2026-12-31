@@ -292,8 +292,7 @@ test.each([
   },
 );
 
-const activity =
-  "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md";
+const activity = "https://aviary-project.dev/reference/extensions/activity/v1";
 
 // Hold the first send between acceptance and the read back from history.
 function liveTurn(

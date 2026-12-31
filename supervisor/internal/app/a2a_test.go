@@ -22,7 +22,7 @@ import (
 )
 
 // activity is the URI of Aviary's activity extension.
-const activity = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md"
+const activity = "https://aviary-project.dev/reference/extensions/activity/v1"
 
 // A message without a context begins a session, whose sandbox runs the turn
 // of each message. A message waits for its task to end unless it asks not
