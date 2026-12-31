@@ -1,6 +1,4 @@
 FROM aviary-harness-base:dev
-LABEL org.opencontainers.image.title="Aviary harness for Codex" \
-    org.opencontainers.image.description="The Codex CLI with its ACP adapter, for the sandboxes of Aviary. Not affiliated with OpenAI."
 USER root
 ARG NPM_CONFIG_REGISTRY
 COPY package.json package-lock.json .npmrc /usr/local/lib/harness/

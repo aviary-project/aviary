@@ -129,4 +129,6 @@ http://localhost:4321.
 ## License
 
 [Apache License 2.0](LICENSE). The images have the licenses of what is in them in
-`/licenses`, and the archives of the CLI in `licenses/`.
+`/licenses`, and the archives of the CLI in `licenses/`. The source code of the
+packages of Debian and Alpine in the images is in the image `aviary-sources` of
+the same version.

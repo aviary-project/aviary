@@ -39,7 +39,7 @@ harness image or runner once they [wake](../operate/upgrades.md#sandboxes).
 `make deploy VALUES=<file>` adds values files of your own, separated by
 spaces, and `CLUSTER=<name>` works on another cluster than `aviary`.
 
-`make chart` packages the chart as `.out/aviary-<version>.tgz`, with
+`make chart` packages the chart as `.out/dist/aviary-<version>.tgz`, with
 Agent Substrate rendered from its release's manifests and the patches in
 `deploy/substrate`.
 

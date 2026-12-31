@@ -9,3 +9,7 @@ kubectl-ate of that release, unchanged.
 runner/a2ui/catalog.json is a changed copy of the basic catalog of A2UI
 (https://github.com/google/A2UI), Copyright 2024 Google LLC, licensed under the Apache
 License 2.0.
+
+The images have packages of Debian and Alpine, many of them under the GNU General Public
+License or the GNU Lesser General Public License. The source code of these packages is in the
+image aviary-sources of the same version, beside the others in their registry.

@@ -12,14 +12,14 @@ cluster of your own. Aviary has been tested only on a local cluster: see
 
 ## The chart
 
-`make chart` packages the chart, with [the images](#images) that you push, as
-`.out/aviary-0.0.0.tgz`. It builds part of the chart from the Substrate
-release's manifests, which it downloads and checks against a pinned checksum:
-Substrate's control plane, its CRDs and its database setup script. Install the
-package with your values:
+`make release` builds [the images](#images), pushes them to a registry of yours
+and packages the chart that installs them, as `.out/dist/aviary-0.0.0.tgz`. It
+builds part of the chart from the Substrate release's manifests, which it
+downloads and checks against a pinned checksum: Substrate's control plane, its
+CRDs and its database setup script. Install the package with your values:
 
 ```bash
-helm upgrade --install aviary .out/aviary-0.0.0.tgz --namespace aviary-system --create-namespace \
+helm upgrade --install aviary .out/dist/aviary-0.0.0.tgz --namespace aviary-system --create-namespace \
   --values my-values.yaml --wait --timeout 10m
 ```
 
@@ -186,15 +186,16 @@ with them.
 
 ## Images
 
-Build the images, push them to a registry that your cluster pulls from, and
-package the chart with their digests:
+Name the registry that your cluster pulls the images from:
 
 ```bash
-make push-images push-index chart REGISTRY=registry.example.com/aviary CHART_IMAGES=.out/pushed/images.yaml
+make release REGISTRY=registry.example.com/aviary
 ```
 
-The images are for the architecture of the machine that builds them. Docker's own
-builder cannot push images so. `docker buildx create --use` makes one that can.
+The images are for amd64 and arm64. Docker's own builder cannot push them so:
+`docker buildx create --use` makes one that can. It also has to
+[emulate](https://docs.docker.com/build/building/multi-platform/#qemu) the
+architecture that your machine is not of, as with Docker Desktop it does.
 
 Substrate pulls sandbox images itself over HTTPS, from a registry that it
 reaches without credentials, or with the kubelet image credential provider that

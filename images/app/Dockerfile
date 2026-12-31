@@ -1,6 +1,6 @@
 ARG DOCKER_IO=docker.io
 
-FROM ${DOCKER_IO}/library/node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS build
+FROM --platform=$BUILDPLATFORM ${DOCKER_IO}/library/node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS build
 ARG NPM_CONFIG_REGISTRY
 WORKDIR /src
 COPY app/package.json app/package-lock.json app/.npmrc ./
@@ -26,8 +26,6 @@ RUN --mount=type=bind,from=project,source=images/licenses,target=/gather \
 # the server's configuration and the app's settings from the templates and
 # the environment.
 FROM server
-LABEL org.opencontainers.image.title="Aviary app" \
-    org.opencontainers.image.description="The web app of Aviary, in which people set up agents and talk to them."
 # The API that the server passes the requests under /v1 and /a2a on to, such
 # as http://aviary-supervisor.aviary-system. The app calls the API at its own
 # address, so without it something in front of the server has to route

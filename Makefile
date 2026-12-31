@@ -56,6 +56,9 @@ SUBSTRATE_SHA256 := a5ac0caa5e2bde5a0f8acd478db1b07a1b8f4942f594d570186dc0a5cd84
 SUBSTRATE_SOURCE := .out/substrate-$(SUBSTRATE).tar.gz
 SUBSTRATE_OUT := .out/substrate-$(SUBSTRATE)
 CHART := deploy/charts/aviary
+# What make hands out: the package of the chart and the archives of the CLI, and all of a
+# release.
+DIST ?= .out/dist
 # What make generates into the chart from the Substrate release: its
 # manifests as a template, its CRDs, and its database setup script.
 CHART_SUBSTRATE := $(CHART)/templates/substrate/upstream.yaml $(CHART)/files/substrate-setup.sql
@@ -71,42 +74,24 @@ MOCK_LLM_IMAGE := aviary-mock-llm:dev
 RUNNER_IMAGE := aviary-runner:dev
 # The A2UI agent SDK, bundled for the runner.
 RUNNER_A2UI := runner/a2ui/dist/a2ui.js
-HARNESS_BASE_IMAGE := aviary-harness-base:dev
 # The harnesses whose images make builds, as aviary-harness-<name>:dev: that of a
 # release, in images/harness-<name>, and for the tests also the examples, in
 # examples/<name>.
 HARNESSES ?= codex$(if $(E2E)$(filter test-harness,$(MAKECMDGOALS)), opencode claude-code)
 HARNESS_IMAGES := $(addprefix aviary-harness-,$(addsuffix :dev,$(HARNESSES)))
 HARNESS_BUILDS := $(addprefix build-harness-,$(HARNESSES))
-# The images of a release, which make push-images builds and pushes.
-RELEASE_IMAGES = aviary-supervisor aviary-runner aviary-app aviary-harness-base $(addprefix aviary-harness-,$(HARNESSES))
 # How many images are built at a time. A build can take a few GiB of memory.
 BUILD_JOBS ?= 1
 BUILD_IMAGES = $(MAKE) $(if $(filter-out 1,$(BUILD_JOBS)),--jobs $(BUILD_JOBS) $(if $(filter output-sync,$(.FEATURES)),--output-sync=target)) HARNESSES="$(HARNESSES)"
-# The system and architecture of this machine, for which make cli and make push-images
-# build.
+# The system and architecture of this machine, for which make cli builds.
 HOST_OS := $(shell uname -s | tr '[:upper:]' '[:lower:]')
 HOST_ARCH := $(patsubst x86_64,amd64,$(patsubst aarch64,arm64,$(shell uname -m)))
-# Image builds take the registry mirrors and, if set in the environment, the
-# package mirrors: GOPROXY, NPM_CONFIG_REGISTRY, CRATES_IO for crates.io,
+# docker-bake.hcl describes the images. It takes the registry mirrors and, if set in the
+# environment, the package mirrors: GOPROXY, NPM_CONFIG_REGISTRY, CRATES_IO for crates.io,
 # DEB_DEBIAN_ORG for http://deb.debian.org and DL_CDN_ALPINELINUX_ORG for
-# https://dl-cdn.alpinelinux.org. The build context project is the repository, from which
-# an image takes the licenses that go with it.
-BUILD = docker $(if $(PUSH),buildx )build --build-context project=. $(addprefix --build-arg ,DOCKER_IO GCR_IO GHCR_IO GOPROXY NPM_CONFIG_REGISTRY CRATES_IO DEB_DEBIAN_ORG DL_CDN_ALPINELINUX_ORG VERSION)
-# Where the build of the image $(1) leaves it: in Docker as $(1):dev, or if make
-# push-images names a registry as PUSH, there by its digest alone, which .out/pushed keeps.
-PUSH :=
-BUILT = $(if $(PUSH),$(PUSHED),--tag $(1):dev)
-PUSHED = --platform linux/$(HOST_ARCH) $(LABELS) --provenance mode=max --sbom generator=$(SBOM_SCANNER) \
-	--output type=image,name=$(PUSH)/$(1),push-by-digest=true,name-canonical=true,push=true \
-	--metadata-file .out/pushed/$(HOST_ARCH)/$(1).json
-PUSHED_DIGEST = jq --raw-output '."containerimage.digest"'
-# The standard labels of a release's images, besides the title and the description, which are
-# in their Dockerfiles. All of them are set, since an image has those of its base otherwise.
-SOURCE := https://github.com/aviary-project/aviary
-LABELS = $(addprefix --label org.opencontainers.image.,url=$(SOURCE) source=$(SOURCE) version=$(VERSION) \
-	revision=$(shell git rev-parse HEAD) created=$(shell git log -1 --format=%cI) licenses=Apache-2.0)
-SBOM_SCANNER := $(DOCKER_IO)/docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
+# https://dl-cdn.alpinelinux.org. The argument is the registry that a release goes to. Without
+# it, the images go into Docker.
+BAKE = SUBSTRATE_DIR=$(SUBSTRATE_OUT)/source HARNESSES="$(HARNESSES)" REGISTRY=$(1) docker buildx bake
 # With CRATES_IO, Cargo takes crates.io packages from that registry. It runs
 # in runner/, whose rust-toolchain.toml names the toolchain.
 CARGO := cargo$(if $(CRATES_IO), --config 'source.crates-io.replace-with="mirror"' --config 'source.mirror.registry="$(CRATES_IO)"')
@@ -135,7 +120,7 @@ GO_TEST_TIMEOUT ?= 2m
 GO_TEST := test -race -shuffle=on -count=1 -timeout $(GO_TEST_TIMEOUT)
 SQLC := docker run --rm --user $$(id -u):$$(id -g) \
 	--volume $(CURDIR)/supervisor:/src --workdir /src $(SQLC_IMAGE)
-RENDER := helm template aviary .out/aviary-0.0.0-test.tgz --namespace aviary-system
+RENDER := helm template aviary .out/chart/aviary-0.0.0-test.tgz --namespace aviary-system
 # A number for this checkout. The services that its tests start are named
 # with it, so that checkouts on one machine can run their tests at the same
 # time.
@@ -153,7 +138,7 @@ NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^/]*\/\(nginx[^ ]*\).*/\1/p'
 APP_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/app/compose.yaml --project-name aviary-test-app-$(CHECKOUT)
 AMONG_APP_SERVERS := --network aviary-test-app-$(CHECKOUT)_default --env AVIARY_TEST_APP=1 --network-alias api.test
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-images test-runner test-harness test-docs docs docs-dev app app-image app-dev app-lint app-test app-test-server cli cli-archive cli-archives chart cluster-up cluster-stop cluster-start cluster-down build build-supervisor build-runner build-mock-llm build-harness-base $(HARNESS_BUILDS) images push-images push-index no-registry deploy space gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-build e2e-run e2e-signin e2e-reliability e2e-logs e2e-restore e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-images test-runner test-harness test-docs docs docs-dev app app-image app-dev app-lint app-test app-test-server cli cli-archive cli-archives chart cluster-up cluster-stop cluster-start cluster-down build build-supervisor build-runner build-mock-llm build-harness-base $(HARNESS_BUILDS) images release deploy space gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-build e2e-run e2e-signin e2e-reliability e2e-logs e2e-restore e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -223,9 +208,8 @@ test-chart: TESTS ?= ./test/chart/...
 test-chart: $(CHART_SUBSTRATE)
 	helm lint --strict --quiet $(CHART)
 	helm template aviary $(CHART) 2>&1 | grep -q 'the chart has no image aviary-supervisor of its own'
-	$(MAKE) --no-print-directory chart VERSION=v0.0.0-test CHART_IMAGES=test/chart/images.yaml
-	mkdir -p .out/chart
-	tar --extract --gzip --to-stdout --file .out/aviary-0.0.0-test.tgz aviary/files/images.yaml > .out/chart/images.yaml
+	$(MAKE) --no-print-directory chart VERSION=v0.0.0-test CHART_IMAGES=test/chart/images.yaml DIST=.out/chart
+	tar --extract --gzip --to-stdout --file .out/chart/aviary-0.0.0-test.tgz aviary/files/images.yaml > .out/chart/images.yaml
 	$(RENDER) > .out/chart/default.yaml
 	$(RENDER) --values test/chart/set.yaml > .out/chart/set.yaml
 	$(RENDER) --values test/chart/external.yaml > .out/chart/external.yaml
@@ -294,17 +278,17 @@ cli:
 	@echo "Built .out/aviary"
 
 # Packs the aviary command, for this machine or for HOST_OS and HOST_ARCH, with the
-# licenses of what it has, as .out/aviary_<system>_<architecture>.tar.gz, or .zip for
+# licenses of what it has, as .out/dist/aviary_<system>_<architecture>.tar.gz, or .zip for
 # Windows.
 CLI_FILES = aviary$(CLI_SUFFIX) LICENSE NOTICE licenses
 ifeq ($(HOST_OS),windows)
 CLI_SUFFIX := .exe
-PACK_CLI = python3 -m zipfile --create ../aviary_$(HOST_OS)_$(HOST_ARCH).zip $(CLI_FILES)
+PACK_CLI = python3 -m zipfile --create /src/$(DIST)/aviary_$(HOST_OS)_$(HOST_ARCH).zip $(CLI_FILES)
 else
-PACK_CLI = tar --create --gzip --owner 0 --group 0 --numeric-owner --file ../aviary_$(HOST_OS)_$(HOST_ARCH).tar.gz $(CLI_FILES)
+PACK_CLI = tar --create --gzip --owner 0 --group 0 --numeric-owner --file /src/$(DIST)/aviary_$(HOST_OS)_$(HOST_ARCH).tar.gz $(CLI_FILES)
 endif
 cli-archive:
-	rm -rf .out/cli .out/cli-vendor && mkdir -p .out/cli
+	rm -rf .out/cli .out/cli-vendor && mkdir -p .out/cli $(DIST)
 	$(BUILD_CLI) -o .out/cli/aviary$(CLI_SUFFIX) ./cli
 	cp LICENSE NOTICE .out/cli
 	$(call IN_GO,--env GOOS=$(HOST_OS) --env GOARCH=$(HOST_ARCH)) sh -c 'go mod vendor -o .out/cli-vendor && \
@@ -312,13 +296,13 @@ cli-archive:
 	rm -rf .out/cli .out/cli-vendor
 
 # Packs it for each system and architecture of a release, with the checksums of the
-# archives in .out/aviary_checksums.txt.
+# archives in aviary_checksums.txt.
 CLI_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
 cli-archives:
 	for platform in $(CLI_PLATFORMS); do \
 		$(MAKE) cli-archive HOST_OS=$${platform%/*} HOST_ARCH=$${platform#*/} || exit 1; \
 	done
-	$(call IN_GO) sh -c 'cd .out && sha256sum aviary_*_* > aviary_checksums.txt'
+	$(call IN_GO) sh -c 'cd $(DIST) && sha256sum aviary_*_* > aviary_checksums.txt'
 
 # Installs the documentation's packages at the versions in
 # docs/package-lock.json.
@@ -394,19 +378,18 @@ app: app-image
 
 # Builds only its image.
 app-image:
-	$(BUILD) --file images/app/Dockerfile $(call BUILT,aviary-app) .
+	$(call BAKE) app
 
-# Packages the chart, with Substrate, as .out/aviary-<version>.tgz. CHART_IMAGES names a
-# file with Aviary's own images, such as the .out/pushed/images.yaml of make push-index, for
-# the chart of a release, which is installed without naming them. It runs neither the app nor
-# the base of the harness images.
+# Packages the chart, with Substrate, as .out/dist/aviary-<version>.tgz. CHART_IMAGES names a
+# file with Aviary's own images, such as that of make release, whose chart is installed
+# without naming them. It does not run them all.
 CHART_IMAGES ?=
 chart: $(CHART_SUBSTRATE)
-	rm -rf .out/package && mkdir -p .out/package
+	rm -rf .out/package && mkdir -p .out/package $(DIST)
 	cp -R $(CHART) .out/package
 	cp LICENSE NOTICE .out/package/aviary
-	$(if $(CHART_IMAGES),grep -v -e '^#' -e '^aviary-app:' -e '^aviary-harness-base:' $(CHART_IMAGES) >> .out/package/aviary/files/images.yaml)
-	helm package .out/package/aviary --destination .out $(if $(filter v%,$(VERSION)),--version $(VERSION:v%=%) --app-version $(VERSION))
+	$(if $(CHART_IMAGES),grep -vE '^(#|aviary-(app|harness-base|sources):)' $(CHART_IMAGES) >> .out/package/aviary/files/images.yaml)
+	helm package .out/package/aviary --destination $(DIST) $(if $(filter v%,$(VERSION)),--version $(VERSION:v%=%) --app-version $(VERSION))
 
 # Makes the local cluster, unless it exists. The nodes answer ARP for the
 # addresses they route, which gVisor needs on kind, pull the images of a
@@ -464,23 +447,19 @@ cluster-down:
 build: build-supervisor build-runner build-mock-llm $(HARNESS_BUILDS)
 
 build-supervisor: $(SUBSTRATE_OUT)/source/go.mod
-	$(BUILD) --build-context substrate=$(SUBSTRATE_OUT)/source --file images/supervisor/Dockerfile $(call BUILT,aviary-supervisor) .
+	$(call BAKE) supervisor
 
 build-runner:
-	$(BUILD) --file images/runner/Dockerfile $(call BUILT,aviary-runner) runner
+	$(call BAKE) runner
 
 build-mock-llm:
-	$(BUILD) --file images/mock-llm/Dockerfile --tag $(MOCK_LLM_IMAGE) .
+	$(call BAKE) mock-llm
 
-# Docker adds an attestation to an image, with the time of the build. The base
-# would be another image each time, on which every harness is installed again.
 build-harness-base:
-	BUILDX_NO_DEFAULT_ATTESTATIONS=1 $(BUILD) $(call BUILT,aviary-harness-base) images/harness-base
+	$(call BAKE) harness-base
 
-# An image that is pushed is built from the base that was pushed.
-HARNESS_BASE = $(if $(PUSH),--build-context $(HARNESS_BASE_IMAGE)=docker-image://$(PUSH)/aviary-harness-base@$$($(PUSHED_DIGEST) .out/pushed/$(HOST_ARCH)/aviary-harness-base.json))
 $(HARNESS_BUILDS): build-harness-%: build-harness-base
-	$(BUILD) $(HARNESS_BASE) $(call BUILT,aviary-harness-$*) $$(ls -d images/harness-$* examples/$* 2> /dev/null)
+	$(call BAKE) harness-$*
 
 # Loads the images into the cluster's nodes, and pushes the harness and
 # runner images from a node into the cluster's registry, where Substrate
@@ -511,26 +490,22 @@ images:
 	$(BUILD_IMAGES) build
 	$(LOAD_IMAGES)
 
-# Builds the images of a release for the architecture of this machine, or HOST_ARCH, and
-# pushes them to REGISTRY, such as registry.example.com/aviary, by their digests alone,
-# each with its provenance and its SBOM: nothing has a tag before it is tested. Docker's
-# own builder cannot do that. docker buildx create --use makes one that can.
-push-images: $(if $(REGISTRY),,no-registry)
-	mkdir -p .out/pushed/$(HOST_ARCH)
-	$(BUILD_IMAGES) build-supervisor build-runner app-image $(HARNESS_BUILDS) PUSH=$(REGISTRY)
-
-# Joins what push-images has pushed for each architecture, by the digests in .out/pushed, to
-# images for all of them, and lists those in .out/pushed/images.yaml, for make chart.
-push-index: $(if $(REGISTRY),,no-registry)
-	for image in $(RELEASE_IMAGES); do \
-		joined=$$(sh images/join.sh $(REGISTRY)/$$image $$($(PUSHED_DIGEST) .out/pushed/*/$$image.json)) && \
-		echo "$$image: $(REGISTRY)/$$image$(if $(filter v%,$(VERSION)),:$(VERSION))@$$joined" || exit 1; \
-	done > .out/pushed/images.yaml.new
-	mv .out/pushed/images.yaml.new .out/pushed/images.yaml
-	cat .out/pushed/images.yaml
-
-no-registry:
-	@echo "Name the registry, with a path if the images are under one: REGISTRY=registry.example.com/aviary" >&2; exit 1
+# Makes all of a release of VERSION, such as v0.1.0, from the commit that is checked out: its
+# images, for amd64 and arm64, which it pushes to REGISTRY, such as ghcr.io/aviary-project,
+# the chart that installs them, and the archives of the CLI. .out/dist has the files, and in
+# images.yaml the addresses of the images, which have no tag yet. If anything fails, there is
+# no images.yaml. Docker's own builder cannot do this. docker buildx create --use makes one
+# that can, and needs to run programs for the architecture that this machine is not of.
+release: $(CHART_SUBSTRATE)
+	@[ -n "$(REGISTRY)" ] || { echo "Name the registry, with a path if the images are under one: REGISTRY=registry.example.com/aviary" >&2; exit 1; }
+	rm -rf $(DIST) && mkdir -p $(DIST)
+	$(MAKE) cli-archives
+	REVISION=$$(git describe --always --abbrev=40 --exclude '*' --dirty) CREATED=$$(git log -1 --format=%cI) \
+		$(call BAKE,$(REGISTRY)) --metadata-file .out/release.json release
+	jq --raw-output '.[] | select(."containerimage.digest"?) | (."image.name" | sub(".*/"; "")) + ": " + ."image.name" + ":$(VERSION)@" + ."containerimage.digest"' \
+		.out/release.json > .out/release.yaml
+	$(MAKE) chart CHART_IMAGES=.out/release.yaml
+	mv .out/release.yaml $(DIST)/images.yaml
 
 # With DATA, the encryption key is kept there, with the database whose secrets it
 # encrypts. The Secret is made of it, unless the cluster has it, before the chart makes

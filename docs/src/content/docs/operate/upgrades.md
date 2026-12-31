@@ -19,7 +19,7 @@ Before you upgrade to another minor version:
    first time:
 
    ```bash
-   helm show crds .out/aviary-0.2.0.tgz |
+   helm show crds .out/dist/aviary-0.2.0.tgz |
      kubectl apply --server-side --force-conflicts --filename -
    ```
 
