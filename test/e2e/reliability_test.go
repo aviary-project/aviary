@@ -151,9 +151,9 @@ func handoff(t *testing.T) {
 func crowd(t *testing.T) {
 	// The workers of values.yaml hold 16 sandboxes.
 	const many = 40
-	// OpenCode, the first harness, can fail a turn that begins as many sandboxes
-	// wake.
-	agent := agentOf(t, harnesses[len(harnesses)-1])
+	// Codex, unless the run names another first. OpenCode can fail a turn that
+	// begins as many sandboxes wake.
+	agent := agentOf(t, harnesses[0])
 	var sessions []*conversation
 	var said []string
 	var tasks []*a2a.Task

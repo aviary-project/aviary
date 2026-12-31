@@ -54,9 +54,13 @@ func (w Worker) Takes(size Size) Room {
 	return Room{Sandboxes: 1, CPU: size.CPU, Memory: size.Memory + runtime}
 }
 
+// workersWait limits how long to wait for the workers, which a busy Substrate can take
+// more than a second to list.
+const workersWait = 5 * time.Second
+
 // Workers returns the workers that take sandboxes, with what is free on them now.
 func (c *Client) Workers(ctx context.Context) ([]Worker, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	ctx, cancel := context.WithTimeout(ctx, workersWait)
 	defer cancel()
 	var workers []Worker
 	var page string

@@ -1,3 +1,6 @@
+# An image that runs Claude Code, which is not open source: build it for your own
+# organization, and do not publish it. See "Claude Code" in
+# docs/src/content/docs/operate/harness-images.md.
 FROM aviary-harness-base:dev
 USER root
 ARG NPM_CONFIG_REGISTRY

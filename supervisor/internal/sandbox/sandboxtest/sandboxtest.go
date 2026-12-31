@@ -414,6 +414,7 @@ func (s *Service) Resume(ctx context.Context, name string) (sandbox.Sandbox, err
 		return sandbox.Sandbox{}, &sandbox.CrashError{Name: name, Message: why}
 	}
 	m.state = sandbox.Running
+	m.runner.Back()
 	return s.seen(name, m), nil
 }
 

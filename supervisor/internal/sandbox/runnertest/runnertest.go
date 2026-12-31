@@ -139,20 +139,31 @@ type Runner struct {
 	sandbox string
 	booted  time.Time
 	mu      sync.Mutex
+	// gone means that the runner's sandbox does not run.
+	gone bool
 	// turn is the last turn given to the runner.
 	turn    *Turn
 	control control
 }
 
 // Gone cuts off the event streams of the runner's turn, as when its sandbox
-// goes to sleep or is lost.
+// goes to sleep or is lost. Until Back, commands that are on their way get no
+// answer: a stream that one of them opened would not be cut off.
 func (rn *Runner) Gone() {
 	rn.mu.Lock()
-	turn := rn.turn
-	rn.mu.Unlock()
-	if turn != nil {
-		turn.Cut()
+	defer rn.mu.Unlock()
+	rn.gone = true
+	if rn.turn != nil {
+		rn.turn.Cut()
 	}
+}
+
+// Back has the runner answer again, as when its sandbox wakes up with its
+// processes.
+func (rn *Runner) Back() {
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+	rn.gone = false
 }
 
 // Turn is a turn given to a fake runner, which the test drives.
@@ -337,12 +348,11 @@ func (rn *Runner) input(id string, body []byte) *Turn {
 	return turn
 }
 
-func (turn *Turn) stream(w http.ResponseWriter, r *http.Request, after int) {
+// stream serves the events after the position until the streams of the turn are
+// cut off more often than cuts.
+func (turn *Turn) stream(w http.ResponseWriter, r *http.Request, after, cuts int) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
-	turn.mu.Lock()
-	cuts := turn.cuts
-	turn.mu.Unlock()
 	for {
 		turn.mu.Lock()
 		events := turn.events[min(after, len(turn.events)):]

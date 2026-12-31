@@ -15,6 +15,7 @@ This section is for people who change Aviary. It assumes you have read
 | `cli/` | The `aviary` command, in Go. |
 | `runner/` | The runner, in Rust. |
 | `images/` | The images: the Supervisor, the runner, the harnesses, the mock model server, and the Job that makes Substrate's keys. |
+| `examples/` | An example of an image that you [build yourself](../operate/harness-images.md#claude-code). |
 | `deploy/charts/aviary/` | The Helm chart, which also installs Agent Substrate. |
 | `deploy/substrate/` | How `make` turns the Substrate release's manifests into a part of the chart. |
 | `deploy/grafana/` | Grafana dashboards for the metrics of Aviary and Agent Substrate. |

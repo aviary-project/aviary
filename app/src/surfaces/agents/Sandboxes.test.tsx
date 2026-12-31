@@ -25,10 +25,9 @@ test("lists the built-in sandboxes with those of the space, and makes, changes a
   const list = await screen.findByRole("region", { name: "Sandboxes" });
   expect(history.location.pathname).toBe("/s/payments/sandboxes");
   expect(cards(list)).toEqual([
-    "claude-code2 CPU · 2 GiBBuilt-in2 agents",
     "codex2 CPU · 2 GiBBuilt-in1 agent",
     "codex-large4 CPU · 8 GiBaviary-harness-codex1 agent",
-    "opencode2 CPU · 2 GiBBuilt-in2 agents",
+    "opencode2 CPU · 2 GiBBuilt-in4 agents",
   ]);
 
   // A built-in one is only read.
@@ -156,7 +155,7 @@ test("has one of the space in place of a built-in one of its name, until it goes
   await user.click(within(form).getByRole("button", { name: "Create" }));
   const mine = await screen.findByRole("region", { name: "codex" });
   await waitFor(() =>
-    expect(cards(list)[1]).toBe(
+    expect(cards(list)[0]).toBe(
       "codex2 CPU · 4 GiBaviary-harness-codex1 agent",
     ),
   );
@@ -164,7 +163,7 @@ test("has one of the space in place of a built-in one of its name, until it goes
   const sure = await screen.findByRole("alertdialog");
   await user.click(within(sure).getByRole("button", { name: "Delete" }));
   await waitFor(() =>
-    expect(cards(list)[1]).toBe("codex2 CPU · 2 GiBBuilt-in1 agent"),
+    expect(cards(list)[0]).toBe("codex2 CPU · 2 GiBBuilt-in1 agent"),
   );
 });
 

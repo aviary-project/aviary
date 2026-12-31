@@ -50,6 +50,14 @@ patches:
                     value: s3
                   - name: AVIARY_INCLUDE_objectStorageEnv
 
+  # The release has these request no CPU. A node whose sandboxes take all of it leaves next
+  # to none to such a pod.
+  - target: {kind: Deployment, name: ate-api-server|ate-controller|ate-idp-server|atenet-router|podcertificate-controller}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/resources
+        value: {requests: {cpu: 100m}}
+
   - target: {kind: Deployment, name: ate-idp-server}
     patch: |-
       - op: test

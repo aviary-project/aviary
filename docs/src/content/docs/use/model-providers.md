@@ -15,7 +15,7 @@ aviary providers create models --url https://api.openai.com/v1 --api-key-file ./
 ```
 
 - `--url` is the base URL, to which a harness adds the path of its API, such
-  as `/chat/completions`.
+  as `/responses`.
 - `--api-key-file` reads the key from a file, or from standard input with
   `-`. Requests carry it as `Authorization: Bearer <key>`. A local model
   server may need no key.

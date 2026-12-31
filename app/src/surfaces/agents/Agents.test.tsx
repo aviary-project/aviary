@@ -319,7 +319,6 @@ test("registers an agent with a model of a provider of its space, changes it and
   expect(
     (await screen.findAllByRole("option")).map((one) => one.textContent),
   ).toEqual([
-    "claude-codeBuilt-in2 CPU · 2 GiB",
     "codexBuilt-in2 CPU · 2 GiB",
     "codex-largeaviary-harness-codex4 CPU · 8 GiB",
     "opencodeBuilt-in2 CPU · 2 GiB",

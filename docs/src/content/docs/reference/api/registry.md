@@ -166,7 +166,7 @@ in the space, by any client or by Aviary, each as it is now:
 
 ```http
 event: agent
-data: {"space": "default", "name": "reviewer", "sandbox": "opencode", "provider": "models", "model": "gpt-4o", "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-01T09:05:00Z"}
+data: {"space": "default", "name": "reviewer", "sandbox": "codex", "provider": "models", "model": "gpt-4o", "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-01T09:05:00Z"}
 
 event: deleted
 data: {"kind": "mcp_server", "name": "search"}

@@ -27,6 +27,11 @@ script: each message to a session is an instruction, such as `say done` or
 `run ls`. It is also the tests' MCP server, whose tool a message calls with
 `use`, and serves a Python package with an MCP server over stdio.
 
+`make test-harness` and `make e2e` also build and test the image in
+`examples/claude-code`, which installs Claude Code under
+[Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance).
+`HARNESSES="codex opencode"` leaves it out.
+
 ## `make test`
 
 `make test` runs these targets in parallel. You can also run each on its
@@ -87,3 +92,10 @@ recover, run them in the cluster of `make e2e-up`:
 ```bash
 make e2e-reliability
 ```
+
+## Pull requests
+
+GitHub runs the same `make` targets for every pull request and on `main`, all
+but `make e2e-reliability`: see `.github/workflows/ci.yml`. A pull request can be
+merged once its check `ok` passes. When the e2e fails, its run keeps the logs
+of the cluster as `e2e-logs`.
