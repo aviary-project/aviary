@@ -132,7 +132,7 @@ test("shows nothing in use of a sandbox that restarts from its sleep", async () 
   });
   await user.click(of.getByRole("button", { name: "Restart" }));
   expect(of.getByText("Restarting")).toBeTruthy();
-  expect(sizeOf("claude-code")).toBe("2 CPU · 2 GiB");
+  expect(sizeOf("opencode")).toBe("2 CPU · 2 GiB");
   expect(of.queryByRole("group", { name: "Resources" })).toBeNull();
   restarts.release();
   await of.findByText("Awake");
@@ -150,7 +150,7 @@ test("tells the size with which a turn that waits goes on, although another is t
   expect(session.last_turn!.ended_at).toBeTruthy();
   define(session, { cpu: "4", memory: "8Gi" });
   await waitFor(() => expect(fact("After restart")).toBe("4 CPU · 8 GiB"));
-  expect(sizeOf("claude-code")).toBe("2 CPU · 2 GiB");
+  expect(sizeOf("opencode")).toBe("2 CPU · 2 GiB");
   expect(
     of.getByRole<HTMLButtonElement>("button", { name: "Restart" }).disabled,
   ).toBe(true);
@@ -165,7 +165,7 @@ test("names the sandbox that a session is to have, where its agent has another b
   await waitFor(() =>
     expect(fact("After restart")).toBe("codex · 2 CPU · 2 GiB"),
   );
-  expect(of.getByText("claude-code")).toBeTruthy();
+  expect(of.getByText("opencode")).toBeTruthy();
 });
 
 test("asks before a restart ends what goes on in the background", async () => {
@@ -248,7 +248,7 @@ test("says why a sandbox that restarted does not start, until it does", async ()
   expect((await of.findByRole("alert")).textContent).toBe(
     "the session's sandbox crashed",
   );
-  await waitFor(() => expect(sizeOf("claude-code")).toBe("2 CPU · 2 GiB"));
+  await waitFor(() => expect(sizeOf("opencode")).toBe("2 CPU · 2 GiB"));
   expect(of.getByRole("alert")).toBeTruthy();
   made.get(session.id)!.booted_at = new Date().toISOString();
   session.sandbox = "awake";
@@ -306,15 +306,15 @@ test("gives a session a size of its own, and its agent's again", async () => {
   await user.clear(first.memory);
   await user.type(first.memory, "8{Enter}");
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-  await waitFor(() => expect(sizeOf("claude-code")).toBe("2 CPU · 8 GiB"));
+  await waitFor(() => expect(sizeOf("opencode")).toBe("2 CPU · 8 GiB"));
   // Only what the person changed is the session's own: the rest follows the agent's.
   expect(made.get(session.id)!.resources.limits).toEqual({ memory: "8Gi" });
   define(session, { cpu: "4", memory: "4Gi" });
-  await waitFor(() => expect(sizeOf("claude-code")).toBe("4 CPU · 8 GiB"));
+  await waitFor(() => expect(sizeOf("opencode")).toBe("4 CPU · 8 GiB"));
 
   const second = await resize();
   expect(second.memory.value).toBe("8");
   await user.click(second.dialog.getByRole("button", { name: "Reset" }));
-  await waitFor(() => expect(sizeOf("claude-code")).toBe("4 CPU · 4 GiB"));
+  await waitFor(() => expect(sizeOf("opencode")).toBe("4 CPU · 4 GiB"));
   expect(made.get(session.id)!.resources.limits).toEqual({});
 });

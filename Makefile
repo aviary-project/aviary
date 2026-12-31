@@ -69,8 +69,10 @@ RUNNER_IMAGE := aviary-runner:dev
 # The A2UI agent SDK, bundled for the runner.
 RUNNER_A2UI := runner/a2ui/dist/a2ui.js
 HARNESS_BASE_IMAGE := aviary-harness-base:dev
-# The harnesses whose images make builds, as aviary-harness-<name>:dev.
-HARNESSES ?= opencode codex claude-code
+# The harnesses whose images make builds, as aviary-harness-<name>:dev: those of a
+# release, in images/harness-<name>, and for the tests also the example of one whose image
+# we may not publish, in examples/<name>.
+HARNESSES ?= codex opencode$(if $(E2E)$(filter test-harness,$(MAKECMDGOALS)), claude-code)
 HARNESS_IMAGES := $(addprefix aviary-harness-,$(addsuffix :dev,$(HARNESSES)))
 # The system and architecture of this machine, for which make cli builds.
 HOST_OS := $(shell uname -s | tr '[:upper:]' '[:lower:]')
@@ -386,7 +388,7 @@ build: $(SUBSTRATE_OUT)/source/go.mod
 # would be another image each time, on which every harness is installed again.
 	BUILDX_NO_DEFAULT_ATTESTATIONS=1 $(BUILD) --tag $(HARNESS_BASE_IMAGE) images/harness-base
 	for harness in $(HARNESSES); do \
-		$(BUILD) --tag aviary-harness-$$harness:dev images/harness-$$harness || exit 1; \
+		$(BUILD) --tag aviary-harness-$$harness:dev $$(ls -d images/harness-$$harness examples/$$harness 2> /dev/null) || exit 1; \
 	done
 
 # Loads the images into the cluster's nodes, and pushes the harness and
@@ -599,7 +601,7 @@ e2e-up: $(CHART_SUBSTRATE)
 		echo "The migrations have changed since the cluster $(CLUSTER) was made: run make e2e-down first." >&2; exit 1; \
 	fi && \
 	$(KUBECTL) annotate --overwrite namespace aviary-system aviary.io/schema=$$schema
-	$(MAKE) images CLUSTER=$(CLUSTER) DATA=
+	$(MAKE) images CLUSTER=$(CLUSTER) DATA= HARNESSES="$(HARNESSES)"
 	$(KUBECTL) apply --filename test/e2e/mock-llm.yaml
 	$(KUBECTL) --namespace aviary-e2e rollout restart deployment/mock-llm
 	$(MAKE) openbao CLUSTER=$(CLUSTER)

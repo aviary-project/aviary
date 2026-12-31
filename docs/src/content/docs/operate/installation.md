@@ -115,8 +115,8 @@ egress:
     - https://files.pythonhosted.org
 sandbox:
   builtins:
-    opencode:
-      image: registry.example.com/aviary-harness-opencode@sha256:…
+    codex:
+      image: registry.example.com/aviary-harness-codex@sha256:…
 runner:
   image: registry.example.com/aviary-runner@sha256:…
 workers:
@@ -213,8 +213,8 @@ supervisor:
   image: registry.example.com/aviary-supervisor:0.1.0
 sandbox:
   builtins:
-    opencode:
-      image: registry.example.com/aviary-harness-opencode@sha256:…
+    codex:
+      image: registry.example.com/aviary-harness-codex@sha256:…
 runner:
   image: registry.example.com/aviary-runner@sha256:…
 substrate:

@@ -27,6 +27,11 @@ script: each message to a session is an instruction, such as `say done` or
 `run ls`. It is also the tests' MCP server, whose tool a message calls with
 `use`, and serves a Python package with an MCP server over stdio.
 
+`make test-harness` and `make e2e` also build and test the image in
+`examples/claude-code`, which installs Claude Code under
+[Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance).
+`HARNESSES="codex opencode"` leaves it out.
+
 ## `make test`
 
 `make test` runs these targets in parallel. You can also run each on its

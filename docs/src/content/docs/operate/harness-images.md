@@ -3,11 +3,11 @@ title: Harness images
 description: How Aviary uses a harness image, what the image must provide, and how to add a harness.
 ---
 
-A harness is the agent program, such as OpenCode, Codex or Claude Code,
-that runs a session's turns. A harness image packages one harness, and
+A harness is the agent program, such as Codex or OpenCode, that runs a
+session's turns. A harness image packages one harness, and
 [sandboxes](../use/agents.md#sandboxes) name the images that agents can use.
-This page is for building an image for a harness that this repository does
-not include.
+This page is for building an image for a harness that Aviary has no image of,
+such as [Claude Code](#claude-code).
 
 ## How a session runs the image
 
@@ -159,8 +159,8 @@ Environment variables that start with `AVIARY_` are reserved for Aviary.
 1. **Build the image** from `images/harness-base`, which has Node.js,
    Python, Git, `npx`, `uvx` and the user `agent`. Install the harness and
    its ACP adapter, and a script that starts it with the model of the
-   environment. `images/harness-opencode`, `images/harness-codex` and
-   `images/harness-claude-code` are examples.
+   environment. `images/harness-codex`, `images/harness-opencode` and
+   `examples/claude-code` are examples.
 
    ```dockerfile
    FROM aviary-harness-base:dev
@@ -179,3 +179,28 @@ Environment variables that start with `AVIARY_` are reserved for Aviary.
 3. **Use it.** Push the image, and define a
    [sandbox](../use/agents.md#sandboxes) with its address, or add it to
    `sandbox.builtins` in the chart's values for every space, by digest.
+
+## Claude Code
+
+Claude Code is not open source, so Aviary publishes no image with it. Build
+one for your organization from `examples/claude-code`:
+
+```bash
+make build
+```
+
+```bash
+docker build --tag registry.example.com/claude-code:1 examples/claude-code
+```
+
+[Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance)
+apply to the image and its use. Keep it in a registry of your organization,
+and read their conditions before you offer Claude Code to anyone outside it.
+Its agents need a model provider that serves Anthropic's Messages API.
+
+For the [local cluster](../contribute/development.md#the-local-cluster), this
+builds and installs it with the other harnesses:
+
+```bash
+make images deploy HARNESSES="codex opencode claude-code"
+```

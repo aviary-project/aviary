@@ -13,9 +13,10 @@ You need [Docker](https://docs.docker.com/get-docker/), kind, `kubectl`,
 are not needed: the builds and the Go tools run in containers. The cluster
 has three nodes and uses about 8 GiB of memory with a few conversations.
 
-You also need a model: an OpenAI-compatible endpoint and its key, such as
-OpenAI's API, an AI gateway, or a model server on your machine such as
-[Ollama](https://ollama.com).
+You also need a model: an endpoint with OpenAI's Responses API and its key,
+such as OpenAI's own, an AI gateway, or a model server on your machine such as
+[Ollama](https://ollama.com). For an endpoint that has only Chat Completions,
+use the sandbox `opencode` in place of `codex` below.
 
 ## Install Aviary
 
@@ -63,7 +64,7 @@ that it runs in, which has its harness.
 ```
 
 ```bash
-.out/aviary agents create helper --sandbox opencode --provider models --model gpt-5.2 --instructions "Answer briefly."
+.out/aviary agents create helper --sandbox codex --provider models --model gpt-5.2 --instructions "Answer briefly."
 ```
 
 ## Talk to it

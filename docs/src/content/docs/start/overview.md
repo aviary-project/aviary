@@ -3,8 +3,8 @@ title: What is Aviary
 description: What Aviary does, how you build your service on it, who it is for and where it stands.
 ---
 
-Aviary runs AI agent harnesses, such as OpenCode, Codex and Claude Code, on
-Kubernetes, and serves each agent over the
+Aviary runs AI agent harnesses, such as Codex and OpenCode, on Kubernetes, and
+serves each agent over the
 [Agent2Agent (A2A) protocol](https://a2a-protocol.org). You describe an
 agent once: a sandbox with a harness in it, a model at one of your
 providers, and its instructions and MCP servers. Each conversation with it is
@@ -73,7 +73,7 @@ an installation and talks to its agents from a terminal.
 | --- | --- |
 | Space | A group of agents, sandboxes, model providers and MCP servers, with its own members. |
 | Agent | A model with instructions and MCP servers, and the sandbox that its sessions run in, served over A2A. |
-| Harness | The agent program, such as OpenCode, Codex or Claude Code, packaged in an image. |
+| Harness | The agent program, such as Codex or OpenCode, packaged in an image. |
 | Model provider | An endpoint of models, with the key and headers that its requests carry. |
 | Session | A conversation with an agent, in a sandbox of its own. An A2A context. |
 | Turn | One message to a session and the agent's work on it. An A2A task. |

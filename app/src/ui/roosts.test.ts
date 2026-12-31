@@ -16,6 +16,6 @@ test("gives a larger sandbox a larger home, by whichever it has more of", () => 
 test("paints sandboxes whose names begin with the same word the same, and others mostly not", () => {
   expect(paintOf("codex-large")).toBe(paintOf("codex"));
   expect(paintOf("Codex")).toBe(paintOf("codex"));
-  const usual = ["claude-code", "codex", "opencode", ""].map(paintOf);
+  const usual = ["codex", "opencode", ""].map(paintOf);
   expect(new Set(usual).size).toBe(usual.length);
 });

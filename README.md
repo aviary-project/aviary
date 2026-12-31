@@ -9,10 +9,10 @@
   conversation.
 </p>
 
-Aviary turns AI agent harnesses, such as OpenCode, Codex and Claude Code,
-into agents that people and other software can call. You describe an agent
-once: a sandbox with a harness in it, a model, and the instructions and tools
-that it works with. Aviary serves it over the
+Aviary turns AI agent harnesses, such as Codex and OpenCode, into agents
+that people and other software can call. You describe an agent once: a
+sandbox with a harness in it, a model, and the instructions and tools that
+it works with. Aviary serves it over the
 [Agent2Agent (A2A) protocol](https://a2a-protocol.org), and runs each
 conversation in a sandbox of its own on Kubernetes.
 [Agent Substrate](https://github.com/agent-substrate/substrate) runs the
@@ -81,7 +81,7 @@ behind this, and follows a message from a client to the sandbox and back.
 ```sh
 make cluster-up images deploy cli
 .out/aviary providers create models --url https://api.openai.com/v1 --api-key-file ~/openai.key
-.out/aviary agents create helper --sandbox opencode --provider models --model gpt-5.2
+.out/aviary agents create helper --sandbox codex --provider models --model gpt-5.2
 .out/aviary chat helper
 ```
 

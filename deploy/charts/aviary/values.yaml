@@ -136,8 +136,8 @@ sandbox:
   # takes only by their digests, and their sizes. Each overrides only the fields
   # of the resources below that it sets. Changes reach a session the next time it
   # wakes. For example:
-  #   opencode:
-  #     image: registry.example.com/aviary-harness-opencode@sha256:...
+  #   codex:
+  #     image: registry.example.com/aviary-harness-codex@sha256:...
   #     resources:
   #       limits: {cpu: "2", memory: 4Gi}
   builtins: {}
