@@ -1,6 +1,6 @@
-# Makes the release of a tag: tests the commit, makes the images, the chart and the aviary
-# command, tests those in new clusters, and drafts the release. It publishes them once a
-# maintainer approves. Started by hand on a branch, it only makes and tests them.
+# Makes the release of a tag: makes the images, the chart and the aviary command, tests those
+# in new clusters, and drafts the release of a commit that has passed the CI. It publishes them
+# once a maintainer approves. Started by hand on a branch, it only makes and tests them.
 # docs/src/content/docs/contribute/releasing.md has the steps.
 name: Release
 
@@ -15,10 +15,6 @@ permissions:
 concurrency: release-${{ github.ref }}
 
 jobs:
-  checks:
-    if: github.ref_type == 'tag'
-    uses: ./.github/workflows/ci.yml
-
   # Pushes the images by their digests alone: they get a tag when they are published.
   build:
     runs-on: ubuntu-26.04
@@ -83,7 +79,7 @@ jobs:
 
   draft:
     if: github.ref_type == 'tag'
-    needs: [checks, test]
+    needs: test
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -95,6 +91,9 @@ jobs:
       TAG: ${{ github.ref_name }}
       CANDIDATE: ${{ contains(github.ref_name, '-rc.') }}
     steps:
+      # It ran on the commit when that came to main or to the branch of a version.
+      - name: Check that the commit has passed the CI
+        run: gh run list --workflow ci.yml --commit "$GITHUB_SHA" --event push --status success --json url --jq '.[].url' | grep .
       # If the environment is missing, GitHub makes one that lets every job pass.
       - name: Check that publishing waits for an approval
         run: gh api "repos/$GH_REPO/environments/release" --jq '.protection_rules[].type' | grep -x required_reviewers

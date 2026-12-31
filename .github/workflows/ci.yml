@@ -1,12 +1,11 @@
-# The checks of a pull request, of main and of a release. Each job runs make targets that a
-# contributor runs as well.
+# The checks of a pull request, of main and of the branches of the versions, where a release
+# needs them to have passed. Each job runs make targets that a contributor runs as well.
 name: CI
 
 on:
   pull_request:
   push:
     branches: [main, "release-*"]
-  workflow_call:
 
 permissions:
   contents: read

@@ -5,9 +5,10 @@ description: How maintainers publish a version, try it out, patch it and correct
 
 Pushing a tag makes a release. The
 [release workflow](https://github.com/aviary-project/aviary/blob/main/.github/workflows/release.yml)
-runs the checks on its commit, makes the images, the chart and the `aviary`
-command, and tests those in new clusters. Then it drafts the release and
-waits: nothing is published until a maintainer approves.
+makes the images, the chart and the `aviary` command of its commit, and tests those
+in new clusters. If the commit has passed the
+[CI](./testing.md#pull-requests), it drafts the release and waits: nothing is
+published until a maintainer approves.
 [Changes and releases](./workflow.md#releases) says which commit gets which
 version.
 
@@ -52,6 +53,8 @@ A run can fail for these reasons:
 
 - **A test that passes the next time.** Open an issue for it, and run the failed
   jobs again.
+- **The CI has not passed on the commit.** Wait until it has, or run its failed jobs
+  again, and then those of the release.
 - **A fault in Aviary.** Fix it on `main` and tag the next candidate, or the next
   patch if the tag was not of a candidate. A tag never moves.
 - **A private package.** GitHub makes that of a new image or chart private, and the
