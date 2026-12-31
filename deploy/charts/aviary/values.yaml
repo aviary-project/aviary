@@ -411,8 +411,3 @@ substrate:
   telemetry:
     OTEL_TRACES_EXPORTER: none
     OTEL_METRICS_EXPORTER: prometheus
-  # The Job that creates Substrate's signing keys and certificate authorities
-  # that do not exist yet. Its image holds the release's kubectl-ate and a
-  # shell.
-  keys:
-    image: aviary-substrate-keys:dev

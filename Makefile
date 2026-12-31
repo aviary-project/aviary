@@ -44,8 +44,8 @@ export KUBECONFIG := $(E2E_KUBECONFIG)
 endif
 KEPT := $(abspath $(patsubst ~/%,$(HOME)/%,$(DATA)))
 NODE_IMAGE := $(DOCKER_IO)/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
-# The Agent Substrate release that the chart installs and the substrate-keys
-# image is built from. Its source archive is verified against the checksum
+# The Agent Substrate release that the chart installs, and whose kubectl-ate the
+# Supervisor's image has. Its source archive is verified against the checksum
 # and is not kept in the repository.
 SUBSTRATE := v1.0.1
 SUBSTRATE_SHA256 := a5ac0caa5e2bde5a0f8acd478db1b07a1b8f4942f594d570186dc0a5cd84cddb
@@ -63,7 +63,6 @@ SQLC_IMAGE := $(DOCKER_IO)/sqlc/sqlc:1.31.1@sha256:70f53171d27b2424e935886997545
 
 SUPERVISOR_IMAGE := aviary-supervisor:dev
 APP_IMAGE := aviary-app:dev
-SUBSTRATE_KEYS_IMAGE := aviary-substrate-keys:dev
 MOCK_LLM_IMAGE := aviary-mock-llm:dev
 RUNNER_IMAGE := aviary-runner:dev
 # The A2UI agent SDK, bundled for the runner.
@@ -385,8 +384,7 @@ cluster-down:
 	kind delete cluster --name $(CLUSTER)
 
 build: $(SUBSTRATE_OUT)/source/go.mod
-	$(BUILD) --file images/supervisor/Dockerfile --tag $(SUPERVISOR_IMAGE) .
-	$(BUILD) --file images/substrate-keys/Dockerfile --tag $(SUBSTRATE_KEYS_IMAGE) $(SUBSTRATE_OUT)/source
+	$(BUILD) --build-context substrate=$(SUBSTRATE_OUT)/source --file images/supervisor/Dockerfile --tag $(SUPERVISOR_IMAGE) .
 	$(BUILD) --file images/mock-llm/Dockerfile --tag $(MOCK_LLM_IMAGE) .
 	$(BUILD) --file images/runner/Dockerfile --tag $(RUNNER_IMAGE) runner
 # Docker adds an attestation to an image, with the time of the build. The base
@@ -401,7 +399,7 @@ build: $(SUBSTRATE_OUT)/source/go.mod
 # pulls them by digest as localhost:5001. HARNESS_VALUES names them for the
 # chart.
 images: build
-	kind load docker-image --name $(CLUSTER) $(SUPERVISOR_IMAGE) $(SUBSTRATE_KEYS_IMAGE) $(MOCK_LLM_IMAGE)
+	kind load docker-image --name $(CLUSTER) $(SUPERVISOR_IMAGE) $(MOCK_LLM_IMAGE)
 	kind load docker-image --name $(CLUSTER) --nodes $(CLUSTER)-control-plane $(HARNESS_IMAGES) $(RUNNER_IMAGE)
 	mkdir -p .out
 	registry=$$($(KUBECTL) --namespace registry get service registry --output jsonpath='{.spec.clusterIP}'):5000 && \

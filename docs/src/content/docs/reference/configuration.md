@@ -219,4 +219,3 @@ See [Your own database](../operate/installation.md#your-own-database).
 | `substrate.atelet.imageCredentialProvider.binDir`, `config` | `""` | The nodes' kubelet image credential provider, with which atelet pulls sandbox images from a registry that needs credentials. |
 | `substrate.atelet.localhostRegistry` | `""` | For a local cluster: the registry that serves the images that sandboxes name at `localhost`. |
 | `substrate.telemetry` | Metrics to scrape, no traces | The OpenTelemetry environment of Substrate's components. |
-| `substrate.keys.image` | `aviary-substrate-keys:dev` | The image of the Job that creates Substrate's signing keys and certificate authorities that do not exist yet. |

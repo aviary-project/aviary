@@ -171,10 +171,14 @@ func containerMemory() {
 // "migrate" before it starts the Supervisors. With the argument
 // "state-metrics", it instead serves the state metrics of the installation
 // until ctx is done, and with "master-key" it makes the installation's master key
-// unless there is one.
+// unless there is one. With "substrate-keys" and the keys that Substrate needs, as
+// makeSubstrateKeys takes them, it makes those that there are not.
 func Run(ctx context.Context, args []string) error {
 	if len(args) == 1 && args[0] == "master-key" {
 		return createMasterKey(ctx)
+	}
+	if len(args) > 1 && args[0] == "substrate-keys" {
+		return makeSubstrateKeys(ctx, args[1:])
 	}
 	database, err := env(databaseURL)
 	if err != nil {
@@ -199,7 +203,7 @@ func Run(ctx context.Context, args []string) error {
 			return serveState(ctx, stop, database)
 		})
 	}
-	return errors.New("usage: aviary-supervisor [migrate [<version>] | state-metrics | master-key]")
+	return errors.New("usage: aviary-supervisor [migrate [<version>] | state-metrics | master-key | substrate-keys <namespace>/<name>=<type>...]")
 }
 
 // serveState serves the state metrics, which need only the database.

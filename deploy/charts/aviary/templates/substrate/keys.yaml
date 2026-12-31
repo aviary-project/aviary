@@ -38,7 +38,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   # A Job's template cannot change, so a new image needs a new Job.
-  name: substrate-keys-{{ printf "%s %s" .Chart.Version .Values.substrate.keys.image | sha256sum | trunc 8 }}
+  name: substrate-keys-{{ printf "%s %s" .Chart.Version .Values.supervisor.image | sha256sum | trunc 8 }}
   namespace: ate-system
 spec:
   backoffLimit: 10
@@ -52,31 +52,21 @@ spec:
           type: RuntimeDefault
       containers:
         - name: keys
-          image: {{ .Values.substrate.keys.image }}
+          image: {{ .Values.supervisor.image }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
-          command: [sh, -c]
+          # Each is <namespace>/<name>=<type>: jwt, or the type of a certificate
+          # authority's key.
           args:
-            - |
-              set -u
-              # pool <namespace> <name> jwt|<key type of a certificate authority>
-              pool() {
-                if [ "$3" = jwt ]; then
-                  out=$(kubectl-ate admin make-jwt-pool --secret-namespace "$1" --name "$2" 2>&1)
-                else
-                  out=$(kubectl-ate admin make-ca-pool --secret-namespace "$1" --name "$2" --ca-id 1 --key-type "$3" 2>&1)
-                fi
-                status=$?
-                case $out in
-                  *"already exists"*) echo "$1/$2 exists" ;;
-                  *) echo "$out"; return $status ;;
-                esac
-              }
-              pool ate-system actor-id-jwt-pool jwt &&
-              pool ate-system actor-id-ca-pool ECDSAP256 &&
-              pool ate-system egress-mitm-ca-pool ECDSAP256 &&
-              pool podcertificate-controller-system service-dns-ca-pool ED25519 &&
-              pool podcertificate-controller-system pod-identity-ca-pool ED25519 &&
-              pool podcertificate-controller-system postgres-ca-pool ED25519
+            - substrate-keys
+            - ate-system/actor-id-jwt-pool=jwt
+            - ate-system/actor-id-ca-pool=ECDSAP256
+            - ate-system/egress-mitm-ca-pool=ECDSAP256
+            - podcertificate-controller-system/service-dns-ca-pool=ED25519
+            - podcertificate-controller-system/pod-identity-ca-pool=ED25519
+            - podcertificate-controller-system/postgres-ca-pool=ED25519
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {memory: 256Mi}
