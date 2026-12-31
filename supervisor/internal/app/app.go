@@ -350,6 +350,9 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 	if err != nil {
 		return err
 	}
+	if err := checkKeys(ctx, st, keys); err != nil {
+		return err
+	}
 	// The hosts of the endpoints that may get the users' tokens.
 	if encoded := os.Getenv(userTokenHosts); encoded != "" {
 		if making.tokenHosts, err = hostsOf(userTokenHosts, encoded); err != nil {
@@ -389,6 +392,20 @@ func encryption() (*secret.Keys, error) {
 		return nil, err
 	}
 	return secret.Load(dir, current)
+}
+
+// checkKeys returns an error if the database knows another key by the name of one of the keys,
+// which would open none of the secrets that are there.
+func checkKeys(ctx context.Context, st *store.Store, keys *secret.Keys) error {
+	name, proof, err := keys.Proof()
+	if err != nil {
+		return err
+	}
+	proofs, err := st.NoteEncryptionKey(ctx, name, proof)
+	if err != nil {
+		return fmt.Errorf("read what the encryption keys sealed: %w", err)
+	}
+	return keys.Check(proofs)
 }
 
 // signIn reads how callers sign in: the identity providers whose tokens the

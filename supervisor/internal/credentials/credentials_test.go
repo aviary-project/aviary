@@ -122,13 +122,16 @@ func TestOpen(t *testing.T) {
 
 // What was read is used for a while, and a change shows once that is over. A
 // secret that cannot be read because nothing answers stays as it was, and one that
-// is gone or not granted any more does not.
+// is gone or not granted any more does not. No request is refused by what was read
+// before: the secret is read again for it, but no more than once a second.
 func TestWhatWasRead(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		client := cluster(secretOf(map[string]string{"token": "one"}))
 		var answer error
+		var reads atomic.Int32
 		client.PrependReactor("get", "secrets", func(kubetesting.Action) (bool, runtime.Object, error) {
+			reads.Add(1)
 			time.Sleep(100 * time.Millisecond)
 			return answer != nil, nil, answer
 		})
@@ -157,11 +160,22 @@ func TestWhatWasRead(t *testing.T) {
 		}
 		together.Wait()
 
-		open("without the key", "added", "")
+		began, before := time.Now(), reads.Load()
+		for range 20 {
+			together.Go(func() {
+				for time.Since(began) < 10*time.Second {
+					open("without the key", "added", "")
+					time.Sleep(50 * time.Millisecond)
+				}
+			})
+		}
+		together.Wait()
+		if times := reads.Load() - before; times > 11 {
+			t.Errorf("the secret without the key was read %d times in %s", times, time.Since(began))
+		}
+		open("beside a key that is not there", "token", "two")
 		change(map[string]string{"token": "two", "added": "three"})
-		open("as the key is added", "added", "")
-		time.Sleep(5 * time.Second)
-		open("a while after the key is added", "added", "three")
+		open("as the key is added", "added", "three")
 
 		strictly := func(why string) {
 			t.Helper()
@@ -180,9 +194,8 @@ func TestWhatWasRead(t *testing.T) {
 		time.Sleep(5 * time.Second)
 		open("once it is not granted any more", "token", "")
 		answer = nil
-		open("as it is granted again", "token", "")
-		time.Sleep(5 * time.Second)
-		open("a while after it is granted again", "token", "two")
+		strictly("a RoleBinding in the namespace team-a must let them")
+		open("as it is granted again", "token", "two")
 		strictly("")
 	})
 }

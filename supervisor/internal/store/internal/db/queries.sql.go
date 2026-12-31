@@ -2411,6 +2411,30 @@ func (q *Queries) EmptySpace(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const encryptionKeys = `-- name: EncryptionKeys :many
+select sealed from encryption_keys order by name
+`
+
+func (q *Queries) EncryptionKeys(ctx context.Context) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, encryptionKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var sealed []byte
+		if err := rows.Scan(&sealed); err != nil {
+			return nil, err
+		}
+		items = append(items, sealed)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const endAgentSessions = `-- name: EndAgentSessions :many
 update sessions set ended_at = now(), end_reason = 'agent_deleted'
 where agent_id = $1 and ended_at is null
@@ -7120,6 +7144,20 @@ func (q *Queries) NextTurns(ctx context.Context, arg NextTurnsParams) ([]NextTur
 		return nil, err
 	}
 	return items, nil
+}
+
+const noteEncryptionKey = `-- name: NoteEncryptionKey :exec
+insert into encryption_keys (name, sealed) values ($1, $2) on conflict do nothing
+`
+
+type NoteEncryptionKeyParams struct {
+	Name   string
+	Sealed []byte
+}
+
+func (q *Queries) NoteEncryptionKey(ctx context.Context, arg NoteEncryptionKeyParams) error {
+	_, err := q.db.Exec(ctx, noteEncryptionKey, arg.Name, arg.Sealed)
+	return err
 }
 
 const noteFork = `-- name: NoteFork :one

@@ -181,9 +181,12 @@ provider keys, are stored encrypted. The chart creates the Secret
 `aviary-encryption` in the release's namespace with a random key in the entry
 `k1`, unless it exists. **Back it up with the database: without it, the stored
 secrets cannot be read.** Before you install the chart with a database that has
-been in use, put the Secret back. To use a Secret of yours, name it in
-`encryption.secret`. Each of its entries is a key, 32 random bytes in base64, as
-`openssl rand -base64 32` makes one.
+been in use, put the Secret back: the Supervisors do not start with another key of
+the same name. If the key is lost, delete the Secret, name a new entry in
+`encryption.key`, such as `k2`, and give the secrets again.
+
+To use a Secret of yours, name it in `encryption.secret`. Each of its entries is a
+key, 32 random bytes in base64, as `openssl rand -base64 32` makes one.
 
 `encryption.key` names the entry that encrypts new secrets. To rotate, add an
 entry, wait about a minute for the Supervisors to see it, and name it in

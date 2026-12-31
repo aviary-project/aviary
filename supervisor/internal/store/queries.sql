@@ -1,3 +1,9 @@
+-- name: NoteEncryptionKey :exec
+insert into encryption_keys (name, sealed) values (@name, @sealed) on conflict do nothing;
+
+-- name: EncryptionKeys :many
+select sealed from encryption_keys order by name;
+
 -- name: ListProviders :many
 select * from providers where space_id = @space_id order by name;
 

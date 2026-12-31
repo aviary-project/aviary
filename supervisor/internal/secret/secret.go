@@ -114,6 +114,30 @@ func (k *Keys) cipher(name string) (cipher.AEAD, error) {
 	return found, nil
 }
 
+// proof is the place of what a key seals to be told from another one of its name.
+const proof = "encryption key"
+
+// Proof returns the name of the current key, and what only that key opens, for Check.
+func (k *Keys) Proof() (string, []byte, error) {
+	sealed, err := k.Seal("", proof)
+	return k.current, sealed, err
+}
+
+// Check returns an error if one of the keys is another one than the one of its name that made
+// a proof. The proofs of keys that are gone do not matter.
+func (k *Keys) Check(proofs [][]byte) error {
+	for _, sealed := range proofs {
+		name, _, _ := bytes.Cut(sealed, []byte(":"))
+		if _, err := k.cipher(string(name)); err != nil {
+			continue
+		}
+		if _, err := k.Open(sealed, proof); err != nil {
+			return fmt.Errorf("the encryption key %q is not the one that encrypted the secrets in the database: put that one back, or give this one another name", name)
+		}
+	}
+	return nil
+}
+
 // Seal encrypts the value with the current key, for the place where it is
 // kept, such as the key of one provider: it opens only for that place.
 func (k *Keys) Seal(value, place string) ([]byte, error) {
