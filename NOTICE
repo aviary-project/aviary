@@ -1,0 +1,11 @@
+Aviary
+Copyright 2026 The Aviary Authors
+
+The chart installs Agent Substrate (https://github.com/agent-substrate/substrate),
+Copyright 2026 The Agent Substrate Authors, licensed under the Apache License 2.0, from the
+manifests of its release, which deploy/substrate changes. The Supervisor's image has the
+kubectl-ate of that release, unchanged.
+
+runner/a2ui/catalog.json is a changed copy of the basic catalog of A2UI
+(https://github.com/google/A2UI), Copyright 2024 Google LLC, licensed under the Apache
+License 2.0.

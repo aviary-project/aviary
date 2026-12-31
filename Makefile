@@ -79,8 +79,9 @@ HOST_ARCH := $(patsubst x86_64,amd64,$(patsubst aarch64,arm64,$(shell uname -m))
 # Image builds take the registry mirrors and, if set in the environment, the
 # package mirrors: GOPROXY, NPM_CONFIG_REGISTRY, CRATES_IO for crates.io,
 # DEB_DEBIAN_ORG for http://deb.debian.org and DL_CDN_ALPINELINUX_ORG for
-# https://dl-cdn.alpinelinux.org.
-BUILD := docker build $(addprefix --build-arg ,DOCKER_IO GCR_IO GHCR_IO GOPROXY NPM_CONFIG_REGISTRY CRATES_IO DEB_DEBIAN_ORG DL_CDN_ALPINELINUX_ORG)
+# https://dl-cdn.alpinelinux.org. The build context project is the repository, from which
+# an image takes the licenses that go with it.
+BUILD := docker build --build-context project=. $(addprefix --build-arg ,DOCKER_IO GCR_IO GHCR_IO GOPROXY NPM_CONFIG_REGISTRY CRATES_IO DEB_DEBIAN_ORG DL_CDN_ALPINELINUX_ORG)
 # With CRATES_IO, Cargo takes crates.io packages from that registry. It runs
 # in runner/, whose rust-toolchain.toml names the toolchain.
 CARGO := cargo$(if $(CRATES_IO), --config 'source.crates-io.replace-with="mirror"' --config 'source.mirror.registry="$(CRATES_IO)"')
@@ -128,7 +129,7 @@ NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^/]*\/\(nginx[^ ]*\).*/\1/p'
 APP_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/app/compose.yaml --project-name aviary-test-app-$(CHECKOUT)
 AMONG_APP_SERVERS := --network aviary-test-app-$(CHECKOUT)_default --env AVIARY_TEST_APP=1 --network-alias api.test
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app app-image app-dev app-lint app-test app-test-server cli chart cluster-up cluster-stop cluster-start cluster-down build images deploy space gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-signin e2e-reliability e2e-logs e2e-restore e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-images test-runner test-harness test-docs docs docs-dev app app-image app-dev app-lint app-test app-test-server cli cli-archive chart cluster-up cluster-stop cluster-start cluster-down build images deploy space gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-signin e2e-reliability e2e-logs e2e-restore e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -151,7 +152,7 @@ lint: docs/node_modules/.package-lock.json $(RUNNER_A2UI)
 # make test-supervisor TESTS='-run TestTurns ./supervisor/internal/store'
 # make test-runner TESTS=cancel
 test:
-	$(MAKE) --jobs $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) test-supervisor test-cli test-mock-llm test-chart test-runner test-docs
+	$(MAKE) --jobs $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) test-supervisor test-cli test-mock-llm test-chart test-images test-runner test-docs
 
 test-runner: $(RUNNER_A2UI)
 	cd runner && $(CARGO) test --locked $(TESTS)
@@ -183,6 +184,11 @@ test-docs: docs
 
 test-mock-llm: TESTS ?= ./test/mock-llm/...
 test-mock-llm:
+	$(call GO) $(GO_TEST) $(TESTS)
+
+# Tests the scripts with which the images are built.
+test-images: TESTS ?= ./test/images/...
+test-images:
 	$(call GO) $(GO_TEST) $(TESTS)
 
 # Lints and renders the chart with the default values and with each values
@@ -235,8 +241,10 @@ $(CHART)/templates/substrate/upstream.yaml: $(SUBSTRATE_OUT)/source/go.mod deplo
 	cp -R $(SUBSTRATE_OUT)/source/manifests/ate-install/. $(SUBSTRATE_OUT)/render/upstream
 	cp deploy/substrate/kustomization.yaml $(SUBSTRATE_OUT)/render
 	cp $(SUBSTRATE_OUT)/source/manifests/ate-install/generated/ate.dev_*.yaml $(CHART)/crds
+	echo "# From the manifests of Agent Substrate $(SUBSTRATE), Copyright 2026 The Agent Substrate Authors," > $@.new
+	echo "# licensed under the Apache License 2.0. Aviary changed them: see NOTICE." >> $@.new
 	kubectl kustomize --load-restrictor LoadRestrictionsNone $(SUBSTRATE_OUT)/render | \
-		awk -f deploy/substrate/helm.awk > $@.new
+		awk -f deploy/substrate/helm.awk >> $@.new
 	mv $@.new $@
 
 # The release's script that prepares a database for Substrate. The chart's
@@ -249,6 +257,17 @@ $(CHART)/files/substrate-setup.sql: $(SUBSTRATE_OUT)/source/go.mod
 cli:
 	$(call GO,--env CGO_ENABLED=0 --env GOOS=$(HOST_OS) --env GOARCH=$(HOST_ARCH)) build -trimpath -o .out/aviary ./cli
 	@echo "Built .out/aviary"
+
+# Packs the aviary command, for this machine or for HOST_OS and HOST_ARCH, with the
+# licenses of what it has, as .out/aviary_<system>_<architecture>.tar.gz.
+cli-archive: cli
+	rm -rf .out/cli .out/cli-vendor && mkdir -p .out/cli
+	$(call IN_GO,--env GOOS=$(HOST_OS) --env GOARCH=$(HOST_ARCH)) sh -c \
+		'go mod vendor -o .out/cli-vendor && sh images/licenses/go.sh ./cli .out/cli-vendor .out/cli/licenses'
+	cp .out/aviary LICENSE NOTICE .out/cli
+	tar --create --gzip --file .out/aviary_$(HOST_OS)_$(HOST_ARCH).tar.gz --directory .out/cli aviary LICENSE NOTICE licenses
+	rm -rf .out/cli .out/cli-vendor
+	@echo "Packed .out/aviary_$(HOST_OS)_$(HOST_ARCH).tar.gz"
 
 # Installs the documentation's packages at the versions in
 # docs/package-lock.json.
@@ -328,6 +347,7 @@ app-image:
 
 # Packages the chart, with Substrate, as .out/aviary-<version>.tgz.
 chart: $(CHART_SUBSTRATE)
+	cp LICENSE NOTICE $(CHART)
 	helm package $(CHART) --destination .out
 
 # Makes the local cluster, unless it exists. The nodes answer ARP for the

@@ -128,4 +128,5 @@ http://localhost:4321.
 
 ## License
 
-[Apache License 2.0](LICENSE)
+[Apache License 2.0](LICENSE). The images have the licenses of what is in them in
+`/licenses`, and the archives of the CLI in `licenses/`.

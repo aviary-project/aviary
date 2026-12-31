@@ -44,6 +44,7 @@ own.
 | `test-runner` | The runner with `fake-harness`, a harness that does what its message says, sent requests as the Supervisor sends them. |
 | `test-chart` | The chart rendered with its default values and with the values files in `test/chart`. Values that the chart must refuse are checked too. |
 | `test-mock-llm` | The mock model server. |
+| `test-images` | The scripts with which the images are built. |
 | `test-docs` | The site build, which checks the links, and the requests and metrics that the reference names, against the Supervisor's. |
 
 `TESTS` selects tests. It is passed to `go test` or `cargo test`:

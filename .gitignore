@@ -8,6 +8,9 @@
 /deploy/charts/aviary/crds/
 /deploy/charts/aviary/files/substrate-setup.sql
 /deploy/charts/aviary/templates/substrate/upstream.yaml
+# Copied into the chart as make packages it.
+/deploy/charts/aviary/LICENSE
+/deploy/charts/aviary/NOTICE
 /docs/.astro/
 /docs/dist/
 /docs/node_modules/

@@ -9,6 +9,10 @@ COPY a2ui/package.json a2ui/package-lock.json a2ui/.npmrc ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY a2ui ./
 RUN npm run build
+# The build context project is the repository.
+RUN --mount=type=bind,from=project,source=images/licenses,target=/gather \
+    npm ls --omit=dev --all --parseable > /tmp/packages && \
+    sed -n 's|^.*/node_modules/\(.*\)$|\1 &|p' /tmp/packages | sh /gather/gather.sh /licenses/a2ui
 
 FROM ${DOCKER_IO}/library/rust:1.99.1-alpine3.24@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383 AS build
 ENV RUSTUP_AUTO_INSTALL=0
@@ -41,7 +45,18 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     touch src/main.rs && \
     LD_PRELOAD=/usr/lib/libmimalloc.so.2 cargo build --release --locked && \
     cp target/release/aviary-runner /aviary-runner
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=bind,from=project,source=images/licenses,target=/gather \
+    cargo tree --locked --edges normal --prefix none --format '{p}' > /tmp/crates && \
+    grep -v -e '(proc-macro)' -e '^aviary-runner ' /tmp/crates | sort -u | sed 's/ v/ /' | \
+        while read -r name version _; do echo "$name $(ls -d "$CARGO_HOME"/registry/src/*/"$name-$version")"; done | \
+        sh /gather/gather.sh /licenses/aviary-runner && \
+    cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /licenses/aviary-runner/rust.html && \
+    printf '%s\n' bubblewrap libcap musl | sh /gather/gather.sh /licenses/bwrap
 
 FROM scratch
 COPY --from=build /aviary-runner /aviary-runner
 COPY --from=build /usr/bin/bwrap.static /bwrap
+COPY --from=project LICENSE NOTICE /licenses/
+COPY --from=a2ui /licenses /licenses
+COPY --from=build /licenses /licenses

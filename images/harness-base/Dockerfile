@@ -17,6 +17,13 @@ RUN sed --in-place "s|http://deb.debian.org|$DEB_DEBIAN_ORG|" /etc/apt/sources.l
 # uvx runs a program from a Python package as npx runs one from an npm
 # package. MCP servers over stdio are often started with one of the two.
 COPY --from=uv /uv /uvx /usr/local/bin/
+# The build context project is the repository.
+COPY --from=project LICENSE NOTICE /licenses/
+COPY --from=project images/licenses/uv /licenses/uv
+COPY <<EOF /licenses/README
+The licenses of the Debian packages are in /usr/share/doc, each as copyright, that of
+Node.js is /usr/local/LICENSE, and those of npm are in /usr/local/lib/node_modules/npm.
+EOF
 # The agent's user, whose home is the session volume at /home. The node user
 # is removed, since its home would be inside the session home.
 RUN userdel --remove node && \

@@ -1,4 +1,5 @@
 /// <reference types="vitest/config" />
+import { readFileSync } from "node:fs";
 import react from "@vitejs/plugin-react";
 import {
   type Connect,
@@ -43,6 +44,7 @@ export default defineConfig(({ command, mode }) => {
       react(),
       config({ client_id: env.AVIARY_CLIENT_ID, scopes: env.AVIARY_SCOPES }),
       pdfData(),
+      licenses(),
     ],
     define: { __EXAMPLE__: JSON.stringify(example) },
     build: {
@@ -125,6 +127,38 @@ export default defineConfig(({ command, mode }) => {
     },
   };
 });
+
+// Checks that every package in licenses.md has the text of its license, and
+// adds that of a package that keeps it elsewhere than Vite looks for it.
+function licenses(): Plugin {
+  const elsewhere: Record<string, string> = {
+    pretendard: "dist/LICENSE.txt",
+  };
+  return {
+    name: "aviary-licenses",
+    apply: "build",
+    generateBundle: {
+      order: "post",
+      handler(_options, bundle) {
+        const file = bundle["licenses.md"];
+        if (file?.type !== "asset") this.error("There is no licenses.md.");
+        const [head, ...packages] = String(file.source).split(/^(?=## )/m);
+        file.source = [
+          head,
+          ...packages.map((section) => {
+            const [title, ...text] = section.trim().split("\n");
+            if (text.join("").trim()) return section;
+            const name = /^## (\S+)/.exec(title)![1];
+            const at = elsewhere[name];
+            if (!at) this.error(`${name} comes without its license.`);
+            const own = readFileSync(`node_modules/${name}/${at}`, "utf8");
+            return `${title}\n\n${own.trim()}\n\n`;
+          }),
+        ].join("");
+      },
+    },
+  };
+}
 
 // Serves what PDF.js reads as it needs it at /pdfjs, with its licenses:
 // the typefaces and character maps that a PDF may leave out, and the
