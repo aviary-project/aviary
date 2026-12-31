@@ -7,6 +7,12 @@ create table schema_floor (
 );
 insert into schema_floor (version) values (1);
 
+-- Something that each encryption key has sealed, by which another key of its name is noticed.
+create table encryption_keys (
+    name text primary key,
+    sealed bytea not null
+);
+
 -- Keep deleted spaces so their atespace names cannot be reused.
 create table spaces (
     id uuid primary key,
@@ -322,4 +328,5 @@ drop table identities;
 drop table principals;
 drop table secret_stores;
 drop table spaces;
+drop table encryption_keys;
 drop table schema_floor;

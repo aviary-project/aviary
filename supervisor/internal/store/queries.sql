@@ -1,3 +1,9 @@
+-- name: NoteEncryptionKey :exec
+insert into encryption_keys (name, sealed) values (@name, @sealed) on conflict do nothing;
+
+-- name: EncryptionKeys :many
+select sealed from encryption_keys order by name;
+
 -- name: ListProviders :many
 select * from providers where space_id = @space_id order by name;
 
@@ -412,6 +418,13 @@ from sessions
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 where sessions.id = @id;
+
+-- name: CountUnstoredSandboxes :one
+-- Counts the sandboxes of the sessions that have not ended that are awake, or that fell asleep
+-- so lately that their last snapshot may not be in object storage yet.
+select count(*) from sessions
+where sandbox is not null and ended_at is null
+  and (sandbox_state = 'awake' or sandbox_state = 'asleep' and sandbox_reserved_until > clock_timestamp());
 
 -- name: CountSandboxes :many
 -- Counts the sandboxes of the sessions that have not ended, by state.

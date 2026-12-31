@@ -83,7 +83,7 @@ func TestSecretStores(t *testing.T) {
 	i := install(t)
 	s := i.supervisor()
 	path := "team-" + uuid.NewString()
-	address := credentialstest.OpenBao(t, path, map[string]any{"openai": "sk-from-the-store\n"})
+	address := credentialstest.OpenBao(t, path, map[string]any{"other": "sk-other"})
 	const at = "/v1/spaces/default/secret-stores/vault"
 	body := func(path, token string) string {
 		return `{"vault": {"address": "` + address + `", "path": "` + path + `", "token": ` + token + `}}`
@@ -132,7 +132,7 @@ func TestSecretStores(t *testing.T) {
 		return `{"name": "models", "url": "` + url + `", "api_key": ` + key + `}`
 	}
 	for _, key := range []string{
-		`{"store_ref": {"name": "vault", "key": "none"}}`,
+		`{"store_ref": {"name": "vault", "key": "openai"}}`,
 		`{"store_ref": {"name": "none", "key": "openai"}}`,
 		`{"store_ref": {"name": "vault", "key": "openai"}, "value": "sk"}`,
 		`{"secret_ref": {"name": "openai", "key": "key"}}`,
@@ -141,6 +141,8 @@ func TestSecretStores(t *testing.T) {
 			t.Errorf("a provider with the key %s: %s, want invalid_request", key, code)
 		}
 	}
+	// Whoever then adds the key need not wait to name it.
+	credentialstest.OpenBao(t, path, map[string]any{"openai": "sk-from-the-store\n"})
 	made := s.create("model-providers", provider(`{"store_ref": {"name": "vault", "key": "openai"}}`))
 	var read v1.Provider
 	if s.request("GET", "/v1"+made, "", &read); read.APIKey == nil || read.APIKey.StoreRef == nil || *read.APIKey.StoreRef != (v1.KeyRef{Name: "vault", Key: "openai"}) {

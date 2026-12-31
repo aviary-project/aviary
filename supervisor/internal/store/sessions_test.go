@@ -1007,6 +1007,25 @@ func TestSandboxes(t *testing.T) {
 	if err != nil || counts[store.SandboxAwake] != 1 || counts[store.SandboxAsleep] != 1 || len(counts) != 2 {
 		t.Errorf("SandboxCounts = %v, %v, want one awake and one asleep, without the ended session's", counts, err)
 	}
+	unstored := func(what string, want int) {
+		t.Helper()
+		if count, err := st.UnstoredSandboxes(ctx); err != nil || count != want {
+			t.Errorf("UnstoredSandboxes %s = %d, %v, want %d", what, count, err, want)
+		}
+	}
+	unstored("with one awake", 1)
+	until, err := st.BeginSandboxSleep(ctx, session, "uid-1", time.Minute)
+	if err != nil || until.IsZero() {
+		t.Fatalf("BeginSandboxSleep = %v, %v", until, err)
+	}
+	if err := st.SetSandboxState(ctx, session, "uid-1", 2, store.SandboxAsleep, ""); err != nil {
+		t.Fatal(err)
+	}
+	unstored("as it falls asleep", 1)
+	if _, err := st.EndReservation(ctx, session, "uid-1", until); err != nil {
+		t.Fatal(err)
+	}
+	unstored("once its snapshot is stored", 0)
 
 	if set, err := st.ClearSandbox(ctx, session, "one", "uid-1"); err != nil || !set {
 		t.Fatalf("SetSandbox to none = %t, %v", set, err)

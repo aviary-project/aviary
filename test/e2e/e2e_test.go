@@ -305,8 +305,8 @@ func createAs(t *testing.T, token, space, kind, prefix string, resource any) str
 	}
 	name := unique(prefix)
 	path := "/v1/spaces/" + space + "/" + kind + "/" + name
-	if status := requestAs(t, token, "PUT", path, string(body), nil); status != http.StatusCreated {
-		t.Fatalf("PUT %s %s: status %d, want 201", path, body, status)
+	if status, answer := exchange(t, token, "PUT", path, string(body)); status != http.StatusCreated {
+		t.Fatalf("PUT %s %s: status %d, want 201: %s", path, body, status, answer)
 	}
 	return name
 }

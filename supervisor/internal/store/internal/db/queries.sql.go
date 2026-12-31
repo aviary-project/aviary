@@ -1273,6 +1273,21 @@ func (q *Queries) CountSandboxes(ctx context.Context) ([]CountSandboxesRow, erro
 	return items, nil
 }
 
+const countUnstoredSandboxes = `-- name: CountUnstoredSandboxes :one
+select count(*) from sessions
+where sandbox is not null and ended_at is null
+  and (sandbox_state = 'awake' or sandbox_state = 'asleep' and sandbox_reserved_until > clock_timestamp())
+`
+
+// Counts the sandboxes of the sessions that have not ended that are awake, or that fell asleep
+// so lately that their last snapshot may not be in object storage yet.
+func (q *Queries) CountUnstoredSandboxes(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countUnstoredSandboxes)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createFile = `-- name: CreateFile :one
 with decision as (
     select aviary_allocate($1::uuid,
@@ -2409,6 +2424,30 @@ update spaces set emptied_at = now() where id = $1
 func (q *Queries) EmptySpace(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, emptySpace, id)
 	return err
+}
+
+const encryptionKeys = `-- name: EncryptionKeys :many
+select sealed from encryption_keys order by name
+`
+
+func (q *Queries) EncryptionKeys(ctx context.Context) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, encryptionKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var sealed []byte
+		if err := rows.Scan(&sealed); err != nil {
+			return nil, err
+		}
+		items = append(items, sealed)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const endAgentSessions = `-- name: EndAgentSessions :many
@@ -7120,6 +7159,20 @@ func (q *Queries) NextTurns(ctx context.Context, arg NextTurnsParams) ([]NextTur
 		return nil, err
 	}
 	return items, nil
+}
+
+const noteEncryptionKey = `-- name: NoteEncryptionKey :exec
+insert into encryption_keys (name, sealed) values ($1, $2) on conflict do nothing
+`
+
+type NoteEncryptionKeyParams struct {
+	Name   string
+	Sealed []byte
+}
+
+func (q *Queries) NoteEncryptionKey(ctx context.Context, arg NoteEncryptionKeyParams) error {
+	_, err := q.db.Exec(ctx, noteEncryptionKey, arg.Name, arg.Sealed)
+	return err
 }
 
 const noteFork = `-- name: NoteFork :one

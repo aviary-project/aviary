@@ -181,9 +181,12 @@ provider keys, are stored encrypted. The chart creates the Secret
 `aviary-encryption` in the release's namespace with a random key in the entry
 `k1`, unless it exists. **Back it up with the database: without it, the stored
 secrets cannot be read.** Before you install the chart with a database that has
-been in use, put the Secret back. To use a Secret of yours, name it in
-`encryption.secret`. Each of its entries is a key, 32 random bytes in base64, as
-`openssl rand -base64 32` makes one.
+been in use, put the Secret back: the Supervisors do not start with another key of
+the same name. If the key is lost, delete the Secret, name a new entry in
+`encryption.key`, such as `k2`, and give the secrets again.
+
+To use a Secret of yours, name it in `encryption.secret`. Each of its entries is a
+key, 32 random bytes in base64, as `openssl rand -base64 32` makes one.
 
 `encryption.key` names the entry that encrypts new secrets. To rotate, add an
 entry, wait about a minute for the Supervisors to see it, and name it in
@@ -232,16 +235,19 @@ clients reach the API, which the agents' cards name.
 
 ## Remove Aviary
 
-Remove the workers first, and wait until they are gone. They store what their
-sandboxes have, for which they need the rest of the installation. Then remove that,
-and the [app](#the-app) with `kubectl delete` and its manifest:
-
 ```bash
-kubectl --namespace aviary-runtime delete workerpools.ate.dev --all
-kubectl --namespace aviary-runtime wait pods --all --for delete --timeout 10m
-kubectl delete sandboxconfigs.ate.dev --all
 helm uninstall aviary --namespace aviary-system --wait
 ```
+
+This first has the Supervisors store what the sandboxes have, and removes nothing else
+until that is done. If it takes longer than `--timeout`, 5 minutes by default, run it
+again. `kubectl delete` with its manifest removes the [app](#the-app).
+
+If another tool than Helm applied the chart, or the cluster cannot pull Aviary's
+images, do the first part yourself: delete the WorkerPool `aviary` in
+`aviary-runtime`, wait until no pods are left there and a minute more for the last
+snapshots, and delete the SandboxConfig `gvisor-default`. Then remove the rest, in
+Helm with `--no-hooks`. That also ends a `helm uninstall` that was interrupted.
 
 The volumes, the Secrets with the keys and the definitions of the resources stay.
 With them, another installation in the namespace goes on where this one stopped.
@@ -251,13 +257,4 @@ To delete these too, with all conversations, begin with the
 ```bash
 kubectl delete namespace aviary-system
 kubectl get crds --output name | grep -E '\.(aviary-project|ate)\.dev$' | xargs kubectl delete
-```
-
-If `helm uninstall` came first, the workers wait for an hour, and the SandboxConfig
-stays. This ends that, but loses what the sandboxes had not stored:
-
-```bash
-kubectl --namespace aviary-runtime delete pods --all --force
-kubectl label namespace aviary-runtime removed=true  # Kubernetes then looks at it again.
-kubectl patch sandboxconfigs.ate.dev gvisor-default --type merge --patch '{"metadata": {"finalizers": null}}'
 ```

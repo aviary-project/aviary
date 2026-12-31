@@ -456,6 +456,46 @@ func TestOwnKeys(t *testing.T) {
 	}
 }
 
+// Before helm uninstall removes everything at once, a Job removes the workers of the chart and
+// their SandboxConfig, and reads in the database what is not stored yet. It can do nothing else.
+func TestRemoval(t *testing.T) {
+	objects := chart(t, "default")
+	var job map[string]any
+	for _, object := range objects {
+		if name, _ := at(object, "metadata", "name").(string); object["kind"] == "Job" && strings.HasPrefix(name, "aviary-removal-") {
+			job = object
+		}
+	}
+	asked := args(container(job, "removal"))
+	if len(asked) != 3 || asked[0] != "remove-workers" || at(job, "metadata", "annotations", "helm.sh/hook") != "pre-delete" ||
+		at(job, "spec", "template", "spec", "serviceAccountName") != "aviary-removal" ||
+		variables(container(job, "removal"))["AVIARY_DATABASE_URL"] != "secret aviary-database aviary" {
+		t.Fatalf("the Job of the removal = %v", job)
+	}
+	namespace, pool, _ := strings.Cut(asked[1], "/")
+	if find(objects, "WorkerPool", pool, namespace) == nil || find(objects, "SandboxConfig", asked[2]) == nil {
+		t.Errorf("the chart has no WorkerPool %s or no SandboxConfig %s", asked[1], asked[2])
+	}
+	may := func(group, resource string, verbs []any, names ...any) map[string]any {
+		rule := map[string]any{"apiGroups": []any{group}, "resources": []any{resource}, "verbs": verbs}
+		if len(names) > 0 {
+			rule["resourceNames"] = names
+		}
+		return rule
+	}
+	for _, test := range []struct {
+		role map[string]any
+		want []any
+	}{
+		{find(objects, "Role", "aviary-removal", namespace), []any{may("ate.dev", "workerpools", []any{"get", "delete"}, pool), may("", "pods", []any{"list"})}},
+		{find(objects, "ClusterRole", "aviary-removal"), []any{may("ate.dev", "sandboxconfigs", []any{"get", "delete"}, asked[2])}},
+	} {
+		if rules := at(test.role, "rules"); !reflect.DeepEqual(rules, test.want) {
+			t.Errorf("the Job of the removal may %v, want %v", rules, test.want)
+		}
+	}
+}
+
 // A sandbox can only be let to a host by its name, so the chart gives one to an address in
 // egress.localhost.
 func TestLocalhost(t *testing.T) {
@@ -506,10 +546,10 @@ func TestDatabase(t *testing.T) {
 		api["ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING"] != "secret aviary-database substrateReadWrite" {
 		t.Errorf("API server env = %v", api)
 	}
-	// Only the Supervisors, the state metrics and Substrate's API server
-	// reach the database.
+	// Only the Supervisors, the state metrics, the Job of the removal and
+	// Substrate's API server reach the database.
 	from := at(find(objects, "NetworkPolicy", "aviary-postgres"), "spec", "ingress", 0, "from")
-	if !reflect.DeepEqual(at(from, 0, "podSelector", "matchExpressions", 1, "values"), []any{"supervisor", "state-metrics"}) ||
+	if !reflect.DeepEqual(at(from, 0, "podSelector", "matchExpressions", 1, "values"), []any{"supervisor", "state-metrics", "removal"}) ||
 		at(from, 1, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") != "ate-system" ||
 		at(from, 1, "podSelector", "matchLabels", "app") != "ate-api-server" {
 		t.Errorf("database reached from %v", from)

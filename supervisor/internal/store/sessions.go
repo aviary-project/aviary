@@ -711,6 +711,13 @@ func (s *Store) SandboxCounts(ctx context.Context) (map[string]int, error) {
 	return counts, nil
 }
 
+// UnstoredSandboxes returns how many sandboxes have something that may not be in object
+// storage yet: those that are awake, and those that have just fallen asleep.
+func (s *Store) UnstoredSandboxes(ctx context.Context) (int, error) {
+	count, err := s.queries.CountUnstoredSandboxes(ctx)
+	return int(count), err
+}
+
 // IdleSandbox is the awake sandbox of a session that has no unfinished turn,
 // or whose running turn waits for a person and is not asked to stop.
 type IdleSandbox struct {

@@ -175,7 +175,9 @@ func containerMemory() {
 // "state-metrics", it instead serves the state metrics of the installation
 // until ctx is done. With "keys" and the installation's own keys, as makeKeys takes
 // them, or "substrate-keys" and those that Substrate needs, as makeSubstrateKeys takes
-// them, it makes those that there are not. With "--version", it tells which release this is.
+// them, it makes those that there are not. With "remove-workers", a pool and a
+// SandboxConfig, it removes these as removeWorkers does. With "--version", it tells which
+// release this is.
 func Run(ctx context.Context, args []string) error {
 	if len(args) == 1 && args[0] == "--version" {
 		fmt.Println("aviary-supervisor version " + version)
@@ -186,6 +188,9 @@ func Run(ctx context.Context, args []string) error {
 	}
 	if len(args) > 1 && args[0] == "substrate-keys" {
 		return makeSubstrateKeys(ctx, args[1:])
+	}
+	if len(args) == 3 && args[0] == "remove-workers" {
+		return removeWorkers(ctx, args[1], args[2])
 	}
 	database, err := env(databaseURL)
 	if err != nil {
@@ -210,7 +215,7 @@ func Run(ctx context.Context, args []string) error {
 			return serveState(ctx, stop, database)
 		})
 	}
-	return errors.New("usage: aviary-supervisor [--version | migrate [<version>] | state-metrics | keys <secret>/<entry>=<kind>... | substrate-keys <namespace>/<name>=<type>...]")
+	return errors.New("usage: aviary-supervisor [--version | migrate [<version>] | state-metrics | keys <secret>/<entry>=<kind>... | substrate-keys <namespace>/<name>=<type>... | remove-workers <namespace>/<name> <SandboxConfig>]")
 }
 
 // serveState serves the state metrics, which need only the database.
@@ -386,6 +391,31 @@ func encryption() (*secret.Keys, error) {
 	return secret.Load(dir, current)
 }
 
+// checkKeys returns an error if the database knows another key by the name of one of the keys,
+// which would open none of the secrets that are there. Otherwise, the database knows the
+// current key from then on.
+func checkKeys(ctx context.Context, st *store.Store, keys *secret.Keys) error {
+	check := func() error {
+		proofs, err := st.EncryptionKeys(ctx)
+		if err != nil {
+			return fmt.Errorf("read what the encryption keys sealed: %w", err)
+		}
+		return keys.Check(proofs)
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	name, proof, err := keys.Proof()
+	if err != nil {
+		return err
+	}
+	if err := st.NoteEncryptionKey(ctx, name, proof); err != nil {
+		return fmt.Errorf("note the encryption key: %w", err)
+	}
+	// Another Supervisor may have noted another key of the name first.
+	return check()
+}
+
 // signIn reads how callers sign in: the identity providers whose tokens the
 // API takes, as a JSON array such as [{"url": "https://idp.example.com",
 // "audiences": ["aviary"]}], and who of their users administers the installation,
@@ -490,6 +520,9 @@ type sandboxes interface {
 // who calls it, and making how spaces are made. keys seal and open secrets.
 func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *store.Store, ev *events.Streams, sandboxes sandboxes, config driver.Config,
 	address string, secured *tls.Config, callers api.Callers, making spaceSettings, keys *secret.Keys, reach *http.Client) error {
+	if err := checkKeys(ctx, st, keys); err != nil {
+		return err
+	}
 	m := metrics.New(st.SandboxNames)
 	m.DatabaseWait(st.DatabaseWait)
 	m.Workers(sandboxes.Workers)

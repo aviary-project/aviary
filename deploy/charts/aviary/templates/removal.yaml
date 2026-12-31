@@ -1,0 +1,108 @@
+# Removes the workers before helm uninstall removes the rest at once. What their sandboxes have
+# is stored as they end, which takes the Supervisors, Substrate and the store.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aviary-removal
+  labels:
+    {{- include "aviary.labels" (list $ "removal") | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aviary-removal
+  namespace: aviary-runtime
+  labels:
+    {{- include "aviary.labels" (list $ "removal") | nindent 4 }}
+rules:
+  - apiGroups: [ate.dev]
+    resources: [workerpools]
+    resourceNames: [aviary]
+    verbs: [get, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aviary-removal
+  namespace: aviary-runtime
+  labels:
+    {{- include "aviary.labels" (list $ "removal") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aviary-removal
+subjects:
+  - kind: ServiceAccount
+    name: aviary-removal
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: aviary-removal
+  labels:
+    {{- include "aviary.labels" (list $ "removal") | nindent 4 }}
+rules:
+  - apiGroups: [ate.dev]
+    resources: [sandboxconfigs]
+    resourceNames: [gvisor-default]
+    verbs: [get, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: aviary-removal
+  labels:
+    {{- include "aviary.labels" (list $ "removal") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: aviary-removal
+subjects:
+  - kind: ServiceAccount
+    name: aviary-removal
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # A Job's template cannot change, so another image needs a new Job where Helm does not
+  # apply the chart.
+  name: aviary-removal-{{ printf "%s %s" .Chart.Version (include "aviary.supervisor" .) | sha256sum | trunc 8 }}
+  labels:
+    {{- include "aviary.labels" (list $ "removal") | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-delete
+    # One that is left after a failure could remove the workers of a later installation.
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
+    helm.sh/hook-output-log-policy: hook-failed
+spec:
+  template:
+    metadata:
+      labels:
+        {{- include "aviary.labels" (list $ "removal") | nindent 8 }}
+    spec:
+      serviceAccountName: aviary-removal
+      restartPolicy: Never
+      securityContext:
+        {{- include "aviary.podSecurity" . | nindent 8 }}
+      containers:
+        - name: removal
+          image: {{ include "aviary.supervisor" . }}
+          args: [remove-workers, aviary-runtime/aviary, gvisor-default]
+          env:
+            # An installation that lacks the Secret has never worked, and can be removed, too.
+            - name: AVIARY_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "aviary.databaseSecret" . }}
+                  key: aviary
+                  optional: true
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            {{- include "aviary.containerSecurity" . | nindent 12 }}

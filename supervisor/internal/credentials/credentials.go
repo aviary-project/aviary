@@ -30,6 +30,9 @@ const (
 	// again is how soon a secret is read again that could not be read, or that
 	// lacks what is asked for.
 	again = 5 * time.Second
+	// pace is the time between two reads for requests that a secret was refused
+	// to. That may have been put right since, so each waits for another read.
+	pace = time.Second
 	// patience is how long a secret may take to be read.
 	patience = 10 * time.Second
 	// enough is how long a request waits for that if it can go on with what was
@@ -83,6 +86,8 @@ func New(keys *secret.Keys, stores Stores, cluster dynamic.Interface, reach *htt
 // Strictly returns an opener that shares what o knows, and does not open a value
 // that could not be read when it was read last, though o goes on with what it was
 // before that: so all Supervisors say the same of the value, whenever they began.
+// It tells what was refused lately without another read, so that many values can be
+// asked for in a row.
 func (o *Opener) Strictly() *Opener {
 	strictly := *o
 	strictly.strictly = true
@@ -207,11 +212,16 @@ type reading struct {
 // the key or, without one, for all, the secret is read, once for whoever asks.
 func (o *Opener) lately(ctx context.Context, at source, key string) reading {
 	last := o.last(at.name)
-	if last.holds(key) {
+	anew := !o.strictly && last.refuses(key)
+	if !anew && last.holds(key) {
 		return last
 	}
+	var rest time.Duration
 	var waited <-chan time.Time
-	if !last.at.IsZero() {
+	switch {
+	case anew:
+		rest = time.Until(last.at.Add(pace))
+	case !last.at.IsZero():
 		if time.Since(last.asked) > again {
 			last.asked = time.Now()
 			o.known.Set(at.name, last, ttlcache.DefaultTTL)
@@ -220,6 +230,7 @@ func (o *Opener) lately(ctx context.Context, at source, key string) reading {
 		waited = time.After(time.Until(last.asked.Add(enough)))
 	}
 	read := o.reads.DoChan(at.name, func() (any, error) {
+		time.Sleep(rest)
 		// Whoever asked may leave before it ends.
 		ctx, done := context.WithTimeout(context.Background(), patience)
 		defer done()
@@ -272,6 +283,23 @@ func (r reading) holds(key string) bool {
 	return time.Since(r.at) < keep
 }
 
+// refuses reports whether what has the secret answered that it has nothing under
+// the key that a header can have, or nothing for the Supervisors.
+func (r reading) refuses(key string) bool {
+	if r.err != nil {
+		return errors.As(r.err, &refusal{})
+	}
+	_, usable := inHeader(r.values[key])
+	return key != "" && !usable
+}
+
+// inHeader returns the value as a header has it, and whether one can.
+func inHeader(value string) (string, bool) {
+	// What is written into a file often ends its last line.
+	value = strings.TrimSpace(value)
+	return value, value != "" && httpguts.ValidHeaderFieldValue(value)
+}
+
 // value returns the value under the key of the secret, which is called of, for a
 // header.
 func (o *Opener) value(ctx context.Context, at source, of, key string) (string, error) {
@@ -283,9 +311,8 @@ func (o *Opener) value(ctx context.Context, at source, of, key string) (string, 
 	if !found {
 		return "", fmt.Errorf("%s has no key %s", of, key)
 	}
-	// What is written into a file often ends its last line.
-	value = strings.TrimSpace(value)
-	if value == "" || !httpguts.ValidHeaderFieldValue(value) {
+	value, usable := inHeader(value)
+	if !usable {
 		return "", fmt.Errorf("the key %s of %s is not the value of an HTTP header", key, of)
 	}
 	return value, nil

@@ -39,8 +39,5 @@ served=/api/v1/namespaces/aviary-system/services/aviary-app:http/proxy
 kubectl get --raw $served/ | grep '<title>Aviary</title>'
 kubectl get --raw $served/v1/auth | grep '"issuers"'
 
-kubectl --namespace aviary-runtime delete workerpools.ate.dev --all
-kubectl --namespace aviary-runtime wait pods --all --for delete --timeout 10m
-kubectl delete sandboxconfigs.ate.dev --all
 helm uninstall aviary --namespace aviary-system --wait
 echo "$version was installed, the agent and the app answered, and it is gone."
