@@ -27,6 +27,7 @@ make cluster-up images deploy cli
 | `make build` | Builds the images: the Supervisor, the runner, the harnesses, the mock model server, and the Job that makes Substrate's keys. |
 | `make images` | Builds the images and loads them into the cluster, and pushes the harness and runner images to its registry. It writes their digests to `.out/<cluster>-harnesses.yaml`. |
 | `make deploy` | Installs the chart with `hack/kind/values.yaml` and the digests, creates the space `default`, and copies the gVisor releases into the chart's store. The API is then at http://localhost:8080, and the last line prints its [master key](../operate/sign-in.md#master-keys). |
+| `make space FILE=<file>` | Applies a file that [declares a space](../operate/spaces.md#declaring-a-space), such as `hack/kind/example-space.yaml`. With `PRUNE=1`, it also deletes what was applied to the space before and is not in the file, an agent with its sessions. |
 | `make cli` | Builds the `aviary` command for this machine as `.out/aviary`. |
 | `make cluster-stop` | Stops the cluster and keeps its data. |
 | `make cluster-start` | Starts the stopped cluster again. |

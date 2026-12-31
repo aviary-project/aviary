@@ -109,6 +109,18 @@ func TestResources(t *testing.T) {
 	}
 }
 
+// The spaces that are declared for the local cluster have only fields that the resources
+// have.
+func TestDeclaredSpaces(t *testing.T) {
+	fields := found(t, filepath.Join(supervisor, "spaces"), "kinds.go", regexp.MustCompile("`json:\"([A-Za-z0-9]+)\"`"))
+	fields = append(fields, "apiVersion", "kind", "metadata", "name", "namespace", "spec", "editable")
+	for _, field := range found(t, "../../hack/kind", "-space.yaml", regexp.MustCompile(`(?m)^ *([A-Za-z0-9]+):`)) {
+		if !slices.Contains(fields, field) {
+			t.Errorf("a space of hack/kind has the field %s, and no resource does", field)
+		}
+	}
+}
+
 // A client that names an extension of A2A as the Supervisor does not is not understood, and
 // is not told.
 func TestExtensions(t *testing.T) {

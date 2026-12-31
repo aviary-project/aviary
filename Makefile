@@ -125,7 +125,7 @@ NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^ ]*\/\(nginxinc[^ ]*\).*/\1
 APP_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/app/compose.yaml --project-name aviary-test-app-$(CHECKOUT)
 AMONG_APP_SERVERS := --network aviary-test-app-$(CHECKOUT)_default --env AVIARY_TEST_APP=1 --network-alias api.test
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app app-dev app-lint app-test app-test-server cli chart cluster-up cluster-stop cluster-start cluster-down build images deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-signin e2e-reliability e2e-restore e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app app-dev app-lint app-test app-test-server cli chart cluster-up cluster-stop cluster-start cluster-down build images deploy space gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-signin e2e-reliability e2e-restore e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -459,6 +459,16 @@ deploy: $(CHART_SUBSTRATE)
 	$(MAKE) gvisor
 	@echo "The API is at http://localhost:8080. It takes the master key that this prints:"
 	@echo "  $(KUBECTL) --namespace aviary-system get secret aviary-master-key --output jsonpath='{.data.key}' | base64 --decode"
+
+# Applies a file with the resources that declare a space, for example
+# make space FILE=hack/kind/example-space.yaml
+# With PRUNE=1, it also deletes what was applied to the space before and is not in the
+# file, an agent with its sessions. kubectl gets the kinds that a space holds, since by
+# itself it prunes others: namespaces, for one.
+SPACE_HOLDS := Member SecretStore ModelProvider MCPServer Sandbox Agent
+space:
+	@[ -n "$(FILE)" ] || { echo "Name the file: make space FILE=hack/kind/example-space.yaml" >&2; exit 1; }
+	$(KUBECTL) apply --filename $(FILE) $(if $(filter 1,$(PRUNE)),--prune --all $(SPACE_HOLDS:%=--prune-allowlist=aviary.io/v1alpha1/%))
 
 # Copies the gVisor releases that the cluster's SandboxConfig locates in the
 # chart's store, for the nodes' architectures, from the same paths under

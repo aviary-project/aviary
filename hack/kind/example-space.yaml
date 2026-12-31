@@ -1,0 +1,59 @@
+# An example of a declared space. The space has the name of the namespace, and the
+# other resources declare what it holds: a model provider, an MCP server, and an agent
+# that uses both. The two servers are made up: put your own in their place, and then
+#
+#   make space FILE=hack/kind/example-space.yaml
+#   kubectl get aviary --namespace example
+#
+# docs/src/content/docs/reference/resources.md has the other kinds and fields.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: example
+---
+# The space. This resource is always named space.
+apiVersion: aviary.io/v1alpha1
+kind: Space
+metadata:
+  name: space
+  namespace: example
+spec:
+  # The kinds that people may also add and change by hand, in the app or with the aviary
+  # command: here all of them. Only resources change a kind that is left out.
+  editable: [Member, SecretStore, ModelProvider, MCPServer, Sandbox, Agent, Key]
+---
+# Where the models are: an endpoint with an OpenAI-compatible API, here Ollama. For the
+# local cluster, localhost is the machine that it runs on.
+apiVersion: aviary.io/v1alpha1
+kind: ModelProvider
+metadata:
+  name: ollama
+  namespace: example
+spec:
+  url: http://localhost:11434/v1
+---
+# An MCP server, whose tools the agents can use.
+apiVersion: aviary.io/v1alpha1
+kind: MCPServer
+metadata:
+  name: wiki
+  namespace: example
+spec:
+  http:
+    url: http://localhost:8000/mcp
+---
+# An agent, which names what it uses of the space.
+apiVersion: aviary.io/v1alpha1
+kind: Agent
+metadata:
+  name: helper
+  namespace: example
+spec:
+  displayName: Helper
+  description: Answers questions from the wiki
+  sandbox: opencode # built in, as codex and claude-code are
+  provider: ollama
+  model: qwen3:8b # as the provider names it
+  mcpServers: [wiki]
+  instructions: |
+    Answer from the wiki, and name the pages that you used.
