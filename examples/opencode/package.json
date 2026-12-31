@@ -1,0 +1,8 @@
+{
+  "name": "aviary-harness-opencode",
+  "private": true,
+  "description": "OpenCode, which speaks ACP itself.",
+  "dependencies": {
+    "opencode-ai": "1.19.5"
+  }
+}

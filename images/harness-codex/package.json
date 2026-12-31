@@ -1,0 +1,8 @@
+{
+  "name": "aviary-harness-codex",
+  "private": true,
+  "description": "Codex's ACP adapter, which brings Codex.",
+  "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.18.0"
+  }
+}

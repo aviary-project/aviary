@@ -27,9 +27,9 @@ script: each message to a session is an instruction, such as `say done` or
 `run ls`. It is also the tests' MCP server, whose tool a message calls with
 `use`, and serves a Python package with an MCP server over stdio.
 
-`make test-harness` and `make e2e` also build and test the image in
-`examples/claude-code`, which installs Claude Code under
-[Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance).
+`make test-harness` and `make e2e` also build and test the images in
+`examples/`. One of them installs Claude Code under
+[Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance):
 `HARNESSES="codex opencode"` leaves it out.
 
 ## `make test`
@@ -44,6 +44,7 @@ own.
 | `test-runner` | The runner with `fake-harness`, a harness that does what its message says, sent requests as the Supervisor sends them. |
 | `test-chart` | The chart rendered with its default values and with the values files in `test/chart`. Values that the chart must refuse are checked too. |
 | `test-mock-llm` | The mock model server. |
+| `test-images` | The scripts with which the images are built. |
 | `test-docs` | The site build, which checks the links, and the requests and metrics that the reference names, against the Supervisor's. |
 
 `TESTS` selects tests. It is passed to `go test` or `cargo test`:

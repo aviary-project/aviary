@@ -8,10 +8,22 @@ RUN --mount=type=cache,target=/root/.npm npm ci
 COPY app .
 RUN npm run build
 
+FROM ${DOCKER_IO}/nginx/nginx-unprivileged:1.30.9-alpine-slim@sha256:724b24441f3c0fd23b91bfcdb046038729a8662826745c1ef6e450fea87573c9 AS server
+
+# Alpine leaves the licenses out of its packages. DL_CDN_ALPINELINUX_ORG replaces its
+# package server with a mirror. The build context project is the repository.
+FROM server AS notices
+USER root
+ARG DL_CDN_ALPINELINUX_ORG=https://dl-cdn.alpinelinux.org
+RUN --mount=type=bind,from=project,source=images/licenses,target=/gather \
+    cp /lib/apk/db/installed /tmp/packages && \
+    sed -i "s|https://dl-cdn.alpinelinux.org|$DL_CDN_ALPINELINUX_ORG|" /etc/apk/repositories && \
+    apk add --no-cache spdx-licenses-text && sh /gather/alpine.sh /licenses/alpine /tmp/packages
+
 # Serves the app. When the container starts, the image's entrypoint writes
 # the server's configuration and the app's settings from the templates and
 # the environment.
-FROM ${DOCKER_IO}/nginx/nginx-unprivileged:1.30.9-alpine-slim@sha256:724b24441f3c0fd23b91bfcdb046038729a8662826745c1ef6e450fea87573c9
+FROM server
 # The API that the server passes the requests under /v1 and /a2a on to, such
 # as http://aviary-supervisor.aviary-system. The app calls the API at its own
 # address, so without it something in front of the server has to route
@@ -29,3 +41,6 @@ ENV AVIARY_SCOPES=""
 COPY --chmod=755 images/app/19-api.envsh /docker-entrypoint.d/
 COPY images/app/default.conf.template images/app/config.json.template /etc/nginx/templates/
 COPY --from=build /src/dist /usr/share/nginx/html
+COPY --from=project LICENSE NOTICE /licenses/
+COPY --from=notices /licenses /licenses
+COPY --from=build /src/dist/licenses.md /licenses/app.md

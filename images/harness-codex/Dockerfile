@@ -1,11 +1,18 @@
 FROM aviary-harness-base:dev
 USER root
-RUN apt-get update && \
-    apt-get install --yes --no-install-recommends jq && \
-    rm -rf /var/lib/apt/lists/*
 ARG NPM_CONFIG_REGISTRY
-RUN --mount=type=cache,target=/root/.npm \
-    npm install --global @agentclientprotocol/codex-acp@2.18.0
+COPY package.json package-lock.json .npmrc /usr/local/lib/harness/
+# Codex comes with the libraries of its voice mode and with a bubblewrap for its own
+# sandbox, and uses neither here. The build context project is the repository.
+RUN --mount=type=cache,target=/root/.npm --mount=type=tmpfs,target=/tmp \
+    --mount=type=bind,from=project,source=images/licenses,target=/gather \
+    cd /usr/local/lib/harness && npm ci && \
+    rm -r node_modules/@openai/codex-linux-*/vendor/*/codex-resources/voice \
+        node_modules/@openai/codex-linux-*/vendor/*/codex-resources/bwrap && \
+    ln -s "$PWD/node_modules/.bin/codex-acp" /usr/local/bin/ && \
+    npm ls --all --parseable > /tmp/packages && \
+    sed -n -e '/@openai\/codex-linux-/d' -e 's|^.*/node_modules/\(.*\)$|\1 &|p' /tmp/packages | \
+        sh /gather/gather.sh /licenses/harness
 COPY config.toml /etc/codex/config.toml
 COPY --chmod=755 codex-acp-aviary /usr/local/bin/codex-acp-aviary
 # Full access, since the session's sandbox is the sandbox: Codex's own

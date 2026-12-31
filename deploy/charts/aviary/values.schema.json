@@ -324,14 +324,7 @@
             "localhostRegistry": {"type": "string"}
           }
         },
-        "telemetry": {"$ref": "#/$defs/strings"},
-        "keys": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "image": {"type": "string", "minLength": 1}
-          }
-        }
+        "telemetry": {"$ref": "#/$defs/strings"}
       }
     }
   },

@@ -108,5 +108,3 @@ substrate:
     OTEL_TRACES_EXPORTER: otlp
     OTEL_METRICS_EXPORTER: otlp
     OTEL_EXPORTER_OTLP_ENDPOINT: http://collector.example.com:4317
-  keys:
-    image: registry.example.com/aviary-substrate-keys@sha256:5555555555555555555555555555555555555555555555555555555555555555

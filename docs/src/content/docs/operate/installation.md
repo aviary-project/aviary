@@ -97,8 +97,6 @@ substrate:
   kubernetesIssuer: https://oidc.eks.eu-west-1.amazonaws.com/id/EXAMPLE
   serviceAccountAnnotations:
     eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/aviary-snapshots
-  keys:
-    image: registry.example.com/aviary-substrate-keys:0.1.0
 encryption:
   secret: aviary-encryption
   key: k1
@@ -217,9 +215,6 @@ sandbox:
       image: registry.example.com/aviary-harness-codex@sha256:…
 runner:
   image: registry.example.com/aviary-runner@sha256:…
-substrate:
-  keys:
-    image: registry.example.com/aviary-substrate-keys:0.1.0
 ```
 
 Substrate pulls sandbox images itself over HTTPS, from a registry that it

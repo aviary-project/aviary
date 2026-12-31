@@ -9,15 +9,21 @@ COPY a2ui/package.json a2ui/package-lock.json a2ui/.npmrc ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY a2ui ./
 RUN npm run build
+# The build context project is the repository.
+RUN --mount=type=bind,from=project,source=images/licenses,target=/gather \
+    npm ls --omit=dev --all --parseable > /tmp/packages && \
+    sed -n 's|^.*/node_modules/\(.*\)$|\1 &|p' /tmp/packages | sh /gather/gather.sh /licenses/a2ui
 
 FROM ${DOCKER_IO}/library/rust:1.99.1-alpine3.24@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383 AS build
 ENV RUSTUP_AUTO_INSTALL=0
+# Bubblewrap confines the harness and the commands that people run in the
+# sandbox. It is linked statically, so that it runs in any harness image.
 # With mimalloc, the compiler takes a quarter of the time that it does with
 # musl's own allocator, and makes the same runner.
 # DL_CDN_ALPINELINUX_ORG replaces the Alpine package server with a mirror.
 ARG DL_CDN_ALPINELINUX_ORG=https://dl-cdn.alpinelinux.org
 RUN sed -i "s|https://dl-cdn.alpinelinux.org|$DL_CDN_ALPINELINUX_ORG|" /etc/apk/repositories && \
-    apk add --no-cache mimalloc2
+    apk add --no-cache bubblewrap-static mimalloc2
 # A registry that replaces crates.io, if set.
 ARG CRATES_IO
 RUN [ -z "$CRATES_IO" ] || cat > "$CARGO_HOME/config.toml" <<EOF
@@ -39,23 +45,18 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     touch src/main.rs && \
     LD_PRELOAD=/usr/lib/libmimalloc.so.2 cargo build --release --locked && \
     cp target/release/aviary-runner /aviary-runner
-
-# Bubblewrap, which confines the commands that people run in the sandbox,
-# built statically from Debian's source package, so that it runs in any
-# harness image.
-FROM ${DOCKER_IO}/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS bwrap
-# DEB_DEBIAN_ORG replaces the Debian archive with a mirror.
-ARG DEB_DEBIAN_ORG=http://deb.debian.org
-RUN sed --in-place -e "s|http://deb.debian.org|$DEB_DEBIAN_ORG|" -e "s|^Types: deb$|Types: deb deb-src|" \
-        /etc/apt/sources.list.d/debian.sources && \
-    apt-get update && \
-    apt-get install --yes --no-install-recommends meson ninja-build pkgconf libcap-dev dpkg-dev && \
-    cd /tmp && apt-get source bubblewrap && cd bubblewrap-*/ && \
-    meson setup build --prefer-static -Dc_link_args=-static -Dstrip=true -Dselinux=disabled -Dman=disabled \
-        -Dtests=false -Dbash_completion=disabled -Dzsh_completion=disabled && \
-    ninja -C build bwrap && \
-    cp build/bwrap /bwrap
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=bind,from=project,source=images/licenses,target=/gather \
+    cargo tree --locked --edges normal --prefix none --format '{p}' > /tmp/crates && \
+    grep -v -e '(proc-macro)' -e '^aviary-runner ' /tmp/crates | sort -u | sed 's/ v/ /' | \
+        while read -r name version _; do echo "$name $(ls -d "$CARGO_HOME"/registry/src/*/"$name-$version" | head -n 1)"; done | \
+        sh /gather/gather.sh /licenses/aviary-runner && \
+    cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /licenses/aviary-runner/rust.html && \
+    printf '%s\n' bubblewrap libcap musl | sh /gather/gather.sh /licenses/bwrap
 
 FROM scratch
 COPY --from=build /aviary-runner /aviary-runner
-COPY --from=bwrap /bwrap /bwrap
+COPY --from=build /usr/bin/bwrap.static /bwrap
+COPY --from=project LICENSE NOTICE /licenses/
+COPY --from=a2ui /licenses /licenses
+COPY --from=build /licenses /licenses

@@ -51,7 +51,8 @@ metadata:
 spec:
   displayName: Helper
   description: Answers questions from the wiki
-  # Built in. For an endpoint that has only Chat Completions, name opencode here.
+  # Built in. For an endpoint that has only Chat Completions, name opencode here, after
+  # make images deploy HARNESSES="codex opencode".
   sandbox: codex
   provider: ollama
   model: gpt-oss:20b # as the provider names it

@@ -1,4 +1,5 @@
 /// <reference types="vitest/config" />
+import { readFileSync } from "node:fs";
 import react from "@vitejs/plugin-react";
 import {
   type Connect,
@@ -43,6 +44,7 @@ export default defineConfig(({ command, mode }) => {
       react(),
       config({ client_id: env.AVIARY_CLIENT_ID, scopes: env.AVIARY_SCOPES }),
       pdfData(),
+      licenses(),
     ],
     define: { __EXAMPLE__: JSON.stringify(example) },
     build: {
@@ -125,6 +127,44 @@ export default defineConfig(({ command, mode }) => {
     },
   };
 });
+
+// Checks that every package in licenses.md is under a license that is allowed,
+// as images/licenses/gather.sh does for the images, and has its text. It adds
+// that of a package that keeps it elsewhere than Vite looks for it.
+function licenses(): Plugin {
+  const allowed = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "OFL-1.1"];
+  const elsewhere: Record<string, string> = {
+    pretendard: "dist/LICENSE.txt",
+  };
+  return {
+    name: "aviary-licenses",
+    apply: "build",
+    generateBundle: {
+      order: "post",
+      handler(_options, bundle) {
+        const file = bundle["licenses.md"];
+        if (file?.type !== "asset") this.error("There is no licenses.md.");
+        const [head, ...packages] = String(file.source).split(/^(?=## )/m);
+        if (!packages.length) this.error("licenses.md has no packages.");
+        file.source = [
+          head,
+          ...packages.map((section) => {
+            const [title, ...text] = section.trim().split("\n");
+            const [, name, license] = /^## (\S+) - \S+ \((.*)\)$/.exec(title)!;
+            if (!allowed.includes(license)) {
+              this.error(`${name} is under ${license}, which is not allowed.`);
+            }
+            if (text.join("").trim()) return section;
+            const at = elsewhere[name];
+            if (!at) this.error(`${name} comes without its license.`);
+            const own = readFileSync(`node_modules/${name}/${at}`, "utf8");
+            return `${title}\n\n${own.trim()}\n\n`;
+          }),
+        ].join("");
+      },
+    },
+  };
+}
 
 // Serves what PDF.js reads as it needs it at /pdfjs, with its licenses:
 // the typefaces and character maps that a PDF may leave out, and the

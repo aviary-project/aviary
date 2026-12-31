@@ -14,7 +14,7 @@ aviary agents create reviewer --sandbox codex --provider models --model gpt-5.2 
   --description "Reviews changes" --instructions-file ./reviewer.md --mcp search
 ```
 
-- `--sandbox` names a [sandbox](#sandboxes), such as `codex` or `opencode`.
+- `--sandbox` names a [sandbox](#sandboxes), such as `codex`.
 - `--provider` and `--model` name a [model provider](./model-providers.md)
   and the provider's name for the model.
 - `--instructions` or `--instructions-file` give the instructions that the
