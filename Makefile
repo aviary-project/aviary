@@ -58,7 +58,7 @@ CHART_SUBSTRATE := $(CHART)/templates/substrate/upstream.yaml $(CHART)/files/sub
 # Values that name the cluster's harness and runner images in its registry,
 # by digest.
 HARNESS_VALUES := .out/$(CLUSTER)-harnesses.yaml
-GO_IMAGE := $(DOCKER_IO)/library/golang:1.27.4-trixie@sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9
+GO_IMAGE := $(DOCKER_IO)/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
 SQLC_IMAGE := $(DOCKER_IO)/sqlc/sqlc:1.31.1@sha256:70f53171d27b2424e9358869975455a6e955a5aa8e58a998a270a6e34e525537
 
 SUPERVISOR_IMAGE := aviary-supervisor:dev
@@ -125,7 +125,7 @@ IN_SERVICES := --network aviary-test-supervisor-$(CHECKOUT)_default \
 
 # The server of the app's image, which the tests of the server run with the
 # image's configuration, and what joins the tests to it as its API.
-NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^ ]*\/\(nginxinc[^ ]*\).*/\1/p' images/app/Dockerfile)
+NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^/]*\/\(nginx[^ ]*\).*/\1/p' images/app/Dockerfile)
 APP_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/app/compose.yaml --project-name aviary-test-app-$(CHECKOUT)
 AMONG_APP_SERVERS := --network aviary-test-app-$(CHECKOUT)_default --env AVIARY_TEST_APP=1 --network-alias api.test
 

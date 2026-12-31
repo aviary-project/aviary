@@ -128,12 +128,17 @@ export default defineConfig(({ command, mode }) => {
 
 // Serves what PDF.js reads as it needs it at /pdfjs, with its licenses:
 // the typefaces and character maps that a PDF may leave out, and the
-// decoders of pictures that browsers lack.
+// decoders of pictures that browsers lack. PDF.js takes the typefaces from
+// the system, except those of symbols. Where the system has nothing like
+// Helvetica, it would take Liberation Sans from here, whose license is the
+// GPL. Without it, the browser's own sans-serif is used.
 function pdfData() {
   const from = "node_modules/pdfjs-dist/";
   const data = [
     "cmaps/*",
-    "standard_fonts/*",
+    "standard_fonts/FoxitDingbats.pfb",
+    "standard_fonts/FoxitSymbol.pfb",
+    "standard_fonts/LICENSE_FOXIT",
     "wasm/*{_nowasm_fallback.js,JBIG2,OPENJPEG}",
   ];
   return viteStaticCopy({

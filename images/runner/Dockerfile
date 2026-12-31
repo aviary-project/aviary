@@ -43,7 +43,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # Bubblewrap, which confines the commands that people run in the sandbox,
 # built statically from Debian's source package, so that it runs in any
 # harness image.
-FROM ${DOCKER_IO}/library/golang:1.27.4-trixie@sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9 AS bwrap
+FROM ${DOCKER_IO}/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS bwrap
 # DEB_DEBIAN_ORG replaces the Debian archive with a mirror.
 ARG DEB_DEBIAN_ORG=http://deb.debian.org
 RUN sed --in-place -e "s|http://deb.debian.org|$DEB_DEBIAN_ORG|" -e "s|^Types: deb$|Types: deb deb-src|" \
