@@ -525,6 +525,23 @@ func TestFiles(t *testing.T) {
 	}
 }
 
+// Sandboxes can take all the CPU of a node, which then leaves next to none to the pods that
+// request none.
+func TestEveryPodRequestsCPU(t *testing.T) {
+	requests := func(container any) bool { return at(container, "resources", "requests", "cpu") != nil }
+	for _, object := range chart(t, "default") {
+		switch object["kind"] {
+		case "Deployment", "StatefulSet", "DaemonSet":
+			pod := at(object, "spec", "template", "spec")
+			containers, _ := at(pod, "containers").([]any)
+			first, _ := at(pod, "initContainers").([]any)
+			if !slices.ContainsFunc(slices.Concat(containers, first), requests) {
+				t.Errorf("%v %v requests no CPU", object["kind"], at(object, "metadata", "name"))
+			}
+		}
+	}
+}
+
 // The chart installs Substrate for the release's Supervisors, with the
 // installation's values.
 func TestSubstrate(t *testing.T) {

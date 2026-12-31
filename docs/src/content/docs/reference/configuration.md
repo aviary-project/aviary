@@ -172,7 +172,7 @@ receive answers and recover if its output takes the sender over a limit.
 | `database.external.secret` | `""` | A Secret with the connection strings of Substrate's owner and read-write users and of Aviary's user, under the keys `substrateOwner`, `substrateReadWrite` and `aviary`, in both `ate-system` and the release namespace. |
 | `database.external.substrateOwner`, `substrateReadWrite`, `aviary` | `""` | The connection strings, of which the chart makes its Secrets when `secret` is empty. All three, or none. |
 | `database.postgres.image` | `postgres:18.7` by digest | The chart's PostgreSQL, when `database.external` names none. |
-| `database.postgres.resources` | `{}` | Its resources. |
+| `database.postgres.resources` | 250m CPU requested | Its resources. |
 | `database.postgres.volume.size`, `storageClass` | `10Gi`, the default class | Its volume. |
 
 See [Your own database](../operate/installation.md#your-own-database).
@@ -185,7 +185,7 @@ See [Your own database](../operate/installation.md#your-own-database).
 | `events.external.secret` | `""` | A Secret in the release namespace with the URL of a Valkey or Redis under the key `uri`. |
 | `events.external.uri` | `""` | The URL, such as `valkeys://user:password@host:6379`, of which the chart makes its Secret when `secret` is empty. |
 | `events.valkey.image` | `valkey/valkey:9.1.3` by digest | The chart's Valkey, when `events.external` names none. |
-| `events.valkey.resources` | 256Mi memory requested, no limit | Size the pod for the [event log](../operate/storage.md#the-event-log). |
+| `events.valkey.resources` | 100m CPU and 256Mi memory requested, no limit | Size the pod for the [event log](../operate/storage.md#the-event-log). |
 
 ## Object storage
 
@@ -201,7 +201,7 @@ See [Your own database](../operate/installation.md#your-own-database).
 | `objectStorage.files.region`, `endpoint`, `pathStyle` | `us-east-1`, `""`, `false` | As those of the snapshots' storage. |
 | `objectStorage.files.secret` | `""` | A Secret in the release namespace with the access key of the files' storage under `accessKeyId` and `secretAccessKey`. |
 | `objectStorage.files.accessKeyId`, `secretAccessKey` | `""` | The access key, of which the chart makes its Secret when `secret` is empty. Without either, the Supervisors use their service account's identity. |
-| `objectStorage.store.image`, `replicas`, `resources` | versitygw, `1`, `{}` | The chart's store: an S3 gateway that keeps each object as a file on its volume. |
+| `objectStorage.store.image`, `replicas`, `resources` | versitygw, `1`, 100m CPU requested | The chart's store: an S3 gateway that keeps each object as a file on its volume. |
 | `objectStorage.store.volume.size`, `storageClass` | `30Gi`, the default class | The store's volume. |
 | `objectStorage.store.volume.accessMode` | `ReadWriteOnce` | `ReadWriteOnce`: the store's replicas run on the node that mounts the volume. `ReadWriteMany`: on any node. |
 | `objectStorage.store.volume.existingClaim` | `""` | A claim in the release namespace to use instead of the one that the chart makes. |
