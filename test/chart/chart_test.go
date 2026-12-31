@@ -456,6 +456,40 @@ func TestOwnKeys(t *testing.T) {
 	}
 }
 
+// Before helm uninstall removes everything at once, a Job removes the workers of the chart and
+// their SandboxConfig. It can do nothing else.
+func TestRemoval(t *testing.T) {
+	objects := chart(t, "default")
+	job := find(objects, "Job", "aviary-removal", release)
+	asked := args(container(job, "removal"))
+	if len(asked) != 3 || asked[0] != "remove-workers" || at(job, "metadata", "annotations", "helm.sh/hook") != "pre-delete" ||
+		at(job, "spec", "template", "spec", "serviceAccountName") != "aviary-removal" {
+		t.Fatalf("the Job of the removal = %v", job)
+	}
+	namespace, pool, _ := strings.Cut(asked[1], "/")
+	if find(objects, "WorkerPool", pool, namespace) == nil || find(objects, "SandboxConfig", asked[2]) == nil {
+		t.Errorf("the chart has no WorkerPool %s or no SandboxConfig %s", asked[1], asked[2])
+	}
+	may := func(group, resource string, verbs []any, names ...any) map[string]any {
+		rule := map[string]any{"apiGroups": []any{group}, "resources": []any{resource}, "verbs": verbs}
+		if len(names) > 0 {
+			rule["resourceNames"] = names
+		}
+		return rule
+	}
+	for _, test := range []struct {
+		role map[string]any
+		want []any
+	}{
+		{find(objects, "Role", "aviary-removal", namespace), []any{may("ate.dev", "workerpools", []any{"get", "delete"}, pool), may("", "pods", []any{"list"})}},
+		{find(objects, "ClusterRole", "aviary-removal"), []any{may("ate.dev", "sandboxconfigs", []any{"get", "delete"}, asked[2])}},
+	} {
+		if rules := at(test.role, "rules"); !reflect.DeepEqual(rules, test.want) {
+			t.Errorf("the Job of the removal may %v, want %v", rules, test.want)
+		}
+	}
+}
+
 // A sandbox can only be let to a host by its name, so the chart gives one to an address in
 // egress.localhost.
 func TestLocalhost(t *testing.T) {

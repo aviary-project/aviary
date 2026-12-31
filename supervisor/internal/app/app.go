@@ -175,7 +175,9 @@ func containerMemory() {
 // "state-metrics", it instead serves the state metrics of the installation
 // until ctx is done. With "keys" and the installation's own keys, as makeKeys takes
 // them, or "substrate-keys" and those that Substrate needs, as makeSubstrateKeys takes
-// them, it makes those that there are not. With "--version", it tells which release this is.
+// them, it makes those that there are not. With "remove-workers", a pool and a
+// SandboxConfig, it removes these as removeWorkers does. With "--version", it tells which
+// release this is.
 func Run(ctx context.Context, args []string) error {
 	if len(args) == 1 && args[0] == "--version" {
 		fmt.Println("aviary-supervisor version " + version)
@@ -186,6 +188,9 @@ func Run(ctx context.Context, args []string) error {
 	}
 	if len(args) > 1 && args[0] == "substrate-keys" {
 		return makeSubstrateKeys(ctx, args[1:])
+	}
+	if len(args) == 3 && args[0] == "remove-workers" {
+		return removeWorkers(ctx, args[1], args[2])
 	}
 	database, err := env(databaseURL)
 	if err != nil {
@@ -210,7 +215,7 @@ func Run(ctx context.Context, args []string) error {
 			return serveState(ctx, stop, database)
 		})
 	}
-	return errors.New("usage: aviary-supervisor [--version | migrate [<version>] | state-metrics | keys <secret>/<entry>=<kind>... | substrate-keys <namespace>/<name>=<type>...]")
+	return errors.New("usage: aviary-supervisor [--version | migrate [<version>] | state-metrics | keys <secret>/<entry>=<kind>... | substrate-keys <namespace>/<name>=<type>... | remove-workers <namespace>/<name> <SandboxConfig>]")
 }
 
 // serveState serves the state metrics, which need only the database.
