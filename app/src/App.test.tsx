@@ -74,7 +74,7 @@ test("goes to another space: to its chats from a chat, and to the same page from
   expect(history.location.pathname).toBe("/s/platform/sandboxes");
 });
 
-test("puts the sessions away beside a chat, which the device keeps, and leaves the way to every page", async () => {
+test("puts the sessions away beside every page alike, which the device keeps, and leaves the way to each", async () => {
   const user = userEvent.setup();
   const on = device();
   const { close, history } = open("/s/platform/chat/new", { on });
@@ -92,26 +92,39 @@ test("puts the sessions away beside a chat, which the device keeps, and leaves t
     sidebar().getByRole("button", { name: "Find a session" }),
   ).toBeTruthy();
 
-  // The other pages have no sessions beside them to put away.
+  // A page says itself which space it is of as long as they are away.
   await user.click(sidebar().getByRole("link", { name: "Agents" }));
-  await screen.findByRole("region", { name: "Agents" });
+  const page = within(await screen.findByRole("region", { name: "Agents" }));
   expect(history.location.pathname).toBe("/s/platform/agents");
   expect(
     sidebar()
       .getByRole("link", { name: "Agents" })
       .getAttribute("aria-current"),
   ).toBe("page");
-  expect(screen.queryByRole("button", { name: "Expand sidebar" })).toBeNull();
+  expect(listed()).toBeNull();
+  expect(page.getByRole("combobox", { name: "Space platform" })).toBeTruthy();
 
   close();
-  open("/s/platform/chat/new", { on });
+  const again = open("/s/platform/agents", { on });
   await user.click(
     await screen.findByRole("button", { name: "Expand sidebar" }),
   );
-  expect(listed()).toBeTruthy();
   expect(document.activeElement).toBe(
     screen.getByRole("button", { name: "Collapse sidebar" }),
   );
+  const ofPlatform = () =>
+    within(listed()!).getByRole("combobox", { name: "Space platform" });
+  expect(ofPlatform()).toBeTruthy();
+  expect(
+    within(screen.getByRole("main")).queryByRole("combobox", {
+      name: "Space platform",
+    }),
+  ).toBeNull();
+
+  // The settings are of no space. They have the sessions of the one that the person was in.
+  again.history.push("/settings/appearance");
+  await screen.findByRole("region", { name: "Appearance" });
+  expect(ofPlatform()).toBeTruthy();
 });
 
 test("shows one thing at a time in a narrow window: the sessions, and in their place the one that is opened", async () => {

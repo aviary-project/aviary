@@ -7,9 +7,12 @@
   box-shadow: 0 0 0 1px var(--line-2);
 }
 
+/* As high as what is beside it, where a name or the buttons take more lines. */
 .sandbox .scene {
+  flex-wrap: nowrap;
   justify-content: center;
   width: 140px;
+  height: auto;
   padding-inline: 6px;
 }
 

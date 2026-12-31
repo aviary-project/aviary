@@ -2,12 +2,13 @@ import type { ReactNode } from "react";
 import styles from "./Heading.module.css";
 import { useNarrow } from "./narrow.ts";
 import { useSpace } from "./queries.ts";
+import { useSettings } from "./settings.ts";
 import { SpaceSwitcher } from "./SpaceSwitcher.tsx";
 import { Who } from "./Who.tsx";
 
-// The head of a page: the space that it is of, with the links back from a
-// page that is under another, and under that its title, how many it lists if
-// they are counted, and at its end what is done there. mark stands before
+// The head of a page: the space that it is of, unless the sessions beside it have that over
+// them, with the links back from a page that is under another, and under that its title, how
+// many it lists if they are counted, and at its end what is done there. mark stands before
 // the title, and tabs under it.
 export function Heading({
   title,
@@ -26,10 +27,11 @@ export function Heading({
 }) {
   const narrow = useNarrow();
   const space = useSpace();
+  const [{ sidebar }] = useSettings();
   return (
     <header className={styles.heading}>
       <div className={styles.over}>
-        {space && <SpaceSwitcher />}
+        {space && (narrow || sidebar === "collapsed") && <SpaceSwitcher />}
         {under.length > 0 && (
           <nav aria-label="Breadcrumb">
             {under.map((link, at) => (

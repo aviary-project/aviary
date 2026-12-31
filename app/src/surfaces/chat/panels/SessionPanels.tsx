@@ -108,6 +108,8 @@ export function SessionPanels() {
             session: {
               title: "Session",
               icon: PanelRight,
+              // The sandbox keeps its buttons on one line, beside its picture.
+              minWidth: 338,
               minHeight: 220,
               panel: <SessionInfo />,
               width: 372,

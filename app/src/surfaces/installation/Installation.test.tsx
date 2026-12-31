@@ -17,7 +17,7 @@ test("an administrator goes from the spaces to what is above them", async () => 
   const { history } = open("/s/payments/manage");
   await screen.findByRole("region", { name: "Space settings" });
   await user.click(screen.getByRole("combobox", { name: "Space payments" }));
-  await user.click(await screen.findByRole("link", { name: "Installation" }));
+  await user.click(await screen.findByRole("link", { name: "All spaces" }));
   await page("Keys");
   expect(history.location.pathname).toBe("/installation/keys");
 });
@@ -91,7 +91,7 @@ test("where nobody signs in there are no personal tokens to look through", async
   me.admin = true;
   open("/installation/keys", { send: openToAnyone });
   await page("Keys");
-  const tabs = within(screen.getByRole("navigation", { name: "Installation" }));
+  const tabs = within(screen.getByRole("navigation", { name: "All spaces" }));
   expect(tabs.getAllByRole("link").map((link) => link.textContent)).toEqual([
     "Keys",
     "Audit log",

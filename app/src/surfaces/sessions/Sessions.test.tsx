@@ -270,7 +270,9 @@ test("begins with what has waited longest where it is answered, and in the chat 
 
     await user.click(sidebar().getByRole("link", { name: "Overview" }));
     const needs = within(
-      await screen.findByRole("region", { name: "Needs you" }),
+      await within(screen.getByRole("main")).findByRole("region", {
+        name: "Needs you",
+      }),
     );
     expect(
       needs.getAllByRole("link", { name: /^Asked/ }).map((a) => a.textContent),
@@ -471,7 +473,6 @@ test("goes between the pages and the chat, which is where the person left it", a
   const user = userEvent.setup();
   const { history } = open("/s/platform/sessions");
   await page();
-  expect(sidebar().queryByRole("link", { name: "New chat" })).toBeNull();
   await user.click(sidebar().getByRole("link", { name: /^Chat/ }));
   await user.click(
     await sidebar().findByRole("link", { name: /incident reports/ }),

@@ -110,8 +110,8 @@ function Installation({
   return (
     <section className={page.page} aria-label={name}>
       <Heading
-        title="Installation"
-        tabs={<Tabs label="Installation" tabs={tabs} />}
+        title="All spaces"
+        tabs={<Tabs label="All spaces" tabs={tabs} />}
       />
       {children}
     </section>

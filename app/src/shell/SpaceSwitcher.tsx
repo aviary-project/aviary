@@ -3,9 +3,9 @@ import { Link, useRouter } from "@tanstack/react-router";
 import {
   Check,
   ChevronDown,
+  Layers,
   Plus,
   Search,
-  Server,
   SlidersHorizontal,
 } from "lucide-react";
 import { useState } from "react";
@@ -117,8 +117,8 @@ export function SpaceSwitcher({ large = false }: { large?: boolean }) {
                     className={`${menu.item} ${styles.about}`}
                     onClick={() => setOpen(false)}
                   >
-                    <Icon glyph={Server} />
-                    Installation
+                    <Icon glyph={Layers} />
+                    All spaces
                   </Link>
                 )}
               </div>

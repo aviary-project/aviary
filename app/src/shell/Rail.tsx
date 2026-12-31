@@ -25,7 +25,7 @@ import { Icon } from "../ui/Icon.tsx";
 import { IconButton } from "../ui/IconButton.tsx";
 import { Tile } from "../ui/Logo.tsx";
 import { type Place, useNearSpace, usePlace, useVisited } from "./places.ts";
-import { useApi, useMe, useSpace, useSpaces } from "./queries.ts";
+import { useApi, useMe, useSpaces } from "./queries.ts";
 import { editsIn } from "./roles.ts";
 import styles from "./Rail.module.css";
 import { useSettings } from "./settings.ts";
@@ -119,13 +119,11 @@ export function Places({
   );
 }
 
-// The rail at the side of the window, which is there wherever the person
-// is: the app, what finds a session, the places of the space, and the
-// person. The same button puts the sessions away and brings them back.
+// The rail at the side of the window: the app, the button that puts the sessions away and
+// brings them back, the places of the space, what finds a session while the sessions are
+// away, and the person. All of it stays where it is, whatever the window shows.
 export function Rail({ finder }: { finder: Dialog.Handle<SessionSearch> }) {
   const space = useNearSpace();
-  const here = useSpace();
-  const chats = usePlace() === "chat";
   const [settings, change] = useSettings();
   const collapsed = settings.sidebar === "collapsed";
   return (
@@ -137,20 +135,21 @@ export function Rail({ finder }: { finder: Dialog.Handle<SessionSearch> }) {
       <Link to="/" className={styles.app} aria-label="Aviary">
         <Tile />
       </Link>
-      {chats && (
-        <IconButton
-          label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          glyph={collapsed ? PanelLeftOpen : PanelLeftClose}
-          side="right"
-          onClick={() => change({ sidebar: collapsed ? "open" : "collapsed" })}
-        />
-      )}
-      {here && !chats && (
-        <SessionFinder handle={finder} space={here.name} side="right" />
-      )}
-      {space && <Places space={space.name} />}
-      {here && chats && collapsed && (
-        <SessionFinder handle={finder} space={here.name} side="right" />
+      {space && (
+        <>
+          <IconButton
+            label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            glyph={collapsed ? PanelLeftOpen : PanelLeftClose}
+            side="right"
+            onClick={() =>
+              change({ sidebar: collapsed ? "open" : "collapsed" })
+            }
+          />
+          <Places space={space.name} />
+          {collapsed && (
+            <SessionFinder handle={finder} space={space.name} side="right" />
+          )}
+        </>
       )}
       <Who />
     </div>
