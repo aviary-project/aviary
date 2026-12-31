@@ -11,7 +11,7 @@ RUN npm run build
 # Serves the app. When the container starts, the image's entrypoint writes
 # the server's configuration and the app's settings from the templates and
 # the environment.
-FROM ${DOCKER_IO}/nginxinc/nginx-unprivileged:1.30.6-alpine-slim@sha256:5d8bb9437d74a600ec5dbf90c035451c724dc33eac8d3a71078f6f8612c345f6
+FROM ${DOCKER_IO}/nginx/nginx-unprivileged:1.30.9-alpine-slim@sha256:724b24441f3c0fd23b91bfcdb046038729a8662826745c1ef6e450fea87573c9
 # The API that the server passes the requests under /v1 and /a2a on to, such
 # as http://aviary-supervisor.aviary-system. The app calls the API at its own
 # address, so without it something in front of the server has to route
