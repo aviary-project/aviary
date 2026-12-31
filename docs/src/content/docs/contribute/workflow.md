@@ -27,7 +27,7 @@ of pull requests, so write yours for people who use Aviary.
 
 The images, the chart, the `aviary` command and the documentation share one
 version. [Upgrades](../operate/upgrades.md) says what a minor and a patch
-version may change.
+version may change, and [Releasing](./releasing.md) how one is published.
 
 - **Minor versions** are tagged on `main`. Release candidates such as
   `v0.2.0-rc.1` come first, and faults in them are fixed on `main`. The last

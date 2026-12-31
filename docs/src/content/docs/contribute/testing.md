@@ -115,4 +115,4 @@ make e2e-install PACKAGE=.out/dist/aviary-0.1.0.tgz
 GitHub runs the same `make` targets for every pull request and on `main`, all
 but `make e2e-reliability`: see `.github/workflows/ci.yml`. A pull request can be
 merged once its check `ok` passes. When the e2e fails, its run keeps the logs
-of the cluster as `e2e-logs`.
+of the cluster among its artifacts.
