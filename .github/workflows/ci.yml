@@ -22,24 +22,38 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: lint, targets: lint app-lint}
+          - {name: lint, targets: lint app-lint, documentation: true}
           - {name: supervisor, targets: test-supervisor}
           - {name: runner, targets: test-runner}
           - {name: app, targets: app-image app-test app-test-server}
-          - {name: cli-chart-docs, targets: test-cli cli-archive test-mock-llm test-chart test-images test-docs}
-          # These two also build the image in examples/claude-code, which we may not
+          - {name: cli-chart-docs, targets: test-cli cli-archive test-mock-llm test-chart test-images test-docs, documentation: true}
+          # These also build the image in examples/claude-code, which we may not
           # publish: push no image from here, and keep no layer in a cache.
           - {name: harness, targets: test-harness}
-          - {name: e2e, targets: e2e}
+          # A cluster for each harness, since the sandboxes of all of them starve on
+          # one machine.
+          - {name: e2e-codex, targets: e2e HARNESSES=codex}
+          - {name: e2e-opencode, targets: e2e HARNESSES=opencode}
+          - {name: e2e-claude-code, targets: e2e HARNESSES=claude-code}
     # It has the versions of kind, Helm and kubectl that the Makefile needs.
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
       GO_TEST_TIMEOUT: 10m
+      BUILD_JOBS: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A pull request is checked out merged into its base, which is the first
+          # parent.
+          fetch-depth: 2
+      # One that changes only the documentation needs no more than what checks that.
+      - id: changes
+        if: github.event_name == 'pull_request' && !matrix.documentation
+        run: |
+          git diff --name-only HEAD^1 | grep -qvE '^docs/|^[^/]*\.md$|^\.github/(ISSUE_TEMPLATE/|pull_request_template\.md)' ||
+            echo skip=true >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
@@ -52,11 +66,12 @@ jobs:
           sudo apt-get install --quiet --yes --no-install-recommends bubblewrap
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
       - run: make ${{ matrix.targets }}
+        if: steps.changes.outputs.skip != 'true'
       - name: Keep the logs of the cluster
-        if: failure() && matrix.name == 'e2e'
+        if: failure() && startsWith(matrix.name, 'e2e')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-logs
+          name: ${{ matrix.name }}-logs
           path: |
             .out/e2e/*/*.log
             .out/e2e/*/*.txt
