@@ -72,10 +72,23 @@ from the next request.
 
 ## A model on the local machine
 
-The local cluster of the [quick start](../start/quick-start.md) reaches the
-machine it runs on at `localhost`, so a model server there is registered at
-its usual address, such as `http://localhost:11434/v1`. Other installations
-need [`egress.localhost`](../operate/egress.md#localhost) for this.
+The sandboxes of a kind cluster reach a model server on your machine once Aviary
+has the address that Docker gives containers for it:
+
+```bash
+address=$(docker run --rm --add-host host:host-gateway alpine getent ahostsv4 host | awk 'NR == 1 { print $1 }')
+helm upgrade aviary oci://ghcr.io/aviary-project/charts/aviary --namespace aviary-system \
+  --reuse-values --set egress.localhost=$address --wait
+```
+
+Then register the server at its usual address:
+
+```bash
+aviary providers create local --url http://localhost:11434/v1
+```
+
+On Linux without Docker Desktop, the server has to listen on all addresses of the
+machine, and not only on `127.0.0.1`.
 
 ## Delete a provider
 

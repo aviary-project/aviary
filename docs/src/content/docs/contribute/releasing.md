@@ -51,10 +51,12 @@ by digest. Security updates come with them.
 The tests use a mock model server and a new installation. Try the rest with
 the candidate:
 
-- Follow the [quick start](../start/quick-start.md) with its chart and its
-  `aviary` command. Have the agent run a tool that needs an approval.
+- Follow the [quick start](../start/quick-start.md), which installs the latest
+  version otherwise, with `--version 0.2.0-rc.1` for the chart, and with the
+  `aviary` command and the app from the page of the candidate. Have the agent run
+  a tool that needs an approval.
 - Upgrade an installation of the last version that has conversations.
-- Open the app, with and without sign-in.
+- Sign in to the app, with a key and with an identity provider.
 - Run the [reliability tests](./testing.md#e2e).
 
 Then tag the commit of the last candidate, and start the branch for the

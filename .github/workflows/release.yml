@@ -113,7 +113,7 @@ jobs:
               gh release create "$TAG" --draft --verify-tag --prerelease="$CANDIDATE" --generate-notes --notes-start-tag "$last"
               ;;
           esac
-          gh release upload "$TAG" --clobber dist/aviary_*
+          gh release upload "$TAG" --clobber dist/aviary_* dist/aviary-app.yaml
 
   # Waits until a maintainer approves. What it publishes stays as it is.
   publish:

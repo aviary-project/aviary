@@ -19,14 +19,15 @@ Before you upgrade to another minor version:
    first time:
 
    ```bash
-   helm show crds .out/dist/aviary-0.2.0.tgz |
+   helm show crds oci://ghcr.io/aviary-project/charts/aviary --version 0.2.0 |
      kubectl apply --server-side --force-conflicts --filename -
    ```
 
 3. Remove the values that the chart no longer has. Helm refuses them.
 
 Then run `helm upgrade` with the new chart, as for the
-[installation](./installation.md#the-chart).
+[installation](./installation.md#the-chart), and apply the manifest of the new
+[app](./installation.md#the-app).
 
 The new pods migrate the database before their Supervisors start, while the
 earlier Supervisors go on. If a migration fails, the new pods do not start, and

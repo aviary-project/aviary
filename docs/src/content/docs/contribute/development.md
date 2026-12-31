@@ -5,8 +5,9 @@ description: How to build and run Aviary from a checkout in a local cluster, and
 
 ## What you need
 
-You need the tools that the
-[quick start](../start/quick-start.md#before-you-start) lists. Go runs in a
+You need [Docker](https://docs.docker.com/get-docker/),
+[kind](https://kind.sigs.k8s.io) 0.33 or later, `kubectl`,
+[Helm](https://helm.sh) 4, `make`, `curl`, `jq` and `openssl`. Go runs in a
 container, so the host needs no Go toolchain. `make lint`, `make test` and
 `make test-harness` also need Rust, which rustup installs at the version in
 `runner/rust-toolchain.toml`, and Node.js, as the documentation and the app
@@ -20,6 +21,13 @@ In a network that does not reach the public registries, see
 ```bash
 make cluster-up images deploy cli
 ```
+
+This takes several minutes the first time, most of them to build the harness
+images. The cluster has three nodes, and uses about 8 GiB of memory with a few
+conversations. Then register an agent and talk to it as in the
+[quick start](../start/quick-start.md#register-an-agent), with `.out/aviary` as the
+command. A model server on your machine is at its usual address there, such as
+`http://localhost:11434/v1`.
 
 | Target | Does |
 | --- | --- |
@@ -42,6 +50,14 @@ spaces, and `CLUSTER=<name>` works on another cluster than `aviary`.
 `make chart` packages the chart as `.out/dist/aviary-<version>.tgz`, with
 Agent Substrate rendered from its release's manifests and the patches in
 `deploy/substrate`.
+
+`make release REGISTRY=registry.example.com/aviary` makes a release of your own:
+it builds the images for amd64 and arm64, pushes them to the registry, and leaves
+the chart that installs them, the manifest of the app and the `aviary` command in
+`.out/dist`. Docker's own builder cannot push images for two architectures:
+`docker buildx create --use` makes one that can. It also has to
+[emulate](https://docs.docker.com/build/building/multi-platform/#qemu) the
+architecture that your machine is not of, as with Docker Desktop it does.
 
 You can add more to the cluster:
 

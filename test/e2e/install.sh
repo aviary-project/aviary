@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Does with a release what the quick start has people do: installs the package of its chart,
-# without any value, and has a conversation with an agent through its command:
+# without any value, has a conversation with an agent through its command, and opens its app:
 #
-#     install.sh <package of the chart> <archive of the command>
+#     install.sh <package of the chart> <archive of the command> <manifest of the app>
 #
 # make e2e-install runs it in a new cluster with the mock model server.
 set -euo pipefail
 package=$1
 archive=$2
+app=$3
 home=$(mktemp -d)
 trap 'rm -rf "$home"' EXIT
 export XDG_CONFIG_HOME=$home
@@ -29,4 +30,11 @@ printf mock-llm-key > "$home/key"
 "$aviary" agents create helper --sandbox codex --provider models --model mock
 answer=$("$aviary" chat helper --message "say hello from $version")
 [ "$answer" = "hello from $version" ] || { echo "The agent answered \"$answer\"" >&2; exit 1; }
-echo "$version is installed, and the agent answers."
+
+# The app serves its page, and passes requests on to the API.
+kubectl apply --filename "$app"
+kubectl --namespace aviary-system rollout status deployment/aviary-app --timeout 2m
+served=/api/v1/namespaces/aviary-system/services/aviary-app:http/proxy
+kubectl get --raw $served/ | grep '<title>Aviary</title>'
+kubectl get --raw $served/v1/auth | grep '"issuers"'
+echo "$version is installed, and the agent and the app answer."

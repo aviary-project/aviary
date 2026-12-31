@@ -186,7 +186,7 @@ egress:
   # allowedHosts, which still decides HTTPS. Agents then reach the HTTP
   # services of the cluster and the networks around it.
   allowAnyHttpPort: false
-  # A host name, not an IP address, that sandboxes reach in place of
+  # A host, by its name or its IPv4 address, that sandboxes reach in place of
   # localhost or a loopback address in the URL of a model provider or an MCP
   # server, such as http://localhost:11434/v1. On a single-machine
   # installation, name that machine so that its models can be registered at
@@ -233,9 +233,10 @@ limits:
   maxQueueWaitSeconds: 3600
   # Seconds a turn may take after it leaves the queue to reach its harness,
   # including waking the sandbox and pulling the harness image onto the
-  # worker. Waking the sandbox later, such as for an approval, may take as
-  # long, and at least 30 seconds. 0 means no limit.
-  maxStartupSeconds: 120
+  # worker, for which Substrate takes up to 600. Waking the sandbox later,
+  # such as for an approval, may take as long, and at least 30 seconds. 0
+  # means no limit.
+  maxStartupSeconds: 600
   # Seconds a turn may run after it leaves the queue, not counting the time
   # it waits for a person's answer. Recovery and stop confirmation have
   # separate deadlines. 0 means no limit.

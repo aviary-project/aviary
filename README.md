@@ -79,18 +79,26 @@ behind this, and follows a message from a client to the sandbox and back.
 ## Quick start
 
 ```sh
-make cluster-up images deploy cli
-.out/aviary providers create models --url https://api.openai.com/v1 --api-key-file ~/openai.key
-.out/aviary agents create helper --sandbox codex --provider models --model gpt-5.2
-.out/aviary chat helper
+kind create cluster
+helm install aviary oci://ghcr.io/aviary-project/charts/aviary \
+  --namespace aviary-system --create-namespace --wait --timeout 10m
 ```
 
-`make` creates a kind cluster on your machine, builds the images, installs
-Aviary with Agent Substrate, and builds the `aviary` command. The
-[quick start](docs/src/content/docs/start/quick-start.md) lists the tools
-your machine needs and walks through each step. Your applications call the
-agent over A2A, with any A2A SDK: see
-[Call it](docs/src/content/docs/use/agents.md#call-it).
+Then, with the `aviary` command of the
+[latest release](https://github.com/aviary-project/aviary/releases/latest):
+
+```sh
+aviary spaces create default
+aviary providers create models --url https://api.openai.com/v1 --api-key-file ~/openai.key
+aviary agents create helper --sandbox codex --provider models --model gpt-5.2
+aviary chat helper
+```
+
+The [quick start](docs/src/content/docs/start/quick-start.md) lists what your
+machine needs, walks through each step and opens the web app. Your applications
+call the agent over A2A, with any A2A SDK: see
+[Call it](docs/src/content/docs/use/agents.md#call-it). To build Aviary from
+source, see [Contributing](CONTRIBUTING.md).
 
 ## Documentation
 

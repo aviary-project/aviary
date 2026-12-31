@@ -1,0 +1,24 @@
+{{- if ne .Values.egress.localhost (include "aviary.localhost" .) }}
+# The name of the address in egress.localhost.
+apiVersion: v1
+kind: Service
+metadata:
+  name: aviary-localhost
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aviary.labels" (list $ "localhost") | nindent 4 }}
+spec:
+  clusterIP: None
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: aviary-localhost
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aviary.labels" (list $ "localhost") | nindent 4 }}
+    kubernetes.io/service-name: aviary-localhost
+addressType: IPv4
+endpoints:
+  - addresses: [{{ .Values.egress.localhost | quote }}]
+{{- end }}

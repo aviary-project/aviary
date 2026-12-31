@@ -79,7 +79,7 @@ the values below names is used as it is.
 | --- | --- | --- |
 | `egress.allowedHosts` | `["https://*", "http://*"]` | The hosts that every sandbox may reach besides its agent's model provider and the MCP servers of the agent's space, as URLs whose paths are ignored. See [Allowed hosts](../operate/egress.md#allowed-hosts). |
 | `egress.allowAnyHttpPort` | `false` | Lets every sandbox reach any host over plain HTTP at any port, besides `egress.allowedHosts`. See [Allowed hosts](../operate/egress.md#allowed-hosts). |
-| `egress.localhost` | `""` | A host name that sandboxes reach in place of `localhost` or a loopback address in the URL of a model provider or an MCP server. Empty: such URLs are refused. |
+| `egress.localhost` | `""` | A host, by its name or its IPv4 address, that sandboxes reach in place of `localhost` or a loopback address in the URL of a model provider or an MCP server. Empty: such URLs are refused. |
 
 ## Workers
 
@@ -99,7 +99,7 @@ The room on the workers limits how many sessions are at work at once.
 | `limits.maxQueuedTurns` | `500` | Queued turns across all Supervisors. `0`: no limit. |
 | `limits.maxQueuedTurnsPerSender` | `100` | Queued turns of [one sender](#per-sender-limits). `0`: no limit. |
 | `limits.maxQueueWaitSeconds` | `3600` | Seconds a turn may wait in the queue before it expires, from its message or from when the turns before it in its session ended. `0`: no limit. |
-| `limits.maxStartupSeconds` | `120` | Seconds a turn may take, after it leaves the queue, to reach its harness, including waking its sandbox and pulling the harness image. Waking the sandbox later, such as for an approval, may take as long, and at least 30 seconds. `0`: no limit. |
+| `limits.maxStartupSeconds` | `600` | Seconds a turn may take, after it leaves the queue, to reach its harness, including waking its sandbox and pulling the harness image. Waking the sandbox later, such as for an approval, may take as long, and at least 30 seconds. `0`: no limit. |
 | `limits.maxTurnSeconds` | `0` | Seconds from dispatch, including startup and excluding time waiting for a person. Overlapping waits count once. The turn is then [stopped](./api/sessions.md#how-a-turn-stops) and fails with `timed_out`. `0`: no limit. |
 | `limits.maxStallSeconds` | `3600` | Seconds a turn may go [without progress](./api/sessions.md#turns-without-progress). The turn is then stopped and fails with `stalled`. `0`: no limit. |
 | `limits.maxMessageBytes` | `8388608` | Bytes of a request that sends an agent a message, with the files and pictures in it. |

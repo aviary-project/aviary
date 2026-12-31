@@ -315,7 +315,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_MAX_RECORD_BYTES_PER_SENDER":    "0",
 			"AVIARY_MAX_FILE_BYTES_PER_SENDER":      "0",
 			"AVIARY_MAX_QUEUE_WAIT_SECONDS":         "3600",
-			"AVIARY_MAX_STARTUP_SECONDS":            "120",
+			"AVIARY_MAX_STARTUP_SECONDS":            "600",
 			"AVIARY_MAX_TURN_SECONDS":               "0",
 			"AVIARY_MAX_STALL_SECONDS":              "3600",
 			"AVIARY_MAX_MESSAGE_BYTES":              "8388608",
@@ -453,6 +453,24 @@ func TestOwnKeys(t *testing.T) {
 		if !reflect.DeepEqual(rules, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"create"}}}) {
 			t.Errorf("%s: the Job of the keys may %v, want only to create Secrets", test.values, rules)
 		}
+	}
+}
+
+// A sandbox can only be let to a host by its name, so the chart gives one to an address in
+// egress.localhost.
+func TestLocalhost(t *testing.T) {
+	objects := chart(t, "local")
+	service, slice := find(objects, "Service", "aviary-localhost", release), find(objects, "EndpointSlice", "aviary-localhost", release)
+	if at(service, "spec", "clusterIP") != "None" || at(slice, "endpoints", 0, "addresses", 0) != "192.0.2.1" ||
+		at(slice, "metadata", "labels", "kubernetes.io/service-name") != "aviary-localhost" {
+		t.Errorf("the name of the address is %v and %v", service, slice)
+	}
+	settings := variables(container(find(objects, "Deployment", "aviary-supervisor"), "supervisor"))
+	if name := "aviary-localhost." + release + ".svc.cluster.local"; settings["AVIARY_SANDBOX_LOCALHOST"] != name {
+		t.Errorf("the sandboxes' localhost is %q, want %s", settings["AVIARY_SANDBOX_LOCALHOST"], name)
+	}
+	if service := find(chart(t, "set"), "Service", "aviary-localhost"); service != nil {
+		t.Errorf("a host that has a name got another: %v", service)
 	}
 }
 

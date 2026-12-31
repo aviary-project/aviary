@@ -82,10 +82,10 @@ there.
 
 ## Localhost
 
-`egress.localhost` names the host that sandboxes reach in place of
-`localhost` or a loopback address in the URL of a model provider or an MCP
-server, for an installation on one machine. Without it, the API refuses such
-URLs.
+`egress.localhost` is the host that sandboxes reach in place of `localhost` or a
+loopback address in the URL of a model provider or an MCP server, by its name or
+its IPv4 address, for an installation on one machine. Without it, the API refuses
+such URLs.
 
 ## The log
 

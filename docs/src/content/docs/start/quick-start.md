@@ -1,46 +1,50 @@
 ---
 title: Quick start
-description: Run Aviary in a Kubernetes cluster on your machine, register an agent and talk to it.
+description: Install Aviary in a Kubernetes cluster on your machine, register an agent and talk to it.
 ---
 
-The quick start builds Aviary from source and installs it, with Agent
-Substrate, in a [kind](https://kind.sigs.k8s.io) cluster on your machine.
+The quick start installs Aviary, with Agent Substrate, in a
+[kind](https://kind.sigs.k8s.io) cluster on your machine. To build Aviary from
+source instead, see [Development environment](../contribute/development.md).
 
 ## Before you start
 
-You need [Docker](https://docs.docker.com/get-docker/), kind, `kubectl`,
-[Helm](https://helm.sh) 4, `make`, `curl`, `jq` and `openssl`. Go and Rust
-are not needed: the builds and the Go tools run in containers. The cluster
-has three nodes and uses about 8 GiB of memory with a few conversations.
+You need [Docker](https://docs.docker.com/get-docker/) with 4 CPUs and 8 GiB of
+memory, kind 0.33 or later, `kubectl`, and [Helm](https://helm.sh) 4.
 
 You also need a model: an endpoint with OpenAI's Responses API and its key,
-such as OpenAI's own, an AI gateway, or a model server on your machine such as
-[Ollama](https://ollama.com). For an endpoint that has only Chat Completions,
-install [OpenCode](../operate/harness-images.md#opencode) too, and use its
+such as OpenAI's own or an AI gateway. For an endpoint that has only Chat
+Completions, add [OpenCode](../operate/harness-images.md#opencode), and use its
 sandbox `opencode` in place of `codex` below.
 
 ## Install Aviary
 
 ```bash
-git clone https://github.com/aviary-project/aviary
+kind create cluster
 ```
 
 ```bash
-cd aviary
+helm install aviary oci://ghcr.io/aviary-project/charts/aviary \
+  --namespace aviary-system --create-namespace --wait --timeout 10m
 ```
+
+Then get the `aviary` command, on Linux or macOS with:
 
 ```bash
-make cluster-up images deploy cli
+system=$(uname -s | tr A-Z a-z)_$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+curl -fsSL "https://github.com/aviary-project/aviary/releases/latest/download/aviary_$system.tar.gz" | tar -xzf - aviary
+sudo mv aviary /usr/local/bin/
 ```
 
-- `make cluster-up` creates the kind cluster `aviary`.
-- `make images` builds the images and loads them into the cluster.
-- `make deploy` installs Aviary with Agent Substrate, and creates the
-  [space](../operate/spaces.md) `default` for your agents. The API is then
-  at http://localhost:8080.
-- `make cli` builds the `aviary` command as `.out/aviary`.
+For Windows, the [latest release](https://github.com/aviary-project/aviary/releases/latest)
+has a zip archive. The command reaches Aviary through your current kubeconfig
+context, as `kubectl` does.
 
-The first run takes several minutes, most of it to build the harness images.
+Create a [space](../operate/spaces.md) for your agents:
+
+```bash
+aviary spaces create default
+```
 
 ## Register an agent
 
@@ -48,49 +52,65 @@ Tell Aviary where your model is. The key is read from a file, so that it
 stays out of your shell history:
 
 ```bash
-.out/aviary providers create models --url https://api.openai.com/v1 --api-key-file ~/openai.key
+aviary providers create models --url https://api.openai.com/v1 --api-key-file ~/openai.key
 ```
 
-A model server on your machine works too, at its usual address:
-
-```bash
-.out/aviary providers create local --url http://localhost:11434/v1
-```
+A model server on your machine [works too](../use/model-providers.md#a-model-on-the-local-machine).
 
 Describe the agent: a model of the provider, its instructions, and the sandbox
 that it runs in, which has its harness.
 
 ```bash
-.out/aviary sandboxes list
-```
-
-```bash
-.out/aviary agents create helper --sandbox codex --provider models --model gpt-5.2 --instructions "Answer briefly."
+aviary agents create helper --sandbox codex --provider models --model gpt-5.2 --instructions "Answer briefly."
 ```
 
 ## Talk to it
 
 ```bash
-.out/aviary chat helper
+aviary chat helper
 ```
 
 Each line that you write is a message, and the answer streams back. The
-first message begins a session in a sandbox of its own and prints its ID;
-`--session` continues it later, even after its sandbox has slept. Ctrl-C
-stops the agent's turn, and Ctrl-D ends the conversation.
+first message begins a session in a sandbox of its own and prints its ID. Its
+answer takes longer, since the cluster downloads the sandbox's image first, a
+few hundred megabytes. `--session` continues the session later, even after its
+sandbox has slept. Ctrl-C stops the agent's turn, and Ctrl-D ends the
+conversation.
 
-The `aviary` command reaches the API through your current kubeconfig
-context, as `kubectl port-forward` does.
+## Open the app
+
+The app is a web UI for agents and conversations:
+
+```bash
+kubectl apply --filename https://github.com/aviary-project/aviary/releases/latest/download/aviary-app.yaml
+```
+
+```bash
+kubectl --namespace aviary-system port-forward service/aviary-app 8082:80
+```
+
+Open http://localhost:8082, and sign in with the installation's
+[master key](../operate/sign-in.md#master-keys):
+
+```bash
+kubectl --namespace aviary-system get secret aviary-master-key --output jsonpath='{.data.key}' | base64 --decode
+```
 
 ## Call it from your code
 
-Your applications and other agents call the agent over A2A, at
-`http://localhost:8080/a2a/spaces/default/agents/helper`, with any A2A client
-or SDK. Give each a [key](../operate/sign-in.md#keys-of-a-space) of its own,
+Your applications and other agents call the agent over A2A, with any A2A client
+or SDK. For those on your machine, forward a port to the API:
+
+```bash
+kubectl --namespace aviary-system port-forward service/aviary-supervisor 8080:80
+```
+
+The agent is then at `http://localhost:8080/a2a/spaces/default/agents/helper`.
+Give each application a [key](../operate/sign-in.md#keys-of-a-space) of its own,
 which this makes:
 
 ```bash
-.out/aviary keys create my-app --role user
+aviary keys create my-app --role user
 ```
 
 [Call it](../use/agents.md#call-it) has examples in Python and `curl`.
@@ -98,7 +118,7 @@ which this makes:
 ## Clean up
 
 ```bash
-make cluster-down
+kind delete cluster
 ```
 
 ## Next

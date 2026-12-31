@@ -39,6 +39,16 @@ aviary.image, and what the value is called. */}}
 {{- $image -}}
 {{- end }}
 
+{{/* The host that sandboxes reach in place of localhost. A sandbox can only be let to a host by
+its name, so an address has the one that localhost.yaml gives it. */}}
+{{- define "aviary.localhost" -}}
+{{- if regexMatch "^[0-9.]+$" .Values.egress.localhost -}}
+aviary-localhost.{{ .Release.Namespace }}.svc.cluster.local
+{{- else -}}
+{{- .Values.egress.localhost -}}
+{{- end -}}
+{{- end }}
+
 {{/* The image of the Supervisor, which the Jobs run too. */}}
 {{- define "aviary.supervisor" -}}
 {{- include "aviary.image" (list . "aviary-supervisor" .Values.supervisor.image) -}}

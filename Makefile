@@ -218,6 +218,7 @@ test-chart: $(CHART_SUBSTRATE)
 	$(RENDER) --values test/chart/external.yaml > .out/chart/external.yaml
 	$(RENDER) --set 'mirrors.docker\.io=mirror.example.com/docker-hub' --set 'mirrors.ghcr\.io=mirror.example.com:5000' > .out/chart/mirrored.yaml
 	$(RENDER) --set encryption.key=k2 > .out/chart/rotated.yaml
+	$(RENDER) --set egress.localhost=192.0.2.1 > .out/chart/local.yaml
 	$(RENDER) --set objectStorage.store.volume.existingClaim=objects \
 		--set objectStorage.store.volume.accessMode=ReadWriteMany > .out/chart/claim.yaml
 	$(RENDER) --set objectStorage.files.location=s3://files/ --set objectStorage.files.region=ap-northeast-2 \
@@ -366,13 +367,12 @@ app-test-server:
 
 # Builds the app and installs it in the local cluster at
 # http://localhost:8082, after make deploy. Its server passes the requests
-# under /v1 and /a2a on to the API, with the master key. A cluster that was made
-# before the app's
-# port was mapped needs make cluster-down cluster-up for it. The image ID
+# under /v1 and /a2a on to the API, with the master key. The image ID
 # annotation restarts the pod when the image changes.
 app: app-image
 	kind load docker-image --name $(CLUSTER) $(APP_IMAGE)
-	$(KUBECTL) apply --filename hack/kind/app.yaml
+	$(KUBECTL) apply --server-side --force-conflicts --filename deploy/app.yaml
+	$(KUBECTL) apply --server-side --force-conflicts --field-manager make-app --filename hack/kind/app.yaml
 	image=$$(docker image inspect --format '{{.Id}}' $(APP_IMAGE)) && \
 	$(KUBECTL) --namespace aviary-system patch deployment aviary-app --type merge \
 		--patch '{"spec": {"template": {"metadata": {"annotations": {"aviary-project.dev/image-id": "'$$image'"}}}}}'
@@ -495,10 +495,11 @@ images:
 
 # Makes all of a release of VERSION, such as v0.1.0, from the commit that is checked out: its
 # images, for amd64 and arm64, which it pushes to REGISTRY, such as ghcr.io/aviary-project,
-# the chart that installs them, and the archives of the CLI. .out/dist has the files, and in
-# images.yaml the addresses of the images, which have no tag yet. If anything fails, there is
-# no images.yaml. Docker's own builder cannot do this. docker buildx create --use makes one
-# that can, and needs to run programs for the architecture that this machine is not of.
+# the chart and the manifest of the app, which install them, and the archives of the CLI.
+# .out/dist has the files, and in images.yaml the addresses of the images, which have no tag
+# yet. If anything fails, there is no images.yaml. Docker's own builder cannot do this. docker
+# buildx create --use makes one that can, and needs to run programs for the architecture that
+# this machine is not of.
 release: $(CHART_SUBSTRATE)
 	@[ -n "$(REGISTRY)" ] || { echo "Name the registry, with a path if the images are under one: REGISTRY=registry.example.com/aviary" >&2; exit 1; }
 	rm -rf $(DIST) && mkdir -p $(DIST)
@@ -508,6 +509,9 @@ release: $(CHART_SUBSTRATE)
 	jq --raw-output '.[] | select(."containerimage.digest"?) | (."image.name" | sub(".*/"; "")) + ": " + ."image.name" + ":$(VERSION)@" + ."containerimage.digest"' \
 		.out/release.json > .out/release.yaml
 	$(MAKE) chart CHART_IMAGES=.out/release.yaml
+	image=$$(sed -n 's/^aviary-app: //p' .out/release.yaml) && [ -n "$$image" ] && \
+		sed "s|image: $(APP_IMAGE)|image: $$image|" deploy/app.yaml > $(DIST)/aviary-app.yaml
+	$(call IN_GO) sh -c 'cd $(DIST) && sha256sum aviary-app.yaml >> aviary_checksums.txt'
 	mv .out/release.yaml $(DIST)/images.yaml
 
 # With DATA, the encryption key is kept there, with the database whose secrets it
@@ -538,19 +542,16 @@ CREATE_SPACE = status=$$($(KUBECTL) --namespace aviary-system get secret aviary-
 	esac
 
 # Installs Aviary with Agent Substrate, after make images, creates the space
-# default, and runs make gvisor. The Service host.aviary-system has the address
-# Docker gives containers for their host, and hack/kind/values.yaml makes it
-# the sandboxes' localhost, so a model provider at localhost reaches a model
-# server on this machine. VALUES adds values files, for example
+# default, and runs make gvisor. The sandboxes' localhost is the address that
+# Docker gives containers for their host, so a model provider at localhost
+# reaches a model server on this machine. VALUES adds values files, for example
 # make deploy VALUES=my-values.yaml
 deploy: $(CHART_SUBSTRATE)
 	$(KUBECTL) create namespace aviary-system --dry-run=client --output yaml | $(KUBECTL) apply -f -
 	$(ENCRYPTION)
 	host=$$(docker run --rm --add-host host:host-gateway --entrypoint getent $(NODE_IMAGE) ahostsv4 host | head -n 1 | cut -d ' ' -f 1) && \
 	[ -n "$$host" ] && \
-	printf 'apiVersion: v1\nkind: Service\nmetadata: {name: host, namespace: aviary-system}\nspec: {clusterIP: None}\n---\napiVersion: discovery.k8s.io/v1\nkind: EndpointSlice\nmetadata:\n  name: host\n  namespace: aviary-system\n  labels: {kubernetes.io/service-name: host}\naddressType: IPv4\nendpoints:\n  - addresses: ["%s"]\n' "$$host" | \
-		$(KUBECTL) apply -f -
-	$(INSTALL) --values hack/kind/values.yaml $(addprefix --values ,$(wildcard $(HARNESS_VALUES)) $(VALUES))
+	$(INSTALL) --set egress.localhost=$$host --values hack/kind/values.yaml $(addprefix --values ,$(wildcard $(HARNESS_VALUES)) $(VALUES))
 	$(KUBECTL) apply --filename hack/kind/api.yaml
 	$(CREATE_SPACE)
 	$(MAKE) gvisor
@@ -751,15 +752,16 @@ e2e-signin: $(CHART_SUBSTRATE)
 	$(MAKE) e2e-run
 
 # Installs PACKAGE as people do who follow the documentation, without any value and in a new
-# cluster that kind makes by itself, and has a conversation there with the command of the same
-# release, whose archive is beside the package. After a failure, it keeps what make e2e keeps.
+# cluster that kind makes by itself. It has a conversation there with the command of the same
+# release and opens its app, which are beside the package. After a failure, it keeps what
+# make e2e keeps.
 e2e-install: build-mock-llm
 	$(MAKE) e2e-down
 	mkdir -p $(E2E_OUT)
 	kind create cluster --name $(CLUSTER) --wait 2m
 	kind load docker-image --name $(CLUSTER) $(MOCK_LLM_IMAGE)
 	$(KUBECTL) apply --filename test/e2e/mock-llm.yaml
-	bash test/e2e/install.sh $(PACKAGE) $(dir $(PACKAGE))aviary_$(HOST_OS)_$(HOST_ARCH).tar.gz || { $(MAKE) e2e-logs; exit 1; }
+	bash test/e2e/install.sh $(PACKAGE) $(addprefix $(dir $(PACKAGE)),aviary_$(HOST_OS)_$(HOST_ARCH).tar.gz aviary-app.yaml) || { $(MAKE) e2e-logs; exit 1; }
 	$(MAKE) e2e-down
 
 # Run the control client in the isolated two-worker cluster from e2e-up.

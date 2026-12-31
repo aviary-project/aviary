@@ -3,24 +3,29 @@ title: Installation
 description: What a cluster needs to run Aviary, and how to install its Helm chart with Agent Substrate.
 ---
 
-Aviary is installed with one Helm chart, `deploy/charts/aviary`, which also
-installs [Agent Substrate](https://github.com/agent-substrate/substrate)
-release v1.0.1. The [quick start](../start/quick-start.md) installs it in a
-local cluster with `make`; this page describes what the chart needs in a
-cluster of your own. Aviary has been tested only on a local cluster: see
+Aviary is installed with one Helm chart, which also installs
+[Agent Substrate](https://github.com/agent-substrate/substrate) release v1.0.1.
+The [quick start](../start/quick-start.md) installs it without any value in a
+cluster on your machine; this page describes what the chart needs in a cluster
+of your own. Aviary has been tested only on a local cluster: see
 [Limitations](../start/overview.md#limitations).
 
 ## The chart
 
-`make release` builds [the images](#images), pushes them to a registry of yours
-and packages the chart that installs them, as `.out/dist/aviary-0.0.0.tgz`. It
-builds part of the chart from the Substrate release's manifests, which it
-downloads and checks against a pinned checksum: Substrate's control plane, its
-CRDs and its database setup script. Install the package with your values:
+Install a [version](https://github.com/aviary-project/aviary/releases) with your
+values:
 
 ```bash
-helm upgrade --install aviary .out/dist/aviary-0.0.0.tgz --namespace aviary-system --create-namespace \
-  --values my-values.yaml --wait --timeout 10m
+helm upgrade --install aviary oci://ghcr.io/aviary-project/charts/aviary --version <version> \
+  --namespace aviary-system --create-namespace --values my-values.yaml --wait --timeout 10m
+```
+
+To check first that GitHub made the version from Aviary's repository, use the
+[GitHub CLI](https://cli.github.com). The chart names its images by digest, so
+this holds for them too:
+
+```bash
+gh attestation verify oci://ghcr.io/aviary-project/charts/aviary:<version> --repo aviary-project/aviary
 ```
 
 The chart installs Substrate's control plane in `ate-system`, the workers in
@@ -56,11 +61,9 @@ passwords, guarded only by network policies. Use your own for anything else.
 
 ## What the cluster needs
 
-- **Kubernetes with pod certificates and cluster trust bundles.** Substrate
-  issues certificates to its components and the Supervisors as pod
-  certificates, and publishes its authorities as cluster trust bundles. The
-  local cluster turns on the feature gates `ClusterTrustBundle`,
-  `ClusterTrustBundleProjection` and `PodCertificateRequest`.
+- **Kubernetes 1.37 or later**, for its pod certificates and cluster trust
+  bundles. Substrate issues certificates to its components and the Supervisors
+  as the former, and publishes its authorities as the latter.
 - **Trusted nodes.** `atelet` runs as root on every node, and the workers run
   the sandboxes in gVisor as root with added capabilities.
 - **Memory pressure (PSI)** in the kernel of the workers' nodes, so that a
@@ -186,16 +189,8 @@ with them.
 
 ## Images
 
-Name the registry that your cluster pulls the images from:
-
-```bash
-make release REGISTRY=registry.example.com/aviary
-```
-
-The images are for amd64 and arm64. Docker's own builder cannot push them so:
-`docker buildx create --use` makes one that can. It also has to
-[emulate](https://docs.docker.com/build/building/multi-platform/#qemu) the
-architecture that your machine is not of, as with Docker Desktop it does.
+The images are for amd64 and arm64, and come from `ghcr.io` and `docker.io`. If
+your cluster does not reach these, see [Mirrors](./mirrors.md#the-images-of-the-chart).
 
 Substrate pulls sandbox images itself over HTTPS, from a registry that it
 reaches without credentials, or with the kubelet image credential provider that
@@ -203,8 +198,20 @@ reaches without credentials, or with the kubelet image credential provider that
 defines a sandbox in a space can run every image that the provider can pull:
 name the registries for spaces to use in
 [`sandbox.registries`](../reference/configuration.md#sandboxes). To run another
-harness, see [Harness images](./harness-images.md). If your network does not
-reach the public registries, see [Mirrors](./mirrors.md).
+harness, see [Harness images](./harness-images.md).
+
+## The app
+
+The app is a web UI for agents and conversations. Each release has its manifest:
+
+```bash
+kubectl apply --filename https://github.com/aviary-project/aviary/releases/latest/download/aviary-app.yaml
+```
+
+The Service `aviary-app` in `aviary-system` serves it, and passes requests under
+`/v1` and `/a2a` on to the API, so exposing it is enough for people and for
+clients of the API. People [sign in](./sign-in.md#the-app) to it, or give it a
+key.
 
 ## Reaching the API
 
