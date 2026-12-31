@@ -91,7 +91,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: postgres
-          image: {{ .Values.database.postgres.image }}
+          image: {{ include "aviary.image" (list $ "postgres" .Values.database.postgres.image) }}
           env:
             - name: POSTGRES_DB
               value: aviary

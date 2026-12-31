@@ -19,7 +19,8 @@ asks for a later version than the one that it was built for.
 ## Rules for a migration
 
 1. **Do not change the Up part of a released migration.** Write a new
-   migration, numbered after the last one.
+   migration, numbered after the last one. One that only a candidate has had may
+   still change.
 2. **Only add.** The Supervisor of the previous release must work on the new
    schema, because it runs on it during the rollout. New tables, new indexes,
    and new columns that are nullable or have a default are fine.

@@ -4,9 +4,10 @@ description: The aviary command, which registers agents and talks to them.
 ---
 
 `aviary` registers the model providers, MCP servers, sandboxes and agents of an
-installation, lists and ends their sessions, and talks to the agents.
-`make cli` builds it for your machine as `.out/aviary`. Copied onto the
-`PATH` as `kubectl-aviary`, it is also `kubectl aviary`.
+installation, lists and ends their sessions, and talks to the agents. The
+[latest release](https://github.com/aviary-project/aviary/releases/latest) has it
+for Linux, macOS and Windows. Copied onto the `PATH` as `kubectl-aviary`, it is
+also `kubectl aviary`.
 
 ## Reaching the API
 

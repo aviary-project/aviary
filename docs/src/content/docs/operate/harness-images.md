@@ -156,14 +156,14 @@ Environment variables that start with `AVIARY_` are reserved for Aviary.
 
 ## Add a harness
 
-1. **Build the image** from `images/harness-base`, which has Node.js,
+1. **Build the image** from `aviary-harness-base`, which has Node.js,
    Python, Git, `npx`, `uvx`, `jq`, `rg` and the user `agent`. Install the
    harness and its ACP adapter, and a script that starts it with the model of
    the environment. `images/harness-codex`, `examples/opencode` and
    `examples/claude-code` are examples.
 
    ```dockerfile
-   FROM aviary-harness-base:dev
+   FROM ghcr.io/aviary-project/aviary-harness-base:v<version>
    USER root
    RUN npm install --global my-harness-acp
    COPY --chmod=755 my-harness-aviary /usr/local/bin/my-harness-aviary
@@ -172,10 +172,9 @@ Environment variables that start with `AVIARY_` are reserved for Aviary.
    USER 10000:10000
    ```
 
-2. **Test it without a cluster.** `make test-harness HARNESSES=<name>`
-   builds `examples/<name>` and runs the harness tests on it against
-   the mock model server. Add the name to `HARNESSES` in the `Makefile` to
-   build and test it with the others.
+2. **Test it without a cluster.** In a checkout of Aviary,
+   `make test-harness HARNESSES=<name>` builds `examples/<name>` and runs the
+   harness tests on it against the mock model server.
 3. **Use it.** Push the image, and define a
    [sandbox](../use/agents.md#sandboxes) with its address, or add it to
    `sandbox.builtins` in the chart's values for every space, by digest.
@@ -183,18 +182,24 @@ Environment variables that start with `AVIARY_` are reserved for Aviary.
 ## OpenCode
 
 OpenCode works with a model provider that serves Chat Completions. Build its
-image from `examples/opencode`:
+image from `examples/opencode` on the base image of your version of Aviary, and
+push it to a registry of yours:
 
 ```bash
-make build
+docker buildx build --push --tag registry.example.com/opencode:1 \
+  --build-context aviary-harness-base:dev=docker-image://ghcr.io/aviary-project/aviary-harness-base:v<version> \
+  https://github.com/aviary-project/aviary.git#v<version>:examples/opencode
 ```
+
+Then define its sandbox by the digest that this prints:
 
 ```bash
-docker build --tag registry.example.com/opencode:1 examples/opencode
+aviary sandboxes create opencode --cpu 2 --memory 2Gi \
+  --image registry.example.com/opencode@sha256:…
 ```
 
-For the [local cluster](../contribute/development.md#the-local-cluster), this
-builds and installs it beside Codex:
+In a checkout, this builds it and installs it beside Codex in the
+[local cluster](../contribute/development.md#the-local-cluster):
 
 ```bash
 make images deploy HARNESSES="codex opencode"

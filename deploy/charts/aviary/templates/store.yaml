@@ -81,7 +81,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: versitygw
-          image: {{ .Values.objectStorage.store.image }}
+          image: {{ include "aviary.image" (list $ "versitygw" .Values.objectStorage.store.image) }}
           env:
             - name: ROOT_ACCESS_KEY
               valueFrom:

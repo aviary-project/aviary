@@ -157,6 +157,13 @@ func run(t *testing.T, api string, args ...string) (string, error) {
 	return out.String(), err
 }
 
+// The command tells which release it is of, for which it needs no API.
+func TestVersion(t *testing.T) {
+	if out, err := run(t, "", "--version"); err != nil || out != "aviary version dev\n" {
+		t.Errorf("--version prints %q, %v", out, err)
+	}
+}
+
 // create registers what the flags or a file give under the name, in the space
 // default without another, unless there is one of the name.
 func TestRegistering(t *testing.T) {

@@ -232,8 +232,7 @@ holds it. The Supervisors keep one token of each caller in the event log
 until it expires, sealed with the installation's
 [encryption key](./installation.md#encryption-keys). Of the tokens that a
 caller's requests bring, it is the one that was issued last. If people use
-several clients, the hosts must take the tokens of each. Without an
-encryption key, providers and servers cannot use users' tokens.
+several clients, the hosts must take the tokens of each.
 
 A turn can outlast its sender's token as long as one of their clients sends
 requests with newer ones. The app does so while it is open, even in a hidden

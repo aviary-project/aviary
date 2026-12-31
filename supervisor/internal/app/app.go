@@ -136,6 +136,9 @@ type ports struct {
 	api, gateway, metrics net.Listener
 }
 
+// version is the release that the Supervisor is of, which the build of one sets.
+var version = "dev"
+
 // Main runs the Supervisor with the command-line arguments until SIGINT or
 // SIGTERM, and exits with status 1 if it fails.
 func Main() {
@@ -170,12 +173,16 @@ func containerMemory() {
 // given version, up or down. Serving does not migrate: an installation runs
 // "migrate" before it starts the Supervisors. With the argument
 // "state-metrics", it instead serves the state metrics of the installation
-// until ctx is done, and with "master-key" it makes the installation's master key
-// unless there is one. With "substrate-keys" and the keys that Substrate needs, as
-// makeSubstrateKeys takes them, it makes those that there are not.
+// until ctx is done. With "keys" and the installation's own keys, as makeKeys takes
+// them, or "substrate-keys" and those that Substrate needs, as makeSubstrateKeys takes
+// them, it makes those that there are not. With "--version", it tells which release this is.
 func Run(ctx context.Context, args []string) error {
-	if len(args) == 1 && args[0] == "master-key" {
-		return createMasterKey(ctx)
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Println("aviary-supervisor version " + version)
+		return nil
+	}
+	if len(args) > 1 && args[0] == "keys" {
+		return makeKeys(ctx, args[1:])
 	}
 	if len(args) > 1 && args[0] == "substrate-keys" {
 		return makeSubstrateKeys(ctx, args[1:])
@@ -203,7 +210,7 @@ func Run(ctx context.Context, args []string) error {
 			return serveState(ctx, stop, database)
 		})
 	}
-	return errors.New("usage: aviary-supervisor [migrate [<version>] | state-metrics | master-key | substrate-keys <namespace>/<name>=<type>...]")
+	return errors.New("usage: aviary-supervisor [--version | migrate [<version>] | state-metrics | keys <secret>/<entry>=<kind>... | substrate-keys <namespace>/<name>=<type>...]")
 }
 
 // serveState serves the state metrics, which need only the database.
@@ -367,14 +374,14 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 
 // encryption reads the keys that seal the secrets that the API takes: the
 // directory of the keys, and the name of the one that seals new secrets.
-// Without them, the API takes no secrets, and there are no keys.
 func encryption() (*secret.Keys, error) {
-	dir, current := os.Getenv(encryptionKeys), os.Getenv(encryptionKey)
-	switch {
-	case dir == "" && current == "":
-		return nil, nil
-	case dir == "" || current == "":
-		return nil, fmt.Errorf("%s and %s are set together", encryptionKeys, encryptionKey)
+	dir, err := env(encryptionKeys)
+	if err != nil {
+		return nil, err
+	}
+	current, err := env(encryptionKey)
+	if err != nil {
+		return nil, err
 	}
 	return secret.Load(dir, current)
 }
@@ -480,8 +487,7 @@ type sandboxes interface {
 // serveOn serves on the listeners until ctx is done. address is where
 // clients reach the API, if the installation says. The gateway server uses
 // TLS with secured, or no TLS if it is nil. callers says how the API knows
-// who calls it, and making how spaces are made. keys seal and open secrets, or
-// are nil if the installation has no encryption key.
+// who calls it, and making how spaces are made. keys seal and open secrets.
 func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *store.Store, ev *events.Streams, sandboxes sandboxes, config driver.Config,
 	address string, secured *tls.Config, callers api.Callers, making spaceSettings, keys *secret.Keys, reach *http.Client) error {
 	m := metrics.New(st.SandboxNames)
@@ -493,7 +499,7 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	rules := spaces.Rules{
 		Builtin: func(name string) bool { return config.Builtins[name].Image != "" }, Fits: dr.Fits, Registries: config.Registries,
 		Localhost: dr.Localhost(), Allows: dr.Allows,
-		SignIn: callers.People != nil, Encrypts: keys != nil, UserTokenHosts: making.tokenHosts,
+		SignIn: callers.People != nil, UserTokenHosts: making.tokenHosts,
 	}
 	values := credentials.New(keys, st, making.cluster, reach)
 	reconciler := spaces.Follow(registry, rules, making.cluster, values)
@@ -540,7 +546,7 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	workers.Go(func() { registry.Run(ctx) })
 	workers.Go(func() { reconciler.Run(ctx) })
 	slog.Info("listening", "api", on.api.Addr().String(), "gateway", on.gateway.Addr().String(),
-		"metrics", on.metrics.Addr().String())
+		"metrics", on.metrics.Addr().String(), "version", version)
 
 	var err error
 	select {

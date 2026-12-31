@@ -229,7 +229,7 @@ rotation of a key take `If-Match` alike.
 | `headers` | Headers that every request to the endpoint carries besides the key, at most 15, each a `name` with a [value](#values). A name has only lowercase letters, digits, `-`, `.`, `_` and `~`, and is not `authorization`, a header that says where a request goes or how it is carried, or one that begins with `x-aviary-`, `x-envoy-` or `mcp-`. Names and values have at most 8192 bytes together. |
 | `api_key` | The key, if the endpoint takes one, as a [value](#values). Every request to the endpoint carries it as `Authorization: Bearer <key>`. |
 | `declared` | `true` if a ModelProvider resource declares the provider, which is then changed only there. |
-| `auth` | `user_token` for a provider whose requests carry the token of the turn's sender as `Authorization: Bearer`, in place of a key, where callers [sign in](../../operate/sign-in.md#users-tokens), the installation has an encryption key, and `auth.userTokenHosts` names the URL's host. Left out for a key, or none. |
+| `auth` | `user_token` for a provider whose requests carry the token of the turn's sender as `Authorization: Bearer`, in place of a key, where callers [sign in](../../operate/sign-in.md#users-tokens) and `auth.userTokenHosts` names the URL's host. Left out for a key, or none. |
 
 `PUT` replaces the provider: a header or a key that the request leaves out
 is gone. What a response shows can be sent back as it is, and keeps the
@@ -242,7 +242,7 @@ A key or a header's value is in plain text, or a secret:
 | Form | Stored | Shown |
 | --- | --- | --- |
 | `{"value": "…"}` | As it is. | As it is, to the space's editors and owners. |
-| `{"secret": {"value": "…"}}` | Encrypted with the installation's [key](../../operate/installation.md#encryption-keys). The API refuses it if the installation has none. | As `{"secret": {"stored": true}}`. |
+| `{"secret": {"value": "…"}}` | Encrypted with the installation's [key](../../operate/installation.md#encryption-keys). | As `{"secret": {"stored": true}}`. |
 | `{"secret": {"stored": true}}` | The secret that is stored, unchanged. Only while the URL stays the same: when the URL changes, the secret's value must be given again, so that it goes to no other endpoint. | |
 | `{"store_ref": {"name": "…", "key": "…"}}` | The name of a [secret store](#secret-stores) of the resource's space and of a key in it, which must have a value. The value is read when a request needs it. | As it is. |
 | `{"secret_ref": {"name": "…", "key": "…"}}` | A key of a Kubernetes Secret, which only what a resource declares has. The API refuses it. | As it is. |

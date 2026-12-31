@@ -4,11 +4,19 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "mirrors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "docker.io": {"$ref": "#/$defs/registry"},
+        "ghcr.io": {"$ref": "#/$defs/registry"}
+      }
+    },
     "supervisor": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "image": {"type": "string", "minLength": 1},
+        "image": {"type": "string"},
         "replicas": {"type": "integer", "minimum": 1},
         "podAnnotations": {"$ref": "#/$defs/strings"},
         "resources": {"$ref": "#/$defs/resources"},
@@ -93,7 +101,7 @@
       "additionalProperties": false,
       "properties": {
         "secret": {"type": "string"},
-        "key": {"type": "string", "pattern": "^[-._a-zA-Z0-9]*$"}
+        "key": {"type": "string", "pattern": "^[-._a-zA-Z0-9]+$"}
       }
     },
     "stateMetrics": {
@@ -121,9 +129,8 @@
           "type": "object",
           "propertyNames": {"pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", "maxLength": 63},
           "additionalProperties": {
-            "type": "object",
+            "type": ["object", "null"],
             "additionalProperties": false,
-            "required": ["image"],
             "properties": {
               "image": {"type": "string"},
               "resources": {"$ref": "#/$defs/resources"}
@@ -150,7 +157,6 @@
       "additionalProperties": false,
       "properties": {
         "replicas": {"type": "integer", "minimum": 0},
-        "image": {"type": "string", "minLength": 1},
         "resources": {"$ref": "#/$defs/resources"}
       }
     },
@@ -193,7 +199,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "image": {"type": "string", "minLength": 1},
+            "image": {"type": "string"},
             "resources": {"$ref": "#/$defs/resources"},
             "volume": {
               "type": "object",
@@ -228,7 +234,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "image": {"type": "string", "minLength": 1},
+            "image": {"type": "string"},
             "resources": {"$ref": "#/$defs/resources"}
           }
         }
@@ -262,7 +268,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "image": {"type": "string", "minLength": 1},
+            "image": {"type": "string"},
             "replicas": {"type": "integer", "minimum": 1},
             "resources": {"$ref": "#/$defs/resources"},
             "volume": {
@@ -284,15 +290,6 @@
       "additionalProperties": false,
       "properties": {
         "atespace": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"},
-        "images": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "registry": {"type": "string", "minLength": 1},
-            "tag": {"type": "string", "minLength": 1},
-            "digests": {"$ref": "#/$defs/strings"}
-          }
-        },
         "kubernetesIssuer": {"type": "string", "minLength": 1},
         "snapshots": {
           "type": "object",
@@ -329,6 +326,11 @@
     }
   },
   "$defs": {
+    "registry": {
+      "description": "A registry, with a path if its images are under one.",
+      "type": "string",
+      "pattern": "^([a-zA-Z0-9.:\\[\\]-]+(/[a-z0-9._-]+)*)?$"
+    },
     "strings": {
       "type": "object",
       "additionalProperties": {"type": "string"}

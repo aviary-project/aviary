@@ -231,6 +231,9 @@ func TestRunMigrates(t *testing.T) {
 	if err := Run(ctx, nil); err == nil || !strings.Contains(err.Error(), databaseURL) {
 		t.Errorf("without a database: %v", err)
 	}
+	if err := Run(ctx, []string{"--version"}); err != nil {
+		t.Errorf("the version: %v", err)
+	}
 }
 
 func TestEventRetentionOverflow(t *testing.T) {

@@ -228,7 +228,8 @@ delete the agents, sandboxes, providers and MCP servers, revoke the keys, and
 then delete the atespace.
 This cannot be undone.
 
-In a new cluster that continues with the database of another, the spaces
+In a new cluster that continues with the database and the
+[encryption keys](./installation.md#encryption-keys) of another, the spaces
 are still there with what is in them. Until you declare them again, they are
 changed and deleted by hand, unless `spaces.editable` is `false`. What you then
 leave out goes, but for agents, which stay and are managed by hand.

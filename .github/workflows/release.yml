@@ -1,0 +1,163 @@
+# Makes the release of a tag: makes the images, the chart and the aviary command, tests those
+# in new clusters, and drafts the release of a commit that has passed the CI. It publishes them
+# once a maintainer approves. Started by hand on a branch, it only makes and tests them.
+# docs/src/content/docs/contribute/releasing.md has the steps.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: release-${{ github.ref }}
+
+jobs:
+  # Pushes the images by their digests alone: they get a tag when they are published.
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Make a builder for amd64 and arm64
+        run: |
+          docker run --rm --privileged docker.io/tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
+          docker buildx create --use --driver-opt image=docker.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      - name: Log in to the registry
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+        env:
+          TOKEN: ${{ github.token }}
+      - run: make release REGISTRY=ghcr.io/aviary-project
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('v0.0.0-dev.{0}', github.run_number) }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: .out/dist
+          if-no-files-found: error
+          overwrite: true
+
+  # Installs the chart that was made in new clusters, which pull its images as everyone does:
+  # for the tests of everyday use, and without values as the quick start does.
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: e2e, runner: ubuntu-26.04}
+          - {target: e2e-install, runner: ubuntu-26.04}
+          - {target: e2e-install, runner: ubuntu-26.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: .out/dist
+      - run: make ${{ matrix.target }} PACKAGE="$(ls .out/dist/aviary-*.tgz)"
+      - name: Keep the logs of the cluster
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}-${{ matrix.runner }}-logs
+          path: |
+            .out/e2e/*/*.log
+            .out/e2e/*/*.txt
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: test
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      CANDIDATE: ${{ contains(github.ref_name, '-rc.') }}
+    steps:
+      # It ran on the commit when that came to main or to the branch of a version.
+      - name: Check that the commit has passed the CI
+        run: gh run list --workflow ci.yml --commit "$GITHUB_SHA" --event push --status success --json url --jq '.[].url' | grep .
+      # If the environment is missing, GitHub makes one that lets every job pass.
+      - name: Check that publishing waits for an approval
+        run: gh api "repos/$GH_REPO/environments/release" --jq '.protection_rules[].type' | grep -x required_reviewers
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      # The notes list what changed since the last version, candidates aside.
+      - name: Draft the release
+        run: |
+          case $(gh release view "$TAG" --json isDraft --jq .isDraft) in
+            true) echo "The draft of $TAG keeps its notes" ;;
+            false) echo "$TAG is released already" >&2; exit 1 ;;
+            *)
+              last=$(gh release view --json tagName --jq .tagName) || true
+              gh release create "$TAG" --draft --verify-tag --prerelease="$CANDIDATE" --generate-notes --notes-start-tag "$last"
+              ;;
+          esac
+          gh release upload "$TAG" --clobber dist/aviary_* dist/aviary-app.yaml
+
+  # Waits until a maintainer approves. What it publishes stays as it is.
+  publish:
+    needs: draft
+    environment: release
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: .out/dist
+      - name: Log in to the registry
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+        env:
+          TOKEN: ${{ github.token }}
+      - name: Publish the images and the chart
+        run: |
+          bash .github/scripts/publish.sh .out/dist > .out/published.txt
+          cat .out/dist/aviary_checksums.txt >> .out/published.txt
+      # Lets everyone check that these were made here, and of which commit.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: .out/published.txt
+      - name: Publish the release
+        run: gh release edit "$TAG" --draft=false
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+
+  # The site has the documentation of the latest version, and not of a candidate.
+  documentation:
+    if: ${{ !contains(github.ref_name, '-rc.') }}
+    needs: publish
+    uses: ./.github/workflows/docs.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write

@@ -438,7 +438,7 @@ func longValues(t *testing.T) {
 	c.run("say ready")
 	write := func(name string, content []byte) {
 		t.Helper()
-		if status, _, answer := asked(t, "PUT", c.session, "/content?path="+name, bytes.NewReader(content)); status != http.StatusCreated {
+		if status, _, answer := asked(t, "PUT", c.session, "/content?path="+name, content); status != http.StatusCreated {
 			t.Fatalf("write %s: %d %s", name, status, answer)
 		}
 	}
@@ -608,6 +608,13 @@ func wentOn(t *testing.T, session, turn string) bool {
 	})
 }
 
+// subagentsOf returns the subagents of the session that are at work, or those that
+// have ended. A command that one of them has to wait for is listed as work too.
+func subagentsOf(t *testing.T, session string, ended bool) []v1.Work {
+	t.Helper()
+	return slices.DeleteFunc(workOf(t, session, ended).Work, func(w v1.Work) bool { return w.Kind != v1.WorkSubagent })
+}
+
 // twoSubagents has the agent start a subagent in each of two turns, and
 // returns them as the session lists them. The first runs until it is stopped,
 // and the second until finishSecond, and then says the word.
@@ -619,11 +626,11 @@ func twoSubagents(t *testing.T, c *conversation, word string) []v1.Work {
 	}
 	var work []v1.Work
 	eventually(t, soon, "the subagents are not listed", func() bool {
-		work = workOf(t, c.session, false).Work
+		work = subagentsOf(t, c.session, false)
 		return len(work) == 2
 	})
 	for i, child := range work {
-		if child.Kind != v1.WorkSubagent || child.State != v1.WorkRunning || child.TurnID != turns[i].ID || !child.Cancellable {
+		if child.State != v1.WorkRunning || child.TurnID != turns[i].ID || !child.Cancellable {
 			t.Fatalf("subagent %d is listed as %+v", i+1, child)
 		}
 		if began := itemsOf(t, turns[i], "subagent"); len(began) != 1 || began[0]["id"] != child.SubagentID {
@@ -643,10 +650,10 @@ func stopFirst(t *testing.T, c *conversation, children []v1.Work) {
 		t.Fatalf("stop a subagent: status %d, %+v", status, stopped)
 	}
 	toldOf(t, events, "work", `"stop_reason":"cancelled"`)
-	if ended := workOf(t, c.session, true).Work; len(ended) != 1 || ended[0].ID != children[0].ID || ended[0].State != v1.WorkEnded {
+	if ended := subagentsOf(t, c.session, true); len(ended) != 1 || ended[0].ID != children[0].ID || ended[0].State != v1.WorkEnded {
 		t.Fatalf("after the first subagent was stopped, the session lists as ended: %+v", ended)
 	}
-	if left := workOf(t, c.session, false).Work; len(left) != 1 || left[0].ID != children[1].ID || left[0].State != v1.WorkRunning {
+	if left := subagentsOf(t, c.session, false); len(left) != 1 || left[0].ID != children[1].ID || left[0].State != v1.WorkRunning {
 		t.Fatalf("after the first subagent was stopped, the session lists: %+v", left)
 	}
 }
@@ -655,9 +662,10 @@ func stopFirst(t *testing.T, c *conversation, children []v1.Work) {
 func finishSecond(t *testing.T, c *conversation, children []v1.Work, word string) {
 	t.Helper()
 	_, read := toldBy(t, c.session, children[1], 0)
-	execute(t, c.session, false, "touch", "ready")
+	// The command of the first goes on by itself if it had run for long when that was stopped.
+	execute(t, c.session, false, "touch", "ready", "never")
 	eventually(t, soon, "the second subagent did not end", func() bool {
-		ended := workOf(t, c.session, true).Work
+		ended := subagentsOf(t, c.session, true)
 		return len(ended) == 2 && ended[0].ID == children[1].ID && ended[0].StopReason == "end_turn"
 	})
 	if said, _ := toldBy(t, c.session, children[1], read); !strings.Contains(said, word) {
@@ -725,15 +733,30 @@ func resized(t *testing.T) {
 		execute(t, c.session, false, "touch", "seen")
 		return c.end(task.ID)
 	}
+	asleep := func() {
+		t.Helper()
+		eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
+			return sessionOf(t, c.session).Sandbox == "asleep"
+		})
+	}
 	content := unique("content")
 	written := "printf " + content + " > note.txt"
 	runs(written, "1.073741824e+09")
-	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
-		return sessionOf(t, c.session).Sandbox == "asleep"
-	})
+	asleep()
 	redefine(t, name, sandboxOf(image, "2Gi"))
 	if recalled := c.run("recall"); !strings.Contains(recalled.said(), written) {
 		t.Errorf("the session did not recall its turn before it got another size: said %q", recalled.said())
+	}
+	var made v1.SessionSandbox
+	if status := request(t, "GET", "/v1/sessions/"+c.session+"/sandbox", "", &made); status != http.StatusOK || made.Current == nil {
+		t.Fatalf("what the sandbox is made of: status %d, %+v", status, made)
+	}
+	// A sandbox whose snapshot takes more than 30 seconds to store wakes as it was, and has
+	// its new size the next time.
+	if made.Current.Resources.Limits.Memory != "2Gi" {
+		asleep()
+		time.Sleep(2 * time.Minute)
+		c.run("say awake")
 	}
 	if read := runs("cat note.txt", "2.147483648e+09"); !strings.Contains(read.said(), content) {
 		t.Errorf("the session does not have its file with another size: said %q", read.said())
@@ -798,7 +821,7 @@ func restarts(t *testing.T) {
 	if recalled := c.run("recall"); !strings.Contains(recalled.said(), written) {
 		t.Errorf("the session does not recall its turn from before the restart: said %q", recalled.said())
 	}
-	read := c.run("run cat note.txt; test -e /tmp/note || echo anew; grep MemTotal /proc/meminfo").said()
+	read := c.run("run cat note.txt; test -e /tmp/note || echo anew; head -n 1 /proc/meminfo").said()
 	if !strings.Contains(read, content) || !strings.Contains(read, "anew") || !strings.Contains(read, "1572864 kB") {
 		t.Errorf("in its sandbox the session reads %q, want %s, a new boot and 1536Mi of memory", read, content)
 	}
@@ -1251,15 +1274,22 @@ func terminal(t *testing.T) {
 }
 
 // execute runs the command in the session's sandbox, in a terminal if tty,
-// and returns its output and the status with which it ended.
+// and returns its output and the status with which it ended. While the sandbox
+// cannot be woken, as when its snapshot is not stored yet or no worker has
+// room, the API answers 503 for the caller to try again.
 func execute(t *testing.T, session string, tty bool, command ...string) (output, status string) {
 	t.Helper()
 	query := url.Values{"command": command, "tty": {strconv.FormatBool(tty)}}
-	conn, _, err := websocket.Dial(ctx, apiURL+"/v1/sessions/"+session+"/exec?"+query.Encode(),
-		&websocket.DialOptions{Subprotocols: []string{"v5.channel.k8s.io"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	var conn *websocket.Conn
+	eventually(t, patience, "the sandbox took no command", func() bool {
+		opened, answer, err := websocket.Dial(ctx, apiURL+"/v1/sessions/"+session+"/exec?"+query.Encode(),
+			&websocket.DialOptions{Subprotocols: []string{"v5.channel.k8s.io"}})
+		if err != nil && (answer == nil || answer.StatusCode != http.StatusServiceUnavailable) {
+			t.Fatal(err)
+		}
+		conn = opened
+		return err == nil
+	})
 	defer conn.CloseNow()
 	for {
 		_, data, err := conn.Read(ctx)
@@ -1277,25 +1307,29 @@ func execute(t *testing.T, session string, tty bool, command ...string) (output,
 
 // asked sends a request about the workspace of the session: at follows the
 // workspace's path, and header holds a name and a value by turns. It returns
-// the status, the headers and the body of the answer.
-func asked(t *testing.T, method, session, at string, body io.Reader, header ...string) (int, http.Header, []byte) {
+// the status, the headers and the body of the answer. It tries again as
+// execute does.
+func asked(t *testing.T, method, session, at string, body []byte, header ...string) (int, http.Header, []byte) {
 	t.Helper()
-	sent, err := http.NewRequestWithContext(ctx, method, apiURL+"/v1/sessions/"+session+"/workspace"+at, body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i+1 < len(header); i += 2 {
-		sent.Header.Set(header[i], header[i+1])
-	}
-	response, err := http.DefaultClient.Do(sent)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, at, err)
-	}
-	defer response.Body.Close()
-	answer, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, at, err)
-	}
+	var response *http.Response
+	var answer []byte
+	eventually(t, patience, method+" "+at+" was not answered", func() bool {
+		sent, err := http.NewRequestWithContext(ctx, method, apiURL+"/v1/sessions/"+session+"/workspace"+at, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i+1 < len(header); i += 2 {
+			sent.Header.Set(header[i], header[i+1])
+		}
+		if response, err = http.DefaultClient.Do(sent); err != nil {
+			t.Fatalf("%s %s: %v", method, at, err)
+		}
+		defer response.Body.Close()
+		if answer, err = io.ReadAll(response.Body); err != nil {
+			t.Fatalf("%s %s: %v", method, at, err)
+		}
+		return response.StatusCode != http.StatusServiceUnavailable
+	})
 	return response.StatusCode, response.Header, answer
 }
 
@@ -1379,17 +1413,17 @@ func workspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	for at, content := range map[string][]byte{"notes/todo.md": []byte("first"), "data/large.bin": large} {
-		if status, _, answer := asked(t, "PUT", c.session, "/content?path="+at, bytes.NewReader(content)); status != http.StatusCreated {
+		if status, _, answer := asked(t, "PUT", c.session, "/content?path="+at, content); status != http.StatusCreated {
 			t.Fatalf("write %s: %d %s", at, status, answer)
 		}
 	}
 	if status, _, answer := asked(t, "GET", c.session, "/content?path=data/large.bin", nil); status != http.StatusOK || !bytes.Equal(answer, large) {
 		t.Errorf("read the large file back: %d, %d bytes", status, len(answer))
 	}
-	if status, _, answer := asked(t, "PUT", c.session, "/content?path=README.md", strings.NewReader("# Mine"), "If-Match", `"`+readme.Version+`"`); status != http.StatusOK {
+	if status, _, answer := asked(t, "PUT", c.session, "/content?path=README.md", []byte("# Mine"), "If-Match", `"`+readme.Version+`"`); status != http.StatusOK {
 		t.Errorf("write README.md as it was read: %d %s", status, answer)
 	}
-	if status, _, answer := asked(t, "PUT", c.session, "/content?path=README.md", strings.NewReader("# Stale"), "If-Match", `"`+readme.Version+`"`); status != http.StatusPreconditionFailed {
+	if status, _, answer := asked(t, "PUT", c.session, "/content?path=README.md", []byte("# Stale"), "If-Match", `"`+readme.Version+`"`); status != http.StatusPreconditionFailed {
 		t.Errorf("write README.md with the version that it had: %d %s", status, answer)
 	}
 
@@ -1398,7 +1432,7 @@ func workspace(t *testing.T) {
 	if status, _, answer := asked(t, "PUT", c.session, "/directory?path=drafts/old", nil); status != http.StatusCreated {
 		t.Errorf("make a directory: %d %s", status, answer)
 	}
-	if status, _, answer := asked(t, "POST", c.session, "/move", strings.NewReader(`{"from": "notes/todo.md", "to": "drafts/todo.md"}`), "Content-Type", "application/json"); status != http.StatusOK {
+	if status, _, answer := asked(t, "POST", c.session, "/move", []byte(`{"from": "notes/todo.md", "to": "drafts/todo.md"}`), "Content-Type", "application/json"); status != http.StatusOK {
 		t.Errorf("move a file: %d %s", status, answer)
 	}
 	if status, _, answer := asked(t, "DELETE", c.session, "?path=src", nil); status != http.StatusNoContent {

@@ -18,7 +18,8 @@
 3. Add a [test](docs/src/content/docs/contribute/testing.md) that fails
    without the change, and update the
    [documentation](docs/src/content/docs/contribute/documentation.md).
-4. Run `make lint test`, and `make app-lint app-test` if you changed the app.
+4. Run `make lint test`, and `make app-lint app-test` if you changed the app. For
+   the documentation alone, `make test-docs` is enough.
 5. Open the pull request.
 
 [Changes and releases](docs/src/content/docs/contribute/workflow.md) tells how

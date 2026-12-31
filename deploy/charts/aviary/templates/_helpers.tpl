@@ -10,30 +10,72 @@ templates select their workers by them. */}}
 {{ dict "aviary-project.dev/pool" .Release.Namespace | toJson }}
 {{- end }}
 
+{{/* The address of an image: the one that a value names, or else that of files/images.yaml, at
+the mirror of its registry if it has one: (list $ "postgres" .Values.database.postgres.image). */}}
+{{- define "aviary.image" -}}
+{{- $root := index . 0 -}}
+{{- $name := index . 1 -}}
+{{- $image := index . 2 -}}
+{{- if not $image -}}
+{{- $image = get ($root.Files.Get "files/images.yaml" | fromYaml) $name -}}
+{{- if not $image -}}
+{{- fail (printf "the chart has no image %s of its own: name one in the values" $name) -}}
+{{- end -}}
+{{- $registry := splitList "/" $image | first -}}
+{{- with get $root.Values.mirrors $registry -}}
+{{- $image = print . (trimPrefix $registry $image) -}}
+{{- end -}}
+{{- end -}}
+{{- $image -}}
+{{- end }}
+
+{{/* The address of an image that Substrate pulls, which it takes only by its digest: as
+aviary.image, and what the value is called. */}}
+{{- define "aviary.pinned" -}}
+{{- $image := include "aviary.image" . -}}
+{{- if not (regexMatch "@sha256:[0-9a-f]{64}$" $image) -}}
+{{- fail (printf "%s: %q does not name a digest, as registry.example.com/image@sha256:... does" (index . 3) $image) -}}
+{{- end -}}
+{{- $image -}}
+{{- end }}
+
+{{/* The host that sandboxes reach in place of localhost. A sandbox can only be let to a host by
+its name, so an address has the one that localhost.yaml gives it. */}}
+{{- define "aviary.localhost" -}}
+{{- if regexMatch "^[0-9.]+$" .Values.egress.localhost -}}
+aviary-localhost.{{ .Release.Namespace }}.svc.cluster.local
+{{- else -}}
+{{- .Values.egress.localhost -}}
+{{- end -}}
+{{- end }}
+
+{{/* The image of the Supervisor, which the Jobs run too. */}}
+{{- define "aviary.supervisor" -}}
+{{- include "aviary.image" (list . "aviary-supervisor" .Values.supervisor.image) -}}
+{{- end }}
+
 {{/* The built-in sandboxes as the Supervisors take them, as JSON: each with its
-image, and its resources or else the sandboxes'. */}}
+image, and its resources or else the sandboxes'. Helm keeps a null that removed one from the
+release before. */}}
 {{- define "aviary.builtins" -}}
 {{- $builtins := dict -}}
 {{- range $name, $builtin := .Values.sandbox.builtins -}}
-{{- if not (regexMatch "@sha256:[0-9a-f]{64}$" (toString $builtin.image)) -}}
-{{- fail (printf "sandbox.builtins.%s.image: %q does not name a digest, as registry.example.com/harness@sha256:... does" $name (toString $builtin.image)) -}}
-{{- end -}}
+{{- if not (kindIs "invalid" $builtin) -}}
+{{- $image := include "aviary.pinned" (list $ (printf "aviary-harness-%s" $name) $builtin.image (printf "sandbox.builtins.%s.image" $name)) -}}
 {{- $resources := mergeOverwrite (deepCopy $.Values.sandbox.resources) ($builtin.resources | default dict) -}}
 {{- $limits := $resources.limits | default dict -}}
 {{- if not (and $limits.cpu $limits.memory) -}}
 {{- fail (printf "sandbox.builtins.%s.resources.limits or sandbox.resources.limits must have both cpu and memory" $name) -}}
 {{- end -}}
-{{- $_ := set $builtins $name (dict "image" $builtin.image "resources" $resources) -}}
+{{- $_ := set $builtins $name (dict "image" $image "resources" $resources) -}}
+{{- end -}}
 {{- end -}}
 {{- toJson $builtins -}}
 {{- end }}
 
 {{/* The image of the runner, which every sandbox runs. */}}
 {{- define "aviary.runner" -}}
-{{- if not (regexMatch "@sha256:[0-9a-f]{64}$" (toString .Values.runner.image)) -}}
-{{- fail (printf "runner.image: %q does not name a digest, as registry.example.com/aviary-runner@sha256:... does" (toString .Values.runner.image)) -}}
-{{- end -}}
-{{- .Values.runner.image -}}
+{{- include "aviary.pinned" (list . "aviary-runner" .Values.runner.image "runner.image") -}}
 {{- end }}
 
 {{/* Whether the chart installs its PostgreSQL: unless database.external
@@ -87,6 +129,11 @@ aviary: {{ required "database.external.aviary is required without database.exter
 {{- .Values.auth.masterKey.secret | default "aviary-master-key" -}}
 {{- end }}
 
+{{/* The Secret in the release namespace with the encryption keys. */}}
+{{- define "aviary.encryptionSecret" -}}
+{{- .Values.encryption.secret | default "aviary-encryption" -}}
+{{- end }}
+
 {{/* The Secret in the release namespace with the URL of the event log. */}}
 {{- define "aviary.eventsSecret" -}}
 {{- .Values.events.external.secret | default "aviary-events" -}}
@@ -113,7 +160,7 @@ Supervisors. The Supervisors of two releases can share a schema, so the
 previous release's keep running meanwhile. */}}
 {{- define "aviary.migrate" -}}
 - name: migrate
-  image: {{ .Values.supervisor.image }}
+  image: {{ include "aviary.supervisor" . }}
   args: ["migrate"]
   env:
     {{- include "aviary.databaseEnv" . | nindent 4 }}

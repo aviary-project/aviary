@@ -985,21 +985,13 @@ func TestTokensThatCannotBeKept(t *testing.T) {
 	tell(t, s.remoteAs(agent, alice), saying("", "hello"))
 }
 
-// Where callers do not sign in, or the installation has no encryption key
-// to keep the users' tokens sealed with, nothing takes a user's token.
-func TestUserTokensNeedSignInAndAKey(t *testing.T) {
+// Where callers do not sign in, nothing takes a user's token.
+func TestUserTokensNeedSignIn(t *testing.T) {
 	t.Parallel()
-	hosts := []sandbox.Host{{TLS: true, Name: "gateway.example.com", Port: 443}}
-	const path, body = "/v1/spaces/default/model-providers/models", `{"url": "https://gateway.example.com/v1", "auth": "user_token"}`
-	unsigned := install(t)
-	unsigned.making.tokenHosts = hosts
-	unsigned.supervisor().refused(http.StatusBadRequest, "PUT", path, body)
-	keyless, issuer := signingIn(t)
-	keyless.keys, keyless.making.tokenHosts = nil, hosts
-	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
-	if status, code := keyless.supervisor().refusedAs(admin, "PUT", path, body); status != http.StatusBadRequest || code != "invalid_request" {
-		t.Errorf("a provider of the user's token without an encryption key: %d %s, want 400 invalid_request", status, code)
-	}
+	i := install(t)
+	i.making.tokenHosts = []sandbox.Host{{TLS: true, Name: "gateway.example.com", Port: 443}}
+	i.supervisor().refused(http.StatusBadRequest, "PUT", "/v1/spaces/default/model-providers/models",
+		`{"url": "https://gateway.example.com/v1", "auth": "user_token"}`)
 }
 
 func TestSessionOwnerAcrossSignInChanges(t *testing.T) {

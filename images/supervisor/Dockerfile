@@ -1,7 +1,10 @@
 ARG DOCKER_IO=docker.io
 ARG GCR_IO=gcr.io
 
-FROM ${DOCKER_IO}/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS go
+# Go runs on the platform of the build, and compiles for that of the image.
+FROM --platform=$BUILDPLATFORM ${DOCKER_IO}/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS go
+ARG TARGETOS TARGETARCH
+ENV CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH
 
 FROM go AS source
 ARG GOPROXY
@@ -12,9 +15,12 @@ COPY api api
 COPY supervisor supervisor
 
 FROM source AS build
+# The release that this is.
+ARG VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath -o /aviary-supervisor ./supervisor
+    go build -trimpath -ldflags "-s -w -X aviary/supervisor/internal/app.version=$VERSION" \
+        -o /aviary-supervisor ./supervisor
 
 # The build context project is the repository.
 FROM source AS notices
@@ -28,7 +34,7 @@ FROM go AS kubectl-ate
 WORKDIR /src
 COPY --from=substrate . .
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -mod=vendor -trimpath -o /kubectl-ate ./cmd/kubectl-ate
+    go build -mod=vendor -trimpath -ldflags "-s -w" -o /kubectl-ate ./cmd/kubectl-ate
 RUN --mount=type=bind,from=project,source=images/licenses,target=/gather \
     sh /gather/go.sh ./cmd/kubectl-ate /src/vendor /licenses/kubectl-ate && \
     cp LICENSE /licenses/kubectl-ate/

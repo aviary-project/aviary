@@ -178,15 +178,10 @@ func crowd(t *testing.T) {
 	for i, c := range sessions {
 		tasks[i] = c.send("recall")
 	}
-	// Whoever looks at the files of a session waits for room too, and is told to
-	// try again if its sandbox finds none.
-	eventually(t, patience, "the files of a session were not listed", func() bool {
-		status, _, answer := asked(t, "GET", asleep.session, "", nil)
-		if status != http.StatusOK && status != http.StatusServiceUnavailable {
-			t.Fatalf("list the files of a session: %d %s", status, answer)
-		}
-		return status == http.StatusOK
-	})
+	// Whoever looks at the files of a session waits for room too.
+	if status, _, answer := asked(t, "GET", asleep.session, "", nil); status != http.StatusOK {
+		t.Fatalf("list the files of a session: %d %s", status, answer)
+	}
 	for i, c := range sessions {
 		if second := c.end(tasks[i].ID); second.State != "completed" || !strings.Contains(second.said(), said[i]) {
 			t.Errorf("a session recalled %q in a turn that ended as %s %v, want %q", second.said(), second.State, second.Failure, said[i])

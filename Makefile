@@ -22,6 +22,10 @@ SUBSTRATE_REPO ?= https://github.com/agent-substrate/substrate
 # sandboxes run in from it.
 STORAGE_GOOGLEAPIS_COM ?= https://storage.googleapis.com
 
+# The release that is built, such as v0.1.0, which the programs and the chart tell.
+VERSION ?= dev
+export VERSION
+
 CLUSTER ?= aviary
 KIND_CONFIG ?= hack/kind/cluster.yaml
 # A directory on this machine where the local cluster keeps its volumes, so
@@ -35,13 +39,16 @@ DATA ?=
 E2E_CLUSTER ?= aviary-e2e
 E2E_OUT := .out/e2e/$(E2E_CLUSTER)
 E2E_KUBECONFIG := $(CURDIR)/$(E2E_OUT)/host.kubeconfig
-E2E := $(filter e2e e2e-up e2e-run e2e-signin e2e-reliability e2e-logs e2e-restore e2e-down,$(MAKECMDGOALS))
+E2E := $(filter e2e e2e-up e2e-run e2e-signin e2e-reliability e2e-logs e2e-restore e2e-install e2e-down,$(MAKECMDGOALS))
 ifneq ($(E2E),)
 CLUSTER := $(E2E_CLUSTER)
 KIND_CONFIG := hack/kind/e2e-cluster.yaml
 override DATA :=
 export KUBECONFIG := $(E2E_KUBECONFIG)
 endif
+# A package of the chart, such as that of make release, which the e2e installs with the images
+# that it has, in place of the chart and the images of this checkout.
+PACKAGE ?=
 KEPT := $(abspath $(patsubst ~/%,$(HOME)/%,$(DATA)))
 NODE_IMAGE := $(DOCKER_IO)/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 # The Agent Substrate release that the chart installs, and whose kubectl-ate the
@@ -52,6 +59,9 @@ SUBSTRATE_SHA256 := a5ac0caa5e2bde5a0f8acd478db1b07a1b8f4942f594d570186dc0a5cd84
 SUBSTRATE_SOURCE := .out/substrate-$(SUBSTRATE).tar.gz
 SUBSTRATE_OUT := .out/substrate-$(SUBSTRATE)
 CHART := deploy/charts/aviary
+# What make hands out: the package of the chart and the archives of the CLI, and all of a
+# release.
+DIST ?= .out/dist
 # What make generates into the chart from the Substrate release: its
 # manifests as a template, its CRDs, and its database setup script.
 CHART_SUBSTRATE := $(CHART)/templates/substrate/upstream.yaml $(CHART)/files/substrate-setup.sql
@@ -67,21 +77,24 @@ MOCK_LLM_IMAGE := aviary-mock-llm:dev
 RUNNER_IMAGE := aviary-runner:dev
 # The A2UI agent SDK, bundled for the runner.
 RUNNER_A2UI := runner/a2ui/dist/a2ui.js
-HARNESS_BASE_IMAGE := aviary-harness-base:dev
 # The harnesses whose images make builds, as aviary-harness-<name>:dev: that of a
-# release, in images/harness-<name>, and for the tests also the examples, in
-# examples/<name>.
-HARNESSES ?= codex$(if $(E2E)$(filter test-harness,$(MAKECMDGOALS)), opencode claude-code)
+# release, in images/harness-<name>, and for the tests of this checkout also the
+# examples, in examples/<name>.
+HARNESSES ?= codex$(if $(PACKAGE),,$(if $(E2E)$(filter test-harness,$(MAKECMDGOALS)), opencode claude-code))
 HARNESS_IMAGES := $(addprefix aviary-harness-,$(addsuffix :dev,$(HARNESSES)))
+HARNESS_BUILDS := $(addprefix build-harness-,$(HARNESSES))
+# How many images are built at a time. A build can take a few GiB of memory.
+BUILD_JOBS ?= 1
+BUILD_IMAGES = $(MAKE) $(if $(filter-out 1,$(BUILD_JOBS)),--jobs $(BUILD_JOBS) $(if $(filter output-sync,$(.FEATURES)),--output-sync=target)) HARNESSES="$(HARNESSES)"
 # The system and architecture of this machine, for which make cli builds.
 HOST_OS := $(shell uname -s | tr '[:upper:]' '[:lower:]')
 HOST_ARCH := $(patsubst x86_64,amd64,$(patsubst aarch64,arm64,$(shell uname -m)))
-# Image builds take the registry mirrors and, if set in the environment, the
-# package mirrors: GOPROXY, NPM_CONFIG_REGISTRY, CRATES_IO for crates.io,
+# docker-bake.hcl describes the images. It takes the registry mirrors and, if set in the
+# environment, the package mirrors: GOPROXY, NPM_CONFIG_REGISTRY, CRATES_IO for crates.io,
 # DEB_DEBIAN_ORG for http://deb.debian.org and DL_CDN_ALPINELINUX_ORG for
-# https://dl-cdn.alpinelinux.org. The build context project is the repository, from which
-# an image takes the licenses that go with it.
-BUILD := docker build --build-context project=. $(addprefix --build-arg ,DOCKER_IO GCR_IO GHCR_IO GOPROXY NPM_CONFIG_REGISTRY CRATES_IO DEB_DEBIAN_ORG DL_CDN_ALPINELINUX_ORG)
+# https://dl-cdn.alpinelinux.org. The argument is the registry that a release goes to. Without
+# it, the images go into Docker.
+BAKE = SUBSTRATE_DIR=$(SUBSTRATE_OUT)/source HARNESSES="$(HARNESSES)" REGISTRY=$(1) docker buildx bake
 # With CRATES_IO, Cargo takes crates.io packages from that registry. It runs
 # in runner/, whose rust-toolchain.toml names the toolchain.
 CARGO := cargo$(if $(CRATES_IO), --config 'source.crates-io.replace-with="mirror"' --config 'source.mirror.registry="$(CRATES_IO)"')
@@ -110,8 +123,7 @@ GO_TEST_TIMEOUT ?= 2m
 GO_TEST := test -race -shuffle=on -count=1 -timeout $(GO_TEST_TIMEOUT)
 SQLC := docker run --rm --user $$(id -u):$$(id -g) \
 	--volume $(CURDIR)/supervisor:/src --workdir /src $(SQLC_IMAGE)
-RENDER := helm template aviary $(CHART) --namespace aviary-system \
-	--set runner.image=registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444
+RENDER := helm template aviary .out/chart/aviary-0.0.0-test.tgz --namespace aviary-system
 # A number for this checkout. The services that its tests start are named
 # with it, so that checkouts on one machine can run their tests at the same
 # time.
@@ -129,7 +141,7 @@ NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^/]*\/\(nginx[^ ]*\).*/\1/p'
 APP_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/app/compose.yaml --project-name aviary-test-app-$(CHECKOUT)
 AMONG_APP_SERVERS := --network aviary-test-app-$(CHECKOUT)_default --env AVIARY_TEST_APP=1 --network-alias api.test
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-images test-runner test-harness test-docs docs docs-dev app app-image app-dev app-lint app-test app-test-server cli cli-archive chart cluster-up cluster-stop cluster-start cluster-down build images deploy space gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-signin e2e-reliability e2e-logs e2e-restore e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-images test-runner test-harness test-docs docs docs-dev app app-image app-dev app-lint app-test app-test-server cli cli-archive cli-archives chart cluster-up cluster-stop cluster-start cluster-down build build-supervisor build-runner build-mock-llm build-harness-base $(HARNESS_BUILDS) images release deploy space gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-build e2e-run e2e-signin e2e-reliability e2e-install e2e-logs e2e-restore e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -161,7 +173,8 @@ test-runner: $(RUNNER_A2UI)
 # model server. Only a few run at a time, since each harness needs a lot of
 # memory. HARNESSES narrows the harnesses, for example
 # make test-harness HARNESSES=codex
-test-harness: build $(RUNNER_A2UI)
+test-harness: $(RUNNER_A2UI)
+	$(BUILD_IMAGES) build-runner build-mock-llm $(HARNESS_BUILDS)
 	cd runner && AVIARY_HARNESS_IMAGES="$(HARNESS_IMAGES)" AVIARY_RUNNER_IMAGE=$(RUNNER_IMAGE) AVIARY_MODEL_IMAGE=$(MOCK_LLM_IMAGE) \
 		$(CARGO) test --locked --test harness -- --ignored --test-threads 3 $(TESTS)
 
@@ -191,33 +204,41 @@ test-images: TESTS ?= ./test/images/...
 test-images:
 	$(call GO) $(GO_TEST) $(TESTS)
 
-# Lints and renders the chart with the default values and with each values
-# file in test/chart, checks the output, and checks that invalid values are
-# refused.
+# Lints the chart, packages it as that of a release, renders it without values and
+# with each values file in test/chart, checks the output, and checks that invalid
+# values are refused.
 test-chart: TESTS ?= ./test/chart/...
 test-chart: $(CHART_SUBSTRATE)
 	helm lint --strict --quiet $(CHART)
-	mkdir -p .out/chart
+	helm template aviary $(CHART) 2>&1 | grep -q 'the chart has no image aviary-supervisor of its own'
+	$(MAKE) --no-print-directory chart VERSION=v0.0.0-test CHART_IMAGES=test/chart/images.yaml DIST=.out/chart
+	tar --extract --gzip --to-stdout --file .out/chart/aviary-0.0.0-test.tgz aviary/files/images.yaml > .out/chart/images.yaml
 	$(RENDER) > .out/chart/default.yaml
 	$(RENDER) --values test/chart/set.yaml > .out/chart/set.yaml
 	$(RENDER) --values test/chart/external.yaml > .out/chart/external.yaml
+	$(RENDER) --set 'mirrors.docker\.io=mirror.example.com/docker-hub' --set 'mirrors.ghcr\.io=mirror.example.com:5000' > .out/chart/mirrored.yaml
+	$(RENDER) --set encryption.key=k2 > .out/chart/rotated.yaml
+	$(RENDER) --set egress.localhost=192.0.2.1 > .out/chart/local.yaml
 	$(RENDER) --set objectStorage.store.volume.existingClaim=objects \
 		--set objectStorage.store.volume.accessMode=ReadWriteMany > .out/chart/claim.yaml
 	$(RENDER) --set objectStorage.files.location=s3://files/ --set objectStorage.files.region=ap-northeast-2 \
 		--set objectStorage.files.accessKeyId=AKIA1111 --set objectStorage.files.secretAccessKey=another \
 		> .out/chart/files.yaml
+	! $(RENDER) --kube-version 1.36 > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.files.location=gs://files/ > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.files.location=s3://files/ --set objectStorage.files.accessKeyId=AKIA1111 > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.store.volume.accessMode=ReadOnlyMany > /dev/null 2>&1
 	! $(RENDER) --set sandbox.builtins.opencode.image=aviary-harness-opencode:dev > /dev/null 2>&1
+	! $(RENDER) --set sandbox.builtins.another.resources.limits.cpu=1 > /dev/null 2>&1
 	! $(RENDER) --set runner.image=aviary-runner:dev > /dev/null 2>&1
+	! $(RENDER) --set 'mirrors.quay\.io=mirror.example.com' > /dev/null 2>&1
+	! $(RENDER) --set 'mirrors.ghcr\.io=https://mirror.example.com' > /dev/null 2>&1
 	! $(RENDER) --set database.external.aviary=postgresql://aviary@db.example.com/aviary > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.location=gs://bucket/ > /dev/null 2>&1
 	! $(RENDER) --set substrate.gvisor.location=https://mirror.example.com/gvisor > /dev/null 2>&1
 	! $(RENDER) --set events.retentionSeconds=0 > /dev/null 2>&1
 	! $(RENDER) --set supervisor.unknown=1 > /dev/null 2>&1
 	! $(RENDER) --set 'auth.issuers[0].url=idp.example.com' > /dev/null 2>&1
-	! $(RENDER) --set encryption.secret=keys > /dev/null 2>&1
 	$(call GO,--env AVIARY_TEST_RENDERED=/src/.out/chart) $(GO_TEST) $(TESTS)
 
 $(SUBSTRATE_SOURCE):
@@ -252,22 +273,41 @@ $(CHART)/templates/substrate/upstream.yaml: $(SUBSTRATE_OUT)/source/go.mod deplo
 $(CHART)/files/substrate-setup.sql: $(SUBSTRATE_OUT)/source/go.mod
 	cp $(SUBSTRATE_OUT)/source/pkg/postgressetup/setup.sql $@
 
+BUILD_CLI = $(call GO,--env CGO_ENABLED=0 --env GOOS=$(HOST_OS) --env GOARCH=$(HOST_ARCH)) build -trimpath \
+	-ldflags '-s -w -X aviary/cli/internal/cmd.version=$(VERSION)'
+
 # Builds the aviary command for this machine as .out/aviary. Copied onto the
 # PATH as kubectl-aviary, it is also kubectl aviary.
 cli:
-	$(call GO,--env CGO_ENABLED=0 --env GOOS=$(HOST_OS) --env GOARCH=$(HOST_ARCH)) build -trimpath -o .out/aviary ./cli
+	$(BUILD_CLI) -o .out/aviary ./cli
 	@echo "Built .out/aviary"
 
 # Packs the aviary command, for this machine or for HOST_OS and HOST_ARCH, with the
-# licenses of what it has, as .out/aviary_<system>_<architecture>.tar.gz.
-cli-archive: cli
-	rm -rf .out/cli .out/cli-vendor && mkdir -p .out/cli
-	$(call IN_GO,--env GOOS=$(HOST_OS) --env GOARCH=$(HOST_ARCH)) sh -c \
-		'go mod vendor -o .out/cli-vendor && sh images/licenses/go.sh ./cli .out/cli-vendor .out/cli/licenses'
-	cp .out/aviary LICENSE NOTICE .out/cli
-	tar --create --gzip --file .out/aviary_$(HOST_OS)_$(HOST_ARCH).tar.gz --directory .out/cli aviary LICENSE NOTICE licenses
+# licenses of what it has, as .out/dist/aviary_<system>_<architecture>.tar.gz, or .zip for
+# Windows.
+CLI_FILES = aviary$(CLI_SUFFIX) LICENSE NOTICE licenses
+ifeq ($(HOST_OS),windows)
+CLI_SUFFIX := .exe
+PACK_CLI = python3 -m zipfile --create /src/$(DIST)/aviary_$(HOST_OS)_$(HOST_ARCH).zip $(CLI_FILES)
+else
+PACK_CLI = tar --create --gzip --owner 0 --group 0 --numeric-owner --file /src/$(DIST)/aviary_$(HOST_OS)_$(HOST_ARCH).tar.gz $(CLI_FILES)
+endif
+cli-archive:
+	rm -rf .out/cli .out/cli-vendor && mkdir -p .out/cli $(DIST)
+	$(BUILD_CLI) -o .out/cli/aviary$(CLI_SUFFIX) ./cli
+	cp LICENSE NOTICE .out/cli
+	$(call IN_GO,--env GOOS=$(HOST_OS) --env GOARCH=$(HOST_ARCH)) sh -c 'go mod vendor -o .out/cli-vendor && \
+		sh images/licenses/go.sh ./cli .out/cli-vendor .out/cli/licenses && cd .out/cli && $(PACK_CLI)'
 	rm -rf .out/cli .out/cli-vendor
-	@echo "Packed .out/aviary_$(HOST_OS)_$(HOST_ARCH).tar.gz"
+
+# Packs it for each system and architecture of a release, with the checksums of the
+# archives in aviary_checksums.txt.
+CLI_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
+cli-archives:
+	for platform in $(CLI_PLATFORMS); do \
+		$(MAKE) cli-archive HOST_OS=$${platform%/*} HOST_ARCH=$${platform#*/} || exit 1; \
+	done
+	$(call IN_GO) sh -c 'cd $(DIST) && sha256sum aviary_*_* > aviary_checksums.txt'
 
 # Installs the documentation's packages at the versions in
 # docs/package-lock.json.
@@ -328,13 +368,12 @@ app-test-server:
 
 # Builds the app and installs it in the local cluster at
 # http://localhost:8082, after make deploy. Its server passes the requests
-# under /v1 and /a2a on to the API, with the master key. A cluster that was made
-# before the app's
-# port was mapped needs make cluster-down cluster-up for it. The image ID
+# under /v1 and /a2a on to the API, with the master key. The image ID
 # annotation restarts the pod when the image changes.
 app: app-image
 	kind load docker-image --name $(CLUSTER) $(APP_IMAGE)
-	$(KUBECTL) apply --filename hack/kind/app.yaml
+	$(KUBECTL) apply --server-side --force-conflicts --filename deploy/app.yaml
+	$(KUBECTL) apply --server-side --force-conflicts --field-manager make-app --filename hack/kind/app.yaml
 	image=$$(docker image inspect --format '{{.Id}}' $(APP_IMAGE)) && \
 	$(KUBECTL) --namespace aviary-system patch deployment aviary-app --type merge \
 		--patch '{"spec": {"template": {"metadata": {"annotations": {"aviary-project.dev/image-id": "'$$image'"}}}}}'
@@ -343,12 +382,18 @@ app: app-image
 
 # Builds only its image.
 app-image:
-	$(BUILD) --file images/app/Dockerfile --tag $(APP_IMAGE) .
+	$(call BAKE) app
 
-# Packages the chart, with Substrate, as .out/aviary-<version>.tgz.
+# Packages the chart, with Substrate, as .out/dist/aviary-<version>.tgz. CHART_IMAGES names a
+# file with Aviary's own images, such as that of make release, whose chart is installed
+# without naming them. It does not run them all.
+CHART_IMAGES ?=
 chart: $(CHART_SUBSTRATE)
-	cp LICENSE NOTICE $(CHART)
-	helm package $(CHART) --destination .out
+	rm -rf .out/package && mkdir -p .out/package $(DIST)
+	cp -R $(CHART) .out/package
+	cp LICENSE NOTICE .out/package/aviary
+	$(if $(CHART_IMAGES),grep -vE '^(#|aviary-(app|harness-base|sources):)' $(CHART_IMAGES) >> .out/package/aviary/files/images.yaml)
+	helm package .out/package/aviary --destination $(DIST) $(if $(filter v%,$(VERSION)),--version $(VERSION:v%=%) --app-version $(VERSION))
 
 # Makes the local cluster, unless it exists. The nodes answer ARP for the
 # addresses they route, which gVisor needs on kind, pull the images of a
@@ -403,54 +448,86 @@ cluster-start:
 cluster-down:
 	kind delete cluster --name $(CLUSTER)
 
-build: $(SUBSTRATE_OUT)/source/go.mod
-	$(BUILD) --build-context substrate=$(SUBSTRATE_OUT)/source --file images/supervisor/Dockerfile --tag $(SUPERVISOR_IMAGE) .
-	$(BUILD) --file images/mock-llm/Dockerfile --tag $(MOCK_LLM_IMAGE) .
-	$(BUILD) --file images/runner/Dockerfile --tag $(RUNNER_IMAGE) runner
-# Docker adds an attestation to an image, with the time of the build. The base
-# would be another image each time, on which every harness is installed again.
-	BUILDX_NO_DEFAULT_ATTESTATIONS=1 $(BUILD) --tag $(HARNESS_BASE_IMAGE) images/harness-base
-	for harness in $(HARNESSES); do \
-		$(BUILD) --tag aviary-harness-$$harness:dev $$(ls -d images/harness-$$harness examples/$$harness 2> /dev/null) || exit 1; \
-	done
+build: build-supervisor build-runner build-mock-llm $(HARNESS_BUILDS)
+
+build-supervisor: $(SUBSTRATE_OUT)/source/go.mod
+	$(call BAKE) supervisor
+
+build-runner:
+	$(call BAKE) runner
+
+build-mock-llm:
+	$(call BAKE) mock-llm
+
+build-harness-base:
+	$(call BAKE) harness-base
+
+$(HARNESS_BUILDS): build-harness-%: build-harness-base
+	$(call BAKE) harness-$*
 
 # Loads the images into the cluster's nodes, and pushes the harness and
 # runner images from a node into the cluster's registry, where Substrate
 # pulls them by digest as localhost:5001. HARNESS_VALUES names them for the
 # chart.
-images: build
-	kind load docker-image --name $(CLUSTER) $(SUPERVISOR_IMAGE) $(MOCK_LLM_IMAGE)
-	kind load docker-image --name $(CLUSTER) --nodes $(CLUSTER)-control-plane $(HARNESS_IMAGES) $(RUNNER_IMAGE)
-	mkdir -p .out
-	registry=$$($(KUBECTL) --namespace registry get service registry --output jsonpath='{.spec.clusterIP}'):5000 && \
-	ctr="docker exec $(CLUSTER)-control-plane ctr --namespace k8s.io" && \
-	printf 'sandbox:\n  builtins:\n' > $(HARNESS_VALUES).new && \
-	for image in $(HARNESS_IMAGES) $(RUNNER_IMAGE); do \
-		$$ctr images tag --force docker.io/library/$$image $$registry/$$image > /dev/null && \
-		$$ctr images push --plain-http $$registry/$$image > /dev/null && \
-		digest=$$($$ctr images ls name==$$registry/$$image | awk 'NR == 2 { print $$3 }') && \
-		[ -n "$$digest" ] && \
-		name=$${image%:dev} && \
-		case $$name in \
-			aviary-harness-*) printf '    %s:\n      image: localhost:5001/%s@%s\n' $${name#aviary-harness-} $$name $$digest ;; \
-			*) printf 'runner:\n  image: localhost:5001/%s@%s\n' $$name $$digest ;; \
-		esac >> $(HARNESS_VALUES).new || exit 1; \
-	done
-	mv $(HARNESS_VALUES).new $(HARNESS_VALUES)
+define LOAD_IMAGES
+kind load docker-image --name $(CLUSTER) $(SUPERVISOR_IMAGE) $(MOCK_LLM_IMAGE)
+kind load docker-image --name $(CLUSTER) --nodes $(CLUSTER)-control-plane $(HARNESS_IMAGES) $(RUNNER_IMAGE)
+mkdir -p .out
+registry=$$($(KUBECTL) --namespace registry get service registry --output jsonpath='{.spec.clusterIP}'):5000 && \
+ctr="docker exec $(CLUSTER)-control-plane ctr --namespace k8s.io" && \
+printf 'sandbox:\n  builtins:\n$(if $(filter codex,$(HARNESSES)),,    codex: null\n)' > $(HARNESS_VALUES).new && \
+for image in $(HARNESS_IMAGES) $(RUNNER_IMAGE); do \
+	$$ctr images tag --force docker.io/library/$$image $$registry/$$image > /dev/null && \
+	$$ctr images push --plain-http $$registry/$$image > /dev/null && \
+	digest=$$($$ctr images ls name==$$registry/$$image | awk 'NR == 2 { print $$3 }') && \
+	[ -n "$$digest" ] && \
+	name=$${image%:dev} && \
+	case $$name in \
+		aviary-harness-*) printf '    %s:\n      image: localhost:5001/%s@%s\n' $${name#aviary-harness-} $$name $$digest ;; \
+		*) printf 'runner:\n  image: localhost:5001/%s@%s\n' $$name $$digest ;; \
+	esac >> $(HARNESS_VALUES).new || exit 1; \
+done
+mv $(HARNESS_VALUES).new $(HARNESS_VALUES)
+endef
 
-# Makes the Secret aviary-encryption, whose key k1 encrypts the secrets that
-# the API takes, unless the cluster has it. With DATA, the key is kept there,
-# with the database whose secrets it encrypts.
-ENCRYPTION_KEY = $(if $(KEPT),{ [ -s '$(KEPT)/encryption.key' ] || openssl rand -base64 32 > '$(KEPT)/encryption.key'; } && cat '$(KEPT)/encryption.key',openssl rand -base64 32)
-ENCRYPTION = $(KUBECTL) --namespace aviary-system get secret aviary-encryption > /dev/null 2>&1 || \
-	$(KUBECTL) --namespace aviary-system create secret generic aviary-encryption --from-literal=k1="$$($(ENCRYPTION_KEY))"
+images:
+	$(BUILD_IMAGES) build
+	$(LOAD_IMAGES)
 
-# Installs the chart. The image ID annotation restarts the pods that run the
-# Supervisor image when the image changes.
-INSTALL = image=$$(docker image inspect --format '{{.Id}}' $(SUPERVISOR_IMAGE)) && \
-	$(HELM) upgrade --install aviary $(CHART) --namespace aviary-system --wait --timeout 10m \
-		--set-string 'supervisor.podAnnotations.aviary-project\.dev/image-id='$$image \
-		--set-string 'stateMetrics.podAnnotations.aviary-project\.dev/image-id='$$image
+# Makes all of a release of VERSION, such as v0.1.0, from the commit that is checked out: its
+# images, for amd64 and arm64, which it pushes to REGISTRY, such as ghcr.io/aviary-project,
+# the chart and the manifest of the app, which install them, and the archives of the CLI.
+# .out/dist has the files, and in images.yaml the addresses of the images, which have no tag
+# yet. If anything fails, there is no images.yaml. Docker's own builder cannot do this. docker
+# buildx create --use makes one that can, and needs to run programs for the architecture that
+# this machine is not of.
+release: $(CHART_SUBSTRATE)
+	@[ -n "$(REGISTRY)" ] || { echo "Name the registry, with a path if the images are under one: REGISTRY=registry.example.com/aviary" >&2; exit 1; }
+	rm -rf $(DIST) && mkdir -p $(DIST)
+	$(MAKE) cli-archives
+	REVISION=$$(git describe --always --abbrev=40 --exclude '*' --dirty) CREATED=$$(git log -1 --format=%cI) \
+		$(call BAKE,$(REGISTRY)) --metadata-file .out/release.json release
+	jq --raw-output '.[] | select(."containerimage.digest"?) | (."image.name" | sub(".*/"; "")) + ": " + ."image.name" + ":$(VERSION)@" + ."containerimage.digest"' \
+		.out/release.json > .out/release.yaml
+	$(MAKE) chart CHART_IMAGES=.out/release.yaml
+	image=$$(sed -n 's/^aviary-app: //p' .out/release.yaml) && [ -n "$$image" ] && \
+		sed "s|image: $(APP_IMAGE)|image: $$image|" deploy/app.yaml > $(DIST)/aviary-app.yaml
+	$(call IN_GO) sh -c 'cd $(DIST) && sha256sum aviary-app.yaml >> aviary_checksums.txt'
+	mv .out/release.yaml $(DIST)/images.yaml
+
+# With DATA, the encryption key is kept there, with the database whose secrets it
+# encrypts. The Secret is made of it, unless the cluster has it, before the chart makes
+# one with another key.
+ENCRYPTION_KEY = { [ -s '$(KEPT)/encryption.key' ] || openssl rand -base64 32 > '$(KEPT)/encryption.key'; } && cat '$(KEPT)/encryption.key'
+ENCRYPTION = $(if $(KEPT),$(KUBECTL) --namespace aviary-system get secret aviary-encryption > /dev/null 2>&1 || \
+	$(KUBECTL) --namespace aviary-system create secret generic aviary-encryption --from-literal=k1="$$($(ENCRYPTION_KEY))")
+
+# Installs the chart, or PACKAGE.
+INSTALL = $(HELM) upgrade --install aviary $(or $(PACKAGE),$(CHART)) --namespace aviary-system --wait --timeout 10m $(if $(PACKAGE),,$(BUILT_SUPERVISOR))
+# The image ID annotation restarts the pods that run the Supervisor image when the image
+# changes.
+BUILT_SUPERVISOR = --set supervisor.image=$(SUPERVISOR_IMAGE) $(foreach pods,supervisor stateMetrics, \
+	--set-string '$(pods).podAnnotations.aviary-project\.dev/image-id='$$(docker image inspect --format '{{.Id}}' $(SUPERVISOR_IMAGE)))
 
 # Creates the space default with the installation's master key, unless only Space
 # resources make spaces. curl reads the key from its input, so that no command line
@@ -466,19 +543,16 @@ CREATE_SPACE = status=$$($(KUBECTL) --namespace aviary-system get secret aviary-
 	esac
 
 # Installs Aviary with Agent Substrate, after make images, creates the space
-# default, and runs make gvisor. The Service host.aviary-system has the address
-# Docker gives containers for their host, and hack/kind/values.yaml makes it
-# the sandboxes' localhost, so a model provider at localhost reaches a model
-# server on this machine. VALUES adds values files, for example
+# default, and runs make gvisor. The sandboxes' localhost is the address that
+# Docker gives containers for their host, so a model provider at localhost
+# reaches a model server on this machine. VALUES adds values files, for example
 # make deploy VALUES=my-values.yaml
 deploy: $(CHART_SUBSTRATE)
 	$(KUBECTL) create namespace aviary-system --dry-run=client --output yaml | $(KUBECTL) apply -f -
 	$(ENCRYPTION)
 	host=$$(docker run --rm --add-host host:host-gateway --entrypoint getent $(NODE_IMAGE) ahostsv4 host | head -n 1 | cut -d ' ' -f 1) && \
 	[ -n "$$host" ] && \
-	printf 'apiVersion: v1\nkind: Service\nmetadata: {name: host, namespace: aviary-system}\nspec: {clusterIP: None}\n---\napiVersion: discovery.k8s.io/v1\nkind: EndpointSlice\nmetadata:\n  name: host\n  namespace: aviary-system\n  labels: {kubernetes.io/service-name: host}\naddressType: IPv4\nendpoints:\n  - addresses: ["%s"]\n' "$$host" | \
-		$(KUBECTL) apply -f -
-	$(INSTALL) --values hack/kind/values.yaml $(addprefix --values ,$(wildcard $(HARNESS_VALUES)) $(VALUES))
+	$(INSTALL) --set egress.localhost=$$host --values hack/kind/values.yaml $(addprefix --values ,$(wildcard $(HARNESS_VALUES)) $(VALUES))
 	$(KUBECTL) apply --filename hack/kind/api.yaml
 	$(CREATE_SPACE)
 	$(MAKE) gvisor
@@ -534,7 +608,7 @@ gvisor:
 START_KEYCLOAK = $(KUBECTL) apply -f hack/kind/keycloak.yaml
 ENABLE_SIGN_IN = $(KUBECTL) --namespace localhost rollout status deployment/keycloak --timeout 300s && \
 	$(KUBECTL) apply -f hack/kind/keycloak-space.yaml && \
-	$(HELM) upgrade aviary $(CHART) --namespace aviary-system --reuse-values \
+	$(HELM) upgrade aviary $(or $(PACKAGE),$(CHART)) --namespace aviary-system --reuse-values \
 		--values hack/kind/keycloak-values.yaml --wait --timeout 10m
 
 # Installs Keycloak, with the realm of hack/kind/keycloak.yaml, at
@@ -600,13 +674,15 @@ E2E_HARNESSES ?= $(HARNESSES)
 # .out/e2e/<cluster>:
 # KUBECONFIG=.out/e2e/aviary-e2e/host.kubeconfig kubectl get pods --all-namespaces
 # make e2e-up e2e-run installs a change there and runs the tests again, and
-# make e2e-down deletes the cluster.
+# make e2e-down deletes the cluster. PACKAGE tests a release in place of this checkout.
 e2e:
 	$(MAKE) e2e-down
 	$(MAKE) e2e-up || { $(MAKE) e2e-logs; exit 1; }
 	# Bring up the issuer while the first run still uses anonymous access.
 	$(START_KEYCLOAK)
-	$(MAKE) e2e-run e2e-signin e2e-down
+	$(MAKE) e2e-run
+	$(MAKE) e2e-signin
+	$(MAKE) e2e-down
 
 # The migrations, as a number.
 SCHEMA = $$(cat supervisor/internal/store/migrations/*.sql | cksum | cut -d ' ' -f 1)
@@ -617,7 +693,8 @@ SCHEMA = $$(cat supervisor/internal/store/migrations/*.sql | cksum | cut -d ' ' 
 # new cluster will do.
 e2e-up: $(CHART_SUBSTRATE)
 	mkdir -p $(E2E_OUT)
-	$(MAKE) cluster-up CLUSTER=$(CLUSTER) KIND_CONFIG=$(KIND_CONFIG) DATA=
+	# With BUILD_JOBS, the cluster is made and the tests are compiled beside the images.
+	$(BUILD_IMAGES) cluster-up $(if $(PACKAGE),build-mock-llm,build) e2e-build CLUSTER=$(CLUSTER) KIND_CONFIG=$(KIND_CONFIG) DATA=
 	$(KUBECTL) create namespace aviary-system --dry-run=client --output yaml | $(KUBECTL) apply -f -
 	schema=$(SCHEMA) && \
 	had=$$($(KUBECTL) get namespace aviary-system --output jsonpath='{.metadata.annotations.aviary-project\.dev/schema}') && \
@@ -625,16 +702,19 @@ e2e-up: $(CHART_SUBSTRATE)
 		echo "The migrations have changed since the cluster $(CLUSTER) was made: run make e2e-down first." >&2; exit 1; \
 	fi && \
 	$(KUBECTL) annotate --overwrite namespace aviary-system aviary-project.dev/schema=$$schema
-	$(MAKE) images CLUSTER=$(CLUSTER) DATA= HARNESSES="$(HARNESSES)"
+	$(if $(PACKAGE),kind load docker-image --name $(CLUSTER) $(MOCK_LLM_IMAGE),$(LOAD_IMAGES))
 	$(KUBECTL) apply --filename test/e2e/mock-llm.yaml
 	$(KUBECTL) --namespace aviary-e2e rollout restart deployment/mock-llm
 	$(MAKE) openbao CLUSTER=$(CLUSTER)
-	$(ENCRYPTION)
 	$(KUBECTL) apply --filename hack/kind/api.yaml
-	$(INSTALL) --values test/e2e/values.yaml --values $(HARNESS_VALUES)
+	$(INSTALL) --values test/e2e/values.yaml $(if $(PACKAGE),,--values $(HARNESS_VALUES))
 	$(CREATE_SPACE)
 	$(MAKE) gvisor CLUSTER=$(CLUSTER) DATA=
 	$(KUBECTL) --namespace aviary-e2e rollout status deployment/mock-llm --timeout 120s
+
+# Compiles the tests, which e2e-run then finds in Go's cache.
+e2e-build:
+	$(call GO) test -c -o /dev/null ./test/e2e
 
 # Run the tests in the cluster from e2e-up: e2e-run those of everyday use, and
 # e2e-reliability those that put it under load, break something on purpose or
@@ -658,7 +738,7 @@ e2e-logs:
 	mkdir -p $(E2E_OUT)
 	-$(KUBECTL) get pods,jobs,workerpools.ate.dev --all-namespaces --output wide > $(E2E_OUT)/pods.txt 2>&1
 	-$(KUBECTL) get events --all-namespaces --sort-by .lastTimestamp > $(E2E_OUT)/events.txt 2>&1
-	-for namespace in aviary-system aviary-runtime ate-system podcertificate-controller-system; do \
+	-for namespace in aviary-system aviary-runtime ate-system podcertificate-controller-system aviary-e2e; do \
 		for pod in $$($(KUBECTL) --namespace $$namespace get pods --output name); do \
 			$(KUBECTL) --namespace $$namespace logs $$pod --all-containers --prefix --tail -1 > $(E2E_OUT)/$${pod#pod/}.log 2>&1; \
 		done; \
@@ -671,6 +751,19 @@ e2e-signin: $(CHART_SUBSTRATE)
 	$(START_KEYCLOAK)
 	{ $(ENABLE_SIGN_IN); } || { $(MAKE) e2e-logs; exit 1; }
 	$(MAKE) e2e-run
+
+# Installs PACKAGE as people do who follow the documentation, without any value and in a new
+# cluster that kind makes by itself. It has a conversation there with the command of the same
+# release and opens its app, which are beside the package. After a failure, it keeps what
+# make e2e keeps.
+e2e-install: build-mock-llm
+	$(MAKE) e2e-down
+	mkdir -p $(E2E_OUT)
+	kind create cluster --name $(CLUSTER) --wait 2m
+	kind load docker-image --name $(CLUSTER) $(MOCK_LLM_IMAGE)
+	$(KUBECTL) apply --filename test/e2e/mock-llm.yaml
+	bash test/e2e/install.sh $(PACKAGE) $(addprefix $(dir $(PACKAGE)),aviary_$(HOST_OS)_$(HOST_ARCH).tar.gz aviary-app.yaml) || { $(MAKE) e2e-logs; exit 1; }
+	$(MAKE) e2e-down
 
 # Run the control client in the isolated two-worker cluster from e2e-up.
 e2e-restore:

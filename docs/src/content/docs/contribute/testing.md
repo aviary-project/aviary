@@ -94,9 +94,26 @@ recover, run them in the cluster of `make e2e-up`:
 make e2e-reliability
 ```
 
+To test a release that `make release` made, in place of your checkout, name the
+package of its chart:
+
+```bash
+make e2e PACKAGE=.out/dist/aviary-0.1.0.tgz
+```
+
+`make e2e-install` installs the package as the
+[quick start](../start/quick-start.md) does, without values and in a cluster
+that kind makes by itself, and has a conversation there with the `aviary`
+command of the release:
+
+```bash
+make e2e-install PACKAGE=.out/dist/aviary-0.1.0.tgz
+```
+
 ## Pull requests
 
-GitHub runs the same `make` targets for every pull request and on `main`, all
-but `make e2e-reliability`: see `.github/workflows/ci.yml`. A pull request can be
-merged once its check `ok` passes. When the e2e fails, its run keeps the logs
-of the cluster as `e2e-logs`.
+GitHub runs the same `make` targets for every pull request, on `main` and on the
+branches of the versions, all but `make e2e-reliability`: see
+`.github/workflows/ci.yml`. A pull request can be merged once its check `ok`
+passes. When the e2e fails, its run keeps the logs of the cluster among its
+artifacts.

@@ -13,15 +13,6 @@ nodes:
       - {containerPort: 30082, hostPort: 8082, listenAddress: 127.0.0.1}
   - role: worker
   - role: worker
-# Agent Substrate issues pod certificates to its components and the
-# Supervisors, and publishes its signing certificates as cluster trust
-# bundles.
-featureGates:
-  ClusterTrustBundle: true
-  ClusterTrustBundleProjection: true
-  PodCertificateRequest: true
-runtimeConfig:
-  "certificates.k8s.io/v1beta1": "true"
 # containerd reads registry mirrors from the files that make cluster-up
 # writes on the nodes.
 containerdConfigPatches:

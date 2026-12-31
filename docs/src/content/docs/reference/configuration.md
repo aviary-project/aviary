@@ -7,11 +7,20 @@ The chart's values are in `deploy/charts/aviary/values.yaml`, with comments.
 The chart refuses a key that it does not know. Every value of a number of
 seconds or bytes is a whole number.
 
+## Images
+
+The chart of a release has its images, by their digests. Another image that one of
+the values below names is used as it is.
+
+| Value | Default | |
+| --- | --- | --- |
+| `mirrors.docker.io`, `mirrors.ghcr.io` | `""` | A [mirror](../operate/mirrors.md#the-images-of-the-chart) of that registry, from which the cluster pulls the chart's images: a registry, with a path if the mirror has one, such as `mirror.example.com/docker-hub`. |
+
 ## Supervisor
 
 | Value | Default | |
 | --- | --- | --- |
-| `supervisor.image` | `aviary-supervisor:dev` | The Supervisor's image. |
+| `supervisor.image` | `""` | The Supervisor's image. |
 | `supervisor.replicas` | `1` | Number of Supervisors. See [Capacity](../operate/capacity.md#the-supervisors) for handoff. |
 | `supervisor.podAnnotations` | `{}` | Annotations of the Supervisors' pods. |
 | `supervisor.resources` | 100m CPU and 128Mi requested, 1Gi limit | The resources of a Supervisor's container, and of the container that migrates the database before it starts. |
@@ -49,15 +58,15 @@ seconds or bytes is a whole number.
 
 | Value | Default | |
 | --- | --- | --- |
-| `encryption.secret` | `""` | A Secret in the release's namespace whose entries are the [encryption keys](../operate/installation.md#encryption-keys), each 32 random bytes in base64. Empty: the API takes no secrets, and values in plain text only. |
-| `encryption.key` | `""` | The entry that encrypts new secrets. Required with `encryption.secret`. |
+| `encryption.secret` | `""` | A Secret in the release's namespace whose entries are the [encryption keys](../operate/installation.md#encryption-keys), each 32 random bytes in base64. Empty: the Secret `aviary-encryption`, which the chart creates with a random key unless it exists. |
+| `encryption.key` | `k1` | The entry that encrypts new secrets. |
 
 ## Sandboxes
 
 | Value | Default | |
 | --- | --- | --- |
-| `sandbox.builtins` | `{}` | The [sandboxes](../use/agents.md#sandboxes) that every space has, by name, each with a [harness image](../operate/harness-images.md) by digest as its `image`, such as `registry.example.com/aviary-harness-codex@sha256:…`, and optionally `resources`, whose limits replace those of `sandbox.resources`. Changes reach a session the [next time it wakes](../operate/upgrades.md#sandboxes). |
-| `runner.image` | `""` | Required. The runner's image, by digest. Every sandbox runs the runner from it. |
+| `sandbox.builtins` | `codex: {}` | The [sandboxes](../use/agents.md#sandboxes) that every space has, by name, each with a [harness image](../operate/harness-images.md) by digest as its `image`, such as `registry.example.com/our-harness@sha256:…`, and optionally `resources`, whose limits replace those of `sandbox.resources`. `codex` has the release's image, and `codex: null` removes it. Changes reach a session the [next time it wakes](../operate/upgrades.md#sandboxes). |
+| `runner.image` | `""` | The runner's image, by digest. Every sandbox runs the runner from it. |
 | `runner.batchMilliseconds` | `50` | Milliseconds to group text or thought fragments into one event. `0` sends each fragment as it arrives. |
 | `sandbox.resources` | `limits: {cpu: "2", memory: 2Gi}` | The size of the built-in sandboxes on their workers, by their CPU and memory limits, both required, unless their entries in `sandbox.builtins` give them another. |
 | `sandbox.registries` | `[]` | Where the sandboxes that spaces define may have their images from: registries, or paths in them such as `ghcr.io/our-org`. The repositories of the built-in sandboxes' images are always among them. Empty: anywhere. Sessions go on with the sandboxes that they have. |
@@ -70,15 +79,14 @@ seconds or bytes is a whole number.
 | --- | --- | --- |
 | `egress.allowedHosts` | `["https://*", "http://*"]` | The hosts that every sandbox may reach besides its agent's model provider and the MCP servers of the agent's space, as URLs whose paths are ignored. See [Allowed hosts](../operate/egress.md#allowed-hosts). |
 | `egress.allowAnyHttpPort` | `false` | Lets every sandbox reach any host over plain HTTP at any port, besides `egress.allowedHosts`. See [Allowed hosts](../operate/egress.md#allowed-hosts). |
-| `egress.localhost` | `""` | A host name that sandboxes reach in place of `localhost` or a loopback address in the URL of a model provider or an MCP server. Empty: such URLs are refused. |
+| `egress.localhost` | `""` | A host, by its name or its IPv4 address, that sandboxes reach in place of `localhost` or a loopback address in the URL of a model provider or an MCP server. Empty: such URLs are refused. |
 
 ## Workers
 
 | Value | Default | |
 | --- | --- | --- |
 | `workers.replicas` | `2` | The number of workers that hold the awake sandboxes, in `aviary-runtime`. |
-| `workers.image` | Substrate's `ateworker-gvisor` of the release | The workers' image. |
-| `workers.resources` | `limits: {cpu: "8", memory: 16Gi}` | A worker's resources, in which its sandboxes fit by their limits. |
+| `workers.resources` | `requests: {cpu: 500m, memory: 1Gi}`, `limits: {cpu: "8", memory: 16Gi}` | A worker's resources. Its sandboxes fit in its limits by their own. See [Capacity](../operate/capacity.md#workers-and-sandboxes) for what to request. |
 
 The room on the workers limits how many sessions are at work at once.
 [Another limit](#per-sender-limits) bounds how many of them are one sender's.
@@ -91,7 +99,7 @@ The room on the workers limits how many sessions are at work at once.
 | `limits.maxQueuedTurns` | `500` | Queued turns across all Supervisors. `0`: no limit. |
 | `limits.maxQueuedTurnsPerSender` | `100` | Queued turns of [one sender](#per-sender-limits). `0`: no limit. |
 | `limits.maxQueueWaitSeconds` | `3600` | Seconds a turn may wait in the queue before it expires, from its message or from when the turns before it in its session ended. `0`: no limit. |
-| `limits.maxStartupSeconds` | `120` | Seconds a turn may take, after it leaves the queue, to reach its harness, including waking its sandbox and pulling the harness image. Waking the sandbox later, such as for an approval, may take as long, and at least 30 seconds. `0`: no limit. |
+| `limits.maxStartupSeconds` | `600` | Seconds a turn may take, after it leaves the queue, to reach its harness, including waking its sandbox and pulling the harness image. Waking the sandbox later, such as for an approval, may take as long, and at least 30 seconds. `0`: no limit. |
 | `limits.maxTurnSeconds` | `0` | Seconds from dispatch, including startup and excluding time waiting for a person. Overlapping waits count once. The turn is then [stopped](./api/sessions.md#how-a-turn-stops) and fails with `timed_out`. `0`: no limit. |
 | `limits.maxStallSeconds` | `3600` | Seconds a turn may go [without progress](./api/sessions.md#turns-without-progress). The turn is then stopped and fails with `stalled`. `0`: no limit. |
 | `limits.maxMessageBytes` | `8388608` | Bytes of a request that sends an agent a message, with the files and pictures in it. |
@@ -171,7 +179,7 @@ receive answers and recover if its output takes the sender over a limit.
 | --- | --- | --- |
 | `database.external.secret` | `""` | A Secret with the connection strings of Substrate's owner and read-write users and of Aviary's user, under the keys `substrateOwner`, `substrateReadWrite` and `aviary`, in both `ate-system` and the release namespace. |
 | `database.external.substrateOwner`, `substrateReadWrite`, `aviary` | `""` | The connection strings, of which the chart makes its Secrets when `secret` is empty. All three, or none. |
-| `database.postgres.image` | `postgres:18.7` by digest | The chart's PostgreSQL, when `database.external` names none. |
+| `database.postgres.image` | `""` | The image of the chart's PostgreSQL, when `database.external` names none. |
 | `database.postgres.resources` | 250m CPU requested | Its resources. |
 | `database.postgres.volume.size`, `storageClass` | `10Gi`, the default class | Its volume. |
 
@@ -184,7 +192,7 @@ See [Your own database](../operate/installation.md#your-own-database).
 | `events.retentionSeconds` | `3600` | Seconds after the last new entry before a turn or session stream expires. Minimum `1`. Reads do not extend the period. |
 | `events.external.secret` | `""` | A Secret in the release namespace with the URL of a Valkey or Redis under the key `uri`. |
 | `events.external.uri` | `""` | The URL, such as `valkeys://user:password@host:6379`, of which the chart makes its Secret when `secret` is empty. |
-| `events.valkey.image` | `valkey/valkey:9.1.3` by digest | The chart's Valkey, when `events.external` names none. |
+| `events.valkey.image` | `""` | The image of the chart's Valkey, when `events.external` names none. |
 | `events.valkey.resources` | 100m CPU and 256Mi memory requested, no limit | Size the pod for the [event log](../operate/storage.md#the-event-log). |
 
 ## Object storage
@@ -201,7 +209,7 @@ See [Your own database](../operate/installation.md#your-own-database).
 | `objectStorage.files.region`, `endpoint`, `pathStyle` | `us-east-1`, `""`, `false` | As those of the snapshots' storage. |
 | `objectStorage.files.secret` | `""` | A Secret in the release namespace with the access key of the files' storage under `accessKeyId` and `secretAccessKey`. |
 | `objectStorage.files.accessKeyId`, `secretAccessKey` | `""` | The access key, of which the chart makes its Secret when `secret` is empty. Without either, the Supervisors use their service account's identity. |
-| `objectStorage.store.image`, `replicas`, `resources` | versitygw, `1`, 100m CPU requested | The chart's store: an S3 gateway that keeps each object as a file on its volume. |
+| `objectStorage.store.image`, `replicas`, `resources` | `""`, `1`, 100m CPU requested | The chart's store: an S3 gateway, versitygw, that keeps each object as a file on its volume. |
 | `objectStorage.store.volume.size`, `storageClass` | `30Gi`, the default class | The store's volume. |
 | `objectStorage.store.volume.accessMode` | `ReadWriteOnce` | `ReadWriteOnce`: the store's replicas run on the node that mounts the volume. `ReadWriteMany`: on any node. |
 | `objectStorage.store.volume.existingClaim` | `""` | A claim in the release namespace to use instead of the one that the chart makes. |
@@ -211,7 +219,6 @@ See [Your own database](../operate/installation.md#your-own-database).
 | Value | Default | |
 | --- | --- | --- |
 | `substrate.atespace` | `aviary` | The atespace that holds the templates of the sandboxes. Each space's sandboxes are in an atespace of its own. |
-| `substrate.images.registry`, `tag`, `digests` | `ghcr.io/agent-substrate/substrate`, `v1.0.1`, the release's | The release's images, each by its digest, which stays the same in a mirror. |
 | `substrate.kubernetesIssuer` | `https://kubernetes.default.svc.cluster.local` | The issuer of the cluster's service account tokens, against which Substrate's API checks the Supervisors'. On EKS, the cluster's OpenID Connect issuer. |
 | `substrate.snapshots.detachDelay` | `30m` | How long after it is taken a snapshot leaves its node. |
 | `substrate.gvisor.location` | `gs://gvisor` | Where atelet downloads the gVisor releases: see [Mirrors](../operate/mirrors.md#the-releases-of-gvisor). |

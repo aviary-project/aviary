@@ -46,7 +46,7 @@ spec:
         runAsGroup: 999
       containers:
         - name: valkey
-          image: {{ .Values.events.valkey.image }}
+          image: {{ include "aviary.image" (list $ "valkey" .Values.events.valkey.image) }}
           # Keeps the events in memory only: the Supervisors take the events of
           # running turns from their runners again if the log loses them.
           args: ["--requirepass", {{ include "aviary.valkeyPassword" . | quote }}, "--save", "", "--appendonly", "no"]

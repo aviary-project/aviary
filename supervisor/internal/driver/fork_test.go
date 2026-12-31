@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -60,11 +61,13 @@ func (i *installation) forks(of *store.Session) int {
 	return len(sessions)
 }
 
-// expire has what unfinished forks were made with removed, as after leftover.
-func (i *installation) expire(d *Driver) {
+// expire has what unfinished forks were made with removed, as after leftover, and waits until
+// that many tags are left: the driver, which runs, may have taken it up a moment before.
+func (i *installation) expire(d *Driver, tags int) {
 	i.t.Helper()
 	storetest.Exec(i.t, i.database, "update session_cleanup set retry_at = now()")
 	d.cleanSessions(ctx, nil)
+	i.eventually(fmt.Sprintf("the number of tags is %d", tags), func() bool { return len(i.service.Tags()) == tags })
 }
 
 var fileNamed = regexp.MustCompile(FilePath + "([0-9a-f-]{36})")
@@ -133,9 +136,9 @@ func TestFork(t *testing.T) {
 
 	cleaned := func(when string, tags int) {
 		t.Helper()
-		i.expire(d)
-		if got := i.service.Tags(); len(got) != tags || i.service.UID(fork) != forked.SandboxUID {
-			t.Errorf("%s: the tags are %v, want %d, and the fork's sandbox %q", when, got, tags, i.service.UID(fork))
+		i.expire(d, tags)
+		if i.service.UID(fork) != forked.SandboxUID {
+			t.Errorf("%s: the fork's sandbox is %q, want %q", when, i.service.UID(fork), forked.SandboxUID)
 		}
 	}
 	cleaned("before it woke", 1)
@@ -207,7 +210,7 @@ func TestForkOfAFork(t *testing.T) {
 	if _, err := d.EndSession(ctx, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	i.expire(d)
+	i.expire(d, 1)
 	if got := i.service.Tags(); !slices.Equal(got, []string{sandboxOf(second.ID)}) || i.service.UID(sandboxOf(first.ID)) != "" {
 		t.Fatalf("the tags are %v, want that of the second fork alone", got)
 	}
@@ -220,9 +223,9 @@ func TestForkOfAFork(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	i.expire(d)
-	if got := i.service.Made(); len(i.service.Tags()) != 0 || len(got) != 1 {
-		t.Errorf("the tags %v and the sandboxes %v are left", i.service.Tags(), got)
+	i.expire(d, 0)
+	if got := i.service.Made(); len(got) != 1 {
+		t.Errorf("the sandboxes %v are left", got)
 	}
 }
 
@@ -267,9 +270,9 @@ func TestForkCutShort(t *testing.T) {
 				storetest.Exec(t, i.database, "update sessions set sandbox_reserved_until = null")
 			}
 			i.goesOn(i.send(d, session, "two"), name)
-			i.expire(d)
-			if left := i.service.Made(); len(i.service.Tags()) != 0 || len(left) != 1 {
-				t.Errorf("the tags %v and the sandboxes %v are left", i.service.Tags(), left)
+			i.expire(d, 0)
+			if left := i.service.Made(); len(left) != 1 {
+				t.Errorf("the sandboxes %v are left", left)
 			}
 			if after := i.filesOf(session.ID); len(after) != 1 || after[0].ID != before[0].ID {
 				t.Errorf("the session names the files %+v, want %+v", after, before)

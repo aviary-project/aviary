@@ -38,6 +38,9 @@ func Execute() int {
 	return 0
 }
 
+// version is the release that the command is of, which the build of one sets.
+var version = "dev"
+
 // options are the flags that every command takes.
 type options struct {
 	server    string
@@ -101,8 +104,9 @@ func (o *options) namedSpace() string { return cmp.Or(o.space, os.Getenv("AVIARY
 func root() *cobra.Command {
 	o := &options{}
 	command := &cobra.Command{
-		Use:   "aviary",
-		Short: "Register the agents of an Aviary installation, and talk to them",
+		Use:     "aviary",
+		Version: version,
+		Short:   "Register the agents of an Aviary installation, and talk to them",
 		Long: `aviary registers the model providers, MCP servers, sandboxes and agents of an
 Aviary installation, lists their sessions and talks to the agents.
 

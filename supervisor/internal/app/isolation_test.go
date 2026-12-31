@@ -259,11 +259,9 @@ func TestReadDuringSubscriptions(t *testing.T) {
 	s.subscribe(alice, "/a2a"+agent+"/tasks/"+string(watched.ID)+":subscribe", 35)
 	var waiting []func() *a2a.Task
 	var runners []*runnertest.Turn
+	// One after another, since each takes one of a person's 32 places at work until it waits.
 	for range 40 {
-		done := sending(t, remote, saying("", "work"))
-		waiting = append(waiting, done)
-	}
-	for range waiting {
+		waiting = append(waiting, sending(t, remote, saying("", "work")))
 		runner := i.service.Turn(t)
 		runner.Tell("started", started)
 		runners = append(runners, runner)

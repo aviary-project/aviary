@@ -17,7 +17,7 @@ metadata:
     {{- include "aviary.pool" . | fromJson | toYaml | nindent 4 }}
 spec:
   replicas: {{ .Values.workers.replicas }}
-  workerImage: {{ .Values.workers.image }}
+  workerImage: {{ include "substrate.image" (list $ "ateworker-gvisor") }}
   sandboxClasses:
     - name: gvisor
   template:

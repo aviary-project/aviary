@@ -39,8 +39,7 @@ Each key or header value is stored in one of three ways:
 
 - **A secret**, encrypted with the installation's
   [key](../operate/installation.md#encryption-keys). The API never shows it
-  again. `--api-key-file` and `--header-file` send secrets. The API takes
-  secrets only if the installation has an encryption key.
+  again. `--api-key-file` and `--header-file` send secrets.
 - **Plain text**, which the API shows to anyone who can read the provider.
   Use it only for values that are not secret.
 - **A key of a [secret store](../operate/spaces.md#secret-stores)** of the
@@ -73,10 +72,24 @@ from the next request.
 
 ## A model on the local machine
 
-The local cluster of the [quick start](../start/quick-start.md) reaches the
-machine it runs on at `localhost`, so a model server there is registered at
-its usual address, such as `http://localhost:11434/v1`. Other installations
-need [`egress.localhost`](../operate/egress.md#localhost) for this.
+The sandboxes of a kind cluster reach a model server on your machine once Aviary
+has the address that Docker gives containers for it. `helm list --namespace aviary-system`
+shows the version that you have, without which Helm would install the latest one:
+
+```bash
+address=$(docker run --rm --add-host host:host-gateway alpine getent ahostsv4 host | awk 'NR == 1 { print $1 }')
+helm upgrade aviary oci://ghcr.io/aviary-project/charts/aviary --version <version> \
+  --namespace aviary-system --reuse-values --set egress.localhost=$address --wait
+```
+
+Then register the server at its usual address:
+
+```bash
+aviary providers create local --url http://localhost:11434/v1
+```
+
+On Linux without Docker Desktop, the server has to listen on all addresses of the
+machine, and not only on `127.0.0.1`.
 
 ## Delete a provider
 

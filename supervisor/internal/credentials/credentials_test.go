@@ -118,9 +118,6 @@ func TestOpen(t *testing.T) {
 			t.Errorf("a value %s = %q, %v, want %q or an error with %q", test.what, value, err, test.want, test.why)
 		}
 	}
-	if _, err := credentials.New(nil, of, cluster(), nil).Open(ctx, team, secrettest.Sealed(t, keys, "b", "here"), "here"); err == nil {
-		t.Error("opened a sealed value without an encryption key")
-	}
 }
 
 // What was read is used for a while, and a change shows once that is over. A

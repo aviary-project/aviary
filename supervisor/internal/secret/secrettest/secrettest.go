@@ -2,8 +2,6 @@
 package secrettest
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,11 +15,7 @@ import (
 func Keys(t testing.TB) *secret.Keys {
 	t.Helper()
 	dir := t.TempDir()
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "k1"), []byte(base64.StdEncoding.EncodeToString(key)), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "k1"), []byte(secret.NewKey()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	keys, err := secret.Load(dir, "k1")

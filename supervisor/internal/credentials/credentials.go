@@ -65,9 +65,8 @@ type Opener struct {
 	strictly bool
 }
 
-// New returns an opener. keys are the installation's, or nil if it has none.
-// cluster has the Kubernetes Secrets, and reach sends the requests to the secret
-// stores.
+// New returns an opener. keys are the installation's encryption keys, cluster has the
+// Kubernetes Secrets, and reach sends the requests to the secret stores.
 func New(keys *secret.Keys, stores Stores, cluster dynamic.Interface, reach *http.Client) *Opener {
 	return &Opener{keys: keys, stores: stores, cluster: cluster, reach: reach, reads: &singleflight.Group{}, known: ttlcache.New(
 		ttlcache.WithTTL[string, reading](unused),
@@ -114,8 +113,6 @@ func (o *Opener) Open(ctx context.Context, space store.Space, value store.Creden
 		return o.value(ctx, at, "the Secret "+value.Secret.Name, value.Secret.Key)
 	case len(value.Sealed) == 0:
 		return value.Plain, nil
-	case o.keys == nil:
-		return "", errors.New("a value is sealed, and the installation has no encryption key")
 	}
 	return o.keys.Open(value.Sealed, place)
 }

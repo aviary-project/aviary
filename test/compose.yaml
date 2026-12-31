@@ -8,8 +8,10 @@ services:
     tmpfs:
       - /var/lib/postgresql
     # Each test has its own database and the tests run in parallel, which
-    # takes more connections than the default allows.
-    command: ["postgres", "-c", "max_connections=500"]
+    # takes more connections than the default allows. PostgreSQL gathers no
+    # statistics on its own: its plans would change while a test counts what
+    # they read.
+    command: ["postgres", "-c", "max_connections=500", "-c", "autovacuum=off"]
     healthcheck:
       # Over TCP: while the image initializes the database, the server
       # listens only on its Unix socket, and is then restarted.

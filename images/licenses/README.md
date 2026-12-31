@@ -8,7 +8,8 @@ A dependency has to be under Apache-2.0, MIT, BSD, ISC, MPL-2.0 or Zlib, by the 
 comes with. The build fails if it is not, or if there is no text. If Aviary may have the
 package all the same, put its license into a directory of its name here. The list for what
 is bundled into the app is in `app/vite.config.ts`. The packages of the Linux distributions
-in the images are under more licenses, the GPL among them, and are not checked.
+in the images are under more licenses, the GPL among them, and are not checked: their
+sources are in an image of their own, `images/sources`.
 
 These are the licenses of packages that come without them, each as it is in the project's
 source at the version that Aviary uses:

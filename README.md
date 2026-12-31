@@ -21,7 +21,7 @@ its files for the next message.
 
 > **Status:** Aviary is at an early stage and has only run on a local
 > cluster. See the
-> [limitations](docs/src/content/docs/start/overview.md#limitations).
+> [limitations](https://aviary-project.dev/start/overview/#limitations).
 
 ## How it works
 
@@ -32,7 +32,7 @@ its files for the next message.
 1. **Describe an agent.** Register your model providers and MCP servers,
    and describe the agent: a sandbox, a model, its instructions and its MCP
    servers. It gets an address and an
-   [Agent Card](docs/src/content/docs/reference/api/a2a.md).
+   [Agent Card](https://aviary-project.dev/reference/api/a2a/).
 2. **Call it.** The `aviary` command talks to the agent over A2A, and so can
    anything else that speaks the protocol: your own clients, other agents
    and AI gateways.
@@ -41,7 +41,7 @@ its files for the next message.
    the harness in gVisor and keeps the session's files. It sleeps when the
    session goes quiet, and the next message wakes it.
 
-[How it works](docs/src/content/docs/start/how-it-works.md) shows the parts
+[How it works](https://aviary-project.dev/start/how-it-works/) shows the parts
 behind this, and follows a message from a client to the sandbox and back.
 
 ## Why Aviary
@@ -63,70 +63,56 @@ behind this, and follows a message from a client to the sandbox and back.
 - **A person in the loop.** When a harness asks a person for permission,
   the turn waits for the answer while its sandbox sleeps.
 - **Spaces and sign-in.** Agents, sandboxes, providers and MCP servers live in
-  [spaces](docs/src/content/docs/operate/spaces.md). Callers
-  [sign in](docs/src/content/docs/operate/sign-in.md) with your identity
+  [spaces](https://aviary-project.dev/operate/spaces/). Callers
+  [sign in](https://aviary-project.dev/operate/sign-in/) with your identity
   provider's tokens, whose groups give them roles in spaces, and each turn
   runs as the person who sent it.
 - **Declared or by hand.** Register agents over the API, or
-  [declare](docs/src/content/docs/operate/spaces.md#declaring-a-space) a
+  [declare](https://aviary-project.dev/operate/spaces/#declaring-a-space) a
   space with all that it holds as Kubernetes resources, which take effect
   without a restart.
 - **A platform to build on.** Install it, and connect your own applications
   to its API: they call the agents over A2A, and give your users what they
   need around them. See
-  [Building on the core](docs/src/content/docs/operate/building-on-the-core.md).
+  [Building on the core](https://aviary-project.dev/operate/building-on-the-core/).
 
 ## Quick start
 
+With Docker, [kind](https://kind.sigs.k8s.io) 0.33 or later, `kubectl` and Helm 4:
+
 ```sh
-make cluster-up images deploy cli
-.out/aviary providers create models --url https://api.openai.com/v1 --api-key-file ~/openai.key
-.out/aviary agents create helper --sandbox codex --provider models --model gpt-5.2
-.out/aviary chat helper
+kind create cluster
+helm install aviary oci://ghcr.io/aviary-project/charts/aviary \
+  --namespace aviary-system --create-namespace --wait --timeout 10m
 ```
 
-`make` creates a kind cluster on your machine, builds the images, installs
-Aviary with Agent Substrate, and builds the `aviary` command. The
-[quick start](docs/src/content/docs/start/quick-start.md) lists the tools
-your machine needs and walks through each step. Your applications call the
-agent over A2A, with any A2A SDK: see
-[Call it](docs/src/content/docs/use/agents.md#call-it).
+Then, with the `aviary` command of the
+[latest release](https://github.com/aviary-project/aviary/releases/latest):
+
+```sh
+aviary spaces create default
+aviary providers create models --url https://api.openai.com/v1 --api-key-file ~/openai.key
+aviary agents create helper --sandbox codex --provider models --model gpt-5.2
+aviary chat helper
+```
+
+The [quick start](https://aviary-project.dev/start/quick-start/) lists what your
+machine needs, walks through each step and opens the web app. Your applications
+call the agent over A2A, with any A2A SDK: see
+[Call it](https://aviary-project.dev/use/agents/#call-it). To build Aviary from
+source, see [Contributing](CONTRIBUTING.md).
 
 ## Documentation
 
-- **Start here:**
-  [What is Aviary](docs/src/content/docs/start/overview.md) ·
-  [Quick start](docs/src/content/docs/start/quick-start.md) ·
-  [How it works](docs/src/content/docs/start/how-it-works.md)
-- **Use:**
-  [Model providers](docs/src/content/docs/use/model-providers.md) ·
-  [MCP servers](docs/src/content/docs/use/mcp-servers.md) ·
-  [Agents](docs/src/content/docs/use/agents.md) ·
-  [Conversations](docs/src/content/docs/use/conversations.md) ·
-  [Approvals](docs/src/content/docs/use/approvals.md)
-- **Operate:**
-  [Installation](docs/src/content/docs/operate/installation.md) ·
-  [Sign-in](docs/src/content/docs/operate/sign-in.md) ·
-  [Spaces](docs/src/content/docs/operate/spaces.md) ·
-  [Network and egress](docs/src/content/docs/operate/egress.md) ·
-  [Storage](docs/src/content/docs/operate/storage.md) ·
-  [Harness images](docs/src/content/docs/operate/harness-images.md) ·
-  [Building on the core](docs/src/content/docs/operate/building-on-the-core.md)
-- **Contribute:**
-  [Contributing](CONTRIBUTING.md) ·
-  [Development environment](docs/src/content/docs/contribute/development.md) ·
-  [Testing](docs/src/content/docs/contribute/testing.md)
-- **Reference:**
-  [API](docs/src/content/docs/reference/api/overview.md) ·
-  [A2A](docs/src/content/docs/reference/api/a2a.md) ·
-  [CLI](docs/src/content/docs/reference/cli.md) ·
-  [Configuration](docs/src/content/docs/reference/configuration.md) ·
-  [Metrics](docs/src/content/docs/reference/metrics.md)
-
-The pages are in [`docs/`](docs); `make docs-dev` serves them as a site at
-http://localhost:4321.
+[aviary-project.dev](https://aviary-project.dev) has the documentation of the
+latest version: how to [use](https://aviary-project.dev/use/agents/) Aviary, how
+to [operate](https://aviary-project.dev/operate/installation/) it, and the
+[reference](https://aviary-project.dev/reference/api/overview/) of its API,
+command and chart. That of the branch `main` is in [`docs/`](docs).
 
 ## License
 
 [Apache License 2.0](LICENSE). The images have the licenses of what is in them in
-`/licenses`, and the archives of the CLI in `licenses/`.
+`/licenses`, and the archives of the CLI in `licenses/`. The source code of the
+packages of Debian and Alpine in the images is in the image `aviary-sources` of
+the same version.

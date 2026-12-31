@@ -11,6 +11,10 @@ make docs-dev   # serve the site from its source at http://localhost:4321
 make docs       # build the site into docs/dist
 ```
 
+https://aviary-project.dev has the pages of the latest version. A change on
+`main` gets there with the next version, or as a
+[correction](./releasing.md#patch-a-version).
+
 ## Pages
 
 A page is a file under `docs/src/content/docs`, served at the file's path
@@ -74,9 +78,10 @@ dark colors and follows the page's theme.
 
 ## Checks
 
-`make test-docs` builds the site, which checks the links. It also compares
-the requests and the metrics that the reference names with the Supervisor's,
-so a new request or metric fails it until a page has it.
+`make test-docs` builds the site, which checks the links. It also checks that
+the pages exist to which the README leads, and compares the requests and the
+metrics that the reference names with the Supervisor's, so a new request or
+metric fails it until a page has it.
 
 `make lint` checks the formatting of the site's configuration and styles;
 `npm run format` in `docs/` fixes it. The pages are not formatted by a tool,

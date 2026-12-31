@@ -40,6 +40,13 @@ type Keys struct {
 	ciphers      map[string]cipher.AEAD
 }
 
+// NewKey returns a random key, as a file of a directory of keys has it.
+func NewKey() string {
+	key := make([]byte, keySize)
+	rand.Read(key)
+	return base64.StdEncoding.EncodeToString(key)
+}
+
 // Load reads the keys in dir. current names the key that seals new secrets.
 func Load(dir, current string) (*Keys, error) {
 	k := &Keys{dir: dir, current: current}

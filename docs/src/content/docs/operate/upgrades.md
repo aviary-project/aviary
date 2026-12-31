@@ -7,26 +7,28 @@ An upgrade keeps your agents, conversations and files. A patch version, such
 as 0.1.1, has only fixes. A minor version, such as 0.2.0, can also change the
 API, the chart's values, the database and the release of Agent Substrate.
 
-Run builds of `main` in an installation of their own. A release may not be able
-to use their database.
+Run release candidates and builds of `main` in an installation of their own. A
+version may not be able to use their database.
 
 ## Upgrade
 
 Before you upgrade to another minor version:
 
-1. Back up the database and the object storage.
+1. Back up the database, the object storage and the
+   [encryption keys](./installation.md#encryption-keys).
 2. Apply Substrate's CRDs from the new chart, since Helm installs them only the
    first time:
 
    ```bash
-   helm show crds .out/aviary-0.2.0.tgz |
+   helm show crds oci://ghcr.io/aviary-project/charts/aviary --version 0.2.0 |
      kubectl apply --server-side --force-conflicts --filename -
    ```
 
 3. Remove the values that the chart no longer has. Helm refuses them.
 
 Then run `helm upgrade` with the new chart, as for the
-[installation](./installation.md#the-chart).
+[installation](./installation.md#the-chart), and apply the manifest of the new
+[app](./installation.md#the-app).
 
 The new pods migrate the database before their Supervisors start, while the
 earlier Supervisors go on. If a migration fails, the new pods do not start, and

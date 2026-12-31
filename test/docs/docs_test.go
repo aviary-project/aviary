@@ -1,6 +1,7 @@
 // Package docs tests that the documentation's reference names exactly the
-// Supervisor's API requests and metrics. `make test-docs` runs it in a
-// checkout, which has both the pages and the code.
+// Supervisor's API requests and metrics, and that what leads to the site leads
+// to its pages. `make test-docs` runs it in a checkout, which has both the pages
+// and the code, after it has built the site.
 package docs
 
 import (
@@ -59,6 +60,31 @@ func same(t *testing.T, kind string, code, pages []string) {
 	for _, name := range pages {
 		if !slices.Contains(code, name) {
 			t.Errorf("the reference has the %s %s, and the Supervisor does not", kind, name)
+		}
+	}
+}
+
+// The build of the site checks only the links between its pages. The README leads there
+// from outside, and an A2A extension is named by the address of its page.
+func TestSite(t *testing.T) {
+	address := regexp.MustCompile(`https://aviary-project\.dev/([a-z0-9/-]+(?:#[a-z0-9-]+)?)`)
+	links := found(t, filepath.Join(supervisor, "api"), ".go", address)
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	led := address.FindAllStringSubmatch(string(readme), -1)
+	if len(links) == 0 || len(led) == 0 {
+		t.Fatalf("found %d addresses of extensions, and %d in the README", len(links), len(led))
+	}
+	for _, link := range led {
+		links = append(links, link[1])
+	}
+	for _, link := range links {
+		path, heading, _ := strings.Cut(link, "#")
+		page, err := os.ReadFile(filepath.Join("../../docs/dist", path, "index.html"))
+		if err != nil || heading != "" && !strings.Contains(string(page), `id="`+heading+`"`) {
+			t.Errorf("the site has no %s: %v", link, err)
 		}
 	}
 }

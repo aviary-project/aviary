@@ -3,23 +3,50 @@ title: Installation
 description: What a cluster needs to run Aviary, and how to install its Helm chart with Agent Substrate.
 ---
 
-Aviary is installed with one Helm chart, `deploy/charts/aviary`, which also
-installs [Agent Substrate](https://github.com/agent-substrate/substrate)
-release v1.0.1. The [quick start](../start/quick-start.md) installs it in a
-local cluster with `make`; this page describes what the chart needs in a
-cluster of your own. Aviary has been tested only on a local cluster: see
+Aviary is installed with one Helm chart, which also installs
+[Agent Substrate](https://github.com/agent-substrate/substrate) release v1.0.1.
+The [quick start](../start/quick-start.md) installs it without any value in a
+cluster on your machine; this page describes what the chart needs in a cluster
+of your own. Aviary has been tested only on a local cluster: see
 [Limitations](../start/overview.md#limitations).
+
+## What the cluster needs
+
+- **Kubernetes 1.37 or later**, for its pod certificates and cluster trust
+  bundles. Substrate issues certificates to its components and the Supervisors
+  as the former, and publishes its authorities as the latter.
+- **Room.** Without values, the pods request about 3 CPUs and 3 GiB of memory,
+  and their volumes 40 GiB of the default storage class.
+- **Trusted nodes.** `atelet` runs as root on every node, and the workers run
+  the sandboxes in gVisor as root with added capabilities.
+- **Memory pressure (PSI)** in the kernel of the workers' nodes, so that a
+  sandbox that runs out of memory
+  [ends without its neighbors](./troubleshooting.md#turns-fail-with-out_of_memory).
+- **Network policies** that the cluster's network plugin enforces: the
+  chart and Substrate restrict what reaches their parts with them.
+- **The service account token issuer**, in `substrate.kubernetesIssuer`.
+  Substrate's API checks the Supervisors' tokens against it. On EKS, it is
+  the cluster's OpenID Connect issuer.
+- **The gVisor releases.** `atelet` downloads them from the public bucket
+  `gs://gvisor`, or from the object storage: see
+  [Mirrors](./mirrors.md#the-releases-of-gvisor).
 
 ## The chart
 
-`make chart` packages the chart as `.out/aviary-<version>.tgz`. It builds
-part of the chart from the Substrate release's manifests, which it
-downloads and checks against a pinned checksum: Substrate's control plane,
-its CRDs and its database setup script. Install the package with your values:
+With Helm 4, install a [version](https://github.com/aviary-project/aviary/releases)
+with your values:
 
 ```bash
-helm upgrade --install aviary .out/aviary-0.1.0.tgz --namespace aviary-system --create-namespace \
-  --values my-values.yaml --wait --timeout 10m
+helm upgrade --install aviary oci://ghcr.io/aviary-project/charts/aviary --version <version> \
+  --namespace aviary-system --create-namespace --values my-values.yaml --wait --timeout 10m
+```
+
+To check first that GitHub made the version from Aviary's repository, use the
+[GitHub CLI](https://cli.github.com). The chart names its images by digest, so
+this holds for them too:
+
+```bash
+gh attestation verify oci://ghcr.io/aviary-project/charts/aviary:<version> --repo aviary-project/aviary
 ```
 
 The chart installs Substrate's control plane in `ate-system`, the workers in
@@ -31,8 +58,8 @@ before applying any must skip that check for the resources that use them.
 The chart refuses unknown values, so a misspelled key does not go
 unnoticed. [Configuration](../reference/configuration.md) lists them all.
 
-An installation begins without a [space](./spaces.md) for agents. Create one,
-or declare it:
+An installation begins without a [space](./spaces.md) for agents. Declare one, or
+create it with the [`aviary` command](../reference/cli.md):
 
 ```bash
 aviary spaces create default
@@ -53,35 +80,13 @@ aviary spaces create default
 The chart's PostgreSQL and Valkey are for evaluation: they use fixed
 passwords, guarded only by network policies. Use your own for anything else.
 
-## What the cluster needs
-
-- **Kubernetes with pod certificates and cluster trust bundles.** Substrate
-  issues certificates to its components and the Supervisors as pod
-  certificates, and publishes its authorities as cluster trust bundles. The
-  local cluster turns on the feature gates `ClusterTrustBundle`,
-  `ClusterTrustBundleProjection` and `PodCertificateRequest`.
-- **Trusted nodes.** `atelet` runs as root on every node, and the workers run
-  the sandboxes in gVisor as root with added capabilities.
-- **Memory pressure (PSI)** in the kernel of the workers' nodes, so that a
-  sandbox that runs out of memory
-  [ends without its neighbors](./troubleshooting.md#turns-fail-with-out_of_memory).
-- **Network policies** that the cluster's network plugin enforces: the
-  chart and Substrate restrict what reaches their parts with them.
-- **The service account token issuer**, in `substrate.kubernetesIssuer`.
-  Substrate's API checks the Supervisors' tokens against it. On EKS, it is
-  the cluster's OpenID Connect issuer.
-- **The gVisor releases.** `atelet` downloads them from the public bucket
-  `gs://gvisor`, or from the object storage: see
-  [Mirrors](./mirrors.md#the-releases-of-gvisor).
-
 ## Values to start from
 
 A values file for an installation that uses its own database, event log and
-bucket, signs callers in, and keeps secrets encrypted:
+bucket, and signs callers in:
 
 ```yaml
 supervisor:
-  image: registry.example.com/aviary-supervisor:0.1.0
   replicas: 2
   url: https://aviary.example.com
 database:
@@ -97,9 +102,6 @@ substrate:
   kubernetesIssuer: https://oidc.eks.eu-west-1.amazonaws.com/id/EXAMPLE
   serviceAccountAnnotations:
     eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/aviary-snapshots
-encryption:
-  secret: aviary-encryption
-  key: k1
 auth:
   issuers:
     - url: https://idp.example.com/realms/company
@@ -111,20 +113,16 @@ egress:
     - https://registry.npmjs.org
     - https://pypi.org
     - https://files.pythonhosted.org
-sandbox:
-  builtins:
-    codex:
-      image: registry.example.com/aviary-harness-codex@sha256:…
-runner:
-  image: registry.example.com/aviary-runner@sha256:…
 workers:
   replicas: 4
+  resources:
+    requests: {cpu: "8", memory: 16Gi}
 ```
 
-The sections below describe each part: the Secrets that it names, the
-database, the event log and the bucket, the encryption key and the images.
-[Sign-in](./sign-in.md) and [Network and egress](./egress.md) describe
-`auth` and `egress`.
+The sections below describe the database, the event log and the bucket, with
+the Secrets that it names. [Sign-in](./sign-in.md) and
+[Network and egress](./egress.md) describe `auth` and `egress`, and
+[Capacity](./capacity.md#workers-and-sandboxes) the workers.
 
 ## Your own database
 
@@ -178,44 +176,24 @@ which `substrate.serviceAccountAnnotations` can give a role. See
 
 ## Encryption keys
 
-The API accepts [secrets](../reference/api/registry.md#values), such as
-provider keys, only if the installation has an encryption key. The keys are
-the entries of a Secret in the release's namespace, each 32 random bytes in
-base64:
-
-```bash
-kubectl create secret generic aviary-encryption --namespace aviary-system \
-  --from-literal=k1="$(openssl rand -base64 32)"
-```
-
-```yaml
-encryption:
-  secret: aviary-encryption
-  key: k1
-```
+The [secrets](../reference/api/registry.md#values) that the API takes, such as
+provider keys, are stored encrypted. The chart creates the Secret
+`aviary-encryption` in the release's namespace with a random key in the entry
+`k1`, unless it exists. **Back it up with the database: without it, the stored
+secrets cannot be read.** Before you install the chart with a database that has
+been in use, put the Secret back. To use a Secret of yours, name it in
+`encryption.secret`. Each of its entries is a key, 32 random bytes in base64, as
+`openssl rand -base64 32` makes one.
 
 `encryption.key` names the entry that encrypts new secrets. To rotate, add an
 entry, wait about a minute for the Supervisors to see it, and name it in
 `encryption.key`. Keep the old entries: secrets encrypted with them open only
-with them. Back up the Secret with the database: without it, the stored
-secrets cannot be read.
+with them.
 
 ## Images
 
-`make build` builds the images of this repository. Push them to a registry
-that your cluster pulls from, and name them in your values, each harness and
-the runner by digest:
-
-```yaml
-supervisor:
-  image: registry.example.com/aviary-supervisor:0.1.0
-sandbox:
-  builtins:
-    codex:
-      image: registry.example.com/aviary-harness-codex@sha256:…
-runner:
-  image: registry.example.com/aviary-runner@sha256:…
-```
+The images are for amd64 and arm64, and come from `ghcr.io` and `docker.io`. If
+your cluster does not reach these, see [Mirrors](./mirrors.md#the-images-of-the-chart).
 
 Substrate pulls sandbox images itself over HTTPS, from a registry that it
 reaches without credentials, or with the kubelet image credential provider that
@@ -223,8 +201,21 @@ reaches without credentials, or with the kubelet image credential provider that
 defines a sandbox in a space can run every image that the provider can pull:
 name the registries for spaces to use in
 [`sandbox.registries`](../reference/configuration.md#sandboxes). To run another
-harness, see [Harness images](./harness-images.md). If your network does not
-reach the public registries, see [Mirrors](./mirrors.md).
+harness, see [Harness images](./harness-images.md).
+
+## The app
+
+The app is a web UI for agents and conversations. Install that of the chart's
+version:
+
+```bash
+kubectl apply --filename https://github.com/aviary-project/aviary/releases/download/v<version>/aviary-app.yaml
+```
+
+The Service `aviary-app` in `aviary-system` serves it, and passes requests under
+`/v1` and `/a2a` on to the API, so exposing it is enough for people and for
+clients of the API. People [sign in](./sign-in.md#the-app) to it, or give it a
+key.
 
 ## Reaching the API
 
@@ -238,3 +229,35 @@ you open the API to others, have them [sign in](./sign-in.md) with your identity
 provider, or put something in front of it that authenticates them, such as an
 API gateway that adds the key. Set `supervisor.url` to the address at which
 clients reach the API, which the agents' cards name.
+
+## Remove Aviary
+
+Remove the workers first, and wait until they are gone. They store what their
+sandboxes have, for which they need the rest of the installation. Then remove that,
+and the [app](#the-app) with `kubectl delete` and its manifest:
+
+```bash
+kubectl --namespace aviary-runtime delete workerpools.ate.dev --all
+kubectl --namespace aviary-runtime wait pods --all --for delete --timeout 10m
+kubectl delete sandboxconfigs.ate.dev --all
+helm uninstall aviary --namespace aviary-system --wait
+```
+
+The volumes, the Secrets with the keys and the definitions of the resources stay.
+With them, another installation in the namespace goes on where this one stopped.
+To delete these too, with all conversations, begin with the
+[declared spaces](./spaces.md#deleting-a-space), and end with:
+
+```bash
+kubectl delete namespace aviary-system
+kubectl get crds --output name | grep -E '\.(aviary-project|ate)\.dev$' | xargs kubectl delete
+```
+
+If `helm uninstall` came first, the workers wait for an hour, and the SandboxConfig
+stays. This ends that, but loses what the sandboxes had not stored:
+
+```bash
+kubectl --namespace aviary-runtime delete pods --all --force
+kubectl label namespace aviary-runtime removed=true  # Kubernetes then looks at it again.
+kubectl patch sandboxconfigs.ate.dev gvisor-default --type merge --patch '{"metadata": {"finalizers": null}}'
+```

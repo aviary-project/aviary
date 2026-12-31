@@ -23,14 +23,25 @@ ignores, with `NAME=value` lines without quotes.
 
 Most images are pulled by digests that the repository pins, so a mirror must
 serve its registry's images unchanged. rustup takes the Rust toolchain from
-the server in its own variable, `RUSTUP_DIST_SERVER`.
+the server in its own variable, `RUSTUP_DIST_SERVER`. `make release` also gets
+the sources of the packages in the images, from `snapshot.debian.org`,
+`github.com` and `distfiles.alpinelinux.org`.
 
-Substrate pulls the images of a sandbox itself, without the nodes' mirrors,
-so the local cluster keeps the harness images and the runner image in a
-registry of its own. In a cluster of your own, `substrate.images.registry`
-names a mirror of Substrate's images, and
-[Images](./installation.md#images) lists every image that the chart's values
-name.
+## The images of the chart
+
+In a cluster of your own, name the mirrors in the chart's values. They must have the
+images at the same paths, and unchanged:
+
+```yaml
+mirrors:
+  docker.io: mirror.example.com/docker-hub
+  ghcr.io: mirror.example.com/ghcr
+```
+
+`files/images.yaml` in the chart's package lists the images. Name the mirrors
+even if containerd on your nodes has them: Substrate pulls the images of the
+sandboxes itself. The manifest of the [app](./installation.md#the-app) names its
+image, so change it there.
 
 ## The releases of gVisor
 

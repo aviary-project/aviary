@@ -1,12 +1,14 @@
 ARG DOCKER_IO=docker.io
 
-FROM ${DOCKER_IO}/library/node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS build
+FROM --platform=$BUILDPLATFORM ${DOCKER_IO}/library/node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS build
 ARG NPM_CONFIG_REGISTRY
 WORKDIR /src
 COPY app/package.json app/package-lock.json app/.npmrc ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY app .
 RUN npm run build
+# The SBOM of the image takes the bundled packages from this one. npm makes none without a version.
+RUN npm pkg set version=0.0.0 && npm sbom --omit=dev --sbom-format=spdx > /app.spdx.json
 
 FROM ${DOCKER_IO}/nginx/nginx-unprivileged:1.30.9-alpine-slim@sha256:724b24441f3c0fd23b91bfcdb046038729a8662826745c1ef6e450fea87573c9 AS server
 
@@ -44,3 +46,4 @@ COPY --from=build /src/dist /usr/share/nginx/html
 COPY --from=project LICENSE NOTICE /licenses/
 COPY --from=notices /licenses /licenses
 COPY --from=build /src/dist/licenses.md /licenses/app.md
+COPY --from=build /app.spdx.json /licenses/app.spdx.json
