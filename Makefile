@@ -649,7 +649,7 @@ e2e-logs:
 
 # Has the callers of the installation from e2e-up sign in, until the next
 # e2e-up, and runs the tests of that.
-e2e-signin:
+e2e-signin: $(CHART_SUBSTRATE)
 	$(START_KEYCLOAK)
 	{ $(ENABLE_SIGN_IN); } || { $(MAKE) e2e-logs; exit 1; }
 	$(MAKE) e2e-run
