@@ -29,6 +29,11 @@ variable "SUBSTRATE_DIR" {
   default = ""
 }
 
+# Where the CI keeps the layers of the runner, which takes the longest to build. Empty: nowhere.
+variable "RUNNER_CACHE" {
+  default = ""
+}
+
 # Mirrors of the public registries and of the packages. See docs/src/content/docs/operate/mirrors.md.
 variable "DOCKER_IO" {
   default = "docker.io"
@@ -136,6 +141,8 @@ target "runner" {
   inherits   = ["_runner"]
   context    = "runner"
   dockerfile = "../images/runner/Dockerfile"
+  cache-from = RUNNER_CACHE == "" ? [] : ["type=local,src=${RUNNER_CACHE}"]
+  cache-to   = RUNNER_CACHE == "" ? [] : ["type=local,dest=${RUNNER_CACHE}"]
 }
 
 target "app" {

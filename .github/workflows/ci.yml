@@ -29,7 +29,7 @@ jobs:
           - {name: app, targets: app-image app-test app-test-server}
           - {name: cli-chart-docs, targets: test-cli cli-archive test-mock-llm test-chart test-images test-docs, documentation: true}
           # These also build the image in examples/claude-code, which we may not
-          # publish: push no image from here, and keep no layer in a cache.
+          # publish: push no image from here, and keep none of its layers in a cache.
           - {name: harness, targets: test-harness}
           # A cluster for each harness, since the sandboxes of all of them starve on
           # one machine.
@@ -42,6 +42,7 @@ jobs:
     env:
       GO_TEST_TIMEOUT: 10m
       BUILD_JOBS: 4
+      RUNNER_CACHE: .out/cache/runner
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,7 +54,7 @@ jobs:
       - id: changes
         if: github.event_name == 'pull_request' && !matrix.documentation
         run: |
-          git diff --name-only HEAD^1 | grep -qvE '^docs/|^[^/]*\.md$|^\.github/(ISSUE_TEMPLATE/|pull_request_template\.md)' ||
+          git diff --name-only --no-renames HEAD^1 | grep -qvE '^docs/|^[^/]*\.md$|^\.github/(ISSUE_TEMPLATE/|pull_request_template\.md)' ||
             echo skip=true >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -66,6 +67,14 @@ jobs:
           sudo apt-get update --quiet
           sudo apt-get install --quiet --yes --no-install-recommends bubblewrap
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+      # The image of the runner alone, which takes half of the time of an e2e to compile. Docker
+      # goes by what an image is built from: a file that is missing here costs time, and no more.
+      - name: Get the runner, unless it has changed
+        if: startsWith(matrix.name, 'e2e') || matrix.name == 'harness'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .out/cache/runner
+          key: runner-${{ hashFiles('runner/**', 'images/runner/**', 'images/licenses/**', 'LICENSE', 'NOTICE', 'docker-bake.hcl') }}
       - run: make ${{ matrix.targets }}
         if: steps.changes.outputs.skip != 'true'
       - name: Keep the logs of the cluster

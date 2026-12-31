@@ -149,10 +149,13 @@ func TestSignIn(t *testing.T) {
 		}
 	}
 
-	// An editor and an administrator can both follow carol's work.
-	c := talkAs(t, carol, agent)
+	// An editor and an administrator can both follow carol's work. To carol, there are
+	// no sessions but her own.
+	b, c := talkAs(t, bob, agent), talkAs(t, carol, agent)
 	said := "say " + unique("hers")
-	hers := c.run(said)
+	head := c.send(said)
+	b.run("say hello")
+	hers := c.end(head.ID)
 	sessionsOf := func(token, agent, query string) []string {
 		var listed v1.Sessions
 		if status := requestAs(t, token, "GET", "/v1"+agent+"/sessions"+query, "", &listed); status != http.StatusOK {
@@ -164,14 +167,17 @@ func TestSignIn(t *testing.T) {
 		}
 		return ids
 	}
+	both := []string{b.session, c.session}
+	slices.Sort(both)
 	for _, test := range []struct {
 		user, token, query string
 		want               []string
 	}{
-		{"carol", carol, "", []string{c.session}}, {"bob", bob, "", []string{c.session}}, {"alice", alice, "", []string{c.session}},
-		{"carol", carol, "?mine=true", []string{c.session}}, {"bob", bob, "?mine=true", nil},
+		{"carol", carol, "", []string{c.session}}, {"bob", bob, "", both}, {"alice", alice, "", both},
+		{"carol", carol, "?mine=true", []string{c.session}}, {"bob", bob, "?mine=true", []string{b.session}},
 	} {
-		if listed := sessionsOf(test.token, agent, test.query); !slices.Equal(listed, test.want) {
+		listed := sessionsOf(test.token, agent, test.query)
+		if slices.Sort(listed); !slices.Equal(listed, test.want) {
 			t.Errorf("the sessions that %s lists with %q = %v, want %v", test.user, test.query, listed, test.want)
 		}
 	}
@@ -182,12 +188,6 @@ func TestSignIn(t *testing.T) {
 	}
 	if status := requestAs(t, bob, "DELETE", "/v1/sessions/"+c.session, "", nil); status != http.StatusForbidden {
 		t.Errorf("bob ends the session of carol: status %d, want 403", status)
-	}
-	// To carol, there are no sessions but her own.
-	b := talkAs(t, bob, agent)
-	b.run("say hello")
-	if listed := sessionsOf(carol, agent, ""); !slices.Equal(listed, []string{c.session}) {
-		t.Errorf("carol lists the sessions %v, want hers alone", listed)
 	}
 	if status := requestAs(t, carol, "GET", "/v1/sessions/"+b.session, "", nil); status != http.StatusNotFound {
 		t.Errorf("carol gets the session of bob: status %d, want 404", status)

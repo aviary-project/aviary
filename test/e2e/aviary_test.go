@@ -662,7 +662,8 @@ func stopFirst(t *testing.T, c *conversation, children []v1.Work) {
 func finishSecond(t *testing.T, c *conversation, children []v1.Work, word string) {
 	t.Helper()
 	_, read := toldBy(t, c.session, children[1], 0)
-	execute(t, c.session, false, "touch", "ready")
+	// The command of the first goes on by itself if it had run for long when that was stopped.
+	execute(t, c.session, false, "touch", "ready", "never")
 	eventually(t, soon, "the second subagent did not end", func() bool {
 		ended := subagentsOf(t, c.session, true)
 		return len(ended) == 2 && ended[0].ID == children[1].ID && ended[0].StopReason == "end_turn"
@@ -732,15 +733,30 @@ func resized(t *testing.T) {
 		execute(t, c.session, false, "touch", "seen")
 		return c.end(task.ID)
 	}
+	asleep := func() {
+		t.Helper()
+		eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
+			return sessionOf(t, c.session).Sandbox == "asleep"
+		})
+	}
 	content := unique("content")
 	written := "printf " + content + " > note.txt"
 	runs(written, "1.073741824e+09")
-	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
-		return sessionOf(t, c.session).Sandbox == "asleep"
-	})
+	asleep()
 	redefine(t, name, sandboxOf(image, "2Gi"))
 	if recalled := c.run("recall"); !strings.Contains(recalled.said(), written) {
 		t.Errorf("the session did not recall its turn before it got another size: said %q", recalled.said())
+	}
+	var made v1.SessionSandbox
+	if status := request(t, "GET", "/v1/sessions/"+c.session+"/sandbox", "", &made); status != http.StatusOK || made.Current == nil {
+		t.Fatalf("what the sandbox is made of: status %d, %+v", status, made)
+	}
+	// A sandbox whose snapshot takes more than 30 seconds to store wakes as it was, and has
+	// its new size the next time.
+	if made.Current.Resources.Limits.Memory != "2Gi" {
+		asleep()
+		time.Sleep(2 * time.Minute)
+		c.run("say awake")
 	}
 	if read := runs("cat note.txt", "2.147483648e+09"); !strings.Contains(read.said(), content) {
 		t.Errorf("the session does not have its file with another size: said %q", read.said())
