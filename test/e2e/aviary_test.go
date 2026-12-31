@@ -711,18 +711,23 @@ func resized(t *testing.T) {
 	image := imageOf(t, harnesses[0])
 	name := create(t, "default", "sandboxes", "resized", sandboxOf(image, "1Gi"))
 	agent := agentOf(t, harnesses[0], func(agent *v1.Agent) { agent.Sandbox = name })
-	takes := func(memory string) {
-		t.Helper()
-		_, taken, _ := strings.Cut(metrics(t, "state-metrics"), `aviary_awake_sandbox_memory_bytes{agent="`+path.Base(agent)+`",sandbox="`+name+`",space="default",`)
-		if _, bytes, _ := strings.Cut(taken, "} "); !strings.HasPrefix(bytes, memory+"\n") {
-			t.Errorf("the awake sandbox takes %.40q, want %s bytes", bytes, memory)
-		}
-	}
 	c := talk(t, agent)
+	// runs has the agent run the command once it has seen what the sandbox takes: when the
+	// turn has ended, the sandbox may sleep at once, for another to have its room.
+	runs := func(command, memory string) turn {
+		t.Helper()
+		task := c.send("run until test -e seen; do sleep 0.2; done; rm seen; " + command)
+		eventually(t, patience, "no awake sandbox takes "+memory+" bytes", func() bool {
+			_, taken, _ := strings.Cut(metrics(t, "state-metrics"), `aviary_awake_sandbox_memory_bytes{agent="`+path.Base(agent)+`",sandbox="`+name+`",space="default",`)
+			_, bytes, _ := strings.Cut(taken, "} ")
+			return strings.HasPrefix(bytes, memory+"\n")
+		})
+		execute(t, c.session, false, "touch", "seen")
+		return c.end(task.ID)
+	}
 	content := unique("content")
-	written := "run printf " + content + " > note.txt"
-	c.run(written)
-	takes("1.073741824e+09")
+	written := "printf " + content + " > note.txt"
+	runs(written, "1.073741824e+09")
 	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
 		return sessionOf(t, c.session).Sandbox == "asleep"
 	})
@@ -730,8 +735,7 @@ func resized(t *testing.T) {
 	if recalled := c.run("recall"); !strings.Contains(recalled.said(), written) {
 		t.Errorf("the session did not recall its turn before it got another size: said %q", recalled.said())
 	}
-	takes("2.147483648e+09")
-	if read := c.run("run cat note.txt"); !strings.Contains(read.said(), content) {
+	if read := runs("cat note.txt", "2.147483648e+09"); !strings.Contains(read.said(), content) {
 		t.Errorf("the session does not have its file with another size: said %q", read.said())
 	}
 }
@@ -784,7 +788,8 @@ func restarts(t *testing.T) {
 	if again := ask("POST", "/restart", ""); *again.Current != *is.Current || !again.BootedAt.After(*is.BootedAt) {
 		t.Errorf("restarted once more, the sandbox is %+v since %s, and was %+v since %s", again.Current, again.BootedAt, is.Current, is.BootedAt)
 	}
-	if session := sessionOf(t, c.session); session.Sandbox != "awake" || session.Background != nil {
+	// Booted anew, it may sleep at once, for another to have its room.
+	if session := sessionOf(t, c.session); session.Sandbox == "lost" || session.Background != nil {
 		t.Errorf("after its restart the sandbox is %s, and in the background goes on %+v", session.Sandbox, session.Background)
 	}
 	if ended := workOf(t, c.session, true).Work; works && (len(ended) != 1 || ended[0].StopReason != "restarted") {
@@ -1310,8 +1315,8 @@ func workspace(t *testing.T) {
 	asleep := func() bool { return sessionOf(t, c.session).Sandbox == "asleep" }
 	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", asleep)
 
-	// A listing wakes the sandbox: its directories first, and each kind by
-	// name. A link is as what it names in the workspace, or a link.
+	// A listing wakes the sandbox, whose runner answers: its directories first, and
+	// each kind by name. A link is as what it names in the workspace, or a link.
 	var listed v1.WorkspaceListing
 	status, _, answer := asked(t, "GET", c.session, "", nil)
 	if status != http.StatusOK || json.Unmarshal(answer, &listed) != nil {
@@ -1323,9 +1328,6 @@ func workspace(t *testing.T) {
 	}
 	if want := "src directory, elsewhere symlink, latest file, README.md file"; strings.Join(names, ", ") != want {
 		t.Errorf("the workspace lists %v, want %s", names, want)
-	}
-	if sandbox := sessionOf(t, c.session).Sandbox; sandbox != "awake" {
-		t.Errorf("the sandbox whose workspace was listed is %q, want awake", sandbox)
 	}
 	readme := listed.Entries[len(listed.Entries)-1]
 	if readme.Size == nil || *readme.Size != 9 || readme.Version == "" || time.Since(readme.ModifiedAt) > time.Hour {
