@@ -35,7 +35,7 @@ DATA ?=
 E2E_CLUSTER ?= aviary-e2e
 E2E_OUT := .out/e2e/$(E2E_CLUSTER)
 E2E_KUBECONFIG := $(CURDIR)/$(E2E_OUT)/host.kubeconfig
-E2E := $(filter e2e e2e-up e2e-run e2e-signin e2e-reliability e2e-restore e2e-down,$(MAKECMDGOALS))
+E2E := $(filter e2e e2e-up e2e-run e2e-signin e2e-reliability e2e-logs e2e-restore e2e-down,$(MAKECMDGOALS))
 ifneq ($(E2E),)
 CLUSTER := $(E2E_CLUSTER)
 KIND_CONFIG := hack/kind/e2e-cluster.yaml
@@ -129,7 +129,7 @@ NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^ ]*\/\(nginxinc[^ ]*\).*/\1
 APP_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/app/compose.yaml --project-name aviary-test-app-$(CHECKOUT)
 AMONG_APP_SERVERS := --network aviary-test-app-$(CHECKOUT)_default --env AVIARY_TEST_APP=1 --network-alias api.test
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app app-dev app-lint app-test app-test-server cli chart cluster-up cluster-stop cluster-start cluster-down build images deploy space gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-signin e2e-reliability e2e-restore e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app app-image app-dev app-lint app-test app-test-server cli chart cluster-up cluster-stop cluster-start cluster-down build images deploy space gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-signin e2e-reliability e2e-logs e2e-restore e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -314,8 +314,7 @@ app-test-server:
 # before the app's
 # port was mapped needs make cluster-down cluster-up for it. The image ID
 # annotation restarts the pod when the image changes.
-app:
-	$(BUILD) --file images/app/Dockerfile --tag $(APP_IMAGE) .
+app: app-image
 	kind load docker-image --name $(CLUSTER) $(APP_IMAGE)
 	$(KUBECTL) apply --filename hack/kind/app.yaml
 	image=$$(docker image inspect --format '{{.Id}}' $(APP_IMAGE)) && \
@@ -323,6 +322,10 @@ app:
 		--patch '{"spec": {"template": {"metadata": {"annotations": {"aviary.io/image-id": "'$$image'"}}}}}'
 	$(KUBECTL) --namespace aviary-system rollout status deployment/aviary-app --timeout 120s
 	@echo "The app is at http://localhost:8082"
+
+# Builds only its image.
+app-image:
+	$(BUILD) --file images/app/Dockerfile --tag $(APP_IMAGE) .
 
 # Packages the chart, with Substrate, as .out/aviary-<version>.tgz.
 chart: $(CHART_SUBSTRATE)
@@ -581,7 +584,8 @@ E2E_HARNESSES ?= $(HARNESSES)
 # make e2e-up e2e-run installs a change there and runs the tests again, and
 # make e2e-down deletes the cluster.
 e2e:
-	$(MAKE) e2e-down e2e-up
+	$(MAKE) e2e-down
+	$(MAKE) e2e-up || { $(MAKE) e2e-logs; exit 1; }
 	# Bring up the issuer while the first run still uses anonymous access.
 	$(START_KEYCLOAK)
 	$(MAKE) e2e-run e2e-signin e2e-down
@@ -628,27 +632,26 @@ e2e-run e2e-reliability:
 		--env AVIARY_E2E_API=http://$(CLUSTER)-control-plane:30080 \
 		--env AVIARY_E2E_KEYCLOAK=http://$(CLUSTER)-control-plane:30081 \
 		--env AVIARY_E2E_HARNESSES="$(E2E_HARNESSES)") test -count=1 -timeout 30m -v ./test/e2e/... $(E2E_TESTS) $(TESTS); \
-		status=$$?; [ $$status = 0 ] || { \
-			for part in supervisor state-metrics; do \
-				$(KUBECTL) --namespace aviary-system logs --selector app.kubernetes.io/component=$$part \
-					--all-containers --prefix --tail -1 > $(E2E_OUT)/$$part.log 2>&1; \
-			done; \
-			for part in ate-api-server atenet-router atenet-egress; do \
-				$(KUBECTL) --namespace ate-system logs deployment/$$part --all-containers --prefix --tail -1 \
-					> $(E2E_OUT)/$$part.log 2>&1; \
-			done; \
-			$(KUBECTL) --namespace ate-system logs daemonset/atelet --all-containers --prefix --tail -1 > $(E2E_OUT)/atelet.log 2>&1; \
-			$(KUBECTL) --namespace aviary-runtime logs --selector ate.dev/worker-pool --prefix --tail -1 > $(E2E_OUT)/workers.log 2>&1; \
-			$(KUBECTL) get pods,workerpools.ate.dev --all-namespaces --output wide > $(E2E_OUT)/pods.txt 2>&1; \
-			$(KUBECTL) get events --all-namespaces --sort-by .lastTimestamp > $(E2E_OUT)/events.txt 2>&1; \
-			echo "e2e failed: the cluster $(CLUSTER) is kept, and its logs are in $(E2E_OUT)"; \
-		}; exit $$status
+		status=$$?; [ $$status = 0 ] || $(MAKE) e2e-logs; exit $$status
+
+# Writes the log of each of the installation's pods to $(E2E_OUT), and how the pods and the
+# events are, for as much as was installed.
+e2e-logs:
+	mkdir -p $(E2E_OUT)
+	-$(KUBECTL) get pods,jobs,workerpools.ate.dev --all-namespaces --output wide > $(E2E_OUT)/pods.txt 2>&1
+	-$(KUBECTL) get events --all-namespaces --sort-by .lastTimestamp > $(E2E_OUT)/events.txt 2>&1
+	-for namespace in aviary-system aviary-runtime ate-system podcertificate-controller-system; do \
+		for pod in $$($(KUBECTL) --namespace $$namespace get pods --output name); do \
+			$(KUBECTL) --namespace $$namespace logs $$pod --all-containers --prefix --tail -1 > $(E2E_OUT)/$${pod#pod/}.log 2>&1; \
+		done; \
+	done
+	@echo "e2e failed: the cluster $(CLUSTER) is kept, and its logs are in $(E2E_OUT)"
 
 # Has the callers of the installation from e2e-up sign in, until the next
 # e2e-up, and runs the tests of that.
 e2e-signin:
 	$(START_KEYCLOAK)
-	$(ENABLE_SIGN_IN)
+	{ $(ENABLE_SIGN_IN); } || { $(MAKE) e2e-logs; exit 1; }
 	$(MAKE) e2e-run
 
 # Run the control client in the isolated two-worker cluster from e2e-up.

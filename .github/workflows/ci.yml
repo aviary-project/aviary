@@ -25,7 +25,7 @@ jobs:
           - {name: lint, targets: lint app-lint}
           - {name: supervisor, targets: test-supervisor}
           - {name: runner, targets: test-runner}
-          - {name: app, targets: app-test app-test-server}
+          - {name: app, targets: app-image app-test app-test-server}
           - {name: cli-chart-docs, targets: test-cli test-mock-llm test-chart test-docs}
           # These two also build the image in examples/claude-code, which we may not
           # publish: push no image from here, and keep no layer in a cache.
