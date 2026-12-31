@@ -113,9 +113,6 @@ func TestSessionActivityHandoff(t *testing.T) {
 	session := i.session(store.Agent{})
 	turn := i.send(d, session, "start A and B")
 	given := i.service.Turn(t)
-	if !given.SessionEvents {
-		t.Fatal("Supervisor did not announce support for session events")
-	}
 	given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
 	opening := next(1, func(c sessionCommand) bool { return c.After == 0 })
 	if opening.Writer.SessionID != session.ID || opening.Writer.StreamID != pos.ID || opening.Writer.ControlSeq != 1 {

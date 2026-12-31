@@ -11,7 +11,7 @@ use agent_client_protocol::v1::schema::{
     SelectedPermissionOutcome, SessionId, StateUpdate, SubagentUpdate, Usage,
 };
 use agent_client_protocol::v2::schema::{StopReason, TerminalId};
-use futures::future::{AbortHandle, AbortRegistration};
+use futures::future::AbortHandle;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -39,6 +39,9 @@ struct Child {
     parent: SessionId,
     cancel: bool,
     work: Option<Work>,
+    // The turn whose agent made it, until its first work, which is of that
+    // turn: the harness can tell that it runs only after the turn.
+    made_in: Option<NonNilUuid>,
     // A permission request can be answered before the first state arrives.
     asked_before_state: bool,
     // The last attempt to stop it that the harness got.
@@ -429,6 +432,7 @@ impl Activity {
             parent: from.clone(),
             cancel: false,
             work: None,
+            made_in: turn_id,
             asked_before_state: false,
             stopping: None,
         });
@@ -442,9 +446,10 @@ impl Activity {
                 Some(StateUpdate::Running(_) | StateUpdate::RequiresAction(_))
             )
         {
+            let turn_id = turn_id.filter(|_| !child.asked_before_state);
             child.work = Some(Work {
                 start,
-                turn_id: turn_id.filter(|_| !child.asked_before_state),
+                turn_id: child.made_in.take().or(turn_id),
             });
         }
         let work = child.work;
@@ -452,6 +457,7 @@ impl Activity {
             self.cancel_questions(id, 0);
             if let Some(child) = self.children.get_mut(id) {
                 child.work = None;
+                child.made_in = None;
                 child.asked_before_state = false;
                 child.stopping = None;
             }
@@ -620,7 +626,8 @@ impl Runner {
             .is_some_and(Activity::active)
     }
 
-    pub fn attach(&self) -> AbortRegistration {
+    /// The harness tells of what goes on beside its turns. stop ends it.
+    pub fn attach(&self, stop: AbortHandle) {
         let mut session = self.session.lock().expect("session lock poisoned");
         let id = session
             .current
@@ -629,19 +636,19 @@ impl Runner {
             .execution
             .owner
             .session_id;
-        let (stop, registration) = AbortHandle::new_pair();
         if let Some(activity) = &mut session.activity {
             activity.harness_id = identifier();
             activity.stop = stop;
         } else {
             session.activity = Some(Activity::new(id, stop));
         }
-        registration
     }
 
     pub fn connected(&self, harness: Peer) {
         let mut session = self.session.lock().expect("session lock poisoned");
-        session.activity.as_mut().expect("attached harness").harness = Some(harness);
+        if let Some(activity) = &mut session.activity {
+            activity.harness = Some(harness);
+        }
     }
 
     /// The harness is gone. The reason says why its work ends.
@@ -734,7 +741,8 @@ impl Runner {
     }
 
     /// Records what changed of a subagent. The harness tells of no tool call
-    /// that gave it work, so the turn has an event where its work began.
+    /// that gave it work, so the turn has an event where the agent made it, and
+    /// where it began to work again.
     pub fn subagent(&self, from: &SessionId, update: SubagentUpdate, foreground: bool) -> bool {
         let mut session = self.session.lock().expect("session lock poisoned");
         let Session {
@@ -746,10 +754,13 @@ impl Runner {
         };
         let origin = turn.as_ref().map(|turn| turn.execution.owner.turn_id);
         let id = update.session_id.clone();
-        let work = |activity: &Activity| activity.children.get(&id)?.work;
-        let before = work(activity);
+        let works_for = |activity: &Activity| {
+            let child = activity.children.get(&id)?;
+            child.work.map_or(child.made_in, |work| work.turn_id)
+        };
+        let before = works_for(activity);
         let going = activity.child(from, update, origin);
-        let began = before.is_none() && work(activity).is_some_and(|work| work.turn_id.is_some());
+        let began = before.is_none() && works_for(activity).is_some();
         if began
             && let Some(turn) = turn.filter(|turn| turn.phase != Phase::Ended && !turn.too_long)
         {

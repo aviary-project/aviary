@@ -100,7 +100,9 @@ export function Workspace({
   automatic: (width: number, open?: string[]) => Layout;
 }) {
   const [settings, change] = useSettings();
-  const [{ width, height }, resize] = useState({ width: 0, height: 0 });
+  // How large it is, once the browser has laid it out.
+  const [sized, resize] = useState<{ width: number; height: number }>();
+  const { width, height } = sized ?? { width: 0, height: 0 };
   const saved = settings.panels
     ? arranged(settings.panels, Object.keys(panels), main)
     : undefined;
@@ -177,6 +179,8 @@ export function Workspace({
     setZoom(maximized ? undefined : name);
   };
   useLayoutEffect(() => {
+    const { clientWidth, clientHeight } = area.current!;
+    resize({ width: clientWidth, height: clientHeight });
     const observer = new ResizeObserver(([entry]) => {
       if (!entry) return;
       const { width, height } = entry.contentRect;
@@ -648,11 +652,15 @@ export function Workspace({
       >
         {/* Before the panels, so that it is there when their slots are. */}
         <div ref={park} inert aria-hidden className={styles.park} />
-        {part(display)}
+        {/* Not before it is known where they go: a panel that moves to another
+            pane as it opens would not stay where it opened, as at what waits
+            for the person. */}
+        {sized && part(display)}
       </div>
-      {names.map((name) =>
-        createPortal(panels[name]!.panel, host(name).home, name),
-      )}
+      {sized &&
+        names.map((name) =>
+          createPortal(panels[name]!.panel, host(name).home, name),
+        )}
       {dragged && (
         <Dropping
           {...dragged}

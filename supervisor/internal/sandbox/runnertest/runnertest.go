@@ -181,6 +181,8 @@ type Turn struct {
 	// Action is the action of a button on a surface that the turn's message
 	// reports, if it reports one.
 	Action json.RawMessage `json:"action"`
+	// Replaced are the runs of turns that the harness is to forget first.
+	Replaced [][2]int `json:"replaced"`
 
 	closed chan struct{}
 

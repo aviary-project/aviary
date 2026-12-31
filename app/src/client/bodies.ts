@@ -1,4 +1,13 @@
-import type { Block, Body, Excerpt, Item, ItemPage } from "./api.ts";
+import type {
+  Api,
+  Block,
+  Body,
+  Excerpt,
+  Item,
+  ItemPage,
+  Message,
+  Turn,
+} from "./api.ts";
 
 // The steps of the place of a long value: the field that has it, and where in
 // that it is.
@@ -14,6 +23,19 @@ export const fieldOf = (ref: Body) => stepsOf(ref)[0]!;
 // Whether the message of the turn is longer than what the turn has of it.
 export const cutsInput = ({ excerpts }: Pick<ItemPage, "excerpts">) =>
   !!excerpts?.some((ref) => ref.item === 0 && fieldOf(ref) === "message");
+
+// The message of the turn, all of it, of which the turn may have only a part.
+export async function wholeMessage(
+  api: Pick<Api, "body">,
+  base: string,
+  { message, excerpts = [] }: Turn,
+): Promise<Message> {
+  const refs = excerpts.filter(
+    (ref) => ref.item === 0 && fieldOf(ref) === "message",
+  );
+  const texts = await Promise.all(refs.map((ref) => api.body(base, ref)));
+  return spliced(message, refs, texts) as Message;
+}
 
 // The path at which the text of a long value is read, of what is at the base.
 // With file, that is the bytes that the text is the base64 of.

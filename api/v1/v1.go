@@ -678,7 +678,8 @@ type Session struct {
 	// name of its first file, or else its first part as JSON.
 	Title     string    `json:"title"`
 	CreatedAt time.Time `json:"created_at"`
-	// ActiveAt is when the newest message arrived.
+	// ActiveAt is when the newest message arrived, or when the session opened as
+	// a fork of another.
 	ActiveAt time.Time  `json:"active_at"`
 	EndedAt  *time.Time `json:"ended_at,omitempty"`
 	// EndReason is "expired" for a session that ended because it was not
@@ -698,6 +699,8 @@ type Session struct {
 	// or answer requests. The owners of its space can also cancel turns, end or
 	// delete the session, and answer in place of a key.
 	Owner Principal `json:"owner"`
+	// Turns is how many turns the session has, but for those that were replaced.
+	Turns int `json:"turns,omitempty"`
 	// LastTurn is the session's newest turn.
 	LastTurn *Turn `json:"last_turn,omitempty"`
 	// WaitingTurnID names the turn waiting for an answer, even if a newer
@@ -1018,6 +1021,8 @@ type SessionEvent struct {
 	// Seq is the turn's number in its session, in whose order the turns
 	// run.
 	Seq int `json:"seq"`
+	// Replaces is as a Turn has it.
+	Replaces int `json:"replaces,omitempty"`
 	// Sender is who sent the turn's message.
 	Sender Principal `json:"sender"`
 }
@@ -1186,6 +1191,12 @@ type Turn struct {
 	Failure *Failure `json:"failure,omitempty"`
 	// Usage is the token usage that the harness reported.
 	Usage *Usage `json:"usage,omitempty"`
+	// Replaces is the number of the first of the turns whose place the turn's
+	// message took, all until the turn itself.
+	Replaces int `json:"replaces,omitempty"`
+	// Replaceable reports whether a message can take the place of the turn's.
+	// Only the list of a session's turns has it.
+	Replaceable bool `json:"replaceable,omitempty"`
 	// ParentTurn is the turn whose agent sent the message over A2A. It is
 	// empty for a message that a client sent.
 	ParentTurn string `json:"parent_turn,omitempty"`
@@ -1273,6 +1284,15 @@ type ActiveSession struct {
 // Turns is the response that lists the turns of a session, newest first.
 type Turns struct {
 	Turns []Turn `json:"turns"`
+}
+
+// Fork is the body of POST /v1/sessions/{session}/fork, which needs none.
+type Fork struct {
+	// Title is that of the fork, or empty for the title of the session.
+	Title string `json:"title,omitempty"`
+	// Turn is the ID of the last turn that the fork has of the session, or
+	// empty for all of them.
+	Turn string `json:"turn,omitempty"`
 }
 
 // FollowUps is the response that lists earlier responses that an agent began

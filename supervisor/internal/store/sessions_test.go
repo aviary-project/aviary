@@ -469,6 +469,7 @@ func TestRequestStats(t *testing.T) {
 	}
 	first, second := st.ownedSession(agents[0], ada), st.ownedSession(agents[0], bob)
 	quiet, waits := st.ownedSession(agents[1], ada), st.ownedSession(agents[1], bob)
+	storetest.Exec(t, st.database, "update sessions set created_at = $1", at(-10))
 	asked(first, "completed", -1, 1000, nil)
 	asked(first, "completed", 0, 100, 80)
 	asked(first, "failed", 25, nil, nil)
@@ -1215,13 +1216,13 @@ func TestSandboxSleepReservation(t *testing.T) {
 		t.Fatalf("restart as it falls asleep: %s %v", until, err)
 	}
 	// The first supervisor disappears, then its delayed cleanup arrives.
-	storetest.Exec(t, st.database, "update sessions set sandbox_sleep_lease_until = now() - interval '1 second' where id = $1", id)
+	storetest.Exec(t, st.database, "update sessions set sandbox_reserved_until = now() - interval '1 second' where id = $1", id)
 	next := begin(time.Hour)
-	if _, err := st.EndSandboxSleep(ctx, id, uid, first); err != nil {
+	if _, err := st.EndReservation(ctx, id, uid, first); err != nil {
 		t.Fatal(err)
 	}
 	use(false)
-	if _, err := st.EndSandboxSleep(ctx, id, uid, next); err != nil {
+	if _, err := st.EndReservation(ctx, id, uid, next); err != nil {
 		t.Fatal(err)
 	}
 	use(true)
@@ -1236,7 +1237,7 @@ func TestSandboxSleepReservation(t *testing.T) {
 	if until, err := other.BeginRestart(ctx, id, uid, time.Minute); err != nil || !until.IsZero() {
 		t.Fatalf("overlapping restart: %s %v", until, err)
 	}
-	if _, err := st.EndSandboxSleep(ctx, id, uid, restart); err != nil {
+	if _, err := st.EndReservation(ctx, id, uid, restart); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := st.ClearSandbox(ctx, id, "same", uid); err != nil || !ok {

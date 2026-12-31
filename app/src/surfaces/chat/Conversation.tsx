@@ -31,14 +31,14 @@ import {
   useState,
 } from "react";
 import type { ActionPayload } from "@a2ui/web_core";
-import type { Sent } from "../../client/a2a.ts";
-import { ended } from "../../client/turn.ts";
+import { ended, placeOf } from "../../client/turn.ts";
 import {
   agentPath,
   ApiError,
   displayName,
   pageSize,
   type SurfaceRequest,
+  titleOf,
   type Turn,
   waitingTurn,
 } from "../../client/api.ts";
@@ -84,10 +84,14 @@ import { Afoot } from "./Afoot.tsx";
 import { useBackground, useWorkActions } from "./background.ts";
 import { useCalled, useCaller } from "./called.ts";
 import { CalledBy, CallerMark } from "./Caller.tsx";
+import { useAgain } from "./again.ts";
 import { Composer } from "./Composer.tsx";
 import styles from "./Conversation.module.css";
+import { editable, sendable, useEditing } from "./editing.ts";
+import { Editor } from "./Editor.tsx";
 import { useReadying, useSessionEvents } from "./events.ts";
 import { Pictured, Unread } from "./files/Pictured.tsx";
+import { forkable, useForkOf } from "./fork.ts";
 import {
   farTurnQuery,
   requestQuery,
@@ -110,6 +114,13 @@ import { TurnView } from "./turn/TurnView.tsx";
 // are read are read again whenever a turn ends, so one that is farther is
 // read alone.
 const reach = 5 * pageSize.turns;
+
+// How near the end of the thread the person is taken to be at its end.
+const nearEnd = 40;
+
+// The room for the button at the foot of the thread, which takes the person to
+// what is out of view, and some around it.
+const foot = 60;
 
 // A session: its agent and its title, over what was said in it, the oldest
 // turn first, and under that where the person writes to the agent. It opens
@@ -215,7 +226,8 @@ export function Conversation() {
       const left = scrolled.scrollTop < endedAt.current;
       atEnd.current =
         (atEnd.current && !left) ||
-        scrolled.scrollHeight - scrolled.scrollTop - scrolled.clientHeight < 40;
+        scrolled.scrollHeight - scrolled.scrollTop - scrolled.clientHeight <
+          nearEnd;
       if (atEnd.current) endedAt.current = scrolled.scrollTop;
       const asks = scrolled.querySelector("[data-asks]");
       setAway(
@@ -238,7 +250,7 @@ export function Conversation() {
     const box = article.getBoundingClientRect();
     const frame = scrolled.getBoundingClientRect();
     scrolled.scrollTop += end
-      ? box.bottom - frame.bottom + 20
+      ? box.bottom - frame.bottom + foot
       : box.top - frame.top - 16;
     track(scrolled);
     // It takes the focus, which marks it, only as it is jumped to: a press
@@ -257,7 +269,7 @@ export function Conversation() {
     if (!asks) return;
     const frame = scrolled.getBoundingClientRect();
     scrolled.scrollTop +=
-      asks.getBoundingClientRect().bottom - frame.bottom + 40;
+      asks.getBoundingClientRect().bottom - frame.bottom + foot;
     track(scrolled);
     asks.querySelector<HTMLElement>("button, input")?.focus({
       preventScroll: true,
@@ -353,6 +365,8 @@ export function Conversation() {
   const busy =
     !!waiting ||
     shown.some((turn) => !ended(turn) && turn.execution !== "quarantined");
+  const { forking, why: unforked } = useForkOf(session);
+  const forks = mine && !busy && forkable(session);
   const [info, toggleInfo] = usePanel("session");
   const [changes, toggleChanges, showChanges] = usePanel("changes");
   const [background, toggleBackground, showBackground] = usePanel("background");
@@ -407,25 +421,89 @@ export function Conversation() {
       talk.answer(agentAt, id, turn, request, option),
     [talk, agentAt, id],
   );
-  const again = useCallback(
-    async (turn: Turn) => {
-      atEnd.current = true;
-      await talk.send(agentAt, id, sent(turn));
+  // What the agent does beside its turns ends as it goes back.
+  const working = beside.length > 0 || !!responding;
+  const { again, unsent } = useAgain(session, working);
+  const attach = (file: File, signal: AbortSignal) =>
+    api.upload(agentAt, file, signal);
+  // An edited message takes the place of its turn and of all after it, once
+  // none of them goes on.
+  const { editing, edit, done } = useEditing(id);
+  const edits = mine && !session.ended_at && !forking && shown.every(ended);
+  const edited = shown.some((turn) => turn.id === editing?.turn);
+  const field = useRef<HTMLTextAreaElement>(null);
+  // All of the editor is in view as it opens, and as it is back with a message
+  // that was refused: once it has its size, and the browser has kept what was
+  // in view in its place.
+  const inView = useCallback(
+    (opened: HTMLElement | null) => {
+      if (!opened) return;
+      atEnd.current = false;
+      const sized = new ResizeObserver(() => {
+        sized.disconnect();
+        const scrolled = thread.current!;
+        const box = opened.getBoundingClientRect();
+        const frame = scrolled.getBoundingClientRect();
+        const above = box.top - frame.top - 16;
+        const under = box.bottom - frame.bottom + 20;
+        // Up from the end by enough to stay there.
+        const end = scrolled.scrollHeight - scrolled.clientHeight;
+        scrolled.scrollTop =
+          above < 0
+            ? Math.min(scrolled.scrollTop + above, end - nearEnd)
+            : scrolled.scrollTop + Math.min(above, Math.max(under, 0));
+        atEnd.current = false;
+        track(scrolled);
+      });
+      sized.observe(opened);
+      return () => sized.disconnect();
     },
-    [talk, agentAt, id],
+    [track],
   );
+  const editor = (turn: Turn) =>
+    mine &&
+    !session.ended_at &&
+    editing?.turn === turn.id && (
+      <Editor
+        ref={inView}
+        turn={turn}
+        shown={shown}
+        working={working}
+        draft={editing.draft}
+        agent={agentsName}
+        onAttach={attach}
+        onCancel={done}
+        onSend={
+          edits
+            ? async (message) => {
+                atEnd.current = true;
+                field.current?.focus({ preventScroll: true });
+                const { message: taken } = await talk.send(agentAt, id, {
+                  ...message,
+                  edit: { replaces: turn, latest: shown.at(-1)!.id },
+                });
+                done();
+                // The title that the first message gave goes with it.
+                const given = titleOf(turn.message);
+                if (placeOf(turn) === 1 && session.title === given)
+                  void api.retitle(id, titleOf(taken)).catch(() => {});
+              }
+            : undefined
+        }
+      />
+    );
   // A stream can outlive the screen that sent its message. Keep inputs
   // seen here before the server replaces them with previews.
-  const [edits, setEdits] = useState(() => noEdits(id));
+  const [inputs, setInputs] = useState(() => noInputs(id));
   const known = followed.reduce(
-    keepEdit,
-    edits.session === id ? edits : noEdits(id),
+    keepInput,
+    inputs.session === id ? inputs : noInputs(id),
   );
-  if (known !== edits) setEdits(known);
+  if (known !== inputs) setInputs(known);
   const restore = useCallback(
     (turn: Turn) =>
-      setEdits((saved) =>
-        saved.session === id ? keepEdit(saved, turn) : saved,
+      setInputs((saved) =>
+        saved.session === id ? keepInput(saved, turn) : saved,
       ),
     [id],
   );
@@ -496,7 +574,7 @@ export function Conversation() {
   );
   const called = useCalled(space, id, shown);
   const caller = useCaller(session.parent_session);
-  const { left, missingEdits } = leftOn(shown, known.models);
+  const { left, missingInputs } = leftOn(shown, known.models);
   // The stream of a turn does not tell who called, as what was read does.
   const callers = new Map(
     [...above, ...read]
@@ -523,7 +601,9 @@ export function Conversation() {
     onAnswer: answers ? answer : undefined,
     // Once the turn has ended, a button sends the next message.
     onAct:
-      !session.ended_at && (ended(turn) ? mine : answers) ? act : undefined,
+      !session.ended_at && (ended(turn) ? mine && !forking : answers)
+        ? act
+        : undefined,
     onReply: answers ? reply : undefined,
     reviewed: changes && reviewed === turn.id,
     onReview: review,
@@ -598,6 +678,8 @@ export function Conversation() {
         <div className={styles.title}>
           <div>
             <SessionTitle
+              // What it asks is of the session, and goes with it.
+              key={id}
               session={session}
               space={space}
               mine={mine}
@@ -748,27 +830,51 @@ export function Conversation() {
                   restoreInput={
                     ended(turn) &&
                     !!turn.message.referenceTaskIds?.some((id) =>
-                      missingEdits.has(id),
+                      missingInputs.has(id),
                     ) &&
                     !known.models.has(turn.id)
                   }
-                  missingEdit={missingEdits.get(turn.id)}
-                  onShowEdit={missingEdits.has(turn.id) ? jump : undefined}
+                  missingInput={missingInputs.get(turn.id)}
+                  onShowInput={missingInputs.has(turn.id) ? jump : undefined}
                   onMessage={restore}
                   next={turn.id === next}
                   readying={
                     readying?.turn === turn.id ? readying.state : undefined
                   }
                   onAgain={
-                    // The newest turn, if it failed or waited too long.
+                    // The newest turn, if it failed or waited too long, unless
+                    // its message is edited.
                     mine &&
                     !session.ended_at &&
+                    !forking &&
+                    editing?.turn !== turn.id &&
                     index === shown.length - 1 &&
-                    (turn.state === "failed" || turn.state === "expired")
-                      ? again
+                    (turn.state === "failed" || turn.state === "expired") &&
+                    sendable(turn.message)
+                      ? () => {
+                          atEnd.current = true;
+                          return again(turn);
+                        }
                       : undefined
                   }
+                  unsent={unsent(turn)}
+                  onEdit={
+                    // One at a time, so that nothing that is written goes.
+                    edits &&
+                    !edited &&
+                    turn.replaceable &&
+                    editable(turn.message)
+                      ? edit
+                      : undefined
+                  }
+                  editor={editor(turn)}
                   toSandbox={index === shown.length - 1 ? toSandbox : undefined}
+                  forks={
+                    // The agent has to go back to before the turn after it.
+                    forks &&
+                    (index === shown.length - 1 ||
+                      shown[index + 1]!.replaceable)
+                  }
                 />
                 {after(turn)}
                 {forgotten(shown, index) > 0 && (
@@ -835,6 +941,11 @@ export function Conversation() {
           Not stopped: {refused.why}
         </p>
       )}
+      {unforked && (
+        <p role="alert" className={styles.refused}>
+          Not forked: {unforked}
+        </p>
+      )}
       {quarantined && canStop && !session.ended_at && (
         <p className={styles.closed}>
           New messages wait until the turn has stopped
@@ -864,13 +975,15 @@ export function Conversation() {
         <Composer
           // What is written to a session stays with the session.
           key={id}
+          ref={field}
           draft={draft}
           agent={agentsName}
+          paused={forking ? "Forking…" : undefined}
           onSend={async (message) => {
             atEnd.current = true;
             await talk.send(agentAt, id, message);
           }}
-          onAttach={(file, signal) => api.upload(agentAt, file, signal)}
+          onAttach={attach}
           onStop={stopping}
           lead={<Servers space={space} session={session} agent={agent} />}
         />
@@ -935,29 +1048,12 @@ function activity(turn: Turn) {
     return inShort(last, "going");
 }
 
-// What the turn's message said, to send it again: its text, and the files
-// that it names.
-function sent({ message }: Turn): Sent {
-  return {
-    text: message.parts.flatMap((part) => part.text ?? []).join("\n"),
-    files: message.parts.flatMap((part) =>
-      part.url === undefined
-        ? []
-        : {
-            url: part.url,
-            name: part.filename ?? "",
-            media_type: part.mediaType,
-          },
-    ),
-  };
-}
-
-function noEdits(session: string) {
+function noInputs(session: string) {
   return { session, models: new Map<string, unknown>() };
 }
 
 // Inputs are immutable once accepted. The provisional turn has no number.
-function keepEdit(saved: ReturnType<typeof noEdits>, turn: Turn) {
+function keepInput(saved: ReturnType<typeof noInputs>, turn: Turn) {
   if (
     !turn.seq ||
     !turn.message.referenceTaskIds?.length ||
@@ -973,13 +1069,13 @@ function keepEdit(saved: ReturnType<typeof noEdits>, turn: Turn) {
 // pressed after it, by turn and by surface, in the order in which they
 // pressed them: the surface's data that the message of each press carried.
 function leftOn(turns: readonly Turn[], opened: ReadonlyMap<string, unknown>) {
-  const missingEdits = new Map<string, Turn>();
+  const missingInputs = new Map<string, Turn>();
   const left = new Map<string, Map<string, Record<string, unknown>[]>>();
   for (const turn of turns) {
     const on = turn.message.referenceTaskIds?.[0];
     if (!on || turn.seq === 0) continue;
     if (!opened.has(turn.id) && cutsInput(turn)) {
-      if (!missingEdits.has(on)) missingEdits.set(on, turn);
+      if (!missingInputs.has(on)) missingInputs.set(on, turn);
       continue;
     }
     const model = (opened.get(turn.id) ??
@@ -995,7 +1091,7 @@ function leftOn(turns: readonly Turn[], opened: ReadonlyMap<string, unknown>) {
       surfaces.set(surface, edits);
     }
   }
-  return { left, missingEdits };
+  return { left, missingInputs };
 }
 
 // How many turns in a row, the last of them the one at the index, the

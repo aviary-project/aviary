@@ -146,7 +146,7 @@ key's role.
 | An agent's card, a message that begins a session, and uploading a file for a message | The space's members. |
 | `GET /v1/files/{file}` | Who may read the session that named the file, and before a message names it, who uploaded it. |
 | Sessions: listing and reading them, their turns, tasks, background work and sandbox, and following them and reading their workspace files | The session's owner, and the space's editors and owners. |
-| Sending messages, changing the title, running commands, changing workspace files, and restarting the sandbox | The session's owner. |
+| Sending messages, changing the title, running commands, changing workspace files, restarting the sandbox, and forking the session | The session's owner. |
 | Answering approval or Surface requests | The session's owner, and the space's owners if that is a key. |
 | Turning MCP servers on or off for a session, and resizing its sandbox | The session's owner, if they are an editor or an owner of the space. |
 | Cancelling tasks, stopping background work, ending a session and deleting its record | The session's owner and the space's owners. |
@@ -190,9 +190,10 @@ for programs and a `message` for people:
 | 401 | `unauthenticated` | The request has no credential that the API takes. The response's `WWW-Authenticate` asks for a bearer token. A request from a sandbox has no valid token from the egress gateway. |
 | 403 | `forbidden` | The caller may not do this: only an administrator, an owner or an editor of the space, or the session's owner may, or the request is from a sandbox and is not for an agent, the agent is not working in its session, or the person for whom it works last signed in too [long ago](../configuration.md#sign-in). |
 | 404 | `not_found` | No such resource, or none that the caller sees. |
-| 409 | `session_busy` | A turn of the session has not ended. |
+| 409 | `session_busy` | A turn of the session has not ended, or something else goes on that keeps it from a [fork](./sessions.md#forks). |
 | 409 | `session_ended` | The session has ended. |
 | 409 | `not_restarted` | The session's [sandbox](./sessions.md#sandbox) goes on as it was. |
+| 409 | `not_forked` | The session cannot be [forked](./sessions.md#forks), or not from that turn. |
 | 409 | `cancel_unsupported` | The harness cannot stop this [background work](./sessions.md#stopping-background-work) by itself. |
 | 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |
@@ -207,8 +208,8 @@ for programs and a `message` for people:
 | 416 | `invalid_range` | Request one byte range within the file or the long value. |
 | 422 | `not_base64` | The [long value](./sessions.md#long-values) is no file in base64. Read it without `decode`. |
 | 429 | `request_busy` | The request did not start. Reduce concurrency and retry later. |
-| 429 | `storage_rate` | The upload exceeds the sender's [creation rate](../configuration.md#storage-per-sender). Retry later. |
-| 429 | `storage_full` | The upload exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
+| 429 | `storage_rate` | The upload or the fork exceeds the sender's [creation rate](../configuration.md#storage-per-sender). Retry later. |
+| 429 | `storage_full` | The upload or the fork exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
 | 500 | `internal` | The Supervisor failed. Its log says why. |
 
 For HTTP and protocol errors on agent requests, see [A2A errors](./a2a.md#errors).

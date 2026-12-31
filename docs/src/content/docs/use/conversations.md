@@ -41,6 +41,32 @@ waits for it. A turn also waits while you have as many sessions at work as
 the installation allows, or while no worker has [room](../operate/capacity.md).
 The app shows below the message what it waits for.
 
+## Edit a message
+
+In the app, the pencil beside one of your messages lets you change it and send
+it again. The agent forgets that message and all that came after it, and
+goes on with the new one, which cannot be undone. Its files stay as they are,
+and its [background work](#background-work) ends.
+
+There is no pencil while a turn runs. Except for the first message, there is
+also none where the agent cannot go back: before it last compacted the
+conversation, or anywhere if its
+[harness](../operate/harness-images.md#the-acp-session) never goes back.
+
+## Fork a session
+
+To try something else without changing a session, fork it in the app, at the
+end of an answer or in the session's menu. The new session has the conversation
+up to there and a copy of the files in `/home` as they are now, but none of the
+processes in the sandbox. From then on neither session changes the other.
+
+You can fork at the last answer, and at an earlier one if you can
+[edit](#edit-a-message) the message after it.
+
+You cannot fork a session while a turn or [background work](#background-work)
+runs, or while a [shell](#open-a-shell-in-the-sandbox) is open in its sandbox.
+Over the API, see [Forks](../reference/api/sessions.md#forks).
+
 ## Long tasks
 
 A turn runs for as long as the agent needs, unless the installation sets a

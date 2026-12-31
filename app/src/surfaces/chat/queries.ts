@@ -16,6 +16,7 @@ import {
   waitingTurn,
   waits,
 } from "../../client/api.ts";
+import { placeOf } from "../../client/turn.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { keepFollowUps } from "./background.ts";
 import { wholeTurn } from "./items.ts";
@@ -229,8 +230,8 @@ export const turnsQuery = (api: Api, session: string) =>
       ),
     initialPageParam: undefined as number | undefined,
     getNextPageParam: (page) => {
-      const oldest = page.at(-1)?.seq;
-      return oldest && oldest > 1 ? oldest : undefined;
+      const oldest = page.at(-1);
+      return oldest && placeOf(oldest) > 1 ? oldest.seq : undefined;
     },
   });
 
@@ -358,6 +359,8 @@ export function dropSession(queryClient: QueryClient, id: string) {
     "ended-work",
     "output",
     "work-events",
+    "editing",
+    "fork",
   ]) {
     queryClient.removeQueries({ queryKey: [read, id] });
   }

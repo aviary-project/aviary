@@ -1,25 +1,31 @@
 import { fresh, type Usage } from "../../../client/api.ts";
 import { amount, dayAndTime, lasted, when } from "../../../ui/when.ts";
 import { CopyAnswer } from "./CopyAnswer.tsx";
+import { ForkAnswer } from "./ForkAnswer.tsx";
 import styles from "./TurnView.module.css";
 
-// The end of an answer: what copies what the agent said last, how long all
-// of it took, and how many tokens were new to the model, if that is known.
+// The end of an answer: what copies what the agent said last, what forks the
+// session from there, how long all of it took, and how many tokens were new to
+// the model, if that is known.
 export function Foot({
   answer,
   from,
   to,
   usage,
+  forksAt,
 }: {
   answer?: string;
   from: string;
   to: string;
   usage?: Usage;
+  // The turn, by its ID, if the session can be forked at it.
+  forksAt?: string;
 }) {
   const tokens = fresh(usage);
   return (
     <p className={styles.foot}>
       {answer && <CopyAnswer answer={answer} />}
+      {forksAt && <ForkAnswer turn={forksAt} />}
       <span title={spent(usage)}>
         {lasted(from, to)}
         {tokens !== undefined && ` · ${amount(tokens)} tokens`}

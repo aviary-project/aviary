@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
@@ -75,7 +76,7 @@ func turnShown(turn store.Turn) v1.Turn {
 	shown := v1.Turn{
 		ID: turn.ID.String(), Seq: turn.Seq, State: state, Waiting: turn.WaitingSince != nil && canAnswer(turn),
 		Execution: executionOf(turn), Incomplete: turn.RecordIncomplete,
-		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
+		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt, Replaces: turn.Replaces,
 	}
 	if turn.Delegation.Parent != uuid.Nil {
 		shown.ParentTurn = turn.Delegation.Parent.String()
@@ -132,6 +133,7 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 			turn = &found.Turn
 		}
 		shown[i] = sessionShown(session, agents[session.AgentID], turn)
+		shown[i].Turns = found.Turns
 		if found.WaitingTurnID != nil {
 			shown[i].WaitingTurnID = found.WaitingTurnID.String()
 		}
@@ -475,6 +477,14 @@ func (a *api) listCalls(w http.ResponseWriter, r *http.Request) error {
 // maxTitle is the most characters of a session's title.
 const maxTitle = 200
 
+// checkTitle refuses what is no title of a session.
+func checkTitle(title string) error {
+	if strings.TrimSpace(title) == "" || utf8.RuneCountInString(title) > maxTitle {
+		return invalid(fmt.Sprintf("title must not be blank, nor have more than %d characters", maxTitle))
+	}
+	return nil
+}
+
 // replaceSession gives the session the title of the body, which is a
 // session, and returns it. A client changes nothing else of a session.
 func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
@@ -486,8 +496,8 @@ func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}
-	if strings.TrimSpace(body.Title) == "" || utf8.RuneCountInString(body.Title) > maxTitle {
-		return invalid(fmt.Sprintf("title must not be blank, nor have more than %d characters", maxTitle))
+	if err := checkTitle(body.Title); err != nil {
+		return err
 	}
 	if err := a.store.SetSessionTitle(r.Context(), session.ID, body.Title); err != nil {
 		return err
@@ -547,6 +557,57 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSession(w, r, session)
 }
 
+// forkSession opens a session of the caller's that goes on from where one of theirs is, under
+// the title of the body or else that of the session, and returns it.
+func (a *api) forkSession(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.ownedSession(r, talk)
+	if err != nil {
+		return err
+	}
+	var body v1.Fork
+	// The server only notices that a client leaves once it has read what the client sent.
+	if r.ContentLength != 0 {
+		if err := decode(w, r, &body); err != nil {
+			return err
+		}
+	}
+	if body.Title != "" {
+		if err := checkTitle(body.Title); err != nil {
+			return err
+		}
+	}
+	var turn uuid.UUID
+	if body.Turn != "" {
+		if turn, err = uuid.Parse(body.Turn); err != nil || turn == uuid.Nil {
+			return errNotFound
+		}
+	}
+	ctx := r.Context()
+	var forked store.Session
+	err = a.aside(ctx, func() (err error) {
+		forked, err = a.driver.Fork(ctx, session.ID, turn, principalOf(ctx), body.Title)
+		return err
+	})
+	var why driver.NotForked
+	switch {
+	case errors.As(err, &why):
+		return refusal(http.StatusConflict, "not_forked", string(why))
+	case errors.Is(err, store.ErrWorking):
+		return refusal(http.StatusConflict, "session_busy", "background work goes on in the session: stop it or wait for it to end")
+	case errors.Is(err, store.ErrInUse):
+		return refusal(http.StatusConflict, "session_busy", "a terminal or a command still runs in the session's sandbox: type exit in it, or wait until it ends")
+	case err != nil:
+		return workspaceRefusal(err)
+	}
+	changed(r, forked, "session forked", "from", session.ID)
+	shown, err := a.sessionsShown(ctx, forked)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusCreated, shown[0])
+	return nil
+}
+
 // deleteSession deletes the record of a session that has ended: the session,
 // its turns with what was said in them, and the files that its messages
 // named. Whoever may end the session may delete its record.
@@ -582,7 +643,7 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 		if err != nil || r.URL.Query().Has("before") {
 			return invalid("specify a turn ID without before")
 		}
-		seq, err := a.store.TurnSeq(r.Context(), session.ID, id)
+		seq, err := a.store.ShownTurnSeq(r.Context(), session.ID, id)
 		if err != nil {
 			return err
 		}
@@ -795,7 +856,7 @@ func sessionEventShown(event events.Event) (string, any) {
 		if json.Unmarshal([]byte(event.Data), &told) != nil {
 			return "", nil
 		}
-		return "task", v1.SessionEvent{Task: told.Turn.String(), Seq: told.Seq, Sender: told.Sender}
+		return "task", v1.SessionEvent{Task: told.Turn.String(), Seq: told.Seq, Replaces: told.Replaces, Sender: told.Sender}
 	case events.SessionContext:
 		var told events.ContextTold
 		if json.Unmarshal([]byte(event.Data), &told) != nil {

@@ -693,7 +693,7 @@ func TestRecordedInputSleepReservation(t *testing.T) {
 			t.Fatal("reservation", until, err)
 		}
 		if want {
-			if _, err := i.store.EndSandboxSleep(ctx, r.turn.SessionID, r.turn.SandboxUID, until); err != nil {
+			if _, err := i.store.EndReservation(ctx, r.turn.SessionID, r.turn.SandboxUID, until); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -797,7 +797,7 @@ func TestRecordedInputSleepExpiry(t *testing.T) {
 	uid := i.sessionOf(turn.SessionID).SandboxUID
 	until, err := i.store.BeginSandboxSleep(ctx, turn.SessionID, uid, 500*time.Millisecond)
 	if err != nil || until.IsZero() {
-		t.Fatal("sleep reservation", err)
+		t.Fatal("reservation", err)
 	}
 	i.answer(turn.ID, "1", nil)
 	deadline := i.answeredAt(turn.ID, "1").Add(i.config.Recovery)
@@ -880,15 +880,15 @@ func TestRecordedInputDuringSleep(t *testing.T) {
 				if test.refused {
 					confirm, _ := r.limit(d.config)
 					step, wake := c.plan(r, d.config, time.Now())
-					if !confirm.Before(c.sleepExpiry) || step != waitForInput || !wake.Equal(confirm) {
+					if !confirm.Before(c.reservedUntil) || step != waitForInput || !wake.Equal(confirm) {
 						t.Fatal("lease displaced confirmation deadline", confirm, wake)
 					}
 				} else {
-					// The stream can close before the sleep reservation is released.
+					// The stream can close before the reservation ends.
 					c.disconnect()
 					readAnswers(t, d, r, c)
 					step, wake := c.plan(r, d.config, time.Now())
-					if step != waitForInput || wake.IsZero() || !wake.Equal(c.sleepExpiry) {
+					if step != waitForInput || wake.IsZero() || !wake.Equal(c.reservedUntil) {
 						t.Fatal("expected to wait for release before reconnecting", step, wake)
 					}
 				}
@@ -923,7 +923,7 @@ func TestRecordedInputDuringSleep(t *testing.T) {
 				}
 			}
 			readAnswers(t, d, r, c)
-			if id, option := given.Answered(t); id != "1" || option != "once" || r.execution() != execution || !c.sleepExpiry.IsZero() {
+			if id, option := given.Answered(t); id != "1" || option != "once" || r.execution() != execution || !c.reservedUntil.IsZero() {
 				t.Fatal("wrong delivery after sleep", id, option, r.turn.Clock)
 			}
 			checkConfirmBy(t, d, r, i.answeredAt(r.turn.ID, "1"))

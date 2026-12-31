@@ -1,11 +1,12 @@
 ---
 title: Sessions
-description: The requests that list, read and end the sessions of agents, list their turns and background work, run commands in their sandboxes, and read and change the files there.
+description: The requests that list, read, fork and end the sessions of agents, list their turns and background work, run commands in their sandboxes, and read and change the files there.
 ---
 
 A session is a conversation with an agent, which runs in a sandbox of its
 own. It begins with the first message that a client sends the agent without
-a context over [A2A](./a2a.md), and its ID is that context's.
+a context over [A2A](./a2a.md), and its ID is that context's. A
+[fork](#forks) goes on from another session.
 
 | Request | Does |
 | --- | --- |
@@ -33,6 +34,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}/sandbox` | Tells what the session's [sandbox](#sandbox) is made of. |
 | `PUT /v1/sessions/{session}/sandbox` | Gives the session a [size of its own](#sandbox), the body's `resources`, and returns its sandbox. |
 | `POST /v1/sessions/{session}/sandbox/restart` | [Restarts](#sandbox) the session's sandbox, and returns it. |
+| `POST /v1/sessions/{session}/fork` | Opens a [fork](#forks) of the session, and returns it: `201 Created`. |
 | `GET /v1/sessions/{session}/exec` | Runs a [command](#commands) in the session's sandbox over a WebSocket, such as a shell in a terminal. |
 | `GET /v1/sessions/{session}/workspace` | Lists a directory of the session's [workspace](#workspace). |
 | `GET /v1/sessions/{session}/workspace/search` | Finds the entries of the workspace whose names contain a text. |
@@ -113,6 +115,7 @@ agents, which the other lists leave out.
   "active_at": "2026-12-01T09:00:01Z",
   "owner": {"id": "0193a8a2-7c4e-7d05-b1f3-6a90c2e8d714", "kind": "person", "name": "ada"},
   "sandbox": "asleep",
+  "turns": 1,
   "last_turn": {
     "id": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70",
     "seq": 1,
@@ -130,18 +133,19 @@ agents, which the other lists leave out.
 | `space`, `agent` | The names of the session's agent and of its space. Another agent can have the name of a deleted one, whose sessions have ended. |
 | `title` | The title that a client gave the session. Until one does, it comes from the session's first message: the first line of its text that is not blank, or else the name of its first file, or else its first part as JSON, cut to 200 characters. The title that the harness gives the conversation comes in a [`title` event](#events). |
 | `owner` | Who opened the session: the `id`, `kind` and `name` that [`GET /v1/me`](./overview.md#who-calls) tells that caller. |
-| `active_at` | When the session last received a message. |
+| `active_at` | When the session last received a message, or opened as a [fork](#forks). |
 | `ended_at` | When the session ended, if it has. |
 | `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are, and `key_revoked` for one of a [key](../../operate/sign-in.md#keys-of-a-space) that was revoked. Empty for a session that a client ended. |
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
-| `last_turn` | The session's newest [turn](#turns), without `sender`, `parent_session`, `message`, `items`, failure data or what the agent forgot. Read the turn for the full failure message. |
+| `turns` | How many [turns](#turns) the session has, without those that were [replaced](../extensions/edit/v1.md). |
+| `last_turn` | The session's newest [turn](#turns), without `replaceable`, `sender`, `parent_session`, `message`, `items`, failure data or what the agent forgot. Read the turn for the full failure message. |
 | `waiting_turn_id` | The ID of the turn that waits for an answer, if any. This can differ from `last_turn.id` when another message has joined the queue. |
 | `waiting_since` | When the session began to wait for an answer, if it is waiting. Further requests leave it unchanged. |
 | `waiting_for` | What the session asks first, if it is waiting. `kind` is `surface` for an answer on a [surface](a2a.md#surfaces), or `approval` for leave to call a tool, with the `tool_kind`, such as `execute` or `edit`, the harness's `title` of the call, such as the command, and the `description` that the agent gives of what the call is for, each cut to 200 characters and only if told. Read the turn or the [background work](#approvals-of-background-work) for the whole request before answering it. |
 | `background` | What goes on [beside the session's turns](#background-work), if anything does. |
 | `mcp_servers` | The names of the [MCP servers](#mcp-servers) on for the session's next turns. None once the session has ended. |
-| `usage` | The [usage](#turns) of the session's turns and [follow-ups](#follow-ups) that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once one reported them. |
+| `usage` | The [usage](#turns) of the session's turns and [follow-ups](#follow-ups) that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once one reported them. Those of [replaced](../extensions/edit/v1.md) turns count too. |
 
 ## Recent sessions per agent
 
@@ -232,7 +236,41 @@ total. To see one agent's, pass its name as `agent`. A request counts in the
 bucket in which it came, even if it fails or reports its usage later.
 
 Deleting a session's record removes its turns from these counts.
+The turns that a [fork](#forks) copied do not count again.
 Console and other A2A clients contribute to the same counts.
+
+## Forks
+
+A session's owner can fork it. The fork is another session of theirs with the
+same agent, title, [size](#sandbox) and [MCP servers](#mcp-servers). It has
+copies of the turns, of their files and of the sandbox's `/home`, so the agent
+remembers the conversation and finds the files that it worked on. From then on
+neither session changes the other.
+
+The request needs no body, and can have one with these fields:
+
+| Field | |
+| --- | --- |
+| `title` | Another title for the fork, of at most 200 characters. |
+| `turn` | The ID of the last [turn](#turns) that the fork is to have. The agent forgets what came after it, but `/home` is as it is now. The next turn, if there is one, has to be `replaceable`. |
+
+The fork has a sandbox of its own, which starts when it is first used. Nothing
+that runs in the session's sandbox runs there. The fork's turns have IDs of
+their own, and its `usage` begins at zero.
+
+Forking puts the session's sandbox to [sleep](../../operate/storage.md#snapshots),
+and the session's next messages wait until the fork is ready. That takes longer
+the more there is in the sandbox's `/home` and memory, up to five minutes. A
+proxy in front of Aviary has to wait for as long: a request that is cut short
+makes no fork.
+
+| Status | Code | Means |
+| --- | --- | --- |
+| 409 | `session_busy` | A turn or [background work](#background-work) of the session goes on, or a [command](#commands) such as a terminal. |
+| 409 | `no_sandbox` | The session has no sandbox to copy. |
+| 409 | `not_forked` | The sandbox cannot be copied, or the agent cannot go back to the turn. The message says why. |
+| 429 | `storage_rate`, `storage_full` | The copy exceeds what the caller may [store](../configuration.md#storage-per-sender). |
+| 503 | `sandbox_busy` | Something else is done with the sandbox. Retry later. |
 
 ## MCP servers
 
@@ -319,7 +357,9 @@ its [long values](#long-values) is. For live output, subscribe to the task.
 
 | Field | |
 | --- | --- |
-| `seq` | The turn's number in its session, from 1. |
+| `seq` | The turn's number in its session, from 1. [Replaced](../extensions/edit/v1.md) turns leave gaps, and so do those that a [fork](#forks) was made without. |
+| `replaces` | The number of the first turn that the message [replaced](../extensions/edit/v1.md), with all from there to this one. The first message of a [fork](#forks) replaces those that the fork was made without. |
+| `replaceable` | `true` if a message can [replace](../extensions/edit/v1.md) this turn and those after it, once none of them goes on. |
 | `state` | `queued`, `running`, `completed`, `failed`, `cancelled`, or `expired`, for a turn that waited in the queue for too long. |
 | `execution` | [Execution status](#execution) for a turn that is stopping or ended unsuccessfully. |
 | `waiting` | Whether the turn can accept an answer. Only unanswered requests need input. |
@@ -518,6 +558,10 @@ back to it, the agent remembers the turn up to the approval request, whose
 `id` the turn has in `forgotten_after`: it forgot the answer and what came
 after it.
 
+An agent also forgets the turns that an
+[edited message](../extensions/edit/v1.md) replaced, which the session's turns
+no longer include.
+
 ## Calls
 
 When a session's agent [calls another agent](../../operate/egress.md#agents-that-call-agents),
@@ -580,7 +624,9 @@ A turn after a change of the agent's model, instructions or MCP servers needs
 a new harness, and so does one from a client that shows
 [surfaces](./a2a.md#surfaces) after one that does not, or the other way. It
 waits until the background work has ended, and fails with `startup_timed_out`
-after `limits.maxStartupSeconds`.
+after `limits.maxStartupSeconds`. An
+[edited message](../extensions/edit/v1.md) ends the work instead, if the agent
+has something to forget.
 
 A session's `background` counts what goes on:
 
@@ -626,7 +672,7 @@ work, and absent before the session's first turn starts.
 | `title`, `description` | The command, or the harness's title and description of a subagent, cut to 300 characters each. |
 | `state` | `running`, `waiting` while a subagent waits for an answer, `ended`, or `unknown`. Unknown work with an `ended_at` was lost with its harness or its sandbox. |
 | `stop_reason` | Why a subagent or a follow-up ended, such as `end_turn` or `cancelled`, if the harness says. Of any work that was lost, `out_of_memory` if the sandbox [ran out of memory](../../operate/troubleshooting.md#turns-fail-with-out_of_memory), `restarted` if someone [restarted it](#sandbox), and `output_limit` if the harness sent [too much at once](../configuration.md#output). |
-| `turn_id`, `turn_seq` | The turn that started the work, if the harness says, or the turn that a follow-up comes after. |
+| `turn_id`, `turn_seq` | The turn that started the work, if the harness says, or the turn that a follow-up comes after. Absent once that turn is [replaced](../extensions/edit/v1.md). |
 | `subagent_id` | The harness's ID of a subagent, by which its messages and the [turn that gave it work](../extensions/activity/v1.md#the-events-of-a-stream) name it. |
 | `terminal_id` | The harness's ID of a command, by which the `content` of the tool call that ran it names it. |
 | `started_at`, `ended_at` | When the harness reported the start and the end of the work. |
@@ -803,16 +849,16 @@ A `task` event has:
 | --- | --- |
 | `task` | The ID of the turn's task. |
 | `seq` | The turn's number in the session. The turns run in this order, which the events can miss when messages come at nearly the same time. |
+| `replaces` | As the [turn](#turns) has it. |
 | `sender` | Who sent the turn's message, in the form of a session's `owner`. |
 
 A `context` event tells how full the context of the session's harness is,
 as the harness tells it while a turn runs: the tokens in the context,
 `used`, of the `size` of the model's context window. Where a harness tells
 none in a turn, the event comes as the turn ends, with the tokens of the
-turn's usage and no `size`: that is the context where the harness reports
-the usage of its last model request alone. Aviary keeps none of it but in
-the event log, from which a new client gets the newest after the first
-`session` event.
+turn's last model call and no `size`, or of the whole turn if the harness
+does not tell them apart. Aviary keeps none of it but in the event log, from
+which a new client gets the newest after the first `session` event.
 
 A `title` event has the `title` that the session's harness gives the
 conversation, in a turn or after it. The session does not take it: a client

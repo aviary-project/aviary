@@ -846,7 +846,7 @@ func (s *Store) BeginRestart(ctx context.Context, sessionID uuid.UUID, uid strin
 		} else if busy {
 			return ErrSessionBusy
 		}
-		begun, err := queries.BeginSandboxRestart(ctx, db.BeginSandboxRestartParams{ID: sessionID, Uid: uid, Seconds: lease.Seconds()})
+		begun, err := queries.ReserveSandbox(ctx, db.ReserveSandboxParams{ID: sessionID, Uid: uid, Seconds: lease.Seconds()})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -858,8 +858,22 @@ func (s *Store) BeginRestart(ctx context.Context, sessionID uuid.UUID, uid strin
 	return until, err
 }
 
-// SandboxReserved reports whether the session's sandbox is being put to sleep or
-// restarted, for which nobody else wakes it.
+// BeginRevert reserves the session's sandbox for a revert until the returned time, as
+// BeginSandboxSleep does for sleep, whatever uses it. It returns zero while another
+// reservation goes on.
+func (s *Store) BeginRevert(ctx context.Context, sessionID uuid.UUID, uid string, lease time.Duration) (time.Time, error) {
+	until, err := s.queries.ReserveSandbox(ctx, db.ReserveSandboxParams{ID: sessionID, Uid: uid, Seconds: lease.Seconds()})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return *until, nil
+}
+
+// SandboxReserved reports whether the session's sandbox is being put to sleep,
+// reverted, restarted or forked, for which nobody else wakes it.
 func (s *Store) SandboxReserved(ctx context.Context, sessionID uuid.UUID) (bool, error) {
 	return s.queries.SandboxReserved(ctx, sessionID)
 }
@@ -869,9 +883,9 @@ type SessionHead struct {
 	State string
 }
 
-// EndSandboxSleep returns the oldest unfinished turn if it released this reservation.
-func (s *Store) EndSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid string, until time.Time) (SessionHead, error) {
-	row, err := s.queries.EndSandboxSleep(ctx, db.EndSandboxSleepParams{ID: sessionID, Uid: uid, Until: until})
+// EndReservation returns the oldest unfinished turn if it released this reservation.
+func (s *Store) EndReservation(ctx context.Context, sessionID uuid.UUID, uid string, until time.Time) (SessionHead, error) {
+	row, err := s.queries.EndReservation(ctx, db.EndReservationParams{ID: sessionID, Uid: uid, Until: until})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SessionHead{}, nil
 	}

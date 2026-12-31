@@ -199,7 +199,7 @@ caller's token, and its roles.
 ## Sessions
 
 Only the session owner can send messages, answer requests, run commands,
-change workspace files, and restart the sandbox. The owners of its
+change workspace files, restart the sandbox and fork the session. The owners of its
 space can also cancel tasks, stop background work, end sessions and delete
 their records. In the sessions of a [key](#keys-of-a-space), they can also
 answer requests.

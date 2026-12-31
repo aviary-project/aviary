@@ -14,7 +14,7 @@ import {
   type WorkEvent,
   type WorkEvents,
 } from "../client/api.ts";
-import { unanswered } from "../client/turn.ts";
+import { standing, unanswered } from "../client/turn.ts";
 import { forbidden, notFound, refused } from "./answer.ts";
 import { changed, happened } from "./events.ts";
 import { ada, id } from "./installation.ts";
@@ -189,6 +189,24 @@ export function takeWork(session: Session, turn: string, id?: string) {
     });
     told(session, kept);
   }
+}
+
+// Ends all that goes on beside the session's turns, as the harness goes back in
+// the conversation. What began in a turn that is no longer there names none.
+export function forgetWork(session: Session, turns: Turn[]) {
+  const of = beside.get(session.id);
+  for (const kept of of?.kept ?? []) {
+    const { work } = kept;
+    if (!turns.some(({ id }) => id === work.turn_id)) {
+      delete work.turn_id;
+      delete work.turn_seq;
+    }
+    if (work.ended_at) continue;
+    delete work.cancellable;
+    Object.assign(work, { state: "ended", ended_at: now() });
+    told(session, kept);
+  }
+  if (of) of.approvals = [];
 }
 
 // Keeps what the session asks first, in short: what the turn does that waits,
@@ -790,9 +808,15 @@ export function attendBeside(
       .sort((a, b) => b.ended_at!.localeCompare(a.ended_at!));
     const from = ended.findIndex(({ id }) => id === before) + 1;
     const limit = Number(url.searchParams.get("limit") ?? 50);
+    const there = new Set(standing(turns).map(({ id }) => id));
     return Response.json({
       ...told,
-      work: ended.slice(from, from + limit),
+      // None names a turn whose place an edited message took.
+      work: ended
+        .slice(from, from + limit)
+        .map(({ turn_id, turn_seq, ...work }) =>
+          there.has(turn_id!) ? { ...work, turn_id, turn_seq } : work,
+        ),
       total: ended.length,
     });
   }

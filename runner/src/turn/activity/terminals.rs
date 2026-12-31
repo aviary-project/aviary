@@ -73,11 +73,21 @@ impl Terminal {
     }
 }
 
-/// Takes the text out of the bytes, but for a character that is not whole yet.
+/// Takes the text out of the bytes, but for a character or the end of a line
+/// that is not whole yet.
 fn text(output: &mut Vec<u8>) -> String {
-    let begun = output.utf8_chunks().last().map_or(0, |c| c.invalid().len());
+    let mut begun = output.utf8_chunks().last().map_or(0, |c| c.invalid().len());
+    if begun == 0 && output.ends_with(b"\r") {
+        begun = 1;
+    }
     let rest = output.split_off(output.len() - begun);
-    String::from_utf8_lossy(&std::mem::replace(output, rest)).into_owned()
+    lines(&std::mem::replace(output, rest))
+}
+
+/// Returns what is for a terminal, whose lines end with a carriage return and a
+/// line feed, as text.
+fn lines(output: &[u8]) -> String {
+    String::from_utf8_lossy(output).replace("\r\n", "\n")
 }
 
 impl Activity {
@@ -106,7 +116,7 @@ impl Activity {
         from: &SessionId,
         mut t: Terminal,
     ) -> bool {
-        let mut text = String::from_utf8_lossy(&t.output).into_owned();
+        let mut text = lines(&t.output);
         if t.sent.is_some() {
             t.output = std::mem::take(&mut text).into_bytes();
             if !self.send_printed(current, &mut t) {
@@ -319,13 +329,12 @@ impl Runner {
         };
         a.report();
         for key in a.open_terminals() {
-            let listed = list.as_ref().map_or(idle, |items| {
-                items.iter().any(
-                    |item| matches!(item, BackgroundWork::Terminal(bg) if bg.terminal_id == key.1),
-                )
-            });
-            // An explicit inventory at idle ends what it leaves out. Open work
-            // still needs its own exit.
+            let listed = list.iter().flatten().any(
+                |item| matches!(item, BackgroundWork::Terminal(bg) if bg.terminal_id == key.1),
+            );
+            // Only what a harness lists goes on once it is idle: one that lists
+            // nothing may never tell of the exit, for which the sandbox would
+            // stay awake. Open work still needs its own exit.
             if key.0 != *from || !listed && !idle {
                 continue;
             }
@@ -424,6 +433,10 @@ mod tests {
         let end = print(lines.concat().as_bytes());
         assert!(end.len() > LATEST - 20 && end.len() <= LATEST);
         assert!(end.starts_with("line ") && lines.concat().ends_with(&end));
+        // A terminal is told of the end of a line in two bytes, of which the
+        // second can come later.
+        assert!(print(b"three\r").ends_with("three"));
+        assert!(print(b"\nfour\r\n").ends_with("three\nfour\n"));
         // A line can be longer than that.
         let end = print("다".repeat(LATEST).as_bytes());
         assert!(end.len() > LATEST - 6 && end.chars().all(|c| c == '다'));

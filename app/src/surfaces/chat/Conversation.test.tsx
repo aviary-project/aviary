@@ -839,19 +839,13 @@ test("sends the message of the newest turn again, if the turn failed", async () 
   });
   expect(within(session).getAllByRole("article")).toHaveLength(1);
   await user.click(within(session).getByRole("button", { name: "Send again" }));
-  // The same message, as the session's next turn.
-  await waitFor(() =>
-    expect(within(session).getAllByRole("article")).toHaveLength(2),
-  );
-  expect(
-    within(session).getAllByText("Bump the payment SDK to v4."),
-  ).toHaveLength(2);
   expect(
     await within(session).findByText(
       /You said: “Bump the payment SDK to v4\.”/,
     ),
   ).toBeTruthy();
-  // The turn that failed is the newest no longer.
+  // What the agent did until it failed stays.
+  expect(within(session).getAllByRole("article")).toHaveLength(2);
   expect(
     within(session).queryByRole("button", { name: "Send again" }),
   ).toBeNull();

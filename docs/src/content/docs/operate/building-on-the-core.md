@@ -67,7 +67,8 @@ session's conversation:
    [`GET /v1/sessions/{session}/events`](../reference/api/sessions.md#events).
 
 A client that knows only A2A can read each task's `history` with
-`ListTasks`.
+`ListTasks`. That also returns the tasks that an edited message replaced, which
+the [edit extension](../reference/extensions/edit/v1.md#what-tasks-tell) marks.
 
 ## Who sent what out
 
@@ -84,4 +85,4 @@ agents or teams apart. To charge teams for tokens, read the
 [usage](../reference/api/sessions.md) of each session, which sums what its
 harness reports of turns and of
 [follow-ups](../reference/api/sessions.md#follow-ups), and add it up by your
-own records.
+own records. What subagents take is not in it.

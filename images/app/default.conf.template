@@ -85,6 +85,8 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
+        # A fork of a session is answered within five minutes.
+        proxy_read_timeout 330s;
         # Event streams are passed on as they come.
         proxy_buffering off;
         # So are uploads, of any size: the API limits the size of a file.

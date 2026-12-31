@@ -64,12 +64,13 @@ async fn a_value_that_is_too_long_ends_only_its_harness() {
     let runner = start(runner(&home)).await;
     let title = format!("title {}", "long ".repeat(600_000));
     for (seq, value) in [(1, too_long()), (2, title)] {
-        let script = format!("deaf ; say one two ; {value} ; sleep 60000");
+        let script = format!("deaf ; spend 20 10 ; say one two ; {value} ; sleep 60000");
         let execution = runner.turn(seq, &script).await;
         let log = runner.events(&execution).await;
         assert_eq!(said(&log), "one two");
         assert_eq!(ending(&log).name, "failed");
         assert_eq!(ending(&log).data["reason"], "output_limit");
+        assert_eq!(ending(&log).data["usage"]["total_tokens"], 30);
         let message = ending(&log).data["message"].as_str().unwrap();
         assert!(message.contains("too long"), "{message}");
         let seen = status(&runner, json!({"inspect":execution})).await;
@@ -273,6 +274,36 @@ async fn context_that_the_harness_tells_is_reported() {
     assert_eq!(events[3].data, json!({"used": 45, "size": 200}));
     // The harness told it: the usage does not stand for it.
     assert_eq!(ending(&events).data.get("context"), None);
+}
+
+/// The usage of a turn is that of its model calls, and the last one tells how
+/// full the context is. What a subagent took is not the turn's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_usage_of_a_turn_is_that_of_its_model_calls() {
+    let child = r#"update {"sessionUpdate":"subagent_update","sessionId":"worker","state":{"state":"running"}}"#;
+    let script = format!("spend 20 10 ; {child} ; on worker spend 500 500 ; say done ; spend 40 5");
+    for (version, input, output, last) in [("1", 60, 15, 45), ("2", 71, 22, 18)] {
+        let home = Home::new();
+        let mut command = runner(&home);
+        command.env("FAKE_HARNESS_ACP", version);
+        let runner = start(command).await;
+        for seq in 1..=2 {
+            let events = runner.run(seq, &script).await;
+            let ended = &ending(&events).data;
+            assert_eq!(
+                ended["usage"],
+                json!({"total_tokens": input + output, "input_tokens": input, "output_tokens": output}),
+                "ACP v{version}, turn {seq}"
+            );
+            assert_eq!(ended["context"], json!({"used": last}));
+        }
+        let failed = runner.run(3, "spend 20 10 ; fail it").await;
+        assert_eq!(ending(&failed).name, "failed");
+        assert_eq!(
+            ending(&failed).data["usage"],
+            json!({"total_tokens": 30, "input_tokens": 20, "output_tokens": 10})
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -553,15 +584,12 @@ async fn another_start_does_not_cancel_a_turn() {
     assert_eq!(said(&rest), "once");
     assert_eq!(ending(&rest).data["stop_reason"], "end_turn");
     let next = runner.run(2, "say two").await;
-    assert_eq!(
-        next[0].data["before"],
-        json!({"turn": owner(1,1)["turn_id"]})
-    );
+    assert_eq!(next[0].data["before"], json!({"turns": [[1, 1]]}));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_left_while_it_waited_tells_the_request() {
-    let left = json!({"turn": owner(1,1)["turn_id"], "left": true, "waiting": "1"});
+    let left = json!({"turns": [[1, 1]], "left": true, "waiting": "1"});
     let home = Home::new();
     let first = start(runner(&home)).await;
     let execution = first.turn(1, "ask").await;
@@ -726,12 +754,9 @@ async fn another_harness_is_named() {
         let away = home.path().join("away");
         let run = async |turn, harness, script| {
             let mut command = runner(&home);
-            command.env("AVIARY_ACP_VERSION", version);
+            command.env("FAKE_HARNESS_ACP", version);
             command.env("FAKE_HARNESS_NAME", harness);
-            let runner = start(command).await;
-            let start = json!({"session_events": version == "2", "prompt": prompt(script)});
-            let turn = runner.turn_with(turn, start).await;
-            runner.events(&turn).await
+            start(command).await.run(turn, script).await
         };
         let refused = async |turn, message| {
             fs::rename(&sessions, &away).unwrap();
@@ -765,31 +790,22 @@ async fn new_runner_resumes_the_session() {
         before[0].data["harness_session_id"]
     );
     // The new runner tells the turn before from the home.
-    assert_eq!(
-        after[0].data["before"],
-        json!({"turn": owner(1,1)["turn_id"]})
-    );
+    assert_eq!(after[0].data["before"], json!({"turns": [[1, 1]]}));
 }
 
-/// A turn's started event tells the turn that the runner ran before it, if
+/// A turn's started event tells the turns that the harness had before it, if
 /// any.
 #[tokio::test(flavor = "multi_thread")]
-async fn started_tells_the_turn_before() {
+async fn started_tells_the_turns_before() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     let first = runner.run(1, "say one").await;
     assert_eq!(first[0].data.get("before"), None);
     // The harness exits after this turn, and the next one gets a new harness.
     let leaving = runner.run(2, "say two ; leave").await;
-    assert_eq!(
-        leaving[0].data["before"],
-        json!({"turn": owner(1,1)["turn_id"]})
-    );
+    assert_eq!(leaving[0].data["before"], json!({"turns": [[1, 1]]}));
     let next = runner.run(3, "say three").await;
-    assert_eq!(
-        next[0].data["before"],
-        json!({"turn": owner(2,1)["turn_id"]})
-    );
+    assert_eq!(next[0].data["before"], json!({"turns": [[1, 2]]}));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1506,10 +1522,7 @@ async fn the_turn_resolves_approvals_the_harness_left_open() {
             rest
         );
         let next = runner.run(2, "say ok").await;
-        assert_eq!(
-            next[0].data["before"],
-            json!({"turn": owner(1,1)["turn_id"]})
-        );
+        assert_eq!(next[0].data["before"], json!({"turns": [[1, 1]]}));
     }
 }
 
@@ -1650,7 +1663,7 @@ async fn turn_cancelled_before_prompt_is_not_sent() {
     let execution = runner.turn(1, "say Hello").await;
     runner.cancel(&execution).await;
     let events = runner.events(&execution).await;
-    assert_eq!(names(&events), ["started", "finished"]);
+    assert_eq!(names(&events), ["finished"]);
     assert_eq!(ending(&events).data, json!({"stop_reason": "cancelled"}));
     assert_eq!(said(&runner.run(2, "recall").await), "nothing");
 }

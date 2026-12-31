@@ -203,6 +203,7 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.Handle("GET /v1/sessions/{session}/sandbox", handler(a.getSessionSandbox))
 	mux.Handle("PUT /v1/sessions/{session}/sandbox", handler(a.resizeSession))
 	mux.Handle("POST /v1/sessions/{session}/sandbox/restart", handler(a.restartSandbox))
+	mux.Handle("POST /v1/sessions/{session}/fork", handler(a.forkSession))
 	mux.Handle("GET /v1/sessions/{session}/exec", handler(a.exec))
 	mux.Handle("GET /v1/sessions/{session}/workspace", handler(a.listWorkspace))
 	mux.Handle("DELETE /v1/sessions/{session}/workspace", handler(a.deleteFromWorkspace))

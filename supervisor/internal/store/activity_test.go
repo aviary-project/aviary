@@ -450,6 +450,37 @@ func TestSessionPrefixAcrossHandoff(t *testing.T) {
 	}
 }
 
+// Work beside the conversation ends when the harness goes back, so an edited message does not
+// wait for it if the setup changed. One whose turns the harness never had is as any other.
+func TestAnEditDoesNotWaitForWorkThatItEnds(t *testing.T) {
+	t.Parallel()
+	for _, had := range []bool{true, false} {
+		s := open(t)
+		session := s.session()
+		s.worksOn(session)
+		turns, err := s.Turns(ctx, session, 1<<30, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := turns[0]
+		if !had {
+			last = s.queue(session)
+			if _, _, err := s.CancelTurn(ctx, last.ID, uuid.Nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		in := store.Submission{SessionID: session, Sender: store.Principal{ID: store.Admin.ID}, Replaces: last.ID, Latest: last.ID}
+		if _, _, _, err := s.Submit(ctx, uuid.New(), in, store.Limits{}); err != nil {
+			t.Fatal(err)
+		}
+		id := s.dispatch().TurnID
+		s.claim(id, s.writer)
+		if ready, _ := s.setUp(id, s.grant(id).SandboxUID, "new setup"); ready != had {
+			t.Errorf("ready = %t for a message in place of one that the harness had: %t", ready, had)
+		}
+	}
+}
+
 func TestSessionLossDuringStartup(t *testing.T) {
 	for _, when := range []string{"prepared", "granted", "activated"} {
 		t.Run(when, func(t *testing.T) {
@@ -868,7 +899,7 @@ func TestRetireSleepingReceiver(t *testing.T) {
 	if err := s.SetSandboxState(ctx, session, turn.SandboxUID, 2, store.SandboxAsleep, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.EndSandboxSleep(ctx, session, turn.SandboxUID, until); err != nil {
+	if _, err := s.EndReservation(ctx, session, turn.SandboxUID, until); err != nil {
 		t.Fatal(err)
 	}
 	other := s.another()

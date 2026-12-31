@@ -129,6 +129,8 @@ struct Message<'a> {
     /// The press of a button on a surface of an earlier turn that the
     /// message reports.
     action: Option<&'a Value>,
+    /// The turns whose place other messages took.
+    replaced: &'a [(u32, u32)],
 }
 
 impl Bench {
@@ -192,6 +194,13 @@ impl Bench {
         log.lines()
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect()
+    }
+
+    /// Returns the API over which the harness asks its model, once it has.
+    async fn api(&self) -> String {
+        let logged = self.logged().await;
+        let api = logged.iter().find_map(|line| line["api"].as_str());
+        api.expect("the harness asked its model").to_owned()
     }
 
     /// Returns the hosts that the harness and the agent's tools asked the
@@ -385,18 +394,6 @@ struct Sitting {
 }
 
 impl Sitting {
-    async fn uses_v2(&self) -> bool {
-        docker(&[
-            "exec",
-            &self.harness,
-            "sh",
-            "-c",
-            r#"echo "$AVIARY_ACP_VERSION""#,
-        ])
-        .await
-            == "2"
-    }
-
     /// Returns the container's log, which holds the output of the runner and
     /// the harness.
     fn log(&self) -> String {
@@ -430,13 +427,13 @@ impl Sitting {
             "NODE_USE_ENV_PROXY": "1",
         });
         let input = json!({
-            "session_events":true,
             "prompt": message.prompt.unwrap_or_else(|| json!([{"type": "text", "text": message.text}])),
             "instructions": message.instructions,
             "environment": environment,
             "mcp_servers": message.mcp_servers,
             "surfaces": message.surfaces,
             "action": message.action,
+            "replaced": message.replaced,
         });
         let execution = reserve(
             &self.runner,
@@ -466,6 +463,16 @@ impl Sitting {
             ..Message::default()
         };
         self.run(text).await
+    }
+
+    /// Runs a turn after others have been replaced.
+    async fn edit(&self, text: &str, replaced: &[(u32, u32)]) -> Ended {
+        self.run(Message {
+            text,
+            replaced,
+            ..Message::default()
+        })
+        .await
     }
 
     /// Lists the files in the session's workspace.
@@ -512,6 +519,14 @@ impl Sitting {
         time::sleep(Duration::from_millis(500)).await;
     }
 
+    /// Reports whether nothing writes to the workspace file for a second.
+    async fn quiet(&self, file: &str) -> bool {
+        let sizes = format!("cd /home/workspace; wc -c {file}; sleep 1; wc -c {file}; true");
+        let sizes = docker(&["exec", &self.harness, "sh", "-c", &sizes]).await;
+        let mut sizes = sizes.lines();
+        sizes.next() == sizes.next()
+    }
+
     /// Returns the CPU seconds that the container has used.
     async fn cpu(&self) -> f64 {
         let stat = docker(&["exec", &self.harness, "cat", "/sys/fs/cgroup/cpu.stat"]).await;
@@ -551,6 +566,21 @@ fn tools(events: &[Event]) -> String {
 
 fn find<'a>(events: &'a [Event], name: &str) -> Option<&'a Event> {
     events.iter().find(|event| event.name == name)
+}
+
+impl Ended {
+    /// Whether the harness tells of what goes on beside a turn, for which it has
+    /// to speak ACP v2.
+    fn follows(&self) -> bool {
+        self.events[0].data.get("session_stream").is_some()
+    }
+
+    /// Whether the harness can go back to before the turn.
+    fn goes_back(&self, seq: u64) -> bool {
+        let fixed = self.events.last().unwrap().data["fixed"].as_array();
+        let has = |run: &Value| (run[0].as_u64()..=run[1].as_u64()).contains(&Some(seq));
+        !fixed.into_iter().flatten().any(has)
+    }
 }
 
 impl Turn<'_> {
@@ -791,6 +821,127 @@ async fn session_resumes_in_a_new_sandbox() {
             .await
             .completed()
             .says(&content);
+    })
+    .await;
+}
+
+// A harness can refuse a file that it cannot read. Then nothing is kept of a session without
+// another message. One that speaks ACP v1 can keep the file and stumble over it from then on,
+// until another message takes the place of that one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn harness_goes_on_after_a_first_message_that_it_cannot_read() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let archive = json!({"uri": "file:///a.zip", "mimeType": "application/zip", "blob": "UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA=="});
+        let prompt = json!([{"type": "text", "text": "say one"}, {"type": "resource", "resource": archive}]);
+        let first = session
+            .run(Message {
+                prompt: Some(prompt),
+                ..Message::default()
+            })
+            .await;
+        let replaced: &[_] = if first.follows() { &[] } else { &[(1, 1)] };
+        for text in ["say two", "say three"] {
+            session
+                .edit(text, replaced)
+                .await
+                .completed()
+                .says(text.strip_prefix("say ").unwrap());
+        }
+    })
+    .await;
+}
+
+// What the harness remembers is what it sends to the model.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn harness_forgets_replaced_turns() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let first = session.say("say one").await;
+        first.completed();
+        let write = "run touch kept.txt";
+        let second = session.say(write).await;
+        if !second.completed().goes_back(2) {
+            return;
+        }
+        let beats = "terminal sh -c 'while true; do date >> beats.txt; sleep 0.2; done'";
+        session.say(beats).await.completed();
+        let mut stopped = session
+            .start(Message {
+                text: "run sleep 60",
+                ..Message::default()
+            })
+            .await;
+        stopped
+            .until("the command", |log| find(log, "tool.call").is_some())
+            .await;
+        stopped.cancel().await;
+        assert_eq!(stopped.end().await.stopped(), Some("cancelled"));
+
+        // The work that a remaining turn began ends too, and the files stay.
+        let recalled = session.edit("recall", &[(4, 4)]).await;
+        let said_so = said(&recalled.completed().events);
+        assert_eq!(
+            said_so,
+            format!("say one\n{write}\n{beats}"),
+            "{}",
+            session.image
+        );
+        assert_eq!(recalled.session(), first.session(), "{}", session.image);
+        let (_, mut stream) = session.activity(&recalled).await;
+        while !stream.until("terminal.update").await.data["data"]["exitStatus"].is_object() {}
+        assert!(session.quiet("beats.txt").await, "{}", session.image);
+        assert!(session.files().await.contains("kept.txt"));
+
+        // In a new sandbox, at a cursor of the old one, and once more.
+        let later = bench.again(session).await;
+        for replaced in [[(3, 5)], [(2, 6)]] {
+            let recalled = later.edit("recall", &replaced).await;
+            let left = match replaced {
+                [(3, _)] => format!("say one\n{write}"),
+                _ => "say one".to_owned(),
+            };
+            assert_eq!(said(&recalled.completed().events), left, "{}", later.image);
+        }
+        let next = later.edit("recall", &[(2, 6)]).await;
+        assert_eq!(
+            said(&next.completed().events),
+            "say one\nrecall",
+            "{}",
+            later.image
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn harness_begins_anew_for_a_replaced_first_turn() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let first = session.say("say one").await;
+        first.completed();
+        if first.follows() {
+            let beats = "terminal sh -c 'while true; do date >> beats.txt; sleep 0.2; done'";
+            session.say(beats).await.completed();
+        } else {
+            session.say("say two").await.completed();
+        }
+        let anew = session.edit("recall", &[(1, 2)]).await;
+        anew.completed().says("nothing");
+        assert_ne!(anew.session(), first.session(), "{}", session.image);
+        assert!(session.quiet("beats.txt").await, "{}", session.image);
+        let later = bench.again(session).await;
+        let recalled = later.edit("recall", &[(1, 2)]).await;
+        assert_eq!(
+            said(&recalled.completed().events),
+            "recall",
+            "{}",
+            later.image
+        );
+        assert_eq!(recalled.session(), anew.session(), "{}", later.image);
     })
     .await;
 }
@@ -1080,11 +1231,16 @@ async fn picture_does_not_end_the_session_of_a_model_that_was_asked_and_takes_no
 async fn model_error_fails_the_turn() {
     each(|bench| async move {
         let session = bench.session().await;
-        session
-            .say("fail the model is out of order")
-            .await
-            .failed("harness_error");
+        let refused = "fail the model is out of order";
+        session.say(refused).await.failed("harness_error");
         session.say("say hello").await.completed().says("hello");
+        // Another message can take its place.
+        let again = session.say(refused).await;
+        if again.failed("harness_error").goes_back(3) {
+            let recalled = session.edit("recall", &[(3, 3)]).await;
+            let left = format!("{refused}\nsay hello");
+            assert_eq!(said(&recalled.completed().events), left);
+        }
     })
     .await;
 }
@@ -1275,6 +1431,9 @@ async fn output_shows_while_the_command_runs() {
         let command = "run for i in $(seq 8); do echo line-$i.; sleep 1; done";
         let turn = session.say(command).await;
         turn.completed();
+        // People are shown the command by the title of the call.
+        let mut titles = turn.events.iter().filter_map(|e| e.data["title"].as_str());
+        assert_eq!(titles.next_back(), command.strip_prefix("run "));
         let updates = turn
             .events
             .iter()
@@ -1282,9 +1441,12 @@ async fn output_shows_while_the_command_runs() {
         let shown: Vec<_> = updates
             .filter_map(|event| event.data["content"].as_array()?.last()?["text"].as_str())
             .collect();
-        let early = |text: &&str| text.contains("line-1.") && !text.contains("line-8.");
+        // Codex tells what a command prints at once only as that ends.
+        let early = |text: &&str| text.contains("line-3.") && !text.contains("line-8.");
+        let whole = |text: &&str| text.contains("line-1.\nline-2.") && text.contains("line-8.");
         assert!(
-            shown.iter().any(early) || shown.is_empty() && !session.uses_v2().await,
+            shown.iter().any(early) && shown.last().is_some_and(whole)
+                || shown.is_empty() && !turn.follows(),
             "{}: {shown:?}",
             turn.image
         );
@@ -1903,44 +2065,21 @@ impl Sitting {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
-async fn background_work_follows_the_image_contract() {
+async fn background_work_goes_on_beside_the_next_turns() {
     each(|bench| async move {
         let session = bench.session().await;
-        let declared = docker(&[
-            "exec",
-            &session.harness,
-            "sh",
-            "-c",
-            r#"echo "${AVIARY_ACP_VERSION:-1}:$AVIARY_ACP_SUBAGENTS""#,
-        ])
-        .await;
-        let probe = session
-            .run(Message {
-                text: "say ready",
-                ..Message::default()
-            })
-            .await;
+        let probe = session.say("say ready").await;
         probe.completed().says("ready");
-        let enabled = declared == "1:1" || declared.starts_with("2:");
-        for event in [&probe.events[0], probe.events.last().unwrap()] {
-            assert_eq!(
-                event.data.get("session_stream").is_some(),
-                enabled,
-                "{}",
-                session.image
-            );
-        }
-        if !enabled {
+        let stream = probe.events.last().unwrap().data.get("session_stream");
+        assert_eq!(stream.is_some(), probe.follows(), "{}", session.image);
+        if !probe.follows() {
             return;
         }
         // The mock model offers different delegation tools on the two APIs.
-        let requests = bench.logged().await;
-        match requests.iter().find_map(|line| line["api"].as_str()) {
-            Some("responses") => cancel_streaming_child(&session).await,
-            Some("messages") => {
-                cancel_one_of_two_children(&session, declared.starts_with("2:")).await
-            }
-            other => panic!("no background scenario for {other:?}"),
+        match bench.api().await.as_str() {
+            "responses" => cancel_streaming_child(&session).await,
+            "messages" => cancel_one_of_two_children(&session).await,
+            other => panic!("no background scenario for {other}"),
         }
     })
     .await;
@@ -1999,7 +2138,7 @@ async fn cancel_streaming_child(session: &Sitting) {
         .says("continued");
 }
 
-async fn cancel_one_of_two_children(session: &Sitting, v2: bool) {
+async fn cancel_one_of_two_children(session: &Sitting) {
     // The lock lasts as long as the command, even if ACP reports idle first.
     session
         .write(
@@ -2107,17 +2246,12 @@ echo "$1-done"
         }
     }
     assert!(sibling.contains("sibling-done"), "{sibling}");
-    let work = if v2 {
-        let start = stream.until("parent.running").await;
-        assert_eq!(start.data["work"]["start"], start.seq);
-        assert!(start.data["work"].get("turn_id").is_none());
-        Some(start.data["work"].clone())
-    } else {
-        None
-    };
+    let start = stream.until("parent.running").await;
+    assert_eq!(start.data["work"]["start"], start.seq);
+    assert!(start.data["work"].get("turn_id").is_none());
     let reply = stream.until("message.delta").await;
     assert_eq!(reply.data["session_id"], parent);
-    assert_eq!(reply.data.get("work"), work.as_ref());
+    assert_eq!(reply.data["work"], start.data["work"]);
     assert!(!said(&second.events).contains("sibling-done"));
     workspace("test -e sibling.done && test -e prompt.done && test ! -e first.done").await;
 }
@@ -2127,17 +2261,19 @@ echo "$1-done"
 async fn terminal_outlives_the_tool_and_stops_independently() {
     each(|bench| async move {
         let session = bench.session().await;
-        if !session.uses_v2().await {
+        if !session.say("say ready").await.completed().follows() {
             return;
         }
-        time::timeout(PATIENCE, check_terminal(&session))
+        // Claude Code goes on by itself once a command that it left has ended.
+        let goes_on = bench.api().await == "messages";
+        time::timeout(PATIENCE, check_terminal(&session, goes_on))
             .await
             .expect("terminal session");
     })
     .await;
 }
 
-async fn check_terminal(session: &Sitting) {
+async fn check_terminal(session: &Sitting, goes_on: bool) {
     session
         .write(
             "/home/workspace/job.sh",
@@ -2222,32 +2358,33 @@ echo "$1-done"
             .ends_with("job.sh normal")
     );
     workspace("touch normal.release").await;
-    let mut bytes = Vec::new();
-    loop {
+    let (mut bytes, mut exited) = (Vec::new(), false);
+    // The agent can go on before its harness tells of the exit.
+    let (mut response, mut responded) = (Value::Null, !goes_on);
+    while !exited || !responded {
         let event = stream.next().await.unwrap();
-        if event.data["work"] != normal.data["work"] {
-            continue;
-        }
         let data = &event.data["data"];
-        if event.name == "terminal.output" {
-            STANDARD
-                .decode_vec(data["data"].as_str().unwrap(), &mut bytes)
-                .unwrap();
-        } else if let Some(encoded) = data["output"]["data"].as_str() {
-            bytes = STANDARD.decode(encoded).unwrap();
-        }
-        if data["exitStatus"].is_object() {
-            break;
+        if event.name == "parent.running" {
+            assert_eq!(event.data["work"]["start"], event.seq);
+            response = event.data["work"].clone();
+        } else if event.name == "parent.idle" {
+            assert_eq!(event.data["work"], response);
+            // mock-llm reports 18 tokens for every response.
+            let used = data["usage"]["total_tokens"].as_i64();
+            assert!(used.is_some_and(|n| n > 0 && n % 18 == 0), "{data:?}");
+            responded = true;
+        } else if event.data["work"] == normal.data["work"] {
+            if event.name == "terminal.output" {
+                STANDARD
+                    .decode_vec(data["data"].as_str().unwrap(), &mut bytes)
+                    .unwrap();
+            } else if let Some(encoded) = data["output"]["data"].as_str() {
+                bytes = STANDARD.decode(encoded).unwrap();
+            }
+            exited |= data["exitStatus"].is_object();
         }
     }
     assert!(String::from_utf8_lossy(&bytes).contains("normal-done"));
-    let started = stream.until("parent.running").await;
-    let end = stream.until("parent.idle").await;
-    assert_eq!(started.data["work"]["start"], started.seq);
-    assert_eq!(end.data["work"], started.data["work"]);
-    // mock-llm reports 18 tokens for every response.
-    let used = end.data["data"]["usage"]["total_tokens"].as_i64();
-    assert!(used.is_some_and(|n| n > 0 && n % 18 == 0), "{:?}", end.data);
     session.say("say actual").await.completed().says("actual");
 }
 
@@ -2256,12 +2393,24 @@ echo "$1-done"
 async fn edits_keep_the_reported_file_changes() {
     each(|bench| async move {
         let session = bench.session().await;
-        if !session.uses_v2().await {
+        if !session.say("say ready").await.completed().follows() {
             return;
         }
+        // Codex changes files with a command of its own.
+        let edits = if bench.api().await == "responses" {
+            [
+                "run apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: app.ts\n+alpha\n*** End Patch\nEOF",
+                "run apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: app.ts\n@@\n-alpha\n+beta\n*** End Patch\nEOF",
+            ]
+        } else {
+            [
+                r#"use - Write {"file_path":"/home/workspace/app.ts","content":"alpha\n"}"#,
+                r#"use - Edit {"file_path":"/home/workspace/app.ts","old_string":"alpha","new_string":"beta"}"#,
+            ]
+        };
         for (text, operation, expected) in [
-            (r#"use - Write {"file_path":"/home/workspace/app.ts","content":"alpha\n"}"#, "add", "+alpha"),
-            (r#"use - Edit {"file_path":"/home/workspace/app.ts","old_string":"alpha","new_string":"beta"}"#, "modify", "+beta"),
+            (edits[0], "add", "+alpha"),
+            (edits[1], "modify", "+beta"),
         ] {
             let result = session.say(text).await;
             result.completed();

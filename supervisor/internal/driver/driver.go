@@ -67,6 +67,9 @@ type Sandboxes interface {
 	Suspend(ctx context.Context, name string, durable bool) (sandbox.Sandbox, error)
 	Revert(ctx context.Context, name string) (sandbox.Sandbox, error)
 	Delete(ctx context.Context, name, uid string) error
+	Tag(ctx context.Context, name, fork string) error
+	Fork(ctx context.Context, name, source string, of sandbox.Definition) (sandbox.Sandbox, error)
+	DeleteTag(ctx context.Context, name string) error
 	Draining(ctx context.Context, atespaces []string) ([]sandbox.Assignment, error)
 	Runner(name string) *sandbox.Runner
 }
@@ -261,7 +264,7 @@ func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, e
 		return store.Turn{}, err
 	}
 	d.metrics.Accepted(queued)
-	told := events.SessionTold{Turn: id, Seq: turn.Seq, Sender: *in.Sender.Shown()}
+	told := events.SessionTold{Turn: id, Seq: turn.Seq, Replaces: turn.Replaces, Sender: *in.Sender.Shown()}
 	// The turn runs without it: a client that follows the session misses it.
 	if err := d.events.TellSession(ctx, turn.SessionID, told); err != nil {
 		slog.ErrorContext(ctx, "tell the session of a turn", "session", turn.SessionID, "turn", id, "error", err)
@@ -568,7 +571,7 @@ func (d *Driver) ended(ctx context.Context, turn store.Turn, writer uuid.UUID) {
 	if turn.StartedAt == nil {
 		d.readied(ctx, turn.SessionID, turn.ID, events.SandboxEnded)
 	}
-	if turn.State == store.TurnFailed && turn.StartedAt == nil {
+	if turn.Unready() {
 		d.inflight.Go(func() { d.setAside(turn.SessionID) })
 	}
 	if writer != uuid.Nil {

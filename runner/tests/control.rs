@@ -63,8 +63,7 @@ async fn only_the_owner_can_retry_replace_or_revoke_a_reservation() {
         status(&runner, prepare(3, 10, "say new")).await["state"],
         "aborted"
     );
-    assert!(!home.path().join(".aviary/turn").exists());
-    assert!(!home.path().join(".aviary/harness-session").exists());
+    assert!(!home.path().join(".aviary/conversation").exists());
     reserve(&runner, prepare(4, 1, "say later")).await;
 }
 
@@ -150,7 +149,7 @@ async fn activation_is_consumed_once_and_preserves_replay_until_the_next_activat
     status(&runner, json!({"activate":second})).await;
     let next = runner.replay(&second, 0).await.rest().await;
     assert_eq!(said(&next), "ask");
-    assert_eq!(next[0].data["before"]["turn"], first["owner"]["turn_id"]);
+    assert_eq!(next[0].data["before"], json!({"turns": [[1, 1]]}));
     refused(&runner, json!({"activate":first}), "stale_turn").await;
     refused(&runner, prepare(1, 1, "ask"), "stale_turn").await;
 }
@@ -387,7 +386,7 @@ async fn a_late_start_or_wrong_target_never_stops_another_execution() {
     let next = runner.replay(&third, 0).await.rest().await;
     assert_eq!(
         next[0].data["before"],
-        json!({"turn":second["owner"]["turn_id"],"left":true,"waiting":"1"})
+        json!({"turns":[[1,2]],"left":true,"waiting":"1"})
     );
 }
 
@@ -533,7 +532,7 @@ async fn a_restart_cannot_recreate_a_reservation_from_a_delayed_activation() {
     let events = third.replay(&next, 0).await.rest().await;
     assert_eq!(
         events[0].data["before"],
-        json!({"turn":current["owner"]["turn_id"],"left":true,"waiting":"1"})
+        json!({"turns":[[1,1]],"left":true,"waiting":"1"})
     );
 }
 
@@ -561,13 +560,12 @@ async fn concurrent_stop_and_activate_either_revoke_or_cancel_once() {
                 assert_eq!(start.status(), StatusCode::OK);
                 assert_eq!(start.json::<Value>().await.unwrap()["state"], "active");
                 let events = runner.replay(&execution, 0).await.rest().await;
-                assert_eq!(
-                    names(&events)
-                        .iter()
-                        .filter(|&&name| name == "started")
-                        .count(),
-                    1
-                );
+                // The stop can come before the harness would get the message.
+                let starts = names(&events)
+                    .into_iter()
+                    .filter(|&name| name == "started")
+                    .count();
+                assert!(starts <= 1, "{events:?}");
                 assert_eq!(ending(&events).data["stop_reason"], "cancelled");
                 assert_eq!(status(&runner, activate).await["state"], "finished");
             }

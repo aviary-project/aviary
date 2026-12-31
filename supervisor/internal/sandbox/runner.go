@@ -84,11 +84,10 @@ func RunnerAt(address string) *Runner {
 // for a turn whose instructions, environment or MCP servers differ from those
 // that the running harness started with.
 type Turn struct {
-	// Fresh has the runner replace a harness that runs with session events,
+	// Fresh has the runner replace a harness that works beside its turns,
 	// since the Supervisor lost track of what it does. It is no part of the
 	// input that a retry repeats.
-	Fresh         bool `json:"-"`
-	SessionEvents bool `json:"session_events,omitempty"`
+	Fresh bool `json:"-"`
 	// Prompt is the user's message as the harness is given it: ACP content
 	// blocks, in order.
 	Prompt []json.RawMessage `json:"prompt"`
@@ -114,6 +113,10 @@ type Turn struct {
 	// the turn's message reports one, which the agent is told after the
 	// message's text.
 	Action *Action `json:"action,omitempty"`
+	// Replaced are the first and the last number of each run of the session's
+	// turns whose place other messages took. The harness forgets those that it
+	// has before it gets the message, and the turn does not start if it cannot.
+	Replaced [][2]int32 `json:"replaced,omitempty"`
 }
 
 // Action is the action of a button on a surface: its name, with its context.

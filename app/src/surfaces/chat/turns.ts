@@ -15,7 +15,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { Turn } from "../../client/api.ts";
-import { blocked } from "../../client/turn.ts";
+import { blocked, ended, standing } from "../../client/turn.ts";
 import { useApi, useTalk } from "../../shell/queries.ts";
 import { paced } from "./paced.ts";
 import { readItems, type TurnItems, withItems } from "./items.ts";
@@ -117,7 +117,8 @@ function useItems(session: string, turns: Turn[]) {
 
 // The turns of a session as the window has them, the oldest first: what
 // the server has of them, read, and with what their streams tell of those
-// that the window follows in its place, shown.
+// that the window follows in its place, shown. Those whose place an edited
+// message took are not shown, whichever window sent it.
 export function useTurns(session: string) {
   const api = useApi();
   const turns = useSuspenseInfiniteQuery(turnsQuery(api, session));
@@ -139,12 +140,15 @@ export function useTurns(session: string) {
   );
   const followed = useSyncExternalStore(watch, () => talk.turns(session));
   const read = turns.data.pages.flat().toReversed();
-  const first = [
+  // What was read of one that has ended is all of it.
+  const first = standing([
     ...read.map(
-      (turn) => followed.find((other) => other.id === turn.id) ?? turn,
+      (turn) =>
+        (!ended(turn) && followed.find((other) => other.id === turn.id)) ||
+        turn,
     ),
     ...followed.filter((turn) => !read.some((other) => other.id === turn.id)),
-  ];
+  ]);
   const reads = useItems(session, first);
   // The turn as the window followed it stays until the rest of its first
   // snapshot is read.

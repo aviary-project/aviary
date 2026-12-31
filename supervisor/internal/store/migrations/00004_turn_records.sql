@@ -55,6 +55,34 @@ create table files (
 create index files_unnamed on files (created_at) where turn_id is null;
 create index files_turn on files (turn_id) where turn_id is not null;
 
+-- The ID that a turn or a file of a session has in a fork of it.
+-- +goose StatementBegin
+create function aviary_copy(fork uuid, original uuid) returns uuid language sql immutable as $$
+    select md5(fork::text || original::text)::uuid
+$$;
+-- +goose StatementEnd
+
+-- A message of the session as a fork of it has it, naming the turns and files of the fork.
+-- +goose StatementBegin
+create function aviary_copy_message(fork uuid, source uuid, message json) returns json language plpgsql stable as $$
+declare
+    copied text := message::text;
+    named uuid;
+begin
+    for named in
+        select distinct m[1]::uuid
+        from regexp_matches(copied, '"(?:/v1/files/)?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"', 'g') m
+    loop
+        if exists (select from turns t where t.id = named and t.session_id = source)
+            or exists (select from files f join turns t on t.id = f.turn_id where f.id = named and t.session_id = source) then
+            copied := replace(copied, named::text, aviary_copy(fork, named)::text);
+        end if;
+    end loop;
+    return copied::json;
+end
+$$;
+-- +goose StatementEnd
+
 -- Updates retain an item's original position. A field has its JSON in base64,
 -- since jsonb has no NUL, and names the bodies that have the rest of it.
 create table turn_items (
@@ -220,6 +248,8 @@ drop table turn_bodies;
 drop table turn_items;
 drop function aviary_retire_bodies();
 drop function aviary_named(jsonb);
+drop function aviary_copy_message(uuid, uuid, json);
+drop function aviary_copy(uuid, uuid);
 drop table files;
 drop table turn_messages;
 drop function aviary_message_files(json);

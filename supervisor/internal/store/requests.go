@@ -71,8 +71,9 @@ type TurnInput struct {
 	Requests   []turnrecord.Request
 	// Answered is when the first of the answers was given that the runner has
 	// not confirmed, or zero without any.
-	Answered       time.Time
-	SleepRemaining time.Duration
+	Answered time.Time
+	// ReservedFor is for how long the sandbox is still reserved, as for sleep.
+	ReservedFor time.Duration
 }
 
 // ReadTurnInput reads the clock and open requests at one revision, without
@@ -108,7 +109,7 @@ func (s *Store) ReadTurnInput(ctx context.Context, from TurnCheckpoint, executio
 	if err := tx.Commit(ctx); err != nil {
 		return TurnInput{}, err
 	}
-	input := TurnInput{Clock: clockOf(row), Checkpoint: from, SleepRemaining: seconds(current.SleepRemaining)}
+	input := TurnInput{Clock: clockOf(row), Checkpoint: from, ReservedFor: seconds(current.ReservedFor)}
 	for _, asked := range rows {
 		if at := asked.AnsweredAt; at != nil && (input.Answered.IsZero() || at.Before(input.Answered)) {
 			input.Answered = *at

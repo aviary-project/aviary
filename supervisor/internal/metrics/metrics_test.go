@@ -51,6 +51,7 @@ func TestSeriesOfSandboxes(t *testing.T) {
 	m.Ended(codex, store.Turn{State: store.TurnFailed, Failure: &store.Failure{Reason: store.FailureStartup}})
 	// These did not fail to start.
 	m.Ended(codex, store.Turn{State: store.TurnFailed, Failure: &store.Failure{Reason: store.FailureRunner}, StartedAt: &now, EndedAt: &now})
+	m.Ended(codex, store.Turn{State: store.TurnFailed, Failure: &store.Failure{Reason: store.FailureRewind}})
 	m.Ended(codex, store.Turn{State: store.TurnCancelled})
 	m.Crashed(codex, true)
 	want := []string{started + "1", failed + "1", outOfMemory + "1", other + "0"}

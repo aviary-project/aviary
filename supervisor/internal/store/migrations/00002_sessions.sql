@@ -30,9 +30,13 @@ create table sessions (
     -- The size that the session has of its own, in place of the definition's.
     own_cpu bigint check (own_cpu > 0),
     own_memory bigint check (own_memory > 0),
+    -- The highest number of the turns that the harness of a fork can have from the home that
+    -- the fork was made with. Its own turns go on after that.
+    forked_seq integer not null default 0,
     -- Workspace users can keep the sandbox awake between turns.
     sandbox_used_until timestamptz,
-    sandbox_sleep_lease_until timestamptz,
+    -- Until then only whoever puts the sandbox to sleep, reverts, restarts or forks it uses it.
+    sandbox_reserved_until timestamptz,
 
     -- Totals of the turns and follow-ups that have ended. Optional counts
     -- stay null until first reported.
@@ -76,10 +80,14 @@ create table session_cleanup (
     file_id uuid,
     sandbox text,
     sandbox_uid text,
+    -- What a fork is made with: the tag of the name of its sandbox, and that sandbox itself
+    -- unless the fork was finished. It is written before either is made, and the tag stays
+    -- until the sandbox has stored a snapshot of its own.
+    fork boolean not null default false,
     retry_at timestamptz not null default now(),
 
     constraint session_cleanup_sandbox_identity check (
-        (sandbox is null) = (sandbox_uid is null) and sandbox_uid <> ''
+        (sandbox is null) = (sandbox_uid is null and not fork) and sandbox_uid <> ''
     ),
     constraint session_cleanup_target check ((file_id is null) <> (sandbox is null))
 );

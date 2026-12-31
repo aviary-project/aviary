@@ -22,7 +22,9 @@ import {
   told,
 } from "../../../example/background.ts";
 import { happened } from "../../../example/events.ts";
+import { pacing, say, stopped } from "../../../example/a2a.ts";
 import { exampleFetch } from "../../../example/fetch.ts";
+import { ada } from "../../../example/installation.ts";
 import { sessions, turns } from "../../../example/sessions.ts";
 import type { Fetch } from "../../../platform/platform.ts";
 import { open, sidebar } from "../../../testing.tsx";
@@ -367,6 +369,72 @@ test("goes to the turn that started a work, though it has not been read yet", as
   await user.click(screen.getByRole("textbox", { name: /^Message / }));
   await user.click(article()!.querySelector("p")!);
   expect(document.activeElement).not.toBe(article());
+});
+
+test("an edited message ends the work, which names no turn that it replaced", async () => {
+  const { id } = probes();
+  const [first, last] = turns.get(id)!;
+  const { user, region } = await panel(chat(probes()));
+  const link = () => region.queryByRole("button", { name: /^Turn #/ });
+  await user.click(await region.findByTitle(runs(watcher)));
+  expect(link()!.textContent).toBe(`Turn #${last!.seq}`);
+
+  const article = within(
+    document.querySelector<HTMLElement>(`[data-turn="${last!.id}"]`)!,
+  );
+  await user.click(
+    await article.findByRole("button", { name: "Edit the request" }),
+  );
+  expect(article.getByText("Stops background work")).toBeTruthy();
+  await user.type(
+    article.getByRole("textbox", { name: "Edit the request" }),
+    " Now.{Enter}",
+  );
+  await waitFor(() => expect(link()).toBeNull());
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /^Background \d/ })).toBeNull(),
+  );
+  // What began in a turn that is still there names it.
+  await user.click(
+    region.getByRole("button", { name: "Back to all background work" }),
+  );
+  await user.click(await region.findByTitle(runs(server)));
+  await waitFor(() => expect(link()?.textContent).toBe(`Turn #${first!.seq}`));
+});
+
+test("names the subagents of a turn that is back after an edit that never started", async () => {
+  const user = userEvent.setup();
+  const { id } = probes();
+  const last = turns.get(id)!.at(-1)!;
+  // One that has ended.
+  const billing = "Check billing for a readiness probe";
+  open(chat(probes()));
+  const agents = async () => {
+    const article = within(
+      await waitFor(() => {
+        const found = document.querySelector<HTMLElement>(
+          `[data-turn="${last.id}"]`,
+        );
+        expect(found).toBeTruthy();
+        return found!;
+      }),
+    );
+    const fold = await article.findByText(/^\d+ agents$/);
+    if (!article.queryByRole("list", { name: "Agents called" }))
+      await user.click(fold);
+    return article.findByRole("list", { name: "Agents called" });
+  };
+  await waitFor(async () =>
+    expect((await agents()).textContent).toContain(billing),
+  );
+  pacing.waking = true;
+  const taken = say(id, "Taken back.", ada, last);
+  await screen.findByText("Taken back.");
+  stopped.add(taken.id);
+  await screen.findByText("Stopped before it began");
+  await waitFor(async () =>
+    expect((await agents()).textContent).toContain(billing),
+  );
 });
 
 test("reads a turn that is far before the others alone, and leaves it for the latest", async () => {

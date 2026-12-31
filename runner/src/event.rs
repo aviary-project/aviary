@@ -1,8 +1,8 @@
 //! The data of a turn's events, made from what the harness sends over ACP.
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ContentChunk, PermissionOption, PromptResponse, RequestPermissionRequest,
-    SessionId, SessionUpdate, ToolCallContent, ToolCallUpdate, Usage,
+    ContentBlock, ContentChunk, PermissionOption, RequestPermissionRequest, SessionId,
+    SessionUpdate, StopReason, ToolCallContent, ToolCallUpdate, Usage,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -199,21 +199,14 @@ pub fn resolved(id: &str, option_id: Option<&str>) -> Value {
     ])
 }
 
-/// Returns the data of a finished event: why the harness ended the turn, and
-/// the turn's token usage if the harness reports it. Unless the harness told
-/// how full its context is in the turn, as `context_told` says, the usage's
-/// total also stands for the context: it is the context where the harness
-/// reports the usage of its last model request alone.
-pub fn finished(outcome: PromptResponse, context_told: bool) -> Value {
-    let context = outcome
-        .usage
-        .as_ref()
-        .filter(|usage| !context_told && usage.total_tokens > 0)
-        .map(|usage| json!({"used": usage.total_tokens}));
+/// Returns the data of a finished event: why the harness ended the turn, the
+/// turn's token usage if the harness told it, and how many tokens its context
+/// holds unless it told that itself.
+pub fn finished(reason: &StopReason, spent: Option<Usage>, context: Option<u64>) -> Value {
     object([
-        ("stop_reason", Some(json!(name(&outcome.stop_reason)))),
-        ("usage", outcome.usage.map(usage)),
-        ("context", context),
+        ("stop_reason", Some(json!(name(reason)))),
+        ("usage", spent.map(usage)),
+        ("context", context.map(|used| json!({"used": used}))),
     ])
 }
 
@@ -221,8 +214,14 @@ pub fn finished(outcome: PromptResponse, context_told: bool) -> Value {
 pub fn usage(usage: Usage) -> Value {
     object([
         ("total_tokens", Some(json!(usage.total_tokens))),
-        ("input_tokens", Some(json!(usage.input_tokens))),
-        ("output_tokens", Some(json!(usage.output_tokens))),
+        (
+            "input_tokens",
+            Some(json!(usage.input_tokens.unwrap_or_default())),
+        ),
+        (
+            "output_tokens",
+            Some(json!(usage.output_tokens.unwrap_or_default())),
+        ),
         ("thought_tokens", usage.thought_tokens.map(Value::from)),
         (
             "cached_read_tokens",
@@ -540,29 +539,24 @@ mod tests {
 
     #[test]
     fn the_end_of_a_turn_reports_the_usage_that_the_harness_gives() {
-        let outcome = |json: Value| -> PromptResponse {
-            serde_json::from_value(json).expect("parse prompt response")
-        };
         assert_eq!(
-            finished(outcome(json!({"stopReason": "cancelled"})), false),
+            finished(&StopReason::Cancelled, None, None),
             json!({"stop_reason": "cancelled"})
         );
-        let used = || {
-            outcome(json!({
-                "stopReason": "end_turn",
-                "usage": {"totalTokens": 30, "inputTokens": 20, "outputTokens": 10, "cachedReadTokens": 5},
-            }))
-        };
+        let used = json!({"totalTokens": 30, "inputTokens": 20, "outputTokens": 10, "cachedReadTokens": 5});
         assert_eq!(
-            finished(used(), true),
+            finished(
+                &StopReason::EndTurn,
+                serde_json::from_value(used).unwrap(),
+                Some(18)
+            ),
             json!({
                 "stop_reason": "end_turn",
                 "usage": {
                     "total_tokens": 30, "input_tokens": 20, "output_tokens": 10, "cached_read_tokens": 5,
                 },
+                "context": {"used": 18},
             })
         );
-        // A harness that told no context: its usage stands for it.
-        assert_eq!(finished(used(), false)["context"], json!({"used": 30}));
     }
 }

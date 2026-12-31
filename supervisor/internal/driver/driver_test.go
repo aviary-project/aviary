@@ -2178,20 +2178,20 @@ func TestTheTurnsThatTheAgentForgotAreMarked(t *testing.T) {
 		}
 		return forgotten
 	}
-	after := func(n int) map[string]any { return map[string]any{"turn": turns[n].ID} }
+	has := func(turns ...[2]int) map[string]any { return map[string]any{"turns": turns} }
 
 	run(nil)
-	run(after(0))
+	run(has([2]int{1, 1}))
 	if got := forgotten(); !slices.Equal(got, []string{"", ""}) {
 		t.Errorf("forgotten while the harness remembers = %q", got)
 	}
 	// The sandbox went back to a snapshot taken after the first turn.
-	run(after(0))
+	run(has([2]int{1, 1}))
 	if got := forgotten(); !slices.Equal(got, []string{"", "all", ""}) {
 		t.Errorf("forgotten after the sandbox went back = %q", got)
 	}
 	// The sandbox went back to a snapshot taken while the third turn waited.
-	run(map[string]any{"turn": turns[2].ID, "left": true, "waiting": "1"})
+	run(map[string]any{"turns": [][2]int{{1, 1}, {3, 3}}, "left": true, "waiting": "1"})
 	if got := forgotten(); !slices.Equal(got, []string{"", "all", "after 1", ""}) {
 		t.Errorf("forgotten after a turn was left while it waited = %q", got)
 	}
@@ -2199,6 +2199,110 @@ func TestTheTurnsThatTheAgentForgotAreMarked(t *testing.T) {
 	run(nil)
 	if got := forgotten(); !slices.Equal(got, []string{"all", "all", "all", "all", ""}) {
 		t.Errorf("forgotten in a new sandbox = %q", got)
+	}
+}
+
+// A turn that is stopped before its harness would get the message ends without having
+// started. The next goes on as if the message had not been sent.
+func TestATurnStoppedBeforeItStarts(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	turn := i.send(driver, session, "hello")
+	given := i.service.TurnWith(t, turn.ID.String())
+	if _, err := driver.Cancel(ctx, turn.ID, session.Owner); err != nil {
+		t.Fatal(err)
+	}
+	given.Stopped(t)
+	given.Tell("finished", map[string]any{"stop_reason": "cancelled"})
+	i.ended(turn.ID)
+	if read := i.turn(turn.ID); read.State != store.TurnCancelled || read.StartedAt != nil {
+		t.Errorf("the stopped turn = %+v", read)
+	}
+	next := i.send(driver, session, "hello again")
+	given = i.service.TurnWith(t, next.ID.String())
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	i.ended(next.ID)
+	if read := i.turn(turn.ID); read.ForgottenAt != nil {
+		t.Errorf("the agent forgot a message that it never got")
+	}
+}
+
+// The harness forgets the turns whose place a message takes before it gets that, and again
+// if its sandbox came back from a snapshot of before.
+func TestTheRunnerIsToldTheReplacedTurns(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	var turns []store.Turn
+	// run runs a message in place of the turn and those after it, or after them all, and
+	// returns what its runner is told. The harness has the turns up to had by then.
+	var name string
+	run := func(replaces uuid.UUID, had int, end map[string]any) [][2]int {
+		t.Helper()
+		in := store.Submission{SessionID: session.ID, Message: sent("hello"), Sender: store.Principal{ID: session.Owner}, AgentID: session.AgentID, Replaces: replaces}
+		if replaces != uuid.Nil {
+			in.Latest = turns[len(turns)-1].ID
+		}
+		turn, err := driver.Accept(ctx, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session.ID, turns = turn.SessionID, append(turns, turn)
+		given := i.service.TurnWith(t, turn.ID.String())
+		name = given.Sandbox
+		if end["reason"] != "rewind_failed" {
+			given.Tell("started", map[string]any{"harness_session_id": "s-1", "before": map[string]any{"turns": [][2]int{{1, had}}}})
+		}
+		if end["reason"] == nil {
+			given.Tell("finished", end)
+		} else {
+			given.Tell("failed", end)
+		}
+		i.ended(turn.ID)
+		return given.Replaced
+	}
+	ends := map[string]any{"stop_reason": "end_turn"}
+	run(uuid.Nil, 0, ends)
+	run(uuid.Nil, 1, ends)
+	for had, end := range []map[string]any{{"stop_reason": "end_turn"}, {"reason": "harness_error", "message": "no"}} {
+		end["fixed"], end["usage"] = [][2]int{{3, had + 3}}, store.Usage{TotalTokens: 7}
+		if replaced := run(uuid.Nil, had+2, end); replaced != nil {
+			t.Errorf("a message in place of none replaces %v", replaced)
+		}
+		last := turns[len(turns)-1].ID
+		in := store.Submission{SessionID: session.ID, Message: sent("no"), Sender: store.Principal{ID: session.Owner}, Replaces: last, Latest: last}
+		if _, err := driver.Accept(ctx, in); !errors.Is(err, store.ErrNotReplaceable) {
+			t.Errorf("a message in place of one before which the harness cannot go back: %v", err)
+		}
+		if usage := i.turn(last).Usage; usage == nil || usage.TotalTokens != 7 {
+			t.Errorf("the turn took %+v, %v", usage, end)
+		}
+	}
+	refused := map[string]any{"reason": "rewind_failed", "message": "The harness could not go back in the conversation: no"}
+	if replaced := run(turns[1].ID, 4, refused); !slices.Equal(replaced, [][2]int{{2, 4}}) {
+		t.Errorf("a message in place of the second replaces %v", replaced)
+	}
+	if failure := i.turn(turns[4].ID).Failure; failure == nil || failure.Reason != store.FailureRewind || failure.Message != refused["message"] {
+		t.Errorf("failure = %+v", failure)
+	}
+	// It did not start, so it took no place.
+	if replaced := run(turns[1].ID, 1, ends); !slices.Equal(replaced, [][2]int{{2, 5}}) {
+		t.Errorf("a second message in place of the second replaces %v", replaced)
+	}
+	if replaced := run(uuid.Nil, 1, ends); !slices.Equal(replaced, [][2]int{{2, 5}}) {
+		t.Errorf("the message after it is told that %v are replaced", replaced)
+	}
+	last := run(uuid.Nil, 1, map[string]any{"stop_reason": "end_turn", "fixed": [][2]int{{6, 8}}})
+	in := store.Submission{SessionID: session.ID, Message: sent("no"), Sender: store.Principal{ID: session.Owner}, Replaces: turns[5].ID, Latest: turns[7].ID}
+	if _, err := driver.Accept(ctx, in); !errors.Is(err, store.ErrNotReplaceable) {
+		t.Errorf("a message in place of one of which the harness has only a summary: %v, after %v", err, last)
+	}
+	if woken := i.service.Woken(name); woken != 1 {
+		t.Errorf("the sandbox woke %d times, although it could take every message", woken)
 	}
 }
 

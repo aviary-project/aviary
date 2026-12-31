@@ -1043,11 +1043,16 @@ func (m *mock) responses(w http.ResponseWriter, r *http.Request) {
 	if json.Unmarshal(request.Input, &items) != nil {
 		c.said = []string{text(request.Input)}
 	}
+	// A harness can add a notice of its own after the output of a tool.
+	last := len(items) - 1
+	for last >= 0 && items[last].Role == "developer" {
+		last--
+	}
 	for i, item := range items {
 		switch {
 		case item.Type == "message" && item.Role == "user":
 			c.hear(texts(item.Content)...)
-		case item.Type == "function_call_output" && i == len(items)-1:
+		case item.Type == "function_call_output" && i == last:
 			output := text(item.Output)
 			c.toolOutput = &output
 		}

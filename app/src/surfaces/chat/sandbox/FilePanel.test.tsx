@@ -10,8 +10,8 @@ vi.mock("./editor.ts");
 vi.mock("../files/pdf.ts");
 
 // Opens go.mod of a session's sandbox, beside the session's files.
-async function writing(user: UserEvent, on = device()) {
-  const { id, session, files } = await openFiles(user, { on });
+async function writing(user: UserEvent, on = device(), title?: string) {
+  const { id, session, files } = await openFiles(user, { on, title });
   await user.click(
     await within(files).findByRole("button", { name: "go.mod" }),
   );
@@ -176,6 +176,23 @@ test("keeps what is written in the files that are open, and asks before it is lo
   expect((await written("Makefile")).value).toBe("test:\n\tgo test ./...\n");
   expect(within(file()).getAllByRole("tab")).toHaveLength(1);
   expect(await textOf("go.mod")).toBe(was);
+});
+
+test("a session is free again if its fork does not open over what is not saved", async () => {
+  const user = userEvent.setup();
+  const title = "결제 모듈 타입 오류 정리";
+  const { session, written } = await writing(user, device(), title);
+  await user.type(await written("go.mod"), " and more");
+  const conversation = within(session);
+  await user.click(await conversation.findByRole("button", { name: "Fork" }));
+  const asked = await screen.findByRole("alertdialog", {
+    name: "Discard changes?",
+  });
+  await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  const message = conversation.getByRole("textbox", { name: /^Message / });
+  expect(message.closest("fieldset")!.disabled).toBe(false);
+  expect((await written("go.mod")).value).toContain(" and more");
 });
 
 test("follows an open file as it is made, renamed and deleted", async () => {

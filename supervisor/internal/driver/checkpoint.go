@@ -24,27 +24,34 @@ func rememberedBy(data json.RawMessage) (*store.Remembered, error) {
 }
 
 func runnerOutcome(event sandbox.Event) (*store.Outcome, json.RawMessage, error) {
+	var turn struct {
+		Fixed [][2]int32
+		Usage *store.Usage
+	}
+	if err := json.Unmarshal(event.Data, &turn); err != nil {
+		return nil, nil, err
+	}
+	outcome := &store.Outcome{Fixed: turn.Fixed, Usage: turn.Usage}
 	if event.Name == "failed" {
-		var failure store.Failure
-		if err := json.Unmarshal(event.Data, &failure); err != nil {
+		if err := json.Unmarshal(event.Data, &outcome.Failure); err != nil {
 			return nil, nil, err
 		}
-		switch failure.Reason {
-		case store.FailureHarness, store.FailureResume, store.FailureRunner, store.FailureOutputLimit:
+		switch outcome.Failure.Reason {
+		case store.FailureHarness, store.FailureResume, store.FailureRewind, store.FailureRunner, store.FailureOutputLimit:
 		default:
-			failure.Reason = store.FailureRunner
+			outcome.Failure.Reason = store.FailureRunner
 		}
-		return &store.Outcome{Failure: failure}, nil, nil
+		return outcome, nil, nil
 	}
 	var told struct {
 		StopReason string `json:"stop_reason"`
-		Usage      *store.Usage
 		Context    json.RawMessage
 	}
 	if json.Unmarshal(event.Data, &told) != nil || told.StopReason == "" {
 		return nil, nil, errors.New("invalid finished event")
 	}
-	return &store.Outcome{StopReason: told.StopReason, Usage: told.Usage}, told.Context, nil
+	outcome.StopReason = told.StopReason
+	return outcome, told.Context, nil
 }
 
 // tellContext tells the session's clients how full the context of its

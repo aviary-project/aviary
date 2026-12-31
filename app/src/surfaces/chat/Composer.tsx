@@ -1,14 +1,18 @@
 import { ArrowUp, ArrowUpLeft, Square } from "lucide-react";
 import {
   type ReactNode,
+  type Ref,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import type { Sent } from "../../client/a2a.ts";
 import type { Uploaded } from "../../client/api.ts";
+import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { looks } from "../../ui/looks.ts";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import styles from "./Composer.module.css";
 import { useComposition } from "./composition.ts";
@@ -24,12 +28,16 @@ function fit(area: HTMLTextAreaElement) {
 // Enter sends, Shift+Enter starts a line. The draft is restored if the
 // send cannot be confirmed. hint is what the field says while it is empty,
 // if not whom the message is for, and offers are messages under it that
-// fill it as they are pressed.
+// fill it as they are pressed. With onCancel it is in the place of a message
+// that the person writes anew, and Escape leaves that as it was. Without
+// onSend nothing can be sent yet, and while it is paused it takes nothing at
+// all, and says why.
 export function Composer({
   agent,
   hint = `Message ${agent}`,
   recipient,
   onSend,
+  onCancel,
   onStop,
   onAttach,
   onAttachedChange,
@@ -37,11 +45,15 @@ export function Composer({
   rows = 1,
   offers = [],
   draft,
+  paused,
+  describedBy,
+  ref,
 }: {
   agent: string;
   hint?: string;
   recipient?: string;
-  onSend: (message: Sent) => Promise<void>;
+  onSend?: (message: Sent) => Promise<void>;
+  onCancel?: () => void;
   onStop?: () => void;
   onAttach: (file: File, signal: AbortSignal) => Promise<Uploaded>;
   onAttachedChange?: (attached: boolean) => void;
@@ -49,6 +61,11 @@ export function Composer({
   rows?: number;
   offers?: readonly string[];
   draft: Draft;
+  paused?: string;
+  // What tells more of the field, by its ID.
+  describedBy?: string;
+  // The field.
+  ref?: Ref<HTMLTextAreaElement>;
 }) {
   const {
     text,
@@ -67,9 +84,16 @@ export function Composer({
   const written = text.trim() !== "" || hasFiles;
   useEffect(() => onAttachedChange?.(hasFiles), [onAttachedChange, hasFiles]);
   const field = useRef<HTMLTextAreaElement>(null);
+  useImperativeHandle(ref, () => field.current!, []);
+  // One that is back with a message that was refused leaves the person where
+  // they are by now.
+  const [back] = useState(() => !!onCancel && !!notice);
   useEffect(() => {
-    field.current!.focus({ preventScroll: true });
-  }, []);
+    if (back) return;
+    const area = field.current!;
+    area.focus({ preventScroll: true });
+    area.setSelectionRange(area.value.length, area.value.length);
+  }, [back]);
 
   // As tall as what is written, up to where the field scrolls. Its lines
   // wrap anew when its width changes, as when a panel opens beside the
@@ -109,6 +133,7 @@ export function Composer({
   const form = (
     <form
       className={styles.composer}
+      data-anew={!!onCancel || undefined}
       data-over={over || undefined}
       onSubmit={(event) => {
         event.preventDefault();
@@ -128,7 +153,7 @@ export function Composer({
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
-        setOver(true);
+        setOver(!paused);
       }}
       onDragLeave={({ currentTarget, relatedTarget }) => {
         if (!currentTarget.contains(relatedTarget as Node | null))
@@ -137,7 +162,7 @@ export function Composer({
       onDrop={(event) => {
         event.preventDefault();
         setOver(false);
-        attach(event.dataTransfer.files);
+        if (!paused) attach(event.dataTransfer.files);
       }}
     >
       {earlier && (
@@ -145,14 +170,19 @@ export function Composer({
           Earlier message · {earlier}
         </p>
       )}
-      {notice && <p className={styles.refused}>{notice}</p>}
+      {notice && (
+        <p role="alert" className={styles.refused}>
+          {notice}
+        </p>
+      )}
       <Attachments attached={attached} onRemove={remove} />
       <textarea
         ref={field}
         rows={rows}
         value={text}
-        placeholder={over ? "Drop to attach" : hint}
-        aria-label={`Message ${agent}`}
+        placeholder={paused ?? (over ? "Drop to attach" : hint)}
+        aria-label={onCancel ? "Edit the request" : `Message ${agent}`}
+        aria-describedby={describedBy}
         onChange={(event) => write(event.target.value)}
         onPaste={(event) => {
           // A file on the clipboard is attached, and a text is written.
@@ -166,7 +196,11 @@ export function Composer({
             event.nativeEvent.isComposing || event.keyCode === 229;
           if (event.key === "Enter" && !event.shiftKey && !composing) {
             event.preventDefault();
-            void send();
+            // Nor one that is still held, as from the button that opened an
+            // editor.
+            if (!event.repeat) void send();
+          } else if (event.key === "Escape" && !composing) {
+            onCancel?.();
           }
         }}
       />
@@ -174,6 +208,11 @@ export function Composer({
         <Attach onChoose={attach} />
         {lead}
         <span className={styles.space} />
+        {onCancel && (
+          <button type="button" onClick={onCancel} {...looks("quiet", true)}>
+            Cancel
+          </button>
+        )}
         {onStop && (
           <Tooltip label="Stop">
             <button
@@ -190,7 +229,12 @@ export function Composer({
             </button>
           </Tooltip>
         )}
-        {(!onStop || written) && (
+        {paused && (
+          <span className={styles.paused} role="status">
+            <Dot state="running" label={paused} />
+          </span>
+        )}
+        {!paused && (!onStop || written) && (
           <Tooltip label="Send">
             <button
               type="submit"
@@ -205,7 +249,12 @@ export function Composer({
       </div>
     </form>
   );
-  if (offers.length === 0) return form;
+  if (offers.length === 0)
+    return (
+      <fieldset className={styles.all} disabled={!!paused} role="none">
+        {form}
+      </fieldset>
+    );
   return (
     <>
       {form}

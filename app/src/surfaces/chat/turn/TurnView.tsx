@@ -1,8 +1,16 @@
 import { Link } from "@tanstack/react-router";
-import { CornerDownRight } from "lucide-react";
-import { Fragment, memo, useMemo, useState } from "react";
+import { CornerDownRight, Pencil } from "lucide-react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ActionPayload } from "@a2ui/web_core";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import type {
   Approval,
   Call,
@@ -18,6 +26,7 @@ import { useApi } from "../../../shell/queries.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Prose } from "../../../ui/Prose.tsx";
+import { Tooltip } from "../../../ui/Tooltip.tsx";
 import { dayAndTime } from "../../../ui/when.ts";
 import { type FollowUps, goingOn } from "../background.ts";
 import { Carried } from "../files/Carried.tsx";
@@ -60,8 +69,8 @@ export const TurnView = memo(function TurnView({
   agent,
   bird,
   left,
-  missingEdit,
-  onShowEdit,
+  missingInput,
+  onShowInput,
   onMessage,
   next = false,
   readying,
@@ -71,6 +80,10 @@ export const TurnView = memo(function TurnView({
   onAct,
   onReply,
   onAgain,
+  unsent,
+  onEdit,
+  editor,
+  forks = false,
   reviewed = false,
   onReview,
   toSandbox,
@@ -88,8 +101,8 @@ export const TurnView = memo(function TurnView({
   agent: string;
   bird: string;
   left?: ReadonlyMap<string, Record<string, unknown>[]>;
-  missingEdit?: Turn;
-  onShowEdit?: (id: string) => void;
+  missingInput?: Turn;
+  onShowInput?: (id: string) => void;
   onMessage?: (turn: Turn) => void;
   // No turn of the session is before it in the queue.
   next?: boolean;
@@ -109,7 +122,14 @@ export const TurnView = memo(function TurnView({
     text: string,
     data?: Record<string, unknown>,
   ) => Promise<void>;
-  onAgain?: (turn: Turn) => Promise<void>;
+  onAgain?: () => Promise<void>;
+  // Why the message was not sent again.
+  unsent?: string;
+  // Has the person edit the message, and where they do, in its place.
+  onEdit?: (turn: Turn) => Promise<void>;
+  editor?: ReactNode;
+  // Whether the session can be forked from the turn.
+  forks?: boolean;
   reviewed?: boolean;
   onReview?: (turn: string) => void;
   // The agent whose sandbox the person can change.
@@ -126,6 +146,14 @@ export const TurnView = memo(function TurnView({
       restoreInput,
       onMessage,
     );
+  // The keyboard goes back to the pencil of a message that was left as it was.
+  const edited = useRef(false);
+  const pencil = useCallback((element: HTMLButtonElement | null) => {
+    if (edited.current) element?.focus({ preventScroll: true });
+  }, []);
+  useEffect(() => {
+    edited.current = !!editor;
+  });
   const { parts } = turn.message;
   const text = parts.flatMap((part) => part.text ?? []).join("\n");
   const api = useApi();
@@ -142,7 +170,7 @@ export const TurnView = memo(function TurnView({
   const accepts = !!turn.waiting && !ended && !blocked(turn);
   const pending =
     ended &&
-    missingEdit &&
+    missingInput &&
     turn.items?.some((item) => item.type === "surface" && !item.asked);
   useKeptPurposes(session, turn.items);
   const items = turn.items ?? [];
@@ -286,63 +314,70 @@ export const TurnView = memo(function TurnView({
   );
   return (
     <article className={styles.turn} data-turn={turn.id}>
-      <div
-        className={styles.sent}
-        data-queued={turn.state === "queued" || undefined}
-      >
-        {!mine && turn.sender && (
-          <span className={styles.from}>{turn.sender.name}</span>
-        )}
-        {files.length > 0 && <Carried files={files} />}
-        {text && (
-          <div
-            className={styles.bubble}
-            data-preview={cutsInput(turn) || undefined}
-          >
-            {text}
-          </div>
-        )}
-        {input}
-        {turn.state === "queued" &&
-          (next && turn.seq > 0 && !readying ? (
-            <Queued session={session} turn={turn.id}>
-              {cancel}
-            </Queued>
-          ) : (
-            <span className={styles.under}>
-              <Dot
-                state={readying ? "running" : "queued"}
-                silent={!!readying}
-              />
-              {/* The server has not told the turn of the message yet, or its
-                sandbox is readied for it, or it waits for the turn before. */}
-              {turn.seq === 0
-                ? "Sending"
-                : readying === "starting"
-                  ? "Starting a sandbox"
-                  : readying === "waking"
-                    ? "Waking the sandbox"
-                    : "Queued"}
-              {cancel}
-            </span>
-          ))}
-        {turn.state !== "queued" && (
-          <p className={styles.meta}>
-            {turn.seq > 0 && <span>#{turn.seq}</span>}
-            {turn.created_at && (
-              <time dateTime={turn.created_at}>
-                {dayAndTime(turn.created_at)}
-              </time>
-            )}
-            {text && <CopyAnswer answer={text} what="request" />}
-          </p>
-        )}
-      </div>
+      {editor || (
+        <div
+          className={styles.sent}
+          data-queued={turn.state === "queued" || undefined}
+        >
+          {!mine && turn.sender && (
+            <span className={styles.from}>{turn.sender.name}</span>
+          )}
+          {files.length > 0 && <Carried files={files} />}
+          {text && (
+            <div
+              className={styles.bubble}
+              data-preview={cutsInput(turn) || undefined}
+            >
+              {text}
+            </div>
+          )}
+          {input}
+          {turn.state === "queued" &&
+            (next && turn.seq > 0 && !readying ? (
+              <Queued session={session} turn={turn.id}>
+                {cancel}
+              </Queued>
+            ) : (
+              <span className={styles.under}>
+                <Dot
+                  state={readying ? "running" : "queued"}
+                  silent={!!readying}
+                />
+                {/* The server has not told the turn of the message yet, or
+                  its sandbox is readied for it, or it waits for the turn
+                  before. */}
+                {turn.seq === 0
+                  ? "Sending"
+                  : readying === "starting"
+                    ? "Starting a sandbox"
+                    : readying === "waking"
+                      ? "Waking the sandbox"
+                      : "Queued"}
+                {cancel}
+              </span>
+            ))}
+          {turn.state !== "queued" && (
+            <p className={styles.meta}>
+              {turn.seq > 0 && <span>#{turn.seq}</span>}
+              {turn.created_at && (
+                <time dateTime={turn.created_at}>
+                  {dayAndTime(turn.created_at)}
+                </time>
+              )}
+              {text && <CopyAnswer answer={text} what="request" />}
+              {onEdit && <Edit ref={pencil} onEdit={() => onEdit(turn)} />}
+            </p>
+          )}
+        </div>
+      )}
       <div className={styles.answer}>
         {pending && (
           <div className={styles.state}>
-            <button type="button" onClick={() => onShowEdit?.(missingEdit.id)}>
-              Go to turn #{missingEdit.seq}
+            <button
+              type="button"
+              onClick={() => onShowInput?.(missingInput.id)}
+            >
+              Go to turn #{missingInput.seq}
             </button>
             Restoring surface data…
           </div>
@@ -376,7 +411,7 @@ export const TurnView = memo(function TurnView({
           bird={bird}
           stoppedBy={stoppedBy}
           answers={onAnswer !== undefined}
-          onAgain={cutsInput(turn) ? undefined : onAgain}
+          again={<Again onAgain={onAgain} unsent={unsent} />}
           toSandbox={toSandbox}
         />
         {!goesOn &&
@@ -388,6 +423,7 @@ export const TurnView = memo(function TurnView({
               from={turn.started_at}
               to={turn.ended_at}
               usage={turn.usage}
+              forksAt={forks ? turn.id : undefined}
             />
           )}
       </div>
@@ -397,6 +433,7 @@ export const TurnView = memo(function TurnView({
           turn={turn}
           all={followUps!}
           answer={answer}
+          forks={forks}
         />
       )}
     </article>
@@ -417,14 +454,14 @@ function Outcome({
   bird,
   stoppedBy,
   answers,
-  onAgain,
+  again,
   toSandbox,
 }: {
   turn: Turn;
   bird: string;
   stoppedBy?: string;
   answers: boolean;
-  onAgain?: (turn: Turn) => Promise<void>;
+  again: ReactNode;
   toSandbox?: string;
 }) {
   const notice = [
@@ -469,9 +506,7 @@ function Outcome({
               </>
             )}
           </span>
-          {turn.execution !== "unknown" && (
-            <Again turn={turn} onAgain={onAgain} />
-          )}
+          {turn.execution !== "unknown" && again}
         </p>
       )}
       {turn.state === "cancelled" && (
@@ -483,9 +518,7 @@ function Outcome({
       {turn.state === "expired" && (
         <p className={styles.state}>
           Timed out in the queue
-          {turn.execution !== "unknown" && (
-            <Again turn={turn} onAgain={onAgain} />
-          )}
+          {turn.execution !== "unknown" && again}
         </p>
       )}
       {/* The sandbox went back to where the turn asked a person. */}
@@ -512,16 +545,48 @@ const executionNotice: Partial<Record<NonNullable<Turn["execution"]>, string>> =
     quarantined: "It may still be running",
   };
 
-function Again({
-  turn,
-  onAgain,
+// A long message is read whole before the person edits it.
+function Edit({
+  onEdit,
+  ref,
 }: {
-  turn: Turn;
-  onAgain?: (turn: Turn) => Promise<void>;
+  onEdit: () => Promise<void>;
+  ref: Ref<HTMLButtonElement>;
+}) {
+  const [reading, setReading] = useState(false);
+  const [notice, setNotice] = useState<string>();
+  return (
+    <>
+      <Tooltip label="Edit the request">
+        <button
+          ref={ref}
+          type="button"
+          className={styles.act}
+          disabled={reading}
+          onClick={() => {
+            setReading(true);
+            setNotice(undefined);
+            onEdit()
+              .catch((error: unknown) => setNotice(sendFailure(error)))
+              .finally(() => setReading(false));
+          }}
+        >
+          <Icon glyph={Pencil} size={14} />
+        </button>
+      </Tooltip>
+      {notice && <span className={styles.refused}>{notice}</span>}
+    </>
+  );
+}
+
+function Again({
+  onAgain,
+  unsent,
+}: {
+  onAgain?: () => Promise<void>;
+  unsent?: string;
 }) {
   const [sending, setSending] = useState(false);
-  const [notice, setNotice] = useState<string>();
-  // Keep the result while the provisional turn hides the button.
   if (!onAgain) return null;
   return (
     <>
@@ -530,15 +595,12 @@ function Again({
         disabled={sending}
         onClick={() => {
           setSending(true);
-          setNotice(undefined);
-          onAgain(turn)
-            .catch((error: unknown) => setNotice(sendFailure(error)))
-            .finally(() => setSending(false));
+          void onAgain().finally(() => setSending(false));
         }}
       >
         Send again
       </button>
-      {notice && <span className={styles.refused}>{notice}</span>}
+      {unsent && <span className={styles.refused}>{unsent}</span>}
     </>
   );
 }

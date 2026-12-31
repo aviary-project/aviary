@@ -61,6 +61,9 @@ func (d *Driver) removeResources(ctx context.Context, batch []store.SessionClean
 		request, cancel := context.WithTimeout(ctx, 30*time.Second)
 		err := d.removeResource(request, item)
 		cancel()
+		if errors.Is(err, errBorrows) {
+			continue
+		}
 		if err != nil {
 			slog.ErrorContext(ctx, "clean up session resource", "session", item.SessionID, "item", item.ID, "error", err)
 			continue
@@ -77,12 +80,15 @@ func (d *Driver) removeResources(ctx context.Context, batch []store.SessionClean
 }
 
 func (d *Driver) removeResource(ctx context.Context, item store.SessionCleanup) error {
-	if item.FileID != nil {
+	switch {
+	case item.FileID != nil:
 		err := d.config.Objects.Delete(ctx, fileKey(item.SpaceID, *item.FileID))
 		if errors.Is(err, objects.ErrNotFound) {
 			return nil
 		}
 		return err
+	case item.Fork:
+		return d.removeFork(ctx, item.SessionID, *item.Sandbox)
 	}
 	return d.sandboxes.Delete(ctx, *item.Sandbox, *item.SandboxUid)
 }

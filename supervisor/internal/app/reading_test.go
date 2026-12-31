@@ -139,6 +139,7 @@ func TestWhoSeesASession(t *testing.T) {
 		{"DELETE", session + "/mcp-servers", "", false},
 		{"PUT", session + "/sandbox", `{"resources": {"limits": {"cpu": "4"}}}`, false},
 		{"POST", session + "/sandbox/restart", "", false},
+		{"POST", session + "/fork", "", false},
 		{"GET", session + "/exec", "", false},
 		{"PUT", session + "/workspace/content?path=a", "a", false},
 		{"POST", session + "/approvals/" + uuid.NewString(), `{"option_id": "once"}`, false},

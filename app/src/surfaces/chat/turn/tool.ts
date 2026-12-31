@@ -204,10 +204,11 @@ const untold = ({ status, input, locations }: Call) =>
   input !== null &&
   Object.keys(input).length === 0;
 
-// What the call is about, in a line: the command that it runs, the file
-// that it reads or changes, the address that it fetches, what it searches
-// for. Else its title, without the verb that the line has already. The title
-// of one that is untold only names its tool, as the verb does.
+// What the call is about, in a line: the file that it reads or changes, the
+// address that it fetches, what it searches for. Else its title, without the
+// verb that the line has already: that of a command is the command, which the
+// input can have with the shell that it runs in. The title of one that is
+// untold only names its tool, as the verb does.
 export function about(call: Call): string {
   const verb = verbOf(call);
   const diff = call.content?.find((piece) => piece.type === "diff");
@@ -215,17 +216,15 @@ export function about(call: Call): string {
     call.locations?.[0]?.path ?? diff?.path ?? diff?.changes?.[0]?.path;
   const found = call.mcp
     ? call.mcp.tool
-    : call.kind === "execute"
-      ? given(call.input, "command", "cmd")
-      : call.kind === "fetch"
-        ? given(call.input, "url")
-        : call.kind === "search"
-          ? given(call.input, "query", "pattern")
-          : files.has(call.kind)
-            ? path
-            : undefined;
+    : call.kind === "fetch"
+      ? given(call.input, "url")
+      : call.kind === "search"
+        ? given(call.input, "query", "pattern")
+        : files.has(call.kind)
+          ? path
+          : undefined;
   if (found !== undefined) return found;
-  const title = call.title ?? "";
+  const title = call.title || given(call.input, "command", "cmd") || "";
   if (verb && untold(call)) return "";
   return verb && title.toLowerCase().startsWith(`${verb.toLowerCase()} `)
     ? title.slice(verb.length + 1)

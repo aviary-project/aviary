@@ -109,6 +109,17 @@ func TestResources(t *testing.T) {
 	}
 }
 
+// A client that names an extension of A2A as the Supervisor does not is not understood, and
+// is not told.
+func TestExtensions(t *testing.T) {
+	const at = `https://github\.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/([a-z]+/v[0-9]+)\.md`
+	served := found(t, filepath.Join(supervisor, "api"), ".go", regexp.MustCompile(`"`+at+`"`))
+	same(t, "extension", served, found(t, filepath.Join(reference, "extensions"), ".md", regexp.MustCompile("URI \\| `"+at+"`")))
+	if used := found(t, "../../app/src/client", "/a2a.ts", regexp.MustCompile(`"`+at+`"`)); !slices.Equal(used, served) {
+		t.Errorf("the app uses the extensions %v, and the Supervisor has %v", used, served)
+	}
+}
+
 func TestMetrics(t *testing.T) {
 	const metric = `(aviary_[a-z_]+)`
 	served := found(t, filepath.Join(supervisor, "metrics"), ".go", regexp.MustCompile(`"`+metric+`"`))

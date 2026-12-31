@@ -4,53 +4,26 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
+use agent_client_protocol::Error;
 use agent_client_protocol::v1::schema as old;
 use agent_client_protocol::v2::{ConnectionTo, Responder, schema as acp};
-use agent_client_protocol::{ConnectTo, Error};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
-    Agent, Arc, Client, ContentBlock, Failure, McpServer, MessageId, Ordering, Origin, PathBuf,
-    PromptResponse, ProtocolVersion, Report, SESSION, SessionId, SessionNotification, Value,
-    called, dispatch, held_with, json, oneshot, write,
+    Agent, Arc, ContentBlock, Ended, Failure, MatchDispatch, McpServer, Opened, Ordering, Origin,
+    PathBuf, Peer, ProtocolVersion, Report, SessionId, SessionNotification, Value, called,
+    dispatch, json, oneshot,
 };
 use crate::turn::ReplyTo;
 
-pub(super) async fn connect(
-    io: impl ConnectTo<Client> + 'static,
-    report: Arc<Report>,
-    serve: impl AsyncFnOnce(ConnectionTo<Agent>) -> Result<(), Error>,
-) -> Result<(), Error> {
-    Client
-        .v2()
-        .on_receive_notification(
-            {
-                let report = report.clone();
-                let mut updates = Updates::default();
-                async move |notification: acp::UpdateSessionNotification, _| {
-                    dispatch(updates.apply(&report, notification)?).await
-                }
-            },
-            agent_client_protocol::on_receive_notification!(),
-        )
-        .on_receive_notification(
-            {
-                let runner = report.runner.clone();
-                async move |_: acp::CancelRequestNotification, _| {
-                    runner.withdraw_permissions();
-                    Ok(())
-                }
-            },
-            agent_client_protocol::on_receive_notification!(),
-        )
-        .on_receive_request(
-            async move |request: acp::RequestPermissionRequest, responder, _| {
-                dispatch(permission(&report, request, responder)?).await
-            },
-            agent_client_protocol::on_receive_request!(),
-        )
-        .connect_with(io, serve)
-        .await
+/// What the runner says of itself to a harness, whose latest version of ACP it
+/// asks for.
+pub(super) fn hello() -> acp::InitializeRequest {
+    let runner = acp::Implementation::new("aviary", env!("CARGO_PKG_VERSION"));
+    let session =
+        acp::ClientSessionCapabilities::new().rewind(acp::SessionRewindCapabilities::new());
+    acp::InitializeRequest::new(ProtocolVersion::V2, runner)
+        .capabilities(acp::ClientCapabilities::new().session(session))
 }
 
 // Both schemas use the same wire representation for content blocks, usage,
@@ -62,39 +35,24 @@ fn convert<T: DeserializeOwned>(value: impl Serialize) -> Result<T, Error> {
 }
 
 pub(super) async fn open(
-    peer: &ConnectionTo<Agent>,
-    session: Option<SessionId>,
+    peer: ConnectionTo<Agent>,
+    chosen: Value,
+    resumes: Option<(SessionId, String)>,
     cwd: PathBuf,
     drawing: Option<McpServer>,
     servers: &[crate::mcp::Server],
     report: &Arc<Report>,
-) -> Result<(SessionId, Vec<Value>), Failure> {
-    let initialized = peer
-        .send_request(acp::InitializeRequest::new(
-            ProtocolVersion::V2,
-            acp::Implementation::new("aviary", env!("CARGO_PKG_VERSION")),
-        ))
-        .block_task()
-        .await
-        .map_err(Failure::answered)?;
-    if initialized.protocol_version != ProtocolVersion::V2
-        || initialized.capabilities.session.is_none()
-    {
-        return Err(Failure::harness(
-            "The harness did not select ACP v2 sessions.",
-        ));
-    }
+) -> Result<Opened, Failure> {
+    let initialized: acp::InitializeResponse = convert(chosen).map_err(Failure::answered)?;
+    let Some(takes) = initialized.capabilities.session else {
+        return Err(Failure::harness("The harness has no ACP sessions."));
+    };
+    let takes = takes.mcp.unwrap_or_default();
     let now = called(
         initialized.info.title,
         initialized.info.name,
         &initialized.info.version,
     );
-    let takes = initialized
-        .capabilities
-        .session
-        .unwrap()
-        .mcp
-        .unwrap_or_default();
     let mut mcp = Vec::new();
     let mut unsupported = Vec::new();
     let caps = old::McpCapabilities::new().http(takes.http.is_some());
@@ -131,15 +89,19 @@ pub(super) async fn open(
         }
         list.push(convert(value).map_err(Failure::answered)?);
     }
-    if let Some(id) = session {
+    if let Some((id, last)) = resumes {
         let _ = report.parent.set(id.clone());
         // No replay cursor. The Supervisor already owns the confirmed history.
         peer.send_request(acp::ResumeSessionRequest::new(id.0.clone(), cwd).mcp_servers(list))
             .block_task()
             .await
-            .map_err(|error| Failure::forgotten(error, &now))?;
-        held_with(&now);
-        return Ok((id, unsupported));
+            .map_err(|error| Failure::forgotten(error, &last, &now))?;
+        return Ok(Opened {
+            peer: Peer::V2(peer),
+            session: id,
+            called: now,
+            unsupported,
+        });
     }
     let (send, recv) = oneshot::channel();
     let parent = report.clone();
@@ -154,19 +116,27 @@ pub(super) async fn open(
             Ok(())
         })
         .map_err(Failure::answered)?;
-    let id = SessionId::new(
-        recv.await
-            .map_err(Failure::harness)?
-            .map_err(Failure::answered)?
-            .session_id
-            .0,
-    );
-    write(SESSION, &id.to_string())?;
-    held_with(&now);
-    Ok((id, unsupported))
+    let opened = recv.await.map_err(Failure::harness)?;
+    Ok(Opened {
+        peer: Peer::V2(peer),
+        session: SessionId::new(opened.map_err(Failure::answered)?.session_id.0),
+        called: now,
+        unsupported,
+    })
 }
 
-type Completion = oneshot::Sender<Result<PromptResponse, Failure>>;
+/// Has the harness forget the message that the cursor is before, with all that
+/// came after it. It stops the work that goes on in the background first.
+pub(super) async fn rewind(
+    peer: &ConnectionTo<Agent>,
+    session: &SessionId,
+    cursor: String,
+) -> Result<(), Error> {
+    let request = acp::RewindSessionRequest::new(session.0.clone(), cursor);
+    peer.send_request(request).block_task().await.map(drop)
+}
+
+type Completion = oneshot::Sender<Result<Ended, Failure>>;
 
 #[derive(Default)]
 pub(super) struct Prompt(Mutex<Parent>);
@@ -174,6 +144,9 @@ pub(super) struct Prompt(Mutex<Parent>);
 #[derive(Default)]
 struct Parent {
     running: bool,
+    /// It began to run while a prompt waited to be inserted, and has not shown
+    /// yet whether it runs for that or by itself: either can be told first.
+    unclear: bool,
     pending: Option<Completion>,
     message: Option<acp::MessageId>,
 }
@@ -184,8 +157,37 @@ impl Parent {
     fn inserted(&mut self, report: &Report, id: acp::MessageId) {
         if self.pending.is_some() && self.message.is_none() {
             self.message = Some(id);
+            self.unclear = false;
             report.in_prompt.store(self.running, Ordering::Release);
         }
+    }
+
+    /// Whether the harness can go back at the cursor to before the message that it
+    /// inserted last.
+    fn takes_back(&self, told: &acp::CursorUpdate) -> bool {
+        let rewinds = told
+            .capabilities
+            .value()
+            .is_some_and(|c| c.rewind.is_some());
+        let before = matches!(&told.anchor, Some(acp::CursorAnchor::UserMessage(at))
+            if at.position == acp::CursorAnchorPosition::Before
+                && self.message.as_ref() == Some(&at.message_id));
+        rewinds && before
+    }
+}
+
+impl Report {
+    /// Whether the harness has not said that it took the last prompt. In ACP v1
+    /// it does not say so.
+    pub(super) fn untaken(&self) -> bool {
+        self.v2.load(Ordering::Acquire) && self.prompt.0.lock().unwrap().message.is_none()
+    }
+
+    /// The parent does something: if a prompt still waits to be inserted, it
+    /// runs by itself.
+    fn does(&self, session: &SessionId) -> bool {
+        let alone = std::mem::take(&mut self.prompt.0.lock().unwrap().unclear);
+        !alone || self.runner.parent_running(session)
     }
 }
 
@@ -237,23 +239,21 @@ pub(super) async fn prompt(
     Ok(())
 }
 
-fn settle(idle: acp::IdleStateUpdate) -> Result<PromptResponse, Failure> {
+fn settle(idle: acp::IdleStateUpdate) -> Result<Ended, Failure> {
     let reason = match idle.stop_reason {
         Some(acp::StopReason::Error(reason)) => {
             return Err(match reason.error {
-                Some(e) => Failure {
-                    data: e.data,
-                    ..Failure::harness(e.message)
-                },
+                Some(e) => Failure::answered(convert(e).map_err(Failure::answered)?),
                 None => Failure::harness("The harness failed to finish the prompt."),
             });
         }
         Some(reason) => convert(&json!(reason)["stopReason"]).map_err(Failure::answered)?,
         None => old::StopReason::EndTurn,
     };
-    let mut outcome = PromptResponse::new(reason);
-    outcome.usage = convert(idle.usage).map_err(Failure::answered)?;
-    Ok(outcome)
+    Ok(Ended {
+        stop_reason: reason,
+        usage: None,
+    })
 }
 
 fn tool_patch(mut tool: acp::ToolCallUpdate) -> Result<Value, Error> {
@@ -289,6 +289,9 @@ fn permission(
 ) -> Result<bool, Error> {
     let session = SessionId::new(request.session_id.0);
     let origin = report.origin(&session);
+    if origin == Origin::Parent && !report.does(&session) {
+        return Ok(false);
+    }
     let mut tool = match request.subject {
         Some(acp::RequestPermissionSubject::ToolCall(subject)) => tool_patch(subject.tool_call)?,
         Some(acp::RequestPermissionSubject::Command(cmd)) => {
@@ -321,12 +324,34 @@ fn permission(
 }
 
 #[derive(Default)]
-struct Updates {
-    follow_up: Option<MessageId>,
+pub(super) struct Updates {
+    /// The message that the parent says by itself.
+    follow_up: Option<acp::MessageId>,
     tools: HashSet<acp::ToolCallId>,
 }
 
 impl Updates {
+    pub(super) async fn receive(
+        &mut self,
+        report: &Report,
+        message: MatchDispatch,
+    ) -> MatchDispatch {
+        message
+            .if_notification(async |notification: acp::UpdateSessionNotification| {
+                dispatch(self.apply(report, notification)?).await
+            })
+            .await
+            .if_notification(async |_: acp::CancelRequestNotification| {
+                report.runner.withdraw_permissions();
+                Ok(())
+            })
+            .await
+            .if_request(async |request: acp::RequestPermissionRequest, to| {
+                dispatch(permission(report, request, to.into_protocol()?)?).await
+            })
+            .await
+    }
+
     fn apply(
         &mut self,
         report: &Report,
@@ -347,7 +372,19 @@ impl Updates {
         }
         let session = SessionId::new(notification.session_id.0);
         let parent = report.parent.get() == Some(&session);
-        let foreground = report.origin(&session) == Origin::Prompt;
+        let mut foreground = report.origin(&session) == Origin::Prompt;
+        // Terminals and subagents go on whoever runs.
+        let does = matches!(
+            notification.update,
+            U::AgentMessageChunk(_)
+                | U::AgentThoughtChunk(_)
+                | U::PlanUpdate(_)
+                | U::TokenUsage(_)
+                | U::ToolCallUpdate(_)
+        );
+        if parent && does && !report.does(&session) {
+            return Ok(false);
+        }
         let update = match notification.update {
             U::TerminalUpdate(update) => {
                 return Ok(report.runner.terminal(&session, update, false, foreground));
@@ -375,6 +412,18 @@ impl Updates {
                     .inserted(report, chunk.message_id);
                 return Ok(true);
             }
+            U::CursorUpdate(told) if parent => {
+                if report.prompt.0.lock().unwrap().takes_back(&told) {
+                    report.runner.cursor(told.cursor_id.0.to_string());
+                }
+                return Ok(true);
+            }
+            U::CompactionUpdate(told)
+                if parent && told.status.value() == Some(&acp::CompactionStatus::Completed) =>
+            {
+                report.runner.conversation(|had| had.compact());
+                return Ok(true);
+            }
             U::StateUpdate(state) => {
                 if !report.runner.background(&session, &state) {
                     return Ok(false);
@@ -384,14 +433,11 @@ impl Updates {
                     match state {
                         acp::StateUpdate::Idle(idle) if p.running => {
                             p.running = false;
+                            p.unclear = false;
                             let reason = idle.stop_reason.as_ref();
-                            // A turn that joined the response has the usage.
-                            let usage = if report.in_prompt.load(Ordering::Acquire) {
-                                None
-                            } else {
-                                convert(&idle.usage)?
-                            };
-                            if !report.runner.parent_idle(&session, reason, usage) {
+                            // Not what the turn took that joined the response.
+                            let alone = std::mem::take(&mut *report.spent_alone.lock().unwrap());
+                            if !report.runner.parent_idle(&session, reason, alone.all) {
                                 return Ok(false);
                             }
                             if report.in_prompt.swap(false, Ordering::AcqRel) {
@@ -405,11 +451,11 @@ impl Updates {
                             if !p.running =>
                         {
                             p.running = true;
-                            if p.pending.is_some() && p.message.is_some() {
-                                report.in_prompt.store(true, Ordering::Release);
-                            } else {
+                            if p.pending.is_none() {
                                 return Ok(report.runner.parent_running(&session));
                             }
+                            p.unclear = p.message.is_none();
+                            report.in_prompt.store(!p.unclear, Ordering::Release);
                         }
                         _ => {}
                     }
@@ -440,6 +486,19 @@ impl Updates {
                 };
                 old::SessionUpdate::Plan(old::Plan::new(convert(items.entries)?))
             }
+            // A prompt can join between the chunks of what the parent says by
+            // itself. Message IDs are local to a session.
+            U::AgentMessageChunk(ref chunk) | U::AgentThoughtChunk(ref chunk) if parent => {
+                let id = &chunk.message_id;
+                if !foreground {
+                    self.follow_up = Some(id.clone()).filter(|id| !id.0.is_empty());
+                } else if self.follow_up.as_ref() == Some(id) {
+                    foreground = false;
+                } else {
+                    self.follow_up = None;
+                }
+                convert(notification.update)?
+            }
             U::AgentMessageChunk(_)
             | U::AgentThoughtChunk(_)
             | U::UsageUpdate(_)
@@ -447,12 +506,10 @@ impl Updates {
             | U::SubagentUpdate(_)
             | U::SessionMessage(_)
             | U::SessionMessageChunk(_)
+            | U::TokenUsage(_)
             | U::Notice(_) => convert(notification.update)?,
             _ => return Ok(true),
         };
-        Ok(report.update(
-            SessionNotification::new(session, update),
-            &mut self.follow_up,
-        ))
+        Ok(report.update(SessionNotification::new(session, update), foreground))
     }
 }

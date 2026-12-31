@@ -239,11 +239,14 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 	case err != nil:
 		return nil, fmt.Errorf("write the files of the turn's message: %w", err)
 	}
+	replaced, err := d.store.ReplacedTurns(ctx, turn.SessionID, turn.Seq)
+	if err != nil {
+		return nil, err
+	}
 	return d.prepare(ctx, r, runner, seen.LastAssignedGeneration, sandbox.Turn{
-		Fresh:         fresh,
-		SessionEvents: true, Prompt: prompt, Instructions: set.instructions, Environment: set.environment, McpServers: set.servers,
+		Fresh: fresh, Prompt: prompt, Instructions: set.instructions, Environment: set.environment, McpServers: set.servers,
 		BatchMilliseconds: d.config.Batch.Milliseconds(), SampleMilliseconds: sampling.Milliseconds(),
-		Surfaces: set.surfaces, Action: actionOf(turn.Message),
+		Surfaces: set.surfaces, Action: actionOf(turn.Message), Replaced: replaced,
 	})
 }
 

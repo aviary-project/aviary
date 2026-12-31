@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import type { Sent } from "../../client/a2a.ts";
 import type { Uploaded } from "../../client/api.ts";
 import type { Attached, Draft } from "./drafts.ts";
+import { chosen } from "./files/shown.ts";
 
 // How many files were attached in the window so far, which is the key of
 // the next: what the app keeps of a file by its key, such as its
@@ -12,7 +13,7 @@ export function useComposition(
   draft: Draft,
   recipient: string | undefined,
   upload: (file: File, signal: AbortSignal) => Promise<Uploaded>,
-  onSend: (message: Sent) => Promise<void>,
+  onSend?: (message: Sent) => Promise<void>,
 ) {
   const { text, attached, notice, earlier } = useSyncExternalStore(
     draft.subscribe,
@@ -47,10 +48,11 @@ export function useComposition(
       draft.update((now) => ({
         text: now.text,
         recipient,
-        attached: [...now.attached, { key, file, stop }],
+        attached: [...now.attached, { key, file: chosen(key, file), stop }],
       }));
       upload(file, uploading.signal).then(
-        (kept) => became({ kept }),
+        ({ url, name, media_type }) =>
+          became({ kept: { url, filename: name, mediaType: media_type } }),
         (error: unknown) =>
           became({
             refused: error instanceof Error ? error.message : String(error),
@@ -61,7 +63,9 @@ export function useComposition(
 
   const uploading = attached.some((one) => !one.kept && !one.refused);
   const ready =
-    (text.trim() !== "" || attached.some((one) => one.kept)) && !uploading;
+    !!onSend &&
+    (text.trim() !== "" || attached.some((one) => one.kept)) &&
+    !uploading;
   return {
     text,
     attached,

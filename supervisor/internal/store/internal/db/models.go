@@ -185,36 +185,37 @@ type SecretStore struct {
 }
 
 type Session struct {
-	ID                     uuid.UUID
-	AgentID                uuid.UUID
-	ParentID               *uuid.UUID
-	RootID                 *uuid.UUID
-	Depth                  int32
-	OwnerID                uuid.UUID
-	Title                  string
-	CreatedAt              time.Time
-	ActiveAt               time.Time
-	EndedAt                *time.Time
-	EndReason              *string
-	Sandbox                *string
-	SandboxUid             *string
-	SandboxState           *string
-	SandboxVersion         int64
-	SandboxDefinition      string
-	SandboxCpu             int64
-	SandboxMemory          int64
-	SandboxWorker          string
-	SandboxBootedAt        *time.Time
-	OwnCpu                 *int64
-	OwnMemory              *int64
-	SandboxUsedUntil       *time.Time
-	SandboxSleepLeaseUntil *time.Time
-	TotalTokens            int64
-	InputTokens            int64
-	OutputTokens           int64
-	ThoughtTokens          *int64
-	CachedReadTokens       *int64
-	CachedWriteTokens      *int64
+	ID                   uuid.UUID
+	AgentID              uuid.UUID
+	ParentID             *uuid.UUID
+	RootID               *uuid.UUID
+	Depth                int32
+	OwnerID              uuid.UUID
+	Title                string
+	CreatedAt            time.Time
+	ActiveAt             time.Time
+	EndedAt              *time.Time
+	EndReason            *string
+	Sandbox              *string
+	SandboxUid           *string
+	SandboxState         *string
+	SandboxVersion       int64
+	SandboxDefinition    string
+	SandboxCpu           int64
+	SandboxMemory        int64
+	SandboxWorker        string
+	SandboxBootedAt      *time.Time
+	OwnCpu               *int64
+	OwnMemory            *int64
+	ForkedSeq            int32
+	SandboxUsedUntil     *time.Time
+	SandboxReservedUntil *time.Time
+	TotalTokens          int64
+	InputTokens          int64
+	OutputTokens         int64
+	ThoughtTokens        *int64
+	CachedReadTokens     *int64
+	CachedWriteTokens    *int64
 }
 
 type SessionCleanup struct {
@@ -224,6 +225,7 @@ type SessionCleanup struct {
 	FileID     *uuid.UUID
 	Sandbox    *string
 	SandboxUid *string
+	Fork       bool
 	RetryAt    time.Time
 }
 
@@ -278,6 +280,8 @@ type Turn struct {
 	OutcomeUnknown    bool
 	ForgottenAt       *time.Time
 	ForgottenAfter    *string
+	Replaces          *int32
+	Replaceable       bool
 	TotalTokens       *int64
 	InputTokens       *int64
 	OutputTokens      *int64

@@ -43,6 +43,19 @@ func TestWork(t *testing.T) {
 	if tracks, err := s.TracksWork(ctx, quiet); err != nil || tracks != nil {
 		t.Fatal("told of a harness that has not started", tracks, err)
 	}
+	// The first turn is stopped before it starts, and the harness of the next tells of no work.
+	s.end(s.running(quiet).ID, store.Outcome{StopReason: "cancelled"})
+	if tracks, err := s.TracksWork(ctx, quiet); err != nil || tracks != nil {
+		t.Fatal("told of a harness that got no message", tracks, err)
+	}
+	started := s.running(quiet)
+	if _, _, err := s.StartTurnRecord(ctx, s.writer, started.Checkpoint, progress(1, 1, nil), nil); err != nil {
+		t.Fatal(err)
+	}
+	s.end(started.ID, store.Outcome{StopReason: "end_turn"})
+	if tracks, err := s.TracksWork(ctx, quiet); err != nil || tracks == nil || *tracks {
+		t.Fatal("told of work without a stream", tracks, err)
+	}
 	session, r, turn := s.asked(alice)
 	if tracks, err := s.TracksWork(ctx, session); err != nil || tracks == nil || !*tracks {
 		t.Fatal(tracks, err)
@@ -120,6 +133,22 @@ func TestWork(t *testing.T) {
 	}
 	if count, err := s.EndedWorkCount(ctx, session); err != nil || count != len(listed) {
 		t.Errorf("%d have ended, %v, want %d", count, err, len(listed))
+	}
+
+	// It names no turn whose place an edited message took.
+	in := store.Submission{SessionID: session, Sender: store.Principal{ID: alice}, Replaces: turn.ID, Latest: turn.ID}
+	_, edited, _, err := s.Submit(ctx, uuid.New(), in, store.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ended, err := s.Work(ctx, session, command.ID); err != nil || ended.Turn != uuid.Nil || ended.TurnSeq != 0 {
+		t.Errorf("work of a replaced turn = %+v, %v", ended, err)
+	}
+	if _, _, err := s.CancelTurn(ctx, edited.ID, alice); err != nil {
+		t.Fatal(err)
+	}
+	if ended, err := s.Work(ctx, session, command.ID); err != nil || ended.Turn != turn.ID || ended.TurnSeq != turn.Seq {
+		t.Errorf("work of a turn that is back = %+v, %v", ended, err)
 	}
 }
 

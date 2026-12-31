@@ -55,6 +55,7 @@ fn commands_target_one_execution_across_handoff() {
                 assert!(!fresh);
                 assert!(input.start.surfaces);
                 assert_eq!(input.start.instructions, "be brief");
+                assert_eq!(input.start.replaced, [(2, 4), (6, 6)]);
             }
             Command::Activate(target) | Command::Inspect(target) => assert_eq!(target, first),
             Command::Adopt(target) => assert_eq!(target, next),

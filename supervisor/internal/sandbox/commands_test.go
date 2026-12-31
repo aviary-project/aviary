@@ -58,7 +58,7 @@ func TestRunnerControlHTTP(t *testing.T) {
 	defer server.Close()
 	r := RunnerAt(server.URL)
 	r.target = "space/sandbox"
-	input := Turn{Prompt: said("hello"), Instructions: "be brief", Surfaces: true}
+	input := Turn{Prompt: said("hello"), Instructions: "be brief", Surfaces: true, Replaced: [][2]int32{{2, 4}, {6, 6}}}
 	if s, err := r.Prepare(ctx, first.Owner, input); err != nil || s.Execution != first {
 		t.Fatalf("prepare: %v", err)
 	}

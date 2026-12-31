@@ -198,13 +198,16 @@ func crowd(t *testing.T) {
 // goes on as soon as the command ends, while the last of that is still on its way,
 // and so does a turn that needs a new harness.
 func loud(t *testing.T, harness string) {
+	if !tracks(harness) {
+		t.Skip("the harness does not tell of background work")
+	}
 	agent := agentOf(t, harness)
 	c := talk(t, agent)
 	c.run("say ready")
-	if declared(t, c.session) != "2" {
-		t.Skip("image does not declare that it reports commands")
+	last := followCommand(t, c, "yes loud | head -c 50000000; ")
+	if harness == "claude-code" {
+		eventually(t, soon, "the agent did not go on after its command", func() bool { return wentOn(t, c.session, last) })
 	}
-	followCommand(t, c, "yes loud | head -c 50000000; ")
 	instruct(t, agent, "Go on.")
 	if reply := c.run("say third"); strings.TrimSpace(reply.said()) != "third" {
 		t.Fatalf("unexpected reply of a new harness: %+v", reply)

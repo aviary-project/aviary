@@ -249,7 +249,7 @@ limits:
 # of its own: substrate and aviary. It keeps the agents, sandboxes, providers
 # and MCP servers of the spaces, and the sessions with what is said in them.
 database:
-  # An existing PostgreSQL, 13 or later, prepared once with the scripts that
+  # An existing PostgreSQL, 14 or later, prepared once with the scripts that
   # the chart package has in files/. Empty: the chart's PostgreSQL below.
   external:
     # A Secret with the connection strings of Substrate's owner and

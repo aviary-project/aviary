@@ -6,6 +6,7 @@ import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { manages } from "../../shell/roles.ts";
 import { MoreMenu } from "../../ui/MoreMenu.tsx";
 import { Ending } from "./Ending.tsx";
+import { useFork } from "./fork.ts";
 import { keepSession } from "./queries.ts";
 import styles from "./SessionTitle.module.css";
 import { usePin } from "./usePin.ts";
@@ -24,6 +25,7 @@ export function SessionTitle({
   const api = useApi();
   const me = useMe();
   const of = useSpace();
+  const fork = useFork(space, session);
   const queryClient = useQueryClient();
   const [renaming, setRenaming] = useState(false);
   const [ending, setEnding] = useState(false);
@@ -77,6 +79,9 @@ export function SessionTitle({
                     run: () => setRenaming(true),
                   },
                 ]
+              : []),
+            ...(mine && !session.ended_at
+              ? [{ ...fork, disabled: fork.disabled || busy }]
               : []),
           ],
           !manages(me, of, session)

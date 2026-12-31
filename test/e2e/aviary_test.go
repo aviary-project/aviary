@@ -74,6 +74,8 @@ func TestAviary(t *testing.T) {
 		run("a Space makes and deletes a space", spacesFollowDeclarations)
 		each("%s agent draws surfaces and waits on one", func(t *testing.T, harness string) { surfaces(t, harness, 0) })
 		each("%s session continues", continues)
+		each("a message to %s is edited", edits)
+		each("%s session is forked", forks)
 		each("%s agent uses MCP servers", mcpServers)
 		each("%s agent calls an agent", agentCalls)
 		each("%s session turns MCP servers on and off", sessionMcpServers)
@@ -183,6 +185,122 @@ func continues(t *testing.T, harness string) {
 	}
 }
 
+// An edited message takes the place of an earlier one and of what came after it. The agent
+// forgets them, and its files stay. Every harness can begin anew for the first message.
+func edits(t *testing.T, harness string) {
+	c := talk(t, agentOf(t, harness))
+	first, file := "say "+unique("first"), unique("kept")+".txt"
+	begun := c.run(first)
+	second := c.run("run touch " + file)
+	c.run("say " + unique("third"))
+	for _, turn := range c.listed() {
+		if can := turn.Seq == begun.Seq || tracks(harness); turn.Replaceable != can {
+			t.Errorf("turn %d is replaceable: %t, want %t", turn.Seq, turn.Replaceable, can)
+		}
+	}
+	if tracks(harness) {
+		edited := c.end(c.edit(second.ID, "recall").ID)
+		if edited.State != "completed" || edited.said() != first {
+			t.Errorf("the turn of the edited message ended as %s %v, and recalled %q, want %q", edited.State, edited.Failure, edited.said(), first)
+		}
+		if next := c.run("run ls"); !strings.Contains(next.said(), file) {
+			t.Errorf("the agent's files are %q, want %s among them", next.said(), file)
+		}
+		// Nobody goes back to before the agent has summed up the conversation.
+		c.run("/compact")
+		last := c.run("say " + unique("last"))
+		if shown := c.turns(); !slices.Equal(shown, []int{begun.Seq, edited.Seq, edited.Seq + 1, edited.Seq + 2, last.Seq}) {
+			t.Errorf("turns = %v", shown)
+		}
+		for _, turn := range c.listed() {
+			if can := turn.Seq == begun.Seq || turn.Seq == last.Seq; turn.Replaceable != can {
+				t.Errorf("after a compaction, turn %d is replaceable: %t, want %t", turn.Seq, turn.Replaceable, can)
+			}
+		}
+	}
+	anew := c.end(c.edit(begun.ID, "recall").ID)
+	if anew.State != "completed" || anew.said() != "nothing" {
+		t.Errorf("the turn of the edited first message ended as %s %v, and recalled %q", anew.State, anew.Failure, anew.said())
+	}
+	if shown := c.turns(); !slices.Equal(shown, []int{anew.Seq}) {
+		t.Errorf("turns = %v, want %d", shown, anew.Seq)
+	}
+	var session v1.Session
+	if request(t, "GET", "/v1/sessions/"+c.session, "", &session); session.Turns != 1 {
+		t.Errorf("the session has %d turns, want 1", session.Turns)
+	}
+}
+
+// A fork goes on from where the session is, in a sandbox of its own: the agent remembers what
+// was said and has its files, and nothing that ran runs again. A person can use the sandbox
+// before the fork has got a message. Neither changes the other, nor needs it any more. A fork
+// can go on from an earlier turn too, and then the agent remembers nothing of what came after.
+func forks(t *testing.T, harness string) {
+	agent, content := agentOf(t, harness), unique("content")
+	c := talk(t, agent)
+	said := "run cat /home/.attachments/1/notes.txt > kept.txt; touch /tmp/ran"
+	if begun := c.end(c.send(said, &a2a.Part{Content: a2a.URL(uploaded(t, agent, content))}).ID); begun.State != "completed" {
+		t.Fatalf("the first turn ended as %s %v", begun.State, begun.Failure)
+	}
+	fork := c.fork("")
+	reach := `node -e "fetch(process.argv[1]).then(r => console.log('status', r.status), () => console.log('failed'))" ` +
+		"http://" + mockHost + "/healthz"
+	output, status := execute(t, fork.session, false, "sh", "-c", "cat kept.txt; test -e /tmp/ran || echo ' anew'; "+reach)
+	if output != content+" anew\nstatus 200\n" {
+		t.Errorf("in the fork's sandbox a command prints %q and ends with %s", output, status)
+	}
+	if recalled := fork.run("recall"); strings.TrimSpace(recalled.said()) != said {
+		t.Errorf("the fork recalls %q, want %q", recalled.said(), said)
+	}
+	fork.run("run printf another > kept.txt")
+	if recalled := c.run("recall"); strings.TrimSpace(recalled.said()) != said {
+		t.Errorf("the session recalls %q, want %q", recalled.said(), said)
+	}
+	if read := c.run("run cat kept.txt"); !strings.Contains(read.said(), content) {
+		t.Errorf("the session's file is %q, want %q", read.said(), content)
+	}
+	var earlier *conversation
+	if tracks(harness) {
+		c.run("run printf later > kept.txt")
+		earlier = c.fork(c.listed()[3].ID)
+	}
+	for _, path := range []string{"", "/record"} {
+		if status := request(t, "DELETE", "/v1/sessions/"+c.session+path, "", nil); status != http.StatusOK && status != http.StatusNoContent {
+			t.Fatalf("delete the session%s: status %d", path, status)
+		}
+	}
+	c.session = ""
+	if read := fork.run("run cat kept.txt"); !strings.Contains(read.said(), "another") {
+		t.Errorf("the fork's file is %q", read.said())
+	}
+	turns := fork.listed()
+	var first a2a.Message
+	if err := json.Unmarshal(turns[len(turns)-1].Message, &first); err != nil || len(turns) != 4 || len(first.Parts) != 2 {
+		t.Fatalf("the fork has %d turns, and its first message is %+v, %v", len(turns), first, err)
+	}
+	named, _ := first.Parts[1].Content.(a2a.URL)
+	if body := downloaded(t, string(named)); body != content {
+		t.Errorf("the file of the fork's first message has %q, want %q", body, content)
+	}
+	for _, turn := range turns {
+		if turn.ForgottenAt != nil {
+			t.Errorf("turn %d of the fork is marked forgotten at %s", turn.Seq, turn.ForgottenAt)
+		}
+	}
+	if earlier == nil {
+		return
+	}
+	if recalled := earlier.run("recall"); strings.TrimSpace(recalled.said()) != said {
+		t.Errorf("the fork at the first turn recalls %q, want %q", recalled.said(), said)
+	}
+	if read := earlier.run("run cat kept.txt"); !strings.Contains(read.said(), "later") {
+		t.Errorf("the file of the fork at the first turn is %q, want it as it was by the last", read.said())
+	}
+	if shown := earlier.turns(); !slices.Equal(shown, []int{1, 5, 6}) {
+		t.Errorf("the turns of the fork at the first turn are %v", shown)
+	}
+}
+
 // A client uploads a file for a message, which the object storage keeps.
 // The message that names the file has it written into the sandbox of its
 // turn, where the agent reads it, and the client reads the file back at its
@@ -190,34 +308,50 @@ func continues(t *testing.T, harness string) {
 func files(t *testing.T) {
 	agent := agentOf(t, harnesses[0])
 	content := unique("content")
+	file := uploaded(t, agent, content)
+	c := talk(t, agent)
+	read := c.end(c.send("run cat /home/.attachments/1/notes.txt", &a2a.Part{Content: a2a.URL(file)}).ID)
+	if read.State != "completed" || !strings.Contains(read.tools(), content) {
+		t.Errorf("the turn that names the file ended as %s %v, with tool calls %s; want the file read", read.State, read.Failure, read.tools())
+	}
+	if body := downloaded(t, file); body != content {
+		t.Errorf("downloaded %q, want the file", body)
+	}
+}
+
+// uploaded uploads notes.txt with the content for a message to the agent, and returns its URL.
+func uploaded(t *testing.T, agent, content string) string {
+	t.Helper()
 	upload, err := http.NewRequestWithContext(ctx, "POST", apiURL+"/v1"+agent+"/files?name=notes.txt", strings.NewReader(content))
 	if err != nil {
 		t.Fatal(err)
 	}
 	upload.Header.Set("Content-Type", "text/plain")
-	uploaded, err := http.DefaultClient.Do(upload)
+	response, err := http.DefaultClient.Do(upload)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer response.Body.Close()
 	var file v1.File
-	err = json.NewDecoder(uploaded.Body).Decode(&file)
-	uploaded.Body.Close()
-	if uploaded.StatusCode != http.StatusCreated || err != nil || file.URL == "" {
-		t.Fatalf("upload: status %d, %+v, %v", uploaded.StatusCode, file, err)
+	if err = json.NewDecoder(response.Body).Decode(&file); response.StatusCode != http.StatusCreated || err != nil || file.URL == "" {
+		t.Fatalf("upload: status %d, %+v, %v", response.StatusCode, file, err)
 	}
-	c := talk(t, agent)
-	read := c.end(c.send("run cat /home/.attachments/1/notes.txt", &a2a.Part{Content: a2a.URL(file.URL)}).ID)
-	if read.State != "completed" || !strings.Contains(read.tools(), content) {
-		t.Errorf("the turn that names the file ended as %s %v, with tool calls %s; want the file read", read.State, read.Failure, read.tools())
-	}
-	downloaded, err := http.Get(file.URL)
+	return file.URL
+}
+
+// downloaded returns what is at the URL of a file.
+func downloaded(t *testing.T, address string) string {
+	t.Helper()
+	response, err := http.Get(address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer downloaded.Body.Close()
-	if body, err := io.ReadAll(downloaded.Body); downloaded.StatusCode != http.StatusOK || err != nil || string(body) != content {
-		t.Errorf("download: status %d, %q, %v; want the file", downloaded.StatusCode, body, err)
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if response.StatusCode != http.StatusOK || err != nil {
+		t.Fatalf("download %s: status %d, %v", address, response.StatusCode, err)
 	}
+	return string(body)
 }
 
 // Whoever watches a turn reads all of its items once, and from then on only
@@ -368,28 +502,26 @@ func longValues(t *testing.T) {
 
 // What a turn leaves running goes on beside the next turns. A client follows it
 // over the API and stops one piece alone, and the agent goes on by itself when
-// another has ended. Work that goes on keeps its sandbox awake, while those of
-// the sessions whose work is over sleep.
+// another has ended, if its harness has it do so. Work that goes on keeps its
+// sandbox awake, while those of the sessions whose work is over sleep.
 func background(t *testing.T, harness string) {
+	goesOn := harness == "claude-code"
 	agent := agentOf(t, harness)
 	busy := talk(t, agent)
 	busy.run("say ready")
-	flag := declared(t, busy.session)
-	if tracked := workOf(t, busy.session, false).Tracked; tracked == nil || *tracked != (flag != "0") {
-		t.Fatalf("the image declares %q, and the session reports its background work: %v", flag, tracked)
+	if tracked := workOf(t, busy.session, false).Tracked; tracked == nil || *tracked != tracks(harness) {
+		t.Fatalf("whether the session of %s reports its background work: %v", harness, tracked)
 	}
-	if flag == "0" {
-		t.Skip("image does not declare ACP subagents")
+	if !tracks(harness) {
+		t.Skip("the harness does not tell of background work")
 	}
 	const lasts = "until test -e over; do sleep 0.2; done"
 	busy.run("background run " + lasts)
-	c := talk(t, agent)
-	over := []*conversation{c}
-	if flag == "2" {
-		busy.run("terminal " + lasts)
-		shell := talk(t, agent)
-		followCommand(t, shell, "")
-		over = append(over, shell)
+	busy.run("terminal " + lasts)
+	c, shell := talk(t, agent), talk(t, agent)
+	last := followCommand(t, shell, "")
+	if goesOn {
+		eventually(t, soon, "the agent did not go on after its command", func() bool { return wentOn(t, shell.session, last) })
 	}
 
 	word := unique("child")
@@ -405,11 +537,11 @@ func background(t *testing.T, harness string) {
 		t.Fatalf("the turn during which a subagent was stopped: %+v", next)
 	}
 	finishSecond(t, c, children, word)
-	if flag == "2" {
+	if goesOn {
 		eventually(t, soon, "the agent did not go on after its subagent", func() bool { return wentOn(t, c.session, string(task.ID)) })
 	}
 
-	for _, idle := range over {
+	for _, idle := range []*conversation{c, shell} {
 		eventually(t, 2*time.Minute, "a sandbox stayed awake after its work ended", func() bool {
 			return sessionOf(t, idle.session).Sandbox == "asleep"
 		})
@@ -424,25 +556,17 @@ func background(t *testing.T, harness string) {
 	eventually(t, soon, "the work that went on did not end", func() bool { return sessionOf(t, busy.session).Background == nil })
 }
 
-// declared returns what background work the image of the session's harness
-// declares that it reports: "0" for none, "1" for subagents, and "2" for
-// commands too.
-func declared(t *testing.T, session string) string {
-	t.Helper()
-	printed, status := execute(t, session, false, "sh", "-ec", `test -n "$AVIARY_HARNESS_COMMAND"; if test "${AVIARY_ACP_VERSION:-1}" = 2; then echo 2; else echo "${AVIARY_ACP_SUBAGENTS:-0}"; fi`)
-	flag := strings.TrimSpace(printed)
-	if flag != "0" && flag != "1" && flag != "2" {
-		t.Fatalf("read image declaration: %q %s", printed, status)
-	}
-	return flag
-}
+// tracks reports whether the harness tells of what goes on beside a turn, for
+// which it has to speak ACP v2.
+func tracks(harness string) bool { return harness != "opencode" }
 
 // followCommand has the agent leave a command running, and follows it beside the
-// next turn until the command has ended and the agent goes on by itself. Before
-// its last line, the command does what prints has it do.
-func followCommand(t *testing.T, c *conversation, prints string) {
+// next turn, whose ID it returns, until the command has ended. Before its last
+// line, the command does what prints has it do. Codex tells what a command prints
+// at once only as it ends, and then all of its output again.
+func followCommand(t *testing.T, c *conversation, prints string) string {
 	t.Helper()
-	began := c.run("terminal echo up; until test -e ready; do sleep 0.2; done; " + prints + "echo down")
+	began := c.run("terminal sleep 1; echo up; until test -e ready; do sleep 0.2; done; " + prints + "echo down")
 	var command v1.Work
 	var read int64
 	eventually(t, soon, "the output of the background command is not listed", func() bool {
@@ -467,10 +591,10 @@ func followCommand(t *testing.T, c *conversation, prints string) {
 		ended := workOf(t, c.session, true).Work
 		return len(ended) == 1 && ended[0].ID == command.ID
 	})
-	if printed, _ := toldBy(t, c.session, command, read); !strings.Contains(printed, "down") || strings.Contains(printed, "up") {
+	if printed, _ := toldBy(t, c.session, command, read); !strings.Contains(printed, "down") {
 		t.Errorf("the command then printed %d bytes, up to %q", len(printed), printed[max(0, len(printed)-100):])
 	}
-	eventually(t, soon, "the agent did not go on after its command", func() bool { return wentOn(t, c.session, reply.ID) })
+	return reply.ID
 }
 
 // wentOn reports whether the agent answered by itself after the turn, when
@@ -639,7 +763,7 @@ func restarts(t *testing.T) {
 	content := unique("content")
 	written := "run printf " + content + " > note.txt; touch /tmp/note"
 	c.run(written)
-	works := declared(t, c.session) == "2"
+	works := tracks(harnesses[0])
 	if works {
 		c.run("terminal until test -e over; do sleep 0.2; done")
 	}

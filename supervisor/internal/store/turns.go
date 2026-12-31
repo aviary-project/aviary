@@ -46,6 +46,9 @@ type Submission struct {
 	Files              []uuid.UUID
 	Message            json.RawMessage
 	Key                []byte
+	// Replaces is the turn of the session whose place the message takes, with that of all
+	// after it up to Latest, the session's last turn as the sender knows it.
+	Replaces, Latest uuid.UUID
 	// Waiter is the session whose turn waits for the outcome, if one does.
 	Waiter uuid.UUID
 }
@@ -89,6 +92,12 @@ var (
 )
 
 var ErrSubmitted = errors.New("message ID already submitted")
+
+// Refusals of an edited message.
+var (
+	ErrOutdated       = errors.New("the session has gone on since the sender read it")
+	ErrNotReplaceable = errors.New("the agent cannot go back to before the message")
+)
 
 // Submit commits the message and its key together with any new session,
 // claimed files and storage charges. A duplicate rolls all of them back.
@@ -202,6 +211,13 @@ func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uu
 		}
 		params.ParentTurnID, params.RootTurnID, params.Depth = &in.Delegation.Parent, &in.Delegation.Root, depth
 	}
+	if in.Replaces != uuid.Nil {
+		from, err := replaced(ctx, queries, sessionID, in)
+		if err != nil {
+			return Turn{}, 0, err
+		}
+		params.Replaces = &from
+	}
 	row, err := queries.CreateTurn(ctx, params)
 	switch {
 	case violates(err, "turn_messages_submission"):
@@ -249,6 +265,26 @@ func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uu
 		}
 	}
 	return turnFrom(db.Turn(row)), queued, nil
+}
+
+// replaced returns the number of the first of the turns whose place the message takes, with
+// that of all after it. They stay as they are: that they are replaced follows from the new
+// turn.
+func replaced(ctx context.Context, queries *db.Queries, session uuid.UUID, in Submission) (int32, error) {
+	turn, err := queries.TurnToReplace(ctx, db.TurnToReplaceParams{ID: in.Replaces, SessionID: session})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return 0, ErrNotFound
+	case err != nil:
+		return 0, err
+	case turn.Replaced, turn.Latest != in.Latest:
+		return 0, ErrOutdated
+	case turn.Busy:
+		return 0, ErrSessionBusy
+	case !turn.Replaceable:
+		return 0, ErrNotReplaceable
+	}
+	return turn.Place, nil
 }
 
 // Count the new turn too. Only queued turns occupy a place, so dispatch,
@@ -397,6 +433,8 @@ func (s *Store) Turns(ctx context.Context, sessionID uuid.UUID, before, limit in
 // The turn waiting may be older than a message in the queue.
 type LastTurn struct {
 	Turn
+	// Turns is how many turns the session has, but for those that were replaced.
+	Turns         int
 	WaitingTurnID *uuid.UUID
 	// Asked is what the waiting turn asks first.
 	Asked *Asked
@@ -414,7 +452,7 @@ func (s *Store) LastTurns(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid
 	turns := make(map[uuid.UUID]LastTurn, len(rows))
 	for _, row := range rows {
 		last := LastTurn{
-			Turn: turnFromAt(cardTurn(row), row.ObservedAt), WaitingTurnID: row.WaitingTurnID, SessionWaitsSince: row.SessionWaitsSince,
+			Turn: turnFromAt(cardTurn(row), row.ObservedAt), Turns: int(row.SessionTurns), WaitingTurnID: row.WaitingTurnID, SessionWaitsSince: row.SessionWaitsSince,
 		}
 		if row.Asks {
 			last.Asked = &Asked{Surface: row.AsksSurface, ToolKind: row.AsksToolKind, Title: row.AsksTitle, Description: row.AsksDescription}
@@ -737,10 +775,11 @@ func (s *Store) ItemsOf(ctx context.Context, id uuid.UUID) ([]turnrecord.Item, e
 }
 
 // Remembered is what the harness of a session remembers, as the runner tells
-// when the session's next turn starts: the last turn that it had.
+// when the session's next turn starts: the turns that it has.
 type Remembered struct {
-	Turn uuid.UUID
-	// Left reports that the turn had not ended when the next one came, as
+	// Turns are the first and the last number of each run of them.
+	Turns [][2]int32
+	// Left reports that the last one had not ended when the next one came, as
 	// when the sandbox went back to a snapshot taken while it ran: the harness
 	// has the turn up to there.
 	Left bool
@@ -751,35 +790,51 @@ type Remembered struct {
 }
 
 // forget records what the agent of the turn's session no longer remembers
-// when the turn starts: the turns before it that its harness had after
-// remembered, or all of them if remembered is nil, and of a left turn what
-// came after its waiting request. A remembered turn that is not one of the
-// session's is ignored.
+// when the turn starts: the turns before it that its harness had and that are
+// not among remembered, or all of them if it is nil, and of a left turn what
+// came after its waiting request.
 func forget(ctx context.Context, q *db.Queries, turn db.StartTurnRow, remembered *Remembered) error {
-	var after int32
+	lost := db.ForgetTurnsParams{SessionID: turn.SessionID}
+	next := int32(1)
+	upTo := func(had int32) {
+		if next < had {
+			lost.Firsts, lost.Lasts = append(lost.Firsts, next), append(lost.Lasts, had-1)
+		}
+	}
 	if remembered != nil {
-		seq, err := q.TurnSeq(ctx, db.TurnSeqParams{ID: remembered.Turn, SessionID: turn.SessionID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+		for _, run := range remembered.Turns {
+			upTo(min(run[0], turn.Seq))
+			next = max(next, run[1]+1)
 		}
-		if err != nil {
-			return err
-		}
-		if seq >= turn.Seq {
-			return nil
-		}
-		after = seq
-		if remembered.Left {
+		if remembered.Left && next <= turn.Seq {
 			var request *string
 			if remembered.Waiting != "" {
 				request = &remembered.Waiting
 			}
-			if err := q.ForgetTurnAfter(ctx, db.ForgetTurnAfterParams{ID: remembered.Turn, Request: request}); err != nil {
+			if err := q.ForgetTurnAfter(ctx, db.ForgetTurnAfterParams{SessionID: turn.SessionID, Seq: next - 1, Request: request}); err != nil {
 				return err
 			}
 		}
 	}
-	return q.ForgetTurns(ctx, db.ForgetTurnsParams{SessionID: turn.SessionID, After: after, Before: turn.Seq})
+	upTo(turn.Seq)
+	if len(lost.Firsts) == 0 {
+		return nil
+	}
+	return q.ForgetTurns(ctx, lost)
+}
+
+// ReplacedTurns returns the first and the last number of each run of the session's
+// turns whose place edited messages took, up to that of the turn seq.
+func (s *Store) ReplacedTurns(ctx context.Context, session uuid.UUID, seq int) ([][2]int32, error) {
+	rows, err := s.queries.ReplacedTurns(ctx, db.ReplacedTurnsParams{SessionID: session, Seq: int32(seq)})
+	if err != nil {
+		return nil, err
+	}
+	runs := make([][2]int32, len(rows))
+	for i, run := range rows {
+		runs[i] = [2]int32{run.First, run.Last}
+	}
+	return runs, nil
 }
 
 // Origin identifies a sandbox request. TurnID is zero without a unique caller.
@@ -921,6 +976,9 @@ type Outcome struct {
 	StopReason          string
 	Usage               *Usage
 	Failure             Failure
+	// Fixed are the session's turns whose place no message can take, since the harness
+	// cannot go back to before them: the first and the last number of each run.
+	Fixed [][2]int32
 }
 
 func endParams(turnID, writer uuid.UUID, outcome Outcome) db.EndTurnParams {
@@ -930,7 +988,7 @@ func endParams(turnID, writer uuid.UUID, outcome Outcome) db.EndTurnParams {
 		params.Message = strings.ReplaceAll(outcome.Failure.Message, "\x00", "")
 		params.Data = withoutNUL(outcome.Failure.Data)
 	}
-	if usage := outcome.Usage; outcome.StopReason != "" && usage != nil {
+	if usage := outcome.Usage; usage != nil {
 		params.TotalTokens, params.InputTokens, params.OutputTokens = &usage.TotalTokens, &usage.InputTokens, &usage.OutputTokens
 		params.ThoughtTokens, params.CachedReadTokens, params.CachedWriteTokens = usage.ThoughtTokens, usage.CachedReadTokens, usage.CachedWriteTokens
 	}
@@ -956,6 +1014,9 @@ func turnFromAt(row db.Turn, at time.Time) Turn {
 		ForgottenAt:      row.ForgottenAt, ForgottenAfter: row.ForgottenAfter,
 	}
 	turn.OutcomeUnknown = row.OutcomeUnknown
+	if row.Replaces != nil {
+		turn.Replaces = int(*row.Replaces)
+	}
 	turn.LastOutputSeq = uint64(row.LastOutputSeq)
 	turn.RecordedSeq, turn.GeneratedBytes = uint64(row.RecordedSeq), row.GeneratedBytes
 	if row.ParentTurnID != nil {

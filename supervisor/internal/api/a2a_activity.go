@@ -50,6 +50,7 @@ type turnRecord struct {
 	ID               string       `json:"id"`
 	SessionID        string       `json:"session_id"`
 	Seq              int          `json:"seq"`
+	Replaces         int          `json:"replaces,omitempty"`
 	// Sender sent the turn's message.
 	Sender     *v1.Principal  `json:"sender,omitempty"`
 	State      string         `json:"state"`
@@ -74,7 +75,7 @@ type turnRecord struct {
 func recorded(turn store.Turn, items []turnrecord.Item, waiting []turnrecord.Request, withItems bool, contents taskContent) (map[string]any, error) {
 	shown := turnRecord{
 		InitialMessageID: contents.initial, Sources: contents.sources,
-		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State, Execution: executionOf(turn),
+		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, Replaces: turn.Replaces, State: turnShown(turn).State, Execution: executionOf(turn),
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
 		StopReason: turn.StopReason, Failure: turn.Failure, Usage: turn.Usage, Incomplete: turn.RecordIncomplete,
 	}

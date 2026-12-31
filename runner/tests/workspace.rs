@@ -188,7 +188,7 @@ async fn file_is_read_whole_or_a_range_of_it() {
         ("data.bin/more", StatusCode::CONFLICT, "not_a_directory"),
         ("agent.sock", StatusCode::FORBIDDEN, "not_permitted"),
         (
-            "../.aviary/harness-session",
+            "../.aviary/conversation",
             StatusCode::BAD_REQUEST,
             "invalid_path",
         ),

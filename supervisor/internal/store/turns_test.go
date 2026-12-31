@@ -786,9 +786,9 @@ func sameJSON(a, b json.RawMessage) bool {
 }
 
 // The store records which turns of a session the agent no longer remembers,
-// as the runner tells when a turn starts: those that its harness had after
-// the turn that it remembers, and the part of a left turn after the approval
-// request that it waited for.
+// as the runner tells when a turn starts: those that started and that its
+// harness does not have, and the part of a left turn after the approval request
+// that it waited for.
 func TestForget(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -801,10 +801,18 @@ func TestForget(t *testing.T) {
 		}
 		return st.end(turn.ID, store.Outcome{Failure: store.Failure{Reason: store.FailureHarness}})
 	}
+	// has tells of those that the harness has.
+	has := func(turns ...store.Turn) *store.Remembered {
+		remembered := &store.Remembered{}
+		for _, turn := range turns {
+			remembered.Turns = append(remembered.Turns, [2]int32{int32(turn.Seq), int32(turn.Seq)})
+		}
+		return remembered
+	}
 	first := ran(nil)
-	second := ran(&store.Remembered{Turn: first.ID})
+	second := ran(has(first))
 	unstarted := st.end(st.running(session).ID, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}})
-	third := ran(&store.Remembered{Turn: second.ID})
+	third := ran(has(first, second))
 	forgotten := func() map[uuid.UUID]string {
 		t.Helper()
 		forgotten := map[uuid.UUID]string{}
@@ -819,16 +827,20 @@ func TestForget(t *testing.T) {
 		return forgotten
 	}
 
-	ran(&store.Remembered{Turn: third.ID})
+	fourth := ran(has(first, second, third))
 	if got := forgotten(); len(got) != 0 {
-		t.Errorf("forgotten with the last turn remembered = %v", got)
+		t.Errorf("forgotten with all turns remembered = %v", got)
 	}
-	ran(&store.Remembered{Turn: uuid.New()})
-	if got := forgotten(); len(got) != 0 {
-		t.Errorf("forgotten with a turn of another session remembered = %v", got)
+	// One that started unseen after the harness went back.
+	ran(has(first, third, fourth))
+	want := map[uuid.UUID]string{second.ID: "all"}
+	if got := forgotten(); !maps.Equal(got, want) {
+		t.Errorf("forgotten between those remembered = %v, want %v", got, want)
 	}
-	ran(&store.Remembered{Turn: first.ID, Left: true, Waiting: "2"})
-	want := map[uuid.UUID]string{first.ID: "after 2", second.ID: "all", third.ID: "all"}
+	left := has(first)
+	left.Left, left.Waiting = true, "2"
+	ran(left)
+	want[first.ID], want[third.ID] = "after 2", "all"
 	if got := forgotten(); !maps.Equal(got, want) {
 		t.Errorf("forgotten after the first turn was left = %v, want %v", got, want)
 	}
@@ -854,7 +866,8 @@ func TestForgetATurnLeftAtItsRequest(t *testing.T) {
 		}
 		st.end(turn.ID, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}})
 		next := st.running(session)
-		if _, _, err := st.StartTurnRecord(ctx, st.writer, next.Checkpoint, progress(1, 1, nil), &store.Remembered{Turn: turn.ID, Left: true, Waiting: "1"}); err != nil {
+		remembered := &store.Remembered{Turns: [][2]int32{{1, int32(turn.Seq)}}, Left: true, Waiting: "1"}
+		if _, _, err := st.StartTurnRecord(ctx, st.writer, next.Checkpoint, progress(1, 1, nil), remembered); err != nil {
 			t.Fatal(err)
 		}
 		if got := st.turn(turn.ID); (got.ForgottenAt != nil) != wentOn || wentOn && (got.ForgottenAfter == nil || *got.ForgottenAfter != "1") {

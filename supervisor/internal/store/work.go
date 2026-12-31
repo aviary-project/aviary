@@ -30,8 +30,9 @@ type Work struct {
 	Title, Description string
 	// Child is the harness's ID for a subagent, and Terminal for a command.
 	Child, Terminal string
-	// Turn is the turn that started the work, or uuid.Nil if it is not known.
-	// For a response, it is the newest turn that had started before.
+	// Turn is the turn that started the work, or uuid.Nil if it is not known or
+	// an edited message took its place. For a response, it is the newest turn that
+	// had started before.
 	Turn    uuid.UUID
 	TurnSeq int
 	// State is the harness's: "running", "requires_action", "idle", or
@@ -66,6 +67,7 @@ const selectWork = `select w.session_id, w.stream_id, w.start_seq, w.id,
 	w.total_tokens, coalesce(w.input_tokens, 0), coalesce(w.output_tokens, 0), w.thought_tokens, w.cached_read_tokens, w.cached_write_tokens
 	from session_work w
 	left join turns t on t.id = case when w.parent is not null then w.origin_id else w.turn_id end
+		and not aviary_replaced(t.session_id, t.seq)
 	where w.session_id = $1 and `
 
 func scanWork(row pgx.CollectableRow) (Work, error) {
@@ -151,8 +153,9 @@ func (s *Store) LastResponse(ctx context.Context, session uuid.UUID) (Work, erro
 // goes on between turns, or nil before a turn has started.
 func (s *Store) TracksWork(ctx context.Context, session uuid.UUID) (*bool, error) {
 	var tracks *bool
-	err := s.pool.QueryRow(ctx, `select case when r.stream_id is not null then true when t.started_at is not null then false end
-		from session_receivers r left join turns t on t.id = r.turn_id where r.session_id = $1`, session).Scan(&tracks)
+	err := s.pool.QueryRow(ctx, `select case when r.stream_id is not null then true
+		when exists (select from turns t where t.session_id = r.session_id and t.started_at is not null) then false end
+		from session_receivers r where r.session_id = $1`, session).Scan(&tracks)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}

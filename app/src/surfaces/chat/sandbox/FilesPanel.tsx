@@ -126,9 +126,17 @@ export function FilesPanel() {
   const [reached, setReached] = useState<{ session: string; path: string }>();
   const [saving, setSaving] = useState<string>();
   const [failed, setFailed] = useState<string>();
-  const [naming, setNaming] = useState<Naming>();
-  const [removing, setRemoving] = useState<{ path: string; entry: Entry }>();
+  // What the person names, and what they are asked about, in the session in
+  // which that is: the same path can be in the next one that shows.
+  const [asked, setAsked] = useState<Naming & { session: string }>();
+  const naming = asked?.session === id ? asked : undefined;
+  const [removing, setRemoving] = useState<{
+    session: string;
+    path: string;
+    entry: Entry;
+  }>();
   const [removes, setRemoves] = useState(false);
+  if (removes && removing?.session !== id) setRemoves(false);
 
   const refresh = () => reread(queryClient, id);
   // The file that is open beside the conversation, in a panel that opens
@@ -225,7 +233,7 @@ export function FilesPanel() {
       over,
       name: (next) => {
         if (next && "directory" in next) setFinding({ session: id, words: "" });
-        setNaming(next);
+        setAsked(next && { ...next, session: id });
       },
       toggle: (path) =>
         setOpened((all) => {
@@ -277,7 +285,7 @@ export function FilesPanel() {
           } else {
             await api.makeDirectory(id, under(naming.directory, name));
           }
-          setNaming(undefined);
+          setAsked(undefined);
           await reread(queryClient, id);
         } catch (error) {
           setFailed(
@@ -286,7 +294,7 @@ export function FilesPanel() {
         }
       },
       remove: (path, entry) => {
-        setRemoving({ path, entry });
+        setRemoving({ session: id, path, entry });
         setRemoves(true);
       },
       pick: (directory, what) => {

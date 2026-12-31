@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"reflect"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -30,6 +32,7 @@ type control struct {
 	atespaces map[string]bool
 	templates map[string]*ateapi.ActorTemplate
 	actors    map[string]*ateapi.Actor
+	tags      map[string]*ateapi.Tag
 	policies  map[string]*ateapi.EgressPolicy
 	// updates counts the updates of egress policies.
 	updates int
@@ -54,8 +57,8 @@ type control struct {
 	// look at one finds none, as just before another client creates it.
 	asked  int
 	unseen bool
-	// changes counts the changes of templates and of the actors' templates.
-	// cutBefore and cutAfter are which of them fails, if any does.
+	// changes counts the changes of templates, of the actors' templates and of what
+	// makes a fork. cutBefore and cutAfter are which of them fails, if any does.
 	changes, cutBefore, cutAfter int
 	// elsewhere means that snapshots are stored at another location by now.
 	elsewhere bool
@@ -106,8 +109,81 @@ func (c *control) CreateActor(_ context.Context, request *ateapi.CreateActorRequ
 	actor.Metadata.Uid = uuid.NewString()
 	actor.Metadata.Version = 1
 	actor.Status = &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
-	c.actors[actor.GetMetadata().GetName()] = actor
-	return actor, nil
+	if source := actor.GetSourceTag(); source != nil {
+		tag := c.tags[source.GetName()]
+		if tag == nil {
+			return nil, status.Error(codes.NotFound, "no tag")
+		}
+		uid := tag.GetStatus().GetActorTemplateUid()
+		if c.templates[actor.GetActorTemplate().GetName()].GetMetadata().GetUid() != uid {
+			return nil, status.Error(codes.FailedPrecondition, "the tag is of another template")
+		}
+		seed := proto.CloneOf(tag.GetStatus().GetSnapshot())
+		seed.ActorTemplateUid = uid
+		actor.Status.Snapshots, actor.Status.LastAssignedGeneration = []*ateapi.Snapshot{seed}, seed.GetGeneration()
+	}
+	return proto.CloneOf(actor), c.cut(func() { c.actors[actor.GetMetadata().GetName()] = actor })
+}
+
+// CreateTag copies the last snapshot of an actor that is suspended. As in Substrate, the
+// name is taken from the beginning, so one that is cut short leaves a tag that is pending.
+func (c *control) CreateTag(_ context.Context, request *ateapi.CreateTagRequest) (*ateapi.Tag, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	tag := proto.CloneOf(request.GetTag())
+	actor := c.actors[tag.GetSourceActor().GetName()]
+	switch {
+	case actor == nil:
+		return nil, status.Error(codes.FailedPrecondition, "no actor")
+	case c.moving[tag.GetSourceActor().GetName()]:
+		return nil, status.Error(codes.Aborted, "another operation is in progress for this actor")
+	case actor.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_SUSPENDED:
+		return nil, status.Error(codes.FailedPrecondition, "the actor is not suspended")
+	case c.tags[tag.GetMetadata().GetName()] != nil:
+		return nil, status.Error(codes.AlreadyExists, "tag exists")
+	case len(actor.GetStatus().GetSnapshots()) == 0:
+		return nil, status.Error(codes.FailedPrecondition, "the actor holds no external snapshot to tag")
+	}
+	copied := proto.CloneOf(actor.GetStatus().GetSnapshots()[0])
+	tag.Status = &ateapi.TagStatus{ActorTemplateUid: copied.GetActorTemplateUid(), Snapshot: copied}
+	copied.Generation, copied.Owner, copied.ActorTemplateUid = 1, ateapi.SnapshotOwner_SNAPSHOT_OWNER_TAG, ""
+	return proto.CloneOf(tag), c.cut(func() { c.tags[tag.GetMetadata().GetName()] = tag })
+}
+
+func (c *control) GetTag(_ context.Context, request *ateapi.GetTagRequest) (*ateapi.Tag, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if tag := c.tags[request.GetTag().GetName()]; tag != nil {
+		return proto.CloneOf(tag), nil
+	}
+	return nil, status.Error(codes.NotFound, "no tag")
+}
+
+func (c *control) DeleteTag(_ context.Context, request *ateapi.DeleteTagRequest) (*ateapi.Tag, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	tag := c.tags[request.GetTag().GetName()]
+	if tag == nil {
+		return nil, status.Error(codes.NotFound, "no tag")
+	}
+	delete(c.tags, request.GetTag().GetName())
+	return tag, nil
+}
+
+// ListActorTemplates lists one template a page.
+func (c *control) ListActorTemplates(_ context.Context, request *ateapi.ListActorTemplatesRequest) (*ateapi.ListActorTemplatesResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	names := slices.Sorted(maps.Keys(c.templates))
+	at, _ := slices.BinarySearch(names, request.GetOptions().GetPageToken())
+	listed := &ateapi.ListActorTemplatesResponse{}
+	if at < len(names) {
+		listed.ActorTemplates = []*ateapi.ActorTemplate{proto.CloneOf(c.templates[names[at]])}
+	}
+	if at+1 < len(names) {
+		listed.NextPageToken = names[at+1]
+	}
+	return listed, nil
 }
 
 func (c *control) GetActor(_ context.Context, request *ateapi.GetActorRequest) (*ateapi.Actor, error) {
@@ -163,7 +239,7 @@ func (c *control) ResumeActor(ctx context.Context, request *ateapi.ResumeActorRe
 		case ateapi.ActorState_ACTOR_STATE_SUSPENDED:
 			return nil, status.Error(codes.ResourceExhausted, "no worker has room")
 		case ateapi.ActorState_ACTOR_STATE_RESUMING:
-			actor.Status.State = ateapi.ActorState_ACTOR_STATE_CRASHED
+			actor.Status.State, actor.Status.Crash = ateapi.ActorState_ACTOR_STATE_CRASHED, &ateapi.ActorCrash{CrashTime: timestamppb.Now()}
 			actor.Metadata.Version++
 			return nil, status.Error(codes.Aborted, "actor crashed")
 		}
@@ -183,7 +259,7 @@ func (c *control) RevertActor(_ context.Context, request *ateapi.RevertActorRequ
 	if state := actor.GetStatus().GetState(); state != ateapi.ActorState_ACTOR_STATE_CRASHED && state != ateapi.ActorState_ACTOR_STATE_RUNNING {
 		return nil, status.Errorf(codes.FailedPrecondition, "an actor cannot be reverted from %v", state)
 	}
-	actor.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDED
+	actor.Status.State, actor.Status.Crash = ateapi.ActorState_ACTOR_STATE_SUSPENDED, nil
 	actor.Metadata.Version++
 	return &ateapi.RevertActorResponse{Actor: proto.CloneOf(actor)}, nil
 }
@@ -339,8 +415,8 @@ func served(t *testing.T) (*Client, *control) {
 	t.Helper()
 	api := &control{
 		atespaces: map[string]bool{}, templates: map[string]*ateapi.ActorTemplate{}, actors: map[string]*ateapi.Actor{},
-		policies: map[string]*ateapi.EgressPolicy{}, workers: map[string][]*ateapi.ObjectRef{}, draining: map[string]bool{},
-		moving: map[string]bool{},
+		tags: map[string]*ateapi.Tag{}, policies: map[string]*ateapi.EgressPolicy{}, workers: map[string][]*ateapi.ObjectRef{},
+		draining: map[string]bool{}, moving: map[string]bool{},
 	}
 	server := grpc.NewServer()
 	ateapi.RegisterControlServer(server, api)
@@ -537,18 +613,22 @@ func TestUnstoredSnapshots(t *testing.T) {
 		state ateapi.ActorState
 		last  *ateapi.Snapshot
 		want  bool
+		// borrows is of a sandbox that was made from a tag.
+		borrows bool
 	}{
-		{"on its node", ateapi.ActorState_ACTOR_STATE_SUSPENDED, snapshot(pending, "node-1"), true},
-		{"stored since", ateapi.ActorState_ACTOR_STATE_SUSPENDED, snapshot(stored, "node-1"), false},
-		{"while it wakes from it", ateapi.ActorState_ACTOR_STATE_RESUMING, snapshot(pending, "node-1"), true},
-		{"without an upload", ateapi.ActorState_ACTOR_STATE_SUSPENDED, &ateapi.Snapshot{Locality: "node-1"}, false},
-		{"of a sandbox that runs", ateapi.ActorState_ACTOR_STATE_RUNNING, snapshot(pending, "node-1"), false},
+		{"on its node", ateapi.ActorState_ACTOR_STATE_SUSPENDED, snapshot(pending, "node-1"), true, true},
+		{"stored since", ateapi.ActorState_ACTOR_STATE_SUSPENDED, snapshot(stored, "node-1"), false, false},
+		{"while it wakes from it", ateapi.ActorState_ACTOR_STATE_RESUMING, snapshot(pending, "node-1"), true, true},
+		{"without an upload", ateapi.ActorState_ACTOR_STATE_SUSPENDED, &ateapi.Snapshot{Locality: "node-1"}, false, true},
+		{"of a sandbox that runs", ateapi.ActorState_ACTOR_STATE_RUNNING, snapshot(pending, "node-1"), false, true},
 	} {
-		seen := (&Client{}).seen(&ateapi.Actor{Metadata: &ateapi.ResourceMetadata{Name: "session-a"}, Status: &ateapi.ActorStatus{
-			State: test.state, Snapshots: []*ateapi.Snapshot{snapshot(stored, ""), test.last},
-		}})
-		if seen.Unstored != test.want {
-			t.Errorf("%s: unstored %t, want %t", test.name, seen.Unstored, test.want)
+		tagged := snapshot(stored, "")
+		tagged.Generation, tagged.Owner, test.last.Generation = 1, ateapi.SnapshotOwner_SNAPSHOT_OWNER_TAG, 2
+		for _, last := range [][]*ateapi.Snapshot{{tagged, test.last}, {test.last, tagged}} {
+			seen := (&Client{}).seen(&ateapi.Actor{Metadata: &ateapi.ResourceMetadata{Name: "session-a"}, Status: &ateapi.ActorStatus{State: test.state, Snapshots: last}})
+			if seen.Unstored != test.want || seen.Borrows != test.borrows {
+				t.Errorf("%s: unstored %t and borrows %t, want %t and %t", test.name, seen.Unstored, seen.Borrows, test.want, test.borrows)
+			}
 		}
 	}
 }

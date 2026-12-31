@@ -200,7 +200,7 @@ test.each([
   release();
   await waitFor(() => expect(chat.queryByText("Sending")).toBeNull());
   if (next !== "untouched")
-    expect((await chat.findByRole("alert")).textContent).toContain(
+    expect((await chat.findByText(/^Earlier message/)).textContent).toContain(
       "Earlier message",
     );
   if (next === "sent" || next === "cleared" || next === "removed") {
@@ -397,7 +397,7 @@ test.each(["first", "second", "together", "away"])(
     await waitFor(() => expect(screen.queryByText("Sending")).toBeNull());
     expect(field.value).toBe("B");
     expect(screen.getByText("Not sent: queue full")).toBeTruthy();
-    expect(screen.getByRole("alert").textContent).toContain(
+    expect(screen.getByText(/^Earlier message/).textContent).toContain(
       "It may have been sent",
     );
     expect(requests).toEqual(["send", "send", "get"]);
@@ -436,7 +436,7 @@ test.each(["edit", "clear", "attach", "remove", "send"])(
       }
     }
     replies[0]!.release();
-    expect((await screen.findByRole("alert")).textContent).toContain(
+    expect((await screen.findByText(/^Earlier message/)).textContent).toContain(
       "It may have been sent",
     );
     expect(field.value).toBe(change === "edit" || change === "send" ? "B" : "");
@@ -588,7 +588,7 @@ test.each(["writing", "sending"])(
     replies[0]!.release();
     await waitFor(() => expect(screen.queryByText("Sending")).toBeNull());
     expect(field.value).toBe("C");
-    expect(screen.getByRole("alert").textContent).toContain(
+    expect(screen.getByText(/^Earlier message/).textContent).toContain(
       "It may have been sent",
     );
     expect(screen.queryAllByText("Not sent: queue full")).toHaveLength(
@@ -698,7 +698,7 @@ test.each(["edit", "send"])(
     expect(screen.queryByText(/It may have been sent/)).toBeNull();
     const field = await switchSession(user, "back");
     expect(field.value).toBe("B");
-    expect(screen.getByRole("alert").textContent).toContain(
+    expect(screen.getByText(/^Earlier message/).textContent).toContain(
       "It may have been sent",
     );
     if (action === "send") {
@@ -731,13 +731,13 @@ test("an earlier failure follows its original new chat recipient", async () => {
     name: "Message coder",
   });
   expect(field.value).toBe("B");
-  expect(screen.getByRole("alert").textContent).toContain(
+  expect(screen.getByText(/^Earlier message/).textContent).toContain(
     "It may have been sent",
   );
   await chooseAgent(user, "assistant");
   expect(screen.queryByText(/It may have been sent/)).toBeNull();
   await chooseAgent(user, "coder");
-  expect(screen.getByRole("alert").textContent).toContain(
+  expect(screen.getByText(/^Earlier message/).textContent).toContain(
     "It may have been sent",
   );
 });

@@ -515,7 +515,7 @@ func (a *api) listFollowUps(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	if _, err := a.store.TurnSeq(ctx, session.ID, turn); err != nil {
+	if _, err := a.store.ShownTurnSeq(ctx, session.ID, turn); err != nil {
 		return err
 	}
 	var reservation pageReservation

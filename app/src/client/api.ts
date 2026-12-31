@@ -596,6 +596,8 @@ export interface Session {
   ended_at?: string;
   end_reason?: string;
   sandbox?: "awake" | "asleep" | "lost";
+  // How many turns it has, but for those whose place edited messages took.
+  turns?: number;
   last_turn?: TurnState;
   // The turn to answer can be older than the last message in the queue.
   waiting_turn_id?: string;
@@ -755,6 +757,11 @@ export interface Turn extends TurnState, ItemPage {
   // Who stopped a turn that was cancelled, if anyone did.
   cancelled_by?: Principal;
   message: Message;
+  // The first of the turns whose place an edited message took, all until its
+  // own.
+  replaces?: number;
+  // Whether an edited message can take the place of the turn's.
+  replaceable?: boolean;
   waiting_item?: number;
   last_message_item?: number;
   // Whether the saved history has a gap.
@@ -950,7 +957,13 @@ export interface Resources {
 // events. id is the event's, from which a later stream goes on.
 export type SessionEvent = { id?: string } & (
   | { type: "session"; session: Session }
-  | { type: "task"; task: string; seq: number; sender: Principal }
+  | {
+      type: "task";
+      task: string;
+      seq: number;
+      replaces?: number;
+      sender: Principal;
+    }
   | { type: "context"; context: Context }
   // The title that the harness gives the conversation, which the session
   // does not have by that.
@@ -1502,7 +1515,7 @@ export class Api {
   }
 
   // One turn of the session, which may be far before those that were read.
-  async turn(session: string, id: string, signal: AbortSignal) {
+  async turn(session: string, id: string, signal?: AbortSignal) {
     const page = await this.#get<{ turns: Turn[] }>(
       `/v1/sessions/${encodeURIComponent(session)}/turns?turn=${encodeURIComponent(id)}`,
       signal,
@@ -1642,6 +1655,15 @@ export class Api {
   retitle(id: string, title: string): Promise<Session> {
     return this.#send("PUT", `/v1/sessions/${encodeURIComponent(id)}`, {
       body: { title },
+    });
+  }
+
+  // Opens a session of the caller's, under the title, that goes on from the
+  // turn of this one of theirs, or else from where it is. The API refuses
+  // while something goes on in it.
+  fork(id: string, title: string, turn?: string): Promise<Session> {
+    return this.#send("POST", `/v1/sessions/${encodeURIComponent(id)}/fork`, {
+      body: { title, turn },
     });
   }
 
@@ -1930,7 +1952,7 @@ export class Api {
             id,
             ...(told as Pick<
               SessionEvent & { type: "task" },
-              "task" | "seq" | "sender"
+              "task" | "seq" | "replaces" | "sender"
             >),
           };
         }

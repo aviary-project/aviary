@@ -38,7 +38,8 @@ var (
 // new prompt's authority: once its stream is lost, the turn needs a fresh
 // harness, and only a loss after this one holds the turn back. From now on the
 // harness's requests get the values of the model provider, also those of the
-// background work that earlier turns left.
+// background work that earlier turns left. A turn with another setup waits for
+// that work, unless its harness goes back first, which ends the work anyway.
 func (s *Store) PrepareSession(ctx context.Context, turn, writer uuid.UUID, uid, provider string, setup []byte) (ready, fresh bool, err error) {
 	err = s.pool.QueryRow(ctx, `insert into session_receivers as r(session_id, turn_id, setup, provider, listening, sandbox_uid)
 		select t.session_id, t.id, $3, $5, false, $4 from turns t
@@ -46,7 +47,10 @@ func (s *Store) PrepareSession(ctx context.Context, turn, writer uuid.UUID, uid,
 		on conflict (session_id) do update set setup = $3, provider = $5, lost_at = null,
 		stream_id = case when r.lost_at is null then r.stream_id end,
 		harness_id = case when r.lost_at is null then r.harness_id end
-		where (r.setup = $3 or (not r.busy and greatest(r.tail_until, r.model_until, '-infinity') <= now()))
+		where (r.setup = $3 or (not r.busy and greatest(r.tail_until, r.model_until, '-infinity') <= now())
+			or exists (select from turns edited join turns t on t.session_id = edited.session_id
+				and t.seq >= edited.replaces and t.seq < edited.seq
+				where edited.id = $1 and t.started_at is not null))
 		and (not r.listening or r.through >= r.required_through)
 		returning stream_id is null`, turn, writer, setup, uid, provider).Scan(&fresh)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -152,7 +156,7 @@ func (s *Store) Receiving(ctx context.Context) ([]uuid.UUID, error) {
 		join sessions s on s.id = r.session_id
 		where r.listening and (r.busy or r.through < r.required_through or r.model_until > now()
 			or (s.sandbox_state is distinct from 'asleep'
-				and (s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= now()))
+				and (s.sandbox_reserved_until is null or s.sandbox_reserved_until <= now()))
 			or (greatest(r.tail_until, r.model_until, '-infinity') <= now()
 				and not exists (select from turns t where t.id = r.turn_id and t.ended_at is null)))`)
 	if err != nil {
@@ -193,15 +197,15 @@ func (s *Store) Recovered(ctx context.Context, r Receiver) error {
 // Bound the whole interruption, including changes of Supervisor.
 func (s *Store) InterruptReceiver(ctx context.Context, r Receiver, until time.Time) error {
 	// Suspend can close the stream before its reply reaches the Supervisor.
-	// Serialize with the sleep reservation, including one held by a peer.
+	// Serialize with the reservation, including one held by a peer.
 	tag, err := s.pool.Exec(ctx, `with actor as (
-			select id, sandbox_state, sandbox_sleep_lease_until from sessions where id = $1 for share
+			select id, sandbox_state, sandbox_reserved_until from sessions where id = $1 for share
 		)
 		update session_receivers r set recover_by = least(recover_by, $4)
 		from actor s where r.session_id = s.id and r.stream_id = $2 and r.harness_id = $5 and r.control_seq = $3 and r.listening
 		and (r.busy or r.through < r.required_through or
 			(s.sandbox_state is distinct from 'asleep' and
-			(s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())))`, r.Session, r.ID, r.Control, until, r.Harness)
+			(s.sandbox_reserved_until is null or s.sandbox_reserved_until <= clock_timestamp())))`, r.Session, r.ID, r.Control, until, r.Harness)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrChanged
 	}

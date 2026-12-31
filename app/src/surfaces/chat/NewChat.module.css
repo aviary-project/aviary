@@ -31,7 +31,7 @@
   margin: 0 auto;
   padding: clamp(36px, 9vh, 150px) 32px 56px;
 
-  & > form {
+  & form {
     width: 100%;
     max-width: none;
     margin: 0;

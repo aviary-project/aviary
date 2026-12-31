@@ -122,6 +122,7 @@ export default defineConfig({
             },
             "reference/resources",
             "reference/extensions/activity/v1",
+            "reference/extensions/edit/v1",
             "reference/cli",
             "reference/configuration",
             "reference/metrics",

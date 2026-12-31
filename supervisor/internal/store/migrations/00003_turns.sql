@@ -61,6 +61,12 @@ create table turns (
     forgotten_at timestamptz,
     forgotten_after text,
 
+    -- An edited message takes the place of the session's turns from this number on.
+    replaces integer,
+    -- Whether one can take the place of this turn: false once the harness has it and
+    -- cannot go back to before it.
+    replaceable boolean not null default true,
+
     total_tokens bigint,
     input_tokens bigint,
     output_tokens bigint,
@@ -101,7 +107,8 @@ create table turns (
     constraint turns_replay_range check (
         replay_through = 0 or (state = 'running' and replay_through > recorded_seq)
     ),
-    constraint turns_replay_terminal check (not replay_finished or replay_through > recorded_seq)
+    constraint turns_replay_terminal check (not replay_finished or replay_through > recorded_seq),
+    constraint turns_replaces check (replaces between 1 and seq - 1)
 );
 
 create unique index turns_dispatched_per_session on turns (session_id) where ended_at is null and state <> 'queued';
@@ -119,6 +126,45 @@ create index turns_task_status on turns (session_id, status_changed_at, seq);
 create index turns_delegated on turns (root_turn_id, ended_at) where root_turn_id is not null;
 create index turns_last_dispatch on turns (sender_id, dispatched_awake, dispatched_at desc)
     where dispatched_awake is not null;
+create index turns_replacing on turns (session_id, seq) where replaces is not null;
+
+-- The messages that take the place of their session's turns from the number replaces up
+-- to their own. One whose turn ended before it started takes only that of turns right
+-- before it that did not start either, as when it is sent again: the harness has none of
+-- them, and forgot nothing for it.
+create view edits as
+    select session_id, seq,
+           case when started_at is not null or ended_at is null then replaces
+                else greatest(replaces, 1 + coalesce((
+                    select had.seq from turns had
+                    where had.session_id = turns.session_id and had.seq < turns.seq
+                      and (had.started_at is not null or had.outcome_unknown)
+                    order by had.seq desc limit 1), 0)) end as replaces
+    from turns where replaces is not null;
+
+-- Whether an edited message took the place of the session's turn with the number, which
+-- the session does not show then.
+-- +goose StatementBegin
+create function aviary_replaced(session uuid, number integer) returns boolean language sql stable as $$
+    select exists (select from edits where session_id = session and number >= replaces and number < seq)
+$$;
+-- +goose StatementEnd
+
+-- Whether the session's harness can go back to before the turn with the number: before the
+-- first that it has from that one on, if it has any.
+-- +goose StatementBegin
+create function aviary_replaceable(session uuid, number integer) returns boolean language sql stable as $$
+    select coalesce((
+        select replaceable from turns
+        where session_id = session and seq >= number and started_at is not null
+          and (forgotten_at is null or forgotten_after is not null)
+        order by seq limit 1
+    ), true)
+$$;
+-- +goose StatementEnd
 
 -- +goose Down
+drop function aviary_replaceable;
+drop function aviary_replaced;
+drop view edits;
 drop table turns;

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -49,6 +50,10 @@ type Service struct {
 	refuses bool
 	// atespaces are the atespaces of spaces that exist.
 	atespaces map[string]bool
+	// tags are the tags for forks, by the names of these.
+	tags map[string]bool
+	// interrupted has the calls that Interrupt has fail, and whether they are done first.
+	interrupted map[string]bool
 }
 
 type made struct {
@@ -58,6 +63,7 @@ type made struct {
 	generation int32
 	state      sandbox.State
 	message    string
+	crashedAt  time.Time
 	created    time.Time
 	// of is what it wakes as.
 	of      sandbox.Definition
@@ -67,13 +73,18 @@ type made struct {
 	woken, durable, cut int
 	// operating counts operations that will find the sandbox busy.
 	operating int
-	// unstored means that only the node has the last snapshot.
-	unstored bool
+	// unstored means that only the node has the last snapshot, and borrows that the
+	// last one in object storage is that of a tag.
+	unstored, borrows bool
 	// worker is where the sandbox was placed last.
 	worker string
 	// busy means that a call wakes the sandbox up or puts it to sleep.
 	busy   bool
 	runner *runnertest.Runner
+}
+
+func (m *made) crash(why string) {
+	m.state, m.message, m.crashedAt = sandbox.Crashed, why, time.Now()
 }
 
 // placed reports whether the sandbox holds a place on a worker.
@@ -85,7 +96,7 @@ func (m *made) placed() bool {
 func New(t testing.TB) *Service {
 	s := &Service{
 		Runners: runnertest.New(t), sandboxes: map[string]*made{}, draining: map[string]bool{}, atespaces: map[string]bool{},
-		broken: map[string]string{},
+		broken: map[string]string{}, tags: map[string]bool{}, interrupted: map[string]bool{},
 	}
 	s.Room(0)
 	mux := http.NewServeMux()
@@ -168,6 +179,90 @@ func (s *Service) Retemplate(ctx context.Context, seen sandbox.Sandbox, of sandb
 	return s.seen(name, m), nil
 }
 
+// Tag keeps what a fork of the name is made of, once the sandbox sleeps.
+func (s *Service) Tag(ctx context.Context, name, fork string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.sandboxes[name]
+	if err := s.take(ctx, name, m); err != nil {
+		return err
+	}
+	m.busy = false
+	if m.state != sandbox.Asleep || m.generation == 0 {
+		return fmt.Errorf("sandbox %s: %w", name, sandbox.ErrRefused)
+	}
+	if s.tags[fork] {
+		return fmt.Errorf("tag %s exists", fork)
+	}
+	return s.interruptible("Tag", func() error {
+		m.unstored = false
+		s.tags[fork] = true
+		return nil
+	})
+}
+
+// Fork creates the sandbox from the tag of its name, with a runner that has no turn.
+func (s *Service) Fork(_ context.Context, name, source string, of sandbox.Definition) (sandbox.Sandbox, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	atespace, sessionName, _ := strings.Cut(name, "/")
+	session, found := sandbox.SessionOf(sessionName)
+	from := s.sandboxes[source]
+	if !s.tags[name] || !found || from == nil || s.sandboxes[name] != nil {
+		return sandbox.Sandbox{}, fmt.Errorf("fork sandbox %s as %s", source, name)
+	}
+	m := &made{
+		request: sandbox.Request{Session: session, Atespace: atespace, Definition: of, Egress: from.request.Egress},
+		uid:     uuid.NewString(), version: 1, generation: 1, state: sandbox.Asleep, created: time.Now(), of: of, borrows: true, halfway: s.refuses,
+		runner: s.Runners.Runner(name),
+	}
+	err := s.interruptible("Fork", func() error {
+		s.sandboxes[name] = m
+		if s.refuses {
+			return fmt.Errorf("sandbox %s: %w", name, sandbox.ErrRefused)
+		}
+		return nil
+	})
+	return s.seen(name, m), err
+}
+
+// DeleteTag deletes the tag, if there is one of the name.
+func (s *Service) DeleteTag(_ context.Context, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.interruptible("DeleteTag", func() error { delete(s.tags, name); return nil })
+}
+
+// Tags returns the names of the tags.
+func (s *Service) Tags() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Sorted(maps.Keys(s.tags))
+}
+
+// Interrupt has the next call of the method, one that makes or removes a fork, fail: once it
+// is done if only the reply is lost, or else before it does anything.
+func (s *Service) Interrupt(method string, replyLost bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.interrupted[method] = replyLost
+}
+
+func (s *Service) interruptible(method string, do func() error) error {
+	replyLost, interrupted := s.interrupted[method]
+	delete(s.interrupted, method)
+	if interrupted && !replyLost {
+		return errors.New("the connection is lost")
+	}
+	if err := do(); err != nil {
+		return err
+	}
+	if interrupted {
+		return errors.New("the reply is lost")
+	}
+	return nil
+}
+
 // GiveUp has the sandbox, which wakes, let its worker go. It has then crashed.
 func (s *Service) GiveUp(ctx context.Context, seen sandbox.Sandbox) error {
 	s.mu.Lock()
@@ -181,7 +276,8 @@ func (s *Service) GiveUp(ctx context.Context, seen sandbox.Sandbox) error {
 		return fmt.Errorf("sandbox %s: %w", seen.Name, sandbox.ErrOperating)
 	}
 	m.version++
-	m.state, m.message, m.halfway = sandbox.Crashed, "it was given up on", true
+	m.crash("it was given up on")
+	m.halfway = true
 	return nil
 }
 
@@ -242,6 +338,11 @@ func (s *Service) DeleteAtespace(_ context.Context, atespace string) error {
 			return fmt.Errorf("atespace %s holds %s: %w", atespace, name, sandbox.ErrNotEmpty)
 		}
 	}
+	for tag := range s.tags {
+		if sandbox.AtespaceOf(tag) == atespace {
+			return fmt.Errorf("atespace %s holds the tag %s: %w", atespace, tag, sandbox.ErrNotEmpty)
+		}
+	}
 	delete(s.atespaces, atespace)
 	return nil
 }
@@ -256,11 +357,14 @@ func (s *Service) Atespace(atespace string) bool {
 func (s *Service) seen(name string, m *made) sandbox.Sandbox {
 	seen := sandbox.Sandbox{
 		Name: name, UID: m.uid, Version: m.version, LastAssignedGeneration: m.generation, Session: m.request.Session.String(),
-		State: m.state, Message: m.message, Created: m.created, Template: s.Template(m.of), Halfway: m.halfway,
-		Unstored: (m.state == sandbox.Asleep || m.state == sandbox.Waking) && m.unstored,
+		State: m.state, Message: m.message, CrashedAt: m.crashedAt, Created: m.created, Template: s.Template(m.of), Halfway: m.halfway,
+		Unstored: (m.state == sandbox.Asleep || m.state == sandbox.Waking) && m.unstored, Borrows: m.borrows,
 	}
 	if m.placed() {
 		seen.Worker = m.worker
+	}
+	if m.generation > 0 {
+		seen.Snapshots = []sandbox.Snapshot{{Generation: m.generation, Durable: !m.unstored}}
 	}
 	return seen
 }
@@ -287,7 +391,7 @@ func (s *Service) Resume(ctx context.Context, name string) (sandbox.Sandbox, err
 	switch {
 	case m.state == sandbox.Waking && s.draining[name]:
 		m.version++
-		m.state, m.message = sandbox.Crashed, "assigned worker is draining"
+		m.crash("assigned worker is draining")
 		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrOperating)
 	case m.state == sandbox.Asleep:
 		workers := s.occupied()
@@ -306,7 +410,7 @@ func (s *Service) Resume(ctx context.Context, name string) (sandbox.Sandbox, err
 	}
 	m.version++
 	if why := s.broken[m.of.Image]; why != "" {
-		m.state, m.message = sandbox.Crashed, why
+		m.crash(why)
 		return sandbox.Sandbox{}, &sandbox.CrashError{Name: name, Message: why}
 	}
 	m.state = sandbox.Running
@@ -444,6 +548,7 @@ func (s *Service) Suspend(ctx context.Context, name string, durable bool) (sandb
 		m.durable++
 	}
 	m.unstored = s.held && !durable
+	m.borrows = m.borrows && m.unstored
 	s.sleep(name, m)
 	return s.seen(name, m), nil
 }
@@ -459,7 +564,7 @@ func (s *Service) Revert(_ context.Context, name string) (sandbox.Sandbox, error
 	if m.busy || m.state != sandbox.Running && m.state != sandbox.Crashed && (m.state != sandbox.Asleep || !m.unstored) {
 		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrOperating)
 	}
-	m.message, m.unstored = "", false
+	m.message, m.crashedAt, m.unstored = "", time.Time{}, false
 	s.sleep(name, m)
 	m.runner = s.Runners.Runner(name)
 	return s.seen(name, m), nil
@@ -475,7 +580,7 @@ func (s *Service) HoldUploads() {
 
 // Upload stores the last snapshot of the sandbox.
 func (s *Service) Upload(name string) {
-	_ = s.change(name, func(m *made) { m.version++; m.unstored = false })
+	_ = s.change(name, func(m *made) { m.version++; m.unstored, m.borrows = false, false })
 }
 
 // sleep cuts off the event streams of the sandbox's runner, which goes unless
@@ -590,7 +695,7 @@ func (s *Service) Restart(name string) {
 func (s *Service) Crash(name, why string) {
 	_ = s.change(name, func(m *made) {
 		m.version++
-		m.state, m.message = sandbox.Crashed, why
+		m.crash(why)
 		m.runner.Gone()
 		m.runner = s.Runners.Runner(name)
 	})

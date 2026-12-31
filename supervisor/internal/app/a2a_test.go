@@ -887,7 +887,8 @@ func TestTheCardOfAnAgent(t *testing.T) {
 	address := s.api + "/a2a" + agent
 	if card.Name != "The reviewer" || card.Description != "Reviews changes" || len(card.Skills) != 1 || card.Skills[0].ID != "reviewer" ||
 		!slices.Equal(card.Skills[0].Examples, []string{"Review this"}) ||
-		len(card.SupportedInterfaces) != 2 || card.SupportedInterfaces[0].URL != address || !card.Capabilities.Streaming {
+		len(card.SupportedInterfaces) != 2 || card.SupportedInterfaces[0].URL != address || !card.Capabilities.Streaming ||
+		!slices.ContainsFunc(card.Capabilities.Extensions, func(extension a2a.AgentExtension) bool { return extension.URI == edit }) {
 		encoded, _ := json.Marshal(card)
 		t.Errorf("card = %s", encoded)
 	}

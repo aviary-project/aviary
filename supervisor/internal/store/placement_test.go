@@ -379,7 +379,7 @@ func TestReclaimAndReservationExcludeEachOther(t *testing.T) {
 	if err != nil || until.IsZero() || reserve() != uuid.Nil {
 		t.Fatal("sleep lost its reservation", err)
 	}
-	head, err := st.EndSandboxSleep(ctx, session.ID, turn.SandboxUID, until)
+	head, err := st.EndReservation(ctx, session.ID, turn.SandboxUID, until)
 	if err != nil || head.State != store.TurnQueued || head.ID != turn.TurnID {
 		t.Fatal("missed wake", head, err)
 	}
@@ -437,6 +437,20 @@ func TestWorkspaceLeasesFollowTheActor(t *testing.T) {
 	check(true, false)
 	if ok, err := other.RenewWorkerPlace(ctx, a2, time.Minute); err != nil || !ok {
 		t.Fatal("renew", ok, err)
+	}
+	// Who waits for the sandbox to be reverted, or has that done, stays.
+	reserved, err := st.BeginRevert(ctx, id, uid, time.Minute)
+	if err != nil || reserved.IsZero() {
+		t.Fatal("reserve for a revert", reserved, err)
+	}
+	if ok, err := other.RenewWorkerPlace(ctx, a2, time.Minute); err != nil || !ok {
+		t.Fatal("renew during a revert", ok, err)
+	}
+	if again, err := other.BeginRevert(ctx, id, uid, time.Minute); err != nil || !again.IsZero() {
+		t.Fatal("reserved for two reverts", again, err)
+	}
+	if _, err := st.EndReservation(ctx, id, uid, reserved); err != nil {
+		t.Fatal(err)
 	}
 	closeHandle(a2)
 	check(true, true)

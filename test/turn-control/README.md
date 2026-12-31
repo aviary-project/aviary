@@ -59,13 +59,26 @@ record has ended since. Whoever wakes one sends `stop_earlier` before
 anything uses it. The next `started` event then tells how far the harness
 had that turn: up to its oldest open request, if it had one.
 
+## Replaced turns
+
+`replaced` in the input has the numbers of the session's turns whose place
+other messages took, as the first and the last of each run. The harness
+forgets the first of its turns among them, and all after it, before it gets
+the message. If it cannot, the turn ends without `started`, and nothing is
+replaced. So does a turn that is stopped before that.
+
+`started` tells in `before.turns` which turns the harness has then. The
+runner keeps them in the home, beside the harness's own files, so that both
+are of the same time after a restore. The last event of every turn tells in
+`fixed` which of its turns the harness cannot go back to before, such as those
+from before it summed up the conversation. The first one is never among them,
+since the harness can begin anew.
+
 ## Session events
 
-`input.session_events: true` means the Supervisor can consume the session
-stream. The image opts in with `AVIARY_ACP_SUBAGENTS=1` for v1 subagents
-or `AVIARY_ACP_VERSION=2` for v2 sessions. Without a receiver the Runner
-uses v1 without subagents. With a stream the turn's `started` and
-terminal events carry `session_stream` with the stream `id`, the current
+A harness that speaks ACP v2 tells of what goes on beside a turn, for which
+the session has a stream of its own. The turn's `started` and
+terminal events then carry `session_stream` with the stream `id`, the current
 `harness_id` and the session position `through`. A new harness gets a
 new ID even when it resumes the same ACP session. Restarting the Runner
 from files changes the stream ID.
@@ -95,8 +108,9 @@ side is a new user turn.
 
 A registered child can ask for permission before reporting its state.
 Until then the request has a session ID but no confirmed work.
-A later state report for that work leaves the originating turn unknown,
-even if the request was answered while no prompt was running.
+The first work of a child is of the turn that announced it, whenever its state
+arrives. A state report for later work leaves the originating turn unknown
+after such a request, even if that was answered while no prompt was running.
 Answer a session approval by its session event number with
 `answer_session_approval`.
 A 204 response acknowledges the command. Wait for `approval.resolved`.

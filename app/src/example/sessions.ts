@@ -18,7 +18,7 @@ import {
   waits,
 } from "../client/api.ts";
 import { actsIn, editsIn, isMe } from "../shell/roles.ts";
-import { ended } from "../client/turn.ts";
+import { ended, standing } from "../client/turn.ts";
 import { startOf } from "../surfaces/usage/period.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import {
@@ -28,6 +28,7 @@ import {
   followedBy,
   furnish,
   goOn,
+  pause,
 } from "./background.ts";
 import { changed, follow, tell, timed } from "./events.ts";
 import {
@@ -37,6 +38,7 @@ import {
   id,
   mcpServers,
   me,
+  sequence,
   slackBot,
   spaces,
 } from "./installation.ts";
@@ -549,6 +551,10 @@ function timedSince(from: string, items: Item[]): [Item[], string] {
 // The turns of each session, by its ID, oldest first.
 export const turns = new Map<string, Turn[]>();
 
+// The highest number of a turn that the agent of a fork can have from the
+// session that it was made of, by the fork's ID. Its own turns go on after it.
+export const forkedSeq = new Map<string, number>();
+
 // A session uses its agent's MCP servers that the space has, until it turns
 // others on or some of those off, while it has not ended.
 export function serversOf(agent: Agent): Pick<Session, "mcp_servers"> {
@@ -644,6 +650,7 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
             }
           : { sandbox: last.state === "running" ? "awake" : "asleep" }),
         ...(last.waiting && { waiting_turn_id: last.id }),
+        turns: told.length,
         last_turn: {
           id: last.id,
           seq: last.seq,
@@ -671,7 +678,7 @@ for (const session of sessions) {
 }
 
 // Attends to the requests about sessions: lists them, reads one with its
-// turns or follows its events, gives one a title, ends it, deletes
+// turns or follows its events, gives one a title, forks it, ends it, deletes
 // what is kept of one that has ended, and turns the MCP servers of its next
 // turns on and off.
 export const attend: Handler = (url, init) => {
@@ -750,7 +757,7 @@ export const attend: Handler = (url, init) => {
     );
   }
   const asked =
-    /^\/v1\/sessions\/([^/]+)(?:\/(calls|turns|events|record|mcp-servers)(?:\/([^/]+))?)?$/.exec(
+    /^\/v1\/sessions\/([^/]+)(?:\/(calls|turns|events|fork|record|mcp-servers)(?:\/([^/]+))?)?$/.exec(
       pathname,
     );
   if (!asked) {
@@ -787,12 +794,19 @@ export const attend: Handler = (url, init) => {
     // Newest first, and a page of them before the one that the request
     // names.
     const id = searchParams.get("turn");
+    // Any can be edited, unless the example says otherwise of one.
+    const shown = standing(turns.get(session.id) ?? []).map(
+      ({ replaceable = true, ...turn }) => ({
+        ...turn,
+        ...(replaceable && { replaceable }),
+      }),
+    );
     if (id) {
-      const turn = turns.get(session.id)?.find((entry) => entry.id === id);
+      const turn = shown.find((entry) => entry.id === id);
       return turn ? Response.json({ turns: [turn] }) : notFound("no such turn");
     }
     const before = Number(searchParams.get("before") ?? Infinity);
-    const page = (turns.get(session.id) ?? [])
+    const page = shown
       .filter((turn) => turn.seq < before)
       .toReversed()
       .slice(0, Number(searchParams.get("limit") ?? 20));
@@ -810,6 +824,23 @@ export const attend: Handler = (url, init) => {
     session.title = title;
     changed(session);
     return Response.json(session);
+  }
+  if (method === "POST" && part === "fork") {
+    if (!actsIn(me, session)) return forbidden();
+    if (session.background || !(turns.get(session.id) ?? []).every(ended))
+      return refused(409, "session_busy", "something goes on in the session");
+    if (!session.sandbox)
+      return refused(409, "no_sandbox", "the session has no sandbox");
+    const { title, turn } = JSON.parse(String(init?.body)) as {
+      title: string;
+      turn?: string;
+    };
+    if (turn && !standing(turns.get(session.id)!).some(({ id }) => id === turn))
+      return notFound("no such turn");
+    // As long as it takes to put a sandbox to sleep and to copy it.
+    return pause(900).then(() =>
+      Response.json(forkOf(session, title, turn), { status: 201 }),
+    );
   }
   if (method === "DELETE" && !part) {
     if (!stops(session)) return forbidden();
@@ -842,6 +873,55 @@ export const attend: Handler = (url, init) => {
   }
   return null;
 };
+
+// Opens a session under the title with copies of the session's turns up to the
+// one with the ID, or else of all, which have IDs of their own wherever a
+// message names them, and no caller.
+function forkOf(session: Session, title: string, last?: string): Session {
+  const all = turns.get(session.id)!;
+  const said = all.slice(
+    0,
+    all.findIndex(({ id }) => id === last) + 1 || undefined,
+  );
+  const copied = said.reduce(
+    (text, turn) => text.replaceAll(turn.id, id(8, 0, sequence.opened++)),
+    JSON.stringify(said),
+  );
+  const now = new Date().toISOString();
+  const fork: Session = {
+    ...session,
+    id: id(7, 0, sequence.opened++),
+    title,
+    created_at: now,
+    active_at: now,
+    sandbox: "asleep",
+  };
+  delete fork.usage;
+  delete fork.parent_session;
+  const told = JSON.parse(copied) as Turn[];
+  for (const turn of told) {
+    delete turn.parent_session;
+    delete turn.parent_turn;
+  }
+  turns.set(fork.id, told);
+  forkedSeq.set(
+    fork.id,
+    Math.max(all.at(-1)!.seq, forkedSeq.get(session.id) ?? 0),
+  );
+  const {
+    id: newest,
+    seq,
+    state,
+    created_at,
+    started_at,
+    ended_at,
+  } = told.at(-1)!;
+  fork.last_turn = { id: newest, seq, state, created_at, started_at, ended_at };
+  fork.turns = standing(told).length;
+  sessions.push(fork);
+  changed(fork);
+  return fork;
+}
 
 // What a turn waits for: an earlier one, or else its sender's sessions, as if
 // those that are at work were as many as may be.

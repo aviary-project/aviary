@@ -438,6 +438,10 @@ type Turn struct {
 	// uuid.Nil if none did.
 	CancelledBy      uuid.UUID
 	RecordIncomplete bool
+	// Replaces is the number of the first of the turns whose place the turn's message
+	// takes, up to the turn itself, or 0. Lists of turns tell what it took: if the turn
+	// ended before it started, only the place of others that did not start either.
+	Replaces int
 	// ForgottenAt is when the Supervisor learned that the agent no longer
 	// remembers the turn, as after the session's sandbox went back to an
 	// earlier snapshot. ForgottenAfter is the turn's approval request up to
@@ -453,6 +457,12 @@ func (t Turn) Delegate() Delegation {
 		root = t.ID
 	}
 	return Delegation{Parent: t.ID, Root: root}
+}
+
+// Unready reports whether the turn failed before the harness was ready for its message. One
+// that could not go back is, and goes on as it was.
+func (t Turn) Unready() bool {
+	return t.State == TurnFailed && t.StartedAt == nil && (t.Failure == nil || t.Failure.Reason != FailureRewind)
 }
 
 // Failure describes why a turn failed.
@@ -477,6 +487,9 @@ const (
 	// because its saved conversation is missing or unreadable. The session
 	// keeps its harness session, and its next turn tries again.
 	FailureResume = "resume_failed"
+	// FailureRewind means that the harness could not go back to before the message whose
+	// place the turn's was to take. The conversation goes on as if that had not been sent.
+	FailureRewind = "rewind_failed"
 	// FailureTimedOut means that the turn ran longer than a turn may.
 	FailureTimedOut = "timed_out"
 	// FailureStalled means that the turn went longer without progress than a
@@ -523,7 +536,7 @@ const StopRestarted = "restarted"
 
 // FailureReasons are the failure reasons.
 var FailureReasons = []string{
-	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureSandbox, FailureUndefined, FailureOutOfMemory,
+	FailureHarness, FailureStartup, FailureResume, FailureRewind, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureSandbox, FailureUndefined, FailureOutOfMemory,
 	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner, FailureHostNotAllowed, FailureImageNotAllowed, FailureNoProvider,
 }
 
