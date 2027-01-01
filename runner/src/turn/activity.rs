@@ -688,7 +688,9 @@ impl Runner {
             stopping: None,
         });
         let data = json!({"capabilities":{"cancel":{}}});
-        a.record(from, Some(work), "parent.running", data, Vec::new())
+        let going = a.record(from, Some(work), "parent.running", data, Vec::new());
+        self.changed.send_replace(());
+        going
     }
 
     /// Ends the response that the parent gives by itself, if it gives one.
@@ -766,8 +768,8 @@ impl Runner {
         {
             turn.report();
             turn.record(SUBAGENT, json!({"id": id}));
-            self.changed.send_replace(());
         }
+        self.changed.send_replace(());
         going
     }
 }

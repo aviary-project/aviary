@@ -12,9 +12,10 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use tempfile::TempDir;
 use zip::{DateTime, ZipArchive};
 
-use support::{Home, runner, start};
+use support::{Home, runner, said, start};
 
 /// Creates a file at each path below `directory`, with the path as its
 /// content, and any missing parent directories.
@@ -84,6 +85,38 @@ async fn directory_lists_its_directories_first_and_each_kind_by_name() {
     let (_, last) = runner.asked("", &[("limit", "3"), ("after", after)]).await;
     assert_eq!(fields(&last, "name"), ["b.txt"]);
     assert_eq!(last["next"], Value::Null);
+}
+
+/// A session can work in a folder outside of its home, which the home has
+/// under the name of its own workspace too. The session stays there when its
+/// sandbox boots again, also if an agent has put something else in the home.
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_can_be_a_folder_outside_of_the_home() {
+    let home = Home::new();
+    let at_home = home.path().join("workspace");
+    fs::remove_dir(&at_home).unwrap();
+    let folder = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    make(folder.path(), &["notes.md"]);
+    for (boot, file) in [(1, "first.txt"), (2, "second.txt"), (3, "third.txt")] {
+        if boot == 3 {
+            fs::remove_file(&at_home).unwrap();
+            make(&at_home, &["elsewhere.txt"]);
+        } else if boot == 2 {
+            assert_eq!(fs::read_link(&at_home).unwrap(), folder.path());
+        }
+        let mut command = runner(&home);
+        command
+            .env("AVIARY_WORKSPACE", folder.path())
+            .current_dir(home.path());
+        let runner = start(command).await;
+        assert_eq!(said(&runner.run(boot, "say Hello").await), "Hello");
+        let (status, written) = runner.store(file, "new").await;
+        assert_eq!(status, StatusCode::CREATED, "{written}");
+        assert_eq!(fs::read(folder.path().join(file)).unwrap(), b"new");
+    }
+    // The harness leaves a file where it works.
+    assert!(folder.path().join(".fake-harness").exists());
+    assert_eq!(fs::read_dir(&at_home).unwrap().count(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

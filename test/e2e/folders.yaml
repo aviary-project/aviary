@@ -1,0 +1,42 @@
+# Mounts the folders in which sessions work once make e2e-signin has turned
+# that on, as the desktop app's program does: see test/folders.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: folders
+  namespace: aviary-e2e
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: folders
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: folders
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: folders
+          image: aviary-mock-llm:dev
+          command: [/folders, /csi/csi.sock, /var/lib/aviary/folders]
+          # It mounts on the node.
+          securityContext:
+            privileged: true
+            runAsUser: 0
+          volumeMounts:
+            - name: socket
+              mountPath: /csi
+            - name: folders
+              mountPath: /var/lib/aviary/folders
+            - name: sandboxes
+              mountPath: /var/lib/ate
+              mountPropagation: Bidirectional
+      volumes:
+        # Where Substrate looks for the program of the driver.
+        - name: socket
+          hostPath: {path: /var/lib/kubelet/plugins/folders.aviary-project.dev, type: DirectoryOrCreate}
+        # What hack/kind/e2e-cluster.yaml mounts in both nodes.
+        - name: folders
+          hostPath: {path: /var/lib/aviary/folders, type: Directory}
+        - name: sandboxes
+          hostPath: {path: /var/lib/ate, type: Directory}

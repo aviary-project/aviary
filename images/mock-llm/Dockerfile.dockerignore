@@ -1,5 +1,6 @@
-# The build reads only the Go module's files of the mock model server.
+# The build reads only the Go module's files of the programs.
 *
 !go.mod
 !go.sum
 !test/mock-llm/
+!test/folders/

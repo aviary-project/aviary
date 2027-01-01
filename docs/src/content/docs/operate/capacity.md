@@ -48,8 +48,8 @@ backlog of one does not delay the others. Turns with a large sandbox can wait
 longer, because smaller sandboxes that fit go first.
 
 Even if workers have capacity, a turn waits while its session is busy with an
-earlier one. It also waits while its sender has as many
-[active sessions](../reference/limits.md#senders) as allowed.
+earlier one. It also waits while its sender, or all senders together, have as
+many [active sessions](../reference/limits.md#senders) as allowed.
 
 Keep `limits.maxActiveSessionsPerSender` below what the workers hold, or one
 sender can fill them. [Other limits](../reference/configuration.md#limits)

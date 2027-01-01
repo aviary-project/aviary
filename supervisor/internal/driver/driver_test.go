@@ -1817,11 +1817,13 @@ func turnOfACrashedSandbox(t *testing.T, crash, reason, message string) {
 }
 
 // A sandbox whose worker goes away is put to sleep durably, so that its
-// session goes on on another worker.
+// session goes on on another worker. That does not wait for the maintenance,
+// which can take longer than the worker has.
 func TestASandboxWhoseWorkerGoesAwayIsPutToSleep(t *testing.T) {
 	t.Parallel()
 	i := install(t)
-	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+	slow := &slowMaintenance{Service: i.service}
+	driver := New(i.config, slow, i.store, i.events, metrics.New(nil))
 	session := i.session(store.Agent{})
 	name := sandboxOf(session.ID)
 	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID, Atespace: atespace}); err != nil {
@@ -1830,10 +1832,12 @@ func TestASandboxWhoseWorkerGoesAwayIsPutToSleep(t *testing.T) {
 	if _, err := i.service.Resume(ctx, name); err != nil {
 		t.Fatal(err)
 	}
+	i.start(driver)
+	i.eventually("maintenance has started", func() bool { return slow.calls.Load() > 0 })
 	i.service.Drain(name)
-	driver.look(ctx)
-	if i.service.State(name) != sandbox.Asleep || i.service.Durable(name) != 1 {
-		t.Errorf("sandbox of a worker that goes away = %s, put to sleep durably %d times; want asleep, once", i.service.State(name), i.service.Durable(name))
+	i.becomes(name, sandbox.Asleep)
+	if n := i.service.Durable(name); n != 1 {
+		t.Errorf("put to sleep durably %d times, want once", n)
 	}
 }
 

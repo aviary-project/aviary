@@ -367,7 +367,7 @@ func TestWhoMayWaitForALargeSandbox(t *testing.T) {
 	i.eventually("the large one is being placed", func() bool {
 		next, err := i.store.NextTurns(ctx, 1, 0)
 		if err == nil && len(next) == 1 {
-			place, err = i.store.ReserveWorkerPlace(ctx, next[0].Sender, next[0].SessionID, &next[0], 0, time.Minute)
+			place, err = i.store.ReserveWorkerPlace(ctx, next[0].Sender, next[0].SessionID, &next[0], store.Places{}, time.Minute)
 		}
 		return err == nil && place != uuid.Nil
 	})
@@ -534,6 +534,109 @@ func TestSenderLimitAcrossSupervisors(t *testing.T) {
 	}
 }
 
+// Only so many sessions are at work at once, whoever they are for and although the
+// workers have room. One whose sandbox is still awake waits like any other.
+func TestSessionLimit(t *testing.T) {
+	t.Parallel()
+	i := install(t, func(c *Config) { c.MaxActiveSessions, c.Idle = 2, time.Hour })
+	i.service.Room(8)
+	d, _ := i.supervisor()
+	agent := i.session(store.Agent{}).AgentID
+	alice := i.principal("alice")
+	warm := &store.Session{AgentID: agent, Owner: store.Admin.ID}
+	r := i.service.TurnWith(t, i.send(d, warm, "warm up").ID.String())
+	r.Tell("started", started)
+	r.Tell("finished", finished)
+	i.eventually("its place is free", func() bool { active, err := i.store.ActiveSessions(ctx); return err == nil && active == 0 })
+
+	first := i.service.TurnWith(t, i.sendAs(d, agent, store.Admin).ID.String())
+	first.Tell("started", started)
+	i.service.TurnWith(t, i.sendAs(d, agent, alice).ID.String()).Tell("started", started)
+	waiting := []store.Turn{i.send(d, warm, "again"), i.sendAs(d, agent, alice)}
+	for _, turn := range waiting {
+		if why, err := d.Waits(ctx, turn); err != nil || why.For != v1.WaitsForAnyone || why.Limit != 2 || len(why.Holders) != 1 {
+			t.Fatalf("with two sessions at work: %+v, %v, want it to wait beside the one of its sender's", why, err)
+		}
+	}
+	// Once the queue is read a second time, all that was in it has been tried.
+	for range 2 {
+		read := d.lastDispatch.Load()
+		d.Wake()
+		i.eventually("the queue is read", func() bool { return d.lastDispatch.Load() > read })
+	}
+	queued := func(turn store.Turn) bool { return i.turn(turn.ID).State == store.TurnQueued }
+	if !queued(waiting[0]) || !queued(waiting[1]) {
+		t.Fatal("a third session is at work")
+	}
+	// The place that one leaves is for one of them, and the other waits on.
+	first.Tell("finished", finished)
+	i.eventually("one of them starts", func() bool { return !queued(waiting[0]) || !queued(waiting[1]) })
+	next, last := waiting[0], waiting[1]
+	if queued(next) {
+		next, last = last, next
+	}
+	r = i.service.TurnWith(t, next.ID.String())
+	r.Tell("started", started)
+	if active, err := i.store.ActiveSessions(ctx); err != nil || active != 2 || !queued(last) {
+		t.Fatalf("%d sessions are at work, %v, and the last one waits: %t", active, err, queued(last))
+	}
+	r.Tell("finished", finished)
+	i.service.TurnWith(t, last.ID.String()).Tell("started", started)
+}
+
+// A turn that waits for a person leaves its place to whoever waits for one.
+func TestSleepingTurnLeavesItsPlaceToAnyone(t *testing.T) {
+	t.Parallel()
+	i := install(t, func(c *Config) { c.MaxActiveSessions, c.Idle = 1, time.Hour })
+	i.service.Room(4)
+	i.service.KeepProcesses()
+	d, _ := i.supervisor()
+	agent := i.session(store.Agent{}).AgentID
+	asked := i.sendAs(d, agent, store.Admin)
+	a := i.service.TurnWith(t, asked.ID.String())
+	a.Tell("started", started)
+	a.Tell("approval.requested", asks)
+	i.eventually("the turn waits for an answer", func() bool { return i.turn(asked.ID).WaitingSince != nil })
+	b := i.service.TurnWith(t, i.sendAs(d, agent, i.principal("alice")).ID.String())
+	b.Tell("started", started)
+	if state := i.service.State(a.Sandbox); state != sandbox.Asleep {
+		t.Fatalf("the sandbox of the turn that waits is %s", state)
+	}
+	b.Tell("finished", finished)
+	i.answer(asked.ID, "1", nil)
+	i.eventually("the answer is delivered", func() bool { return a.AnswerCount() > 0 })
+}
+
+// The worker of a turn that works can go away. The turn is still active while its sandbox moves,
+// so nothing from the queue gets ahead of it.
+func TestMovingTurnKeepsItsPlace(t *testing.T) {
+	t.Parallel()
+	i := install(t, func(c *Config) { c.MaxActiveSessions, c.Idle = 1, time.Hour })
+	i.service.Room(4)
+	i.service.KeepProcesses()
+	d, _ := i.supervisor()
+	agent := i.session(store.Agent{}).AgentID
+	moved := i.sendAs(d, agent, store.Admin)
+	a := i.service.TurnWith(t, moved.ID.String())
+	a.Tell("started", started)
+	i.eventually("it runs", func() bool { return i.turn(moved.ID).StartedAt != nil })
+	waits := i.sendAs(d, agent, i.principal("alice"))
+	i.service.Drain(a.Sandbox)
+	d.evacuate(ctx)
+	if active, err := i.store.ActiveSessions(ctx); err != nil || active != 1 {
+		t.Errorf("%d sessions are active while the sandbox moves, %v, want 1", active, err)
+	}
+	i.eventually("its sandbox is on another worker", func() bool { return i.service.State(a.Sandbox) == sandbox.Running })
+	a.Tell("finished", finished)
+	if ended := i.ended(moved.ID); ended.State != store.TurnCompleted || i.turn(waits.ID).StartedAt != nil {
+		t.Fatalf("the turn that moved ended as %+v, and the other started at %v", ended, i.turn(waits.ID).StartedAt)
+	}
+	b := i.service.TurnWith(t, waits.ID.String())
+	b.Tell("started", started)
+	b.Tell("finished", finished)
+	i.ended(waits.ID)
+}
+
 func TestWorkspaceAndResumeShareWorkerPlaces(t *testing.T) {
 	t.Parallel()
 	i, d, session := runningSandbox(t)
@@ -604,7 +707,7 @@ func reclaimSenderPlace(t *testing.T, handoff bool) {
 	b.Tell("started", started)
 	b.Tell("approval.requested", asks)
 	i.eventually("second turn waiting", func() bool { return i.turn(second.ID).WaitingSince != nil })
-	idle, err := i.store.ReclaimableSandboxes(ctx, 8, alice.ID)
+	idle, err := i.store.WaitingSandboxes(ctx, 8, alice.ID)
 	if err != nil || len(idle) != 1 || idle[0].SessionID != second.SessionID || i.service.State(a.Sandbox) != sandbox.Asleep {
 		t.Fatalf("expected only the second sandbox to be reclaimable: %v, %v", idle, err)
 	}
@@ -753,7 +856,7 @@ func TestPlacementDoesNotHoldLocksAcrossCreate(t *testing.T) {
 	other := New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
 	timed, cancel := context.WithTimeout(ctx, placing/2)
 	defer cancel()
-	if token, err := other.store.ReserveWorkerPlace(timed, alice.ID, spare.ID, nil, 1, time.Minute); token != uuid.Nil || !errors.Is(err, store.ErrWorkerLimit) {
+	if token, err := other.store.ReserveWorkerPlace(timed, alice.ID, spare.ID, nil, store.Places{Own: 1}, time.Minute); token != uuid.Nil || !errors.Is(err, store.ErrWorkerLimit) {
 		t.Fatal("reservation during create", token, err)
 	}
 	if _, err := other.Accept(timed, store.Submission{AgentID: awake.AgentID, SessionID: cold.SessionID, Message: sent("next"), Sender: alice}); err != nil {
@@ -828,7 +931,7 @@ func TestReservationDuringBlockedRead(t *testing.T) {
 	asked := store.ByPrincipal(ctx, alice.ID, time.Now)
 	const lease = time.Second
 	until := time.Now().Add(lease)
-	token, err := d.store.ReserveWorkspace(asked, alice.ID, session.ID, session.SandboxUID, 4, lease)
+	token, err := d.store.ReserveWorkspace(asked, alice.ID, session.ID, session.SandboxUID, store.Places{Own: 4}, lease)
 	if err != nil || token == uuid.Nil {
 		t.Fatal(token, err)
 	}

@@ -53,6 +53,9 @@ func (d *Driver) Fork(ctx context.Context, sessionID, turn uuid.UUID, owner stor
 		return store.Session{}, store.ErrSessionEnded
 	case session.Sandbox == "" || session.SandboxState == store.SandboxLost:
 		return store.Session{}, ErrNoSandbox
+	case session.Folder != "":
+		// Substrate makes no sandbox from the snapshot of one that has such a volume.
+		return store.Session{}, NotForked("its files are in a folder outside of its sandbox")
 	}
 	made, err := d.store.SandboxMade(ctx, sessionID)
 	if err != nil {

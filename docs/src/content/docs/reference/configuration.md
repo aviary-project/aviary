@@ -3,7 +3,7 @@ title: Configuration
 description: The values of the Helm chart, with their defaults and meanings.
 ---
 
-These tables list every value of the chart. The comments in its `values.yaml`
+These tables list the values of the chart. The comments in its `values.yaml`
 explain them in more detail. This command prints the file:
 
 ```bash
@@ -150,6 +150,7 @@ answer on a [surface](./api/surfaces.md) always sleeps after a few seconds.
 
 | Value | Default | Meaning |
 | --- | --- | --- |
+| `limits.maxActiveSessions` | `0` | [Active sessions](./limits.md#senders) of all senders together. With `0`, as many as fit on the workers. |
 | `limits.maxActiveSessionsPerSender` | `10` | Active sessions of one sender. A key can have [its own limit](./api/keys.md#keys-of-a-space). |
 | `limits.maxQueuedTurns` | `500` | Queued turns of all senders. |
 | `limits.maxQueuedTurnsPerSender` | `100` | Queued turns of one sender. |

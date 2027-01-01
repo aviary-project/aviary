@@ -140,7 +140,11 @@
         "resources": {"$ref": "#/$defs/resources"},
         "registries": {"type": "array", "items": {"type": "string", "pattern": "^[a-zA-Z0-9.:\\[\\]-]+(/[a-z0-9._-]+)*$"}},
         "idleSeconds": {"type": "integer", "minimum": 0},
-        "retentionSeconds": {"type": "integer", "minimum": 0}
+        "retentionSeconds": {"type": "integer", "minimum": 0},
+        "folders": {
+          "type": "boolean",
+          "description": "Set by the desktop app alone, whose program mounts a folder for each new session to work in. Sessions that have one need it to stay on."
+        }
       }
     },
     "egress": {
@@ -149,6 +153,12 @@
       "properties": {
         "allowedHosts": {"type": "array", "items": {"type": "string", "pattern": "^https?://"}},
         "allowAnyHttpPort": {"type": "boolean"},
+        "computerPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "Set by the desktop app alone: the port at egress.localhost where its program passes connections on to the ports of the person's computer. Another one has all sandboxes boot anew."
+        },
         "localhost": {"type": "string"}
       }
     },
@@ -156,6 +166,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "image": {
+          "type": "string",
+          "description": "Set by the desktop app alone: an image made from the release's ateworker-gvisor, whose gVisor works with folders of Windows."
+        },
         "replicas": {"type": "integer", "minimum": 0},
         "resources": {"$ref": "#/$defs/resources"}
       }
@@ -164,6 +178,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "maxActiveSessions": {"type": "integer", "minimum": 0},
         "maxActiveSessionsPerSender": {"type": "integer", "minimum": 0},
         "maxQueuedTurns": {"type": "integer", "minimum": 0},
         "maxQueuedTurnsPerSender": {"type": "integer", "minimum": 0},

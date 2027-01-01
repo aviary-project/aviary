@@ -88,6 +88,9 @@ type Config struct {
 	// localhost or a loopback address in a model provider's or an MCP
 	// server's URL.
 	Localhost string
+	// Folders has the sessions that are opened work in folders outside of their
+	// sandboxes. The others go on as they began.
+	Folders bool
 	// Idle is how long a session's sandbox may go without a running turn
 	// before it is put to sleep. A turn may wait for a person that long
 	// before its sandbox is put to sleep. Zero keeps idle sandboxes awake
@@ -127,6 +130,9 @@ type Config struct {
 	// limited sender keeps on the workers at once, unless the sender is a key
 	// with a limit of its own. Zero means no limit.
 	MaxActiveSessionsPerSender int
+	// MaxActiveSessions limits the sandboxes that the work of everyone together,
+	// unlimited senders included, keeps on the workers at once. Zero means no limit.
+	MaxActiveSessions int
 	// Storage limits new work by creation rate and retained bytes per sender.
 	Storage store.StorageLimits
 	// MaxMessageBytes limits the size of a request that sends an agent a
@@ -236,9 +242,9 @@ func (d *Driver) Wake() {
 // SandboxAPI is the address covered by the sandbox gateway's credentials.
 func (d *Driver) SandboxAPI() string { return d.config.SandboxAPI }
 
-// MaxActiveSessions returns how many sessions of a sender who has no limit of their
+// MaxActiveSessionsPerSender returns how many sessions of a sender who has no limit of their
 // own can be at work at once, or zero for any number.
-func (d *Driver) MaxActiveSessions() int { return d.config.MaxActiveSessionsPerSender }
+func (d *Driver) MaxActiveSessionsPerSender() int { return d.config.MaxActiveSessionsPerSender }
 
 // MaxAgentDepth returns how many agents a chain of agents may hold below the
 // session that a client opened.
@@ -259,6 +265,7 @@ func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, e
 		}
 	}
 	limits.Queued, limits.QueuedPerSender = d.config.MaxQueuedTurns, d.config.MaxQueuedTurnsPerSender
+	in.Folder = d.config.Folders
 	_, turn, queued, err := d.store.Submit(ctx, id, in, limits)
 	if err != nil {
 		return store.Turn{}, err
@@ -449,6 +456,9 @@ func (d *Driver) Run(ctx context.Context) {
 	// Neither a slow sandbox nor a scan of all dispatched turns may
 	// delay renewal of the turns this Supervisor already follows.
 	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, d.maintain) })
+	// A worker that goes away may not last until the next maintenance, and
+	// whoever shuts the installation down waits for it.
+	loops.Go(func() { every(ctx, d.config.Sweep, d.evacuate) })
 	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, func(ctx context.Context) { d.cleanSessions(ctx, nil) }) })
 	loops.Go(func() { every(ctx, d.config.Sweep, d.EmptyAgents) })
 	loops.Go(func() { every(ctx, d.config.Sweep, d.EmptyKeys) })

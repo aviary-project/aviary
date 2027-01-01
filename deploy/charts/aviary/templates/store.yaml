@@ -101,6 +101,10 @@ spec:
             # volume supports.
             - name: VGW_META_SIDECAR
               value: /store/meta
+            # Once the store says that it has a session's snapshot, Substrate
+            # deletes the one before. What it says has to outlast a power failure.
+            - name: VGW_FSYNC
+              value: "true"
             - name: VGW_HEALTH
               value: /health
           ports:

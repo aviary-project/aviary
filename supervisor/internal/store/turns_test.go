@@ -237,6 +237,17 @@ func TestDelegationThatWaits(t *testing.T) {
 		{"one place in all", store.Limits{Room: roomFor(1)}, func(st supervisor) store.FollowedTurn {
 			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
+		{"one place for everyone", store.Limits{Room: roomFor(2), Places: 1}, func(st supervisor) store.FollowedTurn {
+			return st.running(st.session())
+		}, true},
+		{"beside someone's turn that ends", store.Limits{Room: roomFor(3), Places: 2}, func(st supervisor) store.FollowedTurn {
+			st.running(st.sessionAs(st.person("bob")))
+			return st.running(st.session())
+		}, false},
+		{"beside someone's turn that can be waiting", store.Limits{Room: roomFor(3), Places: 2}, func(st supervisor) store.FollowedTurn {
+			caller, _, _ := beside(st, st.sessionAs(st.person("bob")), st.session(), store.Limits{})
+			return caller
+		}, true},
 		{"beside a turn that ends", store.Limits{Room: roomFor(2), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			st.running(st.sessionAs(st.person("alice")))
 			return st.running(st.sessionAs(st.person("alice")))
@@ -283,7 +294,7 @@ func TestDelegationThatWaits(t *testing.T) {
 			if err != nil {
 				st.t.Fatal(err)
 			}
-			if token, err := st.ReserveWorkspace(ctx, st.person("bob"), open, session.SandboxUID, 0, time.Minute); err != nil || token == uuid.Nil {
+			if token, err := st.ReserveWorkspace(ctx, st.person("bob"), open, session.SandboxUID, store.Places{}, time.Minute); err != nil || token == uuid.Nil {
 				st.t.Fatal(token, err)
 			}
 			return st.running(st.sessionAs(st.person("alice")))
@@ -293,9 +304,15 @@ func TestDelegationThatWaits(t *testing.T) {
 			storetest.Exec(st.t, st.database, "update turns set failure_reason = 'timed_out', control_deadline = now() - interval '1 second', stop_control_seq = 1 where id = $1", stuck.ID)
 			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
-		{"beside a turn that waits asleep", store.Limits{Room: roomFor(2), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+		{"beside a turn whose sandbox moves", store.Limits{Room: roomFor(2), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			caller, waits, _ := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{})
 			storetest.Exec(st.t, st.database, "update sessions set sandbox_state = 'asleep' where id = $1", waits.SessionID)
+			return caller
+		}, true},
+		{"beside a turn that waits for a person asleep", store.Limits{Room: roomFor(2), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+			caller, waits, _ := beside(st, st.sessionAs(st.person("alice")), st.sessionAs(st.person("alice")), store.Limits{})
+			storetest.Exec(st.t, st.database, "update sessions set sandbox_state = 'asleep' where id = $1", waits.SessionID)
+			storetest.Exec(st.t, st.database, "update turns set waiting_since = now() where id = $1", waits.ID)
 			return caller
 		}, false},
 	} {
@@ -338,7 +355,7 @@ func TestDelegationToSessionWithPlace(t *testing.T) {
 			if err != nil {
 				st.t.Fatal(err)
 			}
-			if token, err := st.ReserveWorkspace(ctx, session.Owner, target, session.SandboxUID, 0, time.Minute); err != nil || token == uuid.Nil {
+			if token, err := st.ReserveWorkspace(ctx, session.Owner, target, session.SandboxUID, store.Places{}, time.Minute); err != nil || token == uuid.Nil {
 				st.t.Fatal(token, err)
 			}
 		}, true, true},

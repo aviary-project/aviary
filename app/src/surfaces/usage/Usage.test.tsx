@@ -275,7 +275,9 @@ test("never shows what was asked of one agent for another", async () => {
 });
 
 test("reads usage again once it changed, but the more seldom the longer that takes", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+  // At midnight, it is read for the next day.
+  const noon = new Date().setHours(12, 0, 0, 0);
+  vi.useFakeTimers({ shouldAdvanceTime: true, now: noon });
   const { send, asked } = asking(() => none);
   let takes = 0;
   const slow: Fetch = async (input, init) => {

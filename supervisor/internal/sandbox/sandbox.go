@@ -29,6 +29,8 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"aviary/supervisor/internal/folders"
 )
 
 const (
@@ -78,6 +80,9 @@ func (e *CrashError) Error() string {
 }
 
 func (e *CrashError) Unwrap() error { return ErrCrashed }
+
+// Unrestorable is as that of a Sandbox.
+func (e *CrashError) Unrestorable() bool { return strings.Contains(e.Message, unrestorable) }
 
 // State is the observed state of a sandbox.
 type State string
@@ -144,6 +149,15 @@ func (s Sandbox) OutOfMemory() bool {
 	return s.State == Crashed && strings.Contains(s.Message, "memory limit")
 }
 
+// unrestorable is what Substrate says when gVisor does not restore the memory of a sandbox.
+const unrestorable = "while running `runsc restore`"
+
+// Unrestorable reports whether the sandbox crashed because what ran in it could not go on from
+// its snapshot, such as without a file that it had open.
+func (s Sandbox) Unrestorable() bool {
+	return s.State == Crashed && strings.Contains(s.Message, unrestorable)
+}
+
 // Snapshot is a generation still visible on the actor. An upload in
 // progress can coexist with an earlier durable snapshot.
 type Snapshot struct {
@@ -169,6 +183,9 @@ type Definition struct {
 	// registry.example.com/harness@sha256:....
 	Image string
 	Size  Size
+	// Folder means that the session works in a folder outside of the sandbox. No sandbox
+	// that has one goes on without it, or the other way around.
+	Folder bool
 }
 
 // Request describes the sandbox to create for a session.
@@ -199,6 +216,14 @@ type Settings struct {
 	// Runner is the runner's image, by digest. Sandboxes mount it, so that
 	// harness images need not contain the runner.
 	Runner string
+	// Folders is the host:port at which Substrate asks the Supervisors for the
+	// folders of sandboxes, or empty if no session works in one.
+	Folders string
+	// Computer is the host:port of the relay through which the runners pass on
+	// the ports of the computer at which a person works, or empty if the
+	// installation is on none: see runner/src/ports.rs. Another one has all
+	// sandboxes boot anew.
+	Computer string
 }
 
 // Client manages the sandboxes of the sessions.
@@ -224,13 +249,17 @@ func New(settings Settings) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.conn, err = grpc.NewClient("dns:///"+settings.API,
+	options := []grpc.DialOption{
 		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{RootCAs: authorities, ServerName: settings.Authority, MinVersion: tls.VersionTLS12})),
 		grpc.WithPerRPCCredentials(tokenFile(settings.TokenFile)),
 		// The API's Service is headless, so DNS returns each replica's
 		// address.
 		grpc.WithDefaultServiceConfig(`{"loadBalancingConfig": [{"round_robin": {}}]}`),
-	)
+	}
+	if settings.Folders != "" {
+		options = append(options, folders.Allowed())
+	}
+	c.conn, err = grpc.NewClient("dns:///"+settings.API, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -329,6 +358,9 @@ func (c *Client) template(of Definition, twin bool) (*ateapi.ActorTemplate, erro
 	for _, variable := range []string{"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "PIP_CERT"} {
 		env = append(env, &ateapi.EnvVar{Name: variable, Value: trustFile})
 	}
+	if c.settings.Computer != "" {
+		env = append(env, &ateapi.EnvVar{Name: "AVIARY_COMPUTER", Value: c.settings.Computer})
+	}
 	if twin {
 		env = append(env, &ateapi.EnvVar{Name: "AVIARY_TWIN", Value: "1"})
 	}
@@ -361,6 +393,9 @@ func (c *Client) template(of Definition, twin bool) (*ateapi.ActorTemplate, erro
 		// less, as under memory pressure. A golden snapshot, which is taken
 		// once of each template, would not make sandboxes start any sooner.
 		SnapshotConfig: &ateapi.SnapshotConfig{PreferredFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, GoldenSnapshotConfig: noGolden()},
+	}
+	if of.Folder {
+		folders.Mount(template)
 	}
 	content, err := proto.MarshalOptions{Deterministic: true}.Marshal(template)
 	if err != nil {
@@ -415,6 +450,11 @@ func (c *Client) prepare(ctx context.Context, of Definition, twin bool) (string,
 	}
 	if err := c.CreateAtespace(ctx, c.settings.Atespace); err != nil {
 		return "", err
+	}
+	if of.Folder {
+		if err := folders.Provide(ctx, c.control, c.settings.Folders); err != nil {
+			return "", err
+		}
 	}
 	if _, err := c.control.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: template}); err != nil && status.Code(err) != codes.AlreadyExists {
 		return "", fmt.Errorf("create actor template %s: %w", name, err)

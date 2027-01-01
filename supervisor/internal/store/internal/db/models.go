@@ -192,6 +192,7 @@ type Session struct {
 	Depth                int32
 	OwnerID              uuid.UUID
 	Title                string
+	Folder               *string
 	CreatedAt            time.Time
 	ActiveAt             time.Time
 	EndedAt              *time.Time

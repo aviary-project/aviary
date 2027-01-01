@@ -69,6 +69,10 @@
 // the server. At /locked/mcp and /locked/sse, it refuses every request with
 // 401, as a server does when the token is not valid.
 //
+// At port 15443, it stands in for the computer at which a person works, whose
+// ports the agents of the desktop app reach: it passes connections on to its
+// own port 8080.
+//
 // It also serves a small Python package, aviary-probe, for tests to install
 // with pip: GET /packages/aviary_probe-1.0-py3-none-any.whl. Its module
 // aviary_probe.mcp is an MCP server over stdio.
@@ -86,6 +90,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -116,6 +121,12 @@ func main() {
 		slog.Error("MOCK_LLM_API_KEY is not set")
 		os.Exit(1)
 	}
+	relay, err := net.Listen("tcp", ":15443")
+	if err != nil {
+		slog.Error("no port for the computer", "error", err)
+		os.Exit(1)
+	}
+	go http.Serve(greeted{relay}, computer("8080"))
 	server := &http.Server{Addr: ":8080", Handler: newMock(apiKey), ReadHeaderTimeout: 10 * time.Second}
 	slog.Info("listening", "addr", server.Addr)
 	if err := server.ListenAndServe(); err != nil {

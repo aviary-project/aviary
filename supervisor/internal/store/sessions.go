@@ -542,6 +542,8 @@ type SandboxMade struct {
 	Own     Size
 	// GoesOn means that a turn or background work has to go on in its memory.
 	GoesOn bool
+	// InFolder means that the session works in a folder outside of the sandbox.
+	InFolder bool
 }
 
 // SandboxMade returns what the session's sandbox is made of, or ErrNotFound if there
@@ -554,7 +556,7 @@ func (s *Store) SandboxMade(ctx context.Context, sessionID uuid.UUID) (SandboxMa
 	made := SandboxMade{
 		MadeOf:  MadeOf{Name: row.SandboxDefinition, Size: Size{row.SandboxCpu, row.SandboxMemory}},
 		Defined: Definition{Name: row.Defined, Image: row.Image, Size: Size{row.Cpu, row.Memory}},
-		Own:     Size{row.OwnCpu, row.OwnMemory}, GoesOn: row.GoesOn,
+		Own:     Size{row.OwnCpu, row.OwnMemory}, GoesOn: row.GoesOn, InFolder: row.InFolder,
 	}
 	if row.SandboxBootedAt != nil {
 		made.BootedAt = *row.SandboxBootedAt
@@ -711,6 +713,16 @@ func (s *Store) SandboxCounts(ctx context.Context) (map[string]int, error) {
 	return counts, nil
 }
 
+// SandboxFolder returns the Folder of the session whose sandbox has the UID, or
+// ErrNotFound if none that works in one does.
+func (s *Store) SandboxFolder(ctx context.Context, uid string) (string, error) {
+	folder, err := s.queries.SandboxFolder(ctx, uid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return folder, err
+}
+
 // UnstoredSandboxes returns how many sandboxes have something that may not be in object
 // storage yet: those that are awake, and those that have just fallen asleep.
 func (s *Store) UnstoredSandboxes(ctx context.Context) (int, error) {
@@ -737,18 +749,24 @@ type IdleSandbox struct {
 // A pending answer, replay or stop still needs the sandbox.
 // A sandbox that UseSandbox records in use is not idle until its use ends.
 func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, error) {
-	return s.idleSandboxes(ctx, limit, false, uuid.Nil)
+	return s.idleSandboxes(ctx, db.IdleSandboxesParams{Max: int32(limit)})
 }
 
 // ReclaimableSandboxes also includes awake sandboxes whose limited sender is
-// queued but has no placement reservation. With a sender other than uuid.Nil,
-// only that sender's idle waits can free one of their places.
-func (s *Store) ReclaimableSandboxes(ctx context.Context, limit int, sender uuid.UUID) ([]IdleSandbox, error) {
-	return s.idleSandboxes(ctx, limit, true, sender)
+// queued but has no placement reservation.
+func (s *Store) ReclaimableSandboxes(ctx context.Context, limit int) ([]IdleSandbox, error) {
+	return s.idleSandboxes(ctx, db.IdleSandboxesParams{Max: int32(limit), Pressure: true})
 }
 
-func (s *Store) idleSandboxes(ctx context.Context, limit int, pressure bool, sender uuid.UUID) ([]IdleSandbox, error) {
-	rows, err := s.queries.IdleSandboxes(ctx, db.IdleSandboxesParams{Max: int32(limit), Pressure: pressure, SenderID: optionalID(sender), Unlimited: Admin.ID})
+// WaitingSandboxes lists, as IdleSandboxes does, only those whose turns wait for a
+// person and hold a place meanwhile: the sender's, or everyone's for uuid.Nil.
+func (s *Store) WaitingSandboxes(ctx context.Context, limit int, sender uuid.UUID) ([]IdleSandbox, error) {
+	return s.idleSandboxes(ctx, db.IdleSandboxesParams{Max: int32(limit), Waits: true, SenderID: optionalID(sender)})
+}
+
+func (s *Store) idleSandboxes(ctx context.Context, which db.IdleSandboxesParams) ([]IdleSandbox, error) {
+	which.Unlimited = Admin.ID
+	rows, err := s.queries.IdleSandboxes(ctx, which)
 	if err != nil {
 		return nil, err
 	}
@@ -782,6 +800,9 @@ func sessionFrom(row db.Session) Session {
 	if row.EndReason != nil {
 		session.EndReason = *row.EndReason
 	}
+	if row.Folder != nil {
+		session.Folder = *row.Folder
+	}
 	if row.Sandbox != nil {
 		session.Sandbox = *row.Sandbox
 		session.SandboxUID = *row.SandboxUid
@@ -802,7 +823,7 @@ func sessionFrom(row db.Session) Session {
 
 // UseSandbox reserves an actor for workspace use unless a suspension won.
 func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, uid string, used time.Duration) (bool, error) {
-	token, err := s.ReserveWorkspace(ctx, Admin.ID, sessionID, uid, 0, used)
+	token, err := s.ReserveWorkspace(ctx, Admin.ID, sessionID, uid, Places{}, used)
 	return token != uuid.Nil, err
 }
 

@@ -384,6 +384,13 @@ impl Gathered {
 }
 
 impl Session {
+    /// Whether a turn runs, or something goes on beside the turns.
+    fn at_work(&self) -> bool {
+        let turn = self.current.as_ref();
+        turn.is_some_and(|turn| turn.phase != Phase::Ended)
+            || self.activity.as_ref().is_some_and(|a| a.active())
+    }
+
     /// Whether there is room for more of what the harness says. A turn that
     /// has ended says no more, so it takes none.
     fn has_room(&self) -> bool {
@@ -832,6 +839,21 @@ impl Runner {
         }
         drop(session);
         self.changed.send_replace(());
+    }
+
+    /// Returns once a turn runs, or something goes on beside the turns, which
+    /// may be now.
+    pub async fn wait_for_work(&self) {
+        let mut changed = self.changed.subscribe();
+        while !self
+            .session
+            .lock()
+            .expect("session lock poisoned")
+            .at_work()
+        {
+            // The runner has the sender.
+            let _ = changed.changed().await;
+        }
     }
 
     /// Counts the time since the last sample as time without progress, unless

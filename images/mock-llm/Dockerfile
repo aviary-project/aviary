@@ -7,10 +7,13 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY test/mock-llm test/mock-llm
+COPY test/folders test/folders
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath -o /mock-llm ./test/mock-llm
+    CGO_ENABLED=0 go build -trimpath -o /out/ ./test/mock-llm ./test/folders
 
 FROM ${GCR_IO}/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
-COPY --from=build /mock-llm /mock-llm
+# The program that mounts folders for sessions in the tests is in the same image, so that it
+# takes no longer to build and to load.
+COPY --from=build /out/ /
 ENTRYPOINT ["/mock-llm"]

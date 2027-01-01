@@ -3,8 +3,14 @@ kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
   - role: control-plane
+  # Both have the folders in which sessions work after make e2e-signin, so that a
+  # session finds its folder on either.
   - role: worker
+    extraMounts:
+      - {hostPath: .out/e2e/folders, containerPath: /var/lib/aviary/folders}
   - role: worker
+    extraMounts:
+      - {hostPath: .out/e2e/folders, containerPath: /var/lib/aviary/folders}
 # containerd reads registry mirrors from the files that make cluster-up
 # writes on the nodes.
 containerdConfigPatches:

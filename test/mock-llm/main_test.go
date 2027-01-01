@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -573,6 +574,45 @@ func TestProxy(t *testing.T) {
 	// An HTTPS request asks for a tunnel first, whose refusal is an error.
 	if response, err := through.Get("https://example.com/"); err == nil || !strings.Contains(err.Error(), "Forbidden") {
 		t.Errorf("tunnel through the proxy: got %v: %v, want a Forbidden error", response, err)
+	}
+}
+
+// After a hello of TLS, a runner is told the computer's ports, and connected to those alone.
+func TestComputer(t *testing.T) {
+	t.Parallel()
+	program := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "a program") }))
+	defer program.Close()
+	at, err := url.Parse(program.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go http.Serve(greeted{listener}, computer(at.Port()))
+	for request, want := range map[string]struct {
+		status int
+		body   string
+	}{
+		"GET /ports HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n":        {http.StatusOK, at.Port() + "\n"},
+		"CONNECT localhost:" + at.Port() + " HTTP/1.1\r\n\r\nGET / HTTP/1.0\r\n\r\n": {http.StatusOK, "HTTP/1.0 200 OK"},
+		"CONNECT localhost:9 HTTP/1.1\r\nConnection: close\r\n\r\n":                  {http.StatusForbidden, "nobody has chosen the port\n"},
+	} {
+		conn, err := net.Dial("tcp", listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		io.WriteString(conn, "\x16\x03\x01\x00\x05hello"+request)
+		answer, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("%q: %v", request, err)
+		}
+		if body, err := io.ReadAll(answer.Body); answer.StatusCode != want.status || !strings.HasPrefix(string(body), want.body) {
+			t.Errorf("%q: got status %d with %q, %v, want %d with %q", request, answer.StatusCode, body, err, want.status, want.body)
+		}
 	}
 }
 

@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc"
 	grpccredentials "google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/resolver/dns"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -44,6 +45,7 @@ import (
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/events/resp"
+	"aviary/supervisor/internal/folders"
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/objects"
@@ -67,6 +69,7 @@ const (
 	runnerBatch        = "AVIARY_RUNNER_BATCH_MILLISECONDS"
 	maxQueuedTurns     = "AVIARY_MAX_QUEUED_TURNS"
 	maxSenderQueued    = "AVIARY_MAX_QUEUED_TURNS_PER_SENDER"
+	maxSessions        = "AVIARY_MAX_ACTIVE_SESSIONS"
 	maxSenderSessions  = "AVIARY_MAX_ACTIVE_SESSIONS_PER_SENDER"
 	storageActions     = "AVIARY_STORAGE_ACTIONS_PER_MINUTE"
 	storageBytes       = "AVIARY_STORAGE_BYTES_PER_MINUTE"
@@ -85,6 +88,7 @@ const (
 	sandboxHosts       = "AVIARY_SANDBOX_HOSTS"
 	sandboxAnyHTTPPort = "AVIARY_SANDBOX_ANY_HTTP_PORT"
 	sandboxLocalhost   = "AVIARY_SANDBOX_LOCALHOST"
+	sandboxComputer    = "AVIARY_SANDBOX_COMPUTER"
 	sandboxIdle        = "AVIARY_SANDBOX_IDLE_SECONDS"
 	sandboxRetention   = "AVIARY_SANDBOX_RETENTION_SECONDS"
 	auditRetention     = "AVIARY_AUDIT_RETENTION_SECONDS"
@@ -111,11 +115,14 @@ const (
 	actorKeys          = "AVIARY_SUBSTRATE_ACTOR_KEYS"
 	gatewayCert        = "AVIARY_GATEWAY_CERT_FILE"
 	gatewayClients     = "AVIARY_GATEWAY_CLIENT_CA_FILE"
+	foldersAddress     = "AVIARY_FOLDERS_ADDRESS"
+	foldersClient      = "AVIARY_FOLDERS_CLIENT"
 )
 
 const (
 	apiAddr     = ":8080"
 	gatewayAddr = ":50051"
+	foldersAddr = ":50052"
 	metricsAddr = ":9092"
 	// shutdownTimeout is how long in-flight HTTP and gateway requests get to finish.
 	shutdownTimeout = 10 * time.Second
@@ -134,6 +141,11 @@ var spacesEvery = 10 * time.Second
 
 type ports struct {
 	api, gateway, metrics net.Listener
+	// folders is where Substrate asks for the folders that sessions work in, or nil if
+	// they work in their sandboxes. Its server uses TLS with foldersTLS, or none if that
+	// is nil.
+	folders    net.Listener
+	foldersTLS *tls.Config
 }
 
 // version is the release that the Supervisor is of, which the build of one sets.
@@ -305,12 +317,17 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 	if err != nil {
 		return err
 	}
+	// An upgrade replaces Substrate's API servers just after the Supervisors have looked them
+	// up. By default, a client looks again after 30 seconds at the earliest, and reaches
+	// none until then.
+	dns.SetMinResolutionInterval(5 * time.Second)
 	client, err := sandbox.New(settings)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	secured, err := gatewayTLS()
+	config.Folders = settings.Folders != ""
+	secured, err := tlsFor(egressGateway)
 	if err != nil {
 		return err
 	}
@@ -358,6 +375,16 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 	}
 
 	var on ports
+	if config.Folders {
+		if on.foldersTLS, err = tlsFor(foldersClient); err != nil {
+			return err
+		}
+		if on.folders, err = net.Listen("tcp", foldersAddr); err != nil {
+			return err
+		}
+		// Its server closes it too, which is as good.
+		defer on.folders.Close()
+	}
 	if on.api, err = net.Listen("tcp", apiAddr); err != nil {
 		return err
 	}
@@ -554,10 +581,13 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 			PermitWithoutStream: true,
 		}),
 	}
-	if secured != nil {
-		options = append(options, grpc.Creds(grpccredentials.NewTLS(secured)))
+	serverFor := func(secured *tls.Config) *grpc.Server {
+		if secured == nil {
+			return grpc.NewServer(options...)
+		}
+		return grpc.NewServer(append(slices.Clone(options), grpc.Creds(grpccredentials.NewTLS(secured)))...)
 	}
-	gatewayServer := grpc.NewServer(options...)
+	gatewayServer := serverFor(secured)
 	sources := gateway.Sources{Keys: keys, Values: values, Rules: rules}
 	if callers.People != nil {
 		sources.Tokens = ev
@@ -571,7 +601,18 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	metricsMux.Handle("GET /metrics", m.Handler())
 	metricsServer := &http.Server{Handler: metricsMux, ReadHeaderTimeout: 10 * time.Second}
 	var workers sync.WaitGroup
-	failed := make(chan error, 3)
+	failed := make(chan error, 4)
+	foldersServer := serverFor(on.foldersTLS)
+	if on.folders != nil {
+		folders.Serve(foldersServer, func(ctx context.Context, uid string) (string, error) {
+			folder, err := st.SandboxFolder(ctx, uid)
+			if errors.Is(err, store.ErrNotFound) {
+				return "", folders.ErrNone
+			}
+			return folder, err
+		})
+		workers.Go(func() { failed <- foldersServer.Serve(on.folders) })
+	}
 	workers.Go(func() { failed <- apiServer.Serve(on.api) })
 	workers.Go(func() { failed <- gatewayServer.Serve(on.gateway) })
 	workers.Go(func() { failed <- metricsServer.Serve(on.metrics) })
@@ -601,14 +642,15 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	drain()
 	stopping, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	var gatewayErr error
+	var gatewayErr, foldersErr error
 	workers.Go(func() { gatewayErr = stopGateway(stopping, gatewayServer) })
+	workers.Go(func() { foldersErr = stopGateway(stopping, foldersServer) })
 	apiErr := apiServer.shutdown(stopping)
 	metricsServer.Close()
 	// The caller closes the sandbox client, event log and database on return.
 	workers.Wait()
 	waitChanges()
-	return errors.Join(err, apiErr, gatewayErr)
+	return errors.Join(err, apiErr, gatewayErr, foldersErr)
 }
 
 func eventStreams() (*events.Streams, error) {
@@ -716,6 +758,8 @@ func sandboxSettings() (sandbox.Settings, error) {
 	if err := json.Unmarshal([]byte(pool), &settings.Pool); err != nil {
 		return settings, fmt.Errorf("%s must be a JSON object of labels: %w", sandboxPool, err)
 	}
+	settings.Folders = os.Getenv(foldersAddress)
+	settings.Computer = os.Getenv(sandboxComputer)
 	return settings, nil
 }
 
@@ -764,20 +808,20 @@ func localhostOf() (string, error) {
 	return host, nil
 }
 
-// gatewayTLS returns the TLS configuration of the server that the egress
-// gateway asks: its certificate, which the gateway trusts, and only the
-// gateway as its client. The files are renewed, so they are read for each
-// connection.
-func gatewayTLS() (*tls.Config, error) {
+// tlsFor returns the TLS configuration of a server that a part of Substrate
+// asks, such as the egress gateway: the Supervisors' certificate, which it
+// trusts, and as the only client the one whose identity the setting with the
+// name has. The files are renewed, so they are read for each connection.
+func tlsFor(client string) (*tls.Config, error) {
 	files := map[string]string{}
-	for _, name := range []string{gatewayCert, gatewayClients, egressGateway} {
+	for _, name := range []string{gatewayCert, gatewayClients, client} {
 		value, err := env(name)
 		if err != nil {
 			return nil, err
 		}
 		files[name] = value
 	}
-	identity := files[egressGateway]
+	identity := files[client]
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
@@ -828,6 +872,14 @@ func driverConfig() (driver.Config, error) {
 	} else if anyPort {
 		config.Hosts = append(config.Hosts, sandbox.AnyHTTP)
 	}
+	if computer := os.Getenv(sandboxComputer); computer != "" {
+		// The egress gateway passes what begins like TLS on unread.
+		host, err := sandbox.HostOf("https://" + computer)
+		if err != nil {
+			return config, fmt.Errorf("%s: %w", sandboxComputer, err)
+		}
+		config.Hosts = append(config.Hosts, host)
+	}
 	if config.Localhost, err = localhostOf(); err != nil {
 		return config, err
 	}
@@ -856,6 +908,7 @@ func driverConfig() (driver.Config, error) {
 	}{
 		{maxQueuedTurns, &config.MaxQueuedTurns},
 		{maxSenderQueued, &config.MaxQueuedTurnsPerSender},
+		{maxSessions, &config.MaxActiveSessions},
 		{maxSenderSessions, &config.MaxActiveSessionsPerSender},
 	} {
 		n, err := number(limit.name, 0, "a number, or 0 for no limit")

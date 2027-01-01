@@ -145,14 +145,22 @@ where agents.id = @id
 -- name: CreateSession :one
 -- Returns no row if the agent does not exist or is deleted. It takes the key
 -- share lock that the insert takes anyway, but before reading the agent, so
--- that an agent being deleted is read as deleted.
-insert into sessions (id, agent_id, title, parent_id, root_id, depth, owner_id)
-select @id::uuid, agents.id, @title::text, sqlc.narg(parent_id)::uuid, sqlc.narg(root_id)::uuid, @depth::integer,
-       @owner_id::uuid
-from agents
+-- that an agent being deleted is read as deleted. A folder has the names of the space
+-- and the agent, which do not change, for people, and the session's ID, so that no other
+-- session ever has the same.
+insert into sessions (id, agent_id, title, folder, parent_id, root_id, depth, owner_id)
+select @id::uuid, agents.id, @title::text,
+       case when @in_folder::boolean then spaces.name || '/' || agents.name || '/' || @id::uuid end,
+       sqlc.narg(parent_id)::uuid, sqlc.narg(root_id)::uuid, @depth::integer, @owner_id::uuid
+from agents join spaces on spaces.id = agents.space_id
 where agents.id = @agent_id and agents.deleted_at is null
-for key share
+for key share of agents
 returning *;
+
+-- name: SandboxFolder :one
+-- Returns no row if the session that has the sandbox works in none, or there is no such
+-- session.
+select folder::text from sessions where sandbox_uid = @uid::text and folder is not null;
 
 -- name: SandboxInUse :one
 -- Tells whether background work goes on in the session, and whether a person uses its
@@ -358,6 +366,7 @@ where id = @id and sandbox_uid = @uid::text;
 -- whether something in its memory has to go on: a turn that its runner has, or
 -- background work.
 select sessions.sandbox_definition, sessions.sandbox_cpu, sessions.sandbox_memory, sessions.sandbox_booted_at,
+       (sessions.folder is not null)::boolean as in_folder,
        coalesce(sessions.own_cpu, 0)::bigint as own_cpu, coalesce(sessions.own_memory, 0)::bigint as own_memory,
        agents.sandbox as defined, coalesce(sandboxes.image, '') as image,
        coalesce(sessions.own_cpu, sandboxes.cpu, 0)::bigint as cpu, coalesce(sessions.own_memory, sandboxes.memory, 0)::bigint as memory,
@@ -1506,9 +1515,13 @@ select pg_advisory_xact_lock(hashtextextended('aviary:worker:' || current_schema
 select coalesce((select max_active_sessions from keys where principal_id = @principal_id::uuid), @anyones::int)::int;
 
 -- name: HasWorkerRoom :one
--- Several uses of one sandbox take one place.
+-- Counts the places of the principal, or of everyone without one. Several uses of
+-- one sandbox take one place.
 select (count(distinct session_id) < @places::int or count(*) filter (where session_id = @session_id::uuid) > 0)::boolean
-from used_worker_places where principal_id = @principal_id::uuid;
+from used_worker_places where sqlc.narg(principal_id)::uuid is null or principal_id = sqlc.narg(principal_id);
+
+-- name: CountActiveSessions :one
+select count(distinct session_id) from used_worker_places;
 
 -- name: StuckWorkerPlaces :many
 -- Lists the sessions in places that nothing frees by itself: those of
@@ -1733,7 +1746,8 @@ left join lateral (select turns.ended_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
   and not exists (select from working_sessions w where w.session_id = sessions.id)
-  and (sqlc.narg(sender_id)::uuid is null or (oldest.sender_id = sqlc.narg(sender_id) and oldest.waiting_since is not null))
+  and (not @waits::boolean or oldest.waiting_since is not null)
+  and (sqlc.narg(sender_id)::uuid is null or oldest.sender_id = sqlc.narg(sender_id))
   and (oldest.id is null or (@pressure::boolean and oldest.state = 'queued' and oldest.sender_id <> @unlimited::uuid
        and not exists (select 1 from worker_places p where p.turn_id = oldest.id and p.expires_at > now()))
        or (oldest.waiting_since is not null and oldest.cancel_requested_at is null and oldest.failure_reason is null

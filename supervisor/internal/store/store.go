@@ -350,7 +350,10 @@ type Session struct {
 	ID      uuid.UUID
 	AgentID uuid.UUID
 	// Title is a display title. It is empty until the session has one.
-	Title     string
+	Title string
+	// Folder is where the session works, if that is outside of its sandbox: a path
+	// below the folder in which the computer keeps those of sessions.
+	Folder    string
 	CreatedAt time.Time
 	// ActiveAt starts at CreatedAt and advances when a message arrives.
 	ActiveAt time.Time
@@ -502,6 +505,9 @@ const (
 	// attempts, or that no harness can run in its image. Its files are kept, and
 	// the next turn tries again.
 	FailureSandbox = "sandbox_failed"
+	// FailureFolder means that the folder in which the session works could not be opened.
+	// The next turn tries again.
+	FailureFolder = "folder_unavailable"
 	// FailureUndefined means that the agent's space has no sandbox of the name that the
 	// agent gives.
 	FailureUndefined = "sandbox_undefined"
@@ -536,7 +542,7 @@ const StopRestarted = "restarted"
 
 // FailureReasons are the failure reasons.
 var FailureReasons = []string{
-	FailureHarness, FailureStartup, FailureResume, FailureRewind, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureSandbox, FailureUndefined, FailureOutOfMemory,
+	FailureHarness, FailureStartup, FailureResume, FailureRewind, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureSandbox, FailureFolder, FailureUndefined, FailureOutOfMemory,
 	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner, FailureHostNotAllowed, FailureImageNotAllowed, FailureNoProvider,
 }
 

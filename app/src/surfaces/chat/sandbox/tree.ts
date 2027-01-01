@@ -57,7 +57,9 @@ export function notRead(error: Error): string {
   const code = error instanceof ApiError && error.code;
   return code === "no_room"
     ? "No room for the sandbox right now"
-    : code === "sender_worker_full"
+    : code === "sender_sessions_full"
       ? "Your other sessions take all your places"
-      : `Not read: ${error.message}`;
+      : code === "sessions_full"
+        ? "Other sessions take all the places right now"
+        : `Not read: ${error.message}`;
 }

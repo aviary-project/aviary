@@ -84,8 +84,8 @@ func (d *Driver) Workspace(ctx context.Context, sessionID, sender uuid.UUID) (*W
 // room for it, as for a turn, and rise waits up to one Sweep interval for
 // room, as while another Supervisor puts them to sleep, for another operation on the
 // sandbox to end, and for Substrate to notice that it has crashed. One that is found crashed
-// is reverted, by this or by another, since why it crashed may be put right by now. A crash
-// after that one is told.
+// is reverted, by this or by another, since why it crashed may be put right by now. So is one
+// that cannot go on from its memory and boots anew. A crash after that one is told.
 func (d *Driver) rise(ctx context.Context, session store.Session) error {
 	var found time.Time
 	return d.patiently(ctx, func() error {
@@ -96,6 +96,10 @@ func (d *Driver) rise(ctx context.Context, session store.Session) error {
 			}
 			if err == nil {
 				_, err = d.awaken(ctx, session.ID, seen)
+			}
+			var crash *sandbox.CrashError
+			if session.Folder != "" && found.IsZero() && errors.As(err, &crash) && crash.Unrestorable() {
+				err = sandbox.ErrOperating
 			}
 			return err
 		})

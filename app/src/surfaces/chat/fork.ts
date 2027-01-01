@@ -15,11 +15,12 @@ interface Forking {
 
 const forkKey = (session: string) => ["fork", session];
 
-// Whether the session can be forked: it has a sandbox, and nothing goes on in
-// it.
+// Whether the session can be forked: it has a sandbox, with its files in it, and
+// nothing goes on in it.
 export function forkable(session: Session): boolean {
   return (
     !session.ended_at &&
+    !session.folder &&
     !session.waiting_turn_id &&
     !session.background &&
     !!session.last_turn?.ended_at &&

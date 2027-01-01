@@ -60,7 +60,7 @@ func (d *Driver) restart(ctx context.Context, sessionID, sender uuid.UUID) error
 	if err != nil {
 		return err
 	}
-	defined, err := d.definition(made.Defined, made.Name)
+	defined, err := d.due(made)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNotRestarted, err)
 	}

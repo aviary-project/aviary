@@ -35,12 +35,13 @@ func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message
 }
 
 // Submission queues a message in SessionID or opens a session with AgentID,
-// which gets the Title.
+// which gets the Title, and a Folder of its own if that is set.
 // Key identifies an initial send across Supervisors. Answers have their own keys.
 type Submission struct {
 	AgentID, SessionID uuid.UUID
 	ParentSession      *Session
 	Title              string
+	Folder             bool
 	Delegation         Delegation
 	Sender             Principal
 	Files              []uuid.UUID
@@ -57,12 +58,12 @@ type Submission struct {
 // limited sender. Zero is no limit.
 type Limits struct {
 	Queued, QueuedPerSender int
-	// PlacesPerSender are how many sandboxes of a sender the workers hold at
-	// once, and Room reports whether they have room for that of the target when
-	// only the others are left. Only a submission that another turn waits for is
-	// checked against them, and it needs Room.
-	PlacesPerSender int
-	Room            func(target Occupant, others []Occupant) bool
+	// Places and PlacesPerSender are how many sandboxes the workers hold at
+	// once, of everyone and of a sender, and Room reports whether they have room
+	// for that of the target when only the others are left. Only a submission
+	// that another turn waits for is checked against them, and it needs Room.
+	Places, PlacesPerSender int
+	Room                    func(target Occupant, others []Occupant) bool
 }
 
 // Occupant is a session as one that takes room on a worker.
@@ -123,7 +124,7 @@ func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, limits 
 	sessionID := in.SessionID
 	var opened Session
 	if sessionID == uuid.Nil {
-		opened, err = openSession(ctx, queries, in.AgentID, in.Title, in.Sender.ID, in.ParentSession)
+		opened, err = openSession(ctx, queries, in)
 		if err != nil {
 			return Session{}, Turn{}, 0, err
 		}
@@ -149,14 +150,14 @@ func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, limits 
 	return opened, turn, queued, tx.Commit(ctx)
 }
 
-func openSession(ctx context.Context, queries *db.Queries, agentID uuid.UUID, title string, owner uuid.UUID, parent *Session) (Session, error) {
+func openSession(ctx context.Context, queries *db.Queries, in Submission) (Session, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Session{}, err
 	}
-	params := db.CreateSessionParams{ID: id, AgentID: agentID, Title: title, OwnerID: owner}
-	if parent != nil {
-		if owner != parent.Owner {
+	params := db.CreateSessionParams{ID: id, AgentID: in.AgentID, Title: in.Title, InFolder: in.Folder, OwnerID: in.Sender.ID}
+	if parent := in.ParentSession; parent != nil {
+		if in.Sender.ID != parent.Owner {
 			return Session{}, ErrNotOwner
 		}
 		root := parent.RootID()
@@ -164,7 +165,7 @@ func openSession(ctx context.Context, queries *db.Queries, agentID uuid.UUID, ti
 	}
 	row, err := queries.CreateSession(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if _, err := queries.GetAgent(ctx, agentID); errors.Is(err, pgx.ErrNoRows) {
+		if _, err := queries.GetAgent(ctx, in.AgentID); errors.Is(err, pgx.ErrNoRows) {
 			return Session{}, ErrNotFound
 		} else if err != nil {
 			return Session{}, err
@@ -371,7 +372,7 @@ func canStart(ctx context.Context, queries *db.Queries, sender, waiter, target u
 	if len(next) == 0 {
 		return true, nil
 	}
-	if limits.PlacesPerSender > 0 && own >= limits.PlacesPerSender {
+	if limits.PlacesPerSender > 0 && own >= limits.PlacesPerSender || limits.Places > 0 && len(stuck) >= limits.Places {
 		return false, nil
 	}
 	return !slices.ContainsFunc(next, func(one Occupant) bool { return !limits.Room(one, stuck) }), nil

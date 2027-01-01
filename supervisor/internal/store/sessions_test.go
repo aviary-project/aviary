@@ -1094,6 +1094,44 @@ func TestSandboxMade(t *testing.T) {
 	}
 }
 
+// A session that is opened so works in a folder of its own, which whoever asks for the folder
+// of its sandbox is told. Its name tells people where the session is, and is no other's.
+func TestSessionInAFolder(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	opens := func(folder bool, parent *store.Session) store.Session {
+		t.Helper()
+		session, _, _, err := st.Submit(ctx, uuid.New(), store.Submission{AgentID: agent.ID, Sender: store.Admin, Folder: folder, ParentSession: parent}, store.Limits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if set, err := st.SetSandbox(ctx, session.ID, "sandbox-of-"+session.ID.String(), "uid-of-"+session.ID.String(), store.MadeOf{}); err != nil || !set {
+			t.Fatal(set, err)
+		}
+		return session
+	}
+	first := opens(true, nil)
+	for what, session := range map[string]store.Session{"the first": first, "one that it opens": opens(true, &first)} {
+		want := "default/" + agent.Name + "/" + session.ID.String()
+		if folder, err := st.SandboxFolder(ctx, "uid-of-"+session.ID.String()); session.Folder != want || folder != want || err != nil {
+			t.Errorf("%s works in %q, and its sandbox is told %q, %v, want %q", what, session.Folder, folder, err, want)
+		}
+		if made, err := st.SandboxMade(ctx, session.ID); err != nil || !made.InFolder {
+			t.Errorf("%s: %+v, %v, want its sandbox to have a folder", what, made, err)
+		}
+	}
+	inside := opens(false, nil)
+	for _, uid := range []string{"uid-of-" + inside.ID.String(), "another"} {
+		if folder, err := st.SandboxFolder(ctx, uid); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("the folder of %s is %q, %v, want ErrNotFound", uid, folder, err)
+		}
+	}
+	if made, err := st.SandboxMade(ctx, inside.ID); err != nil || inside.Folder != "" || made.InFolder {
+		t.Errorf("a session that works in its sandbox: %q, %+v, %v", inside.Folder, made, err)
+	}
+}
+
 // What the awake sandboxes take is told by agent, by worker and by what they were made of,
 // which can be another than what the agent names by now.
 func TestAwakeSandboxes(t *testing.T) {

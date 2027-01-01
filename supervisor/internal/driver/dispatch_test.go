@@ -529,6 +529,7 @@ func TestSandboxThatDoesNotGoToSleep(t *testing.T) {
 			case "its worker goes away":
 				i.service.Drain(oldest.Sandbox)
 				i.service.Drain(others[0])
+				d.evacuate(t.Context())
 				fallthrough
 			default:
 				d.look(t.Context())

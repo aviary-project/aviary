@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
@@ -118,8 +119,8 @@ func TestRestartGoesOn(t *testing.T) {
 	t.Parallel()
 	i := install(t)
 	service := &unsteady{Sandboxes: i.service}
-	d, leave := i.supervisor()
-	d.sandboxes = service
+	d := New(i.config, service, i.store, i.events, metrics.New(nil))
+	leave := i.start(d)
 	session, name := i.used(d)
 	if err := d.Restart(ctx, session.ID, store.Admin.ID); err != nil || !service.woken.Load() || !i.bootedAt(session).IsZero() {
 		t.Fatalf("over an unsteady connection: %v, want it restarted and asleep", err)

@@ -21,8 +21,10 @@ const edit = (path: string): Call => ({
 
 test("tells a file of the workspace by its path there, and any other as it is", () => {
   expect(inShort(edit("/home/workspace/src/app.ts"))).toBe("Edit src/app.ts");
+  expect(inShort(edit("/mnt/workspace/src/app.ts"))).toBe("Edit src/app.ts");
   expect(inShort(edit("./src/app.ts"))).toBe("Edit src/app.ts");
   expect(inShort(edit("/etc/hosts"))).toBe("Edit /etc/hosts");
+  expect(inShort(edit("/workspace/app.ts"))).toBe("Edit /workspace/app.ts");
   // What a person allows is told whole.
   expect(about(edit("/home/workspace/src/app.ts"))).toBe(
     "/home/workspace/src/app.ts",

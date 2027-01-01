@@ -674,8 +674,8 @@ grafana:
 # depend on a harness.
 E2E_HARNESSES ?= $(HARNESSES)
 
-# Run the e2e in a new cluster, first without sign-in and then with it.
-# Each run tests what fits the installation and skips the rest.
+# Run the e2e in a new cluster, first without sign-in and then as e2e-signin
+# has it. Each run tests what fits the installation and skips the rest.
 # The cluster is deleted if the tests pass.
 # After a failure it is kept, with its logs and kubeconfig in
 # .out/e2e/<cluster>:
@@ -699,7 +699,8 @@ SCHEMA = $$(cat supervisor/internal/store/migrations/*.sql | cksum | cut -d ' ' 
 # a cluster that exists has run its migrations: once they have changed, only a
 # new cluster will do.
 e2e-up: $(CHART_SUBSTRATE)
-	mkdir -p $(E2E_OUT)
+	# Docker would make the folders that the nodes mount as root's.
+	mkdir -p $(E2E_OUT) .out/e2e/folders
 	# With BUILD_JOBS, the cluster is made and the tests are compiled beside the images.
 	$(BUILD_IMAGES) cluster-up $(if $(PACKAGE),build-mock-llm,build) e2e-build CLUSTER=$(CLUSTER) KIND_CONFIG=$(KIND_CONFIG) DATA=
 	$(KUBECTL) create namespace aviary-system --dry-run=client --output yaml | $(KUBECTL) apply -f -
@@ -752,11 +753,14 @@ e2e-logs:
 	done
 	@echo "e2e failed: the cluster $(CLUSTER) is kept, and its logs are in $(E2E_OUT)"
 
-# Has the callers of the installation from e2e-up sign in, until the next
-# e2e-up, and runs the tests of that.
+# Has the callers of the installation from e2e-up sign in, and its sessions
+# work in folders and reach the ports of a computer as those of the desktop
+# app do, until the next e2e-up, and runs the tests of that.
 e2e-signin: $(CHART_SUBSTRATE)
 	$(START_KEYCLOAK)
-	{ $(ENABLE_SIGN_IN); } || { $(MAKE) e2e-logs; exit 1; }
+	$(KUBECTL) apply --filename test/e2e/folders.yaml
+	{ $(KUBECTL) --namespace aviary-e2e rollout status daemonset/folders --timeout 60s && \
+		$(ENABLE_SIGN_IN) --set sandbox.folders=true --set egress.computerPort=15443; } || { $(MAKE) e2e-logs; exit 1; }
 	$(MAKE) e2e-run
 
 # Installs PACKAGE as people do who follow the documentation, without any value and in a new

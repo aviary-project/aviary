@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"aviary/supervisor/internal/folders"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
@@ -25,7 +26,6 @@ func (d *Driver) orphaned() time.Duration {
 
 // look reconciles the sessions with Substrate and retires idle resources.
 func (d *Driver) look(ctx context.Context) {
-	d.evacuate(ctx)
 	// Read sessions first so a concurrent creation cannot appear to be a loss.
 	sessions, err := d.store.SessionsWithSandbox(ctx)
 	if err != nil {
@@ -263,6 +263,14 @@ func (d *Driver) definition(of store.Definition, has string) (sandbox.Definition
 	return sandbox.Definition{Image: of.Image, Size: sandbox.Size(of.Size)}, nil
 }
 
+// due returns what the sandbox that is made so is to be made of by now, or why it can be
+// made of nothing.
+func (d *Driver) due(made store.SandboxMade) (sandbox.Definition, error) {
+	defined, err := d.definition(made.Defined, made.Name)
+	defined.Folder = made.InFolder && err == nil
+	return defined, err
+}
+
 // madeOf returns what the sandbox of the session is to be made of by now, and that as it
 // is recorded.
 func (d *Driver) madeOf(ctx context.Context, sessionID uuid.UUID) (sandbox.Definition, store.MadeOf, error) {
@@ -270,7 +278,7 @@ func (d *Driver) madeOf(ctx context.Context, sessionID uuid.UUID) (sandbox.Defin
 	if err != nil {
 		return sandbox.Definition{}, store.MadeOf{}, err
 	}
-	defined, err := d.definition(made.Defined, made.Name)
+	defined, err := d.due(made)
 	return defined, store.MadeOf{Name: made.Defined.Name, Size: store.Size(defined.Size)}, err
 }
 
@@ -374,7 +382,7 @@ func (d *Driver) retemplate(ctx context.Context, sessionID uuid.UUID, seen sandb
 	if err != nil {
 		return err
 	}
-	defined, undefined := d.definition(made.Defined, made.Name)
+	defined, undefined := d.due(made)
 	follows := func() bool { return undefined != nil || d.sandboxes.Follows(seen, defined) }
 	if !follows() || seen.Halfway {
 		if !seen.Halfway && (seen.Unstored || made.GoesOn) {
@@ -668,11 +676,40 @@ func (d *Driver) revertReserved(ctx context.Context, sessionID uuid.UUID, crashe
 	}
 	d.counted(ctx, sessionID, func(in store.SandboxName) { d.metrics.Crashed(in, crashed.OutOfMemory()) })
 	slog.WarnContext(ctx, "crashed sandbox reverted to its last snapshot", "session", sessionID, "sandbox", crashed.Name, "crash", crashed.Message)
+	if crashed.Unrestorable() {
+		d.forget(ctx, sessionID, seen)
+	}
 	return d.recordSandbox(ctx, sessionID, crashed.UID, seen)
+}
+
+// forget has the sandbox, which was seen asleep and cannot go on from its memory, boot anew
+// with its home if the session works in a folder. What its processes had open there can be
+// gone or have another name since, and then it never goes on. If this fails, the sandbox
+// crashes again, and comes back here.
+func (d *Driver) forget(ctx context.Context, sessionID uuid.UUID, seen sandbox.Sandbox) {
+	made, err := d.store.SandboxMade(ctx, sessionID)
+	if err == nil && !made.InFolder {
+		return
+	}
+	var defined sandbox.Definition
+	if err == nil {
+		defined, err = d.due(made)
+	}
+	if err == nil {
+		_, err = d.sandboxes.Retemplate(ctx, seen, defined, true)
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "have a sandbox boot anew that cannot go on from its memory", "session", sessionID, "sandbox", seen.Name, "error", err)
+		return
+	}
+	slog.WarnContext(ctx, "sandbox boots anew, since it cannot go on from its memory", "session", sessionID, "sandbox", seen.Name)
 }
 
 // crash returns the failure of a turn whose sandbox crashed under it.
 func (d *Driver) crash(ctx context.Context, sessionID uuid.UUID, crashed sandbox.Sandbox) store.Failure {
+	if why := folders.Unavailable(crashed.Message); why != "" {
+		return store.Failure{Reason: store.FailureFolder, Message: why}
+	}
 	if !crashed.OutOfMemory() {
 		return store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox crashed: " + crashed.Message}
 	}

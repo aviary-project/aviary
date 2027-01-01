@@ -50,6 +50,8 @@ sandbox:
     - registry.example.com:5000
   idleSeconds: 0
   retentionSeconds: 604800
+  # Not in values.yaml: only the desktop app sets it.
+  folders: true
 egress:
   allowAnyHttpPort: true
   allowedHosts:
@@ -57,11 +59,16 @@ egress:
     - https://*.packages.example.com
     - https://git.example.com:8443
   localhost: host.example.com
+  # Not in values.yaml: only the desktop app sets it.
+  computerPort: 15443
 workers:
+  # Not in values.yaml: only the desktop app sets it.
+  image: registry.example.com/ateworker-gvisor:ours
   replicas: 5
   resources:
     limits: {cpu: "16", memory: 64Gi}
 limits:
+  maxActiveSessions: 17
   maxActiveSessionsPerSender: 7
   maxQueuedTurns: 11
   maxQueuedTurnsPerSender: 0

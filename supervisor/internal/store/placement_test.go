@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func TestNextTurnsSharesEachGroupBeforeLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := st.ReserveWorkspace(ctx, last.Owner, last.ID, last.SandboxUID, 1, time.Minute)
+	token, err := st.ReserveWorkspace(ctx, last.Owner, last.ID, last.SandboxUID, store.Places{Own: 1}, time.Minute)
 	if err != nil || token == uuid.Nil {
 		t.Fatal(token, err)
 	}
@@ -166,11 +167,11 @@ func TestWorkerPlaceFencesAndRotation(t *testing.T) {
 	if at, err := other.DispatchTurn(ctx, first.TurnID); err != nil || !at.IsZero() {
 		t.Fatal("unreserved dispatch", at, err)
 	}
-	stale, err := st.ReserveWorkerPlace(ctx, alice, first.SessionID, &first, 1, 0)
+	stale, err := st.ReserveWorkerPlace(ctx, alice, first.SessionID, &first, store.Places{Own: 1}, 0)
 	if err != nil || stale == uuid.Nil {
 		t.Fatal(stale, err)
 	}
-	token, err := other.ReserveWorkerPlace(ctx, alice, first.SessionID, &first, 1, time.Minute)
+	token, err := other.ReserveWorkerPlace(ctx, alice, first.SessionID, &first, store.Places{Own: 1}, time.Minute)
 	if err != nil || token == uuid.Nil {
 		t.Fatal(token, err)
 	}
@@ -186,7 +187,7 @@ func TestWorkerPlaceFencesAndRotation(t *testing.T) {
 	next := st.sessionAs(alice)
 	checkFull := func() {
 		t.Helper()
-		if token, err := st.ReserveWorkerPlace(ctx, alice, next, nil, 1, time.Minute); token != uuid.Nil || !errors.Is(err, store.ErrWorkerLimit) {
+		if token, err := st.ReserveWorkerPlace(ctx, alice, next, nil, store.Places{Own: 1}, time.Minute); token != uuid.Nil || !errors.Is(err, store.ErrWorkerLimit) {
 			t.Fatalf("expected full sender, got %v %v", token, err)
 		}
 	}
@@ -201,7 +202,7 @@ func TestWorkerPlaceFencesAndRotation(t *testing.T) {
 	st.authorize(first.TurnID)
 	checkFull()
 	st.end(first.TurnID, store.Outcome{StopReason: "end_turn"})
-	if token, err := other.ReserveWorkerPlace(ctx, alice, next, nil, 1, time.Minute); err != nil || token == uuid.Nil {
+	if token, err := other.ReserveWorkerPlace(ctx, alice, next, nil, store.Places{Own: 1}, time.Minute); err != nil || token == uuid.Nil {
 		t.Fatal(token, err)
 	}
 }
@@ -217,7 +218,7 @@ func TestConcurrentWorkerReservations(t *testing.T) {
 	}
 	var won atomic.Int32
 	atOnce(len(peers), func(i int) {
-		token, err := peers[i].ReserveWorkerPlace(ctx, sender, sessions[i], nil, 3, time.Minute)
+		token, err := peers[i].ReserveWorkerPlace(ctx, sender, sessions[i], nil, store.Places{Own: 3}, time.Minute)
 		if err == nil && token != uuid.Nil {
 			won.Add(1)
 		} else if token != uuid.Nil || !errors.Is(err, store.ErrWorkerLimit) {
@@ -228,8 +229,50 @@ func TestConcurrentWorkerReservations(t *testing.T) {
 		t.Errorf("reserved %d, want 3", won.Load())
 	}
 	other := st.person("other")
-	if token, err := st.ReserveWorkerPlace(ctx, other, st.sessionAs(other), nil, 3, time.Minute); err != nil || token == uuid.Nil {
+	if token, err := st.ReserveWorkerPlace(ctx, other, st.sessionAs(other), nil, store.Places{Own: 3}, time.Minute); err != nil || token == uuid.Nil {
 		t.Fatal(token, err)
+	}
+}
+
+// The places of everyone together are limited also for a sender who has no limit. A
+// session takes one of them, however many uses it has.
+func TestPlacesOfEveryone(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	peers := st.supervisors(8)
+	senders := []uuid.UUID{store.Admin.ID, st.person("alice")}
+	sessions, tokens := make([]uuid.UUID, len(peers)), make([]uuid.UUID, len(peers))
+	for i := range sessions {
+		sessions[i] = st.sessionAs(senders[i%2])
+	}
+	reserve := func(i int) (uuid.UUID, error) {
+		return peers[i].ReserveWorkerPlace(ctx, senders[i%2], sessions[i], nil, store.Places{Own: 8, All: 3}, time.Minute)
+	}
+	atOnce(len(peers), func(i int) {
+		var err error
+		if tokens[i], err = reserve(i); err != nil && !errors.Is(err, store.ErrSessionLimit) {
+			t.Error(err)
+		}
+	})
+	if count, err := st.ActiveSessions(ctx); err != nil || count != 3 {
+		t.Fatalf("%d sessions have a place, %v, want 3", count, err)
+	}
+	in := slices.IndexFunc(tokens, func(token uuid.UUID) bool { return token != uuid.Nil })
+	out := slices.Index(tokens, uuid.Nil)
+	again, err := reserve(in)
+	if err != nil || again == uuid.Nil {
+		t.Fatal("a second use by a session that has a place:", again, err)
+	}
+	for _, held := range []uuid.UUID{tokens[in], again} {
+		if token, err := reserve(out); token != uuid.Nil || !errors.Is(err, store.ErrSessionLimit) {
+			t.Fatal("a fourth session while the others have uses left:", token, err)
+		}
+		if err := st.ReleaseWorkerPlace(ctx, held); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if token, err := reserve(out); err != nil || token == uuid.Nil {
+		t.Fatal("a session in the place that another left:", token, err)
 	}
 }
 
@@ -275,7 +318,7 @@ func TestIsWorking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if token, err := s.ReserveWorkspace(ctx, alice, session, current.SandboxUID, 1, time.Minute); err != nil || token == uuid.Nil {
+	if token, err := s.ReserveWorkspace(ctx, alice, session, current.SandboxUID, store.Places{Own: 1}, time.Minute); err != nil || token == uuid.Nil {
 		t.Fatal("open a terminal", token, err)
 	}
 	check("a terminal is open", false)
@@ -287,14 +330,14 @@ func TestWorkerPlaceRequiresOpenSession(t *testing.T) {
 	sender := st.person("alice")
 	reserve := func(id uuid.UUID, want bool) uuid.UUID {
 		t.Helper()
-		token, err := st.ReserveWorkerPlace(ctx, sender, id, nil, 1, time.Minute)
+		token, err := st.ReserveWorkerPlace(ctx, sender, id, nil, store.Places{Own: 1}, time.Minute)
 		if err != nil || (token != uuid.Nil) != want {
 			t.Fatalf("reservation for %v = %v, %v, want granted %t", id, token, err, want)
 		}
 		return token
 	}
 	reserve(uuid.New(), false)
-	if token, err := st.ReserveWorkerPlace(ctx, sender, st.session(), nil, 1, time.Minute); token != uuid.Nil || !errors.Is(err, store.ErrNotOwner) {
+	if token, err := st.ReserveWorkerPlace(ctx, sender, st.session(), nil, store.Places{Own: 1}, time.Minute); token != uuid.Nil || !errors.Is(err, store.ErrNotOwner) {
 		t.Fatal("reserved another session", token, err)
 	}
 	id := st.sessionAs(sender)
@@ -326,7 +369,7 @@ func TestDeleteSessionDuringWorkspaceRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := st.ReserveWorkspace(ctx, store.Admin.ID, id, session.SandboxUID, 0, time.Minute)
+	token, err := st.ReserveWorkspace(ctx, store.Admin.ID, id, session.SandboxUID, store.Places{}, time.Minute)
 	if err != nil || token == uuid.Nil {
 		t.Fatal(token, err)
 	}
@@ -366,7 +409,7 @@ func TestReclaimAndReservationExcludeEachOther(t *testing.T) {
 	turn := next[0]
 	reserve := func() uuid.UUID {
 		t.Helper()
-		token, err := other.ReserveWorkerPlace(ctx, who, session.ID, &turn, 1, time.Minute)
+		token, err := other.ReserveWorkerPlace(ctx, who, session.ID, &turn, store.Places{Own: 1}, time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -406,7 +449,7 @@ func TestWorkspaceLeasesFollowTheActor(t *testing.T) {
 	bob := st.person("bob")
 	openHandle := func(who uuid.UUID) uuid.UUID {
 		t.Helper()
-		token, err := st.ReserveWorkspace(ctx, who, id, uid, 1, time.Minute)
+		token, err := st.ReserveWorkspace(ctx, who, id, uid, store.Places{Own: 1}, time.Minute)
 		if err != nil || token == uuid.Nil {
 			t.Fatal("open", token, err)
 		}
@@ -510,7 +553,7 @@ func TestWorkspaceLeasesFollowTheActor(t *testing.T) {
 	if err != nil || until.IsZero() {
 		t.Fatal("last close did not free sandbox", err)
 	}
-	if token, err := st.ReserveWorkspace(ctx, alice, id, uid, 1, time.Minute); err != nil || token != uuid.Nil {
+	if token, err := st.ReserveWorkspace(ctx, alice, id, uid, store.Places{Own: 1}, time.Minute); err != nil || token != uuid.Nil {
 		t.Fatal("use during sleep", token, err)
 	}
 	check(false, true)

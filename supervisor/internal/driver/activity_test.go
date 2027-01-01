@@ -804,12 +804,22 @@ func sleepingReceiver(t *testing.T, surface bool) {
 
 func TestDispatchReusesBackgroundPlace(t *testing.T) {
 	t.Parallel()
-	i := install(t, func(c *Config) { c.MaxActiveSessionsPerSender = 1 })
+	t.Run("of the sender", func(t *testing.T) {
+		dispatchReusesBackgroundPlace(t, "alice", func(c *Config) { c.MaxActiveSessionsPerSender = 1 })
+	})
+	t.Run("of everyone", func(t *testing.T) {
+		dispatchReusesBackgroundPlace(t, "", func(c *Config) { c.MaxActiveSessions = 1 })
+	})
+}
+
+func dispatchReusesBackgroundPlace(t *testing.T, sender string, limit func(*Config)) {
+	t.Parallel()
+	i := install(t, limit)
 	i.service.Room(2)
 	output := i.holdSessionEvents()
 	d, stop := i.supervisor()
 	a := i.session(store.Agent{})
-	a.Owner = i.principal("alice").ID
+	a.Owner = i.principal(sender).ID
 	b := &store.Session{AgentID: a.AgentID, Owner: a.Owner}
 
 	warm := i.send(d, b, "warm up")

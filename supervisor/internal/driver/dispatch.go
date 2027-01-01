@@ -76,20 +76,20 @@ func (d *Driver) dispatchAwake(ctx context.Context, current uuid.UUID) []store.Q
 	d.lastDispatch.Store(time.Now().UnixNano())
 	d.forgetSandboxTold(next)
 	waiting := next[:0]
-	full := map[uuid.UUID]bool{}
+	var refusals []refusal
 	for _, turn := range next {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if turn.TurnID == current || full[turn.Sender] {
+		if turn.TurnID == current || slices.ContainsFunc(refusals, func(refused refusal) bool { return refused(turn) }) {
 			continue
 		}
 		if turn.SandboxState == store.SandboxAwake {
-			if d.tryDispatch(ctx, turn, false) != nil {
+			if refused := d.tryDispatch(ctx, turn, false); refused != nil {
 				// An idle user wait may be reclaimable. Keep the suspend
 				// RPC off the loop that dispatches awake sandboxes.
 				waiting = append(waiting, turn)
-				full[turn.Sender] = true
+				refusals = append(refusals, refused)
 			}
 		} else {
 			waiting = append(waiting, turn)
@@ -113,9 +113,13 @@ func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim
 	switch {
 	case errors.Is(err, store.ErrChanged):
 		return nil
-	case errors.Is(err, store.ErrWorkerLimit):
-		if reclaim && d.freePlaceOf(ctx, turn.Sender) {
+	case errors.Is(err, store.ErrWorkerLimit), errors.Is(err, store.ErrSessionLimit):
+		if reclaim && d.freePlace(ctx, turn.Sender, err) {
 			d.Wake()
+		}
+		if errors.Is(err, store.ErrSessionLimit) {
+			// Only a session whose sandbox is awake can have a place already.
+			return func(t store.QueuedTurn) bool { return t.SandboxState != store.SandboxAwake }
 		}
 		return sender
 	case err != nil:
@@ -333,7 +337,7 @@ func (d *Driver) makeRoom(ctx context.Context, sessionID uuid.UUID) bool {
 		slog.ErrorContext(ctx, "read the size of a sandbox", "session", sessionID, "error", err)
 		return false
 	}
-	idle, err := d.store.ReclaimableSandboxes(ctx, lulled, uuid.Nil)
+	idle, err := d.store.ReclaimableSandboxes(ctx, lulled)
 	if err != nil {
 		slog.ErrorContext(ctx, "list idle sandboxes", "error", err)
 		return false
@@ -403,10 +407,18 @@ func inTheWay(workers []sandbox.Worker, idle []store.IdleSandbox, size sandbox.S
 	return fewest, enough
 }
 
-// freePlaceOf puts one of the sender's own sandboxes to sleep, so that another of
-// theirs may take its place.
-func (d *Driver) freePlaceOf(ctx context.Context, sender uuid.UUID) bool {
-	idle, err := d.store.ReclaimableSandboxes(ctx, candidates, sender)
+// freePlace puts a sandbox whose turn waits for a person to sleep, so that another
+// of the sender's may take its place: one of their own if they have too many, and
+// anyone's if everyone does. It reports whether it has freed one for what was refused.
+func (d *Driver) freePlace(ctx context.Context, sender uuid.UUID, refused error) bool {
+	switch {
+	case errors.Is(refused, store.ErrWorkerLimit):
+	case errors.Is(refused, store.ErrSessionLimit):
+		sender = uuid.Nil
+	default:
+		return false
+	}
+	idle, err := d.store.WaitingSandboxes(ctx, candidates, sender)
 	if err != nil {
 		slog.ErrorContext(ctx, "list idle sandboxes", "error", err)
 		return false

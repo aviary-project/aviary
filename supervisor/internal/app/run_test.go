@@ -31,6 +31,7 @@ var settings = map[string]string{
 	sandboxHosts:       `["https://*", "http://pypi.example.com:8080"]`,
 	sandboxAnyHTTPPort: "",
 	sandboxLocalhost:   "host.example.com",
+	sandboxComputer:    "",
 	sandboxIdle:        "60",
 	sandboxRetention:   "0",
 	maxQueueWait:       "3600",
@@ -39,6 +40,7 @@ var settings = map[string]string{
 	maxStall:           "3600",
 	maxQueuedTurns:     "500",
 	maxSenderQueued:    "100",
+	maxSessions:        "20",
 	maxSenderSessions:  "10",
 	storageActions:     "1024",
 	storageBytes:       "1073741824",
@@ -131,7 +133,7 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 	}) || config.Registries != nil || len(config.Hosts) != 2 ||
 		config.Hosts[1] != (sandbox.Host{Name: "pypi.example.com", Port: 8080}) || config.Localhost != "host.example.com" ||
 		config.Idle != time.Minute || config.Retention != 0 || config.MaxTurn != 30*time.Minute || config.MaxStall != time.Hour || config.MaxQueueWait != time.Hour ||
-		config.MaxQueuedTurns != 500 || config.MaxQueuedTurnsPerSender != 100 || config.MaxActiveSessionsPerSender != 10 ||
+		config.MaxQueuedTurns != 500 || config.MaxQueuedTurnsPerSender != 100 || config.MaxActiveSessions != 20 || config.MaxActiveSessionsPerSender != 10 ||
 		config.Storage != (store.StorageLimits{ActionsPerMinute: 1024, BytesPerMinute: 1 << 30, FileBytes: 4 << 30}) ||
 		config.MaxMessageBytes != 1<<20 || config.MaxFileBytes != 512<<20 || config.UnnamedFile != 24*time.Hour || config.AuditRetention != 365*24*time.Hour ||
 		config.MaxAgentDepth != 3 || config.SandboxAPI != "http://aviary-supervisor.aviary.svc.cluster.local" {
@@ -144,6 +146,7 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 		sandboxHosts:       `["ftp://example.com"]`,
 		sandboxAnyHTTPPort: "8188",
 		sandboxLocalhost:   "localhost",
+		sandboxComputer:    ":15443",
 		sandboxIdle:        "-1",
 		maxTurn:            "-1",
 		maxStall:           "-1",
@@ -151,6 +154,7 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 		maxFileBytes:       "0",
 		maxQueuedTurns:     "-1",
 		maxSenderQueued:    "-1",
+		maxSessions:        "-1",
 		maxSenderSessions:  "-1",
 		storageActions:     "-1",
 		storageBytes:       "-1",
@@ -173,6 +177,10 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 	setting(t, map[string]string{sandboxAnyHTTPPort: "true"})
 	if config, err := driverConfig(); err != nil || len(config.Hosts) != 3 || config.Hosts[2] != sandbox.AnyHTTP {
 		t.Errorf("with %s: %+v, %v", sandboxAnyHTTPPort, config.Hosts, err)
+	}
+	setting(t, map[string]string{sandboxComputer: "host.example.com:15443"})
+	if config, err := driverConfig(); err != nil || len(config.Hosts) != 3 || config.Hosts[2] != (sandbox.Host{TLS: true, Name: "host.example.com", Port: 15443}) {
+		t.Errorf("with %s: %+v, %v", sandboxComputer, config.Hosts, err)
 	}
 	setting(t, map[string]string{maxStartup: "0", maxTurn: "0", maxStall: "0"})
 	if config, err := driverConfig(); err != nil || config.MaxStartup != 0 || config.MaxTurn != 0 || config.MaxStall != 0 {
