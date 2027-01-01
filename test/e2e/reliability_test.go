@@ -201,7 +201,7 @@ func loud(t *testing.T, harness string) {
 	c.run("say ready")
 	last := followCommand(t, c, "yes loud | head -c 50000000; ")
 	if harness == "claude-code" {
-		eventually(t, soon, "the agent did not go on after its command", func() bool { return wentOn(t, c.session, last) })
+		eventually(t, patience, "the agent did not go on after its command", func() bool { return wentOn(t, c.session, last) })
 	}
 	instruct(t, agent, "Go on.")
 	if reply := c.run("say third"); strings.TrimSpace(reply.said()) != "third" {
@@ -242,9 +242,7 @@ func outOfMemory(t *testing.T) {
 	series := `aviary_sandboxes_crashed_total{reason="out_of_memory",sandbox="` + harnesses[0] + `",space="default"}`
 	c := talk(t, agentOf(t, harnesses[0]))
 	c.run("run echo kept > kept.txt")
-	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
-		return sessionOf(t, c.session).Sandbox == "asleep"
-	})
+	asleep(t, c.session)
 	before := total(metrics(t, "supervisor"), series)
 	failed := c.end(c.send(`run python3 -c "import time; held = b'x' * (3 << 30); time.sleep(600)"`).ID)
 	if failed.State != "failed" || failed.Failure["reason"] != "out_of_memory" {

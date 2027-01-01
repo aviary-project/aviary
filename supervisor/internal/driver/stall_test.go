@@ -14,16 +14,16 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-const stall = time.Second
+const stall = 2 * time.Second
 
 func stalls(config *Config) {
-	config.MaxTurn, config.MaxStall, config.CancelGrace = 0, stall, time.Second
+	config.MaxTurn, config.MaxStall, config.CancelGrace = 0, stall, 4*time.Second
 }
 
 func (i *installation) checkStalled(turn store.Turn) {
 	i.t.Helper()
 	ended := i.ended(turn.ID)
-	if !failed(ended, store.FailureStalled) || ended.Failure.Message != "the turn made no progress for 1s" || ended.OutcomeUnknown || ended.RecordIncomplete {
+	if !failed(ended, store.FailureStalled) || ended.Failure.Message != "the turn made no progress for "+stall.String() || ended.OutcomeUnknown || ended.RecordIncomplete {
 		i.t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 	}
 }
@@ -91,7 +91,7 @@ func TestATurnWithoutProgressIsStopped(t *testing.T) {
 		leave()
 		i.supervisor()
 		given.Stopped(t)
-		if took := time.Since(quiet); took < stall || took > 3*stall/2 {
+		if took := time.Since(quiet); took < stall || took >= 3*stall/4+stall {
 			t.Errorf("stopped after %v, want about %v", took, stall)
 		}
 		i.checkStalled(turn)

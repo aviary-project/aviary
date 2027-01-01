@@ -203,7 +203,7 @@ func TestInterrupting(t *testing.T) {
 	c.Interrupts = interrupts
 	said := make(chan error, 1)
 	go func() { said <- c.Say(context.Background(), "wait") }()
-	for deadline := time.Now().Add(5 * time.Second); out.String() != "Working"; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); out.String() != "Working"; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("out = %q", out)
 		}
@@ -211,7 +211,7 @@ func TestInterrupting(t *testing.T) {
 	interrupts <- os.Interrupt
 	select {
 	case <-agent.cancelled:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the turn was not cancelled")
 	}
 	select {
@@ -219,7 +219,7 @@ func TestInterrupting(t *testing.T) {
 		if err != nil || !strings.HasSuffix(notes.String(), "· cancelling\n· cancelled\n") {
 			t.Errorf("Say = %v, notes = %q", err, notes)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("Say did not return")
 	}
 }

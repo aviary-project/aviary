@@ -21,7 +21,7 @@ use tokio::time;
 use uuid::Uuid;
 
 /// How long a test waits for the runner.
-pub const PATIENCE: Duration = Duration::from_secs(20);
+pub const PATIENCE: Duration = Duration::from_secs(120);
 
 /// The moment that an event tells.
 pub fn at(told: &Value) -> OffsetDateTime {
@@ -302,6 +302,21 @@ impl Session {
         let seen = status(self, json!({"inspect":execution})).await;
         assert_eq!(seen["state"], "active", "{seen}");
         seen["stalled_milliseconds"].as_u64().unwrap()
+    }
+
+    /// Waits until the turn makes progress after it had gone without.
+    pub async fn progresses(&self, execution: &Value) {
+        let deadline = time::Instant::now() + PATIENCE;
+        let mut before = 0;
+        loop {
+            let stalled = self.stalled(execution).await;
+            if stalled < before {
+                return;
+            }
+            before = stalled;
+            assert!(time::Instant::now() < deadline, "no progress");
+            time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     /// Waits until the turn has gone without progress for `most` milliseconds,

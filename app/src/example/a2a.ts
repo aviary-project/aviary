@@ -36,12 +36,12 @@ const EDIT = "https://aviary-project.dev/reference/extensions/edit/v1";
 
 // How long an agent takes between two things that it tells, in
 // milliseconds, whether its turns are held before they start or before they
-// end, and whether its sandbox starts. A test that needs a turn to last gives
-// it time, or holds it.
+// end, or before the agent says the text, and whether its sandbox starts. A test
+// that needs a turn to last gives it time, or holds it.
 export const pacing = {
   ms: import.meta.env.MODE === "test" ? 0 : 45,
   waking: false,
-  held: false,
+  held: false as boolean | string,
   starts: true,
 };
 
@@ -617,6 +617,8 @@ async function run(turn: string, said: string, before?: Promise<void>) {
     : steps.map((step) => [1, ...step]);
   for (const [beats, type, data] of played) {
     await pause(pacing.ms * beats);
+    while (data.text && data.text === pacing.held && !stopped.has(turn))
+      await pause(5);
     if (stopped.has(turn)) break;
     if (type === "subagent.ended") {
       takeWork(session, turn, String(data.id));

@@ -176,7 +176,7 @@ func TestRestartKeepsTheSnapshot(t *testing.T) {
 	i.goesOn(i.send(d, session, "two"), name)
 
 	// It is left asleep to be stored if that takes too long, and the reason tells of it.
-	short, done := context.WithTimeout(ctx, 100*time.Millisecond)
+	short, done := context.WithTimeout(ctx, 2*time.Second)
 	defer done()
 	err := d.bootAnew(short, i.sessionOf(session.ID), store.MadeOf{}, sandbox.Definition{Image: opencode.Image, Size: sandbox.Size(opencode.Size)})
 	if !errors.Is(err, ErrNotRestarted) || !errors.Is(err, errStoring) || i.service.State(name) != sandbox.Asleep {

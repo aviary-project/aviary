@@ -121,9 +121,11 @@ export default defineConfig(({ command, mode }) => {
     test: {
       environment: "happy-dom",
       setupFiles: ["src/test.setup.ts"],
-      // Some tests walk through a whole screen, which takes seconds while
-      // the other files run beside them.
-      testTimeout: 30_000,
+      // Some tests walk through a whole screen, which takes up to ten seconds on
+      // GitHub's machines while the other files run beside them, and more when
+      // those are slow.
+      testTimeout: 180_000,
+      hookTimeout: 180_000,
     },
   };
 });

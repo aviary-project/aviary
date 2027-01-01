@@ -148,7 +148,7 @@ test("reads the rest of a turn by itself once the server has room", async () => 
         : Response.json({ revision: 4, items: [said("The rest.")] });
     },
   });
-  await screen.findByText("The rest.", {}, { timeout: 3000 });
+  await screen.findByText("The rest.");
   expect(asked).toBe(2);
 });
 

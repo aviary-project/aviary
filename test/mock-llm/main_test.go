@@ -37,6 +37,10 @@ func TestRunWaitsForTheShell(t *testing.T) {
 		args.Session != 42 || args.Chars == nil || *args.Chars != "" {
 		t.Fatalf("expected to wait for session 42, got %+v %q", a.call, a.text)
 	}
+	c.said, c.shell = []string{"chain 2 run sleep 60"}, &shellTool{name: "exec_command", argument: "cmd"}
+	if a := c.next(); a.call == nil || a.call.name != "write_stdin" {
+		t.Fatalf("expected to wait for the command after a chain, got %+v %q", a.call, a.text)
+	}
 	output = "Process exited with code 0\nOutput:\nProcess running with session ID 42\n"
 	if a := c.next(); a.call != nil || a.text != output {
 		t.Fatalf("completed command: %+v", a)

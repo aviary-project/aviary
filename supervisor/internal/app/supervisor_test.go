@@ -51,7 +51,7 @@ import (
 const atespace = "default"
 
 // patience bounds waits for the Supervisor.
-const patience = 10 * time.Second
+const patience = 30 * time.Second
 
 // httpClient sends the requests of the tests as the administrator. It has a
 // transport of its own: closing an httptest.Server, as the fake sandboxes do,
@@ -149,7 +149,7 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 		UnnamedFile:     time.Hour,
 		Objects:         kept.Store(t, "s3://aviary/"),
 		// Short, as in the driver's own tests.
-		Sweep: 200 * time.Millisecond,
+		Sweep: 500 * time.Millisecond,
 
 		MaxQueuedTurnsPerSender: 100, MaxActiveSessionsPerSender: 10,
 	}

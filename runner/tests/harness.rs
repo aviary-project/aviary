@@ -536,6 +536,25 @@ impl Sitting {
             .expect("no usage_usec in cpu.stat");
         used.trim().parse::<f64>().unwrap() / 1e6
     }
+
+    /// Waits until the container uses little CPU for four seconds. One that waits
+    /// busily never does, while what a start leaves to do is over at some time.
+    async fn rests(&self, during: &str) {
+        let deadline = time::Instant::now() + PATIENCE;
+        loop {
+            let before = self.cpu().await;
+            time::sleep(Duration::from_secs(4)).await;
+            let taken = self.cpu().await - before;
+            if taken < 1.0 {
+                return;
+            }
+            assert!(
+                time::Instant::now() < deadline,
+                "{}: container used {taken:.1} CPU seconds in 4 seconds of {during}, want < 1",
+                self.image
+            );
+        }
+    }
 }
 
 /// A running turn.
@@ -1482,32 +1501,16 @@ async fn waiting_session_uses_little_cpu() {
     each(|bench| async move {
         let session = bench.session().await;
         let wait = Message {
-            text: "run sleep 8",
+            text: "run sleep 250",
             ..Message::default()
         };
         let mut turn = session.start(wait).await;
         turn.until("no tool call", |events| find(events, "tool.call").is_some())
             .await;
-        time::sleep(Duration::from_secs(1)).await;
-        let before = session.cpu().await;
-        time::sleep(Duration::from_secs(4)).await;
-        let taken = session.cpu().await - before;
-        assert!(
-            taken < 1.0,
-            "{}: container used {taken:.1} CPU seconds in 4 seconds of a waiting turn, want < 1",
-            session.image
-        );
-        turn.end().await.completed();
-
-        time::sleep(Duration::from_secs(1)).await;
-        let before = session.cpu().await;
-        time::sleep(Duration::from_secs(4)).await;
-        let taken = session.cpu().await - before;
-        assert!(
-            taken < 1.0,
-            "{}: container used {taken:.1} CPU seconds in 4 seconds between turns, want < 1",
-            session.image
-        );
+        session.rests("a waiting turn").await;
+        turn.cancel().await;
+        turn.end().await;
+        session.rests("no turn").await;
     })
     .await;
 }

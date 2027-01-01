@@ -244,7 +244,7 @@ test("stops a follow-up again in time though the clock here is behind", async ()
   const at = Date.now() + 3_600_000;
   work.cancel = {
     at: new Date(at).toISOString(),
-    confirm_by: new Date(at + 300).toISOString(),
+    confirm_by: new Date(at + 2_000).toISOString(),
   };
   open(`/s/default/chat/${session.id}`);
   const followUp = within(

@@ -3,6 +3,9 @@
 
 mod support;
 
+use std::pin::pin;
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 use support::{
     Event, Home, PATIENCE, Session, ending, names, open_call, owner, prompt, refused, runner, said,
@@ -382,10 +385,18 @@ async fn a_harness_can_stop_before_its_waiting_call_returns() {
     events.until("approval.requested").await;
     let call = open_call(&runner, json!({"ui": DRAFT, "waits": "mail"})).await;
     events.until("surface.waiting").await;
+    let stopped = Instant::now();
     runner.cancel(&execution).await;
+    let mut rest = pin!(events.rest());
     let rest = tokio::select! {
-        answer = reply(call) => panic!("the call returned {answer} before the turn had ended"),
-        rest = events.rest() => rest,
+        biased;
+        rest = &mut rest => rest,
+        answer = reply(call) => {
+            // A harness that has not stopped by then does not hold the call any longer.
+            let after = stopped.elapsed();
+            assert!(after >= Duration::from_secs(1), "the call returned {answer} after {after:?}");
+            rest.await
+        }
     };
     assert_eq!(names(&rest)[0], "surface.cancelled");
     assert_eq!(ending(&rest).data["stop_reason"], "cancelled");

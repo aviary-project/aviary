@@ -297,9 +297,11 @@ test("clears an answered request from both windows and their sidebars", async ()
   await waitFor(() => expect(stat()).toBe(String(before - 1)));
   expect(within(page).queryByText("make deploy")).toBeNull();
   // Another takes its place, and no press that was meant for the one before.
-  await waitFor(() => expect(asked()).toHaveLength(2));
+  await waitFor(() => {
+    expect(asked()).toHaveLength(2);
+    expect(asked()[0]!.closest("[inert]")).toBeTruthy();
+  });
   const [next, kept] = asked();
-  expect(next!.closest("[inert]")).toBeTruthy();
   expect(kept!.closest("[inert]")).toBeNull();
   await waitFor(() => expect(next!.closest("[inert]")).toBeNull());
   expect(within(needs).queryByRole("link", { name: "View all" })).toBeNull();

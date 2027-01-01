@@ -145,9 +145,9 @@ func TestATurnThatCannotWakeEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	i.service.Room(1)
+	slept := time.Now()
 	i.service.Drain(given.Sandbox)
 	i.eventually("its sandbox sleeps", func() bool { return i.service.State(given.Sandbox) == sandbox.Asleep })
-	slept := time.Now()
 	ended := i.ended(turn.ID)
 	if !failed(ended, store.FailureRunner) || !strings.HasPrefix(ended.Failure.Message, "the runner was out of reach for 700ms: ") ||
 		!strings.Contains(ended.Failure.Message, sandbox.ErrNoWorker.Error()) || !ended.OutcomeUnknown {

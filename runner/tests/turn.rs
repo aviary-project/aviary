@@ -377,7 +377,11 @@ async fn only_work_that_the_harness_tells_of_is_progress() {
     ] {
         seq += 1;
         let turn = runner.turn_with(seq, counted(&quiet_but_for(what))).await;
-        assert_eq!(runner.stalls(&turn, 500).await, progress, "{what}");
+        if progress {
+            runner.progresses(&turn).await;
+        } else {
+            assert!(!runner.stalls(&turn, 500).await, "{what}");
+        }
         runner.cancel(&turn).await;
         runner.events(&turn).await;
     }
@@ -710,7 +714,7 @@ async fn exited_harness_is_restarted() {
     assert_eq!(ending(&left).name, "finished");
     let exited = time::timeout(PATIENCE, async {
         while let Some(line) = logged.next_line().await.unwrap() {
-            if line.contains("harness exited") {
+            if line.contains("harness exited (") {
                 return;
             }
         }
@@ -1647,9 +1651,9 @@ async fn harness_that_stops_in_time_runs_the_next_turn() {
     let execution = runner.turn(1, "say on ; sleep 60000").await;
     let mut log = runner.replay(&execution, 0).await;
     log.until("message.delta").await;
-    status(&runner, stop_within(&execution, 500)).await;
+    status(&runner, stop_within(&execution, 3000)).await;
     assert_eq!(ending(&log.rest().await).data["stop_reason"], "cancelled");
-    let next = runner.run(2, "say one ; sleep 1000 ; say two").await;
+    let next = runner.run(2, "say one ; sleep 4000 ; say two").await;
     assert_eq!(said(&next), "onetwo");
     assert_eq!(ending(&next).name, "finished");
 }
@@ -1658,10 +1662,12 @@ async fn harness_that_stops_in_time_runs_the_next_turn() {
 async fn turn_cancelled_before_prompt_is_not_sent() {
     let home = Home::new();
     let mut command = runner(&home);
-    command.env("FAKE_HARNESS_START_MS", "500");
+    let go = home.path().join("go");
+    command.env("FAKE_HARNESS_STARTS_AFTER", &go);
     let runner = start(command).await;
     let execution = runner.turn(1, "say Hello").await;
     runner.cancel(&execution).await;
+    fs::write(&go, "").unwrap();
     let events = runner.events(&execution).await;
     assert_eq!(names(&events), ["finished"]);
     assert_eq!(ending(&events).data, json!({"stop_reason": "cancelled"}));

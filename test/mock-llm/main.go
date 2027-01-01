@@ -536,12 +536,14 @@ func (c conversation) chain(rest string) answer {
 	if err != nil || c.shell == nil {
 		return answer{text: "mock: a chain needs a number of steps and a tool that runs a command"}
 	}
+	following := append(slices.Clone(c.said[:len(c.said)-1]), then)
 	taken := 0
 	if c.toolOutput != nil && !c.searched {
 		step := stepDone.FindStringSubmatch(*c.toolOutput)
 		if step == nil {
 			// The output of the tool call of the instruction that follows.
-			return answer{text: *c.toolOutput}
+			c.said = following
+			return c.next()
 		}
 		taken, _ = strconv.Atoi(step[1])
 	}
@@ -553,8 +555,7 @@ func (c conversation) chain(rest string) answer {
 			call:    c.shell.call(fmt.Sprintf("echo step-$((%d))-done", step)),
 		}
 	}
-	c.said = append(slices.Clone(c.said[:len(c.said)-1]), then)
-	c.toolOutput = nil
+	c.said, c.toolOutput = following, nil
 	return c.next()
 }
 

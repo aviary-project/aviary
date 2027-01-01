@@ -244,13 +244,10 @@ test("goes on to the first space that is made while there is none", async () => 
   spaces.push(...had);
   // The person comes back to the window. What was read is not read again
   // within its first second.
-  await waitFor(
-    () => {
-      act(() => void window.dispatchEvent(new Event("visibilitychange")));
-      expect(history.location.pathname).toMatch(/^\/s\/default\/chat/);
-    },
-    { timeout: 5000 },
-  );
+  await waitFor(() => {
+    act(() => void window.dispatchEvent(new Event("visibilitychange")));
+    expect(history.location.pathname).toMatch(/^\/s\/default\/chat/);
+  });
 });
 
 test("opens at once to anyone where the app's server has a key, and names no one", async () => {
@@ -496,9 +493,7 @@ test("reads again what the server had no room for, and shows any other failure a
   };
   open("/s/default/agents", { send });
   // The page needs the spaces, which come a second later by themselves.
-  expect(
-    await screen.findByText("Could not load the agents", {}, { timeout: 3000 }),
-  ).toBeTruthy();
+  expect(await screen.findByText("Could not load the agents")).toBeTruthy();
   expect(asked).toEqual(["/v1/spaces", "/v1/spaces/default/agents"]);
 });
 

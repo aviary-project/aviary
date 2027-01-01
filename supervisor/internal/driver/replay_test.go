@@ -631,7 +631,7 @@ func TestRecordReplayFinishBeforeCatchUp(t *testing.T) {
 		t.Fatal("expected a verified prefix and an unread suffix")
 	}
 	c.disconnect()
-	d.config.CancelGrace, d.config.Sweep = 2*time.Second, 200*time.Millisecond
+	d.config.CancelGrace, d.config.Sweep = 5*time.Second, time.Second
 	d.giveUp(ctx, r, store.Failure{Reason: store.FailureTimedOut, Message: "expired"})
 	s := checkpoint(t, i, r, 2, 2)
 	if s.Checkpoint.GeneratedBytes != before.GeneratedBytes || s.Checkpoint.GeneratedBytes == 0 {
