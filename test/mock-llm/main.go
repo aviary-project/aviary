@@ -327,11 +327,19 @@ type shellTool struct {
 	name string
 	// argument is the name of the parameter that takes the command.
 	argument string
+	// timed is set if a call can say how long the command may take.
+	timed bool
 }
 
-// call returns the call that runs the command.
+// call returns the call that runs the command. Harnesses end a command after two
+// minutes by default, and one that calls another agent can take longer on a slow
+// machine, as that agent's harness starts first.
 func (s shellTool) call(command string) *call {
-	encoded, _ := json.Marshal(map[string]string{s.argument: command})
+	args := map[string]any{s.argument: command}
+	if s.timed {
+		args["timeout"] = (5 * time.Minute).Milliseconds()
+	}
+	encoded, _ := json.Marshal(args)
 	return &call{name: s.name, arguments: string(encoded)}
 }
 
@@ -718,7 +726,8 @@ func findShell(tools []tool) *shellTool {
 	for _, tool := range tools {
 		for _, argument := range []string{"command", "cmd"} {
 			if _, found := tool.Parameters.Properties[argument]; found {
-				return &shellTool{name: tool.Name, argument: argument}
+				_, timed := tool.Parameters.Properties["timeout"]
+				return &shellTool{name: tool.Name, argument: argument, timed: timed}
 			}
 		}
 	}

@@ -43,6 +43,22 @@ func TestRunWaitsForTheShell(t *testing.T) {
 	}
 }
 
+func TestRunGivesTheCommandTime(t *testing.T) {
+	t.Parallel()
+	for arguments, parameters := range map[string][]string{
+		`{"command":"ls","timeout":300000}`: {"command", "timeout"},
+		`{"cmd":"ls"}`:                      {"cmd", "yield_time_ms"},
+	} {
+		offered := tool{Name: "shell", Parameters: schema{Properties: map[string]json.RawMessage{}}}
+		for _, parameter := range parameters {
+			offered.Parameters.Properties[parameter] = nil
+		}
+		if got := findShell([]tool{offered}).call("ls").arguments; got != arguments {
+			t.Errorf("a shell that takes %v was called with %s, want %s", parameters, got, arguments)
+		}
+	}
+}
+
 // sent is what a harness sends the model: its instructions, the user messages
 // so far and, if the model last called the tool, the tool output.
 type sent struct {
