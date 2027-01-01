@@ -16,7 +16,8 @@ import { unanswered } from "../../../client/turn.ts";
 // the MCP servers that its harness cannot use, and between them what it
 // thought and did, each run of it a list. With fold, what follows the answers
 // on a surface is the surface's trail, as trailsOf says; without, an answer is
-// a block of its own.
+// a block of its own. over tells that the items are all of a turn that has
+// ended.
 export type Said =
   | Item[]
   | { type: "detail"; item: Item }
@@ -32,10 +33,10 @@ export function blocks(
   items: Item[],
   accepts: boolean,
   incomplete: Set<Item>,
-  fold = true,
+  { fold = true, over = false } = {},
 ): Said[] {
   const { shown, trails } = fold
-    ? trailsOf(items, incomplete)
+    ? trailsOf(items, incomplete, over)
     : { shown: items, trails: new Map<string, Item[]>() };
   const all: Said[] = [];
   for (const item of shown) {
@@ -104,16 +105,23 @@ export function placed(items: readonly Item[], works: readonly Work[]) {
 // came after such a surface, until the agent drew another one, and what came
 // after an answer on it. A trail begins at the surface, not at the answer, as
 // a harness may tell what it did before the answer, such as what it thought,
-// only after the surface.
-function trailsOf(items: Item[], incomplete: Set<Item>) {
+// only after the surface. What the agent said last in a turn that is over,
+// after all answers, is what came of them, and in no trail.
+function trailsOf(items: Item[], incomplete: Set<Item>, over: boolean) {
   const answered = new Set(
     items.flatMap((item) => (item.type === "answer" ? [item.surface] : [])),
   );
+  const last = items.findLastIndex(
+    ({ type }) => type === "message" || type === "answer",
+  );
+  const end = over && items[last]?.type === "message" ? last : -1;
+  const start =
+    items.slice(0, end + 1).findLastIndex(({ type }) => type !== "message") + 1;
   const visible = new Set<string>();
   const shown: Item[] = [];
   const trails = new Map<string, Item[]>();
   let into: string | undefined;
-  for (const item of items) {
+  for (const [at, item] of items.entries()) {
     if (item.type === "answer") {
       // A preview or an earlier page may own this answer. Only fold
       // into a surface that can actually display the trail here.
@@ -127,7 +135,7 @@ function trailsOf(items: Item[], incomplete: Set<Item>) {
           : undefined;
       continue;
     }
-    if (into === undefined) {
+    if (into === undefined || (at >= start && at <= end)) {
       shown.push(item);
     } else {
       trails.set(into, [...(trails.get(into) ?? []), item]);

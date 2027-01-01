@@ -35,8 +35,9 @@ class Turn extends RendererState {
       if (kind === "createSurface") {
         drew.add(id);
       } else if (kind && !drew.has(id)) {
+        // The SDK also makes changes of a new surface that has no root.
         throw new Error(
-          `this turn has no surface ${JSON.stringify(id)}. A call of show that fails draws none of its surfaces, and a turn changes and deletes only the surfaces that it drew, as those of earlier turns stay as they were: draw it as a new surface, with all that it shows`,
+          `this turn has no surface ${JSON.stringify(id)}. Draw it as a new surface, with all that it shows and a component as its root, such as root = Column([table]), and not the name of another, such as root = table. A call of show that fails draws none of its surfaces, and a turn changes and deletes only the surfaces that it drew, as those of earlier turns stay as they were`,
         );
       } else if (kind === "deleteSurface") {
         drew.delete(id);

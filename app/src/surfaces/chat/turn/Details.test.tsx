@@ -262,9 +262,11 @@ test.each([
     await screen.findByText("Loaded surface");
     const label = waiting ? "Allow once" : "Final reply";
     if (!waiting) {
-      expect(screen.getByText(label).closest("details")).toBeTruthy();
+      expect(screen.getByText(label).closest("details")).toBeNull();
       await user.click(screen.getByText("1 answer"));
-      expect(screen.getByText("Previous answer")).toBeTruthy();
+      expect(
+        screen.getByText("Previous answer").closest("details"),
+      ).toBeTruthy();
     }
     if (waiting) {
       await user.click(screen.getByRole("button", { name: label }));

@@ -174,7 +174,9 @@ export const TurnView = memo(function TurnView({
     turn.items?.some((item) => item.type === "surface" && !item.asked);
   useKeptPurposes(session, turn.items);
   const items = turn.items ?? [];
-  const said = blocks(items, accepts, incomplete);
+  const said = blocks(items, accepts, incomplete, {
+    over: ended && turn.next_item === undefined,
+  });
   const waiting = new Map<string, NonNullable<Approval["tool_call"]>>();
   if (accepts) {
     for (const item of items) {
@@ -258,7 +260,7 @@ export const TurnView = memo(function TurnView({
               .length,
             // While the turn goes on, the requests that wait for a person
             // and the subagents show; once it has ended, all of it.
-            shown: blocks(block.trail, accepts, incomplete, false)
+            shown: blocks(block.trail, accepts, incomplete, { fold: false })
               .filter(
                 (inner) =>
                   ended ||
