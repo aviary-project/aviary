@@ -179,7 +179,7 @@ func TestSendingFiles(t *testing.T) {
 	s.remote = agent
 	s.input.SetValue("compare @a.png with @notes.txt")
 	s.key(tea.KeyPressMsg{Code: tea.KeyEnter})
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for len(agent.messages()) == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -163,9 +162,9 @@ func TestThePaletteFollowsTheBackground(t *testing.T) {
 // A check that has not ended is labeled as going on, and tells its screen as
 // it ends.
 func TestChecksTellAsTheyEnd(t *testing.T) {
-	responses := installation()
+	responses, seen := installation(), make(chan struct{})
 	responses["POST /v1/spaces/team-a/model-providers/models/check"] = func(string) any {
-		time.Sleep(50 * time.Millisecond)
+		<-seen
 		return v1.Check{Reached: true, Status: http.StatusOK, Models: []string{"big"}}
 	}
 	_, api := serve(t, responses)
@@ -174,6 +173,7 @@ func TestChecksTellAsTheyEnd(t *testing.T) {
 	if label := ansi.Strip(c.providers["models"].label("model")); label != "checking…" {
 		t.Errorf("label = %q, want checking…", label)
 	}
+	close(seen)
 	to := newHelp(nil)
 	msg := c.wait(to)()
 	if told, ok := msg.(toMsg); !ok || told.to != screen(to) || told.msg != (checkEnded{}) {

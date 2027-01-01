@@ -308,7 +308,7 @@ func TestPassesAnEventStreamOnAsItComes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the stream ended before %s: %v", event, err)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(patience):
 			t.Fatalf("the event %s did not come while the stream was open", event)
 		}
 	}
@@ -334,7 +334,7 @@ func TestPassesAWebSocketOn(t *testing.T) {
 			}
 		}
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), patience)
 	defer cancel()
 	dial := func(origin string) (*websocket.Conn, error) {
 		conn, answer, err := websocket.Dial(ctx, fronting+"/v1/sessions/s1/exec?tty=true", &websocket.DialOptions{

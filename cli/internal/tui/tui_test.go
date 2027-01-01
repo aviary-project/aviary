@@ -172,7 +172,8 @@ func typing(t *testing.T, a *app, text string) {
 }
 
 // settle runs the command and what follows from it, as the program would,
-// until nothing is left. It does not run commands that wait for time.
+// until nothing is left. It does not run commands that wait for time, and leaves
+// those that wait for an event once none has come for a while. All others end.
 func settle(t *testing.T, a *app, cmd tea.Cmd) {
 	t.Helper()
 	queue := []tea.Cmd{cmd}
@@ -187,15 +188,24 @@ func settle(t *testing.T, a *app, cmd tea.Cmd) {
 			continue
 		}
 		// A command that waits, such as a cursor's blink, is left out.
-		if name := runtime.FuncForPC(reflect.ValueOf(next).Pointer()).Name(); strings.Contains(name, "Tick") || strings.Contains(strings.ToLower(name), "blink") {
+		name := runtime.FuncForPC(reflect.ValueOf(next).Pointer()).Name()
+		if strings.Contains(name, "Tick") || strings.Contains(strings.ToLower(name), "blink") {
 			continue
+		}
+		follows := strings.Contains(name, "(*chatScreen).pull") || strings.Contains(name, "(*checks).wait")
+		limit := time.Minute
+		if follows {
+			limit = 500 * time.Millisecond
 		}
 		done := make(chan tea.Msg, 1)
 		go func() { done <- next() }()
 		var got tea.Msg
 		select {
 		case got = <-done:
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(limit):
+			if !follows {
+				t.Fatalf("after %s, the command %s did not end", limit, name)
+			}
 			continue
 		}
 		seen = append(seen, fmt.Sprintf("%T", got))

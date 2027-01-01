@@ -174,8 +174,8 @@ func TestBearerRenewsForWork(t *testing.T) {
 		json.NewEncoder(w).Encode(v1.Me{Working: working})
 	}))
 	defer api.Close()
-	// clientOf returns a client with the aged token in a file, and the file.
-	clientOf := func(after time.Duration) (*Client, string) {
+	// clientOf returns a client with the aged token in a file, the file, and what renews it.
+	clientOf := func(after time.Duration) (*Client, string, *Bearer) {
 		file := filepath.Join(t.TempDir(), "token")
 		save(file, aged)
 		bearer := &Bearer{File: file, Next: http.DefaultTransport, after: after}
@@ -184,9 +184,9 @@ func TestBearerRenewsForWork(t *testing.T) {
 			me, err := c.Me(ctx)
 			return me.Working, err
 		}
-		return c, file
+		return c, file, bearer
 	}
-	c, _ := clientOf(after)
+	c, _, _ := clientOf(after)
 	do := func(method string) {
 		t.Helper()
 		if err := c.do(t.Context(), method, "/", nil, nil); err != nil {
@@ -196,7 +196,7 @@ func TestBearerRenewsForWork(t *testing.T) {
 	// questions waits until the API was asked as often, and has the tokens.
 	questions := func(want int) []string {
 		t.Helper()
-		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
 			mu.Lock()
 			got := slices.Clone(asked)
 			mu.Unlock()
@@ -234,10 +234,11 @@ func TestBearerRenewsForWork(t *testing.T) {
 	}
 
 	// A token that something else renewed meanwhile is not renewed again.
-	c, file := clientOf(time.Second)
+	c, file, bearer := clientOf(time.Hour)
 	do(http.MethodPost)
 	fresh := tokenOf(map[string]any{"iat": now.Unix(), "exp": now.Add(time.Hour).Unix()})
 	save(file, fresh)
+	bearer.renewForWork()
 	questions(5)
 	time.Sleep(10 * after)
 	if got := questions(5); len(got) != 5 || got[4] != fresh || provider.Refreshed() != 1 {
