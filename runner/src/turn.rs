@@ -50,6 +50,11 @@ const UNSAVED: usize = 8 << 20;
 /// How long the pace holds events back before a stream tells of it.
 const TELLS: Duration = Duration::from_secs(1);
 
+/// How long a call of show goes on waiting once its turn is stopped, unless the
+/// harness ends it first. The call's result and the stop reach the harness by
+/// different ways: with the result first, it would ask the model again.
+const RELEASE: Duration = Duration::from_secs(1);
+
 // The events that start and end a turn.
 pub const STARTED: &str = "started";
 pub const FINISHED: &str = "finished";
@@ -614,12 +619,19 @@ impl Turn {
         self.settle(RESOLVED, &event::resolved(&id.to_string(), None));
     }
 
+    /// Reports that nobody can answer on the surface any more, and returns the
+    /// call that waits for it.
+    fn end_wait(&mut self) -> Option<Waiting> {
+        let waited = self.waiting.take()?;
+        self.settle(
+            SURFACE_CANCELLED,
+            &json!({"id": waited.surface, "request": waited.request.to_string()}),
+        );
+        Some(waited)
+    }
+
     fn cancel_surface(&mut self, why: &str) {
-        if let Some(waited) = self.waiting.take() {
-            self.settle(
-                SURFACE_CANCELLED,
-                &json!({"id": waited.surface, "request": waited.request.to_string()}),
-            );
+        if let Some(waited) = self.end_wait() {
             let _ = waited.answer.send(Reply::Error(why.to_owned()));
         }
     }
@@ -1127,6 +1139,14 @@ impl Runner {
             activity.response_cancelled();
         }
         turn.report();
+        if let Some(waited) = turn.end_wait() {
+            tokio::spawn(async move {
+                tokio::time::sleep(RELEASE).await;
+                let _ = waited
+                    .answer
+                    .send(Reply::Error("The turn was stopped.".to_owned()));
+            });
+        }
         let sent = turn.cancel_pending("The turn was stopped.");
         session.note();
         self.changed.send_replace(());
