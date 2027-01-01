@@ -162,6 +162,11 @@ spec:
               value: {{ .Values.egress.allowAnyHttpPort | quote }}
             - name: AVIARY_SANDBOX_LOCALHOST
               value: {{ include "aviary.localhost" . | quote }}
+            {{- with .Values.egress.computerPort }}
+            # Where agents reach the ports of the computer at which a person works.
+            - name: AVIARY_SANDBOX_COMPUTER
+              value: {{ printf "%s:%d" (include "aviary.localhost" $) (int .) | quote }}
+            {{- end }}
             - name: AVIARY_MAX_QUEUED_TURNS
               value: {{ .Values.limits.maxQueuedTurns | int64 | quote }}
             - name: AVIARY_MAX_QUEUED_TURNS_PER_SENDER

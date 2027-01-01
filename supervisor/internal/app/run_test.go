@@ -31,6 +31,7 @@ var settings = map[string]string{
 	sandboxHosts:       `["https://*", "http://pypi.example.com:8080"]`,
 	sandboxAnyHTTPPort: "",
 	sandboxLocalhost:   "host.example.com",
+	sandboxComputer:    "",
 	sandboxIdle:        "60",
 	sandboxRetention:   "0",
 	maxQueueWait:       "3600",
@@ -145,6 +146,7 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 		sandboxHosts:       `["ftp://example.com"]`,
 		sandboxAnyHTTPPort: "8188",
 		sandboxLocalhost:   "localhost",
+		sandboxComputer:    ":15443",
 		sandboxIdle:        "-1",
 		maxTurn:            "-1",
 		maxStall:           "-1",
@@ -175,6 +177,10 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 	setting(t, map[string]string{sandboxAnyHTTPPort: "true"})
 	if config, err := driverConfig(); err != nil || len(config.Hosts) != 3 || config.Hosts[2] != sandbox.AnyHTTP {
 		t.Errorf("with %s: %+v, %v", sandboxAnyHTTPPort, config.Hosts, err)
+	}
+	setting(t, map[string]string{sandboxComputer: "host.example.com:15443"})
+	if config, err := driverConfig(); err != nil || len(config.Hosts) != 3 || config.Hosts[2] != (sandbox.Host{TLS: true, Name: "host.example.com", Port: 15443}) {
+		t.Errorf("with %s: %+v, %v", sandboxComputer, config.Hosts, err)
 	}
 	setting(t, map[string]string{maxStartup: "0", maxTurn: "0", maxStall: "0"})
 	if config, err := driverConfig(); err != nil || config.MaxStartup != 0 || config.MaxTurn != 0 || config.MaxStall != 0 {

@@ -59,6 +59,8 @@ egress:
     - https://*.packages.example.com
     - https://git.example.com:8443
   localhost: host.example.com
+  # Not in values.yaml: only the desktop app sets it.
+  computerPort: 15443
 workers:
   image: registry.example.com/ateworker-gvisor:ours
   replicas: 5

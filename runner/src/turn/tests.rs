@@ -226,6 +226,34 @@ fn work(runner: &Arc<Runner>, kind: &str, begins: bool) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn there_is_work_while_a_turn_runs_or_something_goes_on_after_it() {
+    let running = Running::new();
+    let runner = &running.runner;
+    let has_work = async || {
+        let work = runner.wait_for_work();
+        tokio::time::timeout(Duration::from_secs(1), work)
+            .await
+            .is_ok()
+    };
+    assert!(has_work().await);
+    work(runner, "command", true);
+    running.with(|session| session.current.as_mut().unwrap().phase = Phase::Ended);
+    assert!(has_work().await);
+    work(runner, "command", false);
+    assert!(!has_work().await);
+    // The harness can go on by itself, which whoever waits hears of.
+    for kind in ["response", "subagent"] {
+        let begins = async {
+            tokio::task::yield_now().await;
+            work(runner, kind, true);
+        };
+        assert!(tokio::join!(has_work(), begins).0, "{kind}");
+        work(runner, kind, false);
+        assert!(!has_work().await, "{kind}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn short_work_does_not_leave_the_pace_behind() {
     for kind in ["subagent", "response", "command"] {
         let running = Running::new();

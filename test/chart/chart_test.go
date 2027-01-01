@@ -353,6 +353,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_SANDBOX_HOSTS":                  `["https://llm.example.com","https://*.packages.example.com","https://git.example.com:8443"]`,
 			"AVIARY_SANDBOX_ANY_HTTP_PORT":          "true",
 			"AVIARY_SANDBOX_LOCALHOST":              "host.example.com",
+			"AVIARY_SANDBOX_COMPUTER":               "host.example.com:15443",
 			"AVIARY_MAX_QUEUED_TURNS":               "11",
 			"AVIARY_MAX_QUEUED_TURNS_PER_SENDER":    "0",
 			"AVIARY_MAX_ACTIVE_SESSIONS":            "17",
@@ -511,6 +512,9 @@ func TestLocalhost(t *testing.T) {
 	settings := variables(container(find(objects, "Deployment", "aviary-supervisor"), "supervisor"))
 	if name := "aviary-localhost." + release + ".svc.cluster.local"; settings["AVIARY_SANDBOX_LOCALHOST"] != name {
 		t.Errorf("the sandboxes' localhost is %q, want %s", settings["AVIARY_SANDBOX_LOCALHOST"], name)
+	}
+	if at, set := settings["AVIARY_SANDBOX_COMPUTER"]; set {
+		t.Errorf("sandboxes reach the ports of a computer at %q, which only the desktop app has them do", at)
 	}
 	if service := find(chart(t, "set"), "Service", "aviary-localhost"); service != nil {
 		t.Errorf("a host that has a name got another: %v", service)

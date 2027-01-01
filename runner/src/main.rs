@@ -49,6 +49,7 @@ mod files;
 mod harness;
 mod image;
 mod mcp;
+mod ports;
 mod proxy;
 mod resources;
 mod show;
@@ -110,6 +111,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         }
     });
     let (runner, orders) = Runner::new();
+    ports::share(&runner);
     // The runner's MCP server passes calls of show to the runner.
     surfaces::listen(runner.clone()).await?;
     let mut routes = Router::new()

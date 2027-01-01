@@ -153,6 +153,12 @@
       "properties": {
         "allowedHosts": {"type": "array", "items": {"type": "string", "pattern": "^https?://"}},
         "allowAnyHttpPort": {"type": "boolean"},
+        "computerPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "Set by the desktop app alone: the port at egress.localhost where its program passes connections on to the ports of the person's computer. Another one has all sandboxes boot anew."
+        },
         "localhost": {"type": "string"}
       }
     },

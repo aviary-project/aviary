@@ -88,6 +88,7 @@ const (
 	sandboxHosts       = "AVIARY_SANDBOX_HOSTS"
 	sandboxAnyHTTPPort = "AVIARY_SANDBOX_ANY_HTTP_PORT"
 	sandboxLocalhost   = "AVIARY_SANDBOX_LOCALHOST"
+	sandboxComputer    = "AVIARY_SANDBOX_COMPUTER"
 	sandboxIdle        = "AVIARY_SANDBOX_IDLE_SECONDS"
 	sandboxRetention   = "AVIARY_SANDBOX_RETENTION_SECONDS"
 	auditRetention     = "AVIARY_AUDIT_RETENTION_SECONDS"
@@ -758,6 +759,7 @@ func sandboxSettings() (sandbox.Settings, error) {
 		return settings, fmt.Errorf("%s must be a JSON object of labels: %w", sandboxPool, err)
 	}
 	settings.Folders = os.Getenv(foldersAddress)
+	settings.Computer = os.Getenv(sandboxComputer)
 	return settings, nil
 }
 
@@ -869,6 +871,14 @@ func driverConfig() (driver.Config, error) {
 		return config, err
 	} else if anyPort {
 		config.Hosts = append(config.Hosts, sandbox.AnyHTTP)
+	}
+	if computer := os.Getenv(sandboxComputer); computer != "" {
+		// The egress gateway passes what begins like TLS on unread.
+		host, err := sandbox.HostOf("https://" + computer)
+		if err != nil {
+			return config, fmt.Errorf("%s: %w", sandboxComputer, err)
+		}
+		config.Hosts = append(config.Hosts, host)
 	}
 	if config.Localhost, err = localhostOf(); err != nil {
 		return config, err

@@ -9,6 +9,7 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::net::TcpListener;
 use tokio::time;
 
 use support::{
@@ -50,6 +51,22 @@ async fn a_turn_that_waits_for_approval_reports_nothing() {
     let tail = log.rest().await;
     assert_eq!(tail[0].name, "approval.resolved");
     assert_eq!(ending(&tail).name, "finished");
+}
+
+/// What a sandbox may reach is remembered from its first question on, and may
+/// be too little before it has a turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_computer_is_asked_for_its_ports_once_there_is_a_turn() {
+    let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env("AVIARY_COMPUTER", relay.local_addr().unwrap().to_string());
+    let runner = start(command).await;
+    let early = time::timeout(Duration::from_millis(500), relay.accept()).await;
+    assert!(early.is_err(), "the runner asks without a turn");
+    runner.turn(1, "sleep 60000").await;
+    let asks = time::timeout(PATIENCE, relay.accept()).await;
+    asks.expect("the runner does not ask").unwrap();
 }
 
 /// A call with an ID that is too long to pass on, though it has to stay whole.

@@ -754,13 +754,13 @@ e2e-logs:
 	@echo "e2e failed: the cluster $(CLUSTER) is kept, and its logs are in $(E2E_OUT)"
 
 # Has the callers of the installation from e2e-up sign in, and its sessions
-# work in folders as those of the desktop app do, until the next e2e-up, and
-# runs the tests of that.
+# work in folders and reach the ports of a computer as those of the desktop
+# app do, until the next e2e-up, and runs the tests of that.
 e2e-signin: $(CHART_SUBSTRATE)
 	$(START_KEYCLOAK)
 	$(KUBECTL) apply --filename test/e2e/folders.yaml
 	{ $(KUBECTL) --namespace aviary-e2e rollout status daemonset/folders --timeout 60s && \
-		$(ENABLE_SIGN_IN) --set sandbox.folders=true; } || { $(MAKE) e2e-logs; exit 1; }
+		$(ENABLE_SIGN_IN) --set sandbox.folders=true --set egress.computerPort=15443; } || { $(MAKE) e2e-logs; exit 1; }
 	$(MAKE) e2e-run
 
 # Installs PACKAGE as people do who follow the documentation, without any value and in a new

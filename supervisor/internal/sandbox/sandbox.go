@@ -219,6 +219,11 @@ type Settings struct {
 	// Folders is the host:port at which Substrate asks the Supervisors for the
 	// folders of sandboxes, or empty if no session works in one.
 	Folders string
+	// Computer is the host:port of the relay through which the runners pass on
+	// the ports of the computer at which a person works, or empty if the
+	// installation is on none: see runner/src/ports.rs. Another one has all
+	// sandboxes boot anew.
+	Computer string
 }
 
 // Client manages the sandboxes of the sessions.
@@ -352,6 +357,9 @@ func (c *Client) template(of Definition, twin bool) (*ateapi.ActorTemplate, erro
 	// variables.
 	for _, variable := range []string{"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "PIP_CERT"} {
 		env = append(env, &ateapi.EnvVar{Name: variable, Value: trustFile})
+	}
+	if c.settings.Computer != "" {
+		env = append(env, &ateapi.EnvVar{Name: "AVIARY_COMPUTER", Value: c.settings.Computer})
 	}
 	if twin {
 		env = append(env, &ateapi.EnvVar{Name: "AVIARY_TWIN", Value: "1"})

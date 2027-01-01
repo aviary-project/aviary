@@ -552,6 +552,27 @@ func TestCreate(t *testing.T) {
 	}
 }
 
+// The runner learns where the ports of a person's computer are, if the installation is on one.
+func TestComputer(t *testing.T) {
+	c, _ := served(t)
+	for computer, want := range map[string][]string{"": nil, "host.example.com:15443": {"host.example.com:15443"}} {
+		c.settings.Computer = computer
+		template, err := c.template(opencode, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var told []string
+		for _, variable := range template.GetContainers()[0].GetEnv() {
+			if variable.GetName() == "AVIARY_COMPUTER" {
+				told = append(told, variable.GetValue())
+			}
+		}
+		if !slices.Equal(told, want) {
+			t.Errorf("with the computer at %q, the runner is told %q", computer, told)
+		}
+	}
+}
+
 // Template returns the name of the template that new sandboxes have which are defined so,
 // or none if there can be none.
 func (c *Client) Template(of Definition) string {
