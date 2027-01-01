@@ -360,7 +360,8 @@ func downloaded(t *testing.T, address string) string {
 func longTurn(t *testing.T) {
 	c := talk(t, agentOf(t, harnesses[0]))
 	c.run("say ready")
-	task := c.send("chain 40 say done")
+	// The turn does not end before it was watched with more than a page of items.
+	task := c.send("chain 40 run until test -e watched; do sleep 0.2; done; echo done")
 	read := func(query string, after int) v1.ItemPage {
 		t.Helper()
 		path := "/v1/sessions/" + c.session + "/turns/" + string(task.ID) + "/items?" + query
@@ -405,7 +406,9 @@ func longTurn(t *testing.T) {
 		}
 		ended = current.Status.State.Terminal()
 		if round(); !ended && len(items) > 32 {
-			watched++
+			if watched++; watched == 2 {
+				execute(t, c.session, false, "touch", "watched")
+			}
 		}
 	}
 	if watched < 2 {
@@ -521,30 +524,24 @@ func background(t *testing.T, harness string) {
 	c, shell := talk(t, agent), talk(t, agent)
 	last := followCommand(t, shell, "")
 	if goesOn {
-		eventually(t, soon, "the agent did not go on after its command", func() bool { return wentOn(t, shell.session, last) })
+		eventually(t, patience, "the agent did not go on after its command", func() bool { return wentOn(t, shell.session, last) })
 	}
 
 	word := unique("child")
 	children := twoSubagents(t, c, word)
 	words := unique("talk") + strings.Repeat(" word", 12)
-	task := c.send("drawl " + words)
-	eventually(t, patience, "the next turn did not begin to answer", func() bool {
-		began, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task.ID})
-		return err == nil && len(began.Artifacts) > 0
-	})
+	task := c.begin("drawl " + words)
 	stopFirst(t, c, children)
 	if next := c.end(task.ID); next.State != "completed" || strings.Join(strings.Fields(next.said()), " ") != words {
 		t.Fatalf("the turn during which a subagent was stopped: %+v", next)
 	}
 	finishSecond(t, c, children, word)
 	if goesOn {
-		eventually(t, soon, "the agent did not go on after its subagent", func() bool { return wentOn(t, c.session, string(task.ID)) })
+		eventually(t, patience, "the agent did not go on after its subagent", func() bool { return wentOn(t, c.session, string(task.ID)) })
 	}
 
 	for _, idle := range []*conversation{c, shell} {
-		eventually(t, 2*time.Minute, "a sandbox stayed awake after its work ended", func() bool {
-			return sessionOf(t, idle.session).Sandbox == "asleep"
-		})
+		asleep(t, idle.session)
 		if session := sessionOf(t, idle.session); session.Background != nil {
 			t.Errorf("work goes on in a session that sleeps: %+v", session.Background)
 		}
@@ -664,7 +661,7 @@ func finishSecond(t *testing.T, c *conversation, children []v1.Work, word string
 	_, read := toldBy(t, c.session, children[1], 0)
 	// The command of the first goes on by itself if it had run for long when that was stopped.
 	execute(t, c.session, false, "touch", "ready", "never")
-	eventually(t, soon, "the second subagent did not end", func() bool {
+	eventually(t, patience, "the second subagent did not end", func() bool {
 		ended := subagentsOf(t, c.session, true)
 		return len(ended) == 2 && ended[0].ID == children[1].ID && ended[0].StopReason == "end_turn"
 	})
@@ -680,9 +677,7 @@ func sleeps(t *testing.T, harness string) {
 	c := talk(t, agentOf(t, harness))
 	said := "say " + unique("before")
 	c.run(said)
-	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
-		return sessionOf(t, c.session).Sandbox == "asleep"
-	})
+	asleep(t, c.session)
 	if recalled := c.run("recall"); !strings.Contains(recalled.said(), said) {
 		t.Errorf("the session did not recall its turn before it slept: said %q", recalled.said())
 	}
@@ -701,9 +696,7 @@ func stored(t *testing.T) {
 	c := talk(t, agentOf(t, harnesses[0]))
 	content := unique("content")
 	c.run("run printf " + content + " > note.txt")
-	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
-		return sessionOf(t, c.session).Sandbox == "asleep"
-	})
+	asleep(t, c.session)
 	// The detachDelay of values.yaml, and what it takes to delete the snapshot.
 	time.Sleep(15 * time.Second)
 	read := c.run("run cat note.txt")
@@ -725,7 +718,7 @@ func resized(t *testing.T) {
 	runs := func(command, memory string) turn {
 		t.Helper()
 		task := c.send("run until test -e seen; do sleep 0.2; done; rm seen; " + command)
-		eventually(t, patience, "no awake sandbox takes "+memory+" bytes", func() bool {
+		task = c.until(task.ID, "has no awake sandbox that takes "+memory+" bytes", func(*a2a.Task) bool {
 			_, taken, _ := strings.Cut(metrics(t, "state-metrics"), `aviary_awake_sandbox_memory_bytes{agent="`+path.Base(agent)+`",sandbox="`+name+`",space="default",`)
 			_, bytes, _ := strings.Cut(taken, "} ")
 			return strings.HasPrefix(bytes, memory+"\n")
@@ -733,16 +726,10 @@ func resized(t *testing.T) {
 		execute(t, c.session, false, "touch", "seen")
 		return c.end(task.ID)
 	}
-	asleep := func() {
-		t.Helper()
-		eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
-			return sessionOf(t, c.session).Sandbox == "asleep"
-		})
-	}
 	content := unique("content")
 	written := "printf " + content + " > note.txt"
 	runs(written, "1.073741824e+09")
-	asleep()
+	asleep(t, c.session)
 	redefine(t, name, sandboxOf(image, "2Gi"))
 	if recalled := c.run("recall"); !strings.Contains(recalled.said(), written) {
 		t.Errorf("the session did not recall its turn before it got another size: said %q", recalled.said())
@@ -754,7 +741,7 @@ func resized(t *testing.T) {
 	// A sandbox whose snapshot takes more than 30 seconds to store wakes as it was, and has
 	// its new size the next time.
 	if made.Current.Resources.Limits.Memory != "2Gi" {
-		asleep()
+		asleep(t, c.session)
 		time.Sleep(2 * time.Minute)
 		c.run("say awake")
 	}
@@ -1005,14 +992,13 @@ func agentCalls(t *testing.T, harness string) {
 	callee := agentOf(t, harnesses[0])
 	c := talk(t, agentOf(t, harness, func(a *v1.Agent) { a.A2UI = true }))
 	c.run("say hello")
-	task := c.tell(showing(call + callee)).ID
 	// Two harnesses start during the turn, one after the other: that of the agent, and that
 	// of the agent that it calls.
 	var made v1.Calls
-	eventually(t, patience, "the agent did not call the other one", func() bool {
+	task := c.until(c.tell(showing(call+callee)).ID, "did not call the other agent", func(*a2a.Task) bool {
 		return request(t, "GET", "/v1/sessions/"+c.session+"/calls", "", &made) == http.StatusOK && len(made.Calls) > 0
 	})
-	calling := c.end(task)
+	calling := c.end(task.ID)
 	if said := calling.said(); !strings.Contains(said, "status 200") || !strings.Contains(said, "pong") {
 		t.Errorf("a call of another agent: said %q, want status 200 and the other agent's answer", said)
 	}
@@ -1058,11 +1044,7 @@ func onlyCalls(t *testing.T) {
 // A turn that is cancelled stops, and the session takes its next message.
 func cancel(t *testing.T) {
 	c := talk(t, agentOf(t, harnesses[0]))
-	task := c.send("drawl " + strings.Repeat("word ", 200))
-	eventually(t, patience, "the turn did not begin to say something", func() bool {
-		read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task.ID})
-		return err == nil && len(read.Artifacts) > 0
-	})
+	task := c.begin("drawl " + strings.Repeat("word ", 200))
 	cancelled, err := c.remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: task.ID})
 	if err != nil || cancelled.Status.State != a2a.TaskStateCanceled {
 		t.Fatalf("cancel: %v, %v", cancelled, err)
@@ -1089,10 +1071,8 @@ func keepsProvider(t *testing.T) {
 	agent := agentOf(t, harnesses[0])
 	c := talk(t, agent)
 	// The model is asked again once the command has ended.
-	task := c.send("run sleep 5 && echo done")
-	eventually(t, patience, "the turn did not run its command", func() bool {
-		read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task.ID})
-		return err == nil && turnOf(t, read).tools() != ""
+	task := c.until(c.send("run sleep 5 && echo done").ID, "did not run its command", func(read *a2a.Task) bool {
+		return turnOf(t, read).tools() != ""
 	})
 	// The model server refuses the key of the new provider.
 	change(t, agent, func(a *v1.Agent) { a.Provider = provider(t, a.Space, "a wrong key") })
@@ -1123,12 +1103,9 @@ func ended(t *testing.T) {
 // follows.
 func resubscribes(t *testing.T) {
 	c := talk(t, agentOf(t, harnesses[0]))
-	words := strings.Repeat("word ", 20)
-	task := c.send("drawl " + words)
-	eventually(t, patience, "the turn did not begin to say something", func() bool {
-		read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task.ID})
-		return err == nil && len(read.Artifacts) > 0
-	})
+	// 20 seconds, of which a slow machine takes a few until the client follows the turn.
+	words := strings.Repeat("word ", 40)
+	task := c.begin("drawl " + words)
 	var said strings.Builder
 	var last a2a.TaskState
 	for event, err := range c.remote.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: task.ID}) {
@@ -1262,9 +1239,7 @@ func terminal(t *testing.T) {
 		}
 	}
 	inTerminal()
-	eventually(t, 2*time.Minute, "the sandbox did not sleep after the command", func() bool {
-		return sessionOf(t, c.session).Sandbox == "asleep"
-	})
+	asleep(t, c.session)
 	inTerminal()
 	reach := `node -e "fetch(process.argv[1]).then(r => console.log('status', r.status), () => console.log('failed'))" ` +
 		"http://" + mockHost + "/healthz"
@@ -1362,8 +1337,7 @@ func workspace(t *testing.T) {
 	if output, status := execute(t, c.session, false, "sh", "-c", made); output != "made\n" {
 		t.Fatalf("the command that makes the files printed %q and ended with %s", output, status)
 	}
-	asleep := func() bool { return sessionOf(t, c.session).Sandbox == "asleep" }
-	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", asleep)
+	asleep(t, c.session)
 
 	// A listing wakes the sandbox, whose runner answers: its directories first, and
 	// each kind by name. A link is as what it names in the workspace, or a link.
@@ -1599,9 +1573,7 @@ func spacesFollowDeclarations(t *testing.T) {
 	if status := request(t, "PUT", "/v1"+agentPath(name, "by-hand"), `{"sandbox": "`+harnesses[0]+`", "provider": "mock", "model": "mock"}`, nil); status != http.StatusCreated {
 		t.Errorf("PUT of an agent by hand: status %d, want 201", status)
 	}
-	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
-		return sessionOf(t, c.session).Sandbox == "asleep"
-	})
+	asleep(t, c.session)
 	if recalled := c.run("recall"); !strings.Contains(recalled.said(), said) {
 		t.Errorf("the session of the space did not recall its turn before it slept: said %q", recalled.said())
 	}
@@ -1721,14 +1693,10 @@ func itemsOf(t *testing.T, of turn, kind string) []map[string]any {
 // the turn's task once the turn waits and its sandbox sleeps.
 func (c *conversation) waitsOn(message *a2a.Message) *a2a.Task {
 	c.t.Helper()
-	asked := c.tell(message)
-	eventually(c.t, patience, "the agent did not wait on its surface", func() bool {
-		read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: asked.ID})
-		return err == nil && read.Status.State == a2a.TaskStateInputRequired
+	asked := c.until(c.tell(message).ID, "did not wait on its surface", func(read *a2a.Task) bool {
+		return read.Status.State == a2a.TaskStateInputRequired
 	})
-	eventually(c.t, 2*time.Minute, "the sandbox of the turn that waits did not sleep", func() bool {
-		return sessionOf(c.t, c.session).Sandbox == "asleep"
-	})
+	asleep(c.t, c.session)
 	return asked
 }
 

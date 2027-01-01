@@ -19,8 +19,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -42,8 +44,9 @@ const (
 	system = "aviary-system"
 	// patience is how long a test waits for a turn to end, which includes
 	// starting the sandbox for the first turn of a session, and the slowest
-	// drawl of the tests.
-	patience = 3 * time.Minute
+	// drawl of the tests. On GitHub's machines the sandboxes of the parallel
+	// tests starve, and a turn that takes seconds elsewhere takes up to 140.
+	patience = 5 * time.Minute
 	// soon is how long a test waits for what should follow at once.
 	soon = 30 * time.Second
 )
@@ -174,6 +177,15 @@ func follow(t *testing.T, path string) <-chan event {
 		}
 	}()
 	return told
+}
+
+// asleep waits for the sandbox of the session to sleep. The Supervisors look for idle
+// sandboxes once a minute, and one that was not idle for long enough waits for the next look.
+func asleep(t *testing.T, session string) {
+	t.Helper()
+	eventually(t, patience, "the sandbox of the idle session did not sleep", func() bool {
+		return sessionOf(t, session).Sandbox == "asleep"
+	})
 }
 
 // toldOf waits for an event of the name, of the stream, whose data has the
@@ -496,6 +508,8 @@ type conversation struct {
 	agent   string
 	remote  *a2aclient.Client
 	session string
+	// told holds the messages that began turns, by their tasks.
+	told map[a2a.TaskID]*a2a.Message
 }
 
 // talk returns a conversation with the agent. The session ends when the test
@@ -507,7 +521,7 @@ func talk(t *testing.T, agent string) *conversation {
 // talkAs returns a conversation with the agent as talk does, of the caller
 // with the token.
 func talkAs(t *testing.T, token, agent string) *conversation {
-	c := &conversation{t: t, agent: agent, remote: remoteAs(t, token, agent)}
+	c := &conversation{t: t, agent: agent, remote: remoteAs(t, token, agent), told: map[a2a.TaskID]*a2a.Message{}}
 	t.Cleanup(func() {
 		if c.session != "" {
 			requestAs(t, token, "DELETE", "/v1/sessions/"+c.session, "", nil)
@@ -537,6 +551,9 @@ func (c *conversation) tell(message *a2a.Message) *a2a.Task {
 		c.t.Fatalf("send %v returned %T, want a task", message.Parts, result)
 	}
 	c.session = task.ContextID
+	if message.TaskID == "" {
+		c.told[task.ID] = message
+	}
 	return task
 }
 
@@ -580,23 +597,72 @@ func (c *conversation) listed() []v1.Turn {
 	return listed.Turns
 }
 
+// over reports whether the turn has ended.
+func (r turn) over() bool {
+	return slices.Contains([]string{"completed", "failed", "cancelled", "expired"}, r.State)
+}
+
+// unserved reports whether the turn failed from a defect of OpenCode 1.x before its agent did
+// anything: now and then a request of its ACP side to its own server fails, and it tells no
+// more than the part of it that failed. Nothing of Aviary's is wrong then, and a person sends
+// the message again.
+func (r turn) unserved() bool {
+	return r.State == "failed" && len(r.Items) == 0 && r.Failure["message"] == "Internal error: OpenCode service failure" &&
+		reflect.DeepEqual(r.Failure["data"], map[string]any{"service": "session"})
+}
+
+// until waits for holds to be true of the task while its turn goes on, and returns the task as
+// it is then. A turn that was unserved has its message sent again, once, and the task is that
+// of the turn which takes its place.
+func (c *conversation) until(task a2a.TaskID, what string, holds func(*a2a.Task) bool) *a2a.Task {
+	c.t.Helper()
+	var read *a2a.Task
+	eventually(c.t, patience, "the turn "+string(task)+" "+what, func() bool {
+		var err error
+		if read, err = c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task}); err != nil {
+			c.t.Fatalf("get task %s: %v", task, err)
+		}
+		of := turnOf(c.t, read)
+		if message := c.told[task]; message != nil && of.unserved() {
+			c.t.Logf("sending the message of the turn %s again, which ended as %s %v", task, of.State, of.Failure)
+			task = c.again(of, message)
+			return false
+		}
+		if !holds(read) && of.over() {
+			c.t.Fatalf("the turn %s %s: it ended as %s %v", task, what, of.State, of.Failure)
+		}
+		return holds(read)
+	})
+	return read
+}
+
+// again sends the message of the failed turn again, in place of that turn if the agent can go
+// back to before it, as the app does.
+func (c *conversation) again(failed turn, message *a2a.Message) a2a.TaskID {
+	c.t.Helper()
+	sent := a2a.NewMessage(message.Role, message.Parts...)
+	sent.ReferenceTasks, sent.Metadata = message.ReferenceTasks, map[string]any{}
+	maps.Copy(sent.Metadata, message.Metadata)
+	delete(sent.Metadata, editing)
+	turns := c.listed()
+	if slices.ContainsFunc(turns, func(t v1.Turn) bool { return t.ID == failed.ID && t.Replaceable }) {
+		sent.Metadata[editing] = map[string]any{"replaces": failed.ID, "latest": turns[0].ID}
+	}
+	task := c.tell(sent).ID
+	delete(c.told, task)
+	return task
+}
+
 // end waits for the turn of the task to end, and returns it.
 func (c *conversation) end(task a2a.TaskID) turn {
 	c.t.Helper()
-	var ended turn
-	eventually(c.t, patience, "the turn "+string(task)+" did not end", func() bool {
-		read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task})
-		if err != nil {
-			c.t.Fatalf("get task %s: %v", task, err)
-		}
-		ended = turnOf(c.t, read)
-		switch ended.State {
-		case "completed", "failed", "cancelled", "expired":
-			return true
-		}
-		return false
-	})
-	return ended
+	return turnOf(c.t, c.until(task, "did not end", func(read *a2a.Task) bool { return turnOf(c.t, read).over() }))
+}
+
+// begin sends the message, and returns its task once the agent has begun to answer.
+func (c *conversation) begin(text string) *a2a.Task {
+	c.t.Helper()
+	return c.until(c.send(text).ID, "did not begin to say something", func(read *a2a.Task) bool { return len(read.Artifacts) > 0 })
 }
 
 // run sends the message, waits for its turn to end, and returns the turn,
