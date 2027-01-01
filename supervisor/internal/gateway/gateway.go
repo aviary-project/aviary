@@ -38,6 +38,7 @@ import (
 	"aviary/supervisor/internal/credentials"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/secret"
+	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 )
 
@@ -120,7 +121,8 @@ func parse(address string) (asked, error) {
 // gives a value only to the sandbox of a session with a running turn, only a
 // value of the model provider that the harness was set up with or of an MCP
 // server on in the session, and only while that provider's or server's URL is
-// at the endpoint of the request.
+// at the endpoint of the request. A user's token also has to be for an endpoint
+// that the installation still sends them to.
 type Service struct {
 	credprovider.UnimplementedCredentialProviderServer
 	extprocv3.UnimplementedExternalProcessorServer
@@ -139,6 +141,8 @@ type Sources struct {
 	Tokens Tokens
 	// Values opens the values of the providers and the servers.
 	Values *credentials.Opener
+	// Rules tell which endpoints can get the users' tokens.
+	Rules spaces.Rules
 }
 
 // Tokens reads sealed credentials for endpoints using store.AuthUserToken.
@@ -152,11 +156,15 @@ func New(st *store.Store, localhost string, sources Sources) *Service {
 	return &Service{store: st, localhost: localhost, Sources: sources}
 }
 
-// sealedToken returns the session owner's token, or the reason for which a
-// request cannot carry it.
-func (s *Service) sealedToken(ctx context.Context, origin store.Origin) ([]byte, error) {
+// sealedToken returns the session owner's token for the endpoint at the URL, or
+// the reason for which a request cannot carry it. The installation may have
+// removed the endpoint's host since the endpoint was registered.
+func (s *Service) sealedToken(ctx context.Context, origin store.Origin, address string) ([]byte, error) {
 	if origin.Identity == (store.Identity{}) || s.Tokens == nil {
 		return nil, status.Error(codes.PermissionDenied, "the endpoint takes the token of a person who signed in, and the turn has no such sender: a key is not passed on")
+	}
+	if err := s.Rules.UserTokens(address); err != nil {
+		return nil, status.Error(codes.PermissionDenied, err.Error())
 	}
 	sealed, found, err := s.Tokens.Token(ctx, origin.Owner)
 	switch {
@@ -168,9 +176,10 @@ func (s *Service) sealedToken(ctx context.Context, origin store.Origin) ([]byte,
 	return sealed, nil
 }
 
-// userToken opens the session owner's token for an authorized request.
-func (s *Service) userToken(ctx context.Context, origin store.Origin) (string, error) {
-	sealed, err := s.sealedToken(ctx, origin)
+// userToken opens the session owner's token for an authorized request to the
+// endpoint at the URL.
+func (s *Service) userToken(ctx context.Context, origin store.Origin, address string) (string, error) {
+	sealed, err := s.sealedToken(ctx, origin, address)
 	if err != nil {
 		return "", err
 	}
@@ -250,7 +259,7 @@ func (s *Service) fetchSecret(ctx context.Context, request *credprovider.FetchSe
 		return nil, err
 	}
 	if what.header == "" && provider.Auth == store.AuthUserToken {
-		token, err := s.userToken(ctx, origin)
+		token, err := s.userToken(ctx, origin, provider.URL)
 		if status.Code(err) == codes.PermissionDenied {
 			// The gateway answers what is refused here with a text of its own.
 			// Process, which it asks next, refuses the request with the reason.
@@ -353,7 +362,7 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID uuid.UUID
 		log.InfoContext(ctx, "value put into a request of a sandbox", "mcp_server", server.Name, "header", header.Name)
 	}
 	if server.Auth == store.AuthUserToken {
-		token, err := s.userToken(ctx, origin)
+		token, err := s.userToken(ctx, origin, server.URL)
 		if err != nil {
 			return nil, err
 		}

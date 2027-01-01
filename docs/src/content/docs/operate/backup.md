@@ -1,27 +1,31 @@
 ---
 title: Backup and restore
-description: What to back up so that agents, conversations and files come back, and how to restore it.
+description: Save the data and the keys of an installation together, and restore them in the same or in a new cluster.
 ---
 
-A backup has three parts:
+A backup has three parts that must match: the database, the object storage and
+the keys.
 
-| Part | The chart's | Your own |
+## What to back up
+
+| Part | Your own | The chart's |
 | --- | --- | --- |
-| [Database](./storage.md#the-database) | The volume of the claim `data-aviary-postgres-0` | `database.external` |
-| [Object storage](./storage.md#snapshots) | The volume of the claim `aviary-store` | `objectStorage.location`, and `objectStorage.files.location` if set |
-| Keys | The Secrets `aviary-encryption` and `aviary-master-key`, and `egress-mitm-ca-pool` in `ate-system` | `encryption.secret` and `auth.masterKey.secret`, but the same `egress-mitm-ca-pool` |
+| [Database](./storage.md#database) | The database in `database.external` | The volume of the claim `data-aviary-postgres-0` |
+| [Object storage](./storage.md#object-storage) | `objectStorage.location`, and `objectStorage.files.location` if set | The volume of the claim `aviary-store` |
+| Keys | The Secrets in `encryption.secret` and `auth.masterKey.secret` | The Secrets `aviary-encryption` and `aviary-master-key` |
+| Certificate authority that sandboxes trust | The Secret `egress-mitm-ca-pool` in `ate-system` | The same |
 
-**The database and the object storage must be of the same moment.** A session
-cannot go on without the snapshot that its record names.
+:::caution
+The database and the object storage must be from the same moment. A session
+cannot continue without the snapshot that its record names.
+:::
 
-Keep what you applied to the cluster yourself as well: the Secrets that the values
-name, and the resources that [declare spaces](./spaces.md) with their Secrets.
+Also keep what you applied to the cluster yourself: the Secrets that your values
+name, and the resources that [declare spaces](./gitops.md) with their Secrets.
 
 ## Back up
 
-Save the chart's version and values, which Helm forgets with the release, and the
-keys with their namespaces. The keys open the secrets in the database, so keep them
-apart from it:
+First save the chart's version and values, and the keys with their namespaces:
 
 ```bash
 helm get metadata aviary --namespace aviary-system > release.txt
@@ -35,15 +39,43 @@ helm get values aviary --namespace aviary-system --output yaml > values.yaml
 } | grep -vE '^ +(creationTimestamp|resourceVersion|uid):' > keys.yaml
 ```
 
-[Uninstall](./installation.md#remove-aviary) the chart. This first stores every
-sandbox, and keeps the volumes and the Secrets:
+If your values name other Secrets for the keys, save those instead. Keep
+`keys.yaml` apart from the database, because it decrypts the secrets there. Save
+all three files again after an upgrade, and after you change a value or a key.
 
-```bash
-helm uninstall aviary --namespace aviary-system --cascade foreground --wait
-```
+### Your own database and bucket
 
-Now nothing changes any more. Copy a database and a bucket of your own with their
-tools, and the chart's volumes with volume snapshots, or into files:
+Turn on point-in-time recovery for both. Aviary keeps running, but the backup
+lacks what awake sandboxes did since they last slept. Try a restore before you
+rely on it.
+
+If one of the two has no point-in-time recovery, use the steps below.
+
+### The chart's volumes
+
+Aviary is down during these steps, so that nothing changes between the copies.
+
+1. [Uninstall](./uninstall.md) the chart. This first stores every sandbox, and
+   keeps the volumes and the Secrets:
+
+   ```bash
+   helm uninstall aviary --namespace aviary-system --cascade foreground --wait
+   ```
+
+2. Take a volume snapshot of each claim, or
+   [copy the volumes](#copy-the-volumes). Copy your own database or bucket with
+   its own tools.
+3. When the copies are complete, install the version in `release.txt` again. The
+   sessions continue where they stopped:
+
+   ```bash
+   helm upgrade --install aviary oci://ghcr.io/aviary-project/charts/aviary --version <version> \
+     --namespace aviary-system --create-namespace --values values.yaml --wait --timeout 10m
+   ```
+
+### Copy the volumes
+
+While Aviary is uninstalled, this copies both volumes into files:
 
 ```bash
 copy() {
@@ -69,59 +101,70 @@ copy data-aviary-postgres-0 'tar -cf - -C /data .' > database.tar &&
   tar -tf database.tar > /dev/null && tar -tf store.tar > /dev/null && echo complete
 ```
 
-Once it has said `complete`, install the same version again. The sessions go on
-where they were:
-
-```bash
-helm upgrade --install aviary oci://ghcr.io/aviary-project/charts/aviary --version <version> \
-  --namespace aviary-system --create-namespace --values values.yaml --wait --timeout 10m
-```
-
-Aviary can go on during the backup if both are copied at one moment, such as by a
-group snapshot of the volumes, or by point-in-time recovery of your own database and
-bucket. What awake sandboxes did since they last slept is then missing.
+Continue only after this prints `complete`.
 
 ## Restore
 
-In a new cluster:
+Agents, conversations and files return to the state of the backup. Everything
+later is lost.
 
-- Make the Secrets that the values name, and change the values that belong to the
-  cluster, such as `substrate.kubernetesIssuer`.
-- If you use a volume of the chart's, install the version of the backup, which makes it.
-  A database of your own must still be empty then.
-- At the end, also apply the [app](./installation.md#the-app) and the resources that
-  [declare spaces](./spaces.md).
+:::caution
+Two installations must not use the same database or bucket. Before you restore
+in a new cluster, make sure that the original installation no longer runs.
+:::
 
-Uninstall the chart, as for a backup. If the Supervisors do not run, that waits for
-them in vain: remove it [by hand](./installation.md#remove-aviary), and delete the
-workers' pods with `--force`, since nothing has to be stored.
+1. In the same cluster, uninstall the chart as above. If no Supervisor runs,
+   this cannot finish. Then
+   [remove the chart by hand](./uninstall.md#without-helm), and delete the pods
+   of the workers with `--force`, since nothing has to be stored.
 
-Nodes remember the latest snapshot of each session that they ran, and refuse an
-earlier one. Have them forget all:
+   Also clear the nodes. They remember the latest snapshot of each session, and
+   refuse an earlier one:
 
-```bash
-for node in $(kubectl get nodes --output name); do
-  kubectl --namespace aviary-system debug "$node" --image docker.io/library/busybox:1.37 \
-    --profile sysadmin -- rm -rf /host/var/lib/ate /host/var/lib/atelet
-done
-kubectl --namespace aviary-system wait pods --selector app.kubernetes.io/managed-by=kubectl-debug \
-  --for jsonpath='{.status.phase}'=Succeeded --timeout 5m
-kubectl --namespace aviary-system delete pods --selector app.kubernetes.io/managed-by=kubectl-debug
-```
+   ```bash
+   for node in $(kubectl get nodes --output name); do
+     kubectl --namespace ate-system debug "$node" --image docker.io/library/busybox:1.37 \
+       --profile sysadmin -- rm -rf /host/var/lib/ate /host/var/lib/atelet
+   done
+   kubectl --namespace ate-system wait pods --selector app.kubernetes.io/managed-by=kubectl-debug \
+     --for jsonpath='{.status.phase}'=Succeeded --timeout 5m
+   kubectl --namespace ate-system delete pods --selector app.kubernetes.io/managed-by=kubectl-debug
+   ```
 
-Put back all three parts. **Two installations must not use the same database or
-bucket.** A bucket of your own has to be at the same location as before, since the
-records name it. For volumes in files, with `copy` from above:
+2. Restore the namespaces and the keys:
+
+   ```bash
+   kubectl apply --server-side --force-conflicts --filename keys.yaml
+   ```
+
+3. In a new cluster, create the Secrets that your values name. Change the values
+   that depend on the cluster, such as `substrate.kubernetesIssuer`.
+4. If you use one of the chart's volumes,
+   [restore it](#restore-the-charts-volumes) now, before your own database or
+   bucket.
+5. Restore your own database and bucket to the same moment, with their own
+   tools. The bucket must have the same location as before, because the records
+   name it.
+6. If the values set `sandbox.retentionSeconds`, raise it. Otherwise, sessions
+   without a message for that long end at once, and their files are deleted.
+7. Install the version of the backup with its values, as
+   [above](#the-charts-volumes).
+8. In a new cluster, apply the [app](./installation.md#install-the-app) and all
+   resources that [declare spaces](./gitops.md). Once a `Space` exists, Aviary
+   deletes what its missing resources declared before, except agents.
+
+### Restore the chart's volumes
+
+In a new cluster, create the claims first: install the version of the backup,
+and uninstall it again. Your own database, if you use one, must still be empty
+at that time.
+
+Then put back the files, with `copy` from [above](#copy-the-volumes):
 
 ```bash
 copy data-aviary-postgres-0 'find /data -mindepth 1 -delete; tar -xpf - -C /data' < database.tar
 copy aviary-store 'find /data -mindepth 1 -delete; tar -xpf - -C /data' < store.tar
-kubectl apply --server-side --force-conflicts --filename keys.yaml
 ```
 
-From volume snapshots, make the claims again under their names, and add
-`--take-ownership` to the installation.
-
-Install the version of the backup with its values. If `sandbox.retentionSeconds` is
-set, raise it for this: sessions that have had no message for that long end at once.
-Agents, conversations and files are then as they were, and what came later is gone.
+If you took volume snapshots, create the claims from them instead, under the
+same names. Then add `--take-ownership` to the installation.

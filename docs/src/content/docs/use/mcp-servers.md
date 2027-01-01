@@ -1,64 +1,53 @@
 ---
 title: MCP servers
-description: Give agents tools from MCP servers, at a URL or as a command that runs in the sandbox.
+description: Give agents tools from MCP servers, at a URL or as a command in the sandbox.
 ---
 
-An agent uses the tools of the
-[MCP servers](https://modelcontextprotocol.io) that it names. A server is
-one of two kinds:
+[MCP servers](https://modelcontextprotocol.io) give agents tools, such as a search or
+access to an issue tracker. A server runs at a URL, or as a command in the agent's
+sandbox. Add servers in the app, under **Connections**, or with the
+[`aviary` command](./command-line.md).
 
-- **At a URL**, over Streamable HTTP. The egress gateway adds the server's
-  headers to its requests, so the sandbox never holds their values. SSE is
-  not supported.
-- **A command** that the harness runs in the sandbox over stdio, such as
-  `npx -y @modelcontextprotocol/server-filesystem` or `uvx mcp-server-time`.
-  The harness images include `npx` and `uvx`.
-
-Over the API, see [MCP servers](../reference/api/registry.md#mcp-servers) in
-the API reference, which also lists every field. In a
-[declared space](../operate/spaces.md#declaring-a-space), an
-[`MCPServer`](../reference/resources.md#mcpserver) resource declares one.
-
-## A server at a URL
+## Add a server at a URL
 
 ```bash
-aviary mcp create search --url https://mcp.example.com/mcp --header-file authorization=./token \
-  --header x-region=eu
+aviary mcp create search --url https://mcp.example.com/mcp --header-file authorization=./token
 ```
 
-Headers work as a [model provider's](./model-providers.md#keys-and-headers-stay-out-of-sandboxes)
-do: `--header-file` for a secret, `--header` for plain text, and
-`--header-ref` for a key of a secret store. `--user-token` sends
-the token of the person who sent the turn, as a
-[provider](./model-providers.md#the-users-token-in-place-of-a-key) can.
+`--header-file` names a file with the whole value of a header. For `authorization`,
+this is usually `Bearer` and the token. Sandboxes never hold it.
 
-## A command
+The server has to support Streamable HTTP, not only SSE. For a server on your own
+computer, such as `http://localhost:8000/mcp`, first give Aviary
+[the address of the computer](./model-providers.md#use-a-model-on-your-computer).
+
+## Add a command
 
 ```bash
 aviary mcp create time --command uvx --arg mcp-server-time --env TZ=Europe/Berlin
 ```
 
-The command runs in the sandbox for as long as the harness runs. Its
-arguments and environment reach the sandbox as they are, so keep secrets
-out of them. Give the command every variable that it needs with `--env`:
-harnesses differ in what else they pass on.
+The command runs in the sandbox next to the agent. Sandboxes have `npx` and `uvx`,
+which download the server's package. Set every variable that the server needs with
+`--env`.
 
-A command that downloads its package, as `npx` and `uvx` do, needs the
-installation to [allow](../operate/egress.md#allowed-hosts) the package
-registry. A server that takes too long to start is left out of the turn.
+:::caution
+The agent can read the arguments and variables of a command. Do not put secrets in
+them.
+:::
 
-## Give an agent the server
+## Give an agent a server
+
+In the app, edit the agent and select its servers. From a terminal:
 
 ```bash
 aviary agents update helper --mcp search --mcp time
 ```
 
-`--mcp` replaces all of the agent's servers. The agent uses them from its
-next turn.
+`--mcp` replaces all servers of the agent, so name each one that it should use.
 
-An editor of the space can also turn servers on or off for a session of
-their own, over the [API](../reference/api/sessions.md#mcp-servers) or with
-[`/mcp`](./terminal-ui.md#talk-to-an-agent) in the terminal UI.
+In the app, you can also turn servers on or off for a single session, next to the
+message field.
 
 ## Delete a server
 
@@ -66,4 +55,4 @@ their own, over the [API](../reference/api/sessions.md#mcp-servers) or with
 aviary mcp delete search
 ```
 
-Agents and sessions that use the server go on without it.
+Agents continue without the server.

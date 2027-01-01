@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 336" role="img" aria-labelledby="title desc">
   <title id="title">The life of a session's sandbox</title>
-  <desc id="desc">An awake sandbox holds CPU and memory on a worker. After five minutes without a turn, or when its room is needed, it sleeps: the worker's room is freed, and a snapshot is kept on the node's disk and uploaded to object storage. After detachDelay the node's copy is freed too, and only object storage holds it. The next message wakes it from the node's copy on a worker of the same node, or from object storage on any worker with room. When the session ends, the sandbox and its snapshot are deleted, and the session's record stays.</desc>
+  <desc id="desc">An awake sandbox holds CPU and memory on a worker. After some time without a turn, or when its room is needed, it sleeps: the worker's room is freed, and a snapshot is kept on the node's disk and uploaded to object storage. After detachDelay the node's copy is freed too, and only object storage holds it. The next message wakes it from the node's copy on a worker of the same node, or from object storage on any worker with room. When the session ends, the sandbox and its snapshot are deleted, and the session's record stays.</desc>
   <style>
     svg {
       --bg: #ffffff; --frame: #d9e0ea;
@@ -99,10 +99,10 @@
   <rect class="dot on" x="688" y="142" width="11" height="11" rx="2"/>
   <text class="i" x="707" y="152">snapshot in storage</text>
   <path class="e" d="M250 94.0H343" marker-end="url(#a)"/>
-  <text class="l c" x="297.5" y="84.0">idle 5 min</text>
+  <text class="l c" x="297.5" y="84.0">idle</text>
   <text class="m c" x="297.5" y="114.0">idleSeconds</text>
   <path class="e" d="M575 94.0H668" marker-end="url(#a)"/>
-  <text class="l c" x="622.5" y="84.0">after 30 min</text>
+  <text class="l c" x="622.5" y="84.0">after a while</text>
   <text class="m c" x="622.5" y="114.0">detachDelay</text>
   <path class="e way" d="M460 164V194H170V166" marker-end="url(#w)"/>
   <rect class="chip" x="171" y="186" width="288" height="18" rx="9"/>

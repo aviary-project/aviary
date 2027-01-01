@@ -85,7 +85,7 @@ func TestCallingAnAgent(t *testing.T) {
 	_, api := serve(t, installation())
 	a := open(t, api, "team-a")
 	press(t, a, "a", "c")
-	shows(t, a, "/a2a/spaces/team-a/agents/reviewer/message:send", "A2A-Version: 1.0", "Authorization: Bearer", "a2a-sdk", "create_client")
+	shows(t, a, "/a2a/spaces/team-a/agents/reviewer/message:send", "A2A-Version: 1.0", "Authorization: Bearer", "https://aviary-project.dev/build/call-an-agent/")
 	call := a.top().(*callScreen)
 	command := call.curl()
 	_, rest, _ := strings.Cut(command, `"messageId": "`)

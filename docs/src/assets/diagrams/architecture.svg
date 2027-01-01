@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 572" role="img" aria-labelledby="title desc">
   <title id="title">The parts of Aviary</title>
-  <desc id="desc">Clients call the Supervisor over A2A and /v1. The Supervisor keeps state and history in PostgreSQL and the events of running turns in an event log, checks tokens with your identity provider, and reads secrets from the secret stores of the spaces. Over gRPC to the Agent Substrate API it creates, wakes and puts to sleep a sandbox for each session on the workers, and sends turns to the runner in the sandbox through Substrate's router over HTTP, with events coming back over SSE. The runner drives the harness over ACP on stdio. Sleeping sandboxes are kept as snapshots in S3 object storage. All traffic out of a sandbox goes through Substrate's egress gateway, which lets through only allowed hosts, asks the Supervisor over gRPC for keys and whom the traffic is for, and adds keys and headers to requests to model providers, MCP servers over Streamable HTTP, and the hosts in egress.allowedHosts.</desc>
+  <desc id="desc">Clients call the Supervisor over A2A and /v1. The Supervisor keeps state and history in PostgreSQL and the events of running turns in an event log, checks tokens with your identity provider, and reads secrets from the secret stores of the spaces. Over gRPC to the Agent Substrate API it creates, wakes and puts to sleep a sandbox for each session on the workers, and sends turns to the runner in the sandbox through Substrate's router over HTTP, with events coming back over SSE. The runner drives the harness over ACP on stdio. Sleeping sandboxes are kept as snapshots in S3 object storage. Connections out of a sandbox go through Substrate's egress gateway, which lets through only allowed hosts, asks the Supervisor over gRPC for the session and its keys, and adds keys and headers to requests to model providers, MCP servers over Streamable HTTP, and the hosts in egress.allowedHosts.</desc>
   <style>
     svg {
       --bg: #ffffff; --frame: #d9e0ea;
@@ -52,8 +52,8 @@
   <!-- Clients -->
   <text class="z" x="20" y="86">CLIENTS</text>
   <rect class="box" x="20" y="96" width="124" height="44" rx="8"/>
-  <text class="n c" x="82" y="115">aviary</text>
-  <text class="d c" x="82" y="131">CLI · terminal UI</text>
+  <text class="n c" x="82" y="115">Aviary</text>
+  <text class="d c" x="82" y="131">web app · CLI</text>
   <rect class="box" x="20" y="150" width="124" height="44" rx="8"/>
   <text class="n c" x="82" y="169">A2A clients</text>
   <text class="d c" x="82" y="185">your software</text>
@@ -73,7 +73,7 @@
   <text class="d" x="44" y="362">OpenID Connect</text>
   <rect class="box" x="32" y="378" width="146" height="44" rx="8"/>
   <text class="n" x="44" y="396">Secret stores</text>
-  <text class="d" x="44" y="412">one per space</text>
+  <text class="d" x="44" y="412">optional</text>
   <path class="e" d="M226 210H176V296" marker-end="url(#a)"/>
   <text class="l r" x="170" y="268">checks tokens,</text>
   <text class="l r" x="170" y="282">reads secrets</text>
@@ -137,16 +137,14 @@
   <text class="n c" x="733" y="279">/home</text>
 
   <!-- The egress gateway of Agent Substrate -->
-  <rect class="out back" x="456" y="332" width="200" height="48" rx="10"/>
-  <rect class="out back" x="452" y="336" width="200" height="48" rx="10"/>
   <rect class="out" x="448" y="340" width="200" height="48" rx="10"/>
   <text class="n c" x="548" y="360">Egress gateway</text>
   <text class="d c" x="548" y="376">allowed hosts only</text>
-  <path class="e way" d="M760 308V364H658" marker-end="url(#w)"/>
-  <text class="l way" x="768" y="340">all traffic out</text>
+  <path class="e way" d="M760 308V364H650" marker-end="url(#w)"/>
+  <text class="l way" x="768" y="340">connections out</text>
   <path class="e" d="M448 364H390V226" marker-end="url(#a)"/>
-  <text class="l r" x="382" y="290">gRPC: asks for keys</text>
-  <text class="l r" x="382" y="305">and whom traffic is for</text>
+  <text class="l r" x="382" y="290">gRPC: asks for the</text>
+  <text class="l r" x="382" y="305">session and its keys</text>
 
   <!-- Where the egress gateway sends on -->
   <path class="e way" d="M548 388V456" marker-end="url(#w)"/>

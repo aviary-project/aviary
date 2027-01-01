@@ -1,105 +1,101 @@
 ---
 title: Observability
-description: Where to find an installation's metrics, logs and the egress log.
+description: Connect Aviary to your own Prometheus, Grafana and log storage, and set up alerts.
 ---
 
-Use [Prometheus metrics](../reference/metrics.md) to monitor the
-installation and the Supervisor logs to investigate individual turns.
+Aviary and Agent Substrate serve Prometheus metrics, and write their logs to
+standard output.
 
 ## Metrics
 
-For Agent Substrate, scrape `/metrics` on the `prometheus` or `metrics`
-port of each component in `ate-system`.
+Scrape `/metrics` on every pod port named `metrics` or `prometheus`, in
+`aviary-system` and in `ate-system`. If your Prometheus finds pods by
+annotations, set them for port 9092 in `supervisor.podAnnotations` and
+`stateMetrics.podAnnotations`.
 
-The Grafana dashboard in `deploy/grafana/aviary.json` charts Aviary's
-metrics: what the sandboxes of each agent take of the workers, the queue,
-turns by state and reason, latencies, approvals, tokens, and the
-Supervisors' runtime. The dashboard in
-`deploy/grafana/substrate.json` charts Substrate's: its workers and their
-placement, actors and their snapshots, the store, the router and the egress
-gateway. Both can be imported into any Grafana with a Prometheus data
-source.
+Two
+[Grafana dashboards](https://github.com/aviary-project/aviary/tree/main/deploy/grafana)
+show the [metrics of Aviary](../reference/metrics.md) and of Substrate. They
+need these labels:
 
-In the local cluster, `make grafana` installs
-[Prometheus](https://prometheus.io), which scrapes Aviary and Substrate,
-[Loki](https://grafana.com/oss/loki/) with
-[Alloy](https://grafana.com/oss/alloy/), which collect the logs of their
-pods, and [Grafana](https://grafana.com) with both dashboards, at
-http://localhost:3000.
+| Dashboard | Labels |
+| --- | --- |
+| Both | `namespace` and `pod`, from the scraped pod |
+| `substrate.json` | Also `component`, from the pod's label `app`, and `job="substrate"` |
+| `aviary.json`, for its egress tables | In Loki: `app`, from the pod's label, and `container` |
 
-## Quarantine alert
+The development cluster sets them in its configurations of
+[Prometheus](https://github.com/aviary-project/aviary/blob/main/hack/kind/prometheus.yaml)
+and
+[Alloy](https://github.com/aviary-project/aviary/blob/main/hack/kind/alloy.yaml).
 
-Alert when a session is [blocked by an unconfirmed stop](./troubleshooting.md#a-session-is-quarantined).
-With [state metrics](../reference/metrics.md#state) enabled, use this
-expression for a single installation.
+## Alerts
+
+Start with these, and adjust the thresholds to your installation.
+
+### A session is quarantined
+
+Aviary could not confirm that a turn stopped, and blocks its session.
+[Troubleshooting](./troubleshooting.md#a-session-is-quarantined) shows how to
+release it:
 
 ```promql
 sum(aviary_turns{state="quarantined"}) > 0
 ```
 
-If you monitor several installations, filter by namespace.
+### Turns wait too long
 
-## Heavy use
-
-Aviary slows down a session that reports more than its
-[pace](../reference/configuration.md#output) lets through, and refuses a
-sender's messages beyond a
-[rate](../reference/configuration.md#storage-per-sender). Both are normal for
-a while, as with many large images or files. Alert when they go on:
+Most turns leave the queue at once. If they do not,
+[find out why](./troubleshooting.md#turns-stay-queued):
 
 ```promql
-min_over_time(sum(rate(aviary_output_held_seconds_total[5m]))[30m:1m]) > 0
+histogram_quantile(0.95, sum by (le) (rate(aviary_turn_queue_duration_seconds_bucket[10m]))) > 60
+```
+
+This alert stays silent if no turn leaves the queue at all. Also alert if turns
+expire there, and if no worker takes sandboxes:
+
+```promql
+sum(increase(aviary_turns_ended_total{state="expired"}[10m])) > 0
 ```
 
 ```promql
-min_over_time(sum(rate(aviary_messages_refused_total{reason="storage_rate"}[5m]))[30m:1m]) > 0
+absent(aviary_worker_cpu_cores)
 ```
 
-The metrics do not tell whose use it is. For slow sessions, the Supervisors
-log `session output held back` once a minute with the session, its sender,
-and the turn or `background`. To end it, cancel the turn or stop the
-background work.
+### A Supervisor waits for the database
 
-A new session starts with a burst of its own, and the end of a turn is not
-held back. One new session or short turn after the other is therefore not
-slowed down. What all turns report is
-`sum(rate(aviary_turn_generated_bytes_sum[5m]))`.
+On average, more than one of its requests waits for a
+[database connection](./capacity.md#supervisors):
 
-## The egress log
-
-Substrate's egress gateway logs every connection and request that leaves a
-sandbox, and the Supervisors log the requests of people's commands: see
-[The log](./egress.md#the-log). The Aviary dashboard shows both in tables,
-from a Loki data source whose lines carry the pod's `app` label and the
-`container` name, as Alloy labels them in the local cluster.
-
-## The audit log
-
-The database keeps who changed a space or what it holds, such as its members
-and agents, from what to what, and who stopped, ended or deleted someone
-else's session or answered in it. The space's owners read it, and
-administrators that of every space, in the app, over the
-[API](../reference/api/registry.md#audit-log) or with the command:
-
-```bash
-aviary --space team-a audit --search reviewer
+```promql
+rate(aviary_database_wait_seconds_total[5m]) > 1
 ```
-
-An entry is deleted after 365 days: set
-[`audit.retentionDays`](../reference/configuration.md#audit-log) to change
-that. To keep the entries elsewhere, collect the Supervisors' log lines whose
-`msg` is `audit`. Each has an entry, with who did it as in the lines of
-[requests](./sign-in.md#logs), and `…` in place of a field of more than 4 KiB.
 
 ## Logs
 
-The Supervisors log JSON lines on their standard output: failed turns and
-why, sandboxes that sleep, are lost or are deleted, the values that they
-give the egress gateway, and the commands that people run in sandboxes, with
-their requests.
+Collect the logs of `aviary-system`, `ate-system` and `aviary-runtime`. To
+follow what happened in a session, search all of them for its ID. Two of them
+show who did what, as [JSON lines](../reference/logs.md):
 
-## The cluster
+- **The Supervisors** log requests to the API, refused credentials, and the
+  commands that people run in sandboxes.
+- **The egress gateway** logs every connection and request that leaves a sandbox
+  through it.
 
-In the local cluster, `make headlamp` installs
-[Headlamp](https://headlamp.dev), a web UI for the cluster's resources, logs
-and events, at http://localhost:4466.
+Restrict who can read these logs. They name people, and the addresses that their
+agents open.
+
+## Audit log
+
+The audit log records who changed a space or what it holds, with the old and the
+new values, and what people did in the sessions of others:
+
+```bash
+aviary --space team-a audit --search helper
+```
+
+The database keeps an entry for
+[`audit.retentionDays`](../reference/configuration.md#audit-log). To keep
+entries longer, collect the lines of the Supervisors that contain
+`"msg":"audit"`.

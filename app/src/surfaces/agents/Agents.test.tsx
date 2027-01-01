@@ -250,6 +250,7 @@ test("shows an agent: how much it is used, what runs it, and how to call it over
   }
   await user.click(within(curl).getByRole("radio", { name: "Python" }));
   expect(curl.textContent).toContain(`create_client("${address}", config)`);
+  expect(curl.textContent).toContain('startswith("http://example.invalid/")');
 
   // A chat begins with the agent that the person came from.
   await user.click(within(agent).getByRole("link", { name: "New chat" }));

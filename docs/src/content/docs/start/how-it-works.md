@@ -1,51 +1,35 @@
 ---
 title: How it works
-description: The parts of Aviary, and the path of a message from a client to its session's sandbox and back.
+description: The parts of Aviary, and the path of a message to an agent's sandbox and back.
 ---
 
-Aviary runs each conversation in its own sandbox. Your application talks
-to the Supervisor over A2A and uses `/v1` to manage agents and sessions.
+Aviary runs in a Kubernetes cluster. A small one on your own computer is enough.
 
 ![The parts of Aviary, and what each of them talks to](../../../assets/diagrams/architecture.svg)
 
-- The **Supervisor** queues turns and serves the API.
-- **[Agent Substrate](https://github.com/agent-substrate/substrate)** runs
-  sandboxes on workers. Each sandbox has its own home directory.
-- The **runner** inside each sandbox drives the agent's **harness** over
-  the [Agent Client Protocol](https://agentclientprotocol.com).
-- The **egress gateway** limits the hosts a sandbox can reach. It adds
-  credentials to outgoing requests and logs connections.
+- The **Supervisor** serves the API, queues turns and records conversations.
+- **[Agent Substrate](https://github.com/agent-substrate/substrate)** runs the
+  sandboxes on workers, and puts idle ones to sleep.
+- The **runner** in each sandbox drives the agent's **harness** over the
+  [Agent Client Protocol](https://agentclientprotocol.com).
+- The **egress gateway** connects sandboxes to the outside. It blocks hosts that are
+  not [allowed](../operate/egress.md#allowed-hosts), and adds keys to requests.
 
 ## The path of a turn
 
 ![The six steps of a turn, from a client's message to the end of the turn](../../../assets/diagrams/turn.svg)
 
-1. **Send.** A client sends a message over A2A. A message without a
-   context starts a session.
-2. **Queue.** The turn waits for earlier turns in the session and for
-   [room on a worker](../operate/capacity.md).
-3. **Wake.** Substrate creates the sandbox or wakes it from a snapshot.
-4. **Run.** The runner passes the message to the harness. The harness
-   reaches the model provider and MCP servers through the egress gateway.
-5. **Stream.** Clients follow the task as the agent works. The agent can
-   [ask for approval](../use/approvals.md) before it continues.
-6. **End.** The Supervisor saves the result. The sandbox keeps the
-   conversation and files for the next turn.
+1. **Send.** A client sends a message. The first message starts a session.
+2. **Queue.** The turn waits for earlier turns of its session, and for room on a
+   worker.
+3. **Wake.** Aviary creates the session's sandbox, or wakes it.
+4. **Run.** The runner passes the message to the harness. The harness works in
+   the sandbox, and calls the model and tools through the egress gateway.
+5. **Stream.** Clients follow the work as it happens, and the Supervisor records
+   it. If the harness asks a question, the turn waits for
+   [an answer](../use/conversations.md#approvals).
+6. **End.** The sandbox keeps the files for the next turn, and sleeps when it is
+   idle.
 
-## Where things are kept
-
-| What | Where | For how long |
-| --- | --- | --- |
-| Agents, sandbox definitions, model providers and MCP servers | PostgreSQL | Until deleted |
-| Messages, answers and agent activity | PostgreSQL | Until the session record is deleted |
-| Live output and session updates | Valkey or Redis | Until the [stream expires](../reference/configuration.md#event-log) |
-| The agent's memory and files | The sandbox and its [snapshots](../operate/storage.md#snapshots) | Until the sandbox and its snapshots are deleted |
-
-## Read on
-
-- [Network and egress](../operate/egress.md): what a sandbox can reach, and
-  how the egress gateway adds keys and headers to its requests.
-- [Storage](../operate/storage.md): the database, the event log, and the
-  snapshots of sleeping sessions.
-- [Harness images](../operate/harness-images.md): how the runner talks to a
-  harness, and what an image must provide.
+[Architecture](../operate/architecture.md) has the details for platform
+engineers, and [Codebase](../contribute/codebase.md) for contributors.

@@ -1005,11 +1005,17 @@ func agentCalls(t *testing.T, harness string) {
 	callee := agentOf(t, harnesses[0])
 	c := talk(t, agentOf(t, harness, func(a *v1.Agent) { a.A2UI = true }))
 	c.run("say hello")
-	calling := c.end(c.tell(showing(call + callee)).ID)
+	task := c.tell(showing(call + callee)).ID
+	// Two harnesses start during the turn, one after the other: that of the agent, and that
+	// of the agent that it calls.
+	var made v1.Calls
+	eventually(t, patience, "the agent did not call the other one", func() bool {
+		return request(t, "GET", "/v1/sessions/"+c.session+"/calls", "", &made) == http.StatusOK && len(made.Calls) > 0
+	})
+	calling := c.end(task)
 	if said := calling.said(); !strings.Contains(said, "status 200") || !strings.Contains(said, "pong") {
 		t.Errorf("a call of another agent: said %q, want status 200 and the other agent's answer", said)
 	}
-	var made v1.Calls
 	if status := request(t, "GET", "/v1/sessions/"+c.session+"/calls", "", &made); status != http.StatusOK || len(made.Calls) != 1 {
 		t.Fatalf("the calls that the session's agent made: status %d, %+v, want one", status, made)
 	}

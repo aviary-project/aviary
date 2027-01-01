@@ -706,6 +706,37 @@ func TestFiles(t *testing.T) {
 	}
 }
 
+// A credential that the values change restarts the pods that read it when they start, and no
+// others.
+func TestChangedCredentials(t *testing.T) {
+	for _, test := range []struct {
+		values, changed string
+		restarted       []string
+	}{
+		{"credentials", "database.external.aviary", []string{"aviary-state-metrics", "aviary-supervisor"}},
+		{"credentials", "database.external.substrateOwner", []string{"ate-api-server"}},
+		{"credentials", "database.external.substrateReadWrite", []string{"ate-api-server"}},
+		{"credentials", "events.external.uri", []string{"aviary-supervisor"}},
+		{"credentials", "objectStorage.secretAccessKey", []string{"ate-api-server", "atelet"}},
+		{"credentials", "objectStorage.files.secretAccessKey", []string{"aviary-supervisor"}},
+		// Without a location of their own, the files are in the snapshots' storage.
+		{"set", "objectStorage.secretAccessKey", []string{"ate-api-server", "atelet", "aviary-supervisor"}},
+	} {
+		after := chart(t, test.values+"-"+test.changed)
+		var restarted []string
+		for _, object := range chart(t, test.values) {
+			kind, name := object["kind"].(string), at(object, "metadata", "name").(string)
+			if pod := at(object, "spec", "template"); pod != nil && kind != "Job" && !reflect.DeepEqual(pod, at(find(after, kind, name), "spec", "template")) {
+				restarted = append(restarted, name)
+			}
+		}
+		slices.Sort(restarted)
+		if !slices.Equal(restarted, test.restarted) {
+			t.Errorf("%s: a new %s restarts %v, want %v", test.values, test.changed, restarted, test.restarted)
+		}
+	}
+}
+
 // Sandboxes can take all the CPU of a node, which then leaves next to none to the pods that
 // request none.
 func TestEveryPodRequestsCPU(t *testing.T) {

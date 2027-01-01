@@ -1,15 +1,22 @@
 ---
-title: Resources
-description: The Kubernetes resources that declare a space and what it holds, with their fields and conditions.
+title: Kubernetes resources
+description: The resources that declare a space and what it holds, with their fields and conditions.
 ---
 
-The resources of `aviary-project.dev/v1alpha1` in a namespace with a `Space`
-declare the space of the namespace's name and what it holds: see
-[Declaring a space](../operate/spaces.md#declaring-a-space). A resource
-declares what has its name, but for a Member, which names whom it declares.
-The fields mean what those of the [API](./api/registry.md) do, with the same
-limits, and those that are not marked as optional are required.
+A `Space` resource [declares the space](../operate/gitops.md) with the name of
+its namespace. The other resources in the namespace declare what the space
+holds:
 
+```yaml
+apiVersion: aviary-project.dev/v1alpha1
+kind: Agent
+metadata:
+  name: helper # the name of the agent
+  namespace: team-a # the name of the space
+```
+
+The fields below mean the same as in the [API](./api/registry.md), with the
+same limits. They are required unless they are marked as optional.
 `kubectl get aviary` lists the resources of all kinds.
 
 ## Space
@@ -18,25 +25,30 @@ limits, and those that are not marked as optional are required.
 metadata:
   name: space # always
 spec:
-  editable: [Member, Agent, Key] # optional
+  editable: [Agent, Key] # optional
 ```
 
-`editable` names the kinds below that people may also
-[change by hand](../operate/spaces.md#changes-by-hand), and `Key` for the space's
-[keys](../operate/sign-in.md#keys-of-a-space): none of them if it is `[]`, and all
-if it is left out.
+`editable` names the kinds that people can also
+[change by hand](../operate/gitops.md#restrict-changes-by-hand): any of the
+kinds below, and `Key` for [keys](./api/keys.md#keys-of-a-space). Without the
+field, they can change all kinds. With `[]`, they can change none.
 
-`status.atespace` is the atespace of the space's sandboxes.
+`status.atespace` names the Agent Substrate atespace that holds the space's
+sandboxes.
 
 ## Member
 
-Declares a [member](./api/registry.md#members), who is a user or a group.
+Declares a [member](./api/spaces.md#members): a user or a group. The name of
+the resource does not matter.
 
 ```yaml
 spec:
   role: Owner # or Editor or User
   group: team-a-leads # or user: ada.kim
 ```
+
+A `user` is anyone who has the user name at the time, unlike a member that is
+[added by hand](./api/spaces.md#members).
 
 ## SecretStore
 
@@ -46,9 +58,9 @@ Declares a [secret store](./api/registry.md#secret-stores).
 spec:
   vault:
     address: https://vault.example.com
-    mount: secret # optional, and secret without it
+    mount: secret # optional, this is the default
     path: team-a/aviary
-    token: # a value, not of a secret store
+    token: # a value, but not from a secret store
       secretRef: {name: vault, key: token}
 ```
 
@@ -66,12 +78,12 @@ spec:
       value: org-acme
 ```
 
-`auth: UserToken` in place of `apiKey` has the requests carry the token of the
-turn's sender.
+To send the [token of the turn's sender](../operate/secrets.md#user-tokens),
+set `auth: UserToken` instead of `apiKey`.
 
 ## MCPServer
 
-Declares an [MCP server](./api/registry.md#mcp-servers), over HTTP or as a
+Declares an [MCP server](./api/registry.md#mcp-servers) at a URL, or as a
 command in the sandbox.
 
 ```yaml
@@ -80,7 +92,7 @@ spec:
     url: https://mcp.example.com/mcp
     headers: # optional, each a name with a value
       - name: authorization
-        storeRef: {name: vault, key: github}
+        storeRef: {name: vault, key: search}
 ```
 
 ```yaml
@@ -91,8 +103,8 @@ spec:
     env: {TZ: Asia/Seoul} # optional
 ```
 
-`auth: UserToken` beside `url`, in place of an `authorization` header, has the
-requests carry the token of the turn's sender.
+To send the [token of the turn's sender](../operate/secrets.md#user-tokens),
+set `auth: UserToken` next to `url`, without an `authorization` header.
 
 ## Sandbox
 
@@ -100,7 +112,7 @@ Declares a [sandbox](./api/registry.md#sandboxes).
 
 ```yaml
 spec:
-  image: registry.example.com/aviary-harness-codex@sha256:…
+  image: ghcr.io/aviary-project/aviary-harness-codex@sha256:…
   resources:
     limits: {cpu: "4", memory: 8Gi}
 ```
@@ -111,46 +123,47 @@ Declares an [agent](./api/registry.md#agents).
 
 ```yaml
 spec:
-  displayName: Code reviewer # optional
-  description: Reviews changes # optional
+  displayName: Code helper # optional
+  description: Answers questions about our code # optional
   sandbox: codex
   provider: openai
   model: gpt-5.2
   instructions: | # optional
-    Review the change that you are given.
-  mcpServers: [github] # optional
+    Link to the code that you talk about.
+  mcpServers: [search] # optional
   a2ui: true # optional
-  examples: [Review the open pull request] # optional
+  examples: ["Where do we check permissions?"] # optional
   look: kingfisher # optional
 ```
 
-`kubectl apply` keeps a copy of the resource in an annotation of at most 256
-KiB. Apply an Agent with longer instructions with `--server-side`.
+`kubectl apply` fails for resources of more than 256 KiB. Apply an Agent with
+longer instructions with `--server-side`.
 
 ## Values
 
-A key, a token or a header's value has one of these:
+An API key, a token or a header has its value in one of these fields:
 
 | Field | The value is |
 | --- | --- |
-| `value` | This text, which whoever can read the resource sees. The space's editors see it too, unless it is a token. |
-| `secretRef: {name, key}` | Under the key of a Secret in the namespace, which [the Supervisors must be allowed to read](../operate/spaces.md#secrets). |
-| `storeRef: {name, key}` | Under the key of one of the space's secret stores. |
+| `value` | This text. Anyone who can read the resource sees it. Editors of the space see it too, unless it is a token. |
+| `secretRef: {name, key}` | In a Secret of the namespace that [the Supervisors can read](../operate/gitops.md#let-aviary-read-secrets). |
+| `storeRef: {name, key}` | In one of the space's [secret stores](#secretstore). |
 
 ## Conditions
 
-`status.conditions` has the condition `Ready`. A resource that is not ready has
-the reason, and a message that says more:
+`status.conditions` has the condition `Ready`. If it is `False`, its message
+shows the details, and its reason is one of these. Aviary checks again by
+itself.
 
-| Reason | |
+| Reason | Meaning |
 | --- | --- |
-| `Invalid` | The installation cannot take the declaration. What the resource declared before stays in use. |
-| `DependencyNotReady` | What is declared is in use, but it names something that is not there or cannot be read, or a size that no worker has. The resource becomes ready by itself once that is. |
+| `Invalid` | The declaration is not valid here. What the resource declared before stays in use. |
+| `DependencyNotReady` | The declaration is in use, but something that it needs is missing or cannot be read. For a Member: nobody can sign in. |
 | `NoSpace` | The namespace has no Space, so the resource declares nothing. |
-| `Failed` | Something else failed. The Supervisors try again. |
+| `Failed` | Something else failed. |
 
-A Space also has the condition `ContentReady`, whose message names the
-namespace's resources that are not ready, for the reason
-`DependencyNotReady`, or what no resource declares of the kinds that are not
-`editable`, for the reason `Undeclared`. It does not name keys, which no resource
-can declare.
+A Space also has the condition `ContentReady`. It is `False` with the reason
+`DependencyNotReady` while other resources in the namespace are not ready. The
+reason is `Undeclared` if the space holds something that no resource declares,
+of a kind that is not `editable`. The message names what it is about, but not
+keys, since no resource can declare them.

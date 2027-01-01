@@ -38,7 +38,7 @@ AVIARY_VALUE_<name> or AVIARY_INCLUDE_<name>.
 
 {{/* Restart the API server and atelet when what they read at start changes. */}}
 {{- define "substrate.configChecksum" -}}
-{{- print (include (print .Template.BasePath "/substrate/config.yaml") .) (include (print .Template.BasePath "/substrate/object-storage.yaml") .) | sha256sum -}}
+{{- print (include (print .Template.BasePath "/substrate/config.yaml") .) (include (print .Template.BasePath "/substrate/object-storage.yaml") .) .Values.database.external.substrateOwner .Values.database.external.substrateReadWrite | sha256sum -}}
 {{- end }}
 
 {{- define "substrate.objectStorageChecksum" -}}

@@ -1,7 +1,7 @@
 // Package docs tests that the documentation's reference names exactly the
-// Supervisor's API requests and metrics, and that what leads to the site leads
-// to its pages. `make test-docs` runs it in a checkout, which has both the pages
-// and the code, after it has built the site.
+// Supervisor's API requests and metrics and the chart's values, and that what
+// leads to the site leads to its pages. `make test-docs` runs it in a checkout,
+// which has both the pages and the code, after it has built the site.
 package docs
 
 import (
@@ -9,10 +9,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 const (
@@ -59,26 +62,36 @@ func same(t *testing.T, kind string, code, pages []string) {
 	}
 	for _, name := range pages {
 		if !slices.Contains(code, name) {
-			t.Errorf("the reference has the %s %s, and the Supervisor does not", kind, name)
+			t.Errorf("the reference has the %s %s, and the code does not", kind, name)
 		}
 	}
 }
 
-// The build of the site checks only the links between its pages. The README leads there
-// from outside, and an A2A extension is named by the address of its page.
+// The build of the site checks only the links between its pages. Other documents of the
+// repository lead there from outside, and an A2A extension is named by the address of its
+// page.
 func TestSite(t *testing.T) {
 	address := regexp.MustCompile(`https://aviary-project\.dev/([a-z0-9/-]+(?:#[a-z0-9-]+)?)`)
-	links := found(t, filepath.Join(supervisor, "api"), ".go", address)
-	readme, err := os.ReadFile("../../README.md")
-	if err != nil {
-		t.Fatal(err)
+	links := append(found(t, filepath.Join(supervisor, "api"), ".go", address), found(t, "../../cli/internal/tui", ".go", address)...)
+	if len(links) == 0 {
+		t.Fatal("found no addresses of extensions")
 	}
-	led := address.FindAllStringSubmatch(string(readme), -1)
-	if len(links) == 0 || len(led) == 0 {
-		t.Fatalf("found %d addresses of extensions, and %d in the README", len(links), len(led))
-	}
-	for _, link := range led {
-		links = append(links, link[1])
+	for name, link := range map[string]*regexp.Regexp{
+		"README.md":       address,
+		"CONTRIBUTING.md": regexp.MustCompile(`\]\(docs/src/content/docs/([^)]+)\)`),
+		"docs/README.md":  regexp.MustCompile(`\]\(src/content/docs/([^)]+)\)`),
+	} {
+		text, err := os.ReadFile(filepath.Join("../..", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		led := link.FindAllStringSubmatch(string(text), -1)
+		if len(led) == 0 {
+			t.Errorf("found no links to the site in %s", name)
+		}
+		for _, match := range led {
+			links = append(links, strings.Replace(match[1], ".md", "", 1))
+		}
 	}
 	for _, link := range links {
 		path, heading, _ := strings.Cut(link, "#")
@@ -133,6 +146,49 @@ func TestResources(t *testing.T) {
 			t.Errorf("the reference does not have the field %s", field)
 		}
 	}
+}
+
+// The reference has every value of the chart with its default, and no other value. A row
+// can describe an object as a whole, such as the resources of a pod.
+func TestValues(t *testing.T) {
+	text, err := os.ReadFile("../../deploy/charts/aviary/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values map[string]any
+	if err := yaml.Unmarshal(text, &values); err != nil {
+		t.Fatal(err)
+	}
+	var documented, served []string
+	defaults := map[string]any{}
+	for _, row := range found(t, reference, "/configuration.md", regexp.MustCompile("(?m)^\\| (`[a-zA-Z]+\\.[a-zA-Z.]+` \\| `[^|]+`) \\|")) {
+		path, text, _ := strings.Cut(strings.Trim(row, "`"), "` | `")
+		// The fields of an object can be apart: `requests: {cpu: 100m}`, `limits: {memory: 1Gi}`.
+		if text = strings.ReplaceAll(text, "`, `", ", "); strings.Contains(text, ": ") && text[0] != '{' {
+			text = "{" + text + "}"
+		}
+		var value any
+		if err := yaml.Unmarshal([]byte(text), &value); err != nil {
+			t.Errorf("the default of %s: %v", path, err)
+		}
+		documented, defaults[path] = append(documented, path), value
+	}
+	var walk func(path string, value any)
+	walk = func(path string, value any) {
+		told, ok := defaults[path]
+		if fields, _ := value.(map[string]any); !ok && len(fields) > 0 {
+			for name, field := range fields {
+				walk(strings.TrimPrefix(path+"."+name, "."), field)
+			}
+			return
+		}
+		served = append(served, path)
+		if ok && !reflect.DeepEqual(told, value) {
+			t.Errorf("the reference has the default %v for %s, and the chart has %v", told, path, value)
+		}
+	}
+	walk("", values)
+	same(t, "value", served, documented)
 }
 
 // The spaces that are declared for the local cluster have only fields that the resources

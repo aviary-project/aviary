@@ -1,155 +1,43 @@
 ---
-title: Spaces
-description: How to create the spaces that hold agents, or declare them with all that they hold as Kubernetes resources, who uses each, its secret stores, and what deleting one deletes.
+title: Spaces and access
+description: Give each team its own agents, and decide who and what can use them.
 ---
 
-A space holds agents, sandboxes, model providers and MCP servers, and the
-sessions of its agents. Its sessions run in an
-[Agent Substrate](https://github.com/agent-substrate/substrate) atespace of
-its own. An installation begins without a space.
+A space holds agents and everything that they use, and has its own members. Give
+each team its own space. A new installation has none.
 
-## Creating a space
+You can manage spaces in the app, or with the
+[CLI](../use/command-line.md#install) as shown here. To keep them in Git,
+[declare them](./gitops.md) as Kubernetes resources.
+
+## Create a space
 
 ```bash
 aviary spaces create team-a
 ```
 
-Only [administrators](./sign-in.md#roles) create spaces, and then say
-[who uses them](#who-uses-a-space).
+## Roles
 
-## Declaring a space
+| Role | Can |
+| --- | --- |
+| User | Talk to the space's agents, and read their own sessions |
+| Editor | Also change what the space holds, and read everyone's sessions |
+| Owner | Also manage members and keys, and end everyone's sessions |
+| Administrator | Do all that an owner can, in every space, and create and delete spaces |
 
-A declared space is a namespace. The `Space` resource in it, which is always
-named `space`, declares the space of the namespace's name, and the other
-[resources](../reference/resources.md) there declare what the space holds:
+Members of a space are users, editors or owners. Administrators are the people in
+[`auth.admins`](./sign-in.md#connect-an-identity-provider) and everyone who has a
+[master key](./sign-in.md#master-key).
 
-```yaml
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: team-a
----
-apiVersion: aviary-project.dev/v1alpha1
-kind: Space
-metadata:
-  name: space
-  namespace: team-a
-spec: {}
----
-apiVersion: aviary-project.dev/v1alpha1
-kind: ModelProvider
-metadata:
-  name: openai
-  namespace: team-a
-spec:
-  url: https://api.openai.com/v1
-  apiKey:
-    secretRef: {name: openai, key: api-key}
----
-apiVersion: aviary-project.dev/v1alpha1
-kind: Agent
-metadata:
-  name: reviewer
-  namespace: team-a
-spec:
-  sandbox: codex
-  provider: openai
-  model: gpt-5.2
-  instructions: |
-    Review the change that you are given.
-```
+If someone has several roles in a space, such as through two groups, the highest
+one counts. People without a role in a space cannot see it. The API reference
+lists the [role that each request needs](../reference/api/overview.md#permissions).
 
-```bash
-kubectl apply -f team-a.yaml
-kubectl get aviary --namespace team-a
-```
+## Add members
 
-A resource is `Ready` once the space holds it and what it names is there, and
-its status says why until then. The Space's condition `ContentReady` names the
-resources that are not ready.
-
-Changes need no restart: an agent has them from its sessions' next turns on, and
-another sandbox from the [next time they wake](./upgrades.md#sandboxes).
-What you delete goes at once, whoever uses it, and is back as soon as you
-declare it again. Conversations are not:
-
-:::caution
-Deleting an Agent cancels its turns, ends its sessions and deletes their
-sandboxes, and deleting a Space or its namespace does so for all of its agents.
-This cannot be undone. A tool that prunes what is no longer in a repository
-deletes them too. For the namespace, the Space and the Agents, have Argo CD ask
-first with
-[`Prune=confirm`](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/),
-or annotate them with `kustomize.toolkit.fluxcd.io/prune: disabled` for Flux.
-:::
-
-What a resource declares is changed only through the resource. What you
-register by hand in a declared space stays beside it, and a resource takes over
-what has its name, an agent with its conversations.
-
-Kubernetes RBAC decides who may declare what, not Aviary: a platform team can
-keep Spaces and Members to itself, and let a team declare the rest in its
-own namespace. Whoever may create a Space in a namespace can take over the
-space of the namespace's name, if one was created by hand, with its
-conversations, so give that only to the installation's administrators.
-
-### Changes by hand
-
-`editable` in a Space names the kinds that people may still register and
-change by hand in the space. Here, only resources change its members, secret
-stores, providers, MCP servers and sandboxes:
-
-```yaml
-spec:
-  editable: [Agent, Key]
-```
-
-`editable: []` leaves nothing to change by hand. Without the field, or with
-nothing after its colon, people may change all.
-
-What was registered by hand before stays in use. `ContentReady` names it until
-a resource declares it, or until you make its kind editable and delete it.
-
-No resource declares a [key](./sign-in.md#keys-of-a-space), so leaving out `Key`
-locks the space's keys. Those that it has go on working, and its owners can still
-revoke them, but nobody makes, changes or rotates one.
-
-To have only resources change a whole installation, put `editable: []` in every
-Space and set `spaces.editable` to `false`. Nobody then creates or deletes a
-space by hand, or changes what an undeclared one holds.
-
-### Secrets
-
-The Supervisors read no Secrets until a RoleBinding in the namespace lets
-them:
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: aviary-secrets
-  namespace: team-a
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: aviary-secrets
-subjects:
-  - kind: ServiceAccount
-    name: aviary-supervisor
-    namespace: aviary-system
-```
-
-The chart's ClusterRole `aviary-secrets` covers every Secret of the
-namespace, and whoever can change a ModelProvider, an MCPServer or a
-SecretStore there can have any of them sent to an address of their own. To let
-the Supervisors read only some, bind a Role of your own that names them. A
-Secret that changes takes effect within 30 seconds.
-
-## Who uses a space
-
-A space's members are the users and groups who
-[sign in](./sign-in.md#roles), each with a role in the space. Administrators
-give a new space its first owner, and its owners decide on the others:
+Members sign in with your
+[identity provider](./sign-in.md#connect-an-identity-provider). Add them by group
+or by user name:
 
 ```bash
 aviary --space team-a members create groups/team-a-leads --role owner
@@ -157,83 +45,117 @@ aviary --space team-a members create groups/team-a --role user
 aviary --space team-a members create users/ada.kim --role editor
 ```
 
-A user added this way is one person. If the identity provider later gives the
-user name to someone else, they do not get the role. Only an administrator
-removes the last owner of a space.
+Use the names that [Aviary reads from tokens](./sign-in.md#user-names-and-groups).
+A member that you add by user name is the person who has signed in with it, or else
+the first who does. If your provider later gives the name to someone else, they do
+not get the role. Administrators in `auth.admins` and
+[declared members](./gitops.md#add-members) are different: they follow the name.
 
-Changes apply to the next request. Open streams and terminals end within a
-minute. A turn that is running goes on, and a message that waits is cancelled when
-its turn comes. If someone leaves a group at the identity provider, Aviary learns
-it from their next token.
+## Keys
 
-`Member` resources declare the members of a declared space, in its namespace:
-
-```yaml
-apiVersion: aviary-project.dev/v1alpha1
-kind: Member
-metadata:
-  name: leads
-  namespace: team-a
-spec:
-  role: Owner
-  group: team-a-leads
-```
-
-A user whom a resource names is whoever has the user name at the time.
-Whoever can create a Member in the namespace of a declared space can make
-themselves its owner.
-
-## Secret stores
-
-A space can keep the keys and header values of its providers and MCP
-servers in a Vault or OpenBao server, as the keys of a secret in a KV version
-2 secrets engine. An editor registers the secret as a secret store of the
-space, with a token that reads it:
+Bots, pipelines and other programs call the API with a key of the space:
 
 ```bash
-aviary --space team-a secret-stores create vault \
-  --address https://vault.example.com --path team-a/aviary --token-file ./token
-aviary --space team-a providers create openai \
-  --url https://api.openai.com/v1 --api-key-ref vault/openai
+aviary --space team-a keys create slack-bot --role user > slack-bot.key
 ```
 
-`aviary secret-stores check` tells whether the store can be read and has the
-keys that the space's values name. The Supervisors keep what they read for 30
-seconds, so a changed value takes effect within that time. While a store does
-not answer, they go on with what they read last.
+The key is shown only once. It acts as itself, not as the person who created it.
+It owns its sessions, and keeps working after that person leaves.
 
-A [`SecretStore`](../reference/resources.md#secretstore) resource declares a
-store of a declared space, with its token in a Secret of the namespace.
+Give each program its own key, with only the rights that it needs:
+
+- `--role` is `user` or `editor`. A key cannot be an owner.
+- `--agent helper` limits the key to this agent. Repeat it for more agents.
+- `--expires` sets the lifetime: a duration such as `30d`, or `never`. The
+  default is 90 days.
+
+A key that serves many people needs [higher limits](./capacity.md#shared-keys).
+
+To replace the secret of a key and keep its sessions, rotate it:
+
+```bash
+aviary --space team-a keys rotate slack-bot > slack-bot.key
+```
+
+The new secret expires after 90 days, unless you set `--expires`. The old one works
+for 24 more hours. If it leaked, add `--end-now`. Administrators can find a leaked
+key in any space by its first characters, as in `aviary keys find avk_3fK9`.
 
 :::caution
-An editor of the space can send any value of a store to any endpoint, by
-naming its key in a provider at that endpoint. Use a token that reads only the
-space's secret.
+`aviary keys delete` also ends the sessions of the key and deletes their
+sandboxes, with all files in them. You cannot undo it.
 :::
 
-## What is in a space
+## Personal tokens
 
-Providers, MCP servers, [sandboxes](../use/agents.md#sandboxes) and agents
-are registered in a space, by names of their own there: the path names it in the
-API, and `--space` in the `aviary` command, which takes `default` without it. An
-agent names the sandbox, the provider and the MCP servers that it uses, and its
-turns look them up in its space.
+People who sign in can create tokens for their own scripts:
 
-## Deleting a space
+```bash
+aviary tokens create laptop-scripts --role user > laptop.token
+```
 
-`aviary spaces delete` deletes a space, and deleting its Space or its
-namespace deletes a declared one. Everything in it goes: the Supervisors
-cancel the running turns, end the sessions and delete their sandboxes,
-delete the agents, sandboxes, providers and MCP servers, revoke the keys, and
-then delete the atespace.
-This cannot be undone.
+The token acts as this person, in each space with at most the given role. Its
+sessions are the person's own. Like a key, it expires after 90 days unless you set
+`--expires`.
 
-In a new cluster that goes on with a [backup](./backup.md) of another, the spaces
-are still there with what is in them. Until you declare them again, they are
-changed and deleted by hand, unless `spaces.editable` is `false`. What you then
-leave out goes, but for agents, which stay and are managed by hand.
+A token pauses if the person does not sign in for the number of days in
+[`auth.signInDays`](../reference/configuration.md#sign-in), until the next
+sign-in. Give programs that run unattended a [key](#keys) instead.
 
-Uninstalling the chart keeps the definitions of the resources, so
-uninstalling does not delete spaces. To delete them as well, do that first:
-without a Supervisor, a deleted Space or Agent stays until you remove its
-finalizers, and so does its namespace.
+A token with the role `owner` or `admin` can add members and create keys, which
+stay after you revoke the token. The [audit log](./observability.md#audit-log)
+shows what was changed with each token.
+
+People can create tokens only if their provider has
+[`audiences`](./sign-in.md#connect-an-identity-provider). To turn personal tokens
+off, set `auth.personalTokens` to `false`.
+
+## Access to sessions
+
+The person or key that started a session owns it. Only the session owner can
+continue it: send messages, answer requests and work in its sandbox. Not even an
+administrator can do this for someone else. The only exception is a session of a
+key, where space owners can answer requests.
+
+Sessions that were started with a master key belong to everyone who has one. They
+can only be continued with a master key, not by an administrator who signs in.
+
+Reading a session includes its files. Editors can therefore also read what an agent
+fetched with the session owner's own [token](./secrets.md#user-tokens).
+
+## Revoke access
+
+```bash
+aviary --space team-a members delete users/ada.kim
+```
+
+This takes effect with the next request. Open streams and terminals end within a
+minute, and queued messages do not start after that. A turn that is already running
+continues.
+
+If someone leaves a group or the company, change that at your identity provider.
+The change takes effect with their next token. If they do not sign in again, their
+last access token works until it expires. Their personal tokens and open terminals
+work for up to `auth.signInDays`, 30 days by default.
+
+An administrator can revoke personal tokens at once. `find` shows their IDs:
+
+```bash
+aviary tokens find ada
+aviary tokens delete --id <id>
+```
+
+## Delete a space
+
+```bash
+aviary spaces delete team-a
+```
+
+:::caution
+This cancels all turns, ends all sessions and deletes their sandboxes, with all
+files in them. It also deletes everything that the space holds, and revokes its
+keys. You cannot undo it.
+:::
+
+The messages of its sessions stay. If they must go too,
+[delete them first](./storage.md#retention).

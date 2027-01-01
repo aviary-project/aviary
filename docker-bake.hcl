@@ -34,7 +34,7 @@ variable "RUNNER_CACHE" {
   default = ""
 }
 
-# Mirrors of the public registries and of the packages. See docs/src/content/docs/operate/mirrors.md.
+# Mirrors of the public registries and of the packages. See docs/src/content/docs/contribute/development.md.
 variable "DOCKER_IO" {
   default = "docker.io"
 }

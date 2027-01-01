@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 398" role="img" aria-labelledby="title desc">
   <title id="title">The path of a turn</title>
-  <desc id="desc">A turn goes through six steps. 1 Send: a client sends a message over A2A; one with no context begins a session. 2 Queue: the Supervisor queues the turn until the session's earlier turns have ended and a worker has room. 3 Wake: over gRPC, Agent Substrate creates the sandbox or wakes it from its snapshot. 4 Run: the runner sends the prompt to the harness over ACP, and the harness works in /home and calls models and tools through the egress gateway. 5 Stream: events go from the runner to the Supervisor and on to clients over SSE; asking a person pauses the turn. Run and Stream repeat until the prompt returns. 6 End: the Supervisor stores what was said and done, and the files stay in the sandbox, which sleeps when idle.</desc>
+  <desc id="desc">A turn goes through six steps. 1 Send: a client sends a message over A2A; the first one starts a session. 2 Queue: the Supervisor queues the turn until the session's earlier turns have ended and a worker has room. 3 Wake: over gRPC, Agent Substrate creates the sandbox or wakes it from its snapshot. 4 Run: the runner sends the prompt to the harness over ACP, and the harness works in /home and calls models and tools through the egress gateway. 5 Stream: events go from the runner to the Supervisor and on to clients over SSE; asking a person pauses the turn. Run and Stream repeat until the prompt returns. 6 End: the Supervisor stores what was said and done, and the files stay in the sandbox, which sleeps when idle.</desc>
   <style>
     svg {
       --bg: #ffffff; --frame: #d9e0ea;
@@ -75,8 +75,8 @@
   <rect class="tag" x="236" y="42" width="38" height="20" rx="10"/>
   <text class="mt c" x="255" y="56">A2A</text>
   <text class="d" x="38" y="84">client → Supervisor</text>
-  <text class="i" x="38" y="106">A message with no context</text>
-  <text class="i" x="38" y="123">begins a session.</text>
+  <text class="i" x="38" y="106">The first message</text>
+  <text class="i" x="38" y="123">starts a session.</text>
   <path class="rule" d="M21 134H289"/>
   <rect class="dot off" x="38" y="141" width="9" height="9" rx="2"/>
   <text class="m" x="54" y="149">sandbox: none or asleep</text>

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 568" role="img" aria-labelledby="title desc">
   <title id="title">Describe an agent once. Call it from anywhere.</title>
-  <desc id="desc">The aviary command, your apps and other agents call an agent over the A2A protocol, directly or through an AI gateway. Aviary serves a card for every agent and runs every conversation in a sandbox of its own, which sleeps while the conversation is idle and never holds your keys.</desc>
+  <desc id="desc">Aviary's web app and CLI, your apps and other agents call an agent over the A2A protocol, directly or through an AI gateway. Aviary serves a card for every agent and runs every conversation in its own sandbox, which sleeps while the conversation is idle and never holds your keys.</desc>
   <style>
     svg {
       --bg: #ffffff; --bg-top: #f4f8fd; --frame: #d9e0ea; --glow: #0b6fe0; --glow-opacity: 0.1;
@@ -109,8 +109,8 @@
   <rect class="zone" x="48" y="166" width="180" height="226" rx="14"/>
   <text class="k" x="64" y="193">ANY A2A CLIENT</text>
   <rect class="box" x="62" y="208" width="152" height="44" rx="10" filter="url(#lift)"/>
-  <path class="icon" transform="translate(75 221)" d="M2.5 4.5h13a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z M4.5 7.5l2.5 2-2.5 2 M8.5 11.5h4"/>
-  <text class="n" x="103" y="234.8">The aviary CLI</text>
+  <path class="icon" transform="translate(75 221)" d="M2.5 4.5h13a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z M1.5 7.6h15 M4.4 10.9h6"/>
+  <text class="n" x="103" y="234.8">Web app, CLI</text>
   <rect class="box" x="62" y="262" width="152" height="44" rx="10" filter="url(#lift)"/>
   <path class="icon" transform="translate(75 275)" d="M6.5 5.5 3 9l3.5 3.5 M11.5 5.5 15 9l-3.5 3.5 M10 4 8 14"/>
   <text class="n" x="103" y="288.8">Your apps</text>
@@ -183,7 +183,7 @@
   <!-- What a conversation gets -->
   <rect class="pill" x="48" y="422" width="36" height="36" rx="10"/>
   <path class="icon" transform="translate(57 431)" d="M9 2.5 15 5.5v7L9 15.5 3 12.5v-7z M3 5.5l6 3 6-3 M9 8.5v7"/>
-  <text class="t" x="96" y="436">A sandbox of its own</text>
+  <text class="t" x="96" y="436">Its own sandbox</text>
   <text class="d" x="96" y="454">every conversation runs</text>
   <text class="d" x="96" y="470.5">isolated, with its own files</text>
   <rect class="pill" x="320.67" y="422" width="36" height="36" rx="10"/>

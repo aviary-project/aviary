@@ -35,7 +35,7 @@ export default defineConfig({
     starlight({
       title: "Aviary",
       description:
-        "Aviary runs AI agent harnesses on Kubernetes as A2A agents, each conversation in a sandbox of its own.",
+        "Run AI agents in sandboxes on Kubernetes, and talk to them in a browser or from your own software.",
       logo: {
         light: "./src/assets/wordmark.svg",
         dark: "./src/assets/wordmark-dark.svg",
@@ -58,6 +58,8 @@ export default defineConfig({
         "./src/styles/theme.css",
       ],
       components: { ThemeSelect: "./src/components/ThemeSelect.astro" },
+      // Long commands stay on one line, so that they also work in PowerShell.
+      expressiveCode: { defaultProps: { wrap: true } },
       // Fails the build on a link to a missing page or heading. Links to
       // localhost are allowed, since pages name the local cluster's addresses.
       // Images open full size when clicked.
@@ -73,63 +75,111 @@ export default defineConfig({
         {
           label: "Use",
           items: [
+            "use/conversations",
+            "use/agents",
             "use/model-providers",
             "use/mcp-servers",
-            "use/agents",
-            "use/conversations",
-            "use/approvals",
-            "use/terminal-ui",
+            "use/command-line",
           ],
         },
         {
+          label: "Build on Aviary",
+          items: ["build/call-an-agent", "build/applications"],
+        },
+        {
           label: "Operate",
+          collapsed: true,
           items: [
-            "operate/installation",
-            "operate/sign-in",
-            "operate/spaces",
-            "operate/egress",
-            "operate/storage",
-            "operate/backup",
-            "operate/capacity",
-            "operate/observability",
-            "operate/troubleshooting",
-            "operate/harness-images",
-            "operate/upgrades",
-            "operate/mirrors",
-            "operate/building-on-the-core",
+            {
+              label: "Plan",
+              items: ["operate/architecture", "operate/security"],
+            },
+            {
+              label: "Install",
+              items: [
+                "operate/installation",
+                "operate/storage",
+                "operate/sign-in",
+                "operate/mirrors",
+              ],
+            },
+            {
+              label: "Configure",
+              items: [
+                "operate/spaces",
+                "operate/gitops",
+                "operate/secrets",
+                "operate/egress",
+                "operate/harness-images",
+              ],
+            },
+            {
+              label: "Run",
+              items: [
+                "operate/capacity",
+                "operate/observability",
+                "operate/backup",
+                "operate/upgrades",
+                "operate/troubleshooting",
+                "operate/uninstall",
+              ],
+            },
           ],
         },
         {
           label: "Contribute",
+          collapsed: true,
           items: [
-            "contribute/overview",
+            {
+              label: "How to contribute",
+              link: "https://github.com/aviary-project/aviary/blob/main/CONTRIBUTING.md",
+            },
+            "contribute/codebase",
             "contribute/development",
             "contribute/testing",
-            "contribute/workflow",
-            "contribute/releasing",
             "contribute/database-migrations",
-            "contribute/documentation",
+            "contribute/releasing",
           ],
         },
         {
           label: "Reference",
+          collapsed: true,
           items: [
+            "reference/api/overview",
             {
-              label: "API",
+              label: "Agents over A2A",
               items: [
-                "reference/api/overview",
-                "reference/api/registry",
-                "reference/api/sessions",
                 "reference/api/a2a",
-                "reference/api/files",
+                "reference/api/surfaces",
+                "reference/extensions/activity/v1",
+                "reference/extensions/edit/v1",
               ],
             },
-            "reference/resources",
-            "reference/extensions/activity/v1",
-            "reference/extensions/edit/v1",
-            "reference/cli",
-            "reference/configuration",
-            "reference/metrics",
+            {
+              label: "Management API",
+              items: [
+                "reference/api/sessions",
+                "reference/api/turns",
+                "reference/api/background-work",
+                "reference/api/sandbox",
+                "reference/api/events",
+                "reference/api/registry",
+                "reference/api/spaces",
+                "reference/api/keys",
+              ],
+            },
+            {
+              label: "Operations",
+              items: [
+                "reference/configuration",
+                "reference/resources",
+                "reference/limits",
+                "reference/cli",
+                "reference/logs",
+                "reference/metrics",
+                "reference/harness",
+              ],
+            },
           ],
         },
       ],

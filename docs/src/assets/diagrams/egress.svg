@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 460" role="img" aria-labelledby="title desc">
   <title id="title">What the egress gateway does with a sandbox's traffic</title>
-  <desc id="desc">A sandbox reaches the outside only through Agent Substrate's egress gateway. Requests to model providers, MCP servers and Aviary's agents carry the placeholder key aviary: the gateway reads them with a certificate of its own and puts in the real key, which it asks the Supervisor for over gRPC, together with whom the traffic is for. Other HTTPS to an allowed host passes through unread. Any other host is refused. The gateway logs every connection and request.</desc>
+  <desc id="desc">A sandbox connects to the outside through Agent Substrate's egress gateway. Requests to model providers, MCP servers and Aviary's agents carry the placeholder key aviary: the gateway reads them with a certificate of its own and puts in the real key, which it asks the Supervisor for over gRPC, together with whom the traffic is for. Other HTTPS to an allowed host passes through unread. Any other host is refused. The gateway logs every connection and request.</desc>
   <style>
     svg {
       --bg: #ffffff; --frame: #d9e0ea;
@@ -114,8 +114,8 @@
   <text class="t c" x="470.0" y="52">Supervisor</text>
   <path class="e" d="M430.0 150V70" marker-end="url(#a)"/>
   <path class="e ret" d="M510.0 70V148" marker-end="url(#a)"/>
-  <text class="l r" x="420.0" y="104">gRPC: whom is this for,</text>
-  <text class="l r" x="420.0" y="120">and the key?</text>
+  <text class="l r" x="420.0" y="104">gRPC: which session,</text>
+  <text class="l r" x="420.0" y="120">and which key?</text>
   <text class="l" x="520.0" y="104">turn, session, agent, space, user;</text>
-  <text class="l" x="520.0" y="120">a key only while its turn runs</text>
+  <text class="l" x="520.0" y="120">a key only while the agent works</text>
 </svg>

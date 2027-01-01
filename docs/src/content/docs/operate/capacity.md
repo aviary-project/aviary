@@ -1,106 +1,111 @@
 ---
 title: Capacity
-description: How many sessions run at once, how turns wait for room, and the limits that bound a turn.
+description: How many sessions an installation can run at once, and what to change when turns wait.
 ---
 
-Size the worker pool for the sandboxes that need to be awake at the
-same time. Sleeping sandboxes take no room on a worker.
+All spaces share the workers, which hold the sandboxes that are awake. Their
+number and size decide how many sessions can be active at once. Sleeping
+sandboxes do not count.
 
-## Workers and sandboxes
+## Workers
 
-A sandbox must fit on a single worker. To run more sessions at once,
-[add workers](../reference/configuration.md#workers) or adjust the
-[resource limits](../reference/configuration.md#sandboxes)
-of the sandboxes. Full workers alone are no reason to: idle sandboxes stay
-awake until others need their room. Look at how long turns wait in the
-[queue](../reference/metrics.md#turns).
+Each awake sandbox takes its CPU and memory limits from one worker, used or not.
+With the default sizes, a worker of 8 CPUs and 16 GiB holds four sandboxes of 2
+CPUs and 2 GiB.
 
-By default, a worker requests much less than its limits, so that it starts on a
-small machine. Where many sessions run, have the
-[workers](../reference/configuration.md#workers) request their limits:
-otherwise a node can get more sandboxes than it has memory for.
+To size your workers, divide their resources by what a sandbox takes. For 30
+active sessions of 2 CPUs and 4 GiB each, four workers of 16 CPUs and 36 GiB
+hold 32:
 
-A space's editors can define sandboxes as large as a worker, and
-[resize](../use/conversations.md#restart-or-resize-the-sandbox) those of their own
-sessions as far, unless only [resources](./spaces.md#changes-by-hand) change the
-space's sandboxes.
+```yaml
+sandbox:
+  resources: # of the built-in sandboxes
+    limits: {cpu: "2", memory: 4Gi}
+workers:
+  replicas: 4
+  resources:
+    requests: {cpu: "16", memory: 36Gi}
+    limits: {cpu: "16", memory: 36Gi}
+```
 
-## Turns
+- **Give workers some spare memory**, because they keep a little for themselves.
+  With 32 GiB, each would hold only seven of these sandboxes.
+- **Request the limits.** By default, a worker requests much less, so that it
+  starts on a small machine. A node can then get more sandboxes than it has
+  memory for, and they crash.
+- **Decide who defines sandboxes.** Editors of a space can define one almost as
+  large as a worker, unless you
+  [restrict changes by hand](./gitops.md#restrict-changes-by-hand).
 
-Each session runs one turn at a time. A turn waits for earlier turns in
-its session and for a worker with room. Aviary takes turns among senders
-and can put idle sandboxes to sleep to make room. A large sandbox can wait
-longer, since turns of smaller ones go ahead.
+Workers can be full without a problem: idle sandboxes sleep when another session
+needs the capacity. Add workers when
+[turns wait too long](./observability.md#alerts).
 
-[Limits](../reference/configuration.md#per-sender-limits) bound how many
-sessions one sender can have at work, and how many turns in the queue. A
-sender's turns can thus wait even when a worker has room. The app shows what
-a turn waits for. One sender can still take every worker if they hold no more
-sessions than that: lower the limit to keep room for others.
+## Queue
 
-Turns that wait too long [expire](../reference/configuration.md#limits). To
-see how many can start in time, multiply the places on the workers by the
-wait and divide by how long a turn takes. With 8 places and an hour, that is
-48 turns of 10 minutes.
+Turns that cannot start wait in one queue. Senders are served in rotation, so a
+backlog of one does not delay the others. Turns with a large sandbox can wait
+longer, because smaller sandboxes that fit go first.
 
-A turn that hangs keeps its room until it has gone
-[without progress](../reference/api/sessions.md#turns-without-progress) for
-too long. You can also [limit](../reference/configuration.md#limits) how long
-a turn runs.
+Even if workers have capacity, a turn waits while its session is busy with an
+earlier one. It also waits while its sender has as many
+[active sessions](../reference/limits.md#senders) as allowed.
 
-More sessions at work also write more to the database. Size it along with
-the workers. A turn that goes on reporting a lot writes about 2 MiB
-[a second](../reference/configuration.md#output), and so does background
-work.
+Keep `limits.maxActiveSessionsPerSender` below what the workers hold, or one
+sender can fill them. [Other limits](../reference/configuration.md#limits)
+decide how many turns can wait, and how long they can wait and run.
 
 ## Idle sessions
 
-A shorter [idle timeout](../reference/configuration.md#sandboxes)
-frees room sooner. A longer one avoids waking the sandbox between messages.
+An idle sandbox sleeps after `sandbox.idleSeconds`, or sooner if another session
+needs the capacity. A shorter time frees capacity earlier. A longer time avoids
+waking the sandbox between messages.
 
-A session with [background work](../use/conversations.md#background-work)
-is not idle. It keeps its room until the work ends, even if other turns
-wait. To bound this, set how long a session is
-[kept without a message](../reference/configuration.md#sandboxes).
-The session then ends with its work.
+A session with [background work](../use/conversations.md#background-work), such
+as a development server, is not idle. It keeps its place even while other turns
+wait. To stop such work automatically, set
+[`sandbox.retentionSeconds`](../reference/configuration.md#sandboxes).
 
-## Storage
+:::caution
+`sandbox.retentionSeconds` ends every session that gets no message for that
+long, and deletes its sandbox with all files.
+:::
 
-Size the database and object store for the number of active senders and
-the history you keep. Monitor free space in each. By default, no limit
-applies to what [one sender](../reference/configuration.md#storage-per-sender)
-keeps.
-Allow for running tasks, database indexes, backups and sandbox snapshots.
+## Supervisors
 
-## The Supervisors
+Run [at least two](./architecture.md#availability), with
+`supervisor.replicas: 2`. Each one has its own limits:
 
-Run [multiple Supervisors](../reference/configuration.md#supervisor) so
-another can take over if one stops. A turn can continue only if the
-runner still has the same execution and its history.
+- **Requests.** If requests are refused with `request_busy`, add another
+  Supervisor.
+- **Database connections.** If a Supervisor
+  [waits for them](./observability.md#alerts), set `pool_max_conns` in the
+  connection string of
+  [`database.external`](../reference/configuration.md#database), as in
+  `…/aviary?pool_max_conns=20`. If the string is in your own Secret,
+  [restart the Supervisors](../reference/configuration.md#change-a-value). The
+  database must allow as many connections for each of them. If that does not help,
+  the database is slow.
+- **Event log connections.** Every open stream takes one. Your Valkey or Redis
+  must allow enough for all Supervisors.
 
-With two or more replicas, the chart favors separate nodes and sets a
-disruption budget of one unavailable Supervisor. Leave room for one
-extra pod during rolling updates. The new pod must pass the
-[readiness check](../reference/api/overview.md) before an old one stops.
+## Shared keys
 
-Each Supervisor holds up to 1,024
-[open requests](../reference/api/overview.md#concurrent-requests). A window
-of the app takes two, and a third while its turn runs. Allow about 150 KiB
-of memory for each. Each stream of a session or a task also takes a
-connection to Valkey or Redis.
+An application that sends the messages of many people with one
+[key](./spaces.md#keys) is a single sender for Aviary. Its users share the
+limits of one person, and one place in the rotation of the queue. Limit each
+user in the application, and give the key more sessions:
 
-Each Supervisor opens as many connections to PostgreSQL as its node has
-CPUs, and at least four. Requests wait for each other when all of them are
-in use. If
-[`aviary_database_wait_seconds_total`](../reference/metrics.md#requests)
-grows by more than a second per second, the database is slow or there are
-too few connections. Another Supervisor adds more, as does `pool_max_conns`
-in the [connection string](./installation.md#your-own-database).
+```bash
+aviary --space team-a keys update slack-bot --max-active-sessions 50
+```
 
-Allow memory for the largest task a client reads. A single response can
-include the same text in history, artifacts and activity. On cgroup v2,
-the Supervisor sets Go's soft memory limit to two thirds of the container
-limit at startup unless `GOMEMLIMIT` is set.
+Also raise these values for the number of users. They apply to every sender of
+the installation:
 
-[Observability](./observability.md) shows how full the queue and the
-workers are.
+- `limits.maxQueuedTurnsPerSender`
+- `limits.storageActionsPerMinute` and `limits.storageBytesPerMinute`, which
+  limit how fast a sender adds messages and files
+
+If people [sign in](../build/applications.md#authenticate-users) to Aviary
+themselves, each of them is a separate sender.

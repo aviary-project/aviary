@@ -558,7 +558,7 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 		options = append(options, grpc.Creds(grpccredentials.NewTLS(secured)))
 	}
 	gatewayServer := grpc.NewServer(options...)
-	sources := gateway.Sources{Keys: keys, Values: values}
+	sources := gateway.Sources{Keys: keys, Values: values, Rules: rules}
 	if callers.People != nil {
 		sources.Tokens = ev
 	}
