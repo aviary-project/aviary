@@ -8,7 +8,8 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    Event, Home, Running, Session, ending, names, prompt, runner, said, start, stop_within,
+    Event, Home, PATIENCE, Running, Session, ending, names, prompt, runner, said, start,
+    stop_within,
 };
 use tokio::process::Command;
 use tokio::time::{sleep, timeout};
@@ -183,10 +184,12 @@ async fn a_message_that_the_harness_did_not_get_is_replaced_by_any_other() {
     assert_eq!(fixed(&log), None);
     drop(runner);
     let mut command = with_v2(&home);
-    command.env("FAKE_HARNESS_START_MS", "500");
+    let go = home.path().join("go");
+    command.env("FAKE_HARNESS_STARTS_AFTER", &go);
     let runner = start(command).await;
     let stopped = runner.turn(4, "say no").await;
     runner.cancel(&stopped).await;
+    fs::write(&go, "").unwrap();
     assert_eq!(names(&runner.events(&stopped).await), ["finished"]);
 
     let log = edit(&runner, 5, "recall", json!([[2, 4]])).await;
@@ -404,10 +407,12 @@ async fn a_turn_cancelled_before_the_harness_forgets_leaves_the_conversation() {
         let logs = talk(&first, 2).await;
         drop(first);
         let mut command = with_v2(&home);
-        command.env("FAKE_HARNESS_START_MS", "500");
+        let go = home.path().join("go");
+        command.env("FAKE_HARNESS_STARTS_AFTER", &go);
         let runner = start(command).await;
         let execution = runner.turn_with(3, input("recall", replaced)).await;
         runner.cancel(&execution).await;
+        fs::write(&go, "").unwrap();
         let log = runner.events(&execution).await;
         assert_eq!(names(&log), ["finished"]);
         assert_eq!(ending(&log).data["stop_reason"], "cancelled");
@@ -422,7 +427,7 @@ async fn a_turn_cancelled_before_the_harness_forgets_leaves_the_conversation() {
 async fn a_turn_cancelled_while_the_harness_forgets_has_started() {
     let home = Home::new();
     let mut command = with_v2(&home);
-    command.env("FAKE_HARNESS_REWIND_MS", "300");
+    command.env("FAKE_HARNESS_REWIND_MS", "3000");
     let runner = start(command).await;
     talk(&runner, 3).await;
     let execution = runner.turn_with(4, input("say no", json!([[2, 3]]))).await;
@@ -435,7 +440,7 @@ async fn a_turn_cancelled_while_the_harness_forgets_has_started() {
             sleep(Duration::from_millis(1)).await;
         }
     };
-    timeout(Duration::from_secs(5), begun).await.unwrap();
+    timeout(PATIENCE, begun).await.unwrap();
     runner.cancel(&execution).await;
     let log = runner.events(&execution).await;
     assert_eq!(names(&log), ["started", "finished"]);
@@ -467,10 +472,12 @@ async fn a_harness_that_died_while_it_forgot_is_told_again() {
         let home = Home::new();
         drop(died(&home, dies).await);
         let mut command = with_v2(&home);
-        command.env("FAKE_HARNESS_START_MS", "300");
+        let go = home.path().join("go");
+        command.env("FAKE_HARNESS_STARTS_AFTER", &go);
         let runner = start(command).await;
         let stopped = runner.turn(6, "say no").await;
         runner.cancel(&stopped).await;
+        fs::write(&go, "").unwrap();
         assert_eq!(names(&runner.events(&stopped).await), ["finished"]);
         let log = edit(&runner, 7, "recall", json!([[3, 6]])).await;
         assert_eq!(said(&log), "say 1\nsay 2", "{dies}");

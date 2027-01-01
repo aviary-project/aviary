@@ -36,6 +36,10 @@ time = { version = "0.3.55", features = ["parsing"] }
 tokio = { version = "1.54.1", features = ["io-util", "macros", "time", "test-util"] }
 tokio-tungstenite = "0.29.0"
 
+# The engine in which the A2UI SDK runs, which takes seconds to load it without optimization.
+[profile.dev.package.rquickjs-sys]
+opt-level = 3
+
 # The tests' fake harness, as an example so that `cargo test` builds it before
 # it runs the tests.
 [[example]]

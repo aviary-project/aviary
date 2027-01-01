@@ -67,10 +67,12 @@
 //!
 //! FAKE_HARNESS_ACP is the latest version of ACP that it speaks, which is 1 if
 //! that is not set. With FAKE_HARNESS_ONCE it refuses to be initialized again.
-//! FAKE_HARNESS_START_MS delays its start, and FAKE_HARNESS_STOP_MS its stop
-//! after a cancellation. FAKE_HARNESS_REWIND_MS delays going back to a cursor,
+//! FAKE_HARNESS_START_MS delays its start, FAKE_HARNESS_STARTS_AFTER has it wait
+//! for that file to be there, and FAKE_HARNESS_STOP_MS delays its stop after a
+//! cancellation. FAKE_HARNESS_REWIND_MS delays going back to a cursor,
 //! and FAKE_HARNESS_REWIND_DIES has it exit "before" or "after" it has. With
-//! FAKE_HARNESS_QUITS it reads nothing once it has a session, and exits soon.
+//! FAKE_HARNESS_QUITS it reads nothing once it has a session, and exits soon after
+//! it is sent more.
 //! FAKE_HARNESS_MCP lists the transports of the MCP
 //! servers that it takes besides stdio, such as "http,sse". FAKE_HARNESS_NAME is
 //! what it calls itself. A call of show is a tool call titled as
@@ -97,8 +99,12 @@ fn main() {
     let (lines, incoming) = mpsc::channel();
     let quits = env::var_os("FAKE_HARNESS_QUITS").is_some();
     thread::spawn(move || {
-        for line in io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
+        let mut input = io::stdin().lock();
+        loop {
+            let mut line = String::new();
+            if !matches!(input.read_line(&mut line), Ok(1..)) {
+                break;
+            }
             let Ok(message) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
@@ -107,6 +113,7 @@ fn main() {
                 break;
             }
             if quits {
+                let _ = input.fill_buf();
                 thread::sleep(Duration::from_millis(200));
                 process::exit(1);
             }
@@ -408,6 +415,13 @@ impl Harness {
             Some("initialize") => {
                 if !std::mem::replace(&mut self.initialized, true) {
                     thread::sleep(pause("FAKE_HARNESS_START_MS"));
+                    let after = env::var("FAKE_HARNESS_STARTS_AFTER");
+                    let until = Instant::now() + Duration::from_secs(60);
+                    while after.as_ref().is_ok_and(|file| !fs::exists(file).unwrap())
+                        && Instant::now() < until
+                    {
+                        thread::sleep(Duration::from_millis(5));
+                    }
                 } else if env::var_os("FAKE_HARNESS_ONCE").is_some() {
                     return refuse(id, "already initialized");
                 }

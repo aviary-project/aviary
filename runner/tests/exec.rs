@@ -196,7 +196,7 @@ async fn a_command_whose_client_goes_away_is_hung_up() {
     send(
         &mut socket,
         0,
-        b"trap 'touch hung-up; exit' HUP; echo ready; while :; do sleep 1; done\n",
+        b"trap 'touch hung-up; exit' HUP; echo ready; while :; do sleep 1 & wait; done\n",
     )
     .await;
     while let Some(Ok(message)) = socket.next().await {
