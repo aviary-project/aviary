@@ -2,9 +2,13 @@ import { cleanup, configure } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import { resetExample } from "./example/testing.ts";
 
-// Parts of the app are read when they first show, such as the renderer of
-// surfaces, which takes over a second while the other files run beside.
-configure({ asyncUtilTimeout: 5_000 });
+// How long a test waits for what should come. Parts of the app are read when they
+// first show, such as the renderer of surfaces, which takes over a second while the
+// other files run beside, and a machine can stand still for seconds.
+const patience = 30_000;
+configure({ asyncUtilTimeout: patience });
+const { waitFor } = vi;
+vi.waitFor = (check, options = patience) => waitFor(check, options);
 
 afterEach(async () => {
   cleanup();

@@ -435,16 +435,12 @@ test("lists and finds files by itself once the server has room", async () => {
     },
   });
   const files = within(opened.files);
-  await files.findByTitle("README.md", {}, { timeout: 3000 });
+  await files.findByTitle("README.md");
   await user.type(
     files.getByRole("textbox", { name: "Find a file" }),
     "case-0201",
   );
-  await files.findByRole(
-    "button",
-    { name: /^case-0201\.json/ },
-    { timeout: 3000 },
-  );
+  await files.findByRole("button", { name: /^case-0201\.json/ });
   expect([...refused]).toEqual(["/workspace", "/workspace/search"]);
 });
 

@@ -286,6 +286,8 @@ test("reads usage again once it changed, but the more seldom the longer that tak
   open("/s/platform/overview", { send: slow });
   await usage();
   await waitFor(() => expect(asked).toHaveLength(1));
+  // From here on, only the test has time pass.
+  vi.setTimerTickMode("manual");
   const pass = (seconds: number) =>
     act(() => vi.advanceTimersByTimeAsync(seconds * 1000));
   const session = sessions.find(({ space }) => space === "platform")!;

@@ -17,6 +17,7 @@ import type { Fetch } from "../../platform/platform.ts";
 import { plumageOf, shown } from "../../ui/plumage.ts";
 import {
   device,
+  hold,
   listWhose,
   open,
   openToAnyone,
@@ -41,12 +42,10 @@ const jiwoo: Principal = {
 const lunch = sessions.find((other) => other.title === "점심 메뉴 추천")!;
 const fizz = sessions.find((other) => other.title === "Fizz buzz in Go")!;
 
-const slow =
-  (slowly: RegExp): Fetch =>
+const until =
+  (released: Promise<void>, slowly: RegExp): Fetch =>
   async (input, init) => {
-    if (slowly.test(new URL(String(input)).pathname)) {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
+    if (slowly.test(new URL(String(input)).pathname)) await released;
     return exampleFetch(input, init);
   };
 
@@ -417,8 +416,8 @@ test("sends a message, and reads the answer as the agent gives it", async () => 
 
 test("stops a turn, and takes back a message that waits", async () => {
   const user = userEvent.setup();
-  // Long enough to see the sandbox wake, and then until it is stopped.
-  pacing.ms = 15;
+  // The turn is held until the sandbox was seen to wake, and then until it is stopped.
+  pacing.waking = true;
   pacing.held = true;
   open(`/s/default/chat/${lunch.id}`);
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
@@ -426,6 +425,7 @@ test("stops a turn, and takes back a message that waits", async () => {
   await user.type(field, "하나{Enter}");
   // The session's sandbox wakes for the turn, and then the turn runs.
   expect(await within(session).findByText("Waking the sandbox")).toBeTruthy();
+  pacing.waking = false;
   await within(session).findByRole("button", { name: "Stop" });
   // A message to a session whose turn runs waits for that turn, as the
   // conversation shows by itself.
@@ -452,11 +452,9 @@ test("tells what a message waits for, with the way to the sessions at work", asy
   const session = await screen.findByRole("region", { name: flaky.title });
   // Not before it has waited for a while.
   expect(within(session).getByText("Queued")).toBeTruthy();
-  const listed = await within(session).findByRole(
-    "list",
-    { name: "Your sessions at work" },
-    { timeout: 3000 },
-  );
+  const listed = await within(session).findByRole("list", {
+    name: "Your sessions at work",
+  });
   await within(listed).findByText("payments-engineer");
   const held = within(listed).getAllByRole("link");
   expect(
@@ -501,11 +499,9 @@ test("draws an agent at work as it was picked in its space, whatever people call
   // What waits in another space tells of it.
   const flaky = sessions.find((other) => /flaky on CI/.test(other.title))!;
   open(`/s/platform/chat/${flaky.id}`);
-  const line = await screen.findByRole(
-    "link",
-    { name: /^Count the rate limit.*Payments/ },
-    { timeout: 3000 },
-  );
+  const line = await screen.findByRole("link", {
+    name: /^Count the rate limit.*Payments/,
+  });
   expect(line.innerHTML).toContain(color);
   await user.click(line);
   const works = await screen.findByText("Working");
@@ -716,7 +712,7 @@ test("shows what another client sends to the open session, as the agent answers"
 });
 
 test("follows a turn that runs already when its session opens", async () => {
-  pacing.ms = 10;
+  pacing.held = "installation, ";
   say(fizz.id, "And in Odin?", jiwoo);
   open(`/s/default/chat/${fizz.id}`);
   const session = await screen.findByRole("region", {
@@ -728,6 +724,7 @@ test("follows a turn that runs already when its session opens", async () => {
     expect(turn.textContent).toContain("You said: “And in Odin?”.");
     expect(turn.textContent).not.toContain("all that I do.");
   });
+  pacing.held = false;
   expect(
     await within(session).findByText(
       "You said: “And in Odin?”. This is the example installation, so that is all that I do.",
@@ -739,17 +736,21 @@ test("follows a turn that runs already when its session opens", async () => {
 
 test("says what it waits for while the server takes a while", async () => {
   const user = userEvent.setup();
-  open("/s/default/agents", { send: slow(/\/v1\/me$/) });
+  let server = hold();
+  open("/s/default/agents", { send: until(server.pending, /\/v1\/me$/) });
   expect(await screen.findByText("Connecting")).toBeTruthy();
+  server.release();
   expect(await screen.findByText("researcher")).toBeTruthy();
   expect(screen.queryByText("Connecting")).toBeNull();
   cleanup();
 
-  open("/s/default/chat/new", { send: slow(/\/turns$/) });
+  server = hold();
+  open("/s/default/chat/new", { send: until(server.pending, /\/turns$/) });
   await user.click(
     await screen.findByRole("link", { name: /Fizz buzz in Go/ }),
   );
   expect(await screen.findByText("Loading")).toBeTruthy();
+  server.release();
   expect(
     await screen.findByRole("region", { name: "Fizz buzz in Go" }),
   ).toBeTruthy();
@@ -757,8 +758,10 @@ test("says what it waits for while the server takes a while", async () => {
   cleanup();
 
   // The list of sessions says so too.
-  open("/s/default/chat/new", { send: slow(/\/sessions$/) });
+  server = hold();
+  open("/s/default/chat/new", { send: until(server.pending, /\/sessions$/) });
   expect(await screen.findByText("Loading…")).toBeTruthy();
+  server.release();
   expect(
     await screen.findByRole("link", { name: /Fizz buzz in Go/ }),
   ).toBeTruthy();
