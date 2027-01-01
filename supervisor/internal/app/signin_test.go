@@ -947,6 +947,36 @@ func TestKeptTokenThatIsNoLongerTaken(t *testing.T) {
 	}
 }
 
+// A host that the installation no longer names gets no token, also for a turn that runs
+// and from a provider that was registered before.
+func TestUserTokensOfARemovedHost(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	host := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}
+	i.making.tokenHosts = []sandbox.Host{host}
+	s := i.supervisor()
+	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
+	s.createAs(admin, "model-providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token"}`)
+	agent := s.createAs(admin, "agents", `{"name": "an-agent", "sandbox": "opencode", "model": "a-model", "provider": "models"}`)
+	sent := tell(t, s.remoteAs(agent, admin), saying("", "work for hours"))
+	given := i.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	gets := func(what string, s *supervisor, want string) {
+		t.Helper()
+		answer, err := s.gateway.FetchSecret(t.Context(), &credprovider.FetchSecretRequest{
+			Uri: gateway.ModelKey(host), ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + given.Sandbox,
+		})
+		if value := string(answer.GetOpaqueBytes()); err != nil || value != want {
+			t.Errorf("%s: the host gets the token = %t, %v", what, value == admin, err)
+		}
+	}
+	gets("while the installation names the host", s, admin)
+
+	changed := *i
+	changed.making.tokenHosts, changed.store = nil, storetest.Open(t, i.database)
+	gets("after the installation has removed the host", changed.supervisor(), gateway.Placeholder)
+}
+
 type tokenlessLog struct {
 	events.Log
 	down  atomic.Bool

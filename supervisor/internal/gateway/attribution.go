@@ -57,7 +57,8 @@ const SandboxHeader = "x-aviary-sandbox"
 // request that names an MCP server gets the server's headers if the server is
 // on in a turn that runs, and every request that the gateway reads gets
 // SandboxHeader. A request to a model provider that takes the token of the
-// turn's sender is refused if there is none. An error refuses the request too.
+// turn's sender is refused if it cannot have it. An error refuses the request
+// too.
 func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) error {
 	for {
 		request, err := stream.Recv()
@@ -99,7 +100,7 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 }
 
 // model refuses a request to the harness's model provider if it takes the token
-// of the turn's sender and there is none. FetchSecret has let it pass, since
+// of the turn's sender and cannot have it. FetchSecret has let it pass, since
 // the gateway does not say why it refuses a request.
 func (s *Service) model(ctx context.Context, request *extprocv3.ProcessingRequest, origin store.Origin, answer *extprocv3.ProcessingResponse) error {
 	if origin.TokenURL == "" {
@@ -109,7 +110,7 @@ func (s *Service) model(ctx context.Context, request *extprocv3.ProcessingReques
 	if !read || err != nil || !s.at(origin.TokenURL, endpoint(to)) {
 		return err
 	}
-	if _, err := s.sealedToken(ctx, origin); status.Code(err) == codes.PermissionDenied {
+	if _, err := s.sealedToken(ctx, origin, origin.TokenURL); status.Code(err) == codes.PermissionDenied {
 		refuse(ctx, answer, typev3.StatusCode_Forbidden, status.Convert(err).Message(), "session", origin.SessionID, "provider", origin.TokenURL)
 	}
 	return nil

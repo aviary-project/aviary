@@ -23,6 +23,7 @@ import (
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/secret/secrettest"
+	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 )
@@ -66,8 +67,9 @@ func install(t *testing.T) *installation {
 	database := storetest.New(t)
 	st := storetest.Open(t, database)
 	keys, held := secrettest.Keys(t), tokens{}
+	rules := spaces.Rules{SignIn: true, UserTokenHosts: []sandbox.Host{{TLS: true, Name: "*.example.com", Port: 443}}}
 	in := &installation{
-		Service: New(st, "host.example.com", Sources{Keys: keys, Tokens: held, Values: credentials.New(keys, st, nil, nil)}),
+		Service: New(st, "host.example.com", Sources{Keys: keys, Tokens: held, Values: credentials.New(keys, st, nil, nil), Rules: rules}),
 		t:       t, store: st, database: database, turn: uuid.New(), keys: keys, tokens: held, space: storetest.Space(t, st, "default").ID,
 	}
 	provider := store.Provider{
@@ -740,12 +742,19 @@ func TestUserTokens(t *testing.T) {
 		t.Errorf("the headers of the MCP server = %v, want the user's token and x-org", set)
 	}
 
-	in.Tokens = nil
-	refused("a key is not passed on")
-	if denied, err := in.process(mcp); err != nil || denied.GetImmediateResponse().GetStatus().GetCode() != typev3.StatusCode_Forbidden {
-		t.Errorf("MCP with sign-in disabled: %v, %v", denied, err)
+	named := in.Rules.UserTokenHosts
+	for reason, without := range map[string]func(){
+		"a key is not passed on": func() { in.Tokens = nil },
+		"auth.userTokenHosts":    func() { in.Rules.UserTokenHosts = nil },
+	} {
+		without()
+		refused(reason)
+		denied, err := in.process(mcp)
+		if got := denied.GetImmediateResponse(); err != nil || got.GetStatus().GetCode() != typev3.StatusCode_Forbidden || !strings.Contains(string(got.GetBody()), reason) {
+			t.Errorf("a request to an MCP server = %v, %v, want it refused: %s", denied, err, reason)
+		}
+		in.Tokens, in.Rules.UserTokenHosts = in.tokens, named
 	}
-	in.Tokens = in.tokens
 
 	// A token opens only for the person for whom it was sealed.
 	in.tokens[alice] = secrettest.Sealed(t, in.keys, "bobs-token", store.TokenPlace(bob)).Sealed
