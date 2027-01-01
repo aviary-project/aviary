@@ -56,7 +56,8 @@ The agent is working during a turn, while its subagents continue after the
 turn, and while it replies to background work on its own. A background
 command that still runs gives no access by itself.
 
-HTTPS to other hosts passes through the gateway unread.
+HTTPS to other hosts passes through the gateway unread. Where the gateway reads
+requests, it refuses WebSockets.
 
 ## Agents that call agents
 

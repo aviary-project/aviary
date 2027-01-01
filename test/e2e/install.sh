@@ -39,5 +39,5 @@ served=/api/v1/namespaces/aviary-system/services/aviary-app:http/proxy
 kubectl get --raw $served/ | grep '<title>Aviary</title>'
 kubectl get --raw $served/v1/auth | grep '"issuers"'
 
-helm uninstall aviary --namespace aviary-system --wait
+helm uninstall aviary --namespace aviary-system --cascade foreground --wait
 echo "$version was installed, the agent and the app answered, and it is gone."

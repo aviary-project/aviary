@@ -283,7 +283,8 @@ func TestUndefinedSandbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := i.service.GiveUp(ctx, seen); err != nil {
+	// A sweep can have given it up already.
+	if err := i.service.GiveUp(ctx, seen); err != nil && !errors.Is(err, sandbox.ErrOperating) {
 		t.Fatal(err)
 	}
 	i.becomes(name, sandbox.Asleep)

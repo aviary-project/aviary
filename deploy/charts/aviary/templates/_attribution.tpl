@@ -88,6 +88,25 @@ connection that the leg opens.
     {{- end }}
 {{- end }}
 
+{{/*
+The filters of the legs that read requests. They refuse a WebSocket: the gateway reads
+only the request that opens one, and the connection would keep the secrets that are put
+into that, also once the turn has ended. Envoy heeds "enabled: false" of upgrade_configs
+only for a request that has its route by then, and here the policy's answer picks it.
+*/}}
+{{- define "substrate.requestFilters" -}}
+{{ include "substrate.attributionProcessor" . }}
+- name: envoy.filters.http.rbac
+  typed_config:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+    rules:
+      action: DENY
+      policies:
+        upgrades:
+          permissions: [{header: {name: upgrade, present_match: true}}]
+          principals: [{any: true}]
+{{- end }}
+
 {{/* The fields of a connection's JSON access log line, after its actor. */}}
 {{- define "substrate.attributionFields" -}}
 {{- range splitList " " (include "substrate.attributionNames" .) }}
@@ -117,6 +136,9 @@ connection that the leg opens.
     name: envoy.transport_sockets.tls
     typed_config:
       "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+      # Envoy checks the certificate of an earlier session again when it takes that up. The
+      # Supervisors have a new one each day, and the earlier one has ended by then.
+      max_session_keys: 0
       sni: {{ include "substrate.supervisor" . }}
       common_tls_context:
         tls_certificate_sds_secret_configs:
@@ -158,5 +180,5 @@ writes.
 
 {{/* Restarts the gateway when what these templates add changes. */}}
 {{- define "substrate.attributionChecksum" -}}
-{{- print (include "substrate.attributionFilters" .) (include "substrate.attributionFields" .) (include "substrate.attributionRequestFields" .) (include "substrate.attributionCluster" .) (include "substrate.requestLogPercent" .) | sha256sum -}}
+{{- print (include "substrate.attributionFilters" .) (include "substrate.requestFilters" .) (include "substrate.attributionFields" .) (include "substrate.attributionRequestFields" .) (include "substrate.attributionCluster" .) (include "substrate.requestLogPercent" .) | sha256sum -}}
 {{- end }}

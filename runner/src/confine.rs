@@ -6,9 +6,8 @@
 //! processes end with it. Seccomp filters refuse the calls that change mounts
 //! or namespaces, which the namespaces deny already.
 //!
-//! It also has a network of its own, which the runner makes before bubblewrap
-//! runs, as bubblewrap cannot in gVisor: only loopback, where the runner
-//! listens as crate::proxy, its way out.
+//! It also has a network of its own, with only loopback. The runner makes it
+//! before bubblewrap runs, to listen there as crate::proxy, its way out.
 //!
 //! The harness runs under bubblewrap too, in user, PID, IPC and UTS
 //! namespaces of its own, with the sandbox's files and network: it changes
@@ -201,8 +200,7 @@ fn write(path: &CStr, content: &[u8]) -> io::Result<()> {
     }
 }
 
-/// Brings the loopback interface up, which a new network has down in Linux
-/// and up in gVisor.
+/// Brings the loopback interface up, which is down in a new network.
 fn loopback() -> io::Result<()> {
     // SAFETY: socket makes a descriptor, which nothing else owns.
     let socket = unsafe {

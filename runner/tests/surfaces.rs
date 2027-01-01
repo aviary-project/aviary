@@ -353,9 +353,7 @@ async fn stopping_the_turn_ends_its_wait() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     let call = json!({"ui": DRAFT, "waits": "mail"});
-    // A harness goes on after a call that failed, and may learn only then
-    // that its turn is stopped: the call's result and the cancellation reach
-    // it by different ways.
+    // This harness looks for a stop only once its call has returned.
     let execution = drawing(&runner, 1, &format!("show {call} ; sleep 5000")).await;
     let mut following = runner.replay(&execution, 0).await;
     following.until("surface.waiting").await;
@@ -370,6 +368,26 @@ async fn stopping_the_turn_ends_its_wait() {
         "{}",
         said(&rest)
     );
+    assert_eq!(ending(&rest).data["stop_reason"], "cancelled");
+}
+
+/// The stop and the result of a call reach a harness by different ways. One that
+/// got the result first would ask the model again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_harness_can_stop_before_its_waiting_call_returns() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let execution = drawing(&runner, 1, "ask").await;
+    let mut events = runner.replay(&execution, 0).await;
+    events.until("approval.requested").await;
+    let call = open_call(&runner, json!({"ui": DRAFT, "waits": "mail"})).await;
+    events.until("surface.waiting").await;
+    runner.cancel(&execution).await;
+    let rest = tokio::select! {
+        answer = reply(call) => panic!("the call returned {answer} before the turn had ended"),
+        rest = events.rest() => rest,
+    };
+    assert_eq!(names(&rest)[0], "surface.cancelled");
     assert_eq!(ending(&rest).data["stop_reason"], "cancelled");
 }
 

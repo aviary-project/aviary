@@ -54,8 +54,8 @@ NODE_IMAGE := $(DOCKER_IO)/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8
 # The Agent Substrate release that the chart installs, and whose kubectl-ate the
 # Supervisor's image has. Its source archive is verified against the checksum
 # and is not kept in the repository.
-SUBSTRATE := v1.0.1
-SUBSTRATE_SHA256 := a5ac0caa5e2bde5a0f8acd478db1b07a1b8f4942f594d570186dc0a5cd84cddb
+SUBSTRATE := v1.1.0
+SUBSTRATE_SHA256 := 3d07bf1f0aa4fb290ab1fcaa74b302f72c11cfb68d42f43892b3986f3f2384ff
 SUBSTRATE_SOURCE := .out/substrate-$(SUBSTRATE).tar.gz
 SUBSTRATE_OUT := .out/substrate-$(SUBSTRATE)
 CHART := deploy/charts/aviary
@@ -68,7 +68,8 @@ CHART_SUBSTRATE := $(CHART)/templates/substrate/upstream.yaml $(CHART)/files/sub
 # Values that name the cluster's harness and runner images in its registry,
 # by digest.
 HARNESS_VALUES := .out/$(CLUSTER)-harnesses.yaml
-GO_IMAGE := $(DOCKER_IO)/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
+# The Go of the Supervisor's image, which also compiles the aviary command and runs the tests.
+GO_IMAGE := $(DOCKER_IO)/$(shell sed -n 's/^FROM .*\/\(library\/golang[^ ]*\).*/\1/p' images/supervisor/Dockerfile)
 SQLC_IMAGE := $(DOCKER_IO)/sqlc/sqlc:1.31.1@sha256:70f53171d27b2424e9358869975455a6e955a5aa8e58a998a270a6e34e525537
 
 SUPERVISOR_IMAGE := aviary-supervisor:dev
@@ -257,7 +258,7 @@ $(SUBSTRATE_OUT)/source/go.mod: $(SUBSTRATE_SOURCE)
 # manifests, which deploy/substrate/kustomization.yaml patches and
 # deploy/substrate/helm.awk fills with the chart's values.
 $(CHART)/templates/substrate/upstream.yaml: $(SUBSTRATE_OUT)/source/go.mod deploy/substrate/kustomization.yaml deploy/substrate/helm.awk
-	rm -rf $(SUBSTRATE_OUT)/render
+	rm -rf $(SUBSTRATE_OUT)/render $(CHART)/crds
 	mkdir -p $(SUBSTRATE_OUT)/render/upstream $(CHART)/crds
 	cp -R $(SUBSTRATE_OUT)/source/manifests/ate-install/. $(SUBSTRATE_OUT)/render/upstream
 	cp deploy/substrate/kustomization.yaml $(SUBSTRATE_OUT)/render
@@ -569,8 +570,8 @@ space:
 	@[ -n "$(FILE)" ] || { echo "Name the file: make space FILE=hack/kind/example-space.yaml" >&2; exit 1; }
 	$(KUBECTL) apply --filename $(FILE) $(if $(filter 1,$(PRUNE)),--prune --all $(SPACE_HOLDS:%=--prune-allowlist=aviary-project.dev/v1alpha1/%))
 
-# Copies the gVisor releases that the cluster's SandboxConfig locates in the
-# chart's store, for the nodes' architectures, from the same paths under
+# Copies the gVisor releases that the cluster's SandboxConfig enables and locates in
+# the chart's store, for the nodes' architectures, from the same paths under
 # STORAGE_GOOGLEAPIS_COM. atelet downloads them from the store, and tries
 # again after a failed download. Each release is downloaded once into
 # .out/gvisor and verified against its sha256. The upload runs on a store
@@ -581,7 +582,7 @@ gvisor:
 	config=$$($(KUBECTL) get sandboxconfig gvisor-default --output json) && \
 	archs=$$($(KUBECTL) get nodes --output json | jq -c '[.items[].status.nodeInfo.architecture] | unique') && \
 	releases=$$(printf '%s\n' "$$config" | \
-		jq -r --argjson archs "$$archs" '.spec.versions[].assets | to_entries[] | select(.key | IN($$archs[])) | .value.gvisor | select(.url | startswith("s3://aviary/")) | .url + "@" + .sha256') || exit 1; \
+		jq -r --argjson archs "$$archs" '.spec.versions[] | select(.state == "Enabled") | .assets | to_entries[] | select(.key | IN($$archs[])) | .value.gvisor | select(.url | startswith("s3://aviary/")) | .url + "@" + .sha256') || exit 1; \
 	[ -n "$$releases" ] || exit 0; \
 	store=$$($(KUBECTL) --namespace aviary-system get pods --selector app.kubernetes.io/component=store \
 		--field-selector status.phase=Running --output jsonpath='{.items[0].spec.nodeName} {.items[0].status.podIP}') && \
