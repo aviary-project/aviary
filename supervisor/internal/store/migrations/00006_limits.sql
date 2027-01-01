@@ -30,15 +30,18 @@ create view held_worker_places as
       and s.sandbox_state is distinct from 'asleep';
 
 -- All that keeps sandboxes on the workers, and whose places it takes.
--- Dispatched work owns its place across follower changes. An answer alone
--- cannot take a sleeping sandbox's place back.
+-- Dispatched work owns its place across follower changes, also while its
+-- sandbox moves to another worker. A turn that waits for a person leaves its
+-- place as the sandbox goes to sleep, and the answer alone does not take it back.
 create view used_worker_places as
     select session_id, principal_id, held_by, null::uuid as turn_id from held_worker_places
     union all
     select t.session_id, t.sender_id, 'turn', t.id
     from turns t join sessions s on s.id = t.session_id
     where t.ended_at is null and t.state <> 'queued'
-      and (t.state = 'dispatching' or s.sandbox_state is distinct from 'asleep' or t.failure_reason is not null);
+      and (t.state = 'dispatching' or s.sandbox_state is distinct from 'asleep' or t.failure_reason is not null
+           or t.waiting_since is null and not exists (
+               select from turn_requests r where r.turn_id = t.id and r.answered_at is not null and r.resolved_seq is null));
 
 -- +goose Down
 drop view used_worker_places;

@@ -605,6 +605,36 @@ func TestSleepingTurnLeavesItsPlaceToAnyone(t *testing.T) {
 	i.eventually("the answer is delivered", func() bool { return a.AnswerCount() > 0 })
 }
 
+// The worker of a turn that works can go away. The turn is still active while its sandbox moves,
+// so nothing from the queue gets ahead of it.
+func TestMovingTurnKeepsItsPlace(t *testing.T) {
+	t.Parallel()
+	i := install(t, func(c *Config) { c.MaxActiveSessions, c.Idle = 1, time.Hour })
+	i.service.Room(4)
+	i.service.KeepProcesses()
+	d, _ := i.supervisor()
+	agent := i.session(store.Agent{}).AgentID
+	moved := i.sendAs(d, agent, store.Admin)
+	a := i.service.TurnWith(t, moved.ID.String())
+	a.Tell("started", started)
+	i.eventually("it runs", func() bool { return i.turn(moved.ID).StartedAt != nil })
+	waits := i.sendAs(d, agent, i.principal("alice"))
+	i.service.Drain(a.Sandbox)
+	d.evacuate(ctx)
+	if active, err := i.store.ActiveSessions(ctx); err != nil || active != 1 {
+		t.Errorf("%d sessions are active while the sandbox moves, %v, want 1", active, err)
+	}
+	i.eventually("its sandbox is on another worker", func() bool { return i.service.State(a.Sandbox) == sandbox.Running })
+	a.Tell("finished", finished)
+	if ended := i.ended(moved.ID); ended.State != store.TurnCompleted || i.turn(waits.ID).StartedAt != nil {
+		t.Fatalf("the turn that moved ended as %+v, and the other started at %v", ended, i.turn(waits.ID).StartedAt)
+	}
+	b := i.service.TurnWith(t, waits.ID.String())
+	b.Tell("started", started)
+	b.Tell("finished", finished)
+	i.ended(waits.ID)
+}
+
 func TestWorkspaceAndResumeShareWorkerPlaces(t *testing.T) {
 	t.Parallel()
 	i, d, session := runningSandbox(t)
