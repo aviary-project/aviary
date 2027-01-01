@@ -136,6 +136,9 @@ only for a request that has its route by then, and here the policy's answer pick
     name: envoy.transport_sockets.tls
     typed_config:
       "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+      # Envoy checks the certificate of an earlier session again when it takes that up. The
+      # Supervisors have a new one each day, and the earlier one has ended by then.
+      max_session_keys: 0
       sni: {{ include "substrate.supervisor" . }}
       common_tls_context:
         tls_certificate_sds_secret_configs:

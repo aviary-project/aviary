@@ -110,7 +110,8 @@ func TestEgressGatewayAttributesConnectionsAndRequests(t *testing.T) {
 	})
 	endpoint := at(supervisors, "load_assignment", "endpoints", 0, "lb_endpoints", 0, "endpoint", "address", "socket_address")
 	if at(endpoint, "address") != "aviary-supervisor.aviary-system.svc" || at(endpoint, "port_value") != 50051 ||
-		at(supervisors, "transport_socket", "typed_config", "sni") != "aviary-supervisor.aviary-system.svc" {
+		at(supervisors, "transport_socket", "typed_config", "sni") != "aviary-supervisor.aviary-system.svc" ||
+		at(supervisors, "transport_socket", "typed_config", "max_session_keys") != 0 {
 		t.Errorf("cluster of the Supervisors = %v", supervisors)
 	}
 
