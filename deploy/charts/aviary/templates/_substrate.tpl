@@ -118,6 +118,11 @@ substrate-object-storage
 {{- end }}
 {{- end }}
 
+{{/* The folders that sessions work in are external volumes, which are a preview. */}}
+{{- define "substrate.apiArgs" -}}
+{{- if .Values.sandbox.folders }}- --preview=ExternalVolumes{{ end -}}
+{{- end }}
+
 {{- define "substrate.ateletArgs" -}}
 {{- /* At once, since a session does not wake before its snapshot is stored. atelet refuses zero. */ -}}
 - --snapshot-upload-delay=1ms

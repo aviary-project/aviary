@@ -80,7 +80,7 @@ export function SessionTitle({
                   },
                 ]
               : []),
-            ...(mine && !session.ended_at
+            ...(mine && !session.ended_at && !session.folder
               ? [{ ...fork, disabled: fork.disabled || busy }]
               : []),
           ],

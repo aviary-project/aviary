@@ -8,6 +8,9 @@ create table sessions (
     depth integer not null default 0,
     owner_id uuid not null references principals (id),
     title text not null default '',
+    -- Where the session works, if that is a folder outside of its sandbox: a path below the
+    -- folder in which the computer keeps those of sessions.
+    folder text check (folder <> ''),
 
     created_at timestamptz not null default now(),
     active_at timestamptz not null default now(),

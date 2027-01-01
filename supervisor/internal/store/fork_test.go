@@ -193,7 +193,8 @@ func TestForkCopies(t *testing.T) {
 		"files":         {turns, `{"upload_until": null, "created_at": "now"}`},
 		"file_storage":  {"file_id in (select id from files where turn_id in (select id from turns where session_id = $1))", `{}`},
 
-		"sessions": {"id = $1", fmt.Sprintf(`{"parent_id": null, "root_id": null, "depth": 0, "created_at": "now", "active_at": "now", "ended_at": null, "end_reason": null,
+		// None that works in a folder is forked.
+		"sessions": {"id = $1", fmt.Sprintf(`{"folder": null, "parent_id": null, "root_id": null, "depth": 0, "created_at": "now", "active_at": "now", "ended_at": null, "end_reason": null,
 			"sandbox": %q, "sandbox_uid": %q, "sandbox_state": "asleep", "sandbox_version": 0, "sandbox_worker": "", "sandbox_booted_at": null,
 			"sandbox_used_until": null, "sandbox_reserved_until": null, "sandbox_definition": "opencode", "sandbox_cpu": 500, "sandbox_memory": 1073741824, "forked_seq": 3,
 			"total_tokens": 0, "input_tokens": 0, "output_tokens": 0, "thought_tokens": null, "cached_read_tokens": null, "cached_write_tokens": null}`, fork.Sandbox, fork.SandboxUID)},

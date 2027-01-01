@@ -29,7 +29,7 @@ import (
 // newest turn if it has one.
 func sessionShown(session store.Session, agent store.AgentName, last *store.Turn) v1.Session {
 	shown := v1.Session{
-		ID: session.ID.String(), Space: agent.Space, Agent: agent.Name, Title: session.Title,
+		ID: session.ID.String(), Space: agent.Space, Agent: agent.Name, Title: session.Title, Folder: session.Folder,
 		CreatedAt: session.CreatedAt, ActiveAt: session.ActiveAt, EndedAt: session.EndedAt, EndReason: session.EndReason,
 		Sandbox: session.SandboxState, Usage: v1.Usage(session.Usage),
 	}

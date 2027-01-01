@@ -29,6 +29,8 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"aviary/supervisor/internal/folders"
 )
 
 const (
@@ -169,6 +171,9 @@ type Definition struct {
 	// registry.example.com/harness@sha256:....
 	Image string
 	Size  Size
+	// Folder means that the session works in a folder outside of the sandbox. No sandbox
+	// that has one goes on without it, or the other way around.
+	Folder bool
 }
 
 // Request describes the sandbox to create for a session.
@@ -199,6 +204,9 @@ type Settings struct {
 	// Runner is the runner's image, by digest. Sandboxes mount it, so that
 	// harness images need not contain the runner.
 	Runner string
+	// Folders is the host:port at which Substrate asks the Supervisors for the
+	// folders of sandboxes, or empty if no session works in one.
+	Folders string
 }
 
 // Client manages the sandboxes of the sessions.
@@ -224,13 +232,17 @@ func New(settings Settings) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.conn, err = grpc.NewClient("dns:///"+settings.API,
+	options := []grpc.DialOption{
 		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{RootCAs: authorities, ServerName: settings.Authority, MinVersion: tls.VersionTLS12})),
 		grpc.WithPerRPCCredentials(tokenFile(settings.TokenFile)),
 		// The API's Service is headless, so DNS returns each replica's
 		// address.
 		grpc.WithDefaultServiceConfig(`{"loadBalancingConfig": [{"round_robin": {}}]}`),
-	)
+	}
+	if settings.Folders != "" {
+		options = append(options, folders.Allowed())
+	}
+	c.conn, err = grpc.NewClient("dns:///"+settings.API, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -362,6 +374,9 @@ func (c *Client) template(of Definition, twin bool) (*ateapi.ActorTemplate, erro
 		// once of each template, would not make sandboxes start any sooner.
 		SnapshotConfig: &ateapi.SnapshotConfig{PreferredFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, GoldenSnapshotConfig: noGolden()},
 	}
+	if of.Folder {
+		folders.Mount(template)
+	}
 	content, err := proto.MarshalOptions{Deterministic: true}.Marshal(template)
 	if err != nil {
 		return nil, err
@@ -415,6 +430,11 @@ func (c *Client) prepare(ctx context.Context, of Definition, twin bool) (string,
 	}
 	if err := c.CreateAtespace(ctx, c.settings.Atespace); err != nil {
 		return "", err
+	}
+	if of.Folder {
+		if err := folders.Provide(ctx, c.control, c.settings.Folders); err != nil {
+			return "", err
+		}
 	}
 	if _, err := c.control.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: template}); err != nil && status.Code(err) != codes.AlreadyExists {
 		return "", fmt.Errorf("create actor template %s: %w", name, err)

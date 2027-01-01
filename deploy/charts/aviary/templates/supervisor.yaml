@@ -225,11 +225,22 @@ spec:
               value: /var/run/substrate/servicedns/credential-bundle.pem
             - name: AVIARY_GATEWAY_CLIENT_CA_FILE
               value: /var/run/substrate/podidentity/trust-bundle.pem
+            {{- if .Values.sandbox.folders }}
+            # Where Substrate's API server asks for the folders of sandboxes.
+            - name: AVIARY_FOLDERS_ADDRESS
+              value: {{ include "substrate.supervisor" . }}:50052
+            - name: AVIARY_FOLDERS_CLIENT
+              value: spiffe://cluster.local/ns/ate-system/sa/ate-api-server
+            {{- end }}
           ports:
             - name: http
               containerPort: 8080
             - name: gateway
               containerPort: 50051
+            {{- if .Values.sandbox.folders }}
+            - name: folders
+              containerPort: 50052
+            {{- end }}
             - name: metrics
               containerPort: 9092
           startupProbe:
@@ -350,9 +361,16 @@ spec:
     - name: gateway
       port: 50051
       targetPort: gateway
+    {{- if .Values.sandbox.folders }}
+    # For Substrate's API server, which asks for the folders of sandboxes.
+    - name: folders
+      port: 50052
+      targetPort: folders
+    {{- end }}
 ---
-# Only Substrate's egress gateway can reach the gateway port. The API
-# and metrics ports accept traffic from any source.
+# Only Substrate's egress gateway can reach the gateway port, and only its API
+# server that of the folders. The API and metrics ports accept traffic from any
+# source.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -377,3 +395,14 @@ spec:
               app: atenet-egress
       ports:
         - {protocol: TCP, port: 50051}
+    {{- if .Values.sandbox.folders }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ate-system
+          podSelector:
+            matchLabels:
+              app: ate-api-server
+      ports:
+        - {protocol: TCP, port: 50052}
+    {{- end }}

@@ -542,6 +542,8 @@ type SandboxMade struct {
 	Own     Size
 	// GoesOn means that a turn or background work has to go on in its memory.
 	GoesOn bool
+	// InFolder means that the session works in a folder outside of the sandbox.
+	InFolder bool
 }
 
 // SandboxMade returns what the session's sandbox is made of, or ErrNotFound if there
@@ -554,7 +556,7 @@ func (s *Store) SandboxMade(ctx context.Context, sessionID uuid.UUID) (SandboxMa
 	made := SandboxMade{
 		MadeOf:  MadeOf{Name: row.SandboxDefinition, Size: Size{row.SandboxCpu, row.SandboxMemory}},
 		Defined: Definition{Name: row.Defined, Image: row.Image, Size: Size{row.Cpu, row.Memory}},
-		Own:     Size{row.OwnCpu, row.OwnMemory}, GoesOn: row.GoesOn,
+		Own:     Size{row.OwnCpu, row.OwnMemory}, GoesOn: row.GoesOn, InFolder: row.InFolder,
 	}
 	if row.SandboxBootedAt != nil {
 		made.BootedAt = *row.SandboxBootedAt
@@ -711,6 +713,16 @@ func (s *Store) SandboxCounts(ctx context.Context) (map[string]int, error) {
 	return counts, nil
 }
 
+// SandboxFolder returns the Folder of the session whose sandbox has the UID, or
+// ErrNotFound if none that works in one does.
+func (s *Store) SandboxFolder(ctx context.Context, uid string) (string, error) {
+	folder, err := s.queries.SandboxFolder(ctx, uid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return folder, err
+}
+
 // UnstoredSandboxes returns how many sandboxes have something that may not be in object
 // storage yet: those that are awake, and those that have just fallen asleep.
 func (s *Store) UnstoredSandboxes(ctx context.Context) (int, error) {
@@ -787,6 +799,9 @@ func sessionFrom(row db.Session) Session {
 	}
 	if row.EndReason != nil {
 		session.EndReason = *row.EndReason
+	}
+	if row.Folder != nil {
+		session.Folder = *row.Folder
 	}
 	if row.Sandbox != nil {
 		session.Sandbox = *row.Sandbox

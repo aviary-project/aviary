@@ -262,6 +262,14 @@ func (d *Driver) definition(of store.Definition, has string) (sandbox.Definition
 	return sandbox.Definition{Image: of.Image, Size: sandbox.Size(of.Size)}, nil
 }
 
+// due returns what the sandbox that is made so is to be made of by now, or why it can be
+// made of nothing.
+func (d *Driver) due(made store.SandboxMade) (sandbox.Definition, error) {
+	defined, err := d.definition(made.Defined, made.Name)
+	defined.Folder = made.InFolder && err == nil
+	return defined, err
+}
+
 // madeOf returns what the sandbox of the session is to be made of by now, and that as it
 // is recorded.
 func (d *Driver) madeOf(ctx context.Context, sessionID uuid.UUID) (sandbox.Definition, store.MadeOf, error) {
@@ -269,7 +277,7 @@ func (d *Driver) madeOf(ctx context.Context, sessionID uuid.UUID) (sandbox.Defin
 	if err != nil {
 		return sandbox.Definition{}, store.MadeOf{}, err
 	}
-	defined, err := d.definition(made.Defined, made.Name)
+	defined, err := d.due(made)
 	return defined, store.MadeOf{Name: made.Defined.Name, Size: store.Size(defined.Size)}, err
 }
 
@@ -373,7 +381,7 @@ func (d *Driver) retemplate(ctx context.Context, sessionID uuid.UUID, seen sandb
 	if err != nil {
 		return err
 	}
-	defined, undefined := d.definition(made.Defined, made.Name)
+	defined, undefined := d.due(made)
 	follows := func() bool { return undefined != nil || d.sandboxes.Follows(seen, defined) }
 	if !follows() || seen.Halfway {
 		if !seen.Halfway && (seen.Unstored || made.GoesOn) {

@@ -418,15 +418,16 @@ func TestForkOfWhatCannotBeTagged(t *testing.T) {
 	t.Parallel()
 	i := install(t)
 	d, session, name, _ := i.forkable()
-	d.sandboxes = refusing{Sandboxes: i.service}
+	other := i.driverWithLog(i.log)
+	other.sandboxes = refusing{Sandboxes: i.service}
 	soon, done := context.WithTimeout(ctx, patience)
 	defer done()
-	if _, err := d.Fork(soon, session.ID, uuid.Nil, store.Admin, ""); !errors.Is(err, NotForked("the sandbox can only go on as it is")) {
+	if _, err := other.Fork(soon, session.ID, uuid.Nil, store.Admin, ""); !errors.Is(err, NotForked("the sandbox can only go on as it is")) {
 		t.Fatalf("refused for good: %v", err)
 	}
 	i.goesOn(i.send(d, session, "two"), name)
-	d.sandboxes = refusing{Sandboxes: i.service, woken: new(bool)}
-	forked, err := d.Fork(ctx, session.ID, uuid.Nil, store.Admin, "")
+	other.sandboxes = refusing{Sandboxes: i.service, woken: new(bool)}
+	forked, err := other.Fork(ctx, session.ID, uuid.Nil, store.Admin, "")
 	if err != nil {
 		t.Fatal("woken meanwhile:", err)
 	}

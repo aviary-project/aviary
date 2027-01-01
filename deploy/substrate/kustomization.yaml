@@ -37,6 +37,9 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: --authz-bootstrap-owners=AVIARY_VALUE_bootstrapOwners
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: AVIARY_INCLUDE_apiArgs
   - patch: |-
       apiVersion: apps/v1
       kind: Deployment

@@ -65,6 +65,9 @@ type control struct {
 	elsewhere bool
 	// remove is the error of the next deletion of a template, if not nil.
 	remove error
+	// driver and class are those of the external volumes, once they are made.
+	driver *ateapi.CsiDriver
+	class  *ateapi.ExternalVolumeClass
 }
 
 func (c *control) GetAtespace(_ context.Context, request *ateapi.GetAtespaceRequest) (*ateapi.Atespace, error) {
@@ -88,10 +91,13 @@ func (c *control) CreateAtespace(_ context.Context, request *ateapi.CreateAtespa
 	return request.GetAtespace(), nil
 }
 
-func (c *control) CreateActorTemplate(_ context.Context, request *ateapi.CreateActorTemplateRequest) (*ateapi.ActorTemplate, error) {
+func (c *control) CreateActorTemplate(ctx context.Context, request *ateapi.CreateActorTemplateRequest) (*ateapi.ActorTemplate, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	template := proto.Clone(request.GetActorTemplate()).(*ateapi.ActorTemplate)
+	if err := previews(ctx, template.GetVolumes()...); err != nil {
+		return nil, err
+	}
 	name := template.GetMetadata().GetName()
 	if c.templates[name] != nil {
 		return nil, status.Error(codes.AlreadyExists, "template exists")
@@ -100,10 +106,13 @@ func (c *control) CreateActorTemplate(_ context.Context, request *ateapi.CreateA
 	return template, c.cut(func() { c.templates[name] = template })
 }
 
-func (c *control) CreateActor(_ context.Context, request *ateapi.CreateActorRequest) (*ateapi.Actor, error) {
+func (c *control) CreateActor(ctx context.Context, request *ateapi.CreateActorRequest) (*ateapi.Actor, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	actor := proto.Clone(request.GetActor()).(*ateapi.Actor)
+	if err := previews(ctx, c.templates[actor.GetActorTemplate().GetName()].GetVolumes()...); err != nil {
+		return nil, err
+	}
 	if c.actors[actor.GetMetadata().GetName()] != nil {
 		return nil, status.Error(codes.AlreadyExists, "actor exists")
 	}
@@ -411,8 +420,8 @@ const space = "team-a"
 var opencode = Definition{Image: "registry.example.com/opencode@sha256:0123", Size: Size{CPU: 2000, Memory: 4 << 30}}
 
 // served returns a client whose templates are in the atespace "aviary", and the API that
-// it calls.
-func served(t *testing.T) (*Client, *control) {
+// it calls, over a connection with the options.
+func served(t *testing.T, options ...grpc.DialOption) (*Client, *control) {
 	t.Helper()
 	api := &control{
 		atespaces: map[string]bool{}, templates: map[string]*ateapi.ActorTemplate{}, actors: map[string]*ateapi.Actor{},
@@ -424,8 +433,8 @@ func served(t *testing.T) (*Client, *control) {
 	listener := bufconn.Listen(1 << 20)
 	go server.Serve(listener)
 	t.Cleanup(server.Stop)
-	conn, err := grpc.NewClient("passthrough:///control", grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))
+	conn, err := grpc.NewClient("passthrough:///control", append(options, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))...)
 	if err != nil {
 		t.Fatal(err)
 	}

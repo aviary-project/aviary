@@ -140,7 +140,11 @@
         "resources": {"$ref": "#/$defs/resources"},
         "registries": {"type": "array", "items": {"type": "string", "pattern": "^[a-zA-Z0-9.:\\[\\]-]+(/[a-z0-9._-]+)*$"}},
         "idleSeconds": {"type": "integer", "minimum": 0},
-        "retentionSeconds": {"type": "integer", "minimum": 0}
+        "retentionSeconds": {"type": "integer", "minimum": 0},
+        "folders": {
+          "type": "boolean",
+          "description": "Set by the desktop app alone, whose program mounts a folder for each new session to work in. Sessions that have one need it to stay on."
+        }
       }
     },
     "egress": {
@@ -156,6 +160,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "image": {"type": "string"},
         "replicas": {"type": "integer", "minimum": 0},
         "resources": {"$ref": "#/$defs/resources"}
       }

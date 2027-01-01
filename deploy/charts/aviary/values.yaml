@@ -199,6 +199,8 @@ egress:
 # sandboxes take no room, so the workers limit how many sessions run at once,
 # not how many exist.
 workers:
+  # In place of the release's image, which is Substrate's ateworker-gvisor.
+  image: ""
   replicas: 2
   resources:
     # Little, so that they start on a small machine too. Where the workers have nodes

@@ -676,7 +676,11 @@ type Session struct {
 	// Title is the title that a client gave the session, and until one does,
 	// the first line of the text of the message that opened it, or else the
 	// name of its first file, or else its first part as JSON.
-	Title     string    `json:"title"`
+	Title string `json:"title"`
+	// Folder is where the session works, if that is a folder outside of its sandbox: a
+	// path below the folder in which the computer keeps those of sessions. Such a
+	// session cannot be forked.
+	Folder    string    `json:"folder,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	// ActiveAt is when the newest message arrived, or when the session opened as
 	// a fork of another.

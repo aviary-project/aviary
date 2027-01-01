@@ -103,6 +103,7 @@ Each entry contains the `id`, `agent`, `title` and `active_at` of the session. I
 | Field | Meaning |
 | --- | --- |
 | `title` | The title that a client set. Until then, it comes from the first message. |
+| `folder` | Where the session works, if that is a folder outside its sandbox, as in the desktop app. Such a session cannot be forked. |
 | `active_at` | When the last message arrived, or when the session was opened as a [fork](#forks). |
 | `ended_at`, `end_reason` | When the session ended, and why: `agent_deleted`, `key_revoked`, or `expired` after [`sandbox.retentionSeconds`](../configuration.md#sandboxes) without a message. No reason if a client ended it. |
 | `owner` | Who opened the session, as a [caller](./overview.md#identify-the-caller). |

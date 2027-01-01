@@ -587,6 +587,8 @@ export interface Session {
   agent: string;
   // That of its first message, until a client gives it another.
   title: string;
+  // Where it works, if that is a folder outside of its sandbox.
+  folder?: string;
   created_at: string;
   // When the newest message to it came.
   active_at: string;

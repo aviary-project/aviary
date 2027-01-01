@@ -55,7 +55,7 @@ become root. Install system packages in the image.
 | Path | Content |
 | --- | --- |
 | `/home` | The home directory (`HOME`), which hides what the image has there. Only its files are sure to survive when the sandbox sleeps, restarts or gets a new image. |
-| `/home/workspace` | The working directory. |
+| `/home/workspace` | The working directory. In the desktop app, a link to it. |
 | `/home/.local` | Where npm and pip install packages. Its `bin` comes first on the `PATH`. |
 | `/home/.attachments` | Files that people sent, read-only. |
 | `/home/.aviary`, `/opt/aviary` | Files of the runner, read-only. |

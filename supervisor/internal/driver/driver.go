@@ -88,6 +88,9 @@ type Config struct {
 	// localhost or a loopback address in a model provider's or an MCP
 	// server's URL.
 	Localhost string
+	// Folders has the sessions that are opened work in folders outside of their
+	// sandboxes. The others go on as they began.
+	Folders bool
 	// Idle is how long a session's sandbox may go without a running turn
 	// before it is put to sleep. A turn may wait for a person that long
 	// before its sandbox is put to sleep. Zero keeps idle sandboxes awake
@@ -262,6 +265,7 @@ func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, e
 		}
 	}
 	limits.Queued, limits.QueuedPerSender = d.config.MaxQueuedTurns, d.config.MaxQueuedTurnsPerSender
+	in.Folder = d.config.Folders
 	_, turn, queued, err := d.store.Submit(ctx, id, in, limits)
 	if err != nil {
 		return store.Turn{}, err

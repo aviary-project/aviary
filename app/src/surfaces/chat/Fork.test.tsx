@@ -103,6 +103,18 @@ test("a session forks at the end of its last answer", async () => {
   expect(turns.get(session.id)).toHaveLength(said);
 });
 
+// Its files are not in its sandbox, of which a fork has a copy.
+test("a session that works in a folder is not forked", async () => {
+  const user = userEvent.setup();
+  const session = incidents();
+  session.folder = `default/reporter/${session.id}`;
+  const { region } = await openSession(session);
+  const menu = await menuIn(user, region);
+  await menu.findByRole("menuitem", { name: /^Rename/ });
+  expect(menu.queryByRole("menuitem", inMenu)).toBeNull();
+  expect(region.queryByRole("button", fork)).toBeNull();
+});
+
 test("a session forks from an earlier answer that the agent can go back to", async () => {
   const user = userEvent.setup();
   const session = incidents();

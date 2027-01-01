@@ -50,7 +50,12 @@ use zip::{CompressionMethod, DateTime, ZipWriter};
 
 use crate::files;
 
-/// The workspace directory, relative to the home.
+/// Where the session works, if that is a folder outside of the sandbox. It is
+/// mounted there, since a volume cannot be mounted inside another, as the
+/// home is one.
+const ELSEWHERE: &str = "AVIARY_WORKSPACE";
+
+/// The workspace directory of a session that works in its home.
 const DIRECTORY: &str = "workspace";
 
 /// The number of entries that a listing or a search returns if the request
@@ -149,11 +154,21 @@ struct Entry {
     target: Option<String>,
 }
 
+/// Returns where the session works.
+pub fn place() -> io::Result<PathBuf> {
+    env::var_os(ELSEWHERE).map_or_else(at_home, |folder| Ok(folder.into()))
+}
+
+/// Returns the workspace in the home, where a session works unless that is
+/// elsewhere.
+pub fn at_home() -> io::Result<PathBuf> {
+    let home = env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is not set"))?;
+    Ok(Path::new(&home).join(DIRECTORY))
+}
+
 /// Returns the workspace's canonical path.
 fn root() -> Result<PathBuf, Refused> {
-    let home =
-        env::var_os("HOME").ok_or_else(|| Refused::Failed(io::Error::other("HOME is not set")))?;
-    Ok(fs::canonicalize(Path::new(&home).join(DIRECTORY))?)
+    Ok(fs::canonicalize(place()?)?)
 }
 
 /// Returns the path if it stays below the directory that it is relative to.

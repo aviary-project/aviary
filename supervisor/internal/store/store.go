@@ -350,7 +350,10 @@ type Session struct {
 	ID      uuid.UUID
 	AgentID uuid.UUID
 	// Title is a display title. It is empty until the session has one.
-	Title     string
+	Title string
+	// Folder is where the session works, if that is outside of its sandbox: a path
+	// below the folder in which the computer keeps those of sessions.
+	Folder    string
 	CreatedAt time.Time
 	// ActiveAt starts at CreatedAt and advances when a message arrives.
 	ActiveAt time.Time

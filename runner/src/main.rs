@@ -17,7 +17,8 @@ use std::convert::Infallible;
 use std::env;
 use std::error::Error;
 use std::fs;
-use std::path::PathBuf;
+use std::io;
+use std::os::unix::fs::symlink;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -81,13 +82,18 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 /// Serves the HTTP API and runs turns until the process is killed.
 async fn serve() -> Result<(), Box<dyn Error>> {
-    // The harness works in the home's workspace, which a new session does
-    // not have yet. In an image that is not fit the runner only says so, and
-    // serves the files that there are.
+    // The harness works in the workspace, which a new session does not have
+    // yet in its home. One elsewhere goes by the name of that as well, unless
+    // the session has put something else there. In an image that is not fit
+    // the runner only says so, and serves the files that there are.
     if image::fit().is_ok() {
-        let workspace = PathBuf::from(env::var("HOME")?).join("workspace");
+        let (workspace, at_home) = (workspace::place()?, workspace::at_home()?);
         fs::create_dir_all(&workspace)?;
         env::set_current_dir(&workspace)?;
+        match symlink(&workspace, &at_home) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error)?,
+            _ => {}
+        }
     }
     let address = env::var(ADDRESS).unwrap_or_else(|_| LISTENS.to_owned());
     let listener = TcpListener::bind(&address).await?;

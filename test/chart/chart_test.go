@@ -398,7 +398,8 @@ func TestSupervisorSettings(t *testing.T) {
 		t.Error("the state metrics are served although the values turn them off")
 	}
 	pool := find(objects, "WorkerPool", "aviary", "aviary-runtime")
-	if at(pool, "spec", "replicas") != 5 || at(pool, "metadata", "labels", "aviary-project.dev/pool") != "aviary-system" ||
+	if at(pool, "spec", "replicas") != 5 || at(pool, "spec", "workerImage") != "registry.example.com/ateworker-gvisor:ours" ||
+		at(pool, "metadata", "labels", "aviary-project.dev/pool") != "aviary-system" ||
 		at(pool, "spec", "template", "resources", "limits", "memory") != "64Gi" {
 		t.Errorf("worker pool = %v", pool)
 	}
@@ -513,6 +514,41 @@ func TestLocalhost(t *testing.T) {
 	}
 	if service := find(chart(t, "set"), "Service", "aviary-localhost"); service != nil {
 		t.Errorf("a host that has a name got another: %v", service)
+	}
+}
+
+// For the desktop app, whose sessions work in folders, Substrate takes external volumes, and
+// its API server, and nobody else, reaches the port at which the Supervisors tell it the
+// folders. Nothing of that is there otherwise.
+func TestFolders(t *testing.T) {
+	for values, folders := range map[string]bool{"default": false, "set": true} {
+		objects := chart(t, values)
+		supervisor := container(find(objects, "Deployment", "aviary-supervisor"), "supervisor")
+		settings := variables(supervisor)
+		service := named(at(find(objects, "Service", "aviary-supervisor"), "spec", "ports"), "folders")
+		var callers []any
+		rules, _ := at(find(objects, "NetworkPolicy", "aviary-supervisor", release), "spec", "ingress").([]any)
+		for _, rule := range rules {
+			if at(rule, "ports", 0, "port") == 50052 {
+				callers = append(callers, at(rule, "from", 0, "podSelector", "matchLabels", "app"))
+			}
+		}
+		previews := slices.Contains(args(container(find(objects, "Deployment", "ate-api-server", "ate-system"), "ate-api-server")), "--preview=ExternalVolumes")
+		if !folders {
+			if _, set := settings["AVIARY_FOLDERS_ADDRESS"]; set || named(at(supervisor, "ports"), "folders") != nil || service != nil || callers != nil || previews {
+				t.Errorf("%s: folders are on: %v, %v, %v, previews %t", values, settings, service, callers, previews)
+			}
+			continue
+		}
+		if settings["AVIARY_FOLDERS_ADDRESS"] != "aviary-supervisor."+release+".svc:50052" || at(service, "port") != 50052 || at(service, "targetPort") != "folders" ||
+			at(named(at(supervisor, "ports"), "folders"), "containerPort") != 50052 {
+			t.Errorf("%s: Substrate asks %s, which is %v", values, settings["AVIARY_FOLDERS_ADDRESS"], service)
+		}
+		// The caller's certificate is for the account of the pods that the policy lets in.
+		account := at(find(objects, "Deployment", "ate-api-server", "ate-system"), "spec", "template", "spec", "serviceAccountName")
+		if settings["AVIARY_FOLDERS_CLIENT"] != fmt.Sprintf("spiffe://cluster.local/ns/ate-system/sa/%v", account) || !slices.Equal(callers, []any{"ate-api-server"}) || !previews {
+			t.Errorf("%s: %s and %v may ask for folders, and Substrate has them: %t", values, settings["AVIARY_FOLDERS_CLIENT"], callers, previews)
+		}
 	}
 }
 
