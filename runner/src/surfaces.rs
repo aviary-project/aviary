@@ -301,11 +301,12 @@ root = Column([Text("Deploy to"), TextField("Environment", $/env)])
             // A model writes root as the name of what it has made already.
             (
                 "<a2ui>\nsurface(\"c\")\nfirst = Text(\"A\")\nroot = first\n</a2ui>",
-                "surface \"c\" has no root",
+                "a component as its root",
             ),
+            // After a call that failed, it writes only what it corrects.
             (
-                "<a2ui>\nsurface(\"s\", update=true)\n$/x = 1\nsurface(\"c\")\n$/x = 1\n</a2ui>",
-                "surface \"c\" has no root",
+                "<a2ui>\nsurface(\"c\")\nfirst = Text(\"A\")\n</a2ui>",
+                "A call of show that fails draws none",
             ),
             (
                 "<a2ui>\nsurface(\"c\")\nroot = Chart(\"line\", decimals=280)\n</a2ui>",

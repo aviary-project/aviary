@@ -27,9 +27,6 @@ const DRAWING = [
 // surfaces, as in a chat: a message may change or delete only surfaces that
 // the turn drew, and earlier turns' surfaces stay as they were.
 class Turn extends RendererState {
-  // The A2UI Express that is being applied.
-  written = "";
-
   apply(payload) {
     const drew = new Set(this.surfaceIds);
     for (const message of [payload].flat()) {
@@ -38,15 +35,9 @@ class Turn extends RendererState {
       if (kind === "createSurface") {
         drew.add(id);
       } else if (kind && !drew.has(id)) {
-        const named = JSON.stringify(id);
-        // The SDK makes changes of a new surface that has no root.
-        if (kind !== "deleteSurface" && !changes(this.written, named)) {
-          throw new Error(
-            `surface ${named} has no root. Write its root as a component, such as root = Column([table]), and not as the name of another, such as root = table`,
-          );
-        }
+        // The SDK also makes changes of a new surface that has no root.
         throw new Error(
-          `this turn has no surface ${named}. A call of show that fails draws none of its surfaces, and a turn changes and deletes only the surfaces that it drew, as those of earlier turns stay as they were: draw it as a new surface, with all that it shows`,
+          `this turn has no surface ${JSON.stringify(id)}. Draw it as a new surface, with all that it shows and a component as its root, such as root = Column([table]), and not the name of another, such as root = table. A call of show that fails draws none of its surfaces, and a turn changes and deletes only the surfaces that it drew, as those of earlier turns stay as they were`,
         );
       } else if (kind === "deleteSurface") {
         drew.delete(id);
@@ -54,17 +45,6 @@ class Turn extends RendererState {
     }
     return super.apply(payload);
   }
-}
-
-// changes tells whether A2UI Express changes the surface of the quoted name,
-// and does not draw it anew.
-function changes(text, named) {
-  return text
-    .split("\n")
-    .some(
-      (line) =>
-        line.includes(`surface(${named}`) && /update\s*=\s*true/.test(line),
-    );
 }
 
 let processor;
@@ -110,7 +90,6 @@ globalThis.a2ui = {
       );
     }
     const kept = drawn.state.transaction((state) => {
-      state.written = text;
       const wrapped = text.includes("<a2ui>");
       const parts = processor.parseResponse(text, { state, wrapped });
       const messages = parts.flatMap((part) =>
