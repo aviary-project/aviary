@@ -249,7 +249,7 @@ images, do the first part yourself: delete the WorkerPool `aviary` in
 `aviary-runtime`, wait until no pods are left there and a minute more for the last
 snapshots, and delete the SandboxConfig `gvisor-default`. Then remove the rest. In
 Helm, do so with `--no-hooks`, which also ends a `helm uninstall` that was interrupted.
-With `kubectl delete`, leave out what has the annotation
+With `kubectl delete --cascade foreground`, leave out what has the annotation
 `helm.sh/resource-policy: keep`, such as the volume with the snapshots.
 
 The volumes, the Secrets with the keys and the definitions of the resources stay, and

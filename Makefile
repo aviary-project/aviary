@@ -68,7 +68,8 @@ CHART_SUBSTRATE := $(CHART)/templates/substrate/upstream.yaml $(CHART)/files/sub
 # Values that name the cluster's harness and runner images in its registry,
 # by digest.
 HARNESS_VALUES := .out/$(CLUSTER)-harnesses.yaml
-GO_IMAGE := $(DOCKER_IO)/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
+# The Go of the Supervisor's image, which also compiles the aviary command and runs the tests.
+GO_IMAGE := $(DOCKER_IO)/$(shell sed -n 's/^FROM .*\/\(library\/golang[^ ]*\).*/\1/p' images/supervisor/Dockerfile)
 SQLC_IMAGE := $(DOCKER_IO)/sqlc/sqlc:1.31.1@sha256:70f53171d27b2424e9358869975455a6e955a5aa8e58a998a270a6e34e525537
 
 SUPERVISOR_IMAGE := aviary-supervisor:dev
