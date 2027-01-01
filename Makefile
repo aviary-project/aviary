@@ -225,6 +225,12 @@ test-chart: $(CHART_SUBSTRATE)
 	$(RENDER) --set objectStorage.files.location=s3://files/ --set objectStorage.files.region=ap-northeast-2 \
 		--set objectStorage.files.accessKeyId=AKIA1111 --set objectStorage.files.secretAccessKey=another \
 		> .out/chart/files.yaml
+	$(RENDER) --values test/chart/credentials.yaml > .out/chart/credentials.yaml
+	set -e; for each in credentials/database.external.aviary credentials/database.external.substrateOwner \
+		credentials/database.external.substrateReadWrite credentials/events.external.uri credentials/objectStorage.secretAccessKey \
+		credentials/objectStorage.files.secretAccessKey set/objectStorage.secretAccessKey; do \
+		$(RENDER) --values test/chart/$${each%/*}.yaml --set $${each#*/}=valkey://changed > .out/chart/$${each%/*}-$${each#*/}.yaml; \
+	done
 	! $(RENDER) --kube-version 1.36 > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.files.location=gs://files/ > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.files.location=s3://files/ --set objectStorage.files.accessKeyId=AKIA1111 > /dev/null 2>&1

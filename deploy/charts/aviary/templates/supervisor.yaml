@@ -79,10 +79,11 @@ spec:
     metadata:
       labels:
         {{- include "aviary.labels" (list $ "supervisor") | nindent 8 }}
-      {{- with .Values.supervisor.podAnnotations }}
       annotations:
+        checksum/credentials: {{ include "aviary.credentialsChecksum" . }}
+        {{- with .Values.supervisor.podAnnotations }}
         {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- end }}
     spec:
       serviceAccountName: aviary-supervisor
       {{- if gt (int .Values.supervisor.replicas) 1 }}

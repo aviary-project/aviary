@@ -87,6 +87,8 @@ objectStorage:
   pathStyle: true
   accessKeyId: AKIA0000
   secretAccessKey: a-secret
+  files:
+    location: # empty, as people can leave it
 substrate:
   atespace: team-a
   kubernetesIssuer: https://oidc.example.com/id/0123

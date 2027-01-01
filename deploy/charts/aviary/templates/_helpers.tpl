@@ -196,6 +196,14 @@ aviary-files
 {{- end -}}
 {{- end }}
 
+{{/* Restarts the Supervisors when a credential in the values changes that they
+read at start. The chart does not see a change inside a Secret that the values
+only name. */}}
+{{- define "aviary.credentialsChecksum" -}}
+{{- $files := empty .Values.objectStorage.files.location | ternary .Values.objectStorage .Values.objectStorage.files -}}
+{{- list .Values.database.external.aviary .Values.events.external.uri $files.accessKeyId $files.secretAccessKey | toJson | sha256sum -}}
+{{- end }}
+
 {{/* The Supervisors' environment for the object storage that keeps the files
 of messages: objectStorage.files, or the snapshots' storage under aviary/. */}}
 {{- define "aviary.filesEnv" -}}

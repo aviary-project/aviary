@@ -7,6 +7,7 @@ sandbox:
 database:
   external:
     secret: database
+    aviary: # empty, as people can leave it
 events:
   external:
     secret: events
