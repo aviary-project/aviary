@@ -466,7 +466,8 @@ func TestSandboxesHaveTimeToWakeUp(t *testing.T) {
 	})
 	t.Run("for background work", func(t *testing.T) {
 		t.Parallel()
-		b := install(t).background()
+		// Who follows the work wakes it, and has to keep its lease until then.
+		b := install(t, func(c *Config) { c.Sweep = 5 * time.Second }).background()
 		driver, leave := b.supervisor()
 		b.prompt(driver, func() { b.emit(1, "terminal.update", `{"terminalId":"job"}`) })
 		leave()

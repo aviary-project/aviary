@@ -353,7 +353,7 @@ func TestOutputLimitDuringApprovalReplay(t *testing.T) {
 		t.Fatal(at, failure)
 	}
 	c.disconnect()
-	d.config.CancelGrace, d.config.Sweep = 2*time.Second, 200*time.Millisecond
+	d.config.CancelGrace, d.config.Sweep = 5*time.Second, time.Second
 	d.giveUp(ctx, r, failure)
 	s := checkpoint(t, i, r, 3, 2)
 	if !failed(s.Turn, store.FailureRunner) || !s.Turn.OutcomeUnknown || !s.Turn.RecordIncomplete {

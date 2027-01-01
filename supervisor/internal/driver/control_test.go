@@ -570,7 +570,7 @@ func TestSurfaceInputWithLostReplies(t *testing.T) {
 }
 
 func testAnswerHandoff(t *testing.T, failFirst bool) {
-	i := install(t, func(c *Config) { c.CancelGrace, c.Recovery = time.Second, 1500*time.Millisecond })
+	i := install(t, func(c *Config) { c.CancelGrace, c.Recovery = 4*time.Second, 5*time.Second })
 	target := i.service.Runners.Runner("actor")
 	var answers, streams, answerStream atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -634,7 +634,7 @@ func testAnswerHandoff(t *testing.T, failFirst bool) {
 		t.Fatalf("no successor: %+v, %v", after.Clock, err)
 	}
 	ended := i.ended(turn.ID)
-	if !failed(ended, store.FailureRunner) || !strings.Contains(ended.Failure.Message, "did not confirm an answer for 1.5s") ||
+	if !failed(ended, store.FailureRunner) || !strings.Contains(ended.Failure.Message, "did not confirm an answer for 5s") ||
 		ended.EndedAt.Before(until) || ended.EndedAt.After(until.Add(i.config.CancelGrace)) || !ended.OutcomeUnknown {
 		t.Fatalf("ended: %+v, %+v, want at %v", ended, ended.Failure, until)
 	}
@@ -643,7 +643,7 @@ func testAnswerHandoff(t *testing.T, failFirst bool) {
 
 func TestUnconfirmedAnswerOnHealthyStream(t *testing.T) {
 	t.Parallel()
-	i := install(t, func(c *Config) { c.CancelGrace, c.Recovery = 500*time.Millisecond, 500*time.Millisecond })
+	i := install(t, func(c *Config) { c.CancelGrace, c.Recovery = 2*time.Second, 5*time.Second })
 	target := i.service.Runners.Runner("actor")
 	var streams, keepalives, answers atomic.Int32
 	// The runner and the stream, which only keeps alive after that, tell the

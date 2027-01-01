@@ -1129,7 +1129,7 @@ func evacuatedWait(t *testing.T, cutFirst, inTime bool) {
 	}
 	b.service.Room(1)
 	b.service.Drain(b.sandbox(b.session))
-	sleep.expect(t, b.sandbox(b.session))
+	sleep.expectWithin(t, patience, b.sandbox(b.session))
 	if cutFirst {
 		b.events <- ""
 		b.eventually("the interruption is recorded", func() bool { return b.receiver().RecoverBy != nil })

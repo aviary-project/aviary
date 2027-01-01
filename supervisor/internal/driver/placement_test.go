@@ -69,6 +69,8 @@ func (i *installation) awakeAndIdle(d *Driver, agent store.Agent) store.Session 
 	if err := d.wakeUp(ctx, session.ID, name, uid); err != nil {
 		i.t.Fatal(err)
 	}
+	// What woke it goes on for a little after that.
+	d.inflight.Wait()
 	return i.sessionOf(session.ID)
 }
 

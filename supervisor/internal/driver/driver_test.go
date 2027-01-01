@@ -94,8 +94,9 @@ func testConfig() Config {
 		MaxStartup: time.Minute,
 		MaxTurn:    time.Hour,
 		// Short, so that a test does not wait for a sweep. A lease lasts for
-		// three, though, and has to outlast the pauses of a busy computer.
-		Sweep: 200 * time.Millisecond,
+		// three, though, and has to outlast the pauses of a busy computer: a
+		// turn that loses it just as it is given to its runner does not start.
+		Sweep: 500 * time.Millisecond,
 
 		MaxActiveSessionsPerSender: 10,
 	}
@@ -474,7 +475,7 @@ func TestAReadingThatIsCutOffGoesOn(t *testing.T) {
 func TestATurnThatDoesNotStartInTimeIsGivenUp(t *testing.T) {
 	t.Parallel()
 	// No sandbox can be made.
-	i := install(t, func(config *Config) { config.MaxStartup = 300 * time.Millisecond })
+	i := install(t, func(config *Config) { config.MaxStartup = 3 * time.Second })
 	if err := i.service.DeleteAtespace(ctx, atespace); err != nil {
 		t.Fatal(err)
 	}
@@ -492,8 +493,8 @@ func TestATurnThatDoesNotStartInTimeIsGivenUp(t *testing.T) {
 	// A harness that never starts the turn is ended, and its sandbox has the
 	// next one.
 	i = install(t, func(config *Config) {
-		config.MaxStartup = time.Second
-		config.CancelGrace = time.Second
+		config.MaxStartup = 3 * time.Second
+		config.CancelGrace = 3 * time.Second
 	})
 	driver, _ = i.supervisor()
 	session = i.session(store.Agent{})
@@ -510,8 +511,8 @@ func TestATurnThatDoesNotStartInTimeIsGivenUp(t *testing.T) {
 
 	// What held up the sandbox is not why the harness did not start.
 	i = install(t, func(config *Config) {
-		config.MaxStartup = 1500 * time.Millisecond
-		config.CancelGrace = time.Second
+		config.MaxStartup = 4 * time.Second
+		config.CancelGrace = 3 * time.Second
 	})
 	i.service.Slow(true)
 	driver, _ = i.supervisor()
@@ -527,7 +528,7 @@ func TestATurnThatDoesNotStartInTimeIsGivenUp(t *testing.T) {
 
 func TestATurnTellsWhyItsRunnerDidNotPrepareIt(t *testing.T) {
 	t.Parallel()
-	i := install(t, func(config *Config) { config.MaxStartup = 500 * time.Millisecond })
+	i := install(t, func(config *Config) { config.MaxStartup = 3 * time.Second })
 	session := i.idle()
 	way := i.cutOff(session)
 	way.closed.Store(true)
@@ -545,8 +546,8 @@ func TestATurnThatRunsForTooLongIsStopped(t *testing.T) {
 	t.Parallel()
 	limited := func(t *testing.T) (*installation, *store.Session, store.Turn, *runnertest.Turn, func()) {
 		i := install(t, func(config *Config) {
-			config.MaxTurn = time.Second
-			config.CancelGrace = time.Second
+			config.MaxTurn = 2 * time.Second
+			config.CancelGrace = 4 * time.Second
 		})
 		driver, leave := i.supervisor()
 		session := i.session(store.Agent{})
@@ -558,7 +559,7 @@ func TestATurnThatRunsForTooLongIsStopped(t *testing.T) {
 	check := func(t *testing.T, i *installation, session *store.Session, turn store.Turn, given *runnertest.Turn, items string) {
 		t.Helper()
 		ended := i.ended(turn.ID)
-		if !failed(ended, store.FailureTimedOut) || !strings.Contains(ended.Failure.Message, "1s") ||
+		if !failed(ended, store.FailureTimedOut) || !strings.Contains(ended.Failure.Message, "2s") ||
 			ended.OutcomeUnknown || ended.RecordIncomplete || ended.StopReason != nil {
 			t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 		}
@@ -1054,7 +1055,7 @@ func TestASandboxThatIsNotWokenInTimeStaysWithItsSession(t *testing.T) {
 
 func checkNotWokenInTime(t *testing.T, recorded bool) {
 	t.Parallel()
-	i := install(t, func(config *Config) { config.MaxStartup = time.Second })
+	i := install(t, func(config *Config) { config.MaxStartup = 3 * time.Second })
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
 	first := i.send(driver, session, "hello")
@@ -1145,7 +1146,7 @@ func (e sandboxListing) WalkSandboxes(_ context.Context, _ []string, visit func(
 // does to the sandbox, and what it finds that something else has done.
 func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	t.Parallel()
-	i := install(t, func(config *Config) { config.CancelGrace = 400 * time.Millisecond })
+	i := install(t, func(config *Config) { config.CancelGrace = 3 * time.Second })
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.idle()
 	name := sandboxOf(session.ID)

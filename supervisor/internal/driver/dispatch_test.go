@@ -313,12 +313,17 @@ func (s blockedSleep) Suspend(ctx context.Context, name string, durable bool) (s
 
 func (s blockedSleep) expect(t *testing.T, name string) {
 	t.Helper()
+	s.expectWithin(t, 2*time.Second, name)
+}
+
+func (s blockedSleep) expectWithin(t *testing.T, limit time.Duration, name string) {
+	t.Helper()
 	select {
 	case got := <-s.attempt:
 		if got != name {
 			t.Fatalf("suspending %s, want %s", got, name)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(limit):
 		t.Fatal("no placement attempt before the periodic recheck")
 	}
 }
@@ -510,6 +515,7 @@ func TestSandboxThatDoesNotGoToSleep(t *testing.T) {
 				}
 				others = append(others, name)
 			}
+			d.inflight.Wait()
 			hung := hungSleep{i.service, oldest.Sandbox, new(atomic.Int32)}
 			d.sandboxes = hung
 			switch why {
