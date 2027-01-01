@@ -354,10 +354,10 @@ type slowMaintenance struct {
 	calls atomic.Int32
 }
 
-func (s *slowMaintenance) Draining(ctx context.Context, _ []string) ([]sandbox.Assignment, error) {
+func (s *slowMaintenance) WalkSandboxes(ctx context.Context, _ []string, _ func(sandbox.Sandbox)) error {
 	s.calls.Add(1)
 	<-ctx.Done()
-	return nil, ctx.Err()
+	return ctx.Err()
 }
 
 func TestSlowMaintenanceDoesNotHoldUpRenewalsOrRecovery(t *testing.T) {

@@ -88,7 +88,7 @@ it:
 kubectl drain <node> --ignore-daemonsets --delete-emptydir-data
 ```
 
-Aviary notices this within a minute, puts the node's sandboxes to sleep and
+Aviary notices this within seconds, puts the node's sandboxes to sleep and
 stores them. Running turns and background work continue on other workers. A turn
 that finds no capacity there within 30 minutes fails with
 [`runner_error`](./troubleshooting.md#runner_error). A change of

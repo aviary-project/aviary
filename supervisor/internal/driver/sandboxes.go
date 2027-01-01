@@ -25,7 +25,6 @@ func (d *Driver) orphaned() time.Duration {
 
 // look reconciles the sessions with Substrate and retires idle resources.
 func (d *Driver) look(ctx context.Context) {
-	d.evacuate(ctx)
 	// Read sessions first so a concurrent creation cannot appear to be a loss.
 	sessions, err := d.store.SessionsWithSandbox(ctx)
 	if err != nil {

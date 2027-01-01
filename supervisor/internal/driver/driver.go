@@ -452,6 +452,9 @@ func (d *Driver) Run(ctx context.Context) {
 	// Neither a slow sandbox nor a scan of all dispatched turns may
 	// delay renewal of the turns this Supervisor already follows.
 	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, d.maintain) })
+	// A worker that goes away may not last until the next maintenance, and
+	// whoever shuts the installation down waits for it.
+	loops.Go(func() { every(ctx, d.config.Sweep, d.evacuate) })
 	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, func(ctx context.Context) { d.cleanSessions(ctx, nil) }) })
 	loops.Go(func() { every(ctx, d.config.Sweep, d.EmptyAgents) })
 	loops.Go(func() { every(ctx, d.config.Sweep, d.EmptyKeys) })
