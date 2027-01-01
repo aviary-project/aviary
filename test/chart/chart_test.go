@@ -812,6 +812,10 @@ func TestSubstrate(t *testing.T) {
 	}
 
 	objects := chart(t, "set")
+	// Sandboxes that sleep trust the authority that the chart made in it.
+	if at(find(objects, "Namespace", "ate-system"), "metadata", "annotations", "helm.sh/resource-policy") != "keep" {
+		t.Error("uninstalling the chart deletes the keys that it made for Substrate")
+	}
 	secret := find(objects, "Secret", "substrate-object-storage", "ate-system")
 	if !reflect.DeepEqual(at(secret, "stringData"), map[string]any{"accessKeyId": "AKIA0000", "secretAccessKey": "a-secret"}) {
 		t.Errorf("object storage Secret = %v", secret)

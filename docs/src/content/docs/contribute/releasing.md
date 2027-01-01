@@ -14,8 +14,9 @@ version.
 
 ## Before the first candidate
 
-Update the images that the Dockerfiles and the chart's `files/images.yaml` name by
-digest, since security updates come with them. This prints the digest of one:
+Update the images that the Dockerfiles, the chart's `files/images.yaml` and
+`test/compose.yaml` name by digest. Security updates come in new versions, and also in
+new builds of the same version. This prints the digest of the latest Node.js 26:
 
 ```bash
 docker buildx imagetools inspect node:26-trixie-slim --format '{{.Manifest.Digest}}'

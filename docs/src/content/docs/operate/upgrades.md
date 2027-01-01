@@ -14,8 +14,7 @@ version may not be able to use their database.
 
 Before you upgrade to another minor version:
 
-1. Back up the database, the object storage and the
-   [encryption keys](./installation.md#encryption-keys).
+1. [Back up](./backup.md) the installation.
 2. Apply Substrate's CRDs from the new chart, since Helm installs them only the
    first time:
 
