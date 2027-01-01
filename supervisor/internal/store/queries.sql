@@ -1506,9 +1506,13 @@ select pg_advisory_xact_lock(hashtextextended('aviary:worker:' || current_schema
 select coalesce((select max_active_sessions from keys where principal_id = @principal_id::uuid), @anyones::int)::int;
 
 -- name: HasWorkerRoom :one
--- Several uses of one sandbox take one place.
+-- Counts the places of the principal, or of everyone without one. Several uses of
+-- one sandbox take one place.
 select (count(distinct session_id) < @places::int or count(*) filter (where session_id = @session_id::uuid) > 0)::boolean
-from used_worker_places where principal_id = @principal_id::uuid;
+from used_worker_places where sqlc.narg(principal_id)::uuid is null or principal_id = sqlc.narg(principal_id);
+
+-- name: CountActiveSessions :one
+select count(distinct session_id) from used_worker_places;
 
 -- name: StuckWorkerPlaces :many
 -- Lists the sessions in places that nothing frees by itself: those of
@@ -1733,7 +1737,8 @@ left join lateral (select turns.ended_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
   and not exists (select from working_sessions w where w.session_id = sessions.id)
-  and (sqlc.narg(sender_id)::uuid is null or (oldest.sender_id = sqlc.narg(sender_id) and oldest.waiting_since is not null))
+  and (not @waits::boolean or oldest.waiting_since is not null)
+  and (sqlc.narg(sender_id)::uuid is null or oldest.sender_id = sqlc.narg(sender_id))
   and (oldest.id is null or (@pressure::boolean and oldest.state = 'queued' and oldest.sender_id <> @unlimited::uuid
        and not exists (select 1 from worker_places p where p.turn_id = oldest.id and p.expires_at > now()))
        or (oldest.waiting_since is not null and oldest.cancel_requested_at is null and oldest.failure_reason is null

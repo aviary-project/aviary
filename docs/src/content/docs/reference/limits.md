@@ -53,6 +53,10 @@ with `503 sender_worker_full`. A session is active while:
 Each session counts once. One that waits for a person does not count while its
 sandbox sleeps.
 
+`limits.maxActiveSessions` limits the active sessions of all senders together,
+including those of a master key. Beyond it, turns wait too, and commands and
+workspace requests fail with `503 sessions_full`.
+
 ## Storage per sender
 
 These [chart values](./configuration.md#limits) limit what a sender stores. All

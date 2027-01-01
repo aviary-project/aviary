@@ -34,7 +34,7 @@ var keys = held[store.Key, v1.Key]{
 	},
 	lists: func(a *api, _ context.Context, space store.Space, all []store.Key) (any, error) {
 		return v1.Keys{
-			Keys: each(all, func(key store.Key) v1.Key { return keyShown(space, key) }), MaxActiveSessions: a.driver.MaxActiveSessions(),
+			Keys: each(all, func(key store.Key) v1.Key { return keyShown(space, key) }), MaxActiveSessions: a.driver.MaxActiveSessionsPerSender(),
 		}, nil
 	},
 	dropped: func(a *api, ctx context.Context, key store.Key) { a.driver.EmptyKey(ctx, key.ID) },
@@ -165,7 +165,7 @@ func (a *api) findKeys(w http.ResponseWriter, r *http.Request) error {
 	}
 	more := len(found) > limit
 	respond(w, http.StatusOK, v1.Keys{
-		Keys: each(found[:min(limit, len(found))], store.Key.Shown), MaxActiveSessions: a.driver.MaxActiveSessions(), More: more,
+		Keys: each(found[:min(limit, len(found))], store.Key.Shown), MaxActiveSessions: a.driver.MaxActiveSessionsPerSender(), More: more,
 	})
 	return nil
 }

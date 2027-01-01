@@ -583,7 +583,7 @@ func TestForkRefusals(t *testing.T) {
 	storetest.Exec(t, s.database, "insert into session_receivers (session_id, turn_id, stream_id, harness_id, busy) select $1, $1, $1, $1, true where not exists (select from session_receivers)", s.id)
 	refused("with background work", store.ErrWorking, store.StorageLimits{})
 	storetest.Exec(t, s.database, "delete from session_receivers")
-	place, err := s.ReserveWorkspace(ctx, s.owner.ID, s.id, s.uid, 0, time.Minute)
+	place, err := s.ReserveWorkspace(ctx, s.owner.ID, s.id, s.uid, store.Places{}, time.Minute)
 	if err != nil || place == uuid.Nil {
 		t.Fatal(place, err)
 	}

@@ -1211,6 +1211,17 @@ func (q *Queries) CopyWorkEvents(ctx context.Context, arg CopyWorkEventsParams) 
 	return err
 }
 
+const countActiveSessions = `-- name: CountActiveSessions :one
+select count(distinct session_id) from used_worker_places
+`
+
+func (q *Queries) CountActiveSessions(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveSessions)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countDelegatedTurns = `-- name: CountDelegatedTurns :one
 select count(*) from turns where root_turn_id = $1::uuid and ended_at is null
 `
@@ -4370,16 +4381,17 @@ func (q *Queries) HasUnfinishedTurn(ctx context.Context, sessionID uuid.UUID) (b
 
 const hasWorkerRoom = `-- name: HasWorkerRoom :one
 select (count(distinct session_id) < $1::int or count(*) filter (where session_id = $2::uuid) > 0)::boolean
-from used_worker_places where principal_id = $3::uuid
+from used_worker_places where $3::uuid is null or principal_id = $3
 `
 
 type HasWorkerRoomParams struct {
 	Places      int32
 	SessionID   uuid.UUID
-	PrincipalID uuid.UUID
+	PrincipalID *uuid.UUID
 }
 
-// Several uses of one sandbox take one place.
+// Counts the places of the principal, or of everyone without one. Several uses of
+// one sandbox take one place.
 func (q *Queries) HasWorkerRoom(ctx context.Context, arg HasWorkerRoomParams) (bool, error) {
 	row := q.db.QueryRow(ctx, hasWorkerRoom, arg.Places, arg.SessionID, arg.PrincipalID)
 	var column_1 bool
@@ -4435,8 +4447,9 @@ left join lateral (select turns.ended_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
   and not exists (select from working_sessions w where w.session_id = sessions.id)
-  and ($1::uuid is null or (oldest.sender_id = $1 and oldest.waiting_since is not null))
-  and (oldest.id is null or ($2::boolean and oldest.state = 'queued' and oldest.sender_id <> $3::uuid
+  and (not $1::boolean or oldest.waiting_since is not null)
+  and ($2::uuid is null or oldest.sender_id = $2)
+  and (oldest.id is null or ($3::boolean and oldest.state = 'queued' and oldest.sender_id <> $4::uuid
        and not exists (select 1 from worker_places p where p.turn_id = oldest.id and p.expires_at > now()))
        or (oldest.waiting_since is not null and oldest.cancel_requested_at is null and oldest.failure_reason is null
        and oldest.control_deadline is null and oldest.replay_through = 0
@@ -4446,10 +4459,11 @@ where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
   and (workspace.until is null or workspace.until <= now())
   and (sessions.sandbox_reserved_until is null or sessions.sandbox_reserved_until <= now())
 order by idle desc, sessions.id
-limit $4
+limit $5
 `
 
 type IdleSandboxesParams struct {
+	Waits     bool
 	SenderID  *uuid.UUID
 	Pressure  bool
 	Unlimited uuid.UUID
@@ -4471,6 +4485,7 @@ type IdleSandboxesRow struct {
 // A session's oldest unfinished turn is the one that runs, if any does.
 func (q *Queries) IdleSandboxes(ctx context.Context, arg IdleSandboxesParams) ([]IdleSandboxesRow, error) {
 	rows, err := q.db.Query(ctx, idleSandboxes,
+		arg.Waits,
 		arg.SenderID,
 		arg.Pressure,
 		arg.Unlimited,

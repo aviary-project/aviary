@@ -57,12 +57,12 @@ type Submission struct {
 // limited sender. Zero is no limit.
 type Limits struct {
 	Queued, QueuedPerSender int
-	// PlacesPerSender are how many sandboxes of a sender the workers hold at
-	// once, and Room reports whether they have room for that of the target when
-	// only the others are left. Only a submission that another turn waits for is
-	// checked against them, and it needs Room.
-	PlacesPerSender int
-	Room            func(target Occupant, others []Occupant) bool
+	// Places and PlacesPerSender are how many sandboxes the workers hold at
+	// once, of everyone and of a sender, and Room reports whether they have room
+	// for that of the target when only the others are left. Only a submission
+	// that another turn waits for is checked against them, and it needs Room.
+	Places, PlacesPerSender int
+	Room                    func(target Occupant, others []Occupant) bool
 }
 
 // Occupant is a session as one that takes room on a worker.
@@ -371,7 +371,7 @@ func canStart(ctx context.Context, queries *db.Queries, sender, waiter, target u
 	if len(next) == 0 {
 		return true, nil
 	}
-	if limits.PlacesPerSender > 0 && own >= limits.PlacesPerSender {
+	if limits.PlacesPerSender > 0 && own >= limits.PlacesPerSender || limits.Places > 0 && len(stuck) >= limits.Places {
 		return false, nil
 	}
 	return !slices.ContainsFunc(next, func(one Occupant) bool { return !limits.Room(one, stuck) }), nil

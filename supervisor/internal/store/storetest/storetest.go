@@ -203,7 +203,7 @@ func Dispatch(t testing.TB, st *store.Store) store.QueuedTurn {
 	turn := next[0]
 	var token *uuid.UUID
 	if store.Limited(turn.Sender) {
-		place, err := st.ReserveWorkerPlace(ctx, turn.Sender, turn.SessionID, &turn, 0, time.Minute)
+		place, err := st.ReserveWorkerPlace(ctx, turn.Sender, turn.SessionID, &turn, store.Places{}, time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -737,18 +737,24 @@ type IdleSandbox struct {
 // A pending answer, replay or stop still needs the sandbox.
 // A sandbox that UseSandbox records in use is not idle until its use ends.
 func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, error) {
-	return s.idleSandboxes(ctx, limit, false, uuid.Nil)
+	return s.idleSandboxes(ctx, db.IdleSandboxesParams{Max: int32(limit)})
 }
 
 // ReclaimableSandboxes also includes awake sandboxes whose limited sender is
-// queued but has no placement reservation. With a sender other than uuid.Nil,
-// only that sender's idle waits can free one of their places.
-func (s *Store) ReclaimableSandboxes(ctx context.Context, limit int, sender uuid.UUID) ([]IdleSandbox, error) {
-	return s.idleSandboxes(ctx, limit, true, sender)
+// queued but has no placement reservation.
+func (s *Store) ReclaimableSandboxes(ctx context.Context, limit int) ([]IdleSandbox, error) {
+	return s.idleSandboxes(ctx, db.IdleSandboxesParams{Max: int32(limit), Pressure: true})
 }
 
-func (s *Store) idleSandboxes(ctx context.Context, limit int, pressure bool, sender uuid.UUID) ([]IdleSandbox, error) {
-	rows, err := s.queries.IdleSandboxes(ctx, db.IdleSandboxesParams{Max: int32(limit), Pressure: pressure, SenderID: optionalID(sender), Unlimited: Admin.ID})
+// WaitingSandboxes lists, as IdleSandboxes does, only those whose turns wait for a
+// person and hold a place meanwhile: the sender's, or everyone's for uuid.Nil.
+func (s *Store) WaitingSandboxes(ctx context.Context, limit int, sender uuid.UUID) ([]IdleSandbox, error) {
+	return s.idleSandboxes(ctx, db.IdleSandboxesParams{Max: int32(limit), Waits: true, SenderID: optionalID(sender)})
+}
+
+func (s *Store) idleSandboxes(ctx context.Context, which db.IdleSandboxesParams) ([]IdleSandbox, error) {
+	which.Unlimited = Admin.ID
+	rows, err := s.queries.IdleSandboxes(ctx, which)
 	if err != nil {
 		return nil, err
 	}
@@ -802,7 +808,7 @@ func sessionFrom(row db.Session) Session {
 
 // UseSandbox reserves an actor for workspace use unless a suspension won.
 func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, uid string, used time.Duration) (bool, error) {
-	token, err := s.ReserveWorkspace(ctx, Admin.ID, sessionID, uid, 0, used)
+	token, err := s.ReserveWorkspace(ctx, Admin.ID, sessionID, uid, Places{}, used)
 	return token != uuid.Nil, err
 }
 

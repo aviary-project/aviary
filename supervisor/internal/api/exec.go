@@ -54,6 +54,8 @@ var (
 		"no worker has room for the session's sandbox; retry later")
 	errSenderFull = refusal(http.StatusServiceUnavailable, "sender_worker_full",
 		"your other sessions that are at work use all the places that you may have; wait for one of them, or stop its work")
+	errSessionsFull = refusal(http.StatusServiceUnavailable, "sessions_full",
+		"as many sessions are at work as may be at once; wait for one of them, or stop its work")
 	errSandboxBusy = refusal(http.StatusServiceUnavailable, "sandbox_busy",
 		"the session's sandbox is busy, retry later")
 )

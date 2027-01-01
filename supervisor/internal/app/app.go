@@ -67,6 +67,7 @@ const (
 	runnerBatch        = "AVIARY_RUNNER_BATCH_MILLISECONDS"
 	maxQueuedTurns     = "AVIARY_MAX_QUEUED_TURNS"
 	maxSenderQueued    = "AVIARY_MAX_QUEUED_TURNS_PER_SENDER"
+	maxSessions        = "AVIARY_MAX_ACTIVE_SESSIONS"
 	maxSenderSessions  = "AVIARY_MAX_ACTIVE_SESSIONS_PER_SENDER"
 	storageActions     = "AVIARY_STORAGE_ACTIONS_PER_MINUTE"
 	storageBytes       = "AVIARY_STORAGE_BYTES_PER_MINUTE"
@@ -856,6 +857,7 @@ func driverConfig() (driver.Config, error) {
 	}{
 		{maxQueuedTurns, &config.MaxQueuedTurns},
 		{maxSenderQueued, &config.MaxQueuedTurnsPerSender},
+		{maxSessions, &config.MaxActiveSessions},
 		{maxSenderSessions, &config.MaxActiveSessionsPerSender},
 	} {
 		n, err := number(limit.name, 0, "a number, or 0 for no limit")

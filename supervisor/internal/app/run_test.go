@@ -39,6 +39,7 @@ var settings = map[string]string{
 	maxStall:           "3600",
 	maxQueuedTurns:     "500",
 	maxSenderQueued:    "100",
+	maxSessions:        "20",
 	maxSenderSessions:  "10",
 	storageActions:     "1024",
 	storageBytes:       "1073741824",
@@ -131,7 +132,7 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 	}) || config.Registries != nil || len(config.Hosts) != 2 ||
 		config.Hosts[1] != (sandbox.Host{Name: "pypi.example.com", Port: 8080}) || config.Localhost != "host.example.com" ||
 		config.Idle != time.Minute || config.Retention != 0 || config.MaxTurn != 30*time.Minute || config.MaxStall != time.Hour || config.MaxQueueWait != time.Hour ||
-		config.MaxQueuedTurns != 500 || config.MaxQueuedTurnsPerSender != 100 || config.MaxActiveSessionsPerSender != 10 ||
+		config.MaxQueuedTurns != 500 || config.MaxQueuedTurnsPerSender != 100 || config.MaxActiveSessions != 20 || config.MaxActiveSessionsPerSender != 10 ||
 		config.Storage != (store.StorageLimits{ActionsPerMinute: 1024, BytesPerMinute: 1 << 30, FileBytes: 4 << 30}) ||
 		config.MaxMessageBytes != 1<<20 || config.MaxFileBytes != 512<<20 || config.UnnamedFile != 24*time.Hour || config.AuditRetention != 365*24*time.Hour ||
 		config.MaxAgentDepth != 3 || config.SandboxAPI != "http://aviary-supervisor.aviary.svc.cluster.local" {
@@ -151,6 +152,7 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 		maxFileBytes:       "0",
 		maxQueuedTurns:     "-1",
 		maxSenderQueued:    "-1",
+		maxSessions:        "-1",
 		maxSenderSessions:  "-1",
 		storageActions:     "-1",
 		storageBytes:       "-1",

@@ -164,6 +164,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "maxActiveSessions": {"type": "integer", "minimum": 0},
         "maxActiveSessionsPerSender": {"type": "integer", "minimum": 0},
         "maxQueuedTurns": {"type": "integer", "minimum": 0},
         "maxQueuedTurnsPerSender": {"type": "integer", "minimum": 0},

@@ -112,6 +112,8 @@ func workspaceRefusal(err error) error {
 		return errNoSandbox
 	case errors.Is(err, store.ErrWorkerLimit):
 		return errSenderFull
+	case errors.Is(err, store.ErrSessionLimit):
+		return errSessionsFull
 	case errors.Is(err, sandbox.ErrNoWorker):
 		return errNoRoom
 	case errors.As(err, &crash):

@@ -237,6 +237,17 @@ func TestDelegationThatWaits(t *testing.T) {
 		{"one place in all", store.Limits{Room: roomFor(1)}, func(st supervisor) store.FollowedTurn {
 			return st.running(st.sessionAs(st.person("alice")))
 		}, true},
+		{"one place for everyone", store.Limits{Room: roomFor(2), Places: 1}, func(st supervisor) store.FollowedTurn {
+			return st.running(st.session())
+		}, true},
+		{"beside someone's turn that ends", store.Limits{Room: roomFor(3), Places: 2}, func(st supervisor) store.FollowedTurn {
+			st.running(st.sessionAs(st.person("bob")))
+			return st.running(st.session())
+		}, false},
+		{"beside someone's turn that can be waiting", store.Limits{Room: roomFor(3), Places: 2}, func(st supervisor) store.FollowedTurn {
+			caller, _, _ := beside(st, st.sessionAs(st.person("bob")), st.session(), store.Limits{})
+			return caller
+		}, true},
 		{"beside a turn that ends", store.Limits{Room: roomFor(2), PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
 			st.running(st.sessionAs(st.person("alice")))
 			return st.running(st.sessionAs(st.person("alice")))
@@ -283,7 +294,7 @@ func TestDelegationThatWaits(t *testing.T) {
 			if err != nil {
 				st.t.Fatal(err)
 			}
-			if token, err := st.ReserveWorkspace(ctx, st.person("bob"), open, session.SandboxUID, 0, time.Minute); err != nil || token == uuid.Nil {
+			if token, err := st.ReserveWorkspace(ctx, st.person("bob"), open, session.SandboxUID, store.Places{}, time.Minute); err != nil || token == uuid.Nil {
 				st.t.Fatal(token, err)
 			}
 			return st.running(st.sessionAs(st.person("alice")))
@@ -338,7 +349,7 @@ func TestDelegationToSessionWithPlace(t *testing.T) {
 			if err != nil {
 				st.t.Fatal(err)
 			}
-			if token, err := st.ReserveWorkspace(ctx, session.Owner, target, session.SandboxUID, 0, time.Minute); err != nil || token == uuid.Nil {
+			if token, err := st.ReserveWorkspace(ctx, session.Owner, target, session.SandboxUID, store.Places{}, time.Minute); err != nil || token == uuid.Nil {
 				st.t.Fatal(token, err)
 			}
 		}, true, true},

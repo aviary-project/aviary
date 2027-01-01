@@ -157,6 +157,7 @@ If you close the WebSocket, the command ends, with all processes that it started
 | 416 | `invalid_range` | The file has nothing in the range. |
 | 503 | `no_room` | No worker has room for the sandbox. Retry later. |
 | 503 | `sender_worker_full` | You have as many [active sessions](../limits.md#senders) as one sender can have. |
+| 503 | `sessions_full` | As many sessions are active as the installation allows at once. Retry later. |
 | 503 | `sandbox_busy` | The sandbox cannot be used now, for example because another operation uses it. Retry later. |
 | 503 | `sandbox_failed` | The sandbox crashed or does not start. The message says why. |
 | 507 | `storage_full` | The sandbox has no room for the file. |

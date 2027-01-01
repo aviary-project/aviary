@@ -693,7 +693,7 @@ export interface TurnState {
 // turn that has left the queue waits for nothing. Only the sender is told
 // which sessions.
 export interface Queued {
-  waits_for?: "turn" | "sender" | "worker";
+  waits_for?: "turn" | "sender" | "anyone" | "worker";
   limit?: number;
   sessions?: ActiveSession[];
 }

@@ -69,6 +69,10 @@ export function Queued({
 
 function until(why?: Why): string {
   if (why?.waits_for === "worker") return "Queued for a worker";
+  if (why?.waits_for === "anyone")
+    return why.limit === 1
+      ? "Queued behind another session"
+      : `Queued behind ${why.limit} other sessions`;
   if (why?.waits_for !== "sender") return "Queued";
   if (!why.sessions) return "Queued behind the sender’s other sessions";
   return why.sessions.length === 1

@@ -207,6 +207,11 @@ workers:
     limits: {cpu: "8", memory: 16Gi}
 
 limits:
+  # Sessions that the workers hold for everyone together at once, also for callers
+  # with a master key: those with a running turn, background work or an open
+  # terminal. Later turns wait in the queue although a worker has room. 0 disables
+  # the limit, so that as many run as the workers have room for.
+  maxActiveSessions: 0
   # Sessions that the workers hold for one sender at once, who is a person who
   # signed in or a key of a space that does not say how many itself: those
   # with a running turn, background work or an open terminal. Later turns

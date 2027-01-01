@@ -375,6 +375,8 @@ func Why(queued v1.Queued) string {
 		default:
 			return fmt.Sprintf("queued until one of your %d sessions at work is done", n)
 		}
+	case v1.WaitsForAnyone:
+		return fmt.Sprintf("queued until one of the %d sessions at work is done", queued.Limit)
 	}
 	return ""
 }

@@ -223,6 +223,37 @@ func TestWhatAQueuedTurnWaitsFor(t *testing.T) {
 	i.service.TurnWith(t, string(next.ID)).Tell("started", started)
 }
 
+// Where only so many sessions may be at work in all, a turn is told that it waits for
+// anyone's, and nothing of those that are not its sender's.
+func TestWhatWaitsForAnyone(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	i.config.MaxActiveSessions, i.config.Idle = 1, time.Hour
+	i.service.Room(4)
+	s := i.supervisor()
+	token := func(subject string) string {
+		return issuer.TokenWith(t, map[string]any{"sub": subject, "groups": []string{"aviary-admins"}})
+	}
+	alice := token("alice")
+	agent, _ := s.delegationAgents(alice)
+	shelled := tell(t, s.remoteAs(agent, alice), saying("", "leave me files"))
+	given := i.service.TurnWith(t, string(shelled.ID))
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	i.service.TurnWith(t, string(tell(t, s.remoteAs(agent, token("bob")), saying("", "keep working")).ID)).Tell("started", started)
+
+	waits := tell(t, s.remoteAs(agent, alice), saying("", "one more"))
+	var why v1.Queued
+	status, _ := s.requestAs(alice, "GET", "/v1/sessions/"+waits.ContextID+"/turns/"+string(waits.ID)+"/queue", "", &why)
+	if status != http.StatusOK || !reflect.DeepEqual(why, v1.Queued{WaitsFor: v1.WaitsForAnyone, Limit: 1}) {
+		t.Fatalf("behind the session of another: status %d, %+v", status, why)
+	}
+	var refusal v1.Error
+	if status, _ := s.requestAs(alice, "GET", "/v1/sessions/"+shelled.ContextID+"/workspace", "", &refusal); status != http.StatusServiceUnavailable || refusal.Code != "sessions_full" {
+		t.Fatalf("the files of her other session: status %d, %+v", status, refusal)
+	}
+}
+
 func TestSubmissionAcrossSupervisors(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)

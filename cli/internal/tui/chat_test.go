@@ -684,6 +684,7 @@ func TestWhatAQueuedMessageWaitsFor(t *testing.T) {
 		{v1.Queued{WaitsFor: v1.WaitsForSender, Sessions: make([]v1.ActiveSession, 3)}, "Queued until one of your 3 sessions at work is done…"},
 		{v1.Queued{WaitsFor: v1.WaitsForSender, Sessions: make([]v1.ActiveSession, 1)}, "Queued until your other session is done…"},
 		{v1.Queued{WaitsFor: v1.WaitsForSender}, "Queued behind other sessions of its sender…"},
+		{v1.Queued{WaitsFor: v1.WaitsForAnyone, Limit: 5}, "Queued until one of the 5 sessions at work is done…"},
 		{v1.Queued{WaitsFor: v1.WaitsForTurn}, "Queued until the session's earlier turn is done…"},
 		{v1.Queued{}, "Waiting to start…"},
 	} {

@@ -59,5 +59,7 @@ export function notRead(error: Error): string {
     ? "No room for the sandbox right now"
     : code === "sender_worker_full"
       ? "Your other sessions take all your places"
-      : `Not read: ${error.message}`;
+      : code === "sessions_full"
+        ? "Other sessions take all the places right now"
+        : `Not read: ${error.message}`;
 }

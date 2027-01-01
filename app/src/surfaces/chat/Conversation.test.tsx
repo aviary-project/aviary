@@ -482,6 +482,9 @@ test("tells what a message waits for, with the way to the sessions at work", asy
   answer = { waits_for: "sender", limit: 10 };
   back();
   await within(session).findByText("Queued behind the sender’s other sessions");
+  answer = { waits_for: "anyone", limit: 5 };
+  back();
+  await within(session).findByText("Queued behind 5 other sessions");
   answer = undefined;
   back();
   // One of another space opens there.

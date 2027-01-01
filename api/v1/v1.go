@@ -1243,6 +1243,9 @@ const (
 	// WaitsForSender is a place of its sender's: their sessions that are at
 	// work use as many as one sender may.
 	WaitsForSender = "sender"
+	// WaitsForAnyone is a place of anyone's: the sessions that are at work use as
+	// many as there may be in the installation.
+	WaitsForAnyone = "anyone"
 	// WaitsForWorker is a worker with room for the session's sandbox.
 	WaitsForWorker = "worker"
 )
@@ -1251,10 +1254,10 @@ const (
 type Queued struct {
 	// WaitsFor is empty for a turn that is no longer queued.
 	WaitsFor string `json:"waits_for,omitempty"`
-	// Limit is how many sessions of one sender can be at work at once, while
-	// the turn waits for one of them. Sessions are the sender's that are, also
-	// while it waits for a worker, if the sender has a limit. Only the sender
-	// is told which.
+	// Limit is how many sessions of one sender, or of anyone, can be at work at
+	// once, while the turn waits for one of them. Sessions are the sender's that
+	// are, also while it waits for a worker, if there is either limit. Only the
+	// sender is told which.
 	Limit    int             `json:"limit,omitempty"`
 	Sessions []ActiveSession `json:"sessions,omitempty"`
 }

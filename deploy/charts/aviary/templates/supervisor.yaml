@@ -166,6 +166,8 @@ spec:
               value: {{ .Values.limits.maxQueuedTurns | int64 | quote }}
             - name: AVIARY_MAX_QUEUED_TURNS_PER_SENDER
               value: {{ .Values.limits.maxQueuedTurnsPerSender | int64 | quote }}
+            - name: AVIARY_MAX_ACTIVE_SESSIONS
+              value: {{ .Values.limits.maxActiveSessions | int64 | quote }}
             - name: AVIARY_MAX_ACTIVE_SESSIONS_PER_SENDER
               value: {{ .Values.limits.maxActiveSessionsPerSender | int64 | quote }}
             - name: AVIARY_STORAGE_ACTIONS_PER_MINUTE

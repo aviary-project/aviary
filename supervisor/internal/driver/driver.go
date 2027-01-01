@@ -127,6 +127,9 @@ type Config struct {
 	// limited sender keeps on the workers at once, unless the sender is a key
 	// with a limit of its own. Zero means no limit.
 	MaxActiveSessionsPerSender int
+	// MaxActiveSessions limits the sandboxes that the work of everyone together,
+	// unlimited senders included, keeps on the workers at once. Zero means no limit.
+	MaxActiveSessions int
 	// Storage limits new work by creation rate and retained bytes per sender.
 	Storage store.StorageLimits
 	// MaxMessageBytes limits the size of a request that sends an agent a
@@ -236,9 +239,9 @@ func (d *Driver) Wake() {
 // SandboxAPI is the address covered by the sandbox gateway's credentials.
 func (d *Driver) SandboxAPI() string { return d.config.SandboxAPI }
 
-// MaxActiveSessions returns how many sessions of a sender who has no limit of their
+// MaxActiveSessionsPerSender returns how many sessions of a sender who has no limit of their
 // own can be at work at once, or zero for any number.
-func (d *Driver) MaxActiveSessions() int { return d.config.MaxActiveSessionsPerSender }
+func (d *Driver) MaxActiveSessionsPerSender() int { return d.config.MaxActiveSessionsPerSender }
 
 // MaxAgentDepth returns how many agents a chain of agents may hold below the
 // session that a client opened.

@@ -231,9 +231,9 @@ No event reports a change of this, so ask again while you show it.
 
 | Field | Meaning |
 | --- | --- |
-| `waits_for` | `turn`: an earlier turn of the session. `sender`: an active session of the sender. `worker`: room on a worker. Absent outside the queue. |
-| `limit` | How many sessions the sender can have [active](../limits.md#senders) at once. Only with `sender`. |
-| `sessions` | The sender's active sessions, only for the sender. Absent if the turn waits for a `turn`, or if the sender has no limit. |
+| `waits_for` | `turn`: an earlier turn of the session. `sender`: an active session of the sender. `anyone`: an active session of any sender. `worker`: room on a worker. Absent outside the queue. |
+| `limit` | How many sessions the sender, or all senders together, can have [active](../limits.md#senders) at once. Only with `sender` and `anyone`. |
+| `sessions` | The sender's active sessions, only for the sender. Absent if the turn waits for a `turn`, or if neither limit applies to the sender. |
 | `at` | Why the session is active: a `turn`, `background` work, or `workspace` for a terminal, a command or a file transfer. |
 
 ## Turns without progress
