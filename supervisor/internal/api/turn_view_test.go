@@ -755,3 +755,18 @@ func TestSessionSnapshotBound(t *testing.T) {
 		t.Fatal(next, err)
 	}
 }
+
+// A session that an agent opened names the first session of its chain until the record
+// of that one is deleted.
+func TestFirstSessionOfAChain(t *testing.T) {
+	parent, root := uuid.New(), uuid.New()
+	for _, c := range []struct {
+		root uuid.UUID
+		want string
+	}{{root, root.String()}, {uuid.Nil, ""}} {
+		shown := sessionShown(store.Session{Parent: parent, Root: c.root}, store.AgentName{}, nil)
+		if shown.ParentSession != parent.String() || shown.RootSession != c.want {
+			t.Errorf("the session has the parent %q and the first session %q, want %q and %q", shown.ParentSession, shown.RootSession, parent, c.want)
+		}
+	}
+}

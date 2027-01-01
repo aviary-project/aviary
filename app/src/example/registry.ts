@@ -78,7 +78,7 @@ const kinds: Record<
     ofSpace: true,
     taken: ({ vault }: SecretStoreDraft) => {
       if (!vault.token)
-        return refused(400, "invalid", "vault.token has no value");
+        return refused(400, "invalid_request", "vault.token has no value");
       const { address, mount, path } = vault;
       return (
         taken({ url: address }) ?? {
@@ -110,7 +110,11 @@ const kinds: Record<
     taken: (draft: McpServerDraft) => {
       if (draft.transport === "stdio") {
         if (!draft.command?.trim()) {
-          return refused(400, "invalid", "a server over stdio needs a command");
+          return refused(
+            400,
+            "invalid_request",
+            "a server over stdio needs a command",
+          );
         }
         const { command, args, env } = draft;
         return {
@@ -141,7 +145,8 @@ kinds.sandboxes = {
   event: "sandbox",
   builtins,
   taken: ({ image, resources }: SandboxDraft) => {
-    const invalid = (message: string) => refused(400, "invalid", message);
+    const invalid = (message: string) =>
+      refused(400, "invalid_request", message);
     if (!image.includes("@sha256:"))
       return invalid(
         "image must name a digest, as registry.example.com/harness@sha256:... does",
@@ -159,7 +164,8 @@ kinds.agents = {
   all: agents,
   event: "agent",
   taken: (draft: AgentDraft) => {
-    const invalid = (message: string) => refused(400, "invalid", message);
+    const invalid = (message: string) =>
+      refused(400, "invalid_request", message);
     if (!draft.sandbox) return invalid("an agent needs a sandbox");
     if (!draft.model?.trim()) return invalid("an agent needs a model");
     const { examples = [], look = "" } = draft;
@@ -275,7 +281,11 @@ export const register: Handler = (url, init) => {
     }
     if (changed) return changed;
     if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name)) {
-      return refused(400, "invalid", "a name has letters, digits and dashes");
+      return refused(
+        400,
+        "invalid_request",
+        "a name has letters, digits and dashes",
+      );
     }
     const draft = body();
     // A stored secret goes nowhere else than where it was stored for.
@@ -287,7 +297,7 @@ export const register: Handler = (url, init) => {
     if (stored && (!had || placeOf(had) !== placeOf(draft))) {
       return refused(
         400,
-        "invalid",
+        "invalid_request",
         "a stored value must be given again: where it goes has changed",
       );
     }
@@ -358,7 +368,7 @@ function version(kept: Kept): string {
 // The refusal of what an endpoint at a URL lacks, if the API would not
 // take it.
 function taken(draft: Pick<ProviderDraft, "url">): Response | undefined {
-  const invalid = (message: string) => refused(400, "invalid", message);
+  const invalid = (message: string) => refused(400, "invalid_request", message);
   let url: URL;
   try {
     url = new URL(draft.url);

@@ -329,7 +329,7 @@ export const mint: Handler = (url, init) => {
     (agent) => !agents.some((one) => one.space === space && one.name === agent),
   );
   if (unknown)
-    return refused(400, "invalid", `the space has no agent ${unknown}`);
+    return refused(400, "invalid_request", `the space has no agent ${unknown}`);
   if (past(draft.expires_at)) return tooEarly();
   const secret = secretOf("avk_");
   const made: Key = {

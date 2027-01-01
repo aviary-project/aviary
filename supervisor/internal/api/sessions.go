@@ -34,7 +34,11 @@ func sessionShown(session store.Session, agent store.AgentName, last *store.Turn
 		Sandbox: session.SandboxState, Usage: v1.Usage(session.Usage),
 	}
 	if session.Parent != uuid.Nil {
-		shown.ParentSession, shown.RootSession = session.Parent.String(), session.Root.String()
+		shown.ParentSession = session.Parent.String()
+		// The record of the first session of a chain can be deleted before those after it.
+		if session.Root != uuid.Nil {
+			shown.RootSession = session.Root.String()
+		}
 	}
 	if last != nil {
 		turn := turnShown(*last)

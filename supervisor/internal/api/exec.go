@@ -46,7 +46,7 @@ const (
 )
 
 var (
-	errNotExec = refusal(http.StatusBadRequest, "invalid",
+	errNotExec = refusal(http.StatusBadRequest, "invalid_request",
 		"the request must open a WebSocket that speaks "+sandbox.ExecProtocol)
 	errNoSandbox = refusal(http.StatusConflict, "no_sandbox",
 		"the session has no sandbox: its next message gets one")
