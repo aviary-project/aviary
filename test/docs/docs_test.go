@@ -72,7 +72,7 @@ func same(t *testing.T, kind string, code, pages []string) {
 // page.
 func TestSite(t *testing.T) {
 	address := regexp.MustCompile(`https://aviary-project\.dev/([a-z0-9/-]+(?:#[a-z0-9-]+)?)`)
-	links := found(t, filepath.Join(supervisor, "api"), ".go", address)
+	links := append(found(t, filepath.Join(supervisor, "api"), ".go", address), found(t, "../../cli/internal/tui", ".go", address)...)
 	if len(links) == 0 {
 		t.Fatal("found no addresses of extensions")
 	}

@@ -10,6 +10,9 @@ import (
 	"aviary/cli/internal/client"
 )
 
+// guide is the page with a program that calls an agent, which is too long for the screen.
+const guide = "https://aviary-project.dev/build/call-an-agent/"
+
 // callScreen tells how an application calls an agent over A2A: its address,
 // and a request that sends it a message.
 type callScreen struct {
@@ -52,25 +55,6 @@ func (c *callScreen) curl() string {
 	}, "\n")
 }
 
-// python returns a program that sends the agent a message with the A2A SDK.
-func (c *callScreen) python() string {
-	return strings.Join([]string{
-		"import asyncio, httpx",
-		"from a2a.client import ClientConfig, create_client",
-		"from a2a.helpers import get_stream_response_text, new_text_message",
-		"from a2a.types import Role, SendMessageRequest",
-		"",
-		"async def main():",
-		`    config = ClientConfig(httpx_client=httpx.AsyncClient(timeout=None, headers={"Authorization": f"Bearer {TOKEN}"}))`,
-		`    async with await create_client("` + c.address() + `", config) as agent:`,
-		`        message = new_text_message("Hello", role=Role.ROLE_USER)`,
-		"        async for event in agent.send_message(SendMessageRequest(message=message)):",
-		`            print(get_stream_response_text(event), end="", flush=True)`,
-		"",
-		"asyncio.run(main())",
-	}, "\n")
-}
-
 func (c *callScreen) update(msg tea.Msg) tea.Cmd {
 	if key, ok := msg.(tea.KeyPressMsg); ok && shortcut(key) == "y" {
 		return tea.Batch(tea.SetClipboard(c.curl()), told("Copied the curl command."))
@@ -87,10 +71,8 @@ func (c *callScreen) view(width, height int) string {
 	for _, line := range strings.Split(c.curl(), "\n") {
 		lines = append(lines, "   "+line)
 	}
-	lines = append(lines, "", " "+headingStyle.Render("Python")+mutedStyle.Render(" · pip install a2a-sdk httpx"))
-	for _, line := range strings.Split(c.python(), "\n") {
-		lines = append(lines, "   "+line)
-	}
+	lines = append(lines, "", " "+headingStyle.Render("Python")+mutedStyle.Render(" · a program that prints the whole reply"),
+		"   "+guide)
 	return strings.Join(lines, "\n")
 }
 
