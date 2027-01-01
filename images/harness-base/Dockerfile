@@ -1,9 +1,9 @@
 ARG DOCKER_IO=docker.io
 ARG GHCR_IO=ghcr.io
 
-FROM ${GHCR_IO}/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
+FROM ${GHCR_IO}/astral-sh/uv:0.13.17@sha256:8378047194bd6f361220fb1a9af9cebb3f348ae967f2c7d5997d47fc3dd64fe9 AS uv
 
-FROM ${DOCKER_IO}/library/node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc
+FROM ${DOCKER_IO}/library/node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
 # DEB_DEBIAN_ORG replaces the Debian archive with a mirror, also for the
 # images built from this one. The image has no CA certificates until this
 # step installs them, so apt cannot verify the certificate of a mirror here;

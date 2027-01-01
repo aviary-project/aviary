@@ -2,7 +2,7 @@ ARG DOCKER_IO=docker.io
 
 # The A2UI agent SDK, bundled for the runner's QuickJS, and the skill that it
 # writes from the agents' catalog.
-FROM --platform=$BUILDPLATFORM ${DOCKER_IO}/library/node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS a2ui
+FROM --platform=$BUILDPLATFORM ${DOCKER_IO}/library/node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS a2ui
 ARG NPM_CONFIG_REGISTRY
 WORKDIR /src/a2ui
 COPY a2ui/package.json a2ui/package-lock.json a2ui/.npmrc ./

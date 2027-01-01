@@ -41,7 +41,7 @@ RUN --mount=type=bind,from=project,source=images/licenses,target=/gather \
 
 # Provides what a static binary lacks: a non-root user, and the CA
 # certificates for its TLS connections.
-FROM ${GCR_IO}/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
+FROM ${GCR_IO}/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY --from=build /aviary-supervisor /aviary-supervisor
 COPY --from=kubectl-ate /kubectl-ate /usr/local/bin/kubectl-ate
 COPY --from=project LICENSE NOTICE /licenses/
