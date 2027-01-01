@@ -175,12 +175,12 @@ sandbox:
 # What sandboxes reach. The egress gateway logs each connection and request
 # of a sandbox with the session, turn and agent that it is for.
 egress:
-  # Hosts that every sandbox may reach besides its agent's model provider and
-  # MCP servers, as URLs whose paths are ignored. A host name may be "*" for
-  # any host, or start with "*." for one more label: "*.example.com" matches
-  # api.example.com, but not example.com or a.api.example.com. A URL without
-  # a port means its scheme's default port. The gateway passes HTTPS to these
-  # hosts through unread.
+  # The only hosts that sandboxes reach, those of model providers and MCP
+  # servers included, as URLs whose paths are ignored. A host name may be "*"
+  # for any host, or start with "*." for one more label: "*.example.com"
+  # matches api.example.com, but not example.com or a.api.example.com. A URL
+  # without a port means its scheme's default port. The gateway passes HTTPS
+  # through unread, but for the requests to model providers and MCP servers.
   allowedHosts: ["https://*", "http://*"]
   # Lets every sandbox reach any host over plain HTTP at any port, besides
   # allowedHosts, which still decides HTTPS. Agents then reach the HTTP
@@ -266,10 +266,10 @@ database:
   # An existing PostgreSQL, 14 or later, prepared once with the scripts that
   # the chart package has in files/. Empty: the chart's PostgreSQL below.
   external:
-    # A Secret with the connection strings of Substrate's owner and
-    # read-write users and of Aviary's user, under the keys substrateOwner,
-    # substrateReadWrite and aviary, in both ate-system and the release
-    # namespace. Empty: the chart creates them from the strings below.
+    # Two Secrets of this name with connection strings: in ate-system, those of
+    # Substrate's owner and read-write users, under the keys substrateOwner and
+    # substrateReadWrite, and in the release namespace, that of Aviary's user,
+    # under aviary. Empty: the chart creates them from the strings below.
     secret: ""
     substrateOwner: ""
     substrateReadWrite: ""

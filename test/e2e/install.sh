@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Does with a release what the quick start has people do: installs the package of its chart,
+# Does with a release what the documentation has people do: installs the package of its chart,
 # without any value, has a conversation with an agent through its command, and opens its app.
-# Then it removes the installation as operate/installation.md does:
+# Then it removes the installation as operate/uninstall.md does:
 #
 #     install.sh <package of the chart> <archive of the command> <manifest of the app>
 #

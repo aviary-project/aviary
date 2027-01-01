@@ -1,81 +1,175 @@
 ---
-title: Storage
-description: Where Aviary keeps its records, what is said in turns, the files of messages, and the snapshots of sleeping sessions.
+title: Database and storage
+description: Connect your own database, event log and object storage, and decide how long data stays.
 ---
 
-PostgreSQL keeps the session history. The event log carries live updates.
-Object storage holds snapshots and uploaded files.
+Aviary keeps its data in three places:
 
-## The database
+| Store | Holds | If its data is lost |
+| --- | --- | --- |
+| [Database](#database) | Spaces and what they hold, conversations, and the audit log | Everything is lost. |
+| [Event log](#event-log) | Live output, and encrypted [user tokens](./secrets.md#user-tokens) | Conversations are safe. Turns that need a user token fail until the person opens Aviary again. |
+| [Object storage](#object-storage) | Snapshots of sleeping sandboxes, and uploaded files | Sleeping sessions cannot continue. |
 
-Aviary saves agents, sandbox definitions, model providers, MCP servers and
-sessions in PostgreSQL. It records messages, answers and output as each turn runs.
-Substrate uses [a separate schema](./installation.md#your-own-database)
-in the same database.
+By default, the chart runs all three in the cluster, with fixed passwords. This is for
+evaluation only. Connect your own for everything else.
 
-Provider keys, header values and the tokens of
-[secret stores](./spaces.md#secret-stores) are stored in plain text, or
-encrypted if they are given as secrets: see
-[Encryption keys](./installation.md#encryption-keys). For a value in a secret
-store or a Kubernetes Secret, only its key is stored. Restrict who can read
-the database and its backups.
+Aviary encrypts only [secrets](./secrets.md#encryption-keys) and user tokens, not
+conversations and files. Turn on encryption in your own services, and restrict who can
+read them and their backups.
 
-## The event log
+## Database
 
-All Supervisors share one event log. The chart runs a single Valkey in
-memory. Replacing it interrupts the log and clears its contents. For
-failover, use [an external Valkey or Redis](./installation.md#your-own-event-log-and-object-storage).
-Restrict access to the log. It carries live output and holds
-[encrypted user tokens](./sign-in.md#users-tokens) where enabled.
+Aviary and Agent Substrate share one PostgreSQL database, version 14 or later.
 
-Size memory for active turns and recently ended turns. The log keeps about
-the last 4 MiB of a turn's output, however long the turn runs. Each new
-entry extends the
-[retention period](../reference/configuration.md#event-log) of the whole
-stream. Keep spare capacity and disable key eviction.
-Eviction can drop turn leases, and a full log can reject writes.
+1. Download the chart, which contains two scripts:
 
-If the log loses data, clients may need to
-[reconnect](../reference/api/a2a.md#streams). Saved turns and accepted
-answers remain in PostgreSQL. If the runner also loses its history,
-recent output may be missing.
+   ```bash
+   helm pull oci://ghcr.io/aviary-project/charts/aviary --version <version> --untar
+   cd aviary
+   ```
+
+2. Create a database, such as `aviary`, and run both scripts in it as a superuser.
+   Choose the passwords, and keep all other names:
+
+   ```bash
+   psql --dbname=aviary --set=ON_ERROR_STOP=1 --single-transaction \
+     --set=substrate_schema=substrate \
+     --set=substrate_owner_role=substrate_owner --set=substrate_owner_user=substrate_owner_user \
+     --set=substrate_owner_password='<password>' \
+     --set=substrate_readwrite_role=substrate_readwrite --set=substrate_readwrite_user=substrate_readwrite_user \
+     --set=substrate_readwrite_password='<password>' \
+     --file=files/substrate-setup.sql
+   psql --dbname=aviary --set=ON_ERROR_STOP=1 --single-transaction \
+     --set=aviary_user=aviary --set=aviary_password='<password>' \
+     --file=files/aviary-setup.sql
+   ```
+
+   If your managed service gives you no superuser, use PostgreSQL 16 or later and a
+   user who owns the database and can create roles. Run this before the scripts:
+
+   ```bash
+   export PGOPTIONS='-c createrole_self_grant=set,inherit'
+   ```
+
+3. Put the connection strings in two Secrets with the same name:
+
+   ```yaml
+   apiVersion: v1
+   kind: Secret
+   metadata:
+     name: aviary-database
+     namespace: aviary-system
+   stringData:
+     aviary: postgresql://aviary:<password>@db.example.com:5432/aviary?sslmode=require
+   ---
+   apiVersion: v1
+   kind: Secret
+   metadata:
+     name: aviary-database
+     namespace: ate-system
+   stringData:
+     substrateOwner: postgresql://substrate_owner_user:<password>@db.example.com:5432/aviary?sslmode=require
+     substrateReadWrite: postgresql://substrate_readwrite_user:<password>@db.example.com:5432/aviary?sslmode=require
+   ```
+
+4. Name the Secrets in `database.external.secret`. Apply them while you
+   [install the chart](./installation.md#install-the-chart), which creates the
+   namespace `ate-system`.
+
+Connect directly, or through a pooler in session mode. In transaction mode, a pooler
+such as PgBouncer can break Aviary without an error.
+
+## Event log
+
+Put the URL of your Valkey, or Redis 6.2 or later, in a Secret, and name the Secret in
+`events.external.secret`:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aviary-events
+  namespace: aviary-system
+stringData:
+  uri: valkeys://aviary:<password>@events.example.com:6379
+```
+
+`valkeys` and `rediss` connect over TLS, `valkey` and `redis` without. The server can
+run in cluster mode, but this has not been tested.
+
+- **Turn off key eviction**, with `maxmemory-policy noeviction`. Otherwise, running
+  turns can be interrupted.
+- **Keep memory free.** When the log is full, the API stops. Plan for 4 MiB per turn
+  that is active, or that ended within
+  [`events.retentionSeconds`](../reference/configuration.md#event-log).
+
+## Object storage
+
+Aviary needs a bucket on Amazon S3, or on a store with the same API:
+
+```yaml
+objectStorage:
+  location: s3://example-bucket/aviary/
+  region: eu-west-1
+```
+
+For other stores, also set `endpoint`, and `pathStyle` if the store needs it.
+
+Substrate and the Supervisors both need access to the bucket, in one of two ways:
+
+- **An access key.** Put it in a Secret under `accessKeyId` and `secretAccessKey`, in
+  `ate-system` and in `aviary-system`. Name the Secret in `objectStorage.secret`.
+- **Cloud identities**, such as IAM roles for service accounts. Annotate the service
+  accounts as in the [example values](./installation.md#example-values).
+
+| | Substrate | Supervisors |
+| --- | --- | --- |
+| Service accounts | `ate-api-server` and `atelet` in `ate-system` | `aviary-supervisor` in `aviary-system` |
+| Value for annotations | `substrate.serviceAccountAnnotations` | `supervisor.serviceAccountAnnotations` |
+| Rights on objects | `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:AbortMultipartUpload` | `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` |
+| Rights on the bucket | `s3:ListBucket` | None |
+
+- Do not let lifecycle rules delete objects. A session needs its snapshot, however long
+  it sleeps.
+- Every node can read and change what Substrate stores. To keep uploaded files apart,
+  give them their own bucket and key in
+  [`objectStorage.files`](../reference/configuration.md#object-storage).
 
 ## Snapshots
 
+When a session goes to sleep, its sandbox is stored as a snapshot: the processes, their
+memory and all files.
+
 ![A sandbox is awake on a worker, sleeps as a snapshot on its node and then in object storage, and wakes on the next message](../../../assets/diagrams/sandbox-life.svg)
 
-A session's sandbox keeps the harness's conversation and the agent's files
-in its home directory, `/home`. When the session sleeps, Substrate takes a
-snapshot of the sandbox: its processes, their memory and its files. The node
-uploads the snapshot to the object storage at once, and drops its own copy
-after `substrate.snapshots.detachDelay`. A session wakes from the node's copy
-when a worker on that node has room, and from the object storage otherwise. A
-message that comes during the upload waits for it, for up to 30 seconds.
+- **Size the bucket** for one snapshot of every session that has not ended. Expect at
+  most the memory and the files that the sandbox uses.
+- **Size the disks of the nodes** for recent snapshots and the images of sandboxes, in
+  `/var/lib/ate`.
 
-The object storage is an S3 bucket at `objectStorage.location`, or by
-default the chart's store: an S3 gateway that keeps objects as files on a
-volume. On a disk, the store runs on one node; on a network file system with
-`accessMode: ReadWriteMany`, on any node. Uninstalling the chart keeps the
-volume's claim.
+## Retention
 
-## Files of messages
+Sessions stay until someone ends them, or deletes their agent, key or space. To end
+those that get no message for some time, set
+[`sandbox.retentionSeconds`](../reference/configuration.md#sandboxes).
 
-The files that clients [upload](../reference/api/files.md) for messages are
-in the object storage: under the snapshots' location at
-`aviary/spaces/<space>/files/<file>`, or below `objectStorage.files.location`
-if it is set, such as in another bucket or below another prefix of the same
-bucket. A file that no message names is deleted after
-`limits.unnamedFileSeconds`.
+| Data | Stays until |
+| --- | --- |
+| Sandbox, its files and its snapshots | The session ends |
+| Record of a session: messages, answers and uploaded files | Someone deletes it |
+| Uploads that no message uses | `limits.unnamedFileSeconds` have passed |
+| Live output in the event log | `events.retentionSeconds` have passed |
+| Entries of the [audit log](./observability.md#audit-log) | `audit.retentionDays` have passed |
 
-## When sessions end
+To delete a record, end the session first. Then choose **Delete** in the session's menu
+in the app, or use the [API](../reference/api/sessions.md#end-a-session). Records can
+only be deleted one by one, even if you have to delete all data of one person.
 
-A session ends when a client ends it, when its agent is deleted, or, if
-`sandbox.retentionSeconds` is set, when it has taken no message for that
-long. Ending a session deletes its sandbox, including its workspace files
-and any snapshots. Save files you need before ending the session. The
-conversation stays in the database and attachments stay in object storage.
+:::caution
+Delete the records before you delete an agent or a space. Afterwards, no list shows
+its sessions, and you need their IDs. In a deleted space, only an administrator can
+still delete them.
+:::
 
-Once a client [deletes the record](../reference/api/sessions.md), the
-session, its turns and its files are no longer accessible through the API.
-Cleanup of files and sandboxes can take longer. If storage is unavailable
-or a Supervisor stops, cleanup resumes automatically.
+Backups, and old versions of objects in the bucket, still contain deleted data.

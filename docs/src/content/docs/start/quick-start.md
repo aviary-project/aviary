@@ -1,119 +1,83 @@
 ---
 title: Quick start
-description: Install Aviary in a Kubernetes cluster on your machine, register an agent and talk to it.
+description: Install Aviary on your own computer, create an agent and talk to it.
 ---
 
-The quick start installs Aviary, with Agent Substrate, in a
-[kind](https://kind.sigs.k8s.io) cluster on your machine. To build Aviary from
-source instead, see [Development environment](../contribute/development.md).
+Install Aviary in a small Kubernetes cluster on your own computer, create an agent,
+and talk to it in your browser.
 
 ## Before you start
 
-You need [Docker](https://docs.docker.com/get-docker/) with 4 CPUs and 8 GiB of
-memory, kind 0.33 or later, `kubectl`, and [Helm](https://helm.sh) 4.
+You need:
 
-You also need a model: an endpoint with OpenAI's Responses API and its key,
-such as OpenAI's own or an AI gateway. For an endpoint that has only Chat
-Completions, add [OpenCode](../operate/harness-images.md#opencode), and use its
-sandbox `opencode` in place of `codex` below.
+- [Docker](https://docs.docker.com/get-docker/) with 4 CPUs and 8 GiB of memory
+- [kind](https://kind.sigs.k8s.io) 0.33 or later, to run Kubernetes in Docker
+- [kubectl](https://kubernetes.io/docs/tasks/tools/)
+- [Helm](https://helm.sh) 4
+- A model with OpenAI's Responses API: an API key for OpenAI or another provider, or
+  a model server on your own computer, such as Ollama 0.13.3 or later
 
-## Install Aviary
+## Install
 
 ```bash
 kind create cluster
 ```
 
-```bash
-helm install aviary oci://ghcr.io/aviary-project/charts/aviary \
-  --namespace aviary-system --create-namespace --wait --timeout 10m
-```
-
-Then get the `aviary` command, on Linux or macOS with:
+If you use a model server on your own computer, add `--set egress.localhost=<address>`
+to the next command, with the
+[address of your computer](../use/model-providers.md#use-a-model-on-your-computer):
 
 ```bash
-system=$(uname -s | tr A-Z a-z)_$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
-curl -fsSL "https://github.com/aviary-project/aviary/releases/latest/download/aviary_$system.tar.gz" | tar -xzf - aviary
-sudo mv aviary /usr/local/bin/
+helm install aviary oci://ghcr.io/aviary-project/charts/aviary --namespace aviary-system --create-namespace --wait --timeout 10m
 ```
 
-For Windows, the [latest release](https://github.com/aviary-project/aviary/releases/latest)
-has a zip archive. The command reaches Aviary through your current kubeconfig
-context, as `kubectl` does.
+This can take up to 10 minutes. If Helm times out,
+[find the reason](../operate/troubleshooting.md#the-installation-times-out).
 
-Create a [space](../operate/spaces.md) for your agents:
-
-```bash
-aviary spaces create default
-```
-
-## Register an agent
-
-Tell Aviary where your model is. The key is read from a file, so that it
-stays out of your shell history:
-
-```bash
-aviary providers create models --url https://api.openai.com/v1 --api-key-file ~/openai.key
-```
-
-A model server on your machine [works too](../use/model-providers.md#a-model-on-the-local-machine).
-
-Describe the agent: a model of the provider, its instructions, and the sandbox
-that it runs in, which has its harness.
-
-```bash
-aviary agents create helper --sandbox codex --provider models --model gpt-5.2 --instructions "Answer briefly."
-```
-
-## Talk to it
-
-```bash
-aviary chat helper
-```
-
-Each line that you write is a message, and the answer streams back. The
-first message begins a session in a sandbox of its own and prints its ID. Its
-answer takes longer, since the cluster downloads the sandbox's image first, a
-few hundred megabytes. `--session` continues the session later, even after its
-sandbox has slept. Ctrl-C stops the agent's turn, and Ctrl-D ends the
-conversation.
-
-## Open the app
-
-The app is a web UI for agents and conversations:
+Then install the app, and wait until it runs:
 
 ```bash
 kubectl apply --filename https://github.com/aviary-project/aviary/releases/latest/download/aviary-app.yaml
 ```
 
 ```bash
+kubectl --namespace aviary-system rollout status deployment/aviary-app
+```
+
+## Open the app
+
+Print the master key, which signs you in as the administrator:
+
+```bash
+kubectl --namespace aviary-system get secret aviary-master-key --output go-template='{{.data.key | base64decode | println}}'
+```
+
+Forward a port to the app, and keep this command running while you use it:
+
+```bash
 kubectl --namespace aviary-system port-forward service/aviary-app 8082:80
 ```
 
-Open http://localhost:8082, and sign in with the installation's
-[master key](../operate/sign-in.md#master-keys):
+Open http://localhost:8082 and sign in with the key. To come back later, run the
+last command again.
 
-```bash
-kubectl --namespace aviary-system get secret aviary-master-key --output jsonpath='{.data.key}' | base64 --decode
-```
+## Create an agent
 
-## Call it from your code
+1. Choose **New space** and name it `default`. A space holds your agents and what
+   they use.
+2. Open **Connections** and choose **New provider**. Enter a name and the URL of the
+   model's API, such as `https://api.openai.com/v1`. Set **Key** to **Secret**, paste
+   your key and choose **Register**.
+3. Open **Agents** and choose **New agent**. Name it `helper`, enter a model of your
+   provider, such as `gpt-5.2`, and choose **Register**.
+4. Choose **New chat** and write a message.
 
-Your applications and other agents call the agent over A2A, with any A2A client
-or SDK. For those on your machine, forward a port to the API:
+The first answer can take a few minutes, because the cluster first downloads the
+image of the sandbox.
 
-```bash
-kubectl --namespace aviary-system port-forward service/aviary-supervisor 8080:80
-```
-
-The agent is then at `http://localhost:8080/a2a/spaces/default/agents/helper`.
-Give each application a [key](../operate/sign-in.md#keys-of-a-space) of its own,
-which this makes:
-
-```bash
-aviary keys create my-app --role user
-```
-
-[Call it](../use/agents.md#call-it) has examples in Python and `curl`.
+The agent runs commands and changes files in its sandbox without asking you. By
+default, it can also open every website, and web servers in your own network, until
+you [limit the allowed hosts](../operate/egress.md#allowed-hosts).
 
 ## Clean up
 
@@ -121,9 +85,10 @@ aviary keys create my-app --role user
 kind delete cluster
 ```
 
+This deletes Aviary with all agents, conversations and files.
+
 ## Next
 
-- [How it works](./how-it-works.md): the parts behind a conversation.
+- [Conversations](../use/conversations.md): exchange files with the agent, and
+  learn what it keeps.
 - [MCP servers](../use/mcp-servers.md): give the agent tools.
-- [Installation](../operate/installation.md): install Aviary on a cluster of
-  your own.

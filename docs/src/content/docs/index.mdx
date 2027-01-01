@@ -1,12 +1,12 @@
 ---
 title: Aviary
-description: Aviary runs AI agent harnesses on Kubernetes as A2A agents, each conversation in a sandbox of its own.
+description: Run AI agents in sandboxes on Kubernetes, and talk to them in a browser or from your own software.
 template: splash
 head:
   - tag: title
-    content: "Aviary: AI agent harnesses on Kubernetes, as A2A agents"
+    content: "Aviary: AI agents in their own sandboxes, on Kubernetes"
 hero:
-  tagline: Turn AI agent harnesses, such as Codex and OpenCode, into agents that people and other software can call over A2A. Each conversation runs in a sandbox of its own on Kubernetes, and sleeps while it is idle.
+  tagline: Run AI agents on your own computer or your cluster. Talk to them in a browser, or call them from your own software.
   image:
     file: ../../assets/logo.svg
   actions:
@@ -20,64 +20,56 @@ hero:
 
 import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
 
-## Find your way
+## Where to start
 
 <CardGrid>
   <LinkCard
-    title="Use Aviary"
-    description="Register your model providers and MCP servers, describe your agents, and talk to them."
-    href="/use/agents/"
+    title="Try it on your computer"
+    description="Install Aviary, create an agent and talk to it in your browser."
+    href="/start/quick-start/"
   />
   <LinkCard
-    title="Build with agents"
-    description="Call an agent from your own software, from another agent or through an AI gateway, over A2A."
-    href="/use/agents/#call-it"
+    title="Build on it"
+    description="Call agents from your own software over A2A."
+    href="/build/call-an-agent/"
   />
   <LinkCard
-    title="Operate Aviary"
-    description="Install Aviary on a cluster, connect it to your infrastructure, and decide what its sandboxes run and reach."
-    href="/operate/installation/"
+    title="Run it for your organization"
+    description="Plan an installation, secure it, and give teams their own spaces."
+    href="/operate/architecture/"
   />
   <LinkCard
-    title="Build on the core"
-    description="Add what your users need, such as sign-in, teams and conversation history, around Aviary's API."
-    href="/operate/building-on-the-core/"
-  />
-  <LinkCard
-    title="Reference"
-    description="The API, the CLI, the Helm chart's values and the metrics."
-    href="/reference/api/overview/"
+    title="Contribute"
+    description="Find your way around the code, and build and test a change."
+    href="/contribute/codebase/"
   />
 </CardGrid>
 
-## What it does
+## Features
 
 <CardGrid>
-  <Card title="Every agent speaks A2A" icon="link">
-    Registering an agent gives it an address and an Agent Card. Anything that
-    speaks A2A can talk to it: your own clients, other agents and AI
-    gateways.
-  </Card>
   <Card title="A sandbox for every conversation" icon="window">
-    A conversation's harness runs in gVisor, in a sandbox that no other
-    conversation shares. Its home directory keeps the conversation and its
-    files.
+    Each conversation runs in gVisor with its own files, apart from all others.
   </Card>
   <Card title="Asleep when idle" icon="moon">
-    An idle sandbox is put to sleep: a snapshot holds it, so it uses no CPU
-    or memory. The next message wakes it where it left off.
+    An idle sandbox uses no CPU or memory, and wakes with the next message.
+  </Card>
+  <Card title="Every agent speaks A2A" icon="link">
+    Your applications, other agents and AI gateways call it over an open protocol.
+  </Card>
+  <Card title="Your choice of harness" icon="puzzle">
+    Codex is built in, and you can add others that speak the Agent Client Protocol.
   </Card>
   <Card title="No keys in sandboxes" icon="padlock">
-    No sandbox holds the keys of the model providers and MCP servers that it
-    uses: each is added to a request on its way out.
+    Aviary adds keys for models and tools to requests that leave the sandbox.
   </Card>
-  <Card title="Controlled egress" icon="random">
-    An agent reaches only the hosts that the installation and its turn allow,
-    and every connection that leaves a sandbox is logged with the turn,
-    session and agent that it is for.
+  <Card title="Network control" icon="random">
+    You can limit the hosts that sandboxes reach. Every connection is logged.
   </Card>
-  <Card title="A person in the loop" icon="approve-check-circle">
-    An agent acts without asking. When its harness asks a person anyway, the
-    turn waits for the answer while its sandbox sleeps.
+  <Card title="Spaces and sign-in" icon="approve-check-circle">
+    Each team has its own agents, and people sign in with your identity provider.
+  </Card>
+  <Card title="GitOps and metrics" icon="server">
+    Declare agents as Kubernetes resources, and monitor them with Prometheus.
   </Card>
 </CardGrid>

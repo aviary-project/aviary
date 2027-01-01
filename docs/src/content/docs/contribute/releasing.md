@@ -1,32 +1,36 @@
 ---
 title: Releasing
-description: How maintainers publish a version, try it out, patch it and correct its documentation.
+description: How maintainers publish a version, patch it and correct its documentation.
 ---
 
-Pushing a tag makes a release. The
-[release workflow](https://github.com/aviary-project/aviary/blob/main/.github/workflows/release.yml)
-makes the images, the chart and the `aviary` command of its commit, and tests those
-in new clusters. If the commit has passed the
-[CI](./testing.md#pull-requests), it drafts the release and waits: nothing is
-published until a maintainer approves.
-[Changes and releases](./workflow.md#releases) says which commit gets which
-version.
+Pushing a tag starts the
+[release workflow](https://github.com/aviary-project/aviary/blob/main/.github/workflows/release.yml).
+It builds the images, the chart and the CLI, tests them in new clusters and drafts a
+release. Nothing is published until a maintainer approves.
+
+## Versions
+
+The images, the chart, the CLI and the documentation share one version.
+[Upgrades and maintenance](../operate/upgrades.md) says what a minor and a patch
+version can change.
+
+- **Minor versions** are tagged on `main`. Release candidates such as
+  `v0.2.0-rc.1` come first, and their faults are fixed on `main`. The commit of the
+  last candidate becomes `v0.2.0`, and the branch `release-0.2` starts there.
+- **Patch versions**, such as `v0.2.1`, are tagged on that branch. Only the latest
+  minor version gets them.
+
+A tag never moves, even if its release has a fault.
 
 ## Before the first candidate
 
-Update the images that the Dockerfiles, the chart's `files/images.yaml` and
-`test/compose.yaml` name by digest. Security updates come in new versions, and also in
-new builds of the same version. This prints the digest of the latest Node.js 26:
+Update the images that Aviary is built from and installs. They are pinned by digest,
+and a new build of the same version can contain security updates too.
+`docker buildx imagetools inspect <image>` prints the current digest. Keep the major
+version of PostgreSQL, since the next one cannot read existing data.
 
-```bash
-docker buildx imagetools inspect node:26-trixie-slim --format '{{.Manifest.Digest}}'
-```
-
-Keep the major version of PostgreSQL: the next one does not read the data of an
-installation.
-
-If the way to make a release has changed, try it without a tag. On a branch, the
-workflow makes and tests everything, and stops there:
+If you changed how a release is made, try it without a tag. On a branch, the
+workflow builds and tests everything, and publishes nothing:
 
 ```bash
 gh workflow run release.yml --ref main
@@ -42,46 +46,41 @@ gh workflow run release.yml --ref main
    git push origin v0.2.0-rc.1
    ```
 
-2. Wait until the run stops at `publish`, and edit the notes of the
-   [draft](https://github.com/aviary-project/aviary/releases). Begin with what
-   people have to do when they upgrade, which the pull requests have under
-   "Upgrade notes".
-3. Choose **Review deployments** in the run, and approve. The images get their
-   tags, the chart is pushed, and the release becomes public. Unless it is a
-   candidate, its documentation replaces that at https://aviary-project.dev.
+2. Wait until the run stops at `publish`, then edit the notes of the
+   [draft](https://github.com/aviary-project/aviary/releases). Start with what
+   people have to do when they upgrade. Pull requests have it under "Upgrade
+   notes".
+3. In the run, choose **Review deployments** and approve. This publishes the
+   images, the chart and the release. Except for a candidate, it also updates the
+   documentation at https://aviary-project.dev.
 
-A run can fail for these reasons:
+If the run fails:
 
-- **A test that passes the next time.** Open an issue for it, and run the failed
-  jobs again.
-- **The CI has not passed on the commit.** Wait until it has, or run its failed jobs
-  again, and then those of the release.
-- **A fault in Aviary.** Fix it on `main` and tag the next candidate, or the next
-  patch if the tag was not of a candidate. A tag never moves.
-- **A private package.** GitHub makes that of a new image or chart private, and the
-  run pulls them without an account. Make it public in its settings, and run the
-  failed jobs again.
-- **The documentation alone.** Publish it by hand:
+- **A test failed by chance.** Open an issue for it, and run the failed jobs again.
+- **CI has not passed on the commit.** Wait for it or run its failed jobs again, and
+  then the failed jobs of the release.
+- **Aviary has a fault.** Fix it on `main`, then tag the next candidate or patch.
+- **A package is private.** GitHub makes the package of a new image or chart
+  private. Make it public in its settings, and run the failed jobs again.
+- **Only the documentation failed.** Publish it with
   `gh workflow run docs.yml --ref v0.2.0`.
 
-If you find a fault once the release is public, say so at the top of its notes, and
+If you find a fault after the release is public, say so at the top of its notes and
 publish a patch.
 
-## From a candidate to a version
+## Promote a candidate
 
-The tests use a mock model server and a new installation. Try the rest with
-the candidate:
+The automated tests use a mock model and a new installation. Try the rest yourself
+with the candidate:
 
-- Follow the [quick start](../start/quick-start.md), which installs the latest
-  version otherwise, with `--version 0.2.0-rc.1` for the chart, and with the
-  `aviary` command and the app from the page of the candidate. Have the agent run
-  a tool that needs an approval.
+- Follow the [quick start](../start/quick-start.md) with a real model. Without
+  `--version 0.2.0-rc.1`, Helm installs the latest version instead. Take the
+  manifest of the app from the page of the candidate, and try its CLI too.
 - Upgrade an installation of the last version that has conversations.
-- Sign in to the app, with a key and with an identity provider.
-- Run the [reliability tests](./testing.md#e2e).
+- Sign in to the app with a key and with an identity provider.
+- Run the [reliability tests](./testing.md#end-to-end-tests).
 
-Then tag the commit of the last candidate, and start the branch for the
-patches there:
+Then tag the commit of the last candidate, and start the branch for patches there:
 
 ```bash
 git tag v0.2.0 v0.2.0-rc.1
@@ -91,8 +90,8 @@ git push origin release-0.2 v0.2.0
 
 ## Patch a version
 
-Fix it on `main` first. Then bring the commit to the branch of the version, in a
-pull request, since the notes list those:
+Fix the fault on `main` first. Then bring the commit to the branch of the version
+in a pull request:
 
 ```bash
 git fetch origin
@@ -102,7 +101,7 @@ git push --set-upstream origin fix/session-title-0.2
 gh pr create --base release-0.2
 ```
 
-Once it is merged, tag the branch. A patch needs no candidate:
+After the merge, tag the branch. A patch needs no candidate:
 
 ```bash
 git fetch origin
@@ -111,23 +110,37 @@ git push origin v0.2.1
 ```
 
 A mistake in the documentation needs no patch. Bring its correction to the branch in
-the same way, and publish the pages of the branch:
+the same way, then publish the pages of the branch:
 
 ```bash
 gh workflow run docs.yml --ref release-0.2
 ```
 
-## What GitHub has to have
+## Build a release yourself
 
-These settings are not in the repository:
+`make release` builds a release from your checkout. It pushes the images to your
+registry and puts everything else into `.out/dist`. Its comment in the `Makefile`
+says what Docker needs for it.
 
-- The environment `release`, with the maintainers as required reviewers, who may
+```bash
+make release REGISTRY=registry.example.com/aviary VERSION=v0.1.0
+```
+
+To test the result like the release workflow does:
+
+```bash
+make e2e PACKAGE=.out/dist/aviary-0.1.0.tgz
+make e2e-install PACKAGE=.out/dist/aviary-0.1.0.tgz
+```
+
+## GitHub settings
+
+The workflow depends on settings that are not in the repository:
+
+- The environment `release` has the maintainers as required reviewers, who can
   approve their own runs. Without it, the workflow drafts nothing.
-- GitHub Pages, with GitHub Actions as its source and the domain
-  `aviary-project.dev`, and the environment `github-pages`, to which the tags `v*`
-  and the branches `release-*` may deploy.
-- Immutable releases, so that a public release and its tag stay as they are, but
-  for the notes.
-- Rules for `main` and `release-*`: changes come in pull requests, and their check
-  `ok` has passed.
-- In the organization, that members may make packages public.
+- GitHub Pages is published by GitHub Actions at `aviary-project.dev`. Tags `v*` and
+  branches `release-*` can deploy to the environment `github-pages`.
+- Releases are immutable.
+- Changes to `main` and `release-*` need a pull request with a passed check `ok`.
+- Members of the organization can make packages public.

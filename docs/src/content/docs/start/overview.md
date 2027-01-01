@@ -1,98 +1,45 @@
 ---
 title: What is Aviary
-description: What Aviary does, how you build your service on it, who it is for and where it stands.
+description: Aviary runs AI agents in sandboxes, and lets you talk to them in a browser or from your own software.
 ---
 
-Aviary runs AI agent harnesses, such as Codex and OpenCode, on Kubernetes, and
-serves each agent over the
-[Agent2Agent (A2A) protocol](https://a2a-protocol.org). You describe an
-agent once: a sandbox with a harness in it, a model at one of your
-providers, and its instructions and MCP servers. Each conversation with it is
-a session, which runs in a sandbox of its own: an
-[Agent Substrate](https://github.com/agent-substrate/substrate) actor that
-runs the harness in gVisor and keeps the conversation and its files between
-messages.
+Aviary runs AI agents in sandboxes on Kubernetes. You describe an agent once: its
+model, instructions and tools, and the harness that runs it, such as Codex. Each
+conversation with the agent then gets its own sandbox, which keeps its files and
+sleeps while it is idle.
 
-## What it does
+Talk to your agents in the app, a web UI, or from a terminal. Your own software can
+call them over the [Agent2Agent (A2A) protocol](https://a2a-protocol.org).
 
-- **Every agent speaks A2A.** An agent gets an address and an Agent Card.
-  Clients send it messages, stream its answers and cancel its turns, as
-  version 1.0 of the protocol defines them.
-- **A sandbox for every conversation.** No two sessions share a sandbox.
-- **Asleep when idle.** An idle session is put to sleep as a snapshot that
-  uses no CPU or memory. The next message wakes it on any worker that has
-  room.
-- **A bounded pool and a queue.** The installation sets how many workers
-  hold awake sandboxes. A turn that finds no room waits in order, and idle
-  sessions sleep to make room for it.
-- **No keys in sandboxes.** Provider keys, MCP server headers and users'
-  tokens never reach a sandbox: the egress gateway adds them to requests on
-  their way out.
-- **Controlled and traceable egress.** A sandbox reaches only the hosts that
-  the installation allows, its model provider and its space's MCP servers.
-  Every connection is logged with the turn, session, agent, space and user
-  that it is for.
-- **Approvals.** An agent can [ask for permission](../use/approvals.md)
-  before taking an action.
-- **Sign-in with your identity provider.** Callers can
-  [sign in](../operate/sign-in.md) with OpenID Connect tokens, and their
-  groups give them roles in [spaces](../operate/spaces.md).
-- **Metrics.** The Supervisors report turns, queues, latencies, tokens and
-  sandboxes to Prometheus.
-
-[How it works](./how-it-works.md) shows the parts and follows a message from
-a client to its sandbox and back.
-
-## Build your service on it
-
-Install Aviary as the platform of your agents, and connect your own
-applications to it. They register agents, sandboxes, model providers and MCP
-servers over `/v1`, call the agents over A2A, and follow each turn as it runs. Around
-that, your application gives its users what they need, such as their
-accounts, their teams and the screens they work in. See
-[Building on the core](../operate/building-on-the-core.md).
-
-## Who it is for
-
-- **Platform engineers.** They install Aviary on a cluster, connect it to
-  their database, storage and identity provider, and decide what the
-  sandboxes run and reach. See [Installation](../operate/installation.md).
-- **Application developers.** They register agents and call them from their
-  own applications and agents over A2A. See
-  [Agents](../use/agents.md#call-it) and
-  [Building on the core](../operate/building-on-the-core.md).
-- **Contributors.** They build, test and change Aviary. See
-  [Contribute](../contribute/overview.md).
-
-The `aviary` command, with its [terminal UI](../use/terminal-ui.md), manages
-an installation and talks to its agents from a terminal.
+To try it, follow the [quick start](./quick-start.md).
 
 ## Terms
 
 | Term | Means |
 | --- | --- |
-| Space | A group of agents, sandboxes, model providers and MCP servers, with its own members. |
-| Agent | A model with instructions and MCP servers, and the sandbox that its sessions run in, served over A2A. |
-| Harness | The agent program, such as Codex or OpenCode, packaged in an image. |
-| Model provider | An endpoint of models, with the key and headers that its requests carry. |
-| Session | A conversation with an agent, in a sandbox of its own. An A2A context. |
-| Turn | One message to a session and the agent's work on it. An A2A task. |
-| Sandbox | An image with a harness, and a size. Every session runs in one of its own: an Agent Substrate actor in gVisor, which sleeps as a snapshot while the session is idle. |
-| Worker | A pod that holds awake sandboxes. |
-
-## Status
-
-Aviary is at an early stage and has only run on a local cluster.
+| Space | Holds agents and what they use, with its own members. |
+| Agent | A model with instructions, MCP servers and a sandbox definition. |
+| Harness | The program that runs an agent in its sandbox, such as Codex. |
+| Session | One conversation with an agent. |
+| Turn | One message and the agent's work on it. |
+| Background work | Commands and subagents that still run after their turn. |
+| Sandbox | The isolated environment that one session runs in. |
+| Sandbox definition | The image and the size of an agent's sandboxes. |
+| Snapshot | A sandbox that was stored when its session went to sleep. |
+| Model provider | An endpoint that serves models. |
+| MCP server | A source of tools for agents, over the [Model Context Protocol](https://modelcontextprotocol.io). |
+| Worker | A pod that runs sandboxes. |
 
 ## Limitations
 
-- **Secrets in the database, or a store per space.** Provider keys and
-  header values are kept in Aviary's database, encrypted if they are given
-  as secrets, or in a space's Vault or OpenBao. Other secret stores are not
-  supported.
-- **No inspection of what an agent sends.** The egress gateway reads only
-  the requests to model providers and MCP servers; other HTTPS passes
-  through unread.
-- **No measured token usage.** A turn's usage is what its harness reports.
-- **Tested only on a local cluster.** Aviary has not run on a cloud
-  provider's Kubernetes or under load.
+- **One installation per cluster**, on a
+  [recent version of Kubernetes](../operate/installation.md#requirements).
+- **No failover for two parts.** Agents wait while the egress gateway or the router
+  [restarts](../operate/architecture.md#availability).
+- **One list of allowed hosts** for [all spaces](../operate/egress.md#allowed-hosts).
+- **Public certificates only** for
+  [model providers and MCP servers](../operate/installation.md#requirements).
+- **Token usage is neither measured nor limited.** Aviary shows the numbers that the
+  harness reports.
+- **Conversations stay** until someone
+  [deletes them](../operate/storage.md#retention).
