@@ -14,7 +14,8 @@
 //!   by spaces: those that the person has chosen and at which something listens,
 //!   at 127.0.0.1 or ::1. There may be none, also because the relay does not
 //!   know. The runner asks every two seconds on the same connection, and waits
-//!   ten for an answer.
+//!   ten for an answer. Port 80 is the runner's own in the sandbox, which it
+//!   cannot pass on.
 //! - CONNECT localhost:PORT is answered with 200, and is a connection to the
 //!   port from there on. Either side learns when the other closes. The answer is
 //!   403 if nobody has chosen the port, and 502 if nothing listens there.

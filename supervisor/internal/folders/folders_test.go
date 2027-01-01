@@ -23,6 +23,7 @@ func TestUnavailable(t *testing.T) {
 		mounts + "rpc error: code = Internal desc = a disk says: code = 5 desc = it is broken": "a disk says: code = 5 desc = it is broken",
 		mounts + "rpc error: code = DeadlineExceeded desc = context deadline exceeded":         "the program that mounts it does not answer",
 		mounts + "context canceled": "the program that mounts it does not answer",
+		`suspend failed: atelet Checkpoint: failed to unmount volume "substrate-1-folder": CSI NodeUnpublishVolume failed: rpc error: code = Unavailable desc = gone`: "the program that mounts it does not answer",
 		`resume failed: atelet Run: failed to get volume plugin for "folders.aviary-project.dev": failed to get driver name from plugin "folders.aviary-project.dev": ` +
 			`rpc error: code = Unavailable desc = connection error: desc = "transport: error while dialing"`: "the program that mounts it does not answer",
 		"resume failed: atelet Restore: while calling worker RestoreWorkload: rpc error: code = Internal desc = while running `runsc restore`: exit status 128": "",

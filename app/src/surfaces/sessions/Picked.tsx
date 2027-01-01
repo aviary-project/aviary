@@ -23,6 +23,10 @@ export function Picked({
     (sum, { background }) => sum + (background?.running ?? 0),
     0,
   );
+  const stops =
+    tasks === 1 ? "a background task stops" : `${tasks} background tasks stop`;
+  // Sessions that work in folders of the computer leave those as they are.
+  const kept = chosen.every((session) => session.folder);
   const result = [
     ended > 0 && `${ended} ended`,
     not > 0 && `${not} not ended`,
@@ -54,10 +58,9 @@ export function Picked({
         failed="Not ended"
         onConfirm={async () => void end()}
       >
-        {many ? "Their" : "Its"} files are deleted
-        {tasks > 0 &&
-          ` and ${tasks === 1 ? "a background task stops" : `${tasks} background tasks stop`}`}
-        . {many ? "The conversations stay" : "The conversation stays"}.
+        {kept
+          ? `${many ? "Their folders and the conversations" : "Its folder and the conversation"} stay${tasks > 0 ? `, and ${stops}` : ""}.`
+          : `${many ? "Their" : "Its"} files are deleted${tasks > 0 ? ` and ${stops}` : ""}. ${many ? "The conversations stay" : "The conversation stays"}.`}
       </Confirm>
     </div>
   );

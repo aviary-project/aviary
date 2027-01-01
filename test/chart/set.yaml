@@ -62,6 +62,7 @@ egress:
   # Not in values.yaml: only the desktop app sets it.
   computerPort: 15443
 workers:
+  # Not in values.yaml: only the desktop app sets it.
   image: registry.example.com/ateworker-gvisor:ours
   replicas: 5
   resources:

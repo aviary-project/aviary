@@ -446,7 +446,7 @@ test("says why the server opens no terminal, which can open later", async () => 
       full && new URL(String(input)).pathname.endsWith("/workspace")
         ? Response.json(
             {
-              code: "sender_worker_full",
+              code: "sender_sessions_full",
               message: "your other sessions use all the places",
             },
             { status: 503 },

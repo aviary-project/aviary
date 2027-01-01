@@ -1006,6 +1006,21 @@ test("keeps the sessions that have ended out of the list, and turns the list to 
   expect(sidebar().queryByText("Ended")).toBeNull();
 });
 
+test("says that the folder of a session stays when the session ends", async () => {
+  const user = userEvent.setup();
+  const title = "Sort this morning's tickets";
+  const session = sessions.find((session) => session.title === title)!;
+  session.folder = `default/triage/${session.id}`;
+  open("/s/support/chat/new");
+  await screen.findByText(title);
+  await fromLine(user, title, "End session");
+  const asked = await screen.findByRole("alertdialog");
+  expect(
+    within(asked).getByText(/^Its folder and the conversation stay/),
+  ).toBeTruthy();
+  delete session.folder;
+});
+
 test("ends a session from its line in the list, unless a turn of it goes on", async () => {
   const user = userEvent.setup();
   open("/s/support/chat/new");

@@ -216,7 +216,7 @@ func TestWhatAQueuedTurnWaitsFor(t *testing.T) {
 	}
 	i.service.TurnWith(t, string(third.ID)).Tell("started", started)
 	var refusal v1.Error
-	if status, _ := s.requestAs(alice, "GET", "/v1/sessions/"+shelled.ContextID+"/workspace", "", &refusal); status != http.StatusServiceUnavailable || refusal.Code != "sender_worker_full" {
+	if status, _ := s.requestAs(alice, "GET", "/v1/sessions/"+shelled.ContextID+"/workspace", "", &refusal); status != http.StatusServiceUnavailable || refusal.Code != "sender_sessions_full" {
 		t.Fatalf("the files of a third session: status %d, %+v", status, refusal)
 	}
 	running.Tell("finished", finished)

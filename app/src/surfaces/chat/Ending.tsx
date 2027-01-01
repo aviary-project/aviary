@@ -30,6 +30,10 @@ export function Ending({
   const navigate = useNavigate();
   const shown = useParams({ strict: false }).session;
   const running = session?.background?.running ?? 0;
+  const stops =
+    running === 1
+      ? "a background task stops"
+      : `${running} background tasks stop`;
   const which = named && session ? `“${session.title}”` : "this session";
   return (
     <Confirm
@@ -52,11 +56,9 @@ export function Ending({
       }}
     >
       {to === "end"
-        ? `Its files are deleted${
-            running > 0
-              ? ` and ${running === 1 ? "a background task stops" : `${running} background tasks stop`}`
-              : ""
-          }. The conversation stays.`
+        ? session?.folder
+          ? `Its folder and the conversation stay${running > 0 ? `, and ${stops}` : ""}.`
+          : `Its files are deleted${running > 0 ? ` and ${stops}` : ""}. The conversation stays.`
         : "This can’t be undone."}
     </Confirm>
   );

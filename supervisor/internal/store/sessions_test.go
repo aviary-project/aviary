@@ -1094,8 +1094,6 @@ func TestSandboxMade(t *testing.T) {
 	}
 }
 
-// What the awake sandboxes take is told by agent, by worker and by what they were made of,
-// which can be another than what the agent names by now.
 // A session that is opened so works in a folder of its own, which whoever asks for the folder
 // of its sandbox is told. Its name tells people where the session is, and is no other's.
 func TestSessionInAFolder(t *testing.T) {
@@ -1134,6 +1132,8 @@ func TestSessionInAFolder(t *testing.T) {
 	}
 }
 
+// What the awake sandboxes take is told by agent, by worker and by what they were made of,
+// which can be another than what the agent names by now.
 func TestAwakeSandboxes(t *testing.T) {
 	t.Parallel()
 	st := open(t)

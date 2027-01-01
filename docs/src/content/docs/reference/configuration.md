@@ -3,7 +3,7 @@ title: Configuration
 description: The values of the Helm chart, with their defaults and meanings.
 ---
 
-These tables list every value of the chart. The comments in its `values.yaml`
+These tables list the values of the chart. The comments in its `values.yaml`
 explain them in more detail. This command prints the file:
 
 ```bash
@@ -140,7 +140,6 @@ answer on a [surface](./api/surfaces.md) always sleeps after a few seconds.
 
 | Value | Default | Meaning |
 | --- | --- | --- |
-| `workers.image` | `""` | Image of the workers. Empty: the release's. |
 | `workers.replicas` | `2` | Number of [workers](../operate/capacity.md#workers), which hold the awake sandboxes. |
 | `workers.resources` | `requests: {cpu: 500m, memory: 1Gi}`, `limits: {cpu: "8", memory: 16Gi}` | Resources of a worker. The limits of its sandboxes have to fit into its own. |
 

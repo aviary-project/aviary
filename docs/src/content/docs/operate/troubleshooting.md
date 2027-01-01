@@ -113,9 +113,10 @@ The app shows the refusal in words. Programs get these codes in the
 
 ### `queue_full`
 
-Too many turns wait in the whole installation. If the workers are full,
-[add some or free capacity sooner](./capacity.md). If not, check that they are
-[ready](#the-workers-are-not-ready).
+Too many turns wait in the whole installation. If as many sessions are
+[active](../reference/limits.md#senders) as `limits.maxActiveSessions` allows,
+raise it. If the workers are full, [add some or free capacity sooner](./capacity.md).
+If neither, check that they are [ready](#the-workers-are-not-ready).
 
 ### `sender_queue_full`
 
@@ -139,6 +140,8 @@ The app shows below the message what it waits for:
 - **Queued behind your other sessions**: the sender has as many
   [active sessions](../reference/limits.md#senders) as allowed. Wait for one of
   them, stop its background work, or close its terminal.
+- **Queued behind 5 other sessions**: that is how many `limits.maxActiveSessions`
+  lets everyone together have active. Wait for one of them, or raise the limit.
 - **Queued for a worker**: no worker has the capacity for the sandbox. See
   [Capacity](./capacity.md#queue), or check that the workers are
   [ready](#the-workers-are-not-ready).
@@ -265,7 +268,8 @@ it back in time. The message shows the reason:
   of them were full. [Add workers](./capacity.md#workers). If
   `sender has no more worker places` follows, the sender instead has as many
   [active sessions](../reference/limits.md#senders) as allowed, and has to stop
-  some.
+  some. With `the installation has no more worker places`, everyone together has
+  as many as `limits.maxActiveSessions` allows.
 - **`no longer has the turn`**: for example, an [upgrade](./upgrades.md#upgrade)
   replaced gVisor. Send the message again.
 - **`out of reach`**: check the sandbox's worker and node, and the router in

@@ -57,10 +57,10 @@ make e2e HARNESSES=codex
 ```
 
 This installs Aviary in a new kind cluster and runs the tests, first with the
-master key, and then with users who sign in and sessions that work in folders, as
-in the desktop app. It deletes the cluster if they pass. After a failure, it keeps
-the cluster, with its logs and its kubeconfig in `.out/e2e`. The run of a pull
-request keeps the logs as an artifact.
+master key, and then with users who sign in and sessions that work in folders. It
+deletes the cluster if they pass. After a failure, it keeps the cluster, with its
+logs and its kubeconfig in `.out/e2e`. The run of a pull request keeps the logs as
+an artifact.
 
 While you work on a change, keep the cluster between the runs:
 

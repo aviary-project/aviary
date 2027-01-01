@@ -6,6 +6,22 @@
 // first wakes. The controller is the Supervisor, since only it knows whose sandbox that is.
 // Substrate keeps the answer, and gives it to the driver's program on the node each time that
 // the sandbox wakes. That program mounts the folder. It is not part of the server.
+//
+// Besides what CSI says, the program
+//
+//   - finds the folder under "own" in the volume's context, as a path below the folder in which
+//     the computer keeps those of the sessions for which nobody chose one. It makes the folder
+//     the first time alone. If the folder is gone later, that is an error: the agent would go on
+//     in an empty one, and the person's files would seem lost.
+//   - succeeds if the folder is mounted already, and if there is nothing to unmount. Substrate
+//     asks for that after the power failed, and does not wake the session otherwise.
+//   - unmounts the folder also while something uses it. Substrate throws away the snapshot that
+//     it has just made otherwise.
+//   - can VOLUME_MOUNT_GROUP, and lets the group that it is told write in the folder. Substrate
+//     changes the group and the mode of the person's folder otherwise.
+//   - answers GetPluginInfo, which Substrate asks before anything else.
+//   - writes its errors for people, who get to read them. Their code is neither Unavailable nor
+//     DeadlineExceeded, which gRPC gives when the program does not answer.
 package folders
 
 import (
@@ -103,7 +119,7 @@ func Provide(ctx context.Context, control ateapi.ControlClient, address string) 
 func Unavailable(crash string) string {
 	const unavailable = "the session's folder cannot be opened: "
 	_, answer, asked := strings.Cut(crash, "CSI NodePublishVolume failed: ")
-	if !asked && !strings.Contains(crash, "failed to get volume plugin for "+strconv.Quote(driver)) {
+	if !asked && !strings.Contains(crash, "CSI NodeUnpublishVolume failed: ") && !strings.Contains(crash, "failed to get volume plugin for "+strconv.Quote(driver)) {
 		return ""
 	}
 	// What the program says is for people. With these codes it is gRPC that says something.

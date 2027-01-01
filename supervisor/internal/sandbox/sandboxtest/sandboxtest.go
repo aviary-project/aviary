@@ -372,14 +372,14 @@ func (s *Service) seen(name string, m *made) sandbox.Sandbox {
 	return seen
 }
 
-// Resume wakes the sandbox up, unless it has crashed. If its worker has begun
-// to go away since an earlier call was cut short, the sandbox crashes.
 // Strand has the sandbox crash for the reason whenever it goes on from its memory, until it
 // boots anew.
 func (s *Service) Strand(name, why string) {
 	_ = s.change(name, func(m *made) { m.stranded = why })
 }
 
+// Resume wakes the sandbox up, unless it has crashed. If its worker has begun
+// to go away since an earlier call was cut short, the sandbox crashes.
 func (s *Service) Resume(ctx context.Context, name string) (sandbox.Sandbox, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
