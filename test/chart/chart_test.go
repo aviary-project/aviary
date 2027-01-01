@@ -665,6 +665,9 @@ func TestStore(t *testing.T) {
 	} {
 		objects := chart(t, test.values)
 		store := find(objects, "Deployment", "aviary-store")
+		if settings := variables(container(store, "versitygw")); settings["VGW_FSYNC"] != "true" {
+			t.Errorf("%s: the store says that it has what the disk may not have: %v", test.values, settings)
+		}
 		pod := at(store, "spec", "template", "spec")
 		if at(named(at(pod, "volumes"), "store"), "persistentVolumeClaim", "claimName") != test.claim {
 			t.Errorf("%s: store volumes = %v, want the claim %s", test.values, at(pod, "volumes"), test.claim)
