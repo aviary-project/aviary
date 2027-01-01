@@ -180,5 +180,5 @@ writes.
 
 {{/* Restarts the gateway when what these templates add changes. */}}
 {{- define "substrate.attributionChecksum" -}}
-{{- print (include "substrate.attributionFilters" .) (include "substrate.attributionFields" .) (include "substrate.attributionRequestFields" .) (include "substrate.attributionCluster" .) (include "substrate.requestLogPercent" .) | sha256sum -}}
+{{- print (include "substrate.attributionFilters" .) (include "substrate.requestFilters" .) (include "substrate.attributionFields" .) (include "substrate.attributionRequestFields" .) (include "substrate.attributionCluster" .) (include "substrate.requestLogPercent" .) | sha256sum -}}
 {{- end }}

@@ -62,6 +62,6 @@ each version. The release at `gs://gvisor/<path>` is also at
 chart:
 
 ```bash
-helm template aviary oci://ghcr.io/aviary-project/charts/aviary --version <version> |
-  grep -o 'gs://gvisor/.*zstd'
+helm template aviary oci://ghcr.io/aviary-project/charts/aviary --version <version> \
+  --kube-version 1.37 | grep -o 'gs://gvisor/.*zstd'
 ```
