@@ -255,6 +255,6 @@ To delete these too, with all conversations, begin with the
 [declared spaces](./spaces.md#deleting-a-space), and end with:
 
 ```bash
-kubectl delete namespace aviary-system
+kubectl delete namespace aviary-system ate-system
 kubectl get crds --output name | grep -E '\.(aviary-project|ate)\.dev$' | xargs kubectl delete
 ```

@@ -40,9 +40,9 @@ echo Successfully created
 		}
 	}
 	const want = `admin make-jwt-pool --secret-namespace a --name kept
-admin make-ca-pool --ca-id 1 --key-type ECDSAP256 --secret-namespace a --name authority
+admin make-ca-pool --ca-id 1 --key-type ECDSAP256 --validity 87600h --secret-namespace a --name authority
 admin make-jwt-pool --secret-namespace b --name tokens
-admin make-ca-pool --ca-id 1 --key-type ED25519 --secret-namespace a --name refused
+admin make-ca-pool --ca-id 1 --key-type ED25519 --validity 87600h --secret-namespace a --name refused
 `
 	if got, err := os.ReadFile(asked); err != nil || string(got) != want {
 		t.Errorf("kubectl-ate was asked for\n%s\nwant\n%s", got, want)

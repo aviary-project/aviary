@@ -19,6 +19,16 @@ resources:
   - upstream/sandboxconfig-validation.yaml
 
 patches:
+  # Uninstalling the chart keeps the keys that it made in this namespace. A harness that read
+  # the egress gateway's authority before its sandbox fell asleep trusts no other once it wakes.
+  - patch: |-
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: ate-system
+        annotations:
+          helm.sh/resource-policy: keep
+
   - target: {kind: Deployment, name: ate-api-server}
     patch: |-
       - op: test
