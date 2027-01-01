@@ -100,6 +100,16 @@
   }
 }
 
+/* A harness can put a whole command into an answer, which the person has to
+   read to its end. */
+.ask .options > button {
+  flex-shrink: 1;
+  padding-block: 7px;
+  overflow-wrap: anywhere;
+  text-align: start;
+  white-space: normal;
+}
+
 /* What asks, at the end of the line. */
 .from {
   min-width: 0;

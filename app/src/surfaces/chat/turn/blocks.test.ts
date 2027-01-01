@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
 import type { Item, Work } from "../../../client/api";
-import { atWork, blocks, placed } from "./blocks";
+import { atWork, blocks, lastSaid, placed } from "./blocks";
 
 const call = (id: string): Item => ({ type: "tool_call", id });
 const gave = (id: string): Item => ({ type: "subagent", id });
@@ -24,6 +24,35 @@ test("the agent is past the steps after which it spoke or gave others work", () 
   expect(at(call("a"), said("Hi."))).toBe(-1);
   expect(at(call("a"), gave("x"))).toBe(-1);
   expect(at(call("a"), gave("x"), call("b"))).toBe(2);
+});
+
+test("folds what follows an answer into its surface, but not the answer that the turn ends with", () => {
+  const form: Item = { type: "surface", id: "form", asked: true, messages: [] };
+  const answer: Item = { type: "answer", surface: "form", text: "Rename" };
+  const [began, moved, done, more] = [
+    said("Renaming it."),
+    call("mv"),
+    said("Renamed."),
+    said("It still runs."),
+  ];
+  const late: Item = { type: "thought", text: "All done." };
+  const items = [form, answer, began!, moved!, done!, more!, late];
+  const told = (over: boolean) => blocks(items, false, new Set(), { over });
+  expect(told(false)).toEqual([
+    { type: "surface", item: form, trail: items.slice(1) },
+  ]);
+  const over = told(true);
+  expect(over).toEqual([
+    { type: "surface", item: form, trail: [answer, began, moved, late] },
+    { type: "message", item: done },
+    { type: "message", item: more },
+  ]);
+  expect(lastSaid(over)).toBe("Renamed.\n\nIt still runs.");
+  // What it said before the answer came is no answer to it.
+  const silent = [form, began!, answer, moved!];
+  expect(blocks(silent, false, new Set(), { over: true })).toEqual([
+    { type: "surface", item: form, trail: silent.slice(1) },
+  ]);
 });
 
 test("finds the work that each subagent got where it began, in order, and the rest", () => {

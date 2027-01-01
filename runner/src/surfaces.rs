@@ -298,6 +298,15 @@ root = Column([Text("Deploy to"), TextField("Environment", $/env)])
                 "<a2ui>\nsurface(\"other\", update=true)\n$/x = 1\n</a2ui>",
                 "this turn has no surface \"other\"",
             ),
+            // A model writes root as the name of what it has made already.
+            (
+                "<a2ui>\nsurface(\"c\")\nfirst = Text(\"A\")\nroot = first\n</a2ui>",
+                "surface \"c\" has no root",
+            ),
+            (
+                "<a2ui>\nsurface(\"s\", update=true)\n$/x = 1\nsurface(\"c\")\n$/x = 1\n</a2ui>",
+                "surface \"c\" has no root",
+            ),
             (
                 "<a2ui>\nsurface(\"c\")\nroot = Chart(\"line\", decimals=280)\n</a2ui>",
                 "decimals",

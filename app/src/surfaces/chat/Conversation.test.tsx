@@ -1431,15 +1431,15 @@ test("answers on a surface on which the agent waits, in words or with its button
   ).toBeNull();
   // The form keeps what was sent, and takes nothing more.
   expect(send).toHaveProperty("disabled", true);
-  // Folded at its foot, the answers and what the agent said of them.
+  // Folded at its foot, the answers and what the agent said in between. What
+  // it said last is its answer, below the form.
   await user.click(within(folded).getByText("2 answers"));
   expect(within(folded).getByText("Mention the new SSO")).toBeTruthy();
+  expect(within(folded).getByText(/^You said/)).toBeTruthy();
   expect(within(folded).getByText("Send")).toBeTruthy();
-  expect(
-    within(folded).getByText(
-      "You pressed “Send”. This is the example installation, so that is all that I do.",
-    ),
-  ).toBeTruthy();
+  expect(folded.contains(within(session).getByText(/^You pressed/))).toBe(
+    false,
+  );
   // The space has no other session that waits for the person.
   await waitFor(() =>
     expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull(),
