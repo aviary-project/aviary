@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc"
 	grpccredentials "google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/resolver/dns"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -315,6 +316,10 @@ func serve(ctx context.Context, stop context.CancelCauseFunc, database string) e
 	if err != nil {
 		return err
 	}
+	// An upgrade replaces Substrate's API servers just after the Supervisors have looked them
+	// up. By default, a client looks again after 30 seconds at the earliest, and reaches
+	// none until then.
+	dns.SetMinResolutionInterval(5 * time.Second)
 	client, err := sandbox.New(settings)
 	if err != nil {
 		return err

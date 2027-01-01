@@ -15,6 +15,29 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 )
 
+// What people are told of a folder is what the program says that mounts it, if it answers.
+func TestUnavailable(t *testing.T) {
+	const mounts = `resume failed: atelet Restore: failed to mount volume "substrate-1-folder" to "/var/lib/ate/actors/1/volumes/folder": CSI NodePublishVolume failed: `
+	for crash, want := range map[string]string{
+		mounts + "rpc error: code = NotFound desc = the folder default/helper/1 is gone":       "the folder default/helper/1 is gone",
+		mounts + "rpc error: code = Internal desc = a disk says: code = 5 desc = it is broken": "a disk says: code = 5 desc = it is broken",
+		mounts + "rpc error: code = DeadlineExceeded desc = context deadline exceeded":         "the program that mounts it does not answer",
+		mounts + "context canceled": "the program that mounts it does not answer",
+		`resume failed: atelet Run: failed to get volume plugin for "folders.aviary-project.dev": failed to get driver name from plugin "folders.aviary-project.dev": ` +
+			`rpc error: code = Unavailable desc = connection error: desc = "transport: error while dialing"`: "the program that mounts it does not answer",
+		"resume failed: atelet Restore: while calling worker RestoreWorkload: rpc error: code = Internal desc = while running `runsc restore`: exit status 128": "",
+		`resume failed: atelet Run: failed to get volume plugin for "disks.example.com": gone`:                                                                  "",
+		"": "",
+	} {
+		if want != "" {
+			want = "the session's folder cannot be opened: " + want
+		}
+		if got := Unavailable(crash); got != want {
+			t.Errorf("of %q, people are told %q, want %q", crash, got, want)
+		}
+	}
+}
+
 // Substrate asks who the driver is and what it can do before it asks for the folder of a
 // sandbox, which it names as no documentation of it says: a name of any other form is refused
 // rather than taken for a sandbox.

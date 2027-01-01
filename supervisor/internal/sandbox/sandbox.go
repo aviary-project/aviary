@@ -81,6 +81,9 @@ func (e *CrashError) Error() string {
 
 func (e *CrashError) Unwrap() error { return ErrCrashed }
 
+// Unrestorable is as that of a Sandbox.
+func (e *CrashError) Unrestorable() bool { return strings.Contains(e.Message, unrestorable) }
+
 // State is the observed state of a sandbox.
 type State string
 
@@ -144,6 +147,15 @@ type Sandbox struct {
 // pressure, the message tells of the worker instead.
 func (s Sandbox) OutOfMemory() bool {
 	return s.State == Crashed && strings.Contains(s.Message, "memory limit")
+}
+
+// unrestorable is what Substrate says when gVisor does not restore the memory of a sandbox.
+const unrestorable = "while running `runsc restore`"
+
+// Unrestorable reports whether the sandbox crashed because what ran in it could not go on from
+// its snapshot, such as without a file that it had open.
+func (s Sandbox) Unrestorable() bool {
+	return s.State == Crashed && strings.Contains(s.Message, unrestorable)
 }
 
 // Snapshot is a generation still visible on the actor. An upload in

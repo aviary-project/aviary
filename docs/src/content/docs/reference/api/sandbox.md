@@ -160,4 +160,5 @@ If you close the WebSocket, the command ends, with all processes that it started
 | 503 | `sessions_full` | As many sessions are active as the installation allows at once. Retry later. |
 | 503 | `sandbox_busy` | The sandbox cannot be used now, for example because another operation uses it. Retry later. |
 | 503 | `sandbox_failed` | The sandbox crashed or does not start. The message says why. |
+| 503 | `folder_unavailable` | The folder in which the session works, as in the desktop app, could not be opened. The message says why. |
 | 507 | `storage_full` | The sandbox has no room for the file. |

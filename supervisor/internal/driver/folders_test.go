@@ -1,11 +1,16 @@
 package driver
 
 import (
+	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"aviary/supervisor/internal/folders"
+	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
@@ -57,5 +62,103 @@ func TestSessionsInFolders(t *testing.T) {
 	}
 	if _, err := d.Fork(ctx, inside.ID, uuid.Nil, store.Admin, ""); err != nil {
 		t.Errorf("fork the session that works in its sandbox: %v", err)
+	}
+}
+
+// What Substrate says of a sandbox whose memory gVisor did not restore.
+const notRestored = "resume failed: atelet Restore: while calling worker RestoreWorkload: rpc error: code = Internal desc = " +
+	"while restoring \"harness\" application container: while running `runsc restore`: exit status 128"
+
+// Somebody can delete or rename what the sandbox of a session had open in its folder while it
+// slept, and its memory never goes on then. It boots anew, whoever it wakes for. Nobody can do
+// that to a sandbox with all of its files in it, which stays as it is.
+func TestSandboxThatCannotGoOnFromItsMemory(t *testing.T) {
+	t.Parallel()
+	stranded := func(t *testing.T, folders bool) (*installation, *Driver, *store.Session, string) {
+		t.Parallel()
+		i := install(t, func(c *Config) { c.Folders = folders })
+		d, _ := i.supervisor()
+		session, name := i.used(d)
+		i.sleeps(d, session)
+		i.service.Strand(name, notRestored)
+		return i, d, session, name
+	}
+	t.Run("for a turn", func(t *testing.T) {
+		i, d, session, name := stranded(t, true)
+		i.goesOn(i.send(d, session, "two"), name)
+	})
+	t.Run("for a person", func(t *testing.T) {
+		_, d, session, _ := stranded(t, true)
+		workspace, err := d.Workspace(ctx, session.ID, store.Admin.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		workspace.Close()
+	})
+	t.Run("without a folder", func(t *testing.T) {
+		i, d, session, _ := stranded(t, false)
+		if ended := i.ended(i.send(d, session, "two").ID); !failed(ended, store.FailureSandbox) {
+			t.Errorf("ended turn = %+v, %+v", ended, ended.Failure)
+		}
+	})
+}
+
+// silent is a Substrate whose sandboxes cannot be reverted while the program that mounts
+// folders does not answer.
+type silent struct {
+	Sandboxes
+	answers *atomic.Bool
+}
+
+func (s silent) Revert(ctx context.Context, name string) (sandbox.Sandbox, error) {
+	if !s.answers.Load() {
+		return sandbox.Sandbox{}, errors.New("failed to unmount external volumes during terminate")
+	}
+	return s.Sandboxes.Revert(ctx, name)
+}
+
+// A turn whose folder cannot be opened fails soon, and says why to people. So does whatever
+// else needs the sandbox. The session goes on once the folder is back.
+func TestFolderThatCannotBeOpened(t *testing.T) {
+	t.Parallel()
+	const plugin = `"folders.aviary-project.dev"`
+	for name, c := range map[string]struct {
+		crash   string
+		answers bool
+		want    string
+	}{
+		"it is gone": {`resume failed: atelet Restore: failed to mount volume "substrate-1-folder" to "/var/lib/ate/actors/1/volumes/folder": ` +
+			`CSI NodePublishVolume failed: rpc error: code = NotFound desc = the folder default/helper/1 is gone`, true,
+			"the session's folder cannot be opened: the folder default/helper/1 is gone"},
+		"nobody mounts it": {`resume failed: atelet Restore: failed to get volume plugin for ` + plugin + `: failed to get driver name from plugin ` + plugin +
+			`: rpc error: code = Unavailable desc = connection error: desc = "transport: error while dialing"`, false,
+			"the session's folder cannot be opened: the program that mounts it does not answer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := install(t, func(c *Config) { c.Folders = true })
+			mounts := silent{i.service, new(atomic.Bool)}
+			mounts.answers.Store(c.answers)
+			d := New(i.config, mounts, i.store, i.events, metrics.New(nil))
+			i.start(d)
+			session, name := i.used(d)
+			i.sleeps(d, session)
+			i.service.Break(opencode.Image, c.crash)
+			woken, begun := i.service.Woken(name), time.Now()
+			if ended := i.ended(i.send(d, session, "two").ID); !failed(ended, store.FailureFolder) || ended.Failure.Message != c.want {
+				t.Errorf("ended turn = %+v, %+v", ended, ended.Failure)
+			}
+			// Its follower wakes the sandbox once more than whoever placed the turn.
+			if tries, took := i.service.Woken(name)-woken, time.Since(begun); tries > 2 || took > d.config.MaxStartup/2 {
+				t.Errorf("gave up after %d attempts and %v", tries, took)
+			}
+			var crash *sandbox.CrashError
+			if _, err := d.Workspace(ctx, session.ID, store.Admin.ID); !errors.As(err, &crash) || folders.Unavailable(crash.Message) != c.want {
+				t.Errorf("who opens the files is told %v", err)
+			}
+			mounts.answers.Store(true)
+			i.service.Break(opencode.Image, "")
+			i.goesOn(i.send(d, session, "three"), name)
+		})
 	}
 }

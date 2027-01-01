@@ -98,6 +98,22 @@ func Provide(ctx context.Context, control ateapi.ControlClient, address string) 
 	return nil
 }
 
+// Unavailable returns, for people, why a sandbox that has crashed did not get its folder, or
+// nothing if it crashed for another reason. Only Substrate's message tells.
+func Unavailable(crash string) string {
+	const unavailable = "the session's folder cannot be opened: "
+	_, answer, asked := strings.Cut(crash, "CSI NodePublishVolume failed: ")
+	if !asked && !strings.Contains(crash, "failed to get volume plugin for "+strconv.Quote(driver)) {
+		return ""
+	}
+	// What the program says is for people. With these codes it is gRPC that says something.
+	code, why, _ := strings.Cut(answer, " desc = ")
+	if why == "" || strings.HasSuffix(code, codes.Unavailable.String()) || strings.HasSuffix(code, codes.DeadlineExceeded.String()) {
+		why = "the program that mounts it does not answer"
+	}
+	return unavailable + why
+}
+
 // Serve answers as the driver's controller on the server. of returns the folder of the
 // session whose sandbox has the UID, or ErrNone.
 func Serve(server grpc.ServiceRegistrar, of func(ctx context.Context, uid string) (string, error)) {

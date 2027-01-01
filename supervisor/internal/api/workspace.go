@@ -14,6 +14,7 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/driver"
+	"aviary/supervisor/internal/folders"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
@@ -117,6 +118,9 @@ func workspaceRefusal(err error) error {
 	case errors.Is(err, sandbox.ErrNoWorker):
 		return errNoRoom
 	case errors.As(err, &crash):
+		if why := folders.Unavailable(crash.Message); why != "" {
+			return refusal(http.StatusServiceUnavailable, "folder_unavailable", why)
+		}
 		return refusal(http.StatusServiceUnavailable, "sandbox_failed", "the session's sandbox crashed: "+crash.Message)
 	case errors.Is(err, sandbox.ErrOperating), errors.Is(err, sandbox.ErrControlUnavailable):
 		return errSandboxBusy

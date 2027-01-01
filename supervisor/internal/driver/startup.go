@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/folders"
 	"aviary/supervisor/internal/objects"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
@@ -146,22 +147,26 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		if err := d.checkLease(ctx, r.follower); err != nil {
 			return nil, err
 		}
-		if err := d.revert(ctx, turn.SessionID, seen); err != nil {
-			return nil, fmt.Errorf("revert the crashed sandbox: %w", err)
+		folder := folders.Unavailable(seen.Message) != ""
+		reverted := d.revert(ctx, turn.SessionID, seen)
+		if reverted != nil && (!folder || errors.Is(reverted, sandbox.ErrOperating) || ctx.Err() != nil) {
+			return nil, fmt.Errorf("revert the crashed sandbox: %w", reverted)
 		}
 		if seen.Halfway {
 			// The driver gave up on it, which does not tell whether it starts.
 			r.woken = false
 			return nil, errNotAwake
 		}
-		// One that crashed before may start now.
-		if r.woken {
+		// One that crashed before may start now. It is not even reverted while the program that
+		// mounts its folder does not answer.
+		if r.woken || reverted != nil {
 			r.woken = false
 			r.crashes++
 		}
-		if r.crashes == startAttempts {
+		// Only a person puts right a folder that cannot be opened.
+		if r.crashes == startAttempts || r.crashes > 0 && folder {
 			failure := store.Failure{Reason: store.FailureSandbox, Message: "the session's sandbox does not start: " + seen.Message}
-			if seen.OutOfMemory() {
+			if seen.OutOfMemory() || folder {
 				failure = d.crash(ctx, turn.SessionID, seen)
 			}
 			r.giveUp(failure)

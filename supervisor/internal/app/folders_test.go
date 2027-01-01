@@ -51,4 +51,9 @@ func TestFolders(t *testing.T) {
 	if status, why := s.refusalOf("", "POST", at+"/fork", ""); status != http.StatusConflict || !strings.Contains(why, "folder") {
 		t.Errorf("fork: status %d, %q", status, why)
 	}
+	s.service.Break(opencodeImage, "CSI NodePublishVolume failed: rpc error: code = NotFound desc = the folder is gone")
+	var gone refusal
+	if status := s.request("POST", at+"/sandbox/restart", "", &gone); status != http.StatusServiceUnavailable || gone.Code != "folder_unavailable" || !strings.HasSuffix(gone.Message, "the folder is gone") {
+		t.Errorf("without its folder: status %d, %+v", status, gone)
+	}
 }

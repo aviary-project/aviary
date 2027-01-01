@@ -133,6 +133,7 @@ message continues the conversation.
 | `out_of_memory` | The sandbox [ran out of memory](../../operate/troubleshooting.md#out_of_memory) and went back to its last snapshot. |
 | `sandbox_lost` | The sandbox crashed and went back to its last snapshot, or was lost with all its files. The next turn gets a sandbox again. |
 | `sandbox_failed` | The sandbox [did not start](../../operate/troubleshooting.md#sandbox_failed) in several attempts, or its image cannot run a harness. Its files are kept, and the next turn tries again. |
+| `folder_unavailable` | The folder in which the session works, as in the desktop app, could not be opened. The message says why. The next turn tries again. |
 | `session_expired` | The session received no message for `sandbox.retentionSeconds`, and its sandbox was deleted. The session has ended. |
 | `message_lost` | The message or one of its files is no longer stored. Send it again. |
 | `output_limit` | The harness sent [too much at once](../limits.md#turn-output). Check what the turn did before you ask for a smaller result. |
