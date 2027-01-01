@@ -648,6 +648,11 @@ func TestResume(t *testing.T) {
 	if _, err := c.Resume(ctx, id); !errors.Is(err, ErrNoWorker) {
 		t.Errorf("Resume without room = %v, want ErrNoWorker", err)
 	}
+	// A larger worker can still come.
+	api.resume = status.Error(codes.FailedPrecondition, "the actor is larger than every eligible worker")
+	if _, err := c.Resume(ctx, id); !errors.Is(err, ErrNoWorker) {
+		t.Errorf("Resume where every worker is too small = %v, want ErrNoWorker", err)
+	}
 	api.resume = status.Error(codes.Aborted, "another operation is in progress for this actor")
 	if _, err := c.Resume(ctx, id); !errors.Is(err, ErrOperating) {
 		t.Errorf("Resume during another operation = %v, want ErrOperating", err)

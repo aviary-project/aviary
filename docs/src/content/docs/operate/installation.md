@@ -4,7 +4,7 @@ description: What a cluster needs to run Aviary, and how to install its Helm cha
 ---
 
 Aviary is installed with one Helm chart, which also installs
-[Agent Substrate](https://github.com/agent-substrate/substrate) release v1.0.1.
+[Agent Substrate](https://github.com/agent-substrate/substrate) release v1.1.0.
 The [quick start](../start/quick-start.md) installs it without any value in a
 cluster on your machine; this page describes what the chart needs in a cluster
 of your own. Aviary has been tested only on a local cluster: see
@@ -23,7 +23,8 @@ of your own. Aviary has been tested only on a local cluster: see
   sandbox that runs out of memory
   [ends without its neighbors](./troubleshooting.md#turns-fail-with-out_of_memory).
 - **Network policies** that the cluster's network plugin enforces: the
-  chart and Substrate restrict what reaches their parts with them.
+  chart and Substrate restrict what reaches their parts with them, and let the
+  workers reach nothing but the egress gateway and DNS on port 53.
 - **The service account token issuer**, in `substrate.kubernetesIssuer`.
   Substrate's API checks the Supervisors' tokens against it. On EKS, it is
   the cluster's OpenID Connect issuer.
@@ -252,10 +253,11 @@ With `kubectl delete`, leave out what has the annotation
 `helm.sh/resource-policy: keep`, such as the volume with the snapshots.
 
 The volumes, the Secrets with the keys and the definitions of the resources stay, and
-on the nodes `/var/lib/ate` with images and snapshots. With them, another
-installation in the namespace goes on where this one stopped. To delete these too,
-with all conversations, begin with the [declared spaces](./spaces.md#deleting-a-space),
-[clear the nodes](./backup.md#restore), and end with:
+on the nodes `/var/lib/ate` and `/var/lib/atelet` with images and snapshots. With
+them, another installation in the namespace goes on where this one stopped. To delete
+these too, with all conversations, begin with the
+[declared spaces](./spaces.md#deleting-a-space), [clear the nodes](./backup.md#restore),
+and end with:
 
 ```bash
 kubectl delete namespace aviary-system ate-system

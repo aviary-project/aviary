@@ -9,7 +9,7 @@
 #
 # It also adds what _attribution.tpl defines to the egress gateway's
 # configuration: the filters before the CONNECT leg's router, which follows
-# the leg's ext_proc with stat_prefix egress_identity; the filter of the legs
+# the leg's ext_proc with stat_prefix egress_identity; the filters of the legs
 # that read requests, in place of the #ATE_MITM_EXTPROC_FILTER markers; the
 # cluster, in place of the #ATE_MITM_EXTPROC_CLUSTER marker; the fields after
 # the actor in each JSON line of the access log, with a request's fields in
@@ -62,7 +62,7 @@ function include(line, name,    indent) {
 		filters++
 	}
 	if (line ~ /^ *#ATE_MITM_EXTPROC_FILTER/) {
-		include(line, "attributionProcessor")
+		include(line, "requestFilters")
 		processors++
 		next
 	}

@@ -23,7 +23,9 @@ Before you upgrade to another minor version:
      kubectl apply --server-side --force-conflicts --filename -
    ```
 
-3. Remove the values that the chart no longer has. Helm refuses them.
+3. If you keep the [releases of gVisor](./mirrors.md#the-releases-of-gvisor) in
+   object storage of your own, copy those of the new chart. New workers wait for them.
+4. Remove the values that the chart no longer has. Helm refuses them.
 
 Then run `helm upgrade` with the new chart, as for the
 [installation](./installation.md#the-chart), and apply the manifest of the new

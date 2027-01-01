@@ -88,6 +88,25 @@ connection that the leg opens.
     {{- end }}
 {{- end }}
 
+{{/*
+The filters of the legs that read requests. They refuse a WebSocket: the gateway reads
+only the request that opens one, and the connection would keep the secrets that are put
+into that, also once the turn has ended. Envoy heeds "enabled: false" of upgrade_configs
+only for a request that has its route by then, and here the policy's answer picks it.
+*/}}
+{{- define "substrate.requestFilters" -}}
+{{ include "substrate.attributionProcessor" . }}
+- name: envoy.filters.http.rbac
+  typed_config:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+    rules:
+      action: DENY
+      policies:
+        upgrades:
+          permissions: [{header: {name: upgrade, present_match: true}}]
+          principals: [{any: true}]
+{{- end }}
+
 {{/* The fields of a connection's JSON access log line, after its actor. */}}
 {{- define "substrate.attributionFields" -}}
 {{- range splitList " " (include "substrate.attributionNames" .) }}

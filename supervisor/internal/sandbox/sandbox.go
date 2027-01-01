@@ -59,7 +59,7 @@ var (
 	// not exist.
 	ErrNotFound = errors.New("not found")
 	// ErrNoWorker is returned when no worker in the pool has room for a
-	// sandbox being woken up.
+	// sandbox being woken up, also if none is large enough.
 	ErrNoWorker = errors.New("no worker has room for the sandbox")
 	// ErrCrashed is returned, as a CrashError, when waking a sandbox that has crashed or
 	// that crashes then. It runs again once it is reverted to its last snapshot.
@@ -672,6 +672,10 @@ func (c *Client) resume(ctx context.Context, name string) (Sandbox, error) {
 	case codes.Aborted:
 		return Sandbox{}, fmt.Errorf("sandbox %s: %w", name, ErrOperating)
 	case codes.FailedPrecondition:
+		// Only the message tells this from what does not pass. Larger workers can still come.
+		if strings.Contains(err.Error(), "larger than every eligible worker") {
+			return Sandbox{}, fmt.Errorf("sandbox %s: %w", name, ErrNoWorker)
+		}
 		return Sandbox{}, c.refused(ctx, name, err)
 	case codes.Internal:
 		// It can have crashed as it woke, such as without its image.

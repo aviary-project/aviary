@@ -102,7 +102,7 @@ session that they ran, and refuse an earlier one. Have them forget all:
 ```bash
 for node in $(kubectl get nodes --output name); do
   kubectl --namespace aviary-system debug "$node" --image docker.io/library/busybox:1.37 \
-    --profile sysadmin -- rm -rf /host/var/lib/ate
+    --profile sysadmin -- rm -rf /host/var/lib/ate /host/var/lib/atelet
 done
 kubectl --namespace aviary-system wait pods --selector app.kubernetes.io/managed-by=kubectl-debug \
   --for jsonpath='{.status.phase}'=Succeeded --timeout 5m

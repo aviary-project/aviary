@@ -51,7 +51,8 @@ func filters(envoy map[string]any, prefix string) ([]any, []string) {
 // once per request after the policy. It sends them no header but the one
 // that names an MCP server. It fails a connection or a request that gets no
 // answer. Every JSON line of its access log carries the answer, and the legs
-// that read requests log every request.
+// that read requests log every request, and refuse WebSockets: one would keep the
+// secrets of the request that opened it.
 func TestEgressGatewayAttributesConnectionsAndRequests(t *testing.T) {
 	objects := chart(t, "default")
 	var envoy map[string]any
@@ -89,10 +90,16 @@ func TestEgressGatewayAttributesConnectionsAndRequests(t *testing.T) {
 		chain, names := filters(envoy, leg)
 		policy := slices.IndexFunc(names, func(name string) bool { return strings.HasPrefix(name, "envoy.filters.http.ext_proc/egress_policy") })
 		asks := slices.Index(names, "envoy.filters.http.ext_proc/aviary_attribution")
-		if policy < 0 || asks < policy || names[len(names)-1] != "envoy.filters.http.router" {
-			t.Fatalf("filters of %s = %v, want the Supervisors asked after the policy", leg, names)
+		refuses := slices.Index(names, "envoy.filters.http.rbac")
+		if policy < 0 || asks < policy || refuses < asks || names[len(names)-1] != "envoy.filters.http.router" {
+			t.Fatalf("filters of %s = %v, want the Supervisors asked after the policy, and then WebSockets refused", leg, names)
 		}
 		asked(at(chain[asks], "typed_config"))
+		rules := at(chain[refuses], "typed_config", "rules")
+		if at(rules, "action") != "DENY" || !reflect.DeepEqual(at(rules, "policies", "upgrades", "permissions"),
+			[]any{map[string]any{"header": map[string]any{"name": "upgrade", "present_match": true}}}) {
+			t.Errorf("%s refuses %v, want what asks for an upgrade", leg, rules)
+		}
 	}
 
 	var supervisors map[string]any

@@ -58,8 +58,10 @@ the location can be `s3://aviary/gvisor`, as in the local cluster, where
 
 The chart's SandboxConfig names the releases, one for each architecture of
 each version. The release at `gs://gvisor/<path>` is also at
-`https://storage.googleapis.com/gvisor/<path>`. To list them:
+`https://storage.googleapis.com/gvisor/<path>`. To list those of a version of the
+chart:
 
 ```bash
-kubectl get sandboxconfig gvisor-default --output jsonpath='{..url}'
+helm template aviary oci://ghcr.io/aviary-project/charts/aviary --version <version> |
+  grep -o 'gs://gvisor/.*zstd'
 ```

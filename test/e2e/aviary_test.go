@@ -942,9 +942,16 @@ func follows(t *testing.T) {
 // print the response's status, or that it failed.
 const fetch = `run node -e "fetch(process.argv[1]).then(r => console.log('status', r.status), () => console.log('failed'))" `
 
+// openSocket runs a command that asks for a WebSocket at the URL that follows,
+// and prints the status of the response.
+const openSocket = `run node -e "const ask = require('http').get(process.argv[1], ` +
+	`{headers: {connection: 'upgrade', upgrade: 'websocket', 'sec-websocket-version': 13, 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ=='}}); ` +
+	`for (const how of ['response', 'upgrade']) ask.on(how, r => process.exit(console.log('status', r.statusCode)))" `
+
 // A sandbox reaches only the hosts that it may: the installation's, its
 // agent's provider and its space's MCP servers. The egress gateway logs each
-// request with the turn, session and agent that it is for.
+// request with the turn, session and agent that it is for. It refuses a
+// WebSocket, which would keep the secrets of its first request.
 func egress(t *testing.T) {
 	agent := agentOf(t, harnesses[0])
 	c := talk(t, agent)
@@ -955,6 +962,9 @@ func egress(t *testing.T) {
 	refused := c.run(fetch + "http://example.com/")
 	if said := refused.said(); !strings.Contains(said, "failed") && !strings.Contains(said, "status 403") {
 		t.Errorf("fetch of a host that is not allowed: said %q, want it failed or refused", said)
+	}
+	if said := c.run(openSocket + "http://" + mockHost + "/healthz").said(); !strings.Contains(said, "status 403") {
+		t.Errorf("a WebSocket to an allowed host: said %q, want status 403", said)
 	}
 	var logged map[string]any
 	eventually(t, soon, "the egress gateway did not log the request to "+mockHost, func() bool {
