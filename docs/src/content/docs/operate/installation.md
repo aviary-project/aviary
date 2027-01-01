@@ -179,10 +179,10 @@ which `substrate.serviceAccountAnnotations` can give a role. See
 The [secrets](../reference/api/registry.md#values) that the API takes, such as
 provider keys, are stored encrypted. The chart creates the Secret
 `aviary-encryption` in the release's namespace with a random key in the entry
-`k1`, unless it exists. **Back it up with the database: without it, the stored
-secrets cannot be read.** Before you install the chart with a database that has
-been in use, put the Secret back: the Supervisors do not start with another key of
-the same name. If the key is lost, delete the Secret, name a new entry in
+`k1`, unless it exists. **[Back it up](./backup.md) with the database: without it,
+the stored secrets cannot be read.** Before you install the chart with a database
+that has been in use, put the Secret back: the Supervisors do not start with another
+key of the same name. If the key is lost, delete the Secret, name a new entry in
 `encryption.key`, such as `k2`, and give the secrets again.
 
 To use a Secret of yours, name it in `encryption.secret`. Each of its entries is a
@@ -236,7 +236,7 @@ clients reach the API, which the agents' cards name.
 ## Remove Aviary
 
 ```bash
-helm uninstall aviary --namespace aviary-system --wait
+helm uninstall aviary --namespace aviary-system --cascade foreground --wait
 ```
 
 This first has the Supervisors store what the sandboxes have, and removes nothing else
@@ -246,15 +246,19 @@ again. `kubectl delete` with its manifest removes the [app](#the-app).
 If another tool than Helm applied the chart, or the cluster cannot pull Aviary's
 images, do the first part yourself: delete the WorkerPool `aviary` in
 `aviary-runtime`, wait until no pods are left there and a minute more for the last
-snapshots, and delete the SandboxConfig `gvisor-default`. Then remove the rest, in
-Helm with `--no-hooks`. That also ends a `helm uninstall` that was interrupted.
+snapshots, and delete the SandboxConfig `gvisor-default`. Then remove the rest. In
+Helm, do so with `--no-hooks`, which also ends a `helm uninstall` that was interrupted.
+With `kubectl delete`, leave out what has the annotation
+`helm.sh/resource-policy: keep`, such as the volume with the snapshots.
 
-The volumes, the Secrets with the keys and the definitions of the resources stay.
-With them, another installation in the namespace goes on where this one stopped.
-To delete these too, with all conversations, begin with the
-[declared spaces](./spaces.md#deleting-a-space), and end with:
+The volumes, the Secrets with the keys and the definitions of the resources stay, and
+on the nodes `/var/lib/ate` with images and snapshots. With them, another
+installation in the namespace goes on where this one stopped. To delete these too,
+with all conversations, begin with the [declared spaces](./spaces.md#deleting-a-space),
+[clear the nodes](./backup.md#restore), and end with:
 
 ```bash
 kubectl delete namespace aviary-system ate-system
-kubectl get crds --output name | grep -E '\.(aviary-project|ate)\.dev$' | xargs kubectl delete
+kubectl get crds,clustertrustbundles --output name |
+  grep -E '\.(aviary-project|ate)\.dev(:|$)' | xargs kubectl delete
 ```

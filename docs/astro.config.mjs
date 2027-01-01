@@ -89,6 +89,7 @@ export default defineConfig({
             "operate/spaces",
             "operate/egress",
             "operate/storage",
+            "operate/backup",
             "operate/capacity",
             "operate/observability",
             "operate/troubleshooting",
