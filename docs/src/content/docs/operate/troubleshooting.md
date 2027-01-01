@@ -88,6 +88,16 @@ image's registry, correct the
 [image](../use/agents.md#sandboxes). If images are large, raise the startup limit in
 [Limits](../reference/configuration.md#limits).
 
+If the message says `runner control unavailable: HTTP 503` and a worker logs
+`expired certificate`, Substrate's router
+[still goes by the worker's old certificate](https://github.com/agent-substrate/substrate/issues/4518),
+for up to an hour and a half. Start the router again, which does not stop running
+turns:
+
+```bash
+kubectl --namespace ate-system rollout restart deployment/atenet-router
+```
+
 "Waiting for session activity" means that the agent has changed while its
 [background work](../reference/api/sessions.md#background-work) goes on. Stop
 the work, or send the message again once it has ended.
